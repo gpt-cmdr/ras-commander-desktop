@@ -1,0 +1,22 @@
+//! Project inspection, engine runs and results for `ras-commander-fast-gui`, without a UI.
+//!
+//! - [`project`]: a HEC-RAS project's plans, and which of them the engine has an input file for.
+//! - [`engine`]: runs the `fast-unsteady` executable as a child process and records each run.
+//! - [`results`]: summaries of a plan HDF, and a quick comparison of two of them.
+//! - [`layers`]: map layers read from a plan HDF.
+//! - [`commands`]: what an agent can ask of the open window, defined once.
+//! - [`mcp`]: serves those commands to an MCP client on this computer.
+//!
+//! Nothing here writes to a HEC-RAS file. Runs go into new folders under `fast-unsteady-runs`.
+
+pub mod commands;
+pub mod engine;
+pub mod layers;
+pub mod mcp;
+pub mod project;
+pub mod results;
+
+/// Read budget for one metadata table.
+pub(crate) const META_BYTES: usize = 64 << 20;
+/// Read budget for one array of values.
+pub(crate) const VALUE_BYTES: usize = 512 << 20;

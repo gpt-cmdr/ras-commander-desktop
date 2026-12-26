@@ -1,0 +1,107 @@
+# ras-commander-fast-gui
+
+A desktop companion to
+[ras-commander-fast-unsteady](https://github.com/gpt-cmdr/ras-commander-fast-unsteady): open a
+HEC-RAS project, inspect its plans, run them with the Rust engine, and look at the results on a map.
+
+> **Experimental. Not for regulatory use.** The engine is not HEC-RAS and is not produced, reviewed
+> or endorsed by the U.S. Army Corps of Engineers Hydrologic Engineering Center. Validate each model
+> against official HEC-RAS before relying on its results.
+
+## What it does
+
+- **Plan**: plan, geometry and flow files, simulation window and intervals; which HDF the engine
+  would read; and whether text files were edited after that HDF was written.
+- **Solvers**: the engine's own answer for this plan from each of its solvers: runs, or refuses and
+  why. Where the engine offers an explicit permission for a feature it has not qualified, **Allow**
+  passes it on; the run is then marked unqualified.
+- **Runs**: runs the plan with one solver, or with every solver that accepts it, one after another;
+  shows progress and the log, cancels, and lists earlier runs with the solver that actually ran.
+- **Results**: highest maximum water surface per 2D flow area and for the cross sections, the run
+  summary, and the difference in maximum water surface from the HEC-RAS results of the same plan or
+  from another run.
+- **Map**: mesh cells coloured by maximum depth, cross sections, river centerlines and boundary
+  condition lines, drawn by an embedded [RustGIS](https://github.com/opengeos/RustGIS) map.
+
+## Solvers
+
+| Solver | Runs | Needs |
+|---|---|---|
+| `mkl` | 1D, 2D and coupled plans | Intel oneMKL libraries |
+| `faer` | the same plans | nothing else |
+| `amg` | 2D diffusion wave | nothing else |
+| `gpu-amg` | 2D diffusion wave | NVIDIA GPU and the engine's CUDA plugin |
+| `gpu-amg-vram` | 2D diffusion wave, all on the GPU | the same, from a build with the resident solver |
+
+`amg` and the GPU solvers are experimental in the engine. 1D finite-difference plans always use the
+engine's own solver, whichever is asked for, and `gpu-amg` solves small systems on the CPU.
+**Engine files** sets where the engine, oneMKL and the CUDA plugin are. The engine's release archives
+hold no CUDA plugin; it is built from the engine source, `crates/fast-unsteady-gpu-dw-cuda/cuda`. A plugin that loads can still lack
+code for the installed card. The engine finds that out when the run starts, and the run then fails
+with the engine's message.
+
+## Agents
+
+**Agent access** lets an MCP client, such as Claude Code, work in the open window. It is off each time
+the program starts. It has five tools: `project_state`, `select_plan`, `start_run`, `run_status` and
+`view_map`.
+
+- Every run an agent asks for waits for **Allow this run** in the window.
+- The server listens on this computer only, on a random port, and needs a new token each time.
+- The window shows that access is on. Each call is written to `agent-log.jsonl` in the settings folder.
+- No tool opens another project, changes a file or runs code.
+
+[The skill](skills/ras-commander-fast-gui/SKILL.md) tells an agent how to use them.
+
+HEC-RAS files are never changed. Each run gets a new folder,
+`<project>/fast-unsteady-runs/<plan>-<UTC time>/`, with the results HDF, `run.json` (the request and
+the engine's report) and `engine.log`.
+
+## Limits
+
+- The engine needs a plan HDF (`.p##.tmp.hdf` or a completed `.p##.hdf`). Compute or preprocess the
+  plan once in HEC-RAS or RAS Commander first. This program does not run HEC-RAS or edit plans.
+- Which plans run is up to the engine; its `docs/known-gaps.md` lists what it refuses.
+- Engines before `describe` and `--progress` were added (2026-12-25) work, but show elapsed time only.
+- 2D flow areas over 250,000 cells are drawn as an outline.
+- A file that records no coordinate system is drawn in its own coordinates, with a note and no
+  basemap. The program does not guess one.
+- No hydrographs, profiles or animation yet.
+
+## Build and run
+
+Rust 1.95 or later and a C compiler. The first build compiles RustGIS and is long.
+
+```sh
+cargo run --release -p ras-commander-fast-gui -- path/to/Project.prj
+```
+
+The engine is a separate program. It is looked for in `FAST_UNSTEADY_EXE`, then beside this program,
+then on `PATH`; **Choose engine…** overrides that.
+
+On Windows the window uses DirectX 12, which opens much faster than Vulkan did in testing. Set
+`WGPU_BACKEND` (`dx12`, `vulkan` or `gl`) to choose another.
+
+## Layout
+
+| Crate | Job |
+|---|---|
+| `crates/core` | Project, engine runs, results, map layers, agent commands and MCP server. No UI. |
+| `crates/app` | The window (egui) and the embedded RustGIS map. |
+
+## Test
+
+```sh
+cargo test
+```
+
+Three window tests need HEC-RAS files and an engine, and are ignored by default; `crates/app/src/tests.rs` says how to
+run them.
+
+## Design notes
+
+- [Should the Rust engines have an MCP server?](docs/mcp-decision.md)
+
+## License
+
+MIT. RustGIS is Apache-2.0.

@@ -1,0 +1,30 @@
+//! Prints what the GUI would show for a plan HDF: `inspect <plan.hdf> [other.hdf]`.
+
+fn main() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let path = std::path::Path::new(args.first().ok_or("give a plan HDF")?);
+    match ras_gui_core::results::summary(path) {
+        Ok(s) => println!("{s:#?}"),
+        Err(e) => println!("results: {e}"),
+    }
+    let layers = ras_gui_core::layers::read(path)?;
+    println!("crs: {:?}\nnotes: {:?}", layers.crs, layers.notes);
+    for l in &layers.layers {
+        let sample: String = l
+            .csv
+            .lines()
+            .nth(1)
+            .unwrap_or("")
+            .chars()
+            .take(160)
+            .collect();
+        println!("{} {:?} {} | {sample}", l.name, l.kind, l.features);
+    }
+    if let Some(other) = args.get(1) {
+        println!(
+            "{:#?}",
+            ras_gui_core::results::compare(path, std::path::Path::new(other))?
+        );
+    }
+    Ok(())
+}

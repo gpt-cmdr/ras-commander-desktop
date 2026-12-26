@@ -1,0 +1,206 @@
+//! Engine runs against `examples/fake_engine.rs`, which `cargo test` builds.
+
+use ras_gui_core::engine::{
+    Choice, Engine, Event, OptIn, Record, Request, Running, Solver, Status, history, run,
+};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
+
+fn fake() -> PathBuf {
+    let deps = std::env::current_exe().unwrap();
+    let dir = deps.parent().unwrap().parent().unwrap().join("examples");
+    dir.join(format!("fake_engine{}", std::env::consts::EXE_SUFFIX))
+}
+
+fn request(test: &str, mode: &str) -> Request {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("M.p03.tmp.hdf");
+    std::fs::write(&input, mode).unwrap();
+    Request {
+        engine: Engine::new(fake()),
+        input,
+        runs_dir: dir.join("runs"),
+        plan: "p03".into(),
+        choice: Choice {
+            solver: Solver::Faer,
+            opt_in: OptIn::default(),
+        },
+        threads: 1,
+        progress: false,
+    }
+}
+
+fn go(test: &str, mode: &str) -> Record {
+    run(&request(test, mode), &AtomicBool::new(false), |_| {}).unwrap()
+}
+
+#[test]
+fn a_finished_run_has_a_named_output_and_a_record() {
+    let req = request("ok", "ok");
+    let never = AtomicBool::new(false);
+    let first = run(&req, &never, |_| {}).unwrap();
+    let second = run(&req, &never, |_| {}).unwrap();
+    assert_eq!(first.status, Status::Written);
+    let out = first.output.clone().unwrap();
+    assert_eq!(out.file_name().unwrap(), "M.p03.hdf");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "results");
+    assert!(!first.folder.join("results.partial").exists());
+    assert_ne!(first.folder, second.folder, "a run never reuses a folder");
+    let runs = history(&req.runs_dir);
+    assert_eq!(runs.len(), 2);
+    assert!(runs.iter().all(|r| r.output.is_some()));
+    assert_eq!(runs[0].report["engine_report"]["solver"], "faer");
+    assert_eq!(std::fs::read_to_string(&req.input).unwrap(), "ok");
+}
+
+#[test]
+fn a_refusal_is_not_a_failure() {
+    let r = go("refuse", "refuse");
+    assert_eq!(r.status, Status::Refused);
+    assert_eq!(r.message.as_deref(), Some("plan.breach: b"));
+    assert!(r.output.is_none());
+}
+
+#[test]
+fn a_crash_leaves_no_results_file() {
+    let r = go("crash", "crash");
+    assert_eq!(r.status, Status::Failed);
+    assert_eq!(r.message.as_deref(), Some("engine says hello"));
+    let files: Vec<_> = std::fs::read_dir(&r.folder)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        files.iter().all(|f| f == "run.json" || f == "engine.log"),
+        "{files:?}"
+    );
+}
+
+#[test]
+fn an_invalid_bundle_names_the_failed_check() {
+    assert_eq!(
+        go("invalid", "invalid").message.as_deref(),
+        Some("x-file: missing")
+    );
+}
+
+#[test]
+fn cancel_stops_the_engine_and_removes_its_partial_file() {
+    let running = Running::start(request("cancel", "hang"), || {});
+    let start = Instant::now();
+    while running.new_events().is_empty() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "engine never started"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    running.cancel();
+    let record = loop {
+        if let Some(r) = running.finished() {
+            break r.unwrap();
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "cancel did nothing"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(record.status, Status::Cancelled);
+    assert!(!record.folder.join("results.partial").exists());
+}
+
+/// Exit code 4: the results are complete, but the engine does not write a DSS file.
+#[test]
+fn a_run_that_omits_an_output_keeps_its_results() {
+    let mut req = request("omit", "omit");
+    req.progress = true;
+    let (tx, rx) = channel();
+    let r = run(&req, &AtomicBool::new(false), move |e| {
+        let _ = tx.send(e);
+    })
+    .unwrap();
+    assert_eq!((r.status, r.exit_code), (Status::Written, Some(4)));
+    assert_eq!(r.omitted, ["no DSS file"]);
+    assert_eq!(r.unqualified(), ["plan.breach"]);
+    let out = r.output.unwrap();
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "results");
+    assert!(r.folder.join("M.p03.hdf.omitted_outputs.json").is_file());
+    assert_eq!(history(&req.runs_dir)[0].omitted, ["no DSS file"]);
+    let events: Vec<Event> = rx.try_iter().collect();
+    assert_eq!(events[0], Event::Line("engine says hello".into()));
+    assert!(matches!(&events[1..], [Event::Progress(p)] if p.fraction() == 0.75));
+    let log = std::fs::read_to_string(r.folder.join("engine.log")).unwrap();
+    assert_eq!(log, "engine says hello\n");
+}
+
+#[test]
+fn every_solver_in_the_build_gets_its_own_answer() {
+    let req = request("solvers", "ok");
+    let d = req.engine.describe().unwrap();
+    assert_eq!(d.version, "9.9.9");
+    assert!(d.progress);
+    assert_eq!(d.default_solver(), Some(Solver::Faer));
+    assert_eq!(d.gpu_plugin_problem.as_deref(), Some("no plugin"));
+    let answers = req.engine.assess_all(&req.input, &d, &OptIn::default());
+    let solvers: Vec<_> = answers.iter().map(|(s, _)| *s).collect();
+    assert_eq!(solvers, Solver::ALL[1..], "oneMKL is not in this build");
+    for (solver, answer) in answers {
+        let a = answer.unwrap();
+        assert_eq!(a.supported, solver != Solver::GpuAmgVram, "{solver:?}");
+        // The second of the solver's two keys is the one this plan needs.
+        let keys = a.opt_in.map(|o| o.keys);
+        let needs = (!a.supported).then(|| vec!["solver.gpu_swe".to_owned()]);
+        assert_eq!(keys, needs, "{solver:?}");
+    }
+}
+
+#[test]
+fn a_refusal_names_the_permission_that_would_admit_the_plan() {
+    let mut req = request("hint", "breach");
+    let a = req.engine.assess(&req.input, &req.choice).unwrap();
+    assert!(!a.supported);
+    let need = a.opt_in.unwrap();
+    assert_eq!(need.names(), ["plan.breach"]);
+    let never = AtomicBool::new(false);
+    let refused = run(&req, &never, |_| {}).unwrap();
+    assert_eq!(refused.status, Status::Refused);
+    req.choice.opt_in.add(&need);
+    let a = req.engine.assess(&req.input, &req.choice).unwrap();
+    assert!(a.supported && a.opt_in.is_none());
+    assert_eq!(a.omitted, ["no DSS file"]);
+    let ran = run(&req, &never, |_| {}).unwrap();
+    assert_eq!(ran.status, Status::Written);
+    assert!(ran.arguments.contains(&"plan.breach".to_owned()));
+}
+
+#[test]
+fn an_engine_without_describe_still_works() {
+    let mut req = request("old", "ok");
+    let old = req
+        .input
+        .with_file_name(format!("old{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(fake(), &old).unwrap();
+    req.engine = Engine::new(old);
+    let d = req.engine.describe().unwrap();
+    assert!(d.version.is_empty() && !d.progress);
+    assert_eq!(d.solver(Solver::Mkl).in_build, None);
+    let answers = req.engine.assess_all(&req.input, &d, &OptIn::default());
+    assert_eq!(answers.len(), Solver::ALL.len());
+}
+
+#[test]
+fn assessment_reads_refusals_and_a_missing_engine_is_an_error() {
+    let req = request("assess", "refuse");
+    let a = req.engine.assess(&req.input, &req.choice).unwrap();
+    assert!(!a.supported);
+    assert_eq!(a.refusals().count(), 1);
+    assert!(a.opt_in.is_none());
+    let none = Engine::new("no-such-engine".into());
+    assert!(none.assess(&req.input, &req.choice).is_err());
+    assert!(none.describe().is_err());
+}

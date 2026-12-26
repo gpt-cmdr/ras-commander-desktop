@@ -1,0 +1,530 @@
+//! An agent on this computer using the open window, when the user has switched that on.
+//!
+//! Its calls end in the same functions as the buttons. A run it asks for starts only when the user
+//! allows it in the window, and every call is shown and logged.
+
+use super::{App, BAD, GOOD, Key, WARN};
+use eframe::egui::{self, RichText, Ui};
+use ras_gui_core::commands::{Command, StartRun};
+use ras_gui_core::engine::{Assessment, OptIn, Record, Solver, Status};
+use ras_gui_core::mcp::{Message, Reply, Server};
+use ras_gui_core::project::Input;
+use serde_json::{Value, json};
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+type Answer = Result<Reply, String>;
+const LOG_ENTRIES: usize = 200;
+/// Log lines a status answer carries.
+const LOG_TAIL: usize = 15;
+/// The permission name for a plan's HEC-RAS version, which has a switch of its own in the engine.
+const RULESET: &str = "ruleset";
+
+/// A run the agent asked for.
+pub(super) struct Ask {
+    pub plan: usize,
+    pub solver: Solver,
+    pub threads: usize,
+    pub key: Key,
+}
+
+struct Entry {
+    unix: u64,
+    what: String,
+    outcome: String,
+    ok: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Agent {
+    pub server: Option<Server>,
+    pub ask: Option<Ask>,
+    pub shown: bool,
+    /// The last run asked for was declined.
+    declined: bool,
+    map: Option<Sender<Answer>>,
+    log: Vec<Entry>,
+    log_file: Option<PathBuf>,
+}
+
+impl Agent {
+    pub fn new(log_file: Option<PathBuf>) -> Self {
+        Self {
+            log_file,
+            ..Self::default()
+        }
+    }
+
+    fn record(&mut self, what: String, outcome: &Result<(), String>) {
+        let unix = SystemTime::now().duration_since(UNIX_EPOCH);
+        let entry = Entry {
+            unix: unix.map_or(0, |d| d.as_secs()),
+            what,
+            ok: outcome.is_ok(),
+            outcome: outcome.clone().err().unwrap_or_else(|| "done".into()),
+        };
+        if let Some(path) = &self.log_file {
+            let line = json!({"unix": entry.unix, "call": entry.what, "outcome": entry.outcome});
+            let written = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| {
+                    let mut file = std::fs::OpenOptions::new();
+                    writeln!(file.create(true).append(true).open(path)?, "{line}")
+                });
+            if written.is_err() {
+                // Shown once per launch; the window still lists every call.
+                self.log_file = None;
+            }
+        }
+        self.log.push(entry);
+        let extra = self.log.len().saturating_sub(LOG_ENTRIES);
+        self.log.drain(..extra);
+    }
+}
+
+fn permission_names(o: &OptIn) -> Vec<String> {
+    let ruleset = o.ruleset.then(|| RULESET.to_owned());
+    o.keys.iter().cloned().chain(ruleset).collect()
+}
+
+fn permission(names: &[String]) -> OptIn {
+    OptIn {
+        keys: names.iter().filter(|n| *n != RULESET).cloned().collect(),
+        ruleset: names.iter().any(|n| n == RULESET),
+    }
+}
+
+fn refusals(a: &Assessment) -> Vec<String> {
+    a.refusals()
+        .map(|f| format!("{}: {}", f.key, f.detail))
+        .collect()
+}
+
+fn run_json(r: &Record) -> Value {
+    let status = match r.status {
+        Status::Written => "completed",
+        Status::Refused => "refused",
+        Status::Failed => "failed",
+        Status::Cancelled => "cancelled",
+    };
+    json!({
+        "run": r.folder.file_name().unwrap_or_default().to_string_lossy(),
+        "status": status,
+        "plan": r.plan,
+        "results": r.output,
+        "message": r.message,
+        "solver_that_ran": r.solver(),
+        "solver_asked_for": r.asked(),
+        "compute_seconds": r.compute_seconds(),
+        "wall_seconds": r.wall_seconds,
+        "accuracy_tier": r.accuracy_tier(),
+        "unqualified": r.unqualified(),
+        "omitted_outputs": r.omitted,
+        "folder": r.folder,
+    })
+}
+
+impl App {
+    pub(super) fn set_agent_access(&mut self, on: bool, ctx: &egui::Context) {
+        if on == self.agent.server.is_some() {
+            return;
+        }
+        if on {
+            let ctx = ctx.clone();
+            match Server::start(move || ctx.request_repaint()) {
+                Ok(server) => self.agent.server = Some(server),
+                Err(e) => self.error = Some(e),
+            }
+        } else {
+            self.agent.server = None;
+            self.agent.ask = None;
+            self.agent.map = None;
+        }
+        let what = if on {
+            "access switched on"
+        } else {
+            "access switched off"
+        };
+        self.agent.record(what.into(), &Ok(()));
+    }
+
+    pub(super) fn answer_agent(&mut self, ctx: &egui::Context) {
+        let messages = self.agent.server.as_ref().map(Server::messages);
+        for message in messages.unwrap_or_default() {
+            match message {
+                Message::Rejected(why) => {
+                    self.agent.record("request".into(), &Err(why));
+                }
+                Message::Call {
+                    command,
+                    arguments,
+                    name,
+                    reply,
+                } => {
+                    let what = match arguments.as_object() {
+                        Some(a) if !a.is_empty() => format!("{name} {arguments}"),
+                        _ => name,
+                    };
+                    let answer = if let Command::ViewMap { run } = command {
+                        match self.agent_map(run.as_deref(), ctx) {
+                            Ok(()) => {
+                                self.agent.record(what, &Ok(()));
+                                // Answered when the layers are read. An earlier wait ends here.
+                                self.agent.map = Some(reply);
+                                continue;
+                            }
+                            Err(e) => Err(e),
+                        }
+                    } else {
+                        self.perform(command, ctx)
+                    };
+                    let outcome = answer.as_ref().map(|_| ()).map_err(Clone::clone);
+                    self.agent.record(what, &outcome);
+                    let _ = reply.send(answer);
+                }
+            }
+        }
+    }
+
+    fn perform(&mut self, command: Command, ctx: &egui::Context) -> Answer {
+        if self.project.is_none() || self.opening.is_some() {
+            return Err("no project is open in the window".into());
+        }
+        match command {
+            Command::ProjectState => Ok(self.project_json().into()),
+            Command::SelectPlan { plan } => {
+                let i = self.plan_index(plan.as_deref())?;
+                self.select(i, ctx);
+                Ok(json!({"selected": self.plan().map(|p| p.number.clone())}).into())
+            }
+            Command::StartRun(run) => self.ask_to_run(&run, ctx),
+            Command::RunStatus { run: Some(name) } => {
+                let found = self.run_named(&name)?;
+                Ok(run_json(found).into())
+            }
+            Command::RunStatus { run: None } => Ok(self.status_json().into()),
+            Command::ViewMap { .. } => Err("not here".into()),
+        }
+    }
+
+    fn run_named(&self, name: &str) -> Result<&Record, String> {
+        let mut runs = self.runs.iter();
+        runs.find(|r| r.folder.file_name().is_some_and(|f| f == name))
+            .ok_or_else(|| format!("no run named {name}"))
+    }
+
+    fn plan_index(&self, number: Option<&str>) -> Result<usize, String> {
+        let Some(number) = number else {
+            return Ok(self.selected);
+        };
+        let plans = self.project.iter().flat_map(|p| &p.plans);
+        let mut numbers = plans.map(|p| p.number.as_str());
+        numbers
+            .position(|n| n.eq_ignore_ascii_case(number))
+            .ok_or_else(|| format!("this project has no plan {number}"))
+    }
+
+    fn ask_to_run(&mut self, run: &StartRun, ctx: &egui::Context) -> Answer {
+        if self.running.is_some() || !self.queue.is_empty() {
+            return Err("a run is already going".into());
+        }
+        if self.agent.ask.is_some() {
+            return Err("an earlier run is still waiting for approval".into());
+        }
+        let solver = match &run.solver {
+            None => self.solver,
+            Some(name) => {
+                Solver::from_flag(name).ok_or_else(|| format!("no solver named {name}"))?
+            }
+        };
+        let plan = self.plan_index(run.plan.as_deref())?;
+        self.select(plan, ctx);
+        let input = self.input().ok_or("this plan has no input file")?;
+        let key = (input, permission(&run.allow_unqualified));
+        self.check(key.clone(), ctx);
+        if let Some(answer) = self.answer(&key, solver) {
+            let a = answer.as_ref().map_err(Clone::clone)?;
+            if !a.supported {
+                let needs = a.opt_in.as_ref().map(permission_names).unwrap_or_default();
+                let hint = if needs.is_empty() {
+                    String::new()
+                } else {
+                    format!(" It would run with allow_unqualified {needs:?}.")
+                };
+                let why = refusals(a).join("; ");
+                return Err(format!("the engine refuses this plan: {why}.{hint}"));
+            }
+        }
+        self.agent.declined = false;
+        self.agent.ask = Some(Ask {
+            plan,
+            solver,
+            threads: run.threads.unwrap_or(self.threads),
+            key,
+        });
+        Ok(json!({"state": "awaiting_approval", "solver": solver.flag()}).into())
+    }
+
+    fn status_json(&self) -> Value {
+        if let Some(r) = &self.running {
+            let tail = self.log.len().saturating_sub(LOG_TAIL);
+            return json!({
+                "state": "running",
+                "plan": r.plan,
+                "solver": r.solver.flag(),
+                "seconds": r.started.elapsed().as_secs(),
+                "progress": self.progress.map(|p| p.fraction()),
+                "waiting_after_it": self.queue.len(),
+                "log": self.log[tail..],
+            });
+        }
+        if self.agent.ask.is_some() {
+            return json!({"state": "awaiting_approval"});
+        }
+        if self.agent.declined {
+            return json!({"state": "declined"});
+        }
+        match self.runs.first() {
+            Some(r) => json!({"state": "finished", "latest": run_json(r)}),
+            None => json!({"state": "idle"}),
+        }
+    }
+
+    fn project_json(&self) -> Value {
+        let Some(project) = &self.project else {
+            return Value::Null;
+        };
+        let plans: Vec<Value> = project
+            .plans
+            .iter()
+            .map(|p| {
+                let (input, missing) = match &p.input {
+                    Input::Ready { path, .. } => (Some(path), None),
+                    Input::Missing { reason } => (None, Some(reason)),
+                };
+                json!({"plan": p.number, "title": p.title, "flow": p.flow_kind,
+                       "current": p.current, "window": p.window, "input": input,
+                       "no_input_because": missing, "hec_ras_results": p.native_results})
+            })
+            .collect();
+        let key = self.key();
+        let answers = key.as_ref().and_then(|k| self.answers(k));
+        let solvers: Vec<Value> = answers
+            .into_iter()
+            .flatten()
+            .map(|(solver, answer)| match answer {
+                Err(e) => json!({"solver": solver.flag(), "can_run": false, "error": e}),
+                Ok(a) => json!({
+                    "solver": solver.flag(),
+                    "can_run": a.supported,
+                    "refuses": refusals(a),
+                    "needs": a.opt_in.as_ref().map(permission_names),
+                    "omitted_outputs": a.omitted,
+                }),
+            })
+            .collect();
+        let about = self.description();
+        json!({
+            "project": project.title,
+            "path": project.path,
+            "units": project.units,
+            "engine": {
+                "path": self.engine.as_ref().map(|e| &e.exe),
+                "version": about.map(|d| &d.version),
+                "gpu_plugin_problem": about.and_then(|d| d.gpu_plugin_problem.as_ref()),
+            },
+            "selected": self.plan().map(|p| &p.number),
+            "plans": plans,
+            "checking": self.engine.is_some() && key.is_some() && answers.is_none(),
+            "allowed_unqualified": key.as_ref().map(|k| permission_names(&k.1)),
+            "solvers": solvers,
+            "selected_solver": self.solver.flag(),
+            "runs": self.runs.iter().take(20).map(|r| json!({
+                "run": r.folder.file_name().unwrap_or_default().to_string_lossy(),
+                "plan": r.plan, "solver": r.solver(), "has_results": r.output.is_some(),
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    fn agent_map(&mut self, run: Option<&str>, ctx: &egui::Context) -> Result<(), String> {
+        if self.project.is_none() || self.opening.is_some() {
+            return Err("no project is open in the window".into());
+        }
+        let file = match run {
+            Some(name) => {
+                let run = self.run_named(name)?;
+                run.output.clone().ok_or("that run has no results")?
+            }
+            None => self.input().ok_or("this plan has no input file")?,
+        };
+        self.load_map(file, ctx);
+        Ok(())
+    }
+
+    /// Called when the map has new layers, or could not get them.
+    pub(super) fn map_changed(&mut self) {
+        let Some(reply) = self.agent.map.take() else {
+            return;
+        };
+        let answer = match &self.error {
+            Some(e) => Err(e.clone()),
+            None => self.map.picture().map(|png| Reply {
+                value: json!({
+                    "shown": self.map.shown,
+                    "notes": self.map.notes,
+                    "has_real_position": self.map.placed,
+                    "max_depth_classes": self.map.depth_classes().iter().map(|(name, classes)| {
+                        let ranges: Vec<_> = classes.iter().map(|(_, a, b)| [a, b]).collect();
+                        json!({"layer": name, "ranges": ranges})
+                    }).collect::<Vec<_>>(),
+                }),
+                png: Some(png),
+            }),
+        };
+        let _ = reply.send(answer);
+    }
+
+    /// Asks the user about a run the agent wants.
+    pub(super) fn approval(&mut self, ctx: &egui::Context) {
+        let Some(ask) = &self.agent.ask else { return };
+        let plans = self.project.iter().flat_map(|p| &p.plans);
+        let plan = plans
+            .skip(ask.plan)
+            .map(|p| format!("{}  {}", p.number, p.title))
+            .next()
+            .unwrap_or_default();
+        let answer = self.answer(&ask.key, ask.solver);
+        let ready = matches!(answer, Some(Ok(a)) if a.supported);
+        let (mut allow, mut decline) = (false, false);
+        egui::Modal::new(egui::Id::unique("approve run")).show(ctx, |ui| {
+            ui.set_max_width(520.0);
+            ui.heading("An agent asks to run a plan");
+            ui.strong(plan);
+            ui.label(format!(
+                "Solver: {} ({}), threads: {}",
+                ask.solver.label(),
+                ask.solver.flag(),
+                ask.threads
+            ));
+            if !ask.key.1.is_empty() {
+                ui.colored_label(
+                    WARN,
+                    format!(
+                        "It also asks to allow {}, not qualified against HEC-RAS. The results \
+                         would be for testing only.",
+                        ask.key.1.names().join(", ")
+                    ),
+                );
+            }
+            match answer {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Checking whether the engine can run it…");
+                    });
+                }
+                Some(Err(e)) => {
+                    ui.colored_label(BAD, e);
+                }
+                Some(Ok(a)) if a.supported => {
+                    ui.colored_label(GOOD, "The engine can run this plan.");
+                }
+                Some(Ok(a)) => {
+                    ui.colored_label(BAD, "The engine refuses this plan:");
+                    for r in refusals(a) {
+                        ui.label(r);
+                    }
+                }
+            }
+            ui.small("The run gets a new folder. HEC-RAS files are not changed.");
+            ui.horizontal(|ui| {
+                allow = ui
+                    .add_enabled(ready, egui::Button::new("Allow this run"))
+                    .clicked();
+                decline = ui.button("Decline").clicked();
+            });
+        });
+        if decline {
+            self.agent.ask = None;
+            self.agent.declined = true;
+            let no = Err("declined in the window".into());
+            self.agent.record("run".into(), &no);
+        } else if allow && let Some(ask) = self.agent.ask.take() {
+            self.agent
+                .record("run approved in the window".into(), &Ok(()));
+            if let Some(request) = self.request(ask.plan, ask.solver, ask.threads, &ask.key.1) {
+                self.queue.push_back(request);
+                self.next_run(ctx);
+            }
+        }
+    }
+
+    pub(super) fn agent_window(&mut self, ctx: &egui::Context) {
+        let mut shown = self.agent.shown;
+        let mut on = self.agent.server.is_some();
+        egui::Window::new("Agent access")
+            .open(&mut shown)
+            .default_width(560.0)
+            .show(ctx, |ui| self.agent_panel(ui, &mut on));
+        self.agent.shown = shown;
+        self.set_agent_access(on, ctx);
+    }
+
+    fn agent_panel(&self, ui: &mut Ui, on: &mut bool) {
+        ui.label(
+            "Lets an AI agent on this computer see the open project, select plans, ask for runs and \
+             look at the map in this window. You approve each run here. What the agent reads goes to \
+             whichever AI service it uses.",
+        );
+        ui.checkbox(on, "Allow an agent to use this window");
+        ui.small(
+            "Off each time the program starts. A new token is made each time it is switched on.",
+        );
+        if let Some(server) = &self.agent.server {
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.strong("Address");
+                ui.label(RichText::new(server.url()).monospace());
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Copy Claude Code command").clicked() {
+                    ui.ctx().copy_text(format!(
+                        "claude mcp add --transport http ras-commander-fast-gui {} --header \
+                         \"Authorization: Bearer {}\"",
+                        server.url(),
+                        server.token()
+                    ));
+                }
+                if ui.button("Copy token").clicked() {
+                    ui.ctx().copy_text(server.token().to_owned());
+                }
+            });
+            ui.small("Anyone with the token can use this window until you switch access off.");
+        }
+        ui.separator();
+        ui.strong("Calls");
+        if self.agent.log.is_empty() {
+            ui.label("None yet.");
+        }
+        egui::ScrollArea::vertical()
+            .max_height(240.0)
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                for e in &self.agent.log {
+                    ui.horizontal_wrapped(|ui| {
+                        let s = e.unix % 86_400;
+                        let time = format!("{:02}:{:02}:{:02}Z", s / 3600, s % 3600 / 60, s % 60);
+                        ui.label(RichText::new(time).monospace());
+                        ui.label(&e.what);
+                        ui.colored_label(if e.ok { GOOD } else { WARN }, &e.outcome);
+                    });
+                }
+            });
+        if let Some(path) = &self.agent.log_file {
+            ui.small(format!("Also kept in {}", path.display()));
+        }
+    }
+}

@@ -1,0 +1,1007 @@
+//! Runs the `fast-unsteady` executable.
+//!
+//! The engine runs as a child process, not as a linked library: a crash or an out-of-memory stays
+//! the child's, Cancel can stop it at any time, and the GUI works with any engine build (oneMKL,
+//! faer or CUDA) without being rebuilt.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const EXE_ENV: &str = "FAST_UNSTEADY_EXE";
+
+/// The engine's file name on this platform.
+pub fn exe_name() -> String {
+    format!("fast-unsteady{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// Finds the engine: the environment variable, then beside this program, then `PATH`.
+pub fn locate() -> Option<PathBuf> {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|p| Some(p.parent()?.join(exe_name())));
+    let on_path = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|dir| dir.join(exe_name()));
+    std::env::var_os(EXE_ENV)
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(beside)
+        .chain(on_path)
+        .find(|p| p.is_file())
+}
+
+/// The engine executable and the files it loads when it starts.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Engine {
+    pub exe: PathBuf,
+    /// Folder of the oneMKL runtime, for a build that uses it. Otherwise it is found on `PATH`.
+    pub mkl_dir: Option<PathBuf>,
+    /// The CUDA plugin of the GPU solvers. Otherwise it is found beside the engine or on `PATH`.
+    pub gpu_plugin: Option<PathBuf>,
+}
+
+impl Engine {
+    pub fn new(exe: PathBuf) -> Self {
+        Self {
+            exe,
+            ..Self::default()
+        }
+    }
+
+    fn command(&self) -> Command {
+        let mut c = Command::new(&self.exe);
+        c.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = &self.mkl_dir {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let dirs = std::iter::once(dir.clone()).chain(std::env::split_paths(&path));
+            if let Ok(joined) = std::env::join_paths(dirs) {
+                c.env("PATH", joined);
+            }
+        }
+        if let Some(plugin) = &self.gpu_plugin {
+            c.env("FAST_UNSTEADY_GPU_AMG_LIB", plugin);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            c.creation_flags(CREATE_NO_WINDOW);
+        }
+        c
+    }
+
+    /// Runs a short command to its end and reads its JSON.
+    fn ask(&self, args: &[String]) -> Result<(Option<i32>, Value, String), String> {
+        let out = self
+            .command()
+            .args(args)
+            .output()
+            .map_err(|e| format!("could not start {}: {e}", self.exe.display()))?;
+        let report = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        Ok((out.status.code(), report, stderr))
+    }
+
+    /// What this build can do. An engine from before `describe` gives [`Description::unknown`].
+    pub fn describe(&self) -> Result<Description, String> {
+        let (code, report, stderr) = self.ask(&["describe".into()])?;
+        if code == Some(0) && report["schema"] == "fast-unsteady-describe/v1" {
+            return Ok(Description::read(&report));
+        }
+        // Exit 2 is the engine's own "unknown command".
+        if code == Some(2) {
+            return Ok(Description::unknown());
+        }
+        Err(failure_text(&report, &stderr, code))
+    }
+
+    /// Asks which of the plan's features the engine supports with these choices. Writes nothing.
+    pub fn assess(&self, input: &Path, choice: &Choice) -> Result<Assessment, String> {
+        let mut args = vec!["capabilities".to_owned(), input.display().to_string()];
+        args.extend(choice.arguments());
+        let (code, report, stderr) = self.ask(&args)?;
+        let list = |key: &str| {
+            serde_json::from_value::<Vec<Feature>>(report[key].clone()).unwrap_or_default()
+        };
+        // 0 and 4 are "supported" and 3 is a refusal: three answers. Anything else is a failure.
+        let supported = match code {
+            Some(0 | WITH_OMISSIONS) => true,
+            Some(3) => false,
+            _ => return Err(failure_text(&report, &stderr, code)),
+        };
+        let mut features = list("features");
+        if features.is_empty() {
+            // A solver that cannot run at all is refused before the plan is looked at.
+            features = list("refusals");
+        }
+        if features.is_empty() {
+            return Err(failure_text(&report, &stderr, code));
+        }
+        let hint = &report["opt_in"];
+        let opt_in = (hint["verdict_with_keys"] == "supported").then(|| OptIn {
+            keys: strings(&hint["keys"]),
+            ruleset: hint["allow_unqualified_ruleset"] == true,
+        });
+        Ok(Assessment {
+            supported,
+            features,
+            opt_in,
+            omitted: omissions(&report),
+        })
+    }
+
+    /// The answer for every solver the build has, or may have. A refused solver that needs a key
+    /// of its own (the VRAM-resident one) is tried with each, so the answer names the one it needs.
+    pub fn assess_all(
+        &self,
+        input: &Path,
+        description: &Description,
+        opt_ins: &OptIn,
+    ) -> Vec<(Solver, Result<Assessment, String>)> {
+        let one = |solver: Solver| {
+            let opt_ins = &description.grants(solver, opt_ins);
+            let choice = |keys: &OptIn| Choice {
+                solver,
+                opt_in: keys.clone(),
+            };
+            let mut answer = self.assess(input, &choice(opt_ins))?;
+            if !answer.supported && answer.opt_in.is_none() {
+                for key in &description.solver(solver).opt_in_keys {
+                    if opt_ins.keys.contains(key) {
+                        continue;
+                    }
+                    let mut keys = opt_ins.clone();
+                    keys.keys.push(key.clone());
+                    let tried = self.assess(input, &choice(&keys))?;
+                    let more = if tried.supported {
+                        Some(OptIn::default())
+                    } else {
+                        tried.opt_in
+                    };
+                    if let Some(mut more) = more {
+                        more.keys.insert(0, key.clone());
+                        answer.opt_in = Some(more);
+                        break;
+                    }
+                }
+            }
+            Ok(answer)
+        };
+        std::thread::scope(|scope| {
+            let threads = Solver::ALL
+                .into_iter()
+                .filter(|&s| description.solver(s).in_build != Some(false))
+                .map(|s| (s, scope.spawn(move || one(s))))
+                .collect::<Vec<_>>();
+            threads
+                .into_iter()
+                .map(|(s, t)| {
+                    let failed = |_| Err("the check stopped unexpectedly".into());
+                    (s, t.join().unwrap_or_else(failed))
+                })
+                .collect()
+        })
+    }
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    let items = value.as_array().into_iter().flatten();
+    items.filter_map(Value::as_str).map(Into::into).collect()
+}
+
+/// Outputs the plan asks for that the engine does not write.
+fn omissions(report: &Value) -> Vec<String> {
+    let entries = report["omitted_outputs"]["entries"].as_array();
+    entries
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e["reason"].as_str().or_else(|| e["output"].as_str()))
+        .map(Into::into)
+        .collect()
+}
+
+/// Exit code of a run, or an assessment, whose results hold everything but some outputs the plan
+/// asks for (a DSS file, for example).
+const WITH_OMISSIONS: i32 = 4;
+
+/// One solver as the engine build describes it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SolverInfo {
+    /// `None` when the engine is too old to say.
+    pub in_build: Option<bool>,
+    pub default: bool,
+    pub experimental: bool,
+    pub two_d_only: bool,
+    pub needs_gpu_plugin: bool,
+    pub opt_in_keys: Vec<String>,
+}
+
+/// The engine's answer to `describe`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Description {
+    /// Empty when the engine is too old to say.
+    pub version: String,
+    solvers: Vec<(Solver, SolverInfo)>,
+    /// Why the CUDA plugin does not load; `None` when it does, or when the engine did not say.
+    pub gpu_plugin_problem: Option<String>,
+    /// Whether `solve` takes `--progress`.
+    pub progress: bool,
+}
+
+impl Description {
+    fn read(report: &Value) -> Self {
+        let solvers = Solver::ALL
+            .into_iter()
+            .map(|solver| {
+                let entries = report["solvers"].as_array();
+                let entry = entries
+                    .into_iter()
+                    .flatten()
+                    .find(|e| e["name"] == solver.flag());
+                let Some(e) = entry else {
+                    let absent = SolverInfo {
+                        in_build: Some(false),
+                        ..solver.known()
+                    };
+                    return (solver, absent);
+                };
+                let info = SolverInfo {
+                    in_build: e["in_build"].as_bool(),
+                    default: e["default"] == true,
+                    experimental: e["experimental"] == true,
+                    two_d_only: e["two_d_only"] == true,
+                    needs_gpu_plugin: e["needs_gpu_plugin"] == true,
+                    opt_in_keys: strings(&e["opt_in_keys"]),
+                };
+                (solver, info)
+            })
+            .collect();
+        let plugin = &report["gpu_plugin"];
+        Self {
+            version: report["version"].as_str().unwrap_or_default().into(),
+            solvers,
+            gpu_plugin_problem: (plugin["loads"] == false).then(|| {
+                let detail = plugin["detail"].as_str();
+                detail.unwrap_or("the CUDA plugin does not load").into()
+            }),
+            progress: report["progress_schema"] == PROGRESS_SCHEMA,
+        }
+    }
+
+    /// For an engine without `describe`: what is true of every build, and no more.
+    fn unknown() -> Self {
+        Self {
+            solvers: Solver::ALL.map(|s| (s, s.known())).into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn solver(&self, solver: Solver) -> SolverInfo {
+        let found = self.solvers.iter().find(|(s, _)| *s == solver);
+        found.map_or_else(|| solver.known(), |(_, info)| info.clone())
+    }
+
+    /// What of `opt_ins` to pass with a solver: a key that belongs to another solver is left out.
+    pub fn grants(&self, solver: Solver, opt_ins: &OptIn) -> OptIn {
+        let own = self.solver(solver).opt_in_keys;
+        let foreign = |key: &String| {
+            let mut all = self.solvers.iter();
+            !own.contains(key) && all.any(|(_, info)| info.opt_in_keys.contains(key))
+        };
+        OptIn {
+            keys: opt_ins
+                .keys
+                .iter()
+                .filter(|k| !foreign(k))
+                .cloned()
+                .collect(),
+            ruleset: opt_ins.ruleset,
+        }
+    }
+
+    pub fn default_solver(&self) -> Option<Solver> {
+        let found = self.solvers.iter().find(|(_, info)| info.default);
+        found.map(|(s, _)| *s)
+    }
+}
+
+/// One plan feature as the engine classifies it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Feature {
+    pub key: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub support: String,
+}
+
+/// Permission to run something the engine has not qualified against HEC-RAS.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct OptIn {
+    /// `--allow-unqualified-feature` keys.
+    pub keys: Vec<String>,
+    /// `--allow-unqualified-ruleset`.
+    pub ruleset: bool,
+}
+
+impl OptIn {
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty() && !self.ruleset
+    }
+
+    /// Whether `self` already grants everything in `other`.
+    pub fn covers(&self, other: &Self) -> bool {
+        (self.ruleset || !other.ruleset) && other.keys.iter().all(|k| self.keys.contains(k))
+    }
+
+    pub fn add(&mut self, other: &Self) {
+        for key in &other.keys {
+            if !self.keys.contains(key) {
+                self.keys.push(key.clone());
+            }
+        }
+        self.ruleset |= other.ruleset;
+    }
+
+    /// The names to show.
+    pub fn names(&self) -> Vec<String> {
+        let ruleset = self
+            .ruleset
+            .then(|| "the plan's HEC-RAS version".to_owned());
+        self.keys.iter().cloned().chain(ruleset).collect()
+    }
+}
+
+/// The solver and permissions a plan is checked and run with.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Choice {
+    pub solver: Solver,
+    pub opt_in: OptIn,
+}
+
+impl Choice {
+    fn arguments(&self) -> Vec<String> {
+        let mut args = vec!["--solver".to_owned(), self.solver.flag().to_owned()];
+        for key in &self.opt_in.keys {
+            args.extend(["--allow-unqualified-feature".to_owned(), key.clone()]);
+        }
+        if self.opt_in.ruleset {
+            args.push("--allow-unqualified-ruleset".into());
+        }
+        args
+    }
+}
+
+/// The engine's answer to "can you run this plan?".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assessment {
+    pub supported: bool,
+    pub features: Vec<Feature>,
+    /// The permission with which a refused plan would run.
+    pub opt_in: Option<OptIn>,
+    /// Outputs the plan asks for that a run would leave out.
+    pub omitted: Vec<String>,
+}
+
+impl Assessment {
+    /// Whether the plan is 1D finite difference only. The engine has one solver for those, and
+    /// the choice of linear solver changes nothing.
+    pub fn one_solver_only(&self) -> bool {
+        let has = |f: &Feature| f.key == "plan.1d_finite_difference";
+        self.features.iter().any(has) && !self.features.iter().any(|f| f.key.contains("2d"))
+    }
+
+    pub fn refusals(&self) -> impl Iterator<Item = &Feature> {
+        self.features.iter().filter(|f| f.support == "refused")
+    }
+}
+
+/// The engine's linear solvers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Solver {
+    #[default]
+    Mkl,
+    Faer,
+    Amg,
+    GpuAmg,
+    GpuAmgVram,
+}
+
+impl Solver {
+    pub const ALL: [Self; 5] = [
+        Self::Mkl,
+        Self::Faer,
+        Self::Amg,
+        Self::GpuAmg,
+        Self::GpuAmgVram,
+    ];
+
+    /// The `--solver` value.
+    pub fn flag(self) -> &'static str {
+        match self {
+            Self::Mkl => "mkl",
+            Self::Faer => "faer",
+            Self::Amg => "amg",
+            Self::GpuAmg => "gpu-amg",
+            Self::GpuAmgVram => "gpu-amg-vram",
+        }
+    }
+
+    pub fn from_flag(flag: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.flag() == flag)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mkl => "oneMKL PARDISO",
+            Self::Faer => "faer",
+            Self::Amg => "AMG on the CPU",
+            Self::GpuAmg => "AMG on the GPU",
+            Self::GpuAmgVram => "Whole 2D solve on the GPU",
+        }
+    }
+
+    /// What is true of the solver in every engine version.
+    fn known(self) -> SolverInfo {
+        let gpu = matches!(self, Self::GpuAmg | Self::GpuAmgVram);
+        let amg = gpu || self == Self::Amg;
+        SolverInfo {
+            experimental: amg,
+            two_d_only: amg,
+            needs_gpu_plugin: gpu,
+            ..SolverInfo::default()
+        }
+    }
+}
+
+const PROGRESS_SCHEMA: &str = "fast-unsteady-progress/v1";
+
+/// How far a run is.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct Progress {
+    pub sim_hours: f64,
+    pub total_hours: f64,
+}
+
+impl Progress {
+    /// `None` for a line that is ordinary log text.
+    fn parse(line: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(line).ok()?;
+        (value["schema"] == PROGRESS_SCHEMA).then_some(())?;
+        serde_json::from_value(value).ok()
+    }
+
+    /// 0 to 1.
+    pub fn fraction(&self) -> f64 {
+        if self.total_hours > 0.0 {
+            (self.sim_hours / self.total_hours).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Something a running engine said.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Line(String),
+    Progress(Progress),
+}
+
+#[derive(Debug, Clone)]
+pub struct Request {
+    pub engine: Engine,
+    /// The plan HDF to read.
+    pub input: PathBuf,
+    /// Folder the run's own new folder is made in.
+    pub runs_dir: PathBuf,
+    /// `p04`
+    pub plan: String,
+    pub choice: Choice,
+    pub threads: usize,
+    /// Whether this engine takes `--progress` ([`Description::progress`]).
+    pub progress: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Written,
+    Refused,
+    Failed,
+    Cancelled,
+}
+
+/// What a run did, kept as `run.json` in its folder.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Record {
+    pub schema: String,
+    pub status: Status,
+    pub plan: String,
+    pub engine: PathBuf,
+    pub input: PathBuf,
+    pub arguments: Vec<String>,
+    pub started_unix: u64,
+    pub wall_seconds: f64,
+    pub exit_code: Option<i32>,
+    /// The results HDF, for a run that wrote one.
+    pub output: Option<PathBuf>,
+    /// Outputs the plan asks for that this run left out.
+    #[serde(default)]
+    pub omitted: Vec<String>,
+    /// Why there is no output.
+    pub message: Option<String>,
+    /// The engine's own JSON report, unchanged.
+    pub report: Value,
+    #[serde(skip)]
+    pub folder: PathBuf,
+}
+
+impl Record {
+    /// The solver that ran, by the engine's own account.
+    pub fn solver(&self) -> Option<&str> {
+        self.report["engine_report"]["solver"].as_str()
+    }
+
+    /// The solver the run was asked to use.
+    pub fn asked(&self) -> Option<&str> {
+        let at = self.arguments.iter().position(|a| a == "--solver")?;
+        self.arguments.get(at + 1).map(String::as_str)
+    }
+
+    /// The solver to show: the one that ran, and the one asked for when that is another. The
+    /// engine's 1D finite-difference solver is its own, and small systems of a GPU solver are
+    /// solved on the CPU.
+    pub fn solver_text(&self) -> Option<String> {
+        let ran = self.solver()?;
+        Some(match self.asked() {
+            Some(asked) if asked != ran => format!("{ran}, asked for {asked}"),
+            _ => ran.to_owned(),
+        })
+    }
+
+    /// Seconds spent computing.
+    pub fn compute_seconds(&self) -> Option<f64> {
+        self.report["engine_report"]["run_s"].as_f64()
+    }
+
+    /// The engine's grade of this kind of run against HEC-RAS (`L1` is bitwise, `L2` within
+    /// engineering limits). It is a grade of the route, not a check of this model.
+    pub fn accuracy_tier(&self) -> Option<&str> {
+        self.report["engine_report"]["accuracy_tier"].as_str()
+    }
+
+    /// Unqualified features the run used.
+    pub fn unqualified(&self) -> Vec<String> {
+        strings(&self.report["unqualified_features_used"])
+    }
+}
+
+const SCHEMA: &str = "ras-fast-gui-run/v1";
+
+/// A new folder for one run: never an existing one, so no earlier result is replaced.
+fn new_folder(req: &Request, unix: u64) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(&req.runs_dir)
+        .map_err(|e| format!("could not create {}: {e}", req.runs_dir.display()))?;
+    for n in 0..1000 {
+        let suffix = if n == 0 {
+            String::new()
+        } else {
+            format!("-{n}")
+        };
+        let dir = req
+            .runs_dir
+            .join(format!("{}-{}{suffix}", req.plan, stamp(unix)));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("could not create {}: {e}", dir.display())),
+        }
+    }
+    Err(format!(
+        "too many runs in one second in {}",
+        req.runs_dir.display()
+    ))
+}
+
+/// `20261225T143005Z`, by Howard Hinnant's days-to-civil algorithm.
+fn stamp(unix: u64) -> String {
+    let (days, s) = (unix / 86_400, unix % 86_400);
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z",
+        s / 3600,
+        s % 3600 / 60,
+        s % 60
+    )
+}
+
+/// `<project>.p##.hdf`, the name HEC-RAS and RAS Commander expect.
+fn output_name(input: &Path) -> String {
+    let name = input
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match name.to_ascii_lowercase().strip_suffix(".tmp.hdf") {
+        Some(stem) => format!("{}.hdf", &name[..stem.len()]),
+        None => name,
+    }
+}
+
+fn failure_text(report: &Value, stderr: &str, code: Option<i32>) -> String {
+    // An invalid bundle's report lists its checks; the failed ones say what is wrong.
+    let checks: Vec<String> = report["validation"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["ok"] == json!(false))
+        .map(|c| {
+            format!(
+                "{}: {}",
+                c["item"].as_str().unwrap_or("?"),
+                c["detail"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    if !checks.is_empty() {
+        return checks.join("\n");
+    }
+    if !report["error"].is_null() {
+        return report["error"].to_string();
+    }
+    let text = stderr.trim();
+    if text.is_empty() {
+        match code {
+            // STATUS_DLL_NOT_FOUND.
+            Some(c) if c as u32 == 0xC000_0135 => "Windows could not start the engine because a \
+                library it needs was not found. A oneMKL build needs the folder that holds \
+                mkl_rt.3.dll: choose it under Engine files."
+                .into(),
+            Some(c) => format!("the engine stopped with exit code {c} and no message"),
+            None => "the engine was stopped by the system".into(),
+        }
+    } else {
+        text.lines().take(12).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// The unfinished results and what the engine put beside them (`results.partial.*`).
+fn partial_files(folder: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            name == PARTIAL || name.starts_with(&format!("{PARTIAL}."))
+        })
+        .collect()
+}
+
+/// Gives the finished results, and the files the engine put beside them, their lasting names. The
+/// results come last: once they have their name, all is in place.
+fn name_results(folder: &Path, partial: &Path, output: &Path) -> std::io::Result<()> {
+    let name = output.file_name().unwrap_or_default().to_string_lossy();
+    for file in partial_files(folder) {
+        let old = file.file_name().unwrap_or_default().to_string_lossy();
+        if let Some(rest) = old.strip_prefix(PARTIAL).filter(|rest| !rest.is_empty()) {
+            std::fs::rename(&file, folder.join(format!("{name}{rest}")))?;
+        }
+    }
+    std::fs::rename(partial, output)
+}
+
+const PARTIAL: &str = "results.partial";
+
+/// Runs a plan to its end, or until `cancel` is set. `event` gets each line the engine logs, and its
+/// progress.
+///
+/// The engine writes to a `.partial` file that is renamed only after it reports success, so a
+/// results HDF in a run folder is always complete.
+pub fn run(
+    req: &Request,
+    cancel: &AtomicBool,
+    event: impl Fn(Event) + Send + 'static,
+) -> Result<Record, String> {
+    let started = Instant::now();
+    let unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let folder = new_folder(req, unix)?;
+    let output = folder.join(output_name(&req.input));
+    let partial = folder.join(PARTIAL);
+    let mut arguments = vec![
+        "solve".to_owned(),
+        req.input.display().to_string(),
+        "--out".into(),
+        partial.display().to_string(),
+        "--threads".into(),
+        req.threads.max(1).to_string(),
+    ];
+    arguments.extend(req.choice.arguments());
+    if req.progress {
+        arguments.push("--progress".into());
+    }
+    let mut child = req
+        .engine
+        .command()
+        .args(&arguments)
+        .spawn()
+        .map_err(|e| format!("could not start {}: {e}", req.engine.exe.display()))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    // Both pipes are drained while the engine runs: a full one would stop it.
+    let report = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut s) = stdout {
+            let _ = s.read_to_end(&mut bytes);
+        }
+        bytes
+    });
+    let log = std::thread::spawn(move || {
+        let mut all = String::new();
+        if let Some(s) = stderr {
+            let mut reader = BufReader::new(s);
+            let mut bytes = Vec::new();
+            while reader.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
+                let text = String::from_utf8_lossy(&bytes).trim_end().to_owned();
+                bytes.clear();
+                if let Some(progress) = Progress::parse(&text) {
+                    event(Event::Progress(progress));
+                    continue;
+                }
+                all.push_str(&text);
+                all.push('\n');
+                event(Event::Line(text));
+            }
+        }
+        all
+    });
+    let mut cancelled = false;
+    let status = loop {
+        if !cancelled && cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            let _ = child.kill();
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => {
+                let _ = child.kill();
+                return Err(format!("lost track of the engine: {e}"));
+            }
+        }
+    };
+    let report: Value =
+        serde_json::from_slice(&report.join().unwrap_or_default()).unwrap_or(Value::Null);
+    let log = log.join().unwrap_or_default();
+
+    let finished = matches!(status.code(), Some(0 | WITH_OMISSIONS));
+    let written = finished && report["verdict"] == "written" && partial.is_file();
+    let (state, message) = if written {
+        match name_results(&folder, &partial, &output) {
+            Ok(()) => (Status::Written, None),
+            Err(e) => (
+                Status::Failed,
+                Some(format!("could not name the results file: {e}")),
+            ),
+        }
+    } else if cancelled {
+        (Status::Cancelled, Some("cancelled".into()))
+    } else if report["verdict"] == "refused" {
+        let keys: Vec<String> = report["refusals"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|f| {
+                format!(
+                    "{}: {}",
+                    f["key"].as_str().unwrap_or("?"),
+                    f["detail"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        (Status::Refused, Some(keys.join("\n")))
+    } else {
+        (
+            Status::Failed,
+            Some(failure_text(&report, &log, status.code())),
+        )
+    };
+    if state != Status::Written {
+        // Ours, unfinished, and in a folder made for this run.
+        for file in partial_files(&folder) {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+    let record = Record {
+        schema: SCHEMA.into(),
+        status: state,
+        plan: req.plan.clone(),
+        engine: req.engine.exe.clone(),
+        input: req.input.clone(),
+        arguments,
+        started_unix: unix,
+        wall_seconds: started.elapsed().as_secs_f64(),
+        exit_code: status.code(),
+        output: (state == Status::Written).then_some(output),
+        omitted: omissions(&report),
+        message,
+        report,
+        folder: folder.clone(),
+    };
+    let text = serde_json::to_string_pretty(&record).map_err(|e| e.to_string())?;
+    std::fs::write(folder.join("run.json"), text)
+        .and_then(|()| std::fs::write(folder.join("engine.log"), log))
+        .map_err(|e| format!("the run ended, but its record could not be saved: {e}"))?;
+    Ok(record)
+}
+
+/// The runs recorded for a project, newest first. Folders without a readable record are left out.
+pub fn history(runs_dir: &Path) -> Vec<Record> {
+    let mut runs: Vec<Record> = std::fs::read_dir(runs_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let folder = entry.path();
+            let text = std::fs::read_to_string(folder.join("run.json")).ok()?;
+            let mut record: Record = serde_json::from_str(&text).ok()?;
+            // The project may have moved since: the output is in this folder.
+            record.output = record
+                .output
+                .and_then(|p| Some(folder.join(p.file_name()?)))
+                .filter(|p| p.is_file());
+            record.folder = folder;
+            Some(record)
+        })
+        .collect();
+    runs.sort_by(|a, b| b.folder.cmp(&a.folder));
+    runs.sort_by_key(|r| std::cmp::Reverse(r.started_unix));
+    runs
+}
+
+/// A run on its own thread.
+pub struct Running {
+    cancel: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    events: Receiver<Event>,
+    done: Receiver<Result<Record, String>>,
+    pub plan: String,
+    pub solver: Solver,
+    pub started: Instant,
+}
+
+impl Running {
+    /// Starts a run; `wake` is called when there is something new to show.
+    pub fn start(req: Request, wake: impl Fn() + Clone + Send + 'static) -> Self {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (event_tx, events) = channel();
+        let (done_tx, done) = channel();
+        let plan = req.plan.clone();
+        let solver = req.choice.solver;
+        let flag = cancel.clone();
+        let thread = std::thread::spawn(move || {
+            let on_line = wake.clone();
+            let result = run(&req, &flag, move |l| {
+                let _ = event_tx.send(l);
+                on_line();
+            });
+            let _ = done_tx.send(result);
+            wake();
+        });
+        Self {
+            cancel,
+            thread: Some(thread),
+            events,
+            done,
+            plan,
+            solver,
+            started: Instant::now(),
+        }
+    }
+
+    pub fn new_events(&self) -> Vec<Event> {
+        self.events.try_iter().collect()
+    }
+
+    pub fn finished(&self) -> Option<Result<Record, String>> {
+        self.done.try_recv().ok()
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Closing the window must not leave a solver running unseen.
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.cancel();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_lines_are_told_from_log_lines() {
+        let line = r#"{"schema":"fast-unsteady-progress/v1","sim_hours":3,"total_hours":6,"steps":90,"step_seconds":120,"wall_seconds":1.5,"done":false}"#;
+        assert_eq!(Progress::parse(line).unwrap().fraction(), 0.5);
+        assert_eq!(Progress::parse("[progress] loop start"), None);
+        assert_eq!(Progress::parse(r#"{"schema":"other"}"#), None);
+    }
+
+    #[test]
+    fn a_run_shows_the_solver_that_ran() {
+        let record = |ran: &str| Record {
+            schema: String::new(),
+            status: Status::Written,
+            plan: String::new(),
+            engine: PathBuf::new(),
+            input: PathBuf::new(),
+            arguments: ["solve", "x", "--solver", "gpu-amg"].map(Into::into).into(),
+            started_unix: 0,
+            wall_seconds: 0.0,
+            exit_code: Some(0),
+            output: None,
+            omitted: Vec::new(),
+            message: None,
+            report: json!({"engine_report": {"solver": ran}}),
+            folder: PathBuf::new(),
+        };
+        let text = |ran| record(ran).solver_text().unwrap();
+        assert_eq!(text("gpu-amg"), "gpu-amg");
+        assert_eq!(text("amg"), "amg, asked for gpu-amg");
+    }
+
+    #[test]
+    fn an_opt_in_covers_what_it_grants() {
+        let need = OptIn {
+            keys: vec!["a".into()],
+            ruleset: false,
+        };
+        let mut have = OptIn::default();
+        assert!(!have.covers(&need) && need.covers(&have));
+        have.add(&need);
+        have.add(&need);
+        assert_eq!(have, need);
+    }
+
+    #[test]
+    fn stamps_are_utc_calendar_times() {
+        assert_eq!(stamp(0), "19700101T000000Z");
+        assert_eq!(stamp(951_782_400), "20000229T000000Z");
+        assert_eq!(stamp(1_798_209_005), "20261225T143005Z");
+    }
+
+    #[test]
+    fn output_takes_the_native_results_name() {
+        assert_eq!(output_name(Path::new("a/M.p03.tmp.hdf")), "M.p03.hdf");
+        assert_eq!(output_name(Path::new("a/M.p03.TMP.HDF")), "M.p03.hdf");
+        assert_eq!(output_name(Path::new("a/M.p03.hdf")), "M.p03.hdf");
+    }
+}
