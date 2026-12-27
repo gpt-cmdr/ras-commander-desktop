@@ -466,3 +466,54 @@ fn a_refused_plan_runs_only_with_a_permission_and_can_be_inspected() {
     wait_for_map(&mut h);
     picture(&mut h, "refused-map");
 }
+
+#[test]
+fn switching_projects_discards_the_previous_map_override_and_log() {
+    let mut app = App::new(Settings::default());
+    app.crs = "EPSG:2965".into();
+    app.log.push("previous run".into());
+    let path = Path::new("other.prj");
+    let project = Project {
+        path: path.into(),
+        title: "Other".into(),
+        units: "SI",
+        plans: vec![],
+        notes: vec![],
+    };
+    app.opened(path, Ok((project, vec![])), &egui::Context::default());
+    assert!(app.crs.is_empty());
+    assert!(app.log.is_empty());
+}
+
+#[test]
+fn projects_sharing_a_folder_do_not_share_plan_results() {
+    let mut app = App::new(Settings::default());
+    let path = Path::new("model.a.prj");
+    let project = Project {
+        path: path.into(),
+        title: "A".into(),
+        units: "SI",
+        plans: vec![],
+        notes: vec![],
+    };
+    let record = |input: &str| {
+        serde_json::from_value(serde_json::json!({
+            "schema": "test", "plan": "p01", "input": input, "engine": "engine",
+            "status": "written", "arguments": [], "started_unix": 1,
+            "wall_seconds": 1.0, "report": {}
+        }))
+        .unwrap()
+    };
+    let runs = vec![
+        record("old/model.b.p01.hdf"),
+        record("old/model.a.p01.tmp.hdf"),
+        record("old/model.a.p01.hdf"),
+    ];
+    app.opened(path, Ok((project, runs)), &egui::Context::default());
+    assert_eq!(app.runs.len(), 2);
+    assert!(
+        app.runs
+            .iter()
+            .all(|r| r.input.to_string_lossy().contains("model.a."))
+    );
+}
