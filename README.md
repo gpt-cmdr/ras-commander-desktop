@@ -12,8 +12,8 @@ HEC-RAS project, inspect its plans, run them with the Rust engine, and look at t
 
 - **Plan**: plan, geometry and flow files, simulation window and intervals; which HDF the engine
   would read; and whether text files were edited after that HDF was written.
-- **Solvers**: the engine's own answer for this plan from each of its solvers: runs, or refuses and
-  why. Where the engine offers an explicit permission for a feature it has not qualified, **Allow**
+- **Solvers**: the engine's own answer for this plan from each of its solvers: runs, or what blocks it.
+  Where the engine offers an explicit permission for a feature it has not qualified, **Allow**
   passes it on; the run is then marked unqualified.
 - **Runs**: runs the plan with one solver, or with every solver that accepts it, one after another;
   shows progress and the log, cancels, and lists earlier runs with the solver that actually ran.
@@ -22,6 +22,7 @@ HEC-RAS project, inspect its plans, run them with the Rust engine, and look at t
   from another run.
 - **Map**: mesh cells coloured by maximum depth, cross sections, river centerlines and boundary
   condition lines, drawn by an embedded [RustGIS](https://github.com/opengeos/RustGIS) map.
+  The scale bar is in feet for US customary models.
 
 ## Solvers
 

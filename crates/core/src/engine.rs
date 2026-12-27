@@ -134,9 +134,12 @@ impl Engine {
             keys: strings(&hint["keys"]),
             ruleset: hint["allow_unqualified_ruleset"] == true,
         });
+        let (blocking, cleared_too) = blockers(&features, hint);
         Ok(Assessment {
             supported,
             features,
+            blocking,
+            cleared_too,
             opt_in,
             omitted: omissions(&report),
         })
@@ -158,6 +161,7 @@ impl Engine {
             };
             let mut answer = self.assess(input, &choice(opt_ins))?;
             if !answer.supported && answer.opt_in.is_none() {
+                let mut beyond = None;
                 for key in &description.solver(solver).opt_in_keys {
                     if opt_ins.keys.contains(key) {
                         continue;
@@ -173,8 +177,17 @@ impl Engine {
                     if let Some(mut more) = more {
                         more.keys.insert(0, key.clone());
                         answer.opt_in = Some(more);
+                        answer.blocking.extend(tried.blocking);
+                        answer.cleared_too = tried.cleared_too;
+                        beyond = None;
                         break;
                     }
+                    beyond = Some((tried.blocking, tried.cleared_too));
+                }
+                // Asking for the solver's own key would not help: what is behind it is the reason.
+                if let Some((blocking, cleared_too)) = beyond {
+                    answer.blocking = blocking;
+                    answer.cleared_too = cleared_too;
                 }
             }
             Ok(answer)
@@ -389,6 +402,11 @@ impl Choice {
 pub struct Assessment {
     pub supported: bool,
     pub features: Vec<Feature>,
+    /// What stops the plan: with a permission in `opt_in`, what that permission is for; without
+    /// one, what no permission lifts.
+    pub blocking: Vec<Feature>,
+    /// Also refused, but only because of what is in `blocking`: the same permission clears them.
+    pub cleared_too: Vec<Feature>,
     /// The permission with which a refused plan would run.
     pub opt_in: Option<OptIn>,
     /// Outputs the plan asks for that a run would leave out.
@@ -402,10 +420,36 @@ impl Assessment {
         let has = |f: &Feature| f.key == "plan.1d_finite_difference";
         self.features.iter().any(has) && !self.features.iter().any(|f| f.key.contains("2d"))
     }
+}
 
-    pub fn refusals(&self) -> impl Iterator<Item = &Feature> {
-        self.features.iter().filter(|f| f.support == "refused")
+/// Splits the refused features into what blocks the plan and what is refused only along with it,
+/// from the engine's own trial of its permissions (`hint`). Without that trial all of them block.
+fn blockers(features: &[Feature], hint: &Value) -> (Vec<Feature>, Vec<Feature>) {
+    let refused: Vec<Feature> = features
+        .iter()
+        .filter(|f| f.support == "refused")
+        .cloned()
+        .collect();
+    if hint["verdict_with_keys"] != "supported" {
+        // Left over with every permission given. The others would not be enough.
+        let left = serde_json::from_value::<Vec<Feature>>(hint["remaining_refusals"].clone())
+            .unwrap_or_default();
+        return if left.is_empty() {
+            (refused, Vec::new())
+        } else {
+            (left, Vec::new())
+        };
     }
+    // A feature goes along with others when every permission it needs is named after one of them.
+    let along = |f: &Feature| {
+        let needs = strings(&hint["admits"][&f.key]);
+        !needs.is_empty()
+            && needs
+                .iter()
+                .all(|k| *k != f.key && refused.iter().any(|r| r.key == *k))
+    };
+    let (cleared_too, blocking) = refused.iter().cloned().partition(along);
+    (blocking, cleared_too)
 }
 
 /// The engine's linear solvers.
@@ -976,6 +1020,42 @@ mod tests {
         let text = |ran| record(ran).solver_text().unwrap();
         assert_eq!(text("gpu-amg"), "gpu-amg");
         assert_eq!(text("amg"), "amg, asked for gpu-amg");
+    }
+
+    #[test]
+    fn only_what_blocks_a_plan_is_named_as_blocking() {
+        let feature = |key: &str, support: &str| Feature {
+            key: key.into(),
+            detail: String::new(),
+            support: support.into(),
+        };
+        let features = [
+            feature("plan.breach", "refused"),
+            feature("geometry.structures", "refused"),
+            feature("geometry.cross_sections", "supported"),
+            feature("bc.odd", "refused"),
+        ];
+        let keys = |hint: Value| {
+            let (a, b) = blockers(&features, &hint);
+            let names = |v: Vec<Feature>| v.into_iter().map(|f| f.key).collect::<Vec<_>>();
+            (names(a), names(b))
+        };
+        let of = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        // `bc.odd` needs a permission no refused feature is named after, so it is not hidden.
+        let hint = json!({"verdict_with_keys": "supported", "admits": {
+            "plan.breach": ["plan.breach"], "geometry.structures": ["plan.breach"],
+            "bc.odd": ["other.key"]}});
+        assert_eq!(
+            keys(hint),
+            (of(&["plan.breach", "bc.odd"]), of(&["geometry.structures"]))
+        );
+        // No permission is enough: what is left with all of them given is the reason.
+        let hint = json!({"verdict_with_keys": "refused",
+            "remaining_refusals": [{"key": "solver.route", "detail": "use mkl"}]});
+        assert_eq!(keys(hint), (of(&["solver.route"]), of(&[])));
+        // The engine tried nothing: nothing is left out.
+        let all = of(&["plan.breach", "geometry.structures", "bc.odd"]);
+        assert_eq!(keys(Value::Null), (all, of(&[])));
     }
 
     #[test]

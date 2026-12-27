@@ -43,6 +43,12 @@ fn main() {
             );
             std::process::exit(3);
         }
+        if has("gpu-amg-vram") && mode == "route" {
+            println!(
+                r#"{{"features":[{{"key":"solver.route","detail":"use mkl","support":"refused"}}]}}"#
+            );
+            std::process::exit(3);
+        }
         let support = if refused { "refused" } else { "supported" };
         let hint = if mode == "breach" && refused {
             r#""opt_in":{"keys":["plan.breach"],"verdict_with_keys":"supported"},"#

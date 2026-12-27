@@ -9,7 +9,8 @@ A person is watching this window. The tools act on the project they have open; t
 another one.
 
 1. `project_state` first. It lists the plans and, for the selected plan, each solver's answer:
-   `can_run`, or `refuses` with the reasons and, when a permission would admit the plan, `needs`.
+   `can_run`, or `refuses` with what blocks the plan and, when a permission would admit it, `needs`.
+   Without `needs`, no permission makes that solver run the plan.
    While `checking` is true, ask again after a second.
 2. `select_plan` to look at another plan, then `project_state` again.
 3. `start_run` asks the person for approval. It returns at once. Follow `run_status` every few seconds:
