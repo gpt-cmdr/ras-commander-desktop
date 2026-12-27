@@ -3,7 +3,7 @@
 //! Its calls end in the same functions as the buttons. A run it asks for starts only when the user
 //! allows it in the window, and every call is shown and logged.
 
-use super::{App, BAD, GOOD, Key, WARN};
+use super::{App, Key, bad, good, warn};
 use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::engine::{Assessment, OptIn, Record, Solver, Status};
@@ -414,7 +414,7 @@ impl App {
             ));
             if !ask.key.1.is_empty() {
                 ui.colored_label(
-                    WARN,
+                    warn(ui),
                     format!(
                         "It also asks to allow {}, not qualified against HEC-RAS. The results \
                          would be for testing only.",
@@ -430,13 +430,13 @@ impl App {
                     });
                 }
                 Some(Err(e)) => {
-                    ui.colored_label(BAD, e);
+                    ui.colored_label(bad(ui), e);
                 }
                 Some(Ok(a)) if a.supported => {
-                    ui.colored_label(GOOD, "The engine can run this plan.");
+                    ui.colored_label(good(ui), "The engine can run this plan.");
                 }
                 Some(Ok(a)) => {
-                    ui.colored_label(BAD, "The engine refuses this plan:");
+                    ui.colored_label(bad(ui), "The engine refuses this plan:");
                     for r in refusals(a) {
                         ui.label(r);
                     }
@@ -522,7 +522,7 @@ impl App {
                         let time = format!("{:02}:{:02}:{:02}Z", s / 3600, s % 3600 / 60, s % 60);
                         ui.label(RichText::new(time).monospace());
                         ui.label(&e.what);
-                        ui.colored_label(if e.ok { GOOD } else { WARN }, &e.outcome);
+                        ui.colored_label(if e.ok { good(ui) } else { warn(ui) }, &e.outcome);
                     });
                 }
             });
