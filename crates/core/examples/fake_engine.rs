@@ -37,13 +37,18 @@ fn main() {
     let mode = mode.trim();
     let refused = mode == "refuse" || (mode == "breach" && !has("plan.breach"));
     if args[0] == "capabilities" {
-        if has("gpu-amg-vram") && !has("solver.gpu_swe") {
+        let own_key = if mode == "route, first key" {
+            "solver.gpu_dw_vram"
+        } else {
+            "solver.gpu_swe"
+        };
+        if has("gpu-amg-vram") && !has(own_key) {
             println!(
                 r#"{{"refusals":[{{"key":"solver.vram","detail":"needs a key","support":"refused"}}]}}"#
             );
             std::process::exit(3);
         }
-        if has("gpu-amg-vram") && mode == "route" {
+        if has("gpu-amg-vram") && mode.starts_with("route") {
             println!(
                 r#"{{"features":[{{"key":"solver.route","detail":"use mkl","support":"refused"}}]}}"#
             );

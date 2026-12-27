@@ -161,13 +161,17 @@ impl Engine {
             };
             let mut answer = self.assess(input, &choice(opt_ins))?;
             if !answer.supported && answer.opt_in.is_none() {
+                let mut own = description.solver(solver).opt_in_keys;
+                own.retain(|key| !opt_ins.keys.contains(key));
+                // Each key alone, then all of them, so what is left does not depend on their order.
+                let mut trials: Vec<_> = own.iter().map(|key| vec![key.clone()]).collect();
+                if own.len() > 1 {
+                    trials.push(own);
+                }
                 let mut beyond = None;
-                for key in &description.solver(solver).opt_in_keys {
-                    if opt_ins.keys.contains(key) {
-                        continue;
-                    }
+                for trial in trials {
                     let mut keys = opt_ins.clone();
-                    keys.keys.push(key.clone());
+                    keys.keys.extend_from_slice(&trial);
                     let tried = self.assess(input, &choice(&keys))?;
                     let more = if tried.supported {
                         Some(OptIn::default())
@@ -175,7 +179,7 @@ impl Engine {
                         tried.opt_in
                     };
                     if let Some(mut more) = more {
-                        more.keys.insert(0, key.clone());
+                        more.keys.splice(0..0, trial);
                         answer.opt_in = Some(more);
                         answer.blocking.extend(tried.blocking);
                         answer.cleared_too = tried.cleared_too;

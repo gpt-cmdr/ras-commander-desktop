@@ -161,16 +161,19 @@ fn every_solver_in_the_build_gets_its_own_answer() {
 
 #[test]
 fn a_solver_no_permission_can_help_says_why() {
-    let req = request("route", "route");
-    let d = req.engine.describe().unwrap();
-    let answers = req.engine.assess_all(&req.input, &d, &OptIn::default());
-    let (solver, answer) = answers.into_iter().last().unwrap();
-    assert_eq!(solver, Solver::GpuAmgVram);
-    let a = answer.unwrap();
-    assert!(!a.supported && a.opt_in.is_none());
-    // Not "needs a key": the key would not make it run.
-    let keys: Vec<_> = a.blocking.iter().map(|f| f.key.as_str()).collect();
-    assert_eq!(keys, ["solver.route"]);
+    // Whichever of the solver's two keys gets past its own check, the reason is the same.
+    for mode in ["route", "route, first key"] {
+        let req = request("route", mode);
+        let d = req.engine.describe().unwrap();
+        let answers = req.engine.assess_all(&req.input, &d, &OptIn::default());
+        let (solver, answer) = answers.into_iter().last().unwrap();
+        assert_eq!(solver, Solver::GpuAmgVram);
+        let a = answer.unwrap();
+        assert!(!a.supported && a.opt_in.is_none(), "{mode}");
+        // Not "needs a key": the key would not make it run.
+        let keys: Vec<_> = a.blocking.iter().map(|f| f.key.as_str()).collect();
+        assert_eq!(keys, ["solver.route"], "{mode}");
+    }
 }
 
 #[test]
