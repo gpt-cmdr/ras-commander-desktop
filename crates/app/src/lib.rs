@@ -409,7 +409,8 @@ impl App {
         if let Some((path, Job::Ready(result))) =
             self.map_job.take_if(|(_, j)| matches!(j, Job::Ready(_)))
         {
-            let shown = result.and_then(|l| self.map.show(path, l, &self.crs));
+            let unit = self.project.as_ref().map_or("", |p| p.length_unit());
+            let shown = result.and_then(|l| self.map.show(path, l, &self.crs, unit));
             self.error = shown.err();
             self.map_changed();
         }
@@ -853,7 +854,7 @@ impl App {
                                     ui.colored_label(WARN, text);
                                 }
                                 None => {
-                                    ui.colored_label(BAD, "Refuses this plan");
+                                    ui.colored_label(BAD, "Cannot run this plan");
                                 }
                             },
                         }
@@ -899,9 +900,23 @@ impl App {
             }
             Some(Ok(a)) => {
                 if !a.supported {
-                    ui.colored_label(BAD, "The engine refuses this plan with this solver:");
-                    for f in a.refusals() {
+                    ui.colored_label(
+                        BAD,
+                        if a.opt_in.is_some() {
+                            "This solver needs your permission to run this plan, because of:"
+                        } else {
+                            "This solver cannot run this plan, because of:"
+                        },
+                    );
+                    for f in &a.blocking {
                         ui.label(format!("• {} ({})", f.detail, f.key));
+                    }
+                    if !a.cleared_too.is_empty() {
+                        let keys: Vec<_> = a.cleared_too.iter().map(|f| f.key.as_str()).collect();
+                        ui.small(format!(
+                            "The same permission also clears: {}.",
+                            keys.join(", ")
+                        ));
                     }
                 }
                 if let Some(need) = &a.opt_in {

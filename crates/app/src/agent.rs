@@ -98,7 +98,8 @@ fn permission(names: &[String]) -> OptIn {
 }
 
 fn refusals(a: &Assessment) -> Vec<String> {
-    a.refusals()
+    a.blocking
+        .iter()
         .map(|f| format!("{}: {}", f.key, f.detail))
         .collect()
 }
@@ -321,6 +322,8 @@ impl App {
                     "solver": solver.flag(),
                     "can_run": a.supported,
                     "refuses": refusals(a),
+                    "cleared_by_same_permission":
+                        a.cleared_too.iter().map(|f| &f.key).collect::<Vec<_>>(),
                     "needs": a.opt_in.as_ref().map(permission_names),
                     "omitted_outputs": a.omitted,
                 }),

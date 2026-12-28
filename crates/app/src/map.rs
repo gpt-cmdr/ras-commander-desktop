@@ -12,6 +12,7 @@ use std::path::PathBuf;
 const STREETS: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 /// RustGIS's name for a drawing in its own coordinates.
 const LOCAL: &str = "ENGINEERING";
+const METRES_PER_FOOT: f64 = 0.3048;
 const STREETS_NAME: &str = "OpenStreetMap";
 
 /// Colour, lower bound and upper bound.
@@ -66,7 +67,14 @@ impl Map {
 
     /// Replaces the map's layers. `crs` is used when the file states none. With neither, the
     /// layers are drawn as a drawing without a place on the ground: a position is never guessed.
-    pub fn show(&mut self, file: PathBuf, layers: Layers, crs: &str) -> Result<(), String> {
+    /// `unit` is the model's length unit, which the scale bar uses.
+    pub fn show(
+        &mut self,
+        file: PathBuf,
+        mut layers: Layers,
+        crs: &str,
+        unit: &str,
+    ) -> Result<(), String> {
         let stated = layers
             .crs
             .clone()
@@ -75,14 +83,22 @@ impl Map {
         let crs = stated.unwrap_or_else(|| LOCAL.into());
         self.run("project.new", json!({}))?;
         self.shown = None;
+        self.gis.ui.measurement_imperial = unit == "ft";
+        if !self.placed && unit == "ft" {
+            // RustGIS takes a drawing's own coordinates as metres.
+            layers.scale(METRES_PER_FOOT);
+        }
         self.notes = layers.notes;
         if !self.placed {
-            self.notes.push(
+            let scale = match unit {
+                "ft" | "m" => "",
+                _ => " and the scale bar's units are not meaningful",
+            };
+            self.notes.push(format!(
                 "This file does not say which coordinate system it uses, so it is drawn without \
-                 a real position and the scale bar's units are not meaningful. If you know the \
-                 system, enter its EPSG code and press Apply."
-                    .into(),
-            );
+                 a real position{scale}. If you know the system, enter its EPSG code and press \
+                 Apply."
+            ));
         }
         self.streets = false;
         for layer in &layers.layers {
@@ -207,6 +223,11 @@ impl Map {
             .iter()
             .flat_map(|m| m.layers.iter().map(|l| l.name.clone()))
             .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scale_bar_in_feet(&self) -> bool {
+        self.gis.ui.measurement_imperial
     }
 
     /// West, south, east and north of every layer, in degrees.

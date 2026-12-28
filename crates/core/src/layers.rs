@@ -42,6 +42,30 @@ pub struct Layers {
     pub notes: Vec<String>,
 }
 
+impl Layers {
+    /// Multiplies every coordinate by `factor`.
+    pub fn scale(&mut self, factor: f64) {
+        for layer in &mut self.layers {
+            let mut csv = String::with_capacity(layer.csv.len());
+            for line in layer.csv.split_inclusive('\n') {
+                // The WKT is the last column and the only text after the last `,"`.
+                let (attributes, wkt) = line.split_at(line.rfind(",\"").unwrap_or(line.len()));
+                csv.push_str(attributes);
+                for word in wkt.split_inclusive([' ', ',', '(', ')', '"']) {
+                    let number = word.trim_end_matches([' ', ',', '(', ')', '"']);
+                    match number.parse::<f64>() {
+                        Ok(v) => {
+                            let _ = write!(csv, "{}{}", v * factor, &word[number.len()..]);
+                        }
+                        Err(_) => csv.push_str(word),
+                    }
+                }
+            }
+            layer.csv = csv;
+        }
+    }
+}
+
 fn coordinates(out: &mut String, points: impl Iterator<Item = [f64; 2]>) {
     for (i, [x, y]) in points.enumerate() {
         let comma = if i == 0 { "" } else { ", " };
@@ -255,4 +279,26 @@ pub fn read(path: &Path) -> Result<Layers, String> {
     }
     out.layers.retain(|l| l.features > 0);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaling_changes_coordinates_and_nothing_else() {
+        let csv = "river,station,wkt\n\"Big, \"\"8\"\" 4\",10,\"MULTILINESTRING((2 -4, 1e3 6), (0 1, 2 3))\"\n";
+        let mut l = Layers::default();
+        l.layers.push(Layer {
+            name: "a".into(),
+            kind: LayerKind::Lines,
+            csv: csv.into(),
+            features: 1,
+        });
+        l.scale(0.5);
+        assert_eq!(
+            l.layers[0].csv,
+            "river,station,wkt\n\"Big, \"\"8\"\" 4\",10,\"MULTILINESTRING((1 -2, 500 3), (0 0.5, 1 1.5))\"\n"
+        );
+    }
 }

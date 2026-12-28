@@ -165,11 +165,20 @@ fn layers_land_on_the_map_in_the_models_coordinates() {
         crs: None,
         notes: Vec::new(),
     };
-    map.show("a.hdf".into(), data(), "").unwrap();
+    map.show("a.hdf".into(), data(), "", "m").unwrap();
+    assert!(!map.scale_bar_in_feet());
+    let metres = map.extent();
+    map.show("a.hdf".into(), data(), "", "ft").unwrap();
+    assert!(map.scale_bar_in_feet());
+    // RustGIS counts a drawing's coordinates as metres, so feet must arrive converted.
+    let feet = map.extent();
+    let ratio = (feet[2] - feet[0]) / (metres[2] - metres[0]);
+    assert!((ratio - 0.3048).abs() < 1e-6, "{ratio}");
     assert!(!map.placed, "an unknown coordinate system is never guessed");
     assert_eq!(map.notes.len(), 1, "{:?}", map.notes);
     assert_eq!(map.layer_names().len(), 2);
-    map.show("a.hdf".into(), data(), "EPSG:2965").unwrap();
+    map.show("a.hdf".into(), data(), "EPSG:2965", "ft").unwrap();
+    assert!(map.scale_bar_in_feet());
     assert!(map.placed);
     assert!(map.notes.is_empty(), "{:?}", map.notes);
     assert_eq!(map.layer_names().len(), 2);
@@ -365,6 +374,12 @@ fn an_agent_runs_a_plan_only_with_approval() {
     assert_eq!(state["checking"], false);
     let needs = &state["solvers"][0]["needs"];
     assert_eq!(needs, &serde_json::json!(["plan.breach"]));
+    let refuses = state["solvers"][0]["refuses"].as_array().unwrap();
+    assert_eq!(refuses.len(), 1, "{refuses:?}");
+    // The whole-GPU solver has no route for this plan, so it must not ask for a permission.
+    let vram = state["solvers"].as_array().unwrap().last().unwrap();
+    assert!(vram["needs"].is_null(), "{vram}");
+    assert!(vram.to_string().contains("not qualified on"), "{vram}");
 
     let (text, error) = said(&call(&mut h, "start_run", "{}"));
     assert!(error && text.contains("allow_unqualified"), "{text}");
