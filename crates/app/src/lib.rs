@@ -160,7 +160,13 @@ impl App {
 
     fn opened(&mut self, path: &Path, result: Opened, ctx: &egui::Context) {
         match result {
-            Ok((p, runs)) => {
+            Ok((p, mut runs)) => {
+                // Sibling projects share fast-unsteady-runs and can both have a p01.
+                // Match the input name, not the parent directory (projects can move).
+                runs.retain(|r| belongs_to(&p, r));
+                self.crs.clear();
+                self.log.clear();
+                self.progress = None;
                 self.selected = p.plans.iter().position(|r| r.current).unwrap_or(0);
                 self.runs = runs;
                 self.settings.last_project = Some(p.path.clone());
@@ -433,11 +439,8 @@ impl App {
         if let Some(result) = finished {
             self.running = None;
             match result {
-                Ok(_) => {
-                    if let Some(p) = &self.project {
-                        self.runs = engine::history(&p.runs_dir());
-                    }
-                }
+                // The worker has already saved the record. Reload refreshes external runs.
+                Ok(record) => self.runs.insert(0, record),
                 Err(e) => {
                     self.error = Some(e);
                     self.queue.clear();
@@ -607,7 +610,7 @@ impl App {
             .default_width(640.0)
             .show(ctx, |ui| {
                 // A run in progress keeps the files it started with.
-                let idle = self.running.is_none();
+                let idle = self.running.is_none() && self.opening.is_none();
                 let found = self.engine.as_ref().map(|e| e.exe.clone());
                 let set = &mut self.settings;
                 changed |= file_row(
@@ -966,7 +969,7 @@ impl App {
             );
         }
         ui.horizontal(|ui| {
-            let idle = self.running.is_none();
+            let idle = self.running.is_none() && self.opening.is_none();
             let ready = idle && able.contains(&self.solver);
             if ui
                 .add_enabled(ready, egui::Button::new("Run plan"))
@@ -1272,6 +1275,23 @@ impl App {
 
 /// The name of HEC-RAS's own results among those to compare with.
 const NATIVE: &str = "HEC-RAS results";
+
+fn belongs_to(project: &Project, record: &Record) -> bool {
+    let Some(input) = record.input.file_name() else {
+        return false;
+    };
+    let Some(stem) = project.path.file_stem() else {
+        return false;
+    };
+    ["hdf", "tmp.hdf"].iter().any(|suffix| {
+        let mut expected = stem.to_owned();
+        expected.push(".");
+        expected.push(&record.plan);
+        expected.push(".");
+        expected.push(*suffix);
+        input.eq_ignore_ascii_case(&expected)
+    })
+}
 
 fn run_name(r: &Record) -> String {
     let folder = r.folder.file_name().unwrap_or_default().to_string_lossy();
