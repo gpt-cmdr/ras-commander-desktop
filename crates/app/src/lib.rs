@@ -21,9 +21,35 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-const GOOD: Color32 = Color32::from_rgb(0x2E, 0x8B, 0x57);
-const WARN: Color32 = Color32::from_rgb(0xB4, 0x6A, 0x00);
-const BAD: Color32 = Color32::from_rgb(0xC6, 0x28, 0x28);
+// Keep status text legible on both the panel and striped table rows.
+fn good(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(111, 222, 171)
+    } else {
+        Color32::from_rgb(14, 105, 71)
+    }
+}
+fn warn(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(255, 201, 107)
+    } else {
+        Color32::from_rgb(139, 76, 0)
+    }
+}
+fn bad(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(255, 142, 136)
+    } else {
+        Color32::from_rgb(175, 40, 44)
+    }
+}
+
+fn primary(label: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(label).strong().color(Color32::WHITE))
+        .fill(Color32::from_rgb(22, 93, 151))
+        .min_size(egui::vec2(96.0, 28.0))
+}
+
 /// Engine log lines kept in the window; the whole log is in the run's folder.
 const LOG_LINES: usize = 2000;
 
@@ -160,7 +186,13 @@ impl App {
 
     fn opened(&mut self, path: &Path, result: Opened, ctx: &egui::Context) {
         match result {
-            Ok((p, runs)) => {
+            Ok((p, mut runs)) => {
+                // Sibling projects share fast-unsteady-runs and can both have a p01.
+                // Match the input name, not the parent directory (projects can move).
+                runs.retain(|r| belongs_to(&p, r));
+                self.crs.clear();
+                self.log.clear();
+                self.progress = None;
                 self.selected = p.plans.iter().position(|r| r.current).unwrap_or(0);
                 self.runs = runs;
                 self.settings.last_project = Some(p.path.clone());
@@ -433,11 +465,8 @@ impl App {
         if let Some(result) = finished {
             self.running = None;
             match result {
-                Ok(_) => {
-                    if let Some(p) = &self.project {
-                        self.runs = engine::history(&p.runs_dir());
-                    }
-                }
+                // The worker has already saved the record. Reload refreshes external runs.
+                Ok(record) => self.runs.insert(0, record),
                 Err(e) => {
                     self.error = Some(e);
                     self.queue.clear();
@@ -462,11 +491,13 @@ impl App {
 
     pub fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        ui.spacing_mut().button_padding = egui::vec2(9.0, 4.0);
+        ui.spacing_mut().item_spacing = egui::vec2(9.0, 5.0);
         egui::Panel::top("top").show(ui, |ui| self.top(ui, &ctx));
         self.agent_window(&ctx);
         self.engine_window(&ctx);
         egui::Panel::bottom("notice").show(ui, |ui| {
-            ui.small(
+            ui.label(
                 "Experimental. The fast-unsteady engine is not HEC-RAS and its results are not \
                  for regulatory use. Validate each model against HEC-RAS.",
             );
@@ -476,17 +507,27 @@ impl App {
             return;
         }
         egui::Panel::left("plans")
-            .default_size(300.0)
+            .default_size(252.0)
+            .min_size(175.0)
+            .max_size((ui.available_width() * 0.32).max(175.0))
             .show(ui, |ui| self.plan_list(ui, &ctx));
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
-                for (tab, name) in [
-                    (Tab::Plan, "Plan"),
-                    (Tab::Runs, "Runs"),
-                    (Tab::Results, "Results"),
-                    (Tab::Map, "Map"),
+                for (tab, name, key) in [
+                    (Tab::Plan, "Plan", egui::Key::Num1),
+                    (Tab::Runs, "Runs", egui::Key::Num2),
+                    (Tab::Results, "Results", egui::Key::Num3),
+                    (Tab::Map, "Map", egui::Key::Num4),
                 ] {
-                    ui.selectable_value(&mut self.tab, tab, name);
+                    let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key);
+                    if self.agent.ask.is_none()
+                        && !self.confirm_close
+                        && ctx.input_mut(|i| i.consume_shortcut(&shortcut))
+                    {
+                        self.tab = tab;
+                    }
+                    ui.selectable_value(&mut self.tab, tab, RichText::new(name).strong())
+                        .on_hover_text(ctx.format_shortcut(&shortcut));
                 }
             });
             ui.separator();
@@ -556,11 +597,11 @@ impl App {
                     ui.label(format!("Engine: {}", version.unwrap_or(&name)))
                         .on_hover_text(e.exe.display().to_string());
                     if let Some(Err(e)) = self.about.as_ref().and_then(Job::ready) {
-                        ui.colored_label(BAD, "does not start").on_hover_text(e);
+                        ui.colored_label(bad(ui), "does not start").on_hover_text(e);
                     }
                 }
                 None => {
-                    ui.colored_label(BAD, "fast-unsteady engine not found");
+                    ui.colored_label(bad(ui), "fast-unsteady engine not found");
                 }
             }
             if ui.button("Engine files…").clicked() {
@@ -568,7 +609,7 @@ impl App {
             }
             ui.separator();
             let (color, word) = if self.agent.server.is_some() {
-                (GOOD, "Agent access: on")
+                (good(ui), "Agent access: on")
             } else {
                 (ui.visuals().text_color(), "Agent access: off")
             };
@@ -590,7 +631,7 @@ impl App {
         let mut dismissed = false;
         if let Some(e) = &self.error {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(BAD, e);
+                ui.colored_label(bad(ui), e);
                 dismissed = ui.small_button("Dismiss").clicked();
             });
         }
@@ -607,7 +648,7 @@ impl App {
             .default_width(640.0)
             .show(ctx, |ui| {
                 // A run in progress keeps the files it started with.
-                let idle = self.running.is_none();
+                let idle = self.running.is_none() && self.opening.is_none();
                 let found = self.engine.as_ref().map(|e| e.exe.clone());
                 let set = &mut self.settings;
                 changed |= file_row(
@@ -634,20 +675,20 @@ impl App {
                 match self.about.as_ref().and_then(Job::ready) {
                     None => {}
                     Some(Err(e)) => {
-                        ui.colored_label(BAD, e);
+                        ui.colored_label(bad(ui), e);
                     }
                     Some(Ok(d)) => {
                         if d.version.is_empty() {
                             ui.colored_label(
-                                WARN,
+                                warn(ui),
                                 "This engine is too old to say which solvers it has. Each is tried \
                                  instead.",
                             );
                         }
                         match &d.gpu_plugin_problem {
-                            Some(e) => ui.colored_label(WARN, format!("GPU solvers: {e}")),
+                            Some(e) => ui.colored_label(warn(ui), format!("GPU solvers: {e}")),
                             None if !d.version.is_empty() => {
-                                ui.colored_label(GOOD, "The CUDA plugin loads.")
+                                ui.colored_label(good(ui), "The CUDA plugin loads.")
                             }
                             None => ui.label(""),
                         };
@@ -665,15 +706,15 @@ impl App {
     }
 
     fn welcome(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        ui.add_space(40.0);
+        ui.add_space(ui.available_height() * 0.22);
         ui.vertical_centered(|ui| {
-            ui.heading("Open a HEC-RAS project");
+            ui.heading(RichText::new("Open a HEC-RAS project").size(24.0));
             ui.label("Inspect its plans and run them with the fast-unsteady engine.");
             ui.add_space(12.0);
-            if ui.button("Choose a .prj file…").clicked() {
+            if ui.add(primary("Choose a .prj file…")).clicked() {
                 self.pick_project(ctx);
             }
-            let last = self.settings.last_project.clone().filter(|p| p.is_file());
+            let last = self.settings.last_project.clone();
             if let Some(last) = last {
                 ui.add_space(6.0);
                 if ui.button(format!("Reopen {}", last.display())).clicked() {
@@ -697,7 +738,7 @@ impl App {
             project.units
         ));
         for note in &project.notes {
-            ui.colored_label(WARN, note);
+            ui.colored_label(warn(ui), note);
         }
         ui.separator();
         let mut chosen = None;
@@ -709,7 +750,7 @@ impl App {
                     chosen = Some(i);
                 }
                 ui.indent(i, |ui| match (&p.error, &p.input) {
-                    (Some(_), _) => ui.colored_label(BAD, "unreadable"),
+                    (Some(_), _) => ui.colored_label(bad(ui), "unreadable"),
                     (_, Input::Ready { .. }) => ui.small(format!("{}, has input", p.flow_kind)),
                     (_, Input::Missing { .. }) => ui.small(format!("{}, no input", p.flow_kind)),
                 });
@@ -728,7 +769,7 @@ impl App {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading(format!("{}  {}", p.number, p.title));
             if let Some(e) = &p.error {
-                ui.colored_label(BAD, e);
+                ui.colored_label(bad(ui), e);
                 return;
             }
             ui.horizontal(|ui| {
@@ -743,26 +784,29 @@ impl App {
                     self.load_map(path.clone(), ctx);
                 }
             });
-            egui::Grid::new("plan")
-                .num_columns(2)
-                .striped(true)
-                .show(ui, |ui| {
-                    let mut row = |k: &str, v: &str| {
-                        ui.strong(k);
-                        ui.label(if v.is_empty() { "not stated" } else { v });
-                        ui.end_row();
-                    };
-                    row("Short identifier", &p.short_id);
-                    row("Flow type", p.flow_kind);
-                    row("Geometry", &p.geometry);
-                    row("Flow file", &p.flow);
-                    row("Simulation window", &p.window);
-                    for (k, v) in &p.intervals {
-                        row(k, v);
-                    }
-                    row("Program version", &p.program_version);
-                });
-            ui.add_space(8.0);
+            ui.label(format!("{}  •  {}", p.flow_kind, p.window));
+            ui.collapsing("Plan files and intervals", |ui| {
+                egui::Grid::new("plan")
+                    .num_columns(2)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        let mut row = |k: &str, v: &str| {
+                            ui.strong(k);
+                            ui.label(if v.is_empty() { "not stated" } else { v });
+                            ui.end_row();
+                        };
+                        row("Short identifier", &p.short_id);
+                        row("Flow type", p.flow_kind);
+                        row("Geometry", &p.geometry);
+                        row("Flow file", &p.flow);
+                        row("Simulation window", &p.window);
+                        for (k, v) in &p.intervals {
+                            row(k, v);
+                        }
+                        row("Program version", &p.program_version);
+                    });
+            });
+            ui.separator();
             ui.heading("Engine input");
             match &p.input {
                 Input::Missing { reason } => {
@@ -773,7 +817,7 @@ impl App {
                     kind,
                     newer_sources,
                 } => {
-                    ui.label(RichText::new(path.display().to_string()).monospace());
+                    path_label(ui, path);
                     ui.label(match kind {
                         InputKind::PreSolve => "Preprocessed input, without results.",
                         InputKind::Completed => {
@@ -783,7 +827,7 @@ impl App {
                     });
                     if !newer_sources.is_empty() {
                         ui.colored_label(
-                            WARN,
+                            warn(ui),
                             format!(
                                 "Edited after this file was written: {}. The engine reads only \
                                  the HDF, so it will not see those edits until HEC-RAS \
@@ -794,7 +838,7 @@ impl App {
                     }
                 }
             }
-            ui.add_space(8.0);
+            ui.separator();
             if self.input().is_some() {
                 self.solvers(ui, ctx);
             }
@@ -809,21 +853,27 @@ impl App {
             return;
         }
         if let Some(Err(e)) = self.about.as_ref().and_then(Job::ready) {
-            ui.colored_label(BAD, e);
+            ui.colored_label(bad(ui), e);
             return;
         }
         let Some(key) = self.key() else { return };
         let about = self.description().cloned();
         let mut solver = self.solver;
+        let compact = ui.available_width() < 780.0;
         egui::Grid::new("solvers")
             .num_columns(3)
             .striped(true)
-            .spacing([18.0, 6.0])
+            .spacing([12.0, 6.0])
             .show(ui, |ui| {
+                ui.strong("Solver");
+                ui.strong("Notes");
+                ui.strong("Availability");
+                ui.end_row();
                 for s in Solver::ALL {
                     let info = about.as_ref().map(|d| d.solver(s)).unwrap_or_default();
                     let name = format!("{} ({})", s.label(), s.flag());
-                    ui.radio_value(&mut solver, s, name);
+                    let label = if compact { s.flag() } else { name.as_str() };
+                    ui.radio_value(&mut solver, s, label).on_hover_text(&name);
                     let mut notes = Vec::new();
                     if info.default {
                         notes.push("engine default");
@@ -843,18 +893,18 @@ impl App {
                                 ui.spinner();
                             }
                             Some(Err(_)) => {
-                                ui.colored_label(BAD, "Could not be checked");
+                                ui.colored_label(bad(ui), "Could not be checked");
                             }
                             Some(Ok(a)) if a.supported => {
-                                ui.colored_label(GOOD, "Can run this plan");
+                                ui.colored_label(good(ui), "Can run this plan");
                             }
                             Some(Ok(a)) => match &a.opt_in {
                                 Some(o) => {
                                     let text = format!("Needs {}", o.names().join(", "));
-                                    ui.colored_label(WARN, text);
+                                    ui.colored_label(warn(ui), text);
                                 }
                                 None => {
-                                    ui.colored_label(BAD, "Cannot run this plan");
+                                    ui.colored_label(bad(ui), "Cannot run this plan");
                                 }
                             },
                         }
@@ -882,7 +932,7 @@ impl App {
         if !allowed.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
-                    WARN,
+                    warn(ui),
                     format!(
                         "Allowed for this plan, for testing only: {}.",
                         allowed.names().join(", ")
@@ -896,12 +946,12 @@ impl App {
         match answer {
             None => {}
             Some(Err(e)) => {
-                ui.colored_label(BAD, e);
+                ui.colored_label(bad(ui), e);
             }
             Some(Ok(a)) => {
                 if !a.supported {
                     ui.colored_label(
-                        BAD,
+                        bad(ui),
                         if a.opt_in.is_some() {
                             "This solver needs your permission to run this plan, because of:"
                         } else {
@@ -932,7 +982,7 @@ impl App {
                     }
                 }
                 for o in &a.omitted {
-                    ui.colored_label(WARN, format!("Will be left out: {o}"));
+                    ui.colored_label(warn(ui), format!("Will be left out: {o}"));
                 }
                 ui.collapsing(format!("All {} features checked", a.features.len()), |ui| {
                     egui::Grid::new("features")
@@ -940,7 +990,11 @@ impl App {
                         .striped(true)
                         .show(ui, |ui| {
                             for f in &a.features {
-                                let color = if f.support == "refused" { BAD } else { GOOD };
+                                let color = if f.support == "refused" {
+                                    bad(ui)
+                                } else {
+                                    good(ui)
+                                };
                                 ui.colored_label(color, &f.support);
                                 ui.label(RichText::new(&f.key).monospace());
                                 ui.label(&f.detail);
@@ -966,12 +1020,9 @@ impl App {
             );
         }
         ui.horizontal(|ui| {
-            let idle = self.running.is_none();
+            let idle = self.running.is_none() && self.opening.is_none();
             let ready = idle && able.contains(&self.solver);
-            if ui
-                .add_enabled(ready, egui::Button::new("Run plan"))
-                .clicked()
-            {
+            if ui.add_enabled(ready, primary("Run plan")).clicked() {
                 self.start_runs(&[self.solver], ctx);
             }
             if able.len() > 1 && !one {
@@ -1011,7 +1062,7 @@ impl App {
                     self.queue.clear();
                 }
                 if !self.queue.is_empty() {
-                    ui.label(format!("{} more after it", self.queue.len()));
+                    ui.strong(format!("{} queued", self.queue.len()));
                 }
             });
             match &self.progress {
@@ -1021,7 +1072,9 @@ impl App {
                     ui.add(egui::ProgressBar::new(p.fraction() as f32).text(text));
                 }
                 None => {
-                    ui.small("The engine reports progress for 2D-only diffusion-wave plans.");
+                    ui.small(
+                        "Elapsed time shown. Only 2D diffusion-wave plans report simulated time.",
+                    );
                 }
             }
         }
@@ -1039,7 +1092,11 @@ impl App {
             });
         }
         if self.runs.is_empty() && self.running.is_none() {
-            ui.label("No runs yet. Choose a plan and press Run plan.");
+            ui.heading("No runs yet");
+            ui.label("Choose a plan and check which solvers can run it.");
+            if ui.button("Review solvers").clicked() {
+                self.tab = Tab::Plan;
+            }
             return;
         }
         let mut view = None;
@@ -1047,12 +1104,12 @@ impl App {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for r in &self.runs {
                 ui.group(|ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let (color, word) = match r.status {
-                            Status::Written => (GOOD, "Completed"),
-                            Status::Refused => (WARN, "Refused"),
-                            Status::Failed => (BAD, "Failed"),
-                            Status::Cancelled => (WARN, "Cancelled"),
+                            Status::Written => (good(ui), "Completed"),
+                            Status::Refused => (warn(ui), "Refused"),
+                            Status::Failed => (bad(ui), "Failed"),
+                            Status::Cancelled => (warn(ui), "Cancelled"),
                         };
                         ui.colored_label(color, word);
                         ui.strong(run_name(r));
@@ -1065,7 +1122,7 @@ impl App {
                         }
                         if let Some(t) = r.accuracy_tier() {
                             let color = if t == "unqualified" {
-                                WARN
+                                warn(ui)
                             } else {
                                 ui.visuals().text_color()
                             };
@@ -1079,12 +1136,12 @@ impl App {
                     let unqualified = r.unqualified();
                     if !unqualified.is_empty() {
                         ui.colored_label(
-                            WARN,
+                            warn(ui),
                             format!("Unqualified, for testing only: {}", unqualified.join(", ")),
                         );
                     }
                     for o in &r.omitted {
-                        ui.colored_label(WARN, format!("Left out: {o}"));
+                        ui.colored_label(warn(ui), format!("Left out: {o}"));
                     }
                     if let Some(m) = &r.message {
                         ui.label(m);
@@ -1122,7 +1179,10 @@ impl App {
     fn results_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let mut open = None;
         let Some(v) = &self.viewed else {
-            ui.label("Choose a completed run on the Runs tab, or open the HEC-RAS results.");
+            ui.heading("Choose results");
+            if ui.button("Browse runs").clicked() {
+                self.tab = Tab::Runs;
+            }
             if let Some(native) = self.plan().and_then(|p| p.native_results.clone())
                 && ui.button("View HEC-RAS results").clicked()
             {
@@ -1130,6 +1190,10 @@ impl App {
             }
             return;
         };
+        let unit = self
+            .project
+            .as_ref()
+            .map_or("model units", Project::length_unit);
         let references = self.references(&v.path);
         let mut against = None;
         ui.horizontal(|ui| {
@@ -1138,7 +1202,7 @@ impl App {
             }
             path_label(ui, &v.path);
         });
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::both().id_salt("results").show(ui, |ui| {
             if !references.is_empty() {
                 let name = v.reference.as_ref().map_or("nothing", |(n, _)| n.as_str());
                 ui.horizontal(|ui| {
@@ -1162,10 +1226,10 @@ impl App {
                         ui.spinner();
                     }
                     Some(Err(e)) => {
-                        ui.colored_label(WARN, format!("Not compared: {e}"));
+                        ui.colored_label(warn(ui), format!("Not compared: {e}"));
                     }
                     Some(Ok(rows)) => {
-                        differences(ui, rows);
+                        differences(ui, rows, unit);
                     }
                 }
                 ui.add_space(8.0);
@@ -1175,9 +1239,9 @@ impl App {
                     ui.spinner();
                 }
                 Some(Err(e)) => {
-                    ui.colored_label(BAD, e);
+                    ui.colored_label(bad(ui), e);
                 }
-                Some(Ok(s)) => summary(ui, s),
+                Some(Ok(s)) => summary(ui, s, unit),
             }
         });
         if let Some(path) = open {
@@ -1227,15 +1291,18 @@ impl App {
             self.error = Some(e);
         }
         for n in &self.map.notes {
-            ui.colored_label(WARN, n);
+            ui.colored_label(warn(ui), n);
         }
         if self.map.shown.is_none() {
+            if self.map_job.is_none() {
+                ui.label("Choose Show this plan to inspect its geometry, or Show on map from a completed run to see results.");
+            }
             return;
         }
         // Also after a system was typed in, so that a wrong one can be corrected.
         if !self.map.placed || !self.crs.is_empty() {
             ui.horizontal(|ui| {
-                let label = ui.label("Coordinate system, used only if the file states none:");
+                let label = ui.label("Coordinate system if missing");
                 ui.add(egui::TextEdit::singleline(&mut self.crs).hint_text("EPSG:2965"))
                     .labelled_by(label.id);
                 let idle = self.map_job.is_none() && !self.crs.trim().is_empty();
@@ -1255,7 +1322,7 @@ impl App {
     fn legend(&self, ui: &mut Ui, unit: &str) {
         for (name, classes) in self.map.depth_classes() {
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("{name} ({unit})"));
+                ui.strong(format!("{name} ({unit})"));
                 for (color, low, high) in classes {
                     let size = egui::vec2(14.0, 14.0);
                     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -1263,7 +1330,7 @@ impl App {
                     let line = ui.visuals().widgets.noninteractive.bg_stroke;
                     ui.painter()
                         .rect_stroke(rect, 2.0, line, egui::StrokeKind::Inside);
-                    ui.label(format!("{low:.2} to {high:.2}"));
+                    ui.label(format!("{low:.2}–{high:.2}"));
                 }
             });
         }
@@ -1272,6 +1339,23 @@ impl App {
 
 /// The name of HEC-RAS's own results among those to compare with.
 const NATIVE: &str = "HEC-RAS results";
+
+fn belongs_to(project: &Project, record: &Record) -> bool {
+    let Some(input) = record.input.file_name() else {
+        return false;
+    };
+    let Some(stem) = project.path.file_stem() else {
+        return false;
+    };
+    ["hdf", "tmp.hdf"].iter().any(|suffix| {
+        let mut expected = stem.to_owned();
+        expected.push(".");
+        expected.push(&record.plan);
+        expected.push(".");
+        expected.push(*suffix);
+        input.eq_ignore_ascii_case(&expected)
+    })
+}
 
 fn run_name(r: &Record) -> String {
     let folder = r.folder.file_name().unwrap_or_default().to_string_lossy();
@@ -1318,7 +1402,12 @@ fn file_row(
             *value = None;
         }
         match value.as_deref().or(found) {
-            Some(path) => path_label(ui, path),
+            Some(path) => {
+                ui.add(
+                    egui::Label::new(RichText::new(path.display().to_string()).monospace())
+                        .truncate(),
+                );
+            }
             None => {
                 ui.label("searched for");
             }
@@ -1327,13 +1416,25 @@ fn file_row(
     *value != before
 }
 
-/// A path in the space left on the line. Its full text shows on hover when it does not fit.
+/// Identify a result by run folder as well as file name. Hover for the full path.
 fn path_label(ui: &mut Ui, path: &Path) {
-    let text = RichText::new(path.display().to_string()).monospace();
-    ui.add(egui::Label::new(text).truncate());
+    let parent = path.parent();
+    let name = if parent
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .is_some_and(|n| n == "fast-unsteady-runs")
+    {
+        PathBuf::from(parent.and_then(Path::file_name).unwrap_or_default())
+            .join(path.file_name().unwrap_or_default())
+    } else {
+        PathBuf::from(path.file_name().unwrap_or_default())
+    };
+    let name = name.to_string_lossy();
+    ui.add(egui::Label::new(RichText::new(name.as_ref()).monospace()).truncate())
+        .on_hover_text(path.display().to_string());
 }
 
-fn differences(ui: &mut Ui, rows: &[Difference]) {
+fn differences(ui: &mut Ui, rows: &[Difference], unit: &str) {
     egui::Grid::new("differences")
         .num_columns(4)
         .striped(true)
@@ -1354,7 +1455,7 @@ fn differences(ui: &mut Ui, rows: &[Difference]) {
                 ui.label(if d.at.is_empty() {
                     "none".into()
                 } else {
-                    format!("{:.6} at {}", d.largest, d.at)
+                    format!("{:.6} {unit} at {}", d.largest, d.at)
                 });
                 ui.end_row();
             }
@@ -1365,11 +1466,11 @@ fn differences(ui: &mut Ui, rows: &[Difference]) {
     );
 }
 
-fn summary(ui: &mut Ui, s: &Summary) {
+fn summary(ui: &mut Ui, s: &Summary, unit: &str) {
     for n in &s.notes {
-        ui.colored_label(WARN, n);
+        ui.colored_label(warn(ui), n);
     }
-    ui.heading("Highest maximum water surface");
+    ui.heading(format!("Highest maximum water surface ({unit})"));
     egui::Grid::new("peaks")
         .num_columns(4)
         .striped(true)

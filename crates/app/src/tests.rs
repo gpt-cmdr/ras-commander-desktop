@@ -127,6 +127,15 @@ fn without_a_project_the_window_offers_to_open_one() {
     h.run_steps(4);
     h.get_by_label("Open a HEC-RAS project");
     picture(&mut h, "welcome");
+    h.set_size(egui::vec2(900.0, 560.0));
+    h.state_mut().error = Some("Could not open project. The plan file is missing.".into());
+    h.run_steps(5);
+    picture(&mut h, "error");
+    press(&mut h, "Dismiss");
+    assert!(h.state().error.is_none());
+    press(&mut h, "Engine files…");
+    h.run_steps(5);
+    picture(&mut h, "engine");
 }
 
 #[test]
@@ -251,6 +260,11 @@ fn a_plan_is_opened_run_compared_and_mapped() {
     };
     wait(&mut h, "results", read);
     picture(&mut h, "results");
+    h.set_size(egui::vec2(900.0, 560.0));
+    h.run_steps(5);
+    picture(&mut h, "results-small");
+    h.set_size(SIZE.into());
+    h.run_steps(5);
     let viewed = h.state().viewed.as_ref().unwrap();
     let summary = viewed.summary.ready().unwrap().as_ref().unwrap();
     assert!(!summary.peaks.is_empty());
@@ -277,6 +291,11 @@ fn a_plan_is_opened_run_compared_and_mapped() {
     wait_for_map(&mut h);
     assert_eq!(h.state().map.shown.as_ref(), Some(&ran));
     picture(&mut h, "map");
+    h.set_size(egui::vec2(900.0, 560.0));
+    h.run_steps(5);
+    picture(&mut h, "map-small");
+    h.set_size(SIZE.into());
+    h.run_steps(5);
     if !h.state().map.placed {
         // Any system will do: what matters is that the run stays on the map.
         h.state_mut().crs = "EPSG:3857".into();
@@ -448,6 +467,21 @@ fn a_refused_plan_runs_only_with_a_permission_and_can_be_inspected() {
     let mut h = harness(app);
     wait(&mut h, "assessment", checked);
     picture(&mut h, "refused");
+    h.set_size(egui::vec2(900.0, 560.0));
+    h.run_steps(5);
+    picture(&mut h, "minimum");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num2);
+    h.run_steps(3);
+    assert!(h.state().tab == Tab::Runs);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num1);
+    h.run_steps(3);
+    assert!(h.state().tab == Tab::Plan);
+    // RustGIS follows the operating system, independently of the harness theme.
+    h.input_mut().system_theme = Some(egui::Theme::Dark);
+    h.run_steps(5);
+    picture(&mut h, "dark");
+    h.set_size(SIZE.into());
+    h.run_steps(5);
     assert!(h.state().able().is_empty());
     h.get_by_label("Run plan").click();
     h.run_steps(2);
@@ -465,4 +499,55 @@ fn a_refused_plan_runs_only_with_a_permission_and_can_be_inspected() {
     press(&mut h, "Show on map");
     wait_for_map(&mut h);
     picture(&mut h, "refused-map");
+}
+
+#[test]
+fn switching_projects_discards_the_previous_map_override_and_log() {
+    let mut app = App::new(Settings::default());
+    app.crs = "EPSG:2965".into();
+    app.log.push("previous run".into());
+    let path = Path::new("other.prj");
+    let project = Project {
+        path: path.into(),
+        title: "Other".into(),
+        units: "SI",
+        plans: vec![],
+        notes: vec![],
+    };
+    app.opened(path, Ok((project, vec![])), &egui::Context::default());
+    assert!(app.crs.is_empty());
+    assert!(app.log.is_empty());
+}
+
+#[test]
+fn projects_sharing_a_folder_do_not_share_plan_results() {
+    let mut app = App::new(Settings::default());
+    let path = Path::new("model.a.prj");
+    let project = Project {
+        path: path.into(),
+        title: "A".into(),
+        units: "SI",
+        plans: vec![],
+        notes: vec![],
+    };
+    let record = |input: &str| {
+        serde_json::from_value(serde_json::json!({
+            "schema": "test", "plan": "p01", "input": input, "engine": "engine",
+            "status": "written", "arguments": [], "started_unix": 1,
+            "wall_seconds": 1.0, "report": {}
+        }))
+        .unwrap()
+    };
+    let runs = vec![
+        record("old/model.b.p01.hdf"),
+        record("old/model.a.p01.tmp.hdf"),
+        record("old/model.a.p01.hdf"),
+    ];
+    app.opened(path, Ok((project, runs)), &egui::Context::default());
+    assert_eq!(app.runs.len(), 2);
+    assert!(
+        app.runs
+            .iter()
+            .all(|r| r.input.to_string_lossy().contains("model.a."))
+    );
 }
