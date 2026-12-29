@@ -29,6 +29,8 @@ pub type DepthClass = (egui::Color32, f64, f64);
 pub struct Vector {
     pub name: String,
     pub on: bool,
+    /// The colour of its lines or points, when it has only one.
+    pub color: Option<egui::Color32>,
     id: Value,
 }
 
@@ -118,6 +120,44 @@ fn file_name(path: &str) -> String {
 /// Layers can share a name, so the file tells them apart.
 fn picture_key(r: &Raster) -> String {
     format!("{} | {}", r.name, r.path.display())
+}
+
+const MESH_COLOR: &str = "#7A8793";
+
+fn single_color(name: &str, kind: LayerKind) -> Option<egui::Color32> {
+    let color = match kind {
+        LayerKind::CellResults => return None,
+        LayerKind::Cells | LayerKind::AreaOutline => MESH_COLOR,
+        LayerKind::Lines | LayerKind::Polygons | LayerKind::Points => line_color(name),
+    };
+    egui::Color32::from_hex(color).ok()
+}
+
+/// Which of the project's rasters a geometry names, by its path as HEC-RAS writes it. A project that
+/// was moved keeps the end of the path. The name alone is enough only when one raster has it.
+pub(crate) fn named(source: &str, rasters: &[Raster]) -> Vec<usize> {
+    let clean = |p: &str| p.replace('\\', "/").to_lowercase();
+    let source = clean(source);
+    let end = source.trim_start_matches("./");
+    if end.is_empty() {
+        return Vec::new();
+    }
+    let paths = rasters.iter().map(|r| clean(&r.path.to_string_lossy()));
+    let paths: Vec<String> = paths.collect();
+    let find = |same: &dyn Fn(&str) -> bool| -> Vec<usize> {
+        let all = paths.iter().enumerate();
+        all.filter(|(_, p)| same(p)).map(|(i, _)| i).collect()
+    };
+    let exact = find(&|p| p == end || p.ends_with(&format!("/{end}")));
+    if !exact.is_empty() {
+        return exact;
+    }
+    let by_name = find(&|p| file_name(p) == file_name(end));
+    if by_name.len() == 1 {
+        by_name
+    } else {
+        Vec::new()
+    }
 }
 
 pub fn line_color(name: &str) -> &'static str {
@@ -237,6 +277,7 @@ impl Map {
                 Ok(Vector {
                     name: layer.name.clone(),
                     on,
+                    color: single_color(&layer.name, layer.kind),
                     id,
                 })
             });
@@ -247,11 +288,11 @@ impl Map {
         }
         let e = self.gis.session.project.map().full_extent();
         self.model = [e.min_x, e.min_y, e.max_x, e.max_y];
-        let sources: Vec<String> = layers.sources.iter().map(|s| file_name(s)).collect();
-        for raster in mapper.rasters {
-            let name = raster.path.to_string_lossy();
+        let sources = layers.sources.iter();
+        let used: Vec<usize> = sources.flat_map(|s| named(s, &mapper.rasters)).collect();
+        for (i, raster) in mapper.rasters.into_iter().enumerate() {
             self.pictures.push(Picture {
-                used: sources.contains(&file_name(&name)),
+                used: used.contains(&i),
                 problem: raster.pixels.as_ref().err().cloned(),
                 notes: raster.note.iter().cloned().collect(),
                 raster,
@@ -310,6 +351,11 @@ impl Map {
         self.vectors[i].on = on;
         self.chosen.insert(self.vectors[i].name.clone(), on);
         Ok(())
+    }
+
+    /// Whether a layer that is turned on is still being made.
+    pub fn busy(&self) -> bool {
+        self.pictures.iter().any(Picture::busy)
     }
 
     pub fn show_picture(&mut self, i: usize, on: bool, ctx: &egui::Context) {
@@ -516,7 +562,7 @@ impl Map {
                 self.run("layer.noFill", json!({"layer": name}))?;
                 self.run(
                     "layer.outline",
-                    json!({"layer": name, "color": "#7A8793", "width": 0.5}),
+                    json!({"layer": name, "color": MESH_COLOR, "width": 0.5}),
                 )?;
             }
             LayerKind::Lines => {

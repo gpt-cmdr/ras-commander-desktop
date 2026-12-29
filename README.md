@@ -10,18 +10,24 @@ HEC-RAS project, inspect its plans, run them with the Rust engine, and look at t
 
 ## What it does
 
-- **Plan**: plan, geometry and flow files, simulation window and intervals; which HDF the engine
-  would read; and whether text files were edited after that HDF was written.
+- **Plans**: the project's plans in a list beside the map, grouped by geometry. Tick the ones to run
+  and press **Run ticked plans**: several run at the same time, and each shows whether it waits, runs
+  or is done.
+- **Comparison**: when a run ends, its maximum water surfaces are compared with the HEC-RAS results of
+  the same plan. **Matches** means no cross section or cell differs by more than 0.01 ft (0.003 m);
+  otherwise the list shows the largest difference. Flows and hydrographs are not compared.
+- **Plan**: how the selected plan stands, its simulation window, files and intervals, and whether text
+  files were edited after HEC-RAS last computed it.
 - **Solvers**: the engine's own answer for this plan from each of its solvers: runs, or what blocks it.
   Where the engine offers an explicit permission for a feature it has not qualified, **Allow**
   passes it on; the run is then marked unqualified.
-- **Runs**: runs the plan with one solver, or with every solver that accepts it, one after another;
-  shows progress and the log, cancels, and lists earlier runs with the solver that actually ran.
+- **Runs**: every run so far with the solver that actually ran, its time and its log. **Run with all
+  solvers** runs one plan with each solver that accepts it, one after another.
 - **Results**: highest maximum water surface per 2D flow area and for the cross sections, the run
   summary, and the difference in maximum water surface from the HEC-RAS results of the same plan or
   from another run.
 - **Map**: fills the middle of the window and opens on the project's current plan, with the plans,
-  layers, plan details, runs and results in panels around it. It is drawn by an embedded
+  layers, plan details, runs and results in panels around it, all of which can be resized. It is drawn by an embedded
   [RustGIS](https://github.com/opengeos/RustGIS). The scale bar is in feet for US customary models.
 - **Layers**: every geometry layer HEC-RAS wrote (2D areas, breaklines, refinement regions,
   Manning's n and infiltration regions, structures, storage areas, cross sections and others) and
@@ -64,10 +70,15 @@ HEC-RAS files are never changed. Each run gets a new folder,
 `<project>/fast-unsteady-runs/<plan>-<UTC time>/`, with the results HDF, `run.json` (the request and
 the engine's report) and `engine.log`.
 
+HEC-RAS keeps one `.x##` file per geometry and marks it with the plan it computed last, and the engine
+refuses it for any other plan. For such a plan this program gives the engine a copy marked with the
+plan's own short identifier, in a folder that is removed when the engine is done. `run.json` says so
+under `prepared`. The project's own file is not touched.
+
 ## Limits
 
-- The engine needs a plan HDF (`.p##.tmp.hdf` or a completed `.p##.hdf`). Compute or preprocess the
-  plan once in HEC-RAS or RAS Commander first. This program does not run HEC-RAS or edit plans.
+- The engine needs a plan HDF (`.p##.tmp.hdf` or a completed `.p##.hdf`) and the `.b##` and `.x##`
+  files beside it. Compute or preprocess the plan once in HEC-RAS or RAS Commander first. This program does not run HEC-RAS or edit plans.
 - Which plans run is up to the engine; its `docs/known-gaps.md` lists what it refuses.
 - Engines before `describe` and `--progress` were added (2026-12-25) work, but show elapsed time only.
 - 2D flow areas over 250,000 cells are drawn as an outline.
@@ -105,7 +116,7 @@ On Windows the window uses DirectX 12, which opens much faster than Vulkan did i
 cargo test
 ```
 
-Four window tests need HEC-RAS files and an engine, and are ignored by default; `crates/app/src/tests.rs` says how to
+Five window tests need HEC-RAS files and an engine, and are ignored by default; `crates/app/src/tests.rs` says how to
 run them.
 
 ## Design notes

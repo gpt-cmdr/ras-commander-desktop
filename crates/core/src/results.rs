@@ -253,6 +253,17 @@ pub fn compare(a: &Path, b: &Path) -> Result<Vec<Difference>, String> {
     Ok(out)
 }
 
+/// The most two maximum water surfaces may differ, in `unit`, and still be called a match.
+pub fn tolerance(unit: &str) -> f64 {
+    if unit == "ft" { 0.01 } else { 0.003 }
+}
+
+/// The largest of the differences, or `None` when nothing was compared.
+pub fn worst(rows: &[Difference]) -> Option<&Difference> {
+    let compared = rows.iter().filter(|d| d.elements > 0);
+    compared.max_by(|a, b| a.largest.total_cmp(&b.largest))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,6 +288,15 @@ mod tests {
                 .identical,
             1
         );
+    }
+
+    #[test]
+    fn worst_is_the_largest_of_what_was_compared() {
+        let row = |a: &[f64], b: &[f64]| difference("a", &v(a), &v(b)).unwrap();
+        assert_eq!(worst(&[]), None);
+        assert_eq!(worst(&[row(&[], &[])]), None);
+        let rows = [row(&[1.0], &[1.5]), row(&[1.0], &[1.25])];
+        assert_eq!(worst(&rows).unwrap().largest, 0.5);
     }
 
     #[test]

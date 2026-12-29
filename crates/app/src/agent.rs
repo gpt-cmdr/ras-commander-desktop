@@ -45,6 +45,8 @@ pub(super) struct Agent {
     /// The last run asked for was declined.
     declined: bool,
     map: Option<Sender<Answer>>,
+    /// How the map it asked for loaded. Answered once its layers are all drawn.
+    loaded: Option<Result<(), String>>,
     log: Vec<Entry>,
     log_file: Option<PathBuf>,
 }
@@ -143,6 +145,7 @@ impl App {
             self.agent.server = None;
             self.agent.ask = None;
             self.agent.map = None;
+            self.agent.loaded = None;
         }
         let what = if on {
             "access switched on"
@@ -175,6 +178,7 @@ impl App {
                                 self.agent.record(what, &Ok(()));
                                 // Answered when the layers are read. An earlier wait ends here.
                                 self.agent.map = Some(reply);
+                                self.agent.loaded = None;
                                 continue;
                             }
                             Err(e) => Err(e),
@@ -229,7 +233,7 @@ impl App {
     }
 
     fn ask_to_run(&mut self, run: &StartRun, ctx: &egui::Context) -> Answer {
-        if self.running.is_some() || !self.queue.is_empty() {
+        if self.busy() {
             return Err("a run is already going".into());
         }
         if self.agent.ask.is_some() {
@@ -270,16 +274,22 @@ impl App {
     }
 
     fn status_json(&self) -> Value {
-        if let Some(r) = &self.running {
-            let tail = self.log.len().saturating_sub(LOG_TAIL);
+        if !self.running.is_empty() {
+            let runs = self.running.iter().map(|a| {
+                let tail = a.log.len().saturating_sub(LOG_TAIL);
+                json!({
+                    "plan": a.run.plan,
+                    "solver": a.run.solver.flag(),
+                    "seconds": a.run.started.elapsed().as_secs(),
+                    "progress": a.progress.map(|p| p.fraction()),
+                    "log": a.log[tail..],
+                })
+            });
             return json!({
                 "state": "running",
-                "plan": r.plan,
-                "solver": r.solver.flag(),
-                "seconds": r.started.elapsed().as_secs(),
-                "progress": self.progress.map(|p| p.fraction()),
-                "waiting_after_it": self.queue.len(),
-                "log": self.log[tail..],
+                "runs": runs.collect::<Vec<_>>(),
+                "finished": self.finished,
+                "waiting": self.queue.len(),
             });
         }
         if self.agent.ask.is_some() {
@@ -304,7 +314,7 @@ impl App {
             .map(|p| {
                 let (input, missing) = match &p.input {
                     Input::Ready { path, .. } => (Some(path), None),
-                    Input::Missing { reason } => (None, Some(reason)),
+                    Input::Missing { reason, .. } => (None, Some(reason)),
                 };
                 json!({"plan": p.number, "title": p.title, "flow": p.flow_kind,
                        "current": p.current, "window": p.window, "input": input,
@@ -368,13 +378,26 @@ impl App {
     }
 
     /// Called when the map has new layers, or could not get them.
-    pub(super) fn map_changed(&mut self) {
+    pub(super) fn map_changed(&mut self, outcome: Result<(), String>) {
+        if self.agent.map.is_some() {
+            self.agent.loaded = Some(outcome);
+        }
+    }
+
+    /// Sends an agent the map it asked for, once the layers that are on have been made.
+    pub(super) fn answer_map(&mut self) {
+        if self.map.busy() || self.map_job.is_some() {
+            return;
+        }
+        let Some(outcome) = self.agent.loaded.take() else {
+            return;
+        };
         let Some(reply) = self.agent.map.take() else {
             return;
         };
-        let answer = match &self.error {
-            Some(e) => Err(e.clone()),
-            None => self.map.picture().map(|png| Reply {
+        let answer = match outcome {
+            Err(e) => Err(e),
+            Ok(()) => self.map.picture().map(|png| Reply {
                 value: json!({
                     "shown": self.map.shown,
                     "notes": self.map.notes,
@@ -459,8 +482,7 @@ impl App {
             self.agent
                 .record("run approved in the window".into(), &Ok(()));
             if let Some(request) = self.request(ask.plan, ask.solver, ask.threads, &ask.key.1) {
-                self.queue.push_back(request);
-                self.next_run(ctx);
+                self.enqueue([request], ctx);
             }
         }
     }

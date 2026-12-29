@@ -3,6 +3,7 @@
 use ras_commander_fast_hdf::catalog::{
     Availability, DeclaredDateTime, FlowKind, Plan, ProjectCatalog, ProjectUnits, SourceLink,
 };
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -15,6 +16,15 @@ pub enum InputKind {
     Completed,
 }
 
+/// The files the engine reads beside the plan HDF.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Companions {
+    /// `<project>.b##`, one for each plan.
+    pub boundary: PathBuf,
+    /// `<project>.x##`, one for each geometry.
+    pub execution: PathBuf,
+}
+
 /// Whether the engine has something to read for a plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
@@ -24,9 +34,12 @@ pub enum Input {
         /// Text files edited after the HDF was written. The engine reads only the HDF, so it
         /// would not see those edits.
         newer_sources: Vec<String>,
+        companions: Companions,
     },
     Missing {
         reason: String,
+        /// The plan HDF, when only its companion files are missing. It can still be drawn.
+        hdf: Option<PathBuf>,
     },
 }
 
@@ -41,6 +54,8 @@ pub struct PlanRow {
     pub program_version: String,
     pub flow_kind: &'static str,
     pub geometry: String,
+    /// Empty when the geometry file does not say.
+    pub geometry_title: String,
     pub flow: String,
     pub window: String,
     pub intervals: Vec<(String, String)>,
@@ -130,11 +145,13 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
         program_version: String::new(),
         flow_kind: "unknown",
         geometry: String::new(),
+        geometry_title: String::new(),
         flow: String::new(),
         window: String::new(),
         intervals: Vec::new(),
         input: Input::Missing {
             reason: "the plan file could not be read".into(),
+            hdf: None,
         },
         native_results: None,
         geometry_hdf: None,
@@ -168,6 +185,11 @@ fn row(link: &SourceLink, plan: &Plan, current: bool) -> PlanRow {
             .as_ref()
             .map(describe_link)
             .unwrap_or_default(),
+        geometry_title: plan
+            .geometry
+            .as_ref()
+            .and_then(|g| title(&g.path))
+            .unwrap_or_default(),
         flow: plan
             .flow
             .as_ref()
@@ -193,6 +215,7 @@ fn row(link: &SourceLink, plan: &Plan, current: bool) -> PlanRow {
         } else {
             Input::Missing {
                 reason: "the engine runs unsteady-flow plans only".into(),
+                hdf: None,
             }
         },
         native_results,
@@ -226,14 +249,27 @@ fn describe_link(link: &SourceLink) -> String {
     }
 }
 
+/// A geometry file's title, which is in its first lines.
+fn title(geometry: &Path) -> Option<String> {
+    let mut start = Vec::new();
+    let file = std::fs::File::open(geometry).ok()?;
+    file.take(4096).read_to_end(&mut start).ok()?;
+    let text = String::from_utf8_lossy(&start);
+    let title = text.lines().find_map(|l| l.strip_prefix("Geom Title="))?;
+    Some(title.trim().to_owned())
+}
+
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
 /// The engine also reads the plan's `.b##` file and the geometry's `.x##` file, which HEC-RAS writes
 /// when it computes or preprocesses. Copies of a project often leave them out.
-fn complete(input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
-    let Input::Ready { path, .. } = &input else {
+fn complete(mut input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
+    let Input::Ready {
+        path, companions, ..
+    } = &mut input
+    else {
         return input;
     };
     let digits = |p: &Path| Some(p.extension()?.to_str()?.get(1..)?.to_owned());
@@ -242,20 +278,32 @@ fn complete(input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
         geometry.and_then(|g| Some(g.with_extension(format!("x{}", digits(g)?)))),
     ];
     // Compared without case, as the engine does.
-    let present: Vec<String> = plan
+    let present: Vec<PathBuf> = plan
         .parent()
         .and_then(|d| std::fs::read_dir(d).ok())
         .into_iter()
         .flatten()
-        .filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().to_lowercase()))
+        .filter_map(|e| Some(e.ok()?.path()))
         .collect();
+    let find = |wanted: &PathBuf| {
+        let name = wanted.file_name()?.to_ascii_lowercase();
+        let mut files = present.iter();
+        let same = |p: &&PathBuf| {
+            p.file_name()
+                .is_some_and(|n| n.to_ascii_lowercase() == name)
+        };
+        files.find(same).cloned()
+    };
     let missing: Vec<String> = expected
         .iter()
         .flatten()
+        .filter(|p| find(p).is_none())
         .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
-        .filter(|n| !present.contains(&n.to_lowercase()))
         .collect();
     if missing.is_empty() {
+        let [boundary, execution] = expected.map(|p| p.as_ref().and_then(find));
+        companions.boundary = boundary.unwrap_or_default();
+        companions.execution = execution.unwrap_or_default();
         return input;
     }
     let hdf = path.file_name().unwrap_or_default().to_string_lossy();
@@ -267,6 +315,7 @@ fn complete(input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
             missing.join(" and "),
             if missing.len() == 1 { "it" } else { "them" },
         ),
+        hdf: Some(path.clone()),
     }
 }
 
@@ -287,9 +336,11 @@ fn find_input(plan: &Path, completed: Option<&Path>, sources: &[&Path]) -> Input
             reason: "no plan HDF: compute or preprocess this plan once in HEC-RAS (or RAS \
                      Commander) so the engine has geometry tables and boundary conditions to read"
                 .into(),
+            hdf: None,
         };
     };
     Input::Ready {
+        companions: Companions::default(),
         path: path.to_path_buf(),
         kind,
         newer_sources: sources
@@ -312,19 +363,32 @@ mod tests {
             path: dir.join("a.p28.hdf"),
             kind: InputKind::Completed,
             newer_sources: Vec::new(),
+            companions: Companions::default(),
         };
         let look = || complete(ready(), &dir.join("a.p28"), Some(&dir.join("a.g04")));
-        let Input::Missing { reason } = look() else {
+        let Input::Missing { reason, hdf } = look() else {
             panic!("offered without a.b28 and a.x04");
         };
+        assert_eq!(hdf, Some(dir.join("a.p28.hdf")), "it can still be drawn");
         assert!(reason.contains("a.b28 and a.x04"), "{reason}");
         std::fs::write(dir.join("a.B28"), "").unwrap();
-        let Input::Missing { reason } = look() else {
+        let Input::Missing { reason, .. } = look() else {
             panic!("offered without a.x04");
         };
         assert!(reason.contains("needs a.x04,"), "{reason}");
         std::fs::write(dir.join("a.x04"), "").unwrap();
-        assert_eq!(look(), ready());
+        let Input::Ready { companions, .. } = look() else {
+            panic!("not offered with both");
+        };
+        assert_eq!(companions.boundary, dir.join("a.B28"));
+        assert_eq!(companions.execution, dir.join("a.x04"));
+        let geometry = dir.join("a.g04");
+        std::fs::write(
+            &geometry,
+            "Geom Title=After the project \r\nProgram Version=6.60\r\n",
+        )
+        .unwrap();
+        assert_eq!(title(&geometry).as_deref(), Some("After the project"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -3,6 +3,7 @@
 use ras_gui_core::engine::{
     Choice, Engine, Event, OptIn, Record, Request, Running, Solver, Status, history, run,
 };
+use ras_gui_core::project::Companions;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::channel;
@@ -23,6 +24,7 @@ fn request(test: &str, mode: &str) -> Request {
     Request {
         engine: Engine::new(fake()),
         input,
+        companions: Companions::default(),
         runs_dir: dir.join("runs"),
         plan: "p03".into(),
         choice: Choice {
@@ -55,6 +57,33 @@ fn a_finished_run_has_a_named_output_and_a_record() {
     assert!(runs.iter().all(|r| r.output.is_some()));
     assert_eq!(runs[0].report["engine_report"]["solver"], "faer");
     assert_eq!(std::fs::read_to_string(&req.input).unwrap(), "ok");
+}
+
+/// HEC-RAS keeps one `.x##` per geometry, for the plan it computed last. The engine refuses it for
+/// another plan, so that run reads a copy which names its own plan.
+#[test]
+fn a_plan_that_shares_its_geometry_gets_its_own_execution_file() {
+    let mut req = request("shared", "ok");
+    let dir = req.input.parent().unwrap().to_owned();
+    let boundary =
+        "HEC-RAS 6.6\r\nProject Title, Plan Title and Plan ShortID\r\nA\r\nB\r\nMine  \r\n";
+    let execution = "HEC-RAS 6.6\r\nSection - Arrays Sizes\r\nAnother plan   \r\n 1 2\r\n";
+    req.companions = Companions {
+        boundary: dir.join("M.b03"),
+        execution: dir.join("M.x01"),
+    };
+    std::fs::write(&req.companions.boundary, boundary).unwrap();
+    std::fs::write(&req.companions.execution, execution).unwrap();
+    let r = run(&req, &AtomicBool::new(false), |_| {}).unwrap();
+    assert_eq!(r.status, Status::Written);
+    assert_eq!(r.input, req.input);
+    let read = PathBuf::from(&r.arguments[1]);
+    assert_eq!(read, r.folder.join("input").join("M.p03.tmp.hdf"));
+    assert!(r.prepared.unwrap().contains("M.x01"));
+    assert!(!r.folder.join("input").exists(), "the copies are not kept");
+    assert_eq!(std::fs::read_to_string(&req.input).unwrap(), "ok");
+    let kept = std::fs::read_to_string(&req.companions.execution).unwrap();
+    assert_eq!(kept, execution, "the project's own file was changed");
 }
 
 #[test]
