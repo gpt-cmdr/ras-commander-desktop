@@ -146,8 +146,12 @@ fn main() {
         std::process::exit(3);
     }
     match mode {
-        "ok" => {
+        "ok" | "no record" => {
             std::fs::write(out, "results").unwrap();
+            if mode == "no record" {
+                // Something else has the name of the record.
+                std::fs::create_dir(std::path::Path::new(out).with_file_name("run.json")).unwrap();
+            }
             println!(r#"{{"verdict":"written","engine_report":{{"solver":"faer"}}}}"#);
         }
         "omit" | "breach" => {

@@ -237,6 +237,26 @@ impl App {
             .ok_or_else(|| format!("this project has no plan {number}"))
     }
 
+    /// Asks the engine again when the plan of an open request has other files by now.
+    pub(super) fn look_again_for_agent(&mut self, ctx: &egui::Context) {
+        let Some(ask) = &self.agent.ask else { return };
+        let plan = self.plan_index(Some(&ask.plan)).ok();
+        let plan = plan.and_then(|i| self.project.as_ref()?.plans.get(i));
+        let Some(now) = plan.and_then(|p| self.key_of(p)) else {
+            return;
+        };
+        if now.input != ask.key.input {
+            let key = Key {
+                input: now.input,
+                ..ask.key.clone()
+            };
+            if let Some(ask) = &mut self.agent.ask {
+                ask.key = key.clone();
+            }
+            self.check(key, ctx);
+        }
+    }
+
     fn ask_to_run(&mut self, run: &StartRun, ctx: &egui::Context) -> Answer {
         if self.busy() {
             return Err("a run is already going".into());

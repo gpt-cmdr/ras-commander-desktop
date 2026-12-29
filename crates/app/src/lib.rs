@@ -135,8 +135,8 @@ pub struct App {
     layer_panel: bool,
     below: Option<Tab>,
     checks: HashMap<Key, Look<Answers>>,
-    /// Unqualified features the user has allowed, by input file, until the project is reopened.
-    allowed: HashMap<PathBuf, OptIn>,
+    /// Unqualified features the user has allowed, by plan number, until the project is reopened.
+    allowed: HashMap<String, OptIn>,
     solver: Solver,
     /// Whether HEC-RAS itself runs plans, in place of the engine.
     hec_ras: bool,

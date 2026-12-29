@@ -93,11 +93,12 @@ under `prepared`. The project's own file is not touched.
 ## HEC-RAS
 
 When `fast-precompute` is beside this program, **Create them** tries it first. It needs neither HEC-RAS
-nor Python, and takes only the plans it is qualified for. Other plans, and running plans in HEC-RAS, need Windows, HEC-RAS
-and Python with [RAS Commander](https://github.com/gpt-cmdr/ras-commander) (`pip install ras-commander`;
-set `RAS_COMMANDER_PYTHON` when `python` is not the one that has it). HEC-RAS works on a temporary copy
-beside the project's folder, so that relative paths still hold; the copy leaves out earlier results and
-is removed at the end. What either makes is kept in `fast-unsteady-runs/hec-ras/`.
+nor Python, and takes only the plans it is qualified for. Other plans, and running plans in HEC-RAS, need
+Windows, HEC-RAS and Python with [RAS Commander](https://github.com/gpt-cmdr/ras-commander)
+(`pip install ras-commander`; set `RAS_COMMANDER_PYTHON` when `python` is not the one that has it).
+HEC-RAS works on a temporary copy beside the project's folder, so that relative paths still hold; the
+copy leaves out earlier results and is removed at the end. What either makes is kept in
+`fast-unsteady-runs/hec-ras/`.
 
 HEC-RAS can stop at a message box of its own, for example about an old option in a plan. It waits for an
 answer there.

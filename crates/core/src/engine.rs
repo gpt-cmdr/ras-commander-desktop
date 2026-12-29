@@ -638,6 +638,9 @@ pub struct Record {
     pub report: Value,
     #[serde(skip)]
     pub folder: PathBuf,
+    /// What of this record could not be saved, and why.
+    #[serde(skip)]
+    pub unsaved: Option<String>,
 }
 
 impl Record {
@@ -831,22 +834,56 @@ fn name_results(folder: &Path, partial: &Path, output: &Path) -> std::io::Result
 
 const PARTIAL: &str = "results.partial";
 
-/// Runs a plan to its end, or until `cancel` is set. `event` gets each line the engine logs, and its
-/// progress.
-///
-/// The engine writes to a `.partial` file that is renamed only after it reports success, so a
-/// results HDF in a run folder is always complete.
-pub fn run(
-    req: &Request,
-    cancel: &AtomicBool,
-    event: impl Fn(Event) + Send + 'static,
-) -> Result<Record, String> {
+/// Carries out one run in a new folder of its own, and saves its record and log there. Whatever goes
+/// wrong is in the record.
+pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 'static) -> Record {
     let started = Instant::now();
     let unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let input_written_ms = written_ms(&req.input);
-    let folder = new_folder(req, unix)?;
+    let mut record = Record {
+        schema: SCHEMA.into(),
+        status: Status::Failed,
+        plan: req.plan.clone(),
+        engine: req.engine.exe.clone(),
+        input: req.input.clone(),
+        input_written_ms: written_ms(&req.input),
+        arguments: req.choice.arguments(),
+        started_unix: unix,
+        wall_seconds: 0.0,
+        exit_code: None,
+        output: None,
+        omitted: Vec::new(),
+        prepared: None,
+        message: None,
+        report: Value::Null,
+        folder: PathBuf::new(),
+        unsaved: None,
+    };
+    record.folder = match new_folder(req, unix) {
+        Ok(folder) => folder,
+        Err(e) => {
+            record.message = Some(e);
+            return record;
+        }
+    };
+    let log = solve(req, cancel, event, &mut record).unwrap_or_else(|e| {
+        record.message = Some(e.clone());
+        e
+    });
+    record.wall_seconds = started.elapsed().as_secs_f64();
+    record.unsaved = save(&record, &log).err();
+    record
+}
+
+/// Runs the engine, notes in the record how that went, and returns the engine's log.
+fn solve(
+    req: &Request,
+    cancel: &AtomicBool,
+    event: impl Fn(Event) + Send + 'static,
+    record: &mut Record,
+) -> Result<String, String> {
+    let folder = &record.folder;
     let output = folder.join(output_name(&req.input));
     let partial = folder.join(PARTIAL);
     let stage = Stage::new(&req.input, &req.companions, &folder.join("input"))?;
@@ -858,14 +895,16 @@ pub fn run(
         "--threads".into(),
         req.threads.max(1).to_string(),
     ];
-    arguments.extend(req.choice.arguments());
+    arguments.append(&mut record.arguments);
     if req.progress {
         arguments.push("--progress".into());
     }
+    record.arguments = arguments;
+    record.prepared = stage.note();
     let mut child = req
         .engine
         .command()
-        .args(&arguments)
+        .args(&record.arguments)
         .spawn()
         .map_err(|e| format!("could not start {}: {e}", req.engine.exe.display()))?;
     let stdout = child.stdout.take();
@@ -918,8 +957,8 @@ pub fn run(
 
     let finished = matches!(status.code(), Some(0 | WITH_OMISSIONS));
     let written = finished && report["verdict"] == "written" && partial.is_file();
-    let (state, message) = if written {
-        match name_results(&folder, &partial, &output) {
+    (record.status, record.message) = if written {
+        match name_results(folder, &partial, &output) {
             Ok(()) => (Status::Written, None),
             Err(e) => (
                 Status::Failed,
@@ -937,35 +976,36 @@ pub fn run(
             Some(failure_text(&report, &log, status.code())),
         )
     };
-    if state != Status::Written {
+    if record.status != Status::Written {
         // Ours, unfinished, and in a folder made for this run.
-        for file in partial_files(&folder) {
+        for file in partial_files(folder) {
             let _ = std::fs::remove_file(file);
         }
     }
-    let record = Record {
-        schema: SCHEMA.into(),
-        status: state,
-        plan: req.plan.clone(),
-        engine: req.engine.exe.clone(),
-        input: req.input.clone(),
-        input_written_ms,
-        arguments,
-        started_unix: unix,
-        wall_seconds: started.elapsed().as_secs_f64(),
-        exit_code: status.code(),
-        output: (state == Status::Written).then_some(output),
-        omitted: omissions(&report),
-        prepared: stage.note(),
-        message,
-        report,
-        folder: folder.clone(),
-    };
-    let text = serde_json::to_string_pretty(&record).map_err(|e| e.to_string())?;
-    std::fs::write(folder.join("run.json"), text)
-        .and_then(|()| std::fs::write(folder.join("engine.log"), log))
-        .map_err(|e| format!("the run ended, but its record could not be saved: {e}"))?;
-    Ok(record)
+    record.output = (record.status == Status::Written).then_some(output);
+    record.exit_code = status.code();
+    record.omitted = omissions(&report);
+    record.report = report;
+    Ok(log)
+}
+
+/// Saves the record and the log, or says what could not be saved.
+fn save(record: &Record, log: &str) -> Result<(), String> {
+    let file = record.folder.join("run.json");
+    // Under another name first: half a record would hide the run.
+    let part = record.folder.join("run.json.part");
+    let text = serde_json::to_string_pretty(record).map_err(|e| e.to_string())?;
+    std::fs::write(&part, text)
+        .and_then(|()| std::fs::rename(&part, &file))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&part);
+            format!(
+                "The record of this run could not be saved, so the run is not listed any more after \
+                 Reload: {e}"
+            )
+        })?;
+    std::fs::write(record.folder.join("engine.log"), log)
+        .map_err(|e| format!("The engine's log could not be saved: {e}"))
 }
 
 /// The runs recorded for a project, newest first. Folders without a readable record are left out.
@@ -997,7 +1037,7 @@ pub struct Running {
     cancel: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     events: Receiver<Event>,
-    done: Receiver<Result<Record, String>>,
+    done: Receiver<Record>,
     pub plan: String,
     pub solver: Solver,
     pub threads: usize,
@@ -1016,11 +1056,11 @@ impl Running {
         let flag = cancel.clone();
         let thread = std::thread::spawn(move || {
             let on_line = wake.clone();
-            let result = run(&req, &flag, move |l| {
+            let record = run(&req, &flag, move |l| {
                 let _ = event_tx.send(l);
                 on_line();
             });
-            let _ = done_tx.send(result);
+            let _ = done_tx.send(record);
             wake();
         });
         Self {
@@ -1039,7 +1079,7 @@ impl Running {
         self.events.try_iter().collect()
     }
 
-    pub fn finished(&self) -> Option<Result<Record, String>> {
+    pub fn finished(&self) -> Option<Record> {
         self.done.try_recv().ok()
     }
 
@@ -1089,6 +1129,7 @@ mod tests {
             message: None,
             report: json!({"engine_report": {"solver": ran}}),
             folder: PathBuf::new(),
+            unsaved: None,
         };
         let text = |ran| record(ran).solver_text().unwrap();
         assert_eq!(text("gpu-amg"), "gpu-amg");

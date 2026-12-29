@@ -23,11 +23,13 @@ pub(super) struct Make {
     /// nearest to it.
     pub release: Option<String>,
     pub refresh: Option<Job<Result<Project, String>>>,
+    /// Whether more was made since the project began to be read again.
+    more: bool,
 }
 
 impl Make {
     pub fn working(&self) -> bool {
-        self.work.is_some() || self.refresh.is_some()
+        self.work.is_some() || self.refresh.is_some() || self.more
     }
 
     /// Whether a plan is being made (`true`) or waits for that.
@@ -240,11 +242,16 @@ impl App {
                 self.make.work = None;
                 self.next_order(ctx);
             }
-            if made && let Some(p) = &self.project {
-                let path = p.path.clone();
-                self.make.refresh = Some(Job::start(ctx, move || Project::open(&path)));
-            }
+            self.make.more |= made;
             ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        // One at a time: reading a large project takes longer than some plans.
+        if self.make.refresh.is_none()
+            && std::mem::take(&mut self.make.more)
+            && let Some(p) = &self.project
+        {
+            let path = p.path.clone();
+            self.make.refresh = Some(Job::start(ctx, move || Project::open(&path)));
         }
         if let Some(job) = &mut self.make.refresh {
             job.poll();
@@ -262,32 +269,43 @@ impl App {
         }
     }
 
-    /// Takes in new files of the open project. What the user chose stays.
+    /// Takes in new files of the open project, and shows nothing any more that was about the old ones.
+    /// What the user chose stays.
     fn refreshed(&mut self, new: Project, ctx: &egui::Context) {
-        let Some(old) = self.project.as_ref().filter(|p| p.path == new.path) else {
+        let source = self.map_source();
+        let Some(old) = self.project.take_if(|p| p.path == new.path) else {
             return;
         };
-        let was_ready = |number: &str| {
-            let mut plans = old.plans.iter();
-            plans.any(|p| p.number == number && matches!(p.input, Input::Ready { .. }))
-        };
-        let ready = new.plans.iter();
-        let ready = ready.filter(|p| matches!(p.input, Input::Ready { .. }));
-        let ready = ready.filter(|p| !was_ready(&p.number));
+        let ready = |p: &PlanRow| matches!(p.input, Input::Ready { .. });
+        let before = |p: &PlanRow| old.plans.iter().find(|o| o.number == p.number);
         // They were made to be run.
-        self.ticked.extend(ready.map(|p| p.number.clone()));
-        let number = self.plan().map(|p| p.number.clone());
-        let shown = self.map_source();
-        let same = new
-            .plans
-            .iter()
-            .position(|p| Some(&p.number) == number.as_ref());
+        let made = new.plans.iter().filter(|p| ready(p));
+        let made = made.filter(|p| !before(p).is_some_and(ready));
+        self.ticked.extend(made.map(|p| p.number.clone()));
+        let same_results = |p: &PlanRow| {
+            before(p).is_some_and(|o| {
+                (&o.native_results, o.results_ms) == (&p.native_results, p.results_ms)
+            })
+        };
+        let computed = new.plans.iter().filter(|p| !same_results(p));
+        let computed: Vec<String> = computed.map(|p| p.number.clone()).collect();
+        let selected = old.plans.get(self.selected);
+        let mut plans = new.plans.iter();
+        let same = plans.position(|p| selected.is_some_and(|s| s.number == p.number));
         self.selected = same.unwrap_or(0);
         self.project = Some(new);
-        self.compared.clear();
-        self.compare_latest();
-        self.check_selected(ctx);
-        if self.map_source() != shown {
+        self.fit_solver();
+        self.compare_again(&computed);
+        self.look_at_new_files(ctx);
+        if let Some(plan) = selected
+            && computed.contains(&plan.number)
+        {
+            self.view_again(plan.native_results.as_deref(), ctx);
+        }
+        // A run or another file the user put on the map stays there.
+        let drawn = self.map_job.as_ref().map(|(file, _)| file);
+        let drawn = drawn.or(self.map.shown.as_ref());
+        if self.map_source() != source && (drawn.is_none() || drawn == source.as_ref()) {
             self.map_selected(ctx);
         }
     }

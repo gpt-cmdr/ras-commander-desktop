@@ -48,15 +48,15 @@ fn assess(req: &Request, about: &Description, solver: Solver) -> Assessment {
 }
 
 fn go(test: &str, mode: &str) -> Record {
-    run(&request(test, mode), &AtomicBool::new(false), |_| {}).unwrap()
+    run(&request(test, mode), &AtomicBool::new(false), |_| {})
 }
 
 #[test]
 fn a_finished_run_has_a_named_output_and_a_record() {
     let req = request("ok", "ok");
     let never = AtomicBool::new(false);
-    let first = run(&req, &never, |_| {}).unwrap();
-    let second = run(&req, &never, |_| {}).unwrap();
+    let first = run(&req, &never, |_| {});
+    let second = run(&req, &never, |_| {});
     assert_eq!(first.status, Status::Written);
     let out = first.output.clone().unwrap();
     assert_eq!(out.file_name().unwrap(), "M.p03.hdf");
@@ -85,7 +85,7 @@ fn a_plan_that_shares_its_geometry_gets_its_own_execution_file() {
     };
     std::fs::write(&req.companions.boundary, boundary).unwrap();
     std::fs::write(&req.companions.execution, execution).unwrap();
-    let r = run(&req, &AtomicBool::new(false), |_| {}).unwrap();
+    let r = run(&req, &AtomicBool::new(false), |_| {});
     assert_eq!(r.status, Status::Written);
     assert_eq!(r.input, req.input);
     let read = PathBuf::from(&r.arguments[1]);
@@ -144,7 +144,7 @@ fn cancel_stops_the_engine_and_removes_its_partial_file() {
     running.cancel();
     let record = loop {
         if let Some(r) = running.finished() {
-            break r.unwrap();
+            break r;
         }
         assert!(
             start.elapsed() < Duration::from_secs(30),
@@ -156,6 +156,28 @@ fn cancel_stops_the_engine_and_removes_its_partial_file() {
     assert!(!record.folder.join("results.partial").exists());
 }
 
+#[test]
+fn a_run_that_cannot_be_saved_or_started_is_still_reported() {
+    let r = go("unsaved", "no record");
+    assert_eq!(r.status, Status::Written);
+    assert!(r.output.as_ref().unwrap().is_file());
+    assert!(r.unsaved.unwrap().contains("record"));
+    assert!(!r.folder.join("run.json.part").exists());
+
+    let mut req = request("no-engine", "ok");
+    req.engine = Engine::new(PathBuf::from("no such engine"));
+    let r = run(&req, &AtomicBool::new(false), |_| {});
+    assert_eq!((r.status, r.asked()), (Status::Failed, Some("faer")));
+    assert!(r.message.unwrap().contains("could not start"));
+    assert_eq!(history(&req.runs_dir).len(), 1);
+    // Nor does a run without a folder take the others with it.
+    std::fs::remove_dir_all(&req.runs_dir).unwrap();
+    std::fs::write(&req.runs_dir, "in the way").unwrap();
+    let r = run(&req, &AtomicBool::new(false), |_| {});
+    assert_eq!(r.status, Status::Failed);
+    assert!(r.message.unwrap().contains("could not create"));
+}
+
 /// Exit code 4: the results are complete, but the engine does not write a DSS file.
 #[test]
 fn a_run_that_omits_an_output_keeps_its_results() {
@@ -164,8 +186,7 @@ fn a_run_that_omits_an_output_keeps_its_results() {
     let (tx, rx) = channel();
     let r = run(&req, &AtomicBool::new(false), move |e| {
         let _ = tx.send(e);
-    })
-    .unwrap();
+    });
     assert_eq!((r.status, r.exit_code), (Status::Written, Some(4)));
     assert_eq!(r.omitted, ["no DSS file"]);
     assert_eq!(r.unqualified(), ["plan.breach"]);
@@ -226,13 +247,13 @@ fn a_refusal_names_the_permission_that_would_admit_the_plan() {
     let need = a.opt_in.unwrap();
     assert_eq!(need.names(), ["plan.breach"]);
     let never = AtomicBool::new(false);
-    let refused = run(&req, &never, |_| {}).unwrap();
+    let refused = run(&req, &never, |_| {});
     assert_eq!(refused.status, Status::Refused);
     req.choice.opt_in.add(&need);
     let a = req.engine.assess(&req.input, &req.choice).unwrap();
     assert!(a.supported && a.opt_in.is_none());
     assert_eq!(a.omitted, ["no DSS file"]);
-    let ran = run(&req, &never, |_| {}).unwrap();
+    let ran = run(&req, &never, |_| {});
     assert_eq!(ran.status, Status::Written);
     assert!(ran.arguments.contains(&"plan.breach".to_owned()));
 }
@@ -270,7 +291,7 @@ fn a_plan_can_be_run_as_a_named_hec_ras_version() {
     let d = req.engine.describe().unwrap();
     assert_eq!(d.versions, Version::ALL);
     req.choice.version = Some(Version::V70);
-    let r = run(&req, &AtomicBool::new(false), |_| {}).unwrap();
+    let r = run(&req, &AtomicBool::new(false), |_| {});
     assert_eq!(r.solved_as(), Some(Version::V70));
     let at = r.arguments.iter().position(|a| a == "--ruleset").unwrap();
     assert_eq!(r.arguments[at + 1], "7.0");

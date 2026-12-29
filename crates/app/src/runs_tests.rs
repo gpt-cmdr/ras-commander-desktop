@@ -439,3 +439,95 @@ fn a_plan_with_half_its_files_is_not_offered_as_ready() {
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_run_without_a_record_does_not_stop_the_others() {
+    let _window = one_window();
+    let (prj, engine) = small_project("unsaved");
+    does(prj.parent().unwrap(), "01", "no record");
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    app.at_once = 1;
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    h.state_mut().ticked = ["p01", "p02", "p03"].map(Into::into).into();
+    h.run_steps(2);
+    press(&mut h, "Run 3 ticked plans");
+    wait(&mut h, "runs", |a| a.before.is_none() && !a.busy());
+    let ran = |plan: &str| {
+        let mut runs = h.state().runs.iter();
+        runs.any(|r| r.plan == plan && r.status == Status::Written)
+    };
+    assert!(ran("p01") && ran("p02") && ran("p03"));
+    let error = h.state().error.clone().unwrap();
+    assert!(error.contains("p01") && error.contains("record"), "{error}");
+    h.state_mut().below = Some(Tab::Runs);
+    h.run_steps(3);
+    // Once as an error and once with the run.
+    let said = h.query_all_by_label_contains("The record of this run could not be saved");
+    assert_eq!(said.count(), 2);
+    picture(&mut h, "a run without a record");
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn what_was_about_the_old_files_is_refreshed_and_permissions_stay() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("refresh");
+    does(&dir, "02", "breach");
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    choose(&mut h, 1);
+    wait(&mut h, "assessment", checked);
+    press(&mut h, "Allow it for this plan");
+    wait(&mut h, "assessment", checked);
+    press(&mut h, "Run plan");
+    wait(&mut h, "run", |a| a.before.is_none() && !a.busy());
+    let run = h.state().runs[0].output.clone().unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().view_results(run.clone(), &ctx);
+    h.state_mut().below = None;
+    let of_plan = h.state().allowed.clone();
+    assert!(h.state().viewed.as_ref().unwrap().reference.is_none());
+
+    // HEC-RAS computes the plan, and with it writes what the engine reads.
+    let old = h.state().input().unwrap();
+    h.state_mut().run_in_hec_ras(&[1], &ctx);
+    wait(&mut h, "HEC-RAS", |a| !a.make.working());
+    let app = h.state();
+    let new = app.input().unwrap();
+    assert_ne!(new, old);
+    assert_eq!(app.allowed, of_plan, "the permission is gone");
+    assert!(
+        app.key()
+            .unwrap()
+            .allowed
+            .names()
+            .contains(&"plan.breach".into())
+    );
+    assert!(app.checks.keys().all(|k| k.input != old));
+    let reference = app.viewed.as_ref().unwrap().reference.as_ref();
+    let native = app.plan().unwrap().native_results.as_ref();
+    assert_eq!(reference.map(|(_, file)| file), native);
+    assert_eq!(app.below, None, "a panel opened by itself");
+    let compared = app.compared.contains_key(&run) || !app.to_compare.is_empty();
+    assert!(compared, "the run is not compared with the new results");
+
+    // A question about files that are made anew meanwhile is about the new ones.
+    does(&dir, "03", "breach");
+    open(h.state_mut(), &dir.join("M.prj"));
+    h.state_mut().ticked = ["p03".to_owned()].into();
+    h.run_steps(2);
+    press(&mut h, "Run 1 ticked plan");
+    wait(&mut h, "question", |a| a.question().is_some());
+    h.state_mut().run_in_hec_ras(&[2], &ctx);
+    wait(&mut h, "HEC-RAS", |a| !a.make.working());
+    wait(&mut h, "run", |a| a.before.is_none() && !a.busy());
+    let ran = &h.state().runs[0];
+    assert_eq!((&*ran.plan, ran.status), ("p03", Status::Written));
+    assert_ne!(ran.input, dir.join("M.p03.tmp.hdf"));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

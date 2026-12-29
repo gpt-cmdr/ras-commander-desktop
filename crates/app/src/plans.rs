@@ -1,6 +1,6 @@
 //! The plan list beside the map, the details of the selected plan, and the runs that are going.
 
-use super::results_panel::{MADE_AGAIN, OLD_RESULTS};
+use super::results_panel::{MADE_AGAIN, OLD_RESULTS, run_name};
 use super::{App, Input, InputKind, Job, bad, good, path_label, primary, warn};
 use eframe::egui::{self, Atom, AtomExt as _, Color32, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
@@ -198,19 +198,13 @@ impl App {
             going
         });
         if !ended.is_empty() {
-            for result in ended {
+            for record in ended {
                 self.finished += 1;
-                match result {
-                    // The worker has already saved the record. Reload refreshes external runs.
-                    Ok(record) => {
-                        self.compare_with_native(&record);
-                        self.runs.insert(0, record);
-                    }
-                    Err(e) => {
-                        self.error = Some(e);
-                        self.queue.clear();
-                    }
+                if let Some(why) = &record.unsaved {
+                    self.error = Some(format!("{}: {why}", run_name(&record)));
                 }
+                self.compare_with_native(&record);
+                self.runs.insert(0, record);
             }
             self.start_waiting(ctx);
         }
@@ -229,6 +223,20 @@ impl App {
             let job = Job::start(ctx, move || results::compare(&file, &native));
             self.compared.insert(run, job);
             working += 1;
+        }
+    }
+
+    /// Compares the runs of these plans again, whose HEC-RAS results are new.
+    pub(super) fn compare_again(&mut self, plans: &[String]) {
+        let runs = self.runs.iter().filter(|r| plans.contains(&r.plan));
+        let runs: Vec<&Path> = runs.filter_map(|r| r.output.as_deref()).collect();
+        self.compared
+            .retain(|run, _| !runs.contains(&run.as_path()));
+        self.to_compare
+            .retain(|(run, _)| !runs.contains(&run.as_path()));
+        let latest = plans.iter().filter_map(|p| self.latest(p).cloned());
+        for record in latest.collect::<Vec<_>>() {
+            self.compare_with_native(&record);
         }
     }
 

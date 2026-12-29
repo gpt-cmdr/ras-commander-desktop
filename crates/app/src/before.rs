@@ -5,6 +5,7 @@ use super::{App, Key, Look, bad, primary, warn};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Assessment, OptIn, Request, Solver};
 use ras_gui_core::native::Task;
+use ras_gui_core::project::PlanRow;
 
 /// What the engine says of one run.
 #[derive(Clone)]
@@ -84,6 +85,31 @@ impl App {
         }
     }
 
+    /// Looks at the plans again when one of them has other files by now.
+    pub(super) fn look_again_before(&mut self, ctx: &egui::Context) {
+        let Some(before) = &self.before else { return };
+        let all: Vec<&PlanRow> = self.project.iter().flat_map(|p| &p.plans).collect();
+        let mut changed = false;
+        let (mut plans, mut solvers) = (Vec::new(), Vec::new());
+        for row in &before.rows {
+            let Some(i) = all.iter().position(|p| p.number == row.plan) else {
+                continue;
+            };
+            let now = self.key_of(all[i]);
+            changed |= now.is_none_or(|k| k.input != row.key.input);
+            if !plans.contains(&i) {
+                plans.push(i);
+            }
+            if !solvers.contains(&row.solver) {
+                solvers.push(row.solver);
+            }
+        }
+        if changed {
+            self.before = None;
+            self.ask_runs(&plans, &solvers, ctx);
+        }
+    }
+
     pub(super) fn poll_before(&mut self, ctx: &egui::Context) {
         let Some(mut before) = self.before.take() else {
             return;
@@ -147,7 +173,7 @@ impl App {
                     continue;
                 }
                 key.allowed.add(need);
-                self.allowed.insert(key.input.clone(), key.allowed.clone());
+                self.allowed.insert(row.plan.clone(), key.allowed.clone());
             } else if let Some(instead) = row.instead() {
                 if !other {
                     continue;

@@ -222,7 +222,7 @@ mod tests {
             unfinished
         );
         assert!(said(1, &|b| b.truncate(b.len() - 1)).contains("M.b02 is cut off"));
-        assert!(said(2, &|b| b.truncate(0)).contains("M.x01 is cut off"));
+        assert!(said(2, &|b| b.clear()).contains("M.x01 is cut off"));
         let strange =
             |file: &str| format!("M.p02.tmp.hdf and {file} are not from the same preparation");
         assert_eq!(said(1, &swap("id 02", "id 03")), strange("M.b02"));

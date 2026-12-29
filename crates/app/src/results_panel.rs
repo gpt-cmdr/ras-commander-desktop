@@ -89,6 +89,25 @@ impl App {
         self.view_against(path, native, ctx);
     }
 
+    /// Reads the results in view again when HEC-RAS has computed their plan anew. `old` are its earlier
+    /// results.
+    pub(super) fn view_again(&mut self, old: Option<&Path>, ctx: &egui::Context) {
+        let Some(v) = self.viewed.take() else { return };
+        let native = self.plan().and_then(|p| p.native_results.clone());
+        let path = match native {
+            Some(new) if Some(v.path.as_path()) == old => new,
+            _ => v.path,
+        };
+        let below = self.below;
+        match v.reference {
+            Some((name, run)) if name != NATIVE => {
+                self.view_against(path, Some((name, run)), ctx);
+            }
+            _ => self.view_results(path, ctx),
+        }
+        self.below = below;
+    }
+
     /// Results of the selected plan that `path` can be compared with, HEC-RAS's first.
     pub(super) fn references(&self, path: &Path) -> Vec<(String, PathBuf)> {
         let Some(plan) = self.plan() else {
@@ -203,6 +222,9 @@ impl App {
                     }
                     if let Some(m) = &r.message {
                         ui.label(m);
+                    }
+                    if let Some(why) = &r.unsaved {
+                        ui.colored_label(warn(ui), why);
                     }
                     let refused = r.refusals();
                     if !refused.is_empty() {

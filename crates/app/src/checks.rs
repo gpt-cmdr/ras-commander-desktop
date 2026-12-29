@@ -24,7 +24,7 @@ impl App {
         };
         Some(Key {
             input: path.clone(),
-            allowed: self.allowed.get(path).cloned().unwrap_or_default(),
+            allowed: self.allowed.get(&plan.number).cloned().unwrap_or_default(),
             version: self.version_for(plan),
         })
     }
@@ -57,6 +57,22 @@ impl App {
         if let Some(key) = self.key() {
             self.check(key, ctx);
         }
+    }
+
+    /// Forgets what the engine said of files no plan has any more, and asks about those there are now
+    /// for whoever waits for an answer.
+    pub(super) fn look_at_new_files(&mut self, ctx: &egui::Context) {
+        let plans = self.project.iter().flat_map(|p| &p.plans);
+        let inputs: Vec<&Path> = plans
+            .filter_map(|p| match &p.input {
+                Input::Ready { path, .. } => Some(path.as_path()),
+                Input::Missing { .. } => None,
+            })
+            .collect();
+        self.checks.retain(|k, _| inputs.contains(&&*k.input));
+        self.look_again_for_agent(ctx);
+        self.look_again_before(ctx);
+        self.check_selected(ctx);
     }
 
     pub(super) fn check(&mut self, key: Key, ctx: &egui::Context) {
@@ -351,7 +367,7 @@ impl App {
         answer: Option<&Result<Assessment, String>>,
         ctx: &egui::Context,
     ) {
-        let Key { input, allowed, .. } = key;
+        let allowed = &key.allowed;
         let mut set = None;
         if !allowed.is_empty() {
             ui.horizontal_wrapped(|ui| {
@@ -437,7 +453,8 @@ impl App {
             }
         }
         if let Some(set) = set {
-            self.allowed.insert(input.clone(), set);
+            let plan = self.plan().map(|p| p.number.clone());
+            self.allowed.extend(plan.map(|p| (p, set)));
             self.check_selected(ctx);
         }
     }
