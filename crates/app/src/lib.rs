@@ -14,7 +14,7 @@ mod rasters;
 mod results_panel;
 pub mod settings;
 
-use checks::{Answers, Key};
+use checks::{Answers, Key, Look};
 use eframe::egui::{self, Color32, RichText, Ui};
 use eframe::egui_wgpu::RenderState;
 use map::{Map, Prepared};
@@ -131,7 +131,7 @@ pub struct App {
     plan_panel: bool,
     layer_panel: bool,
     below: Option<Tab>,
-    checks: HashMap<Key, Job<Answers>>,
+    checks: HashMap<Key, Look<Answers>>,
     /// Unqualified features the user has allowed, by input file, until the project is reopened.
     allowed: HashMap<PathBuf, OptIn>,
     solver: Solver,
@@ -359,8 +359,8 @@ impl App {
                 }
             }
         }
-        for job in self.checks.values_mut() {
-            job.poll();
+        for look in self.checks.values_mut() {
+            look.job.poll();
         }
         if let Some(v) = &mut self.viewed {
             v.summary.poll();

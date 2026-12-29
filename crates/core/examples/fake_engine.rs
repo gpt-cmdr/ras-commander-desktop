@@ -1,5 +1,6 @@
 //! A stand-in for `fast-unsteady` that the tests run. The input file's text picks what it does.
-//! A copy named `old…` behaves like an engine from before `describe`.
+//! A copy named `old…` behaves like an engine from before `describe`. One named `noting…` writes down
+//! each look it takes at a plan, in `looks.txt` beside it.
 
 use std::io::Write as _;
 
@@ -65,14 +66,10 @@ fn main() {
         std::fs::write(out.join(half), "half").unwrap();
         std::thread::sleep(std::time::Duration::from_secs(60));
     }
+    let exe = std::env::current_exe().unwrap();
+    let name = exe.file_name().unwrap().to_string_lossy().into_owned();
     if args[0] == "describe" {
-        let exe = std::env::current_exe().unwrap();
-        if exe
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("old")
-        {
+        if name.starts_with("old") {
             eprintln!("unknown command");
             std::process::exit(2);
         }
@@ -83,6 +80,14 @@ fn main() {
     let mode = mode.trim();
     let refused = mode == "refuse" || (mode == "breach" && !has("plan.breach"));
     if args[0] == "capabilities" {
+        if name.starts_with("noting") {
+            let input = std::path::Path::new(&args[1]).file_name().unwrap();
+            let look = format!("{} {}\n", input.to_string_lossy(), args[3]);
+            let mut file = std::fs::OpenOptions::new();
+            let file = file.append(true).create(true);
+            let mut file = file.open(exe.with_file_name("looks.txt")).unwrap();
+            file.write_all(look.as_bytes()).unwrap();
+        }
         let own_key = if mode == "route, first key" {
             "solver.gpu_dw_vram"
         } else {

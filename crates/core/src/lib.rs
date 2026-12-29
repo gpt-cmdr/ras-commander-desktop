@@ -2,6 +2,7 @@
 //!
 //! - [`project`]: a HEC-RAS project's plans, and which of them the engine has an input file for.
 //! - [`engine`]: runs the `fast-unsteady` executable as a child process and records each run.
+//! - [`turns`]: how many looks at plans it takes at the same time.
 //! - [`results`]: summaries of a plan HDF, and a quick comparison of two of them.
 //! - [`layers`]: map layers read from a plan HDF.
 //! - [`mapper`]: the terrains and classification layers RAS Mapper shows for a project.
@@ -21,6 +22,7 @@ pub mod project;
 pub mod results;
 pub mod sources;
 pub mod stage;
+pub mod turns;
 
 /// Read budget for one metadata table.
 pub(crate) const META_BYTES: usize = 64 << 20;

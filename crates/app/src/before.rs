@@ -1,11 +1,8 @@
 //! Has the engine look at every plan before a run starts, so none is started only to be refused.
 
-use super::{App, Job, Key, bad, primary, warn};
+use super::{App, Key, Look, bad, primary, warn};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Assessment, OptIn, Request, Solver};
-
-/// Plans the engine looks at together.
-const LOOKS: usize = 4;
 
 /// What the engine says of one run.
 #[derive(Clone)]
@@ -20,13 +17,13 @@ struct Row {
     title: String,
     solver: Solver,
     key: Key,
-    /// `None` until it is its turn.
-    answer: Option<Job<Answer>>,
+    look: Option<Look<Answer>>,
+    answer: Option<Answer>,
 }
 
 impl Row {
     fn done(&self) -> Option<&Answer> {
-        self.answer.as_ref()?.ready()
+        self.answer.as_ref()
     }
 
     /// The permission it needs, when that is all it needs.
@@ -79,7 +76,8 @@ impl App {
                     title: p.title.clone(),
                     solver,
                     key: key.clone(),
-                    answer: known.map(|run| Job::Ready(Answer { run, instead: None })),
+                    look: None,
+                    answer: known.map(|run| Answer { run, instead: None }),
                 });
             }
         }
@@ -97,17 +95,13 @@ impl App {
             self.before = Some(before);
             return;
         }
-        let mut looking = 0;
-        for row in &mut before.rows {
-            if let Some(job) = &mut row.answer {
-                job.poll();
-                looking += usize::from(job.ready().is_none());
-            }
-        }
-        for row in &mut before.rows {
-            if looking < LOOKS && row.answer.is_none() {
-                row.answer = self.look_before(row.solver, &row.key, ctx);
-                looking += 1;
+        for row in before.rows.iter_mut().filter(|r| r.answer.is_none()) {
+            match &mut row.look {
+                None => row.look = self.look_before(row.solver, &row.key, ctx),
+                Some(look) => {
+                    look.job.poll();
+                    row.answer = look.job.ready().cloned();
+                }
             }
         }
         if before.rows.iter().any(|r| r.done().is_none()) {
@@ -123,19 +117,10 @@ impl App {
         }
     }
 
-    fn look_before(&self, solver: Solver, key: &Key, ctx: &egui::Context) -> Option<Job<Answer>> {
+    fn look_before(&self, solver: Solver, key: &Key, ctx: &egui::Context) -> Option<Look<Answer>> {
         let default = self.description()?.default_solver();
         let default = default.filter(|d| *d != solver);
-        let (version, allowed) = (key.version, key.allowed.clone());
-        self.look(key, ctx, move |engine, stage, about| {
-            let input = match stage {
-                Ok(stage) => stage.input(),
-                Err(e) => {
-                    let run = Err(e);
-                    return Answer { run, instead: None };
-                }
-            };
-            let ask = |s| engine.assess_solver(input, about, s, version, &allowed);
+        self.look(key, true, 2, ctx, move |ask| {
             let run = ask(solver);
             let stuck = !run
                 .as_ref()

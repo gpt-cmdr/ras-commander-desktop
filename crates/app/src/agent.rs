@@ -250,6 +250,12 @@ impl App {
         };
         self.select(self.plan_index(run.plan.as_deref())?, ctx);
         let plan = self.plan().ok_or("this project lists no plans")?;
+        if let Some(why) = self.unfit(solver, [plan]) {
+            return Err(format!(
+                "this plan cannot run with {}: {why}",
+                solver.flag()
+            ));
+        }
         let plan = plan.number.clone();
         let input = self.input().ok_or("this plan has no input file")?;
         let key = Key {
@@ -431,11 +437,12 @@ impl App {
     pub(super) fn approval(&mut self, ctx: &egui::Context) {
         let Some(ask) = &self.agent.ask else { return };
         let mut plans = self.project.iter().flat_map(|p| &p.plans);
-        let plan = plans
-            .find(|p| p.number == ask.plan)
-            .map(|p| format!("{}  {}", p.number, p.title))
-            .unwrap_or_default();
-        let answer = self.answer(&ask.key, ask.solver);
+        let plan = plans.find(|p| p.number == ask.plan);
+        // The engine may not have said what it can do yet when the run was asked for.
+        let unfit = self.unfit(ask.solver, plan).map(Err);
+        let answer = unfit.as_ref().or_else(|| self.answer(&ask.key, ask.solver));
+        let plan = plan.map(|p| format!("{}  {}", p.number, p.title));
+        let plan = plan.unwrap_or_default();
         let ready = matches!(answer, Some(Ok(a)) if a.supported);
         let (mut allow, mut decline) = (false, false);
         egui::Modal::new(egui::Id::unique("approve run")).show(ctx, |ui| {

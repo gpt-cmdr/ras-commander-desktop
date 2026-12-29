@@ -174,33 +174,6 @@ impl Engine {
         };
         self.assess(input, &choice)
     }
-
-    /// The answer for every solver the build has, or may have.
-    pub fn assess_all(
-        &self,
-        input: &Path,
-        description: &Description,
-        version: Option<Version>,
-        opt_ins: &OptIn,
-    ) -> Vec<(Solver, Result<Assessment, String>)> {
-        std::thread::scope(|scope| {
-            let threads = Solver::ALL
-                .into_iter()
-                .filter(|&s| description.solver(s).in_build != Some(false))
-                .map(|s| {
-                    let one = move || self.assess_solver(input, description, s, version, opt_ins);
-                    (s, scope.spawn(one))
-                })
-                .collect::<Vec<_>>();
-            threads
-                .into_iter()
-                .map(|(s, t)| {
-                    let failed = |_| Err("the check stopped unexpectedly".into());
-                    (s, t.join().unwrap_or_else(failed))
-                })
-                .collect()
-        })
-    }
 }
 
 fn strings(value: &Value) -> Vec<String> {

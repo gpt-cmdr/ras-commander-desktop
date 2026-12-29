@@ -6,7 +6,9 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ras_gui_core::layers::Layers;
 use ras_gui_core::mapper::Mapper;
+use ras_gui_core::turns;
 use serde_json::json;
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 /// Writes an earlier run of a plan, whose input was written at `read`, and returns its results.
@@ -220,6 +222,49 @@ fn a_run_reads_the_input_that_was_looked_at() {
     assert!(app.request(app.selected, app.solver, 1, &key).is_some());
     key.input = prj.with_file_name("M.p02.earlier.hdf");
     assert!(app.request(app.selected, app.solver, 1, &key).is_none());
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_few_looks_go_at_once_and_none_for_plans_gone_past() {
+    let _window = one_window();
+    let (prj, engine) = small_project("looks");
+    let noting = prj.with_file_name(format!("noting{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(&engine.exe, &noting).unwrap();
+    let looks = || std::fs::read_to_string(prj.with_file_name("looks.txt")).unwrap_or_default();
+    // Others look at plans, as many as may.
+    let count = Arc::new(AtomicUsize::new(turns::AT_ONCE));
+    let held = || turns::turn(false, &Arc::downgrade(&count)).unwrap();
+    let mut held: Vec<_> = (0..turns::AT_ONCE).map(|_| held()).collect();
+
+    let mut app = App::new(Settings::default());
+    app.engine = Some(Engine::new(noting));
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "engine", |a| a.description().is_some());
+    for plan in [0, 2, 1] {
+        choose(&mut h, plan);
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().checks.len(), 1, "a plan gone past still waits");
+    h.state_mut().ticked = ["p01".to_owned()].into();
+    // What the map says moves the button.
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.run_steps(2);
+    press(&mut h, "Run 1 ticked plan");
+    assert!(h.state().before.is_some(), "the run was not asked for");
+    std::thread::sleep(Duration::from_millis(100));
+    h.run_steps(2);
+    assert_eq!(looks(), "", "more looks go than may");
+    held.pop();
+    wait(&mut h, "looks and the run", |a| {
+        checked(a) && a.before.is_none() && !a.busy()
+    });
+    let looks = looks();
+    // The one before a run goes first, and a 2D solver is not asked about a 1D plan.
+    let looks: Vec<&str> = looks.lines().collect();
+    assert_eq!(looks, ["M.p01.tmp.hdf faer", "M.p02.tmp.hdf faer"]);
     drop(h);
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }

@@ -1,6 +1,9 @@
 //! What the engine says about plans: which solvers can run them, and what stops them.
 
 use super::*;
+use ras_gui_core::project::Companions;
+use ras_gui_core::turns;
+use std::sync::{Arc, OnceLock};
 
 impl App {
     pub(super) fn description(&self) -> Option<&Description> {
@@ -60,57 +63,94 @@ impl App {
         if self.about.is_none() {
             self.about = Some(Job::start(ctx, move || engine.describe()));
         }
+        // What still waits its turn for a plan the user has gone past is not asked any more.
+        let selected = self.key();
+        let asked = self.agent.ask.as_ref().map(|a| &a.key);
+        self.checks.retain(|k, look| {
+            look.waiting() == 0 || Some(k) == selected.as_ref() || Some(k) == asked
+        });
         if self.checks.contains_key(&key) {
             return;
         }
+        let plan = self.plan_of(&key);
+        let fit = Solver::ALL
+            .into_iter()
+            .filter(|s| self.unfit(*s, plan).is_none());
+        let fit: Vec<Solver> = fit.collect();
         // Without the description there is no job yet, and `poll` comes back here when it is in.
-        let (version, allowed) = (key.version, key.allowed.clone());
-        let job = self.look(&key, ctx, move |engine, stage, about| match stage {
-            Ok(stage) => engine.assess_all(stage.input(), about, version, &allowed),
-            Err(e) => Solver::ALL.map(|s| (s, Err(e.clone()))).into(),
+        let look = self.look(&key, false, fit.len(), ctx, move |ask| {
+            std::thread::scope(|scope| {
+                let ask = &ask;
+                let asked = fit.into_iter().map(|s| (s, scope.spawn(move || ask(s))));
+                let asked: Vec<_> = asked.collect();
+                let failed = |_| Err("the check stopped unexpectedly".into());
+                let answers = asked.into_iter();
+                let answers = answers.map(|(s, t)| (s, t.join().unwrap_or_else(failed)));
+                answers.collect()
+            })
         });
-        if let Some(job) = job {
-            self.checks.insert(key, job);
+        if let Some(look) = look {
+            self.checks.insert(key, look);
         }
     }
 
-    /// Asks the engine something about a plan, away from the window. A plan that needs files of its
-    /// own for that has them only until the answer is in.
+    /// The plan that has this input.
+    fn plan_of(&self, key: &Key) -> Option<&PlanRow> {
+        let mut plans = self.project.iter().flat_map(|p| &p.plans);
+        plans.find(|p| matches!(&p.input, Input::Ready { path, .. } if *path == key.input))
+    }
+
+    /// Asks the engine about a plan and at most `most` solvers, away from the window; `first` before
+    /// what others wait for. A plan that needs files of its own for that has them only until the
+    /// answer is in.
     pub(super) fn look<T: Send + 'static>(
         &self,
         key: &Key,
+        first: bool,
+        most: usize,
         ctx: &egui::Context,
-        ask: impl FnOnce(&Engine, Result<&Stage, String>, &Description) -> T + Send + 'static,
-    ) -> Option<Job<T>> {
+        answer: impl FnOnce(&(dyn Fn(Solver) -> Result<Assessment, String> + Sync)) -> T
+        + Send
+        + 'static,
+    ) -> Option<Look<T>> {
         let engine = self.engine.clone()?;
-        let description = self.description()?.clone();
-        let project = self.project.as_ref()?;
-        let companions = project.plans.iter().find_map(|p| match &p.input {
-            Input::Ready {
-                path, companions, ..
-            } if *path == key.input => Some(companions.clone()),
-            _ => None,
-        });
-        let runs = project.runs_dir();
-        let input = key.input.clone();
-        Some(Job::start(ctx, move || {
+        let about = self.description()?.clone();
+        let runs = self.project.as_ref()?.runs_dir();
+        let companions = match self.plan_of(key).map(|p| &p.input) {
+            Some(Input::Ready { companions, .. }) => companions.clone(),
+            _ => Companions::default(),
+        };
+        let Key {
+            input,
+            allowed,
+            version,
+        } = key.clone();
+        let wanted = Arc::new(AtomicUsize::new(most));
+        let waiting = Arc::downgrade(&wanted);
+        let job = Job::start(ctx, move || {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let new = !runs.exists();
             let dir = runs.join(format!(".check-{}-{n}", std::process::id()));
-            let stage = Stage::new(&input, &companions.unwrap_or_default(), &dir);
-            let answer = ask(&engine, stage.as_ref().map_err(Clone::clone), &description);
+            let new = !runs.exists();
+            let stage = OnceLock::new();
+            let answer = answer(&|solver| {
+                let _turn = turns::turn(first, &waiting).ok_or("nobody waits for this")?;
+                let stage = stage.get_or_init(|| Stage::new(&input, &companions, &dir));
+                let input = stage.as_ref().map_err(Clone::clone)?.input();
+                engine.assess_solver(input, &about, solver, version, &allowed)
+            });
             drop(stage);
             if new {
                 // Only looking at a plan leaves nothing behind. One with runs in it stays.
                 let _ = std::fs::remove_dir(&runs);
             }
             answer
-        }))
+        });
+        Some(Look { job, wanted })
     }
 
     pub(super) fn answers(&self, key: &Key) -> Option<&Answers> {
-        self.checks.get(key)?.ready()
+        self.checks.get(key)?.job.ready()
     }
 
     pub(super) fn answer(&self, key: &Key, solver: Solver) -> Option<&Result<Assessment, String>> {
@@ -232,7 +272,9 @@ impl App {
         }
         let Some(key) = self.key() else { return };
         let about = self.description().cloned();
-        let answer = self.answer(&key, self.solver).cloned();
+        // The engine is not asked about a solver that is known not to apply.
+        let unfit = self.unfit(self.solver, self.plan()).map(Err);
+        let answer = unfit.or_else(|| self.answer(&key, self.solver).cloned());
         self.answer_detail(ui, &key, answer.as_ref(), ctx);
         let mut solver = self.solver;
         let compact = ui.available_width() < 780.0;
@@ -393,6 +435,19 @@ impl App {
             self.allowed.insert(input.clone(), set);
             self.check_selected(ctx);
         }
+    }
+}
+
+/// Questions to the engine about a plan. Those that still wait their turn when this is dropped are
+/// never put.
+pub(super) struct Look<T> {
+    pub(super) job: Job<T>,
+    wanted: Arc<AtomicUsize>,
+}
+
+impl<T> Look<T> {
+    fn waiting(&self) -> usize {
+        self.wanted.load(Ordering::Relaxed)
     }
 }
 

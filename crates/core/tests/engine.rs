@@ -1,7 +1,8 @@
 //! Engine runs against `examples/fake_engine.rs`, which `cargo test` builds.
 
 use ras_gui_core::engine::{
-    Choice, Engine, Event, OptIn, Record, Request, Running, Solver, Status, Version, history, run,
+    Assessment, Choice, Description, Engine, Event, OptIn, Record, Request, Running, Solver,
+    Status, Version, history, run,
 };
 use ras_gui_core::native::{Order, Release, Task, Work, made};
 use ras_gui_core::project::Companions;
@@ -36,6 +37,14 @@ fn request(test: &str, mode: &str) -> Request {
         threads: 1,
         progress: false,
     }
+}
+
+fn assess(req: &Request, about: &Description, solver: Solver) -> Assessment {
+    let none = OptIn::default();
+    let answer = req
+        .engine
+        .assess_solver(&req.input, about, solver, None, &none);
+    answer.unwrap()
 }
 
 fn go(test: &str, mode: &str) -> Record {
@@ -177,13 +186,10 @@ fn every_solver_in_the_build_gets_its_own_answer() {
     assert!(d.progress);
     assert_eq!(d.default_solver(), Some(Solver::Faer));
     assert_eq!(d.gpu_plugin_problem.as_deref(), Some("no plugin"));
-    let answers = req
-        .engine
-        .assess_all(&req.input, &d, None, &OptIn::default());
-    let solvers: Vec<_> = answers.iter().map(|(s, _)| *s).collect();
-    assert_eq!(solvers, Solver::ALL[1..], "oneMKL is not in this build");
-    for (solver, answer) in answers {
-        let a = answer.unwrap();
+    assert_eq!(d.solver(Solver::Mkl).in_build, Some(false));
+    for solver in &Solver::ALL[1..] {
+        assert_eq!(d.solver(*solver).in_build, Some(true));
+        let a = assess(&req, &d, *solver);
         // Choosing the whole-GPU solver gives the keys the engine wants for it.
         assert!(a.supported && a.opt_in.is_none(), "{solver:?}");
     }
@@ -201,12 +207,7 @@ fn a_solver_no_permission_can_help_says_why() {
     for mode in ["route", "route, first key"] {
         let req = request("route", mode);
         let d = req.engine.describe().unwrap();
-        let answers = req
-            .engine
-            .assess_all(&req.input, &d, None, &OptIn::default());
-        let (solver, answer) = answers.into_iter().last().unwrap();
-        assert_eq!(solver, Solver::GpuAmgVram);
-        let a = answer.unwrap();
+        let a = assess(&req, &d, Solver::GpuAmgVram);
         assert!(!a.supported && a.opt_in.is_none(), "{mode}");
         // Not "needs a key": the key would not make it run.
         let keys: Vec<_> = a.blocking.iter().map(|f| f.key.as_str()).collect();
@@ -245,10 +246,7 @@ fn an_engine_without_describe_still_works() {
     let d = req.engine.describe().unwrap();
     assert!(d.version.is_empty() && !d.progress);
     assert_eq!(d.solver(Solver::Mkl).in_build, None);
-    let answers = req
-        .engine
-        .assess_all(&req.input, &d, None, &OptIn::default());
-    assert_eq!(answers.len(), Solver::ALL.len());
+    assert!(assess(&req, &d, Solver::Mkl).supported);
 }
 
 #[test]
