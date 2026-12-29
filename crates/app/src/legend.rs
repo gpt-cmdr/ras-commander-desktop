@@ -188,8 +188,8 @@ const STEP: f32 = 18.0;
 const BAR: f32 = 18.0;
 
 /// The ramp from its highest value down, as RAS Mapper shows it: the values one below the other
-/// at the same distance, however far apart they are.
-pub fn ramp(ui: &mut Ui, stops: &Colors) {
+/// at the same distance, however far apart they are. The colours are as opaque as on the map.
+pub fn ramp(ui: &mut Ui, stops: &Colors, opacity: f32) {
     let mut rows = labelled(stops);
     rows.reverse();
     let font = egui::TextStyle::Small.resolve(ui.style());
@@ -209,7 +209,7 @@ pub fn ramp(ui: &mut Ui, stops: &Colors) {
         let y = rect.top() + STEP * (i as f32 + 0.5);
         for x in [rect.left(), rect.left() + BAR] {
             let color = Color32::from_rgba_unmultiplied(*r, *g, *b, *a);
-            mesh.colored_vertex(egui::pos2(x, y), color);
+            mesh.colored_vertex(egui::pos2(x, y), color.gamma_multiply(opacity));
         }
         if i > 0 {
             let at = 2 * i as u32;
@@ -262,17 +262,15 @@ pub fn range(ui: &mut Ui, ramp: &Ramp) -> Option<Option<(f64, f64)>> {
     out
 }
 
-pub fn classes(ui: &mut Ui, classes: &[(Color32, String)], height: f32) {
-    egui::ScrollArea::vertical()
-        .max_height(height)
-        .show(ui, |ui| {
-            for (color, text) in classes {
-                ui.horizontal(|ui| {
-                    color_box(ui, *color);
-                    ui.label(RichText::new(text).small());
-                });
-            }
-        });
+pub fn classes(ui: &mut Ui, classes: &[(Color32, String)], opacity: f32) {
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        for (color, text) in classes {
+            ui.horizontal(|ui| {
+                color_box(ui, color.gamma_multiply(opacity));
+                ui.label(RichText::new(text).small());
+            });
+        }
+    });
 }
 
 fn color_box(ui: &mut Ui, color: Color32) {

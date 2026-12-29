@@ -359,6 +359,7 @@ impl App {
             return;
         };
         let row = &self.map.rows[i];
+        let opacity = 1.0 - f32::from(row.transparency) / 100.0;
         let unit = self.project.as_ref().map_or("", |p| p.length_unit());
         // The plan's name, for one of its maps.
         let plan = row.map.and_then(|_| tree::parent(&self.map.rows, i));
@@ -374,6 +375,8 @@ impl App {
             .show(ctx, |ui| {
                 frame.show(ui, |ui| {
                     ui.set_max_width((on.width() * 0.5).clamp(80.0, 260.0));
+                    // An area keeps the height of the legend it showed before.
+                    ui.set_max_height(on.height() - 32.0);
                     let name = |unit: &str| format!("{}, {unit}", row.name);
                     if let Some(plan) = &plan {
                         ui.small(plan);
@@ -388,16 +391,16 @@ impl App {
                                 unit.into()
                             };
                             ui.strong(name(&unit));
-                            legend::ramp(ui, &ramp.stops());
+                            legend::ramp(ui, &ramp.stops(), opacity);
                             range = legend::range(ui, ramp).map(|r| (map, r));
                         }
                         (Some(Legend::Ramp(stops)), _) => {
                             ui.strong(name(unit));
-                            legend::ramp(ui, stops);
+                            legend::ramp(ui, stops, opacity);
                         }
                         (Some(Legend::Classes(classes)), _) => {
                             ui.strong(&row.name);
-                            legend::classes(ui, classes, (on.height() - 60.0).max(40.0));
+                            legend::classes(ui, classes, opacity);
                         }
                         (None, None) => {}
                     }

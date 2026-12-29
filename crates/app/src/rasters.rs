@@ -172,8 +172,8 @@ fn class_colors(
             Some(c) => format!("{} ({})", c.name, c.detail),
             None => format!("{value} (not in the layer's table)"),
         };
-        let [r, g, b, _] = color.0;
-        list.push((Color32::from_rgb(r, g, b), text));
+        let [r, g, b, a] = color.0;
+        list.push((Color32::from_rgba_unmultiplied(r, g, b, a), text));
     }
     Ok(list)
 }

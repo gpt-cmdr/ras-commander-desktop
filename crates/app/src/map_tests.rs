@@ -455,9 +455,20 @@ fn the_list_and_the_legend_are_used_in_the_window() {
     picture(&mut h, "layer-menu");
     press(&mut h, "Move to the Top");
     assert_eq!(showing(&h.state().map)[0], "Depth (Max)");
+    // Classes have a list as long as the map allows.
+    let map = &mut h.state_mut().map;
+    turn(map, "Results", false);
+    turn(map, "Land cover", true);
+    wait(&mut h, "land cover", |a| !a.map.busy());
+    h.run_steps(3);
+    picture(&mut h, "classes");
+    let last = h.get_by_label("Class 9");
+    let id = egui::Id::unique("legend");
+    let legend = h.ctx.memory(|m| m.area_rect(id)).unwrap();
+    assert!(legend.contains_rect(last.rect()), "it is cut off");
     // The legend can be hidden.
     press(&mut h, "Legend");
-    assert!(h.query_by_label("Colours from 0.00 to 8.00").is_none());
+    assert!(h.query_by_label("Class 9").is_none());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
