@@ -520,7 +520,11 @@ fn class_names(s: &ReadOnlyHdfSession) -> Result<HashMap<i64, String>, String> {
             })
             .unzip()
     } else {
-        return Err("the layer has no class table".into());
+        let name = s.path().file_name().unwrap_or_default().to_string_lossy();
+        return Err(format!(
+            "{name} has no table of its classes, so its colours would mean nothing. Make the layer \
+             again in RAS Mapper."
+        ));
     };
     if ids.len() != names.len() {
         return Err("the class table's IDs and names do not match".into());
@@ -569,9 +573,9 @@ fn details(s: &ReadOnlyHdfSession) -> HashMap<String, String> {
         .collect()
 }
 
-/// HEC-RAS stores the largest `f32` for a value nobody has entered.
+/// HEC-RAS stores the largest `f32`, or -9999, for a value nobody has entered.
 fn set(v: f64) -> bool {
-    v.abs() < f64::from(f32::MAX)
+    v.abs() < f64::from(f32::MAX) && v != -9999.0
 }
 
 /// A stored `f32` without the digits that come from widening it.
@@ -634,6 +638,12 @@ mod tests {
         // An empty list is how RAS Mapper writes "no colours chosen yet".
         let d = Document::parse(r#"<Layer><ColorByteMap Values="" Colors="" /></Layer>"#).unwrap();
         assert!(colors(d.root_element(), "ColorByteMap").0.is_empty());
+    }
+
+    #[test]
+    fn a_value_nobody_has_entered_is_not_shown() {
+        assert!(set(0.06) && set(0.0) && set(-1.0));
+        assert!(!set(-9999.0) && !set(f64::from(f32::MAX)) && !set(f64::NAN));
     }
 
     #[test]
