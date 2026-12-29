@@ -12,6 +12,7 @@
 
 pub mod commands;
 pub mod engine;
+pub mod find;
 pub mod layers;
 pub mod mapper;
 pub mod mcp;

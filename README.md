@@ -97,6 +97,9 @@ Rust 1.95 or later and a C compiler. The first build compiles RustGIS and is lon
 cargo run --release -p ras-commander-fast-gui -- path/to/Project.prj
 ```
 
+A project can also be opened by dropping its folder or its `.prj` file on the window. The program
+asks first, and asks which one when a folder holds several.
+
 The engine is a separate program. It is looked for in `FAST_UNSTEADY_EXE`, then beside this program,
 then on `PATH`; **Choose engine…** overrides that.
 

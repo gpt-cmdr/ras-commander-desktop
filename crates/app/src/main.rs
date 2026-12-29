@@ -40,7 +40,12 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             let mut app = App::new(ras_commander_fast_gui::settings::load());
             if let Some(p) = project {
-                app.open_project(&p, &cc.egui_ctx);
+                // Dropped on the program's icon, a folder arrives here too.
+                if p.is_dir() {
+                    app.offer(vec![p], &cc.egui_ctx);
+                } else {
+                    app.open_project(&p, &cc.egui_ctx);
+                }
             }
             Ok(Box::new(Window(app)))
         }),

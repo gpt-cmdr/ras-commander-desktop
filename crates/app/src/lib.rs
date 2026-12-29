@@ -3,6 +3,7 @@
 
 mod agent;
 pub mod map;
+mod offer;
 mod overlay;
 mod plans;
 pub mod settings;
@@ -156,6 +157,7 @@ pub struct App {
     /// The part of `error` that a map which loads clears.
     map_error: Option<String>,
     confirm_close: bool,
+    offer: Option<offer::Offer>,
 }
 
 impl App {
@@ -193,6 +195,7 @@ impl App {
             error: None,
             map_error: None,
             confirm_close: false,
+            offer: None,
         }
     }
 
@@ -541,6 +544,7 @@ impl App {
     }
 
     pub fn logic(&mut self, ctx: &egui::Context, render: Option<RenderState>) {
+        self.dropped(ctx);
         self.map.logic(ctx, render);
         self.poll(ctx);
         if !self.running.is_empty() {
@@ -568,6 +572,8 @@ impl App {
         });
         if self.project.is_none() {
             egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, &ctx));
+            self.offer_question(&ctx);
+            offer::hint(&ctx);
             return;
         }
         self.shortcuts(&ctx);
@@ -601,9 +607,12 @@ impl App {
         egui::CentralPanel::default().show(ui, |ui| self.map_view(ui, &ctx));
         if self.confirm_close {
             self.close_question(&ctx);
-        } else {
+        } else if self.agent.ask.is_some() {
             self.approval(&ctx);
+        } else {
+            self.offer_question(&ctx);
         }
+        offer::hint(&ctx);
     }
 
     /// The selected plan, and the map's layers below it.
@@ -648,7 +657,7 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.agent.ask.is_some() || self.confirm_close {
+        if self.agent.ask.is_some() || self.confirm_close || self.offer_is_shown() {
             return;
         }
         let pressed = |key| {
@@ -861,6 +870,7 @@ impl App {
             if ui.add(primary("Choose a .prj file…")).clicked() {
                 self.pick_project(ctx);
             }
+            ui.label("or drop its folder or .prj file here");
             let last = self.settings.last_project.clone();
             if let Some(last) = last {
                 ui.add_space(6.0);
