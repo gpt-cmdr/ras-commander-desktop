@@ -17,6 +17,7 @@ pub mod mapper;
 pub mod mcp;
 pub mod project;
 pub mod results;
+pub mod stage;
 
 /// Read budget for one metadata table.
 pub(crate) const META_BYTES: usize = 64 << 20;

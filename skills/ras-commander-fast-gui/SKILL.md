@@ -14,7 +14,8 @@ another one.
    While `checking` is true, ask again after a second.
 2. `select_plan` to look at another plan, then `project_state` again.
 3. `start_run` asks the person for approval. It returns at once. Follow `run_status` every few seconds:
-   `awaiting_approval`, `declined`, `running`, then `finished`. Do not ask again after `declined`.
+   `awaiting_approval`, `declined`, `running`, then `finished`. While `running`, `runs` lists every plan
+   that is running; the person may have started others. Do not ask again after `declined`.
 4. `run_status` of a finished run gives the results HDF path. Read numbers from that file with code
    (RAS Commander, h5py), not from the map picture.
 5. `view_map` shows the run in the window and returns a picture.

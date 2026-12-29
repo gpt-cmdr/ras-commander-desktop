@@ -1,25 +1,27 @@
-//! The window: a project's plans on the left; the plan, its runs, results and map on the right.
+//! The window: a project's plans on the left, the map, the selected plan and the map's layers on the
+//! right, and runs and results below the map.
 
 mod agent;
 pub mod map;
 mod overlay;
+mod plans;
 pub mod settings;
 
 use eframe::egui::{self, Color32, RichText, Ui};
 use eframe::egui_wgpu::RenderState;
 use map::Map;
-use ras_gui_core::commands::MAX_THREADS;
 use ras_gui_core::engine::{
-    self, Assessment, Choice, Description, Engine, Event, OptIn, Progress, Record, Request,
-    Running, Solver, Status,
+    self, Assessment, Choice, Description, Engine, Event, OptIn, Record, Request, Solver, Status,
 };
 use ras_gui_core::layers::{self, Layers};
 use ras_gui_core::mapper::{self, Mapper, Style};
 use ras_gui_core::project::{Input, InputKind, PlanRow, Project};
 use ras_gui_core::results::{self, Difference, Summary};
+use ras_gui_core::stage::Stage;
 use settings::Settings;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
@@ -132,18 +134,27 @@ pub struct App {
     allowed: HashMap<PathBuf, OptIn>,
     solver: Solver,
     threads: usize,
-    running: Option<Running>,
-    progress: Option<Progress>,
-    /// Runs to start when the present one ends.
+    /// How many plans may run at the same time.
+    at_once: usize,
+    /// The plans to run together, by number.
+    ticked: HashSet<String>,
+    running: Vec<plans::Active>,
+    /// Runs to start when others end.
     queue: VecDeque<Request>,
+    /// Runs that ended since the first of those now going was started.
+    finished: usize,
+    /// Each run's results against those of HEC-RAS, by the run's file.
+    compared: HashMap<PathBuf, Job<Result<Vec<Difference>, String>>>,
+    to_compare: VecDeque<plans::Pair>,
     agent: agent::Agent,
-    log: Vec<String>,
     runs: Vec<Record>,
     viewed: Option<Viewed>,
     map: Map,
     map_job: Option<(PathBuf, Job<MapData>)>,
     crs: String,
     error: Option<String>,
+    /// The part of `error` that a map which loads clears.
+    map_error: Option<String>,
     confirm_close: bool,
 }
 
@@ -161,22 +172,26 @@ impl App {
             selected: 0,
             plan_panel: true,
             layer_panel: true,
-            below: Some(Tab::Runs),
+            below: None,
             checks: HashMap::new(),
             allowed: HashMap::new(),
             solver: Solver::default(),
             threads: 1,
-            running: None,
-            progress: None,
+            at_once: plans::default_at_once(),
+            ticked: HashSet::new(),
+            running: Vec::new(),
             queue: VecDeque::new(),
+            finished: 0,
+            compared: HashMap::new(),
+            to_compare: VecDeque::new(),
             agent,
-            log: Vec::new(),
             runs: Vec::new(),
             viewed: None,
             map: Map::default(),
             map_job: None,
             crs: String::new(),
             error: None,
+            map_error: None,
             confirm_close: false,
         }
     }
@@ -199,9 +214,24 @@ impl App {
                 // Match the input name, not the parent directory (projects can move).
                 runs.retain(|r| belongs_to(&p, r));
                 self.crs.clear();
-                self.log.clear();
-                self.progress = None;
                 self.selected = p.plans.iter().position(|r| r.current).unwrap_or(0);
+                let same = self.project.as_ref().is_some_and(|old| old.path == p.path);
+                let ready = |r: &&PlanRow| matches!(r.input, Input::Ready { .. });
+                let runnable = p.plans.iter().filter(ready);
+                self.ticked = if same {
+                    // Reloading keeps what was ticked.
+                    runnable
+                        .filter(|r| self.ticked.contains(&r.number))
+                        .map(|r| r.number.clone())
+                        .collect()
+                } else {
+                    runnable
+                        .filter(|r| r.current)
+                        .map(|r| r.number.clone())
+                        .collect()
+                };
+                self.compared.clear();
+                self.to_compare.clear();
                 self.runs = runs;
                 self.settings.last_project = Some(p.path.clone());
                 self.project = Some(p);
@@ -212,7 +242,9 @@ impl App {
                 self.map_job = None;
                 self.map = Map::default();
                 self.error = None;
+                self.map_error = None;
                 self.save_settings();
+                self.compare_latest();
                 self.check_selected(ctx);
                 self.map_selected(ctx);
             }
@@ -251,7 +283,11 @@ impl App {
     /// still have results or a geometry to look at.
     fn map_source(&self) -> Option<PathBuf> {
         let plan = self.plan()?;
-        self.input()
+        let drawable = match &plan.input {
+            Input::Ready { path, .. } => Some(path.clone()),
+            Input::Missing { hdf, .. } => hdf.clone(),
+        };
+        drawable
             .or_else(|| plan.native_results.clone())
             .or_else(|| plan.geometry_hdf.clone())
     }
@@ -286,12 +322,34 @@ impl App {
         let Some(description) = self.description().cloned() else {
             return;
         };
+        let Some(project) = &self.project else {
+            return;
+        };
+        let companions = project.plans.iter().find_map(|p| match &p.input {
+            Input::Ready {
+                path, companions, ..
+            } if *path == key.0 => Some(companions.clone()),
+            _ => None,
+        });
+        let runs = project.runs_dir();
         self.checks
             .entry(key)
             .or_insert_with_key(|(input, allowed)| {
                 let (input, allowed) = (input.clone(), allowed.clone());
                 Job::start(ctx, move || {
-                    engine.assess_all(&input, &description, &allowed)
+                    static NEXT: AtomicUsize = AtomicUsize::new(0);
+                    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+                    let new = !runs.exists();
+                    let dir = runs.join(format!(".check-{}-{n}", std::process::id()));
+                    let answers = match Stage::new(&input, &companions.unwrap_or_default(), &dir) {
+                        Ok(stage) => engine.assess_all(stage.input(), &description, &allowed),
+                        Err(e) => Solver::ALL.map(|s| (s, Err(e.clone()))).into(),
+                    };
+                    if new {
+                        // Only looking at a plan leaves nothing behind. One with runs in it stays.
+                        let _ = std::fs::remove_dir(&runs);
+                    }
+                    answers
                 })
             });
     }
@@ -333,13 +391,17 @@ impl App {
     ) -> Option<Request> {
         let project = self.project.as_ref()?;
         let row = project.plans.get(plan)?;
-        let Input::Ready { path, .. } = &row.input else {
+        let Input::Ready {
+            path, companions, ..
+        } = &row.input
+        else {
             return None;
         };
         let about = self.description()?;
         Some(Request {
             engine: self.engine.clone()?,
             input: path.clone(),
+            companions: companions.clone(),
             runs_dir: project.runs_dir(),
             plan: row.number.clone(),
             choice: Choice {
@@ -356,25 +418,9 @@ impl App {
         let Some((_, allowed)) = self.key() else {
             return;
         };
-        for &solver in solvers {
-            let request = self.request(self.selected, solver, self.threads, &allowed);
-            self.queue.extend(request);
-        }
-        self.next_run(ctx);
-    }
-
-    fn next_run(&mut self, ctx: &egui::Context) {
-        if self.running.is_some() {
-            return;
-        }
-        let Some(request) = self.queue.pop_front() else {
-            return;
-        };
-        self.log.clear();
-        self.progress = None;
-        let wake = ctx.clone();
-        self.running = Some(Running::start(request, move || wake.request_repaint()));
-        self.below = Some(Tab::Runs);
+        let request = |&s| self.request(self.selected, s, self.threads, &allowed);
+        let requests: Vec<Request> = solvers.iter().filter_map(request).collect();
+        self.enqueue(requests, ctx);
     }
 
     fn view_results(&mut self, path: PathBuf, ctx: &egui::Context) {
@@ -477,46 +523,27 @@ impl App {
         {
             let unit = self.project.as_ref().map_or("", |p| p.length_unit());
             let shown = result.and_then(|(l, m)| self.map.show(path, l, m, &self.crs, unit));
-            if let Err(e) = shown {
-                self.error = Some(e);
+            // An error about an earlier map no longer holds.
+            let old = self.map_error.take();
+            if old.is_some() && self.error == old {
+                self.error = None;
+            }
+            if let Err(e) = &shown {
+                self.error = Some(e.clone());
+                self.map_error = Some(e.clone());
             }
             self.map.restore(ctx);
-            self.map_changed();
+            self.map_changed(shown);
         }
         self.answer_agent(ctx);
-        let Some(running) = &self.running else { return };
-        let mut events = running.new_events();
-        let finished = running.finished();
-        if finished.is_some() {
-            events.extend(running.new_events());
-        }
-        for event in events {
-            match event {
-                Event::Line(line) => self.log.push(line),
-                Event::Progress(progress) => self.progress = Some(progress),
-            }
-        }
-        if self.log.len() > LOG_LINES {
-            self.log.drain(..self.log.len() - LOG_LINES);
-        }
-        if let Some(result) = finished {
-            self.running = None;
-            match result {
-                // The worker has already saved the record. Reload refreshes external runs.
-                Ok(record) => self.runs.insert(0, record),
-                Err(e) => {
-                    self.error = Some(e);
-                    self.queue.clear();
-                }
-            }
-            self.next_run(ctx);
-        }
+        self.answer_map();
+        self.poll_runs(ctx);
     }
 
     pub fn logic(&mut self, ctx: &egui::Context, render: Option<RenderState>) {
         self.map.logic(ctx, render);
         self.poll(ctx);
-        if self.running.is_some() {
+        if !self.running.is_empty() {
             // The elapsed time.
             ctx.request_repaint_after(Duration::from_millis(250));
             if ctx.input(|i| i.viewport().close_requested()) {
@@ -544,32 +571,21 @@ impl App {
             return;
         }
         self.shortcuts(&ctx);
+        // Every panel can be resized. The limits leave some of the map in view.
         let (width, height) = (ui.available_width(), ui.available_height());
         egui::Panel::left("project")
-            .default_size(235.0)
-            .min_size(170.0)
-            .max_size((width * 0.3).max(170.0))
-            .show(ui, |ui| {
-                if self.layer_panel {
-                    egui::Panel::bottom("layers")
-                        .resizable(true)
-                        .default_size(height * 0.52)
-                        .min_size(120.0)
-                        .max_size((height - 150.0).max(120.0))
-                        .show(ui, |ui| {
-                            egui::ScrollArea::vertical()
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| self.layer_list(ui, &ctx));
-                        });
-                }
-                self.plan_list(ui, &ctx);
-            });
-        if self.plan_panel {
+            .resizable(true)
+            .default_size((width * 0.26).clamp(240.0, 350.0))
+            .min_size(200.0)
+            .max_size((width * 0.5).max(200.0))
+            .show(ui, |ui| self.plan_list(ui, &ctx));
+        if self.plan_panel || self.layer_panel {
             egui::Panel::right("plan")
-                .default_size(370.0)
-                .min_size(260.0)
-                .max_size((width * 0.42).max(260.0))
-                .show(ui, |ui| self.plan_details(ui, &ctx));
+                .resizable(true)
+                .default_size((width * 0.23).clamp(230.0, 320.0))
+                .min_size(200.0)
+                .max_size((width * 0.45).max(200.0))
+                .show(ui, |ui| self.right_side(ui, height, &ctx));
         }
         if let Some(tab) = self.below {
             egui::Panel::bottom("below")
@@ -588,6 +604,23 @@ impl App {
         } else {
             self.approval(&ctx);
         }
+    }
+
+    /// The selected plan, and the map's layers below it.
+    fn right_side(&mut self, ui: &mut Ui, height: f32, ctx: &egui::Context) {
+        if !self.plan_panel {
+            self.layer_list(ui, ctx);
+            return;
+        }
+        if self.layer_panel {
+            egui::Panel::bottom("layers")
+                .resizable(true)
+                .default_size(height * 0.45)
+                .min_size(90.0)
+                .max_size((height - 150.0).max(90.0))
+                .show(ui, |ui| self.layer_list(ui, ctx));
+        }
+        self.plan_details(ui, ctx);
     }
 
     /// The buttons that open and close the panels around the map.
@@ -642,7 +675,12 @@ impl App {
     /// so otherwise there is nothing to set.
     fn engine_problem(&self) -> bool {
         let answers = self.key().and_then(|k| self.answers(&k));
+        // A build without GPU solvers needs no plugin.
+        let plugin = self.description().is_some_and(|d| {
+            d.gpu_plugin_problem.is_some() && d.solver(Solver::GpuAmg).in_build == Some(true)
+        });
         self.engine.is_none()
+            || plugin
             || matches!(self.about.as_ref().and_then(Job::ready), Some(Err(_)))
             || answers.is_some_and(|a| {
                 a.iter()
@@ -652,14 +690,14 @@ impl App {
 
     fn close_question(&mut self, ctx: &egui::Context) {
         egui::Modal::new(egui::Id::unique("close")).show(ctx, |ui| {
-            ui.label("A plan is still running. Closing the window cancels it.");
+            ui.label("Plans are still running. Closing the window stops them.");
             ui.horizontal(|ui| {
                 if ui.button("Keep running").clicked() {
                     self.confirm_close = false;
                 }
-                if ui.button("Cancel the run and close").clicked() {
-                    self.queue.clear();
-                    self.running = None;
+                if ui.button("Stop them and close").clicked() {
+                    self.stop_all();
+                    self.running.clear();
                     self.confirm_close = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -680,7 +718,7 @@ impl App {
     fn top(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.horizontal_wrapped(|ui| {
             // A run belongs to the open project.
-            let idle = self.running.is_none() && self.opening.is_none();
+            let idle = !self.busy() && self.opening.is_none();
             if ui
                 .add_enabled(idle, egui::Button::new("Open project…"))
                 .clicked()
@@ -757,7 +795,7 @@ impl App {
             .default_width(640.0)
             .show(ctx, |ui| {
                 // A run in progress keeps the files it started with.
-                let idle = self.running.is_none() && self.opening.is_none();
+                let idle = !self.busy() && self.opening.is_none();
                 let found = self.engine.as_ref().map(|e| e.exe.clone());
                 let set = &mut self.settings;
                 changed |= file_row(
@@ -833,125 +871,8 @@ impl App {
         });
     }
 
-    fn plan_list(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let Some(project) = &self.project else { return };
-        ui.heading(&project.title);
-        ui.label(format!(
-            "{} {}, units: {}",
-            project.plans.len(),
-            if project.plans.len() == 1 {
-                "plan"
-            } else {
-                "plans"
-            },
-            project.units
-        ));
-        for note in &project.notes {
-            ui.colored_label(warn(ui), note);
-        }
-        ui.separator();
-        let mut chosen = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for (i, p) in project.plans.iter().enumerate() {
-                let star = if p.current { " (current)" } else { "" };
-                let text = format!("{}{star}  {}", p.number, p.title);
-                if ui.selectable_label(i == self.selected, text).clicked() {
-                    chosen = Some(i);
-                }
-                ui.indent(i, |ui| match (&p.error, &p.input) {
-                    (Some(_), _) => ui.colored_label(bad(ui), "unreadable"),
-                    (_, Input::Ready { .. }) => ui.small(format!("{}, has input", p.flow_kind)),
-                    (_, Input::Missing { .. }) => ui.small(format!("{}, no input", p.flow_kind)),
-                });
-            }
-        });
-        if let Some(i) = chosen {
-            self.select(i, ctx);
-        }
-    }
-
-    fn plan_details(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let Some(p) = self.plan().cloned() else {
-            ui.label("This project lists no plans.");
-            return;
-        };
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.heading(format!("{}  {}", p.number, p.title));
-            if let Some(e) = &p.error {
-                ui.colored_label(bad(ui), e);
-                return;
-            }
-            ui.horizontal(|ui| {
-                if let Some(native) = &p.native_results
-                    && ui.button("View HEC-RAS results").clicked()
-                {
-                    self.view_results(native.clone(), ctx);
-                }
-            });
-            ui.label(format!("{}  •  {}", p.flow_kind, p.window));
-            ui.collapsing("Plan files and intervals", |ui| {
-                egui::Grid::new("plan")
-                    .num_columns(2)
-                    .striped(true)
-                    .show(ui, |ui| {
-                        let mut row = |k: &str, v: &str| {
-                            ui.strong(k);
-                            ui.label(if v.is_empty() { "not stated" } else { v });
-                            ui.end_row();
-                        };
-                        row("Short identifier", &p.short_id);
-                        row("Flow type", p.flow_kind);
-                        row("Geometry", &p.geometry);
-                        row("Flow file", &p.flow);
-                        row("Simulation window", &p.window);
-                        for (k, v) in &p.intervals {
-                            row(k, v);
-                        }
-                        row("Program version", &p.program_version);
-                    });
-            });
-            ui.separator();
-            ui.heading("Engine input");
-            match &p.input {
-                Input::Missing { reason } => {
-                    ui.label(format!("Not available: {reason}."));
-                }
-                Input::Ready {
-                    path,
-                    kind,
-                    newer_sources,
-                } => {
-                    path_label(ui, path);
-                    ui.label(match kind {
-                        InputKind::PreSolve => "Preprocessed input, without results.",
-                        InputKind::Completed => {
-                            "Completed HEC-RAS run. The engine reads its inputs and ignores its \
-                             results."
-                        }
-                    });
-                    if !newer_sources.is_empty() {
-                        ui.colored_label(
-                            warn(ui),
-                            format!(
-                                "Edited after this file was written: {}. The engine reads only \
-                                 the HDF, so it will not see those edits until HEC-RAS \
-                                 processes the plan again.",
-                                newer_sources.join(", ")
-                            ),
-                        );
-                    }
-                }
-            }
-            ui.separator();
-            if self.input().is_some() {
-                self.solvers(ui, ctx);
-            }
-        });
-    }
-
-    /// Every solver with the engine's answer about this plan, and the run buttons.
+    /// What the engine says about this plan: for the chosen solver, then for each of them.
     fn solvers(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        ui.heading("Solvers");
         if self.engine.is_none() {
             ui.label("The fast-unsteady engine was not found. Use Engine files… at the top to see what can run this plan.");
             return;
@@ -962,65 +883,65 @@ impl App {
         }
         let Some(key) = self.key() else { return };
         let about = self.description().cloned();
+        let answer = self.answer(&key, self.solver).cloned();
+        self.answer_detail(ui, &key, answer.as_ref(), ctx);
         let mut solver = self.solver;
         let compact = ui.available_width() < 780.0;
-        egui::Grid::new("solvers")
-            .num_columns(3)
-            .striped(true)
-            .spacing([12.0, 6.0])
-            .show(ui, |ui| {
-                ui.strong("Solver");
-                ui.strong("Notes");
-                ui.strong("Availability");
-                ui.end_row();
-                for s in Solver::ALL {
-                    let info = about.as_ref().map(|d| d.solver(s)).unwrap_or_default();
-                    let name = format!("{} ({})", s.label(), s.flag());
-                    let label = if compact { s.flag() } else { name.as_str() };
-                    ui.radio_value(&mut solver, s, label).on_hover_text(&name);
-                    let mut notes = Vec::new();
-                    if info.default {
-                        notes.push("engine default");
-                    }
-                    if info.two_d_only {
-                        notes.push("2D only");
-                    }
-                    if info.experimental {
-                        notes.push("experimental");
-                    }
-                    ui.label(notes.join(", "));
-                    if info.in_build == Some(false) {
-                        ui.label("Not in this engine build");
-                    } else {
-                        match self.answer(&key, s) {
-                            None => {
-                                ui.spinner();
-                            }
-                            Some(Err(_)) => {
-                                ui.colored_label(bad(ui), "Could not be checked");
-                            }
-                            Some(Ok(a)) if a.supported => {
-                                ui.colored_label(good(ui), "Can run this plan");
-                            }
-                            Some(Ok(a)) => match &a.opt_in {
-                                Some(o) => {
-                                    let text = format!("Needs {}", o.names().join(", "));
-                                    ui.colored_label(warn(ui), text);
-                                }
-                                None => {
-                                    ui.colored_label(bad(ui), "Cannot run this plan");
-                                }
-                            },
-                        }
-                    }
+        ui.collapsing("Solvers", |ui| {
+            egui::Grid::new("solvers")
+                .num_columns(3)
+                .striped(true)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    ui.strong("Solver");
+                    ui.strong("Notes");
+                    ui.strong("Availability");
                     ui.end_row();
-                }
-            });
+                    for s in Solver::ALL {
+                        let info = about.as_ref().map(|d| d.solver(s)).unwrap_or_default();
+                        let name = format!("{} ({})", s.label(), s.flag());
+                        let label = if compact { s.flag() } else { name.as_str() };
+                        ui.radio_value(&mut solver, s, label).on_hover_text(&name);
+                        let mut notes = Vec::new();
+                        if info.default {
+                            notes.push("engine default");
+                        }
+                        if info.two_d_only {
+                            notes.push("2D only");
+                        }
+                        if info.experimental {
+                            notes.push("experimental");
+                        }
+                        ui.label(notes.join(", "));
+                        if info.in_build == Some(false) {
+                            ui.label("Not in this engine build");
+                        } else {
+                            match self.answer(&key, s) {
+                                None => {
+                                    ui.spinner();
+                                }
+                                Some(Err(_)) => {
+                                    ui.colored_label(bad(ui), "Could not be checked");
+                                }
+                                Some(Ok(a)) if a.supported => {
+                                    ui.colored_label(good(ui), "Can run this plan");
+                                }
+                                Some(Ok(a)) => match &a.opt_in {
+                                    Some(o) => {
+                                        let text = format!("Needs {}", o.names().join(", "));
+                                        ui.colored_label(warn(ui), text);
+                                    }
+                                    None => {
+                                        ui.colored_label(bad(ui), "Cannot run this plan");
+                                    }
+                                },
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
         self.solver = solver;
-        let answer = self.answer(&key, solver).cloned();
-        self.answer_detail(ui, &key, answer.as_ref(), ctx);
-        ui.add_space(6.0);
-        self.run_controls(ui, ctx);
     }
 
     /// Why the chosen solver can or cannot run the plan, and the permission that would admit it.
@@ -1114,94 +1035,34 @@ impl App {
         }
     }
 
-    fn run_controls(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let able = self.able();
-        let one = self.one_solver_only();
-        if one {
-            ui.label(
-                "This is a 1D finite-difference plan. The engine runs those with a solver of its own, \
-                 whichever is chosen here.",
-            );
-        }
-        ui.horizontal(|ui| {
-            let idle = self.running.is_none() && self.opening.is_none();
-            let ready = idle && able.contains(&self.solver);
-            if ui.add_enabled(ready, primary("Run plan")).clicked() {
-                self.start_runs(&[self.solver], ctx);
-            }
-            if able.len() > 1 && !one {
-                let text = format!("Run with all {} solvers", able.len());
-                if ui
-                    .add_enabled(idle, egui::Button::new(text))
-                    .on_hover_text("One after the other, to compare them")
-                    .clicked()
-                {
-                    self.start_runs(&able, ctx);
-                }
-            }
-            let label = ui
-                .label("Threads")
-                .on_hover_text("One is the engine's recommended setting.");
-            ui.add(egui::DragValue::new(&mut self.threads).range(1..=MAX_THREADS))
-                .labelled_by(label.id);
-        });
-        ui.small(
-            "Each run goes into a new folder under fast-unsteady-runs. HEC-RAS files are not \
-             changed.",
-        );
-    }
-
     fn run_list(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        if let Some(r) = &self.running {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(format!(
-                    "Running {} with {}: {:.0} s",
-                    r.plan,
-                    r.solver.flag(),
-                    r.started.elapsed().as_secs_f64()
-                ));
-                if ui.button("Cancel").clicked() {
-                    r.cancel();
-                    self.queue.clear();
-                }
-                if !self.queue.is_empty() {
-                    ui.strong(format!("{} queued", self.queue.len()));
-                }
-            });
-            match &self.progress {
-                Some(p) => {
-                    let text =
-                        format!("{:.1} of {:.1} simulated hours", p.sim_hours, p.total_hours);
-                    ui.add(egui::ProgressBar::new(p.fraction() as f32).text(text));
-                }
-                None => {
-                    ui.small(
-                        "Elapsed time shown. Only 2D diffusion-wave plans report simulated time.",
-                    );
-                }
-            }
-        }
-        if !self.log.is_empty() {
-            ui.collapsing("Engine log", |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("log")
-                    .max_height(160.0)
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        for l in &self.log {
-                            ui.label(RichText::new(l).monospace());
-                        }
-                    });
-            });
-        }
-        if self.runs.is_empty() && self.running.is_none() {
+        if self.runs.is_empty() && self.running.is_empty() {
             ui.heading("No runs yet");
-            ui.label("Choose a plan and check which solvers can run it.");
-            if ui.button("Review solvers").clicked() {
-                self.plan_panel = true;
-            }
+            ui.label("Tick plans in the list and run them.");
             return;
+        }
+        for a in &self.running {
+            ui.horizontal(|ui| {
+                ui.strong(format!("{} with {}", a.run.plan, a.run.solver.flag()));
+                if ui.button("Cancel").clicked() {
+                    a.run.cancel();
+                }
+                a.bar(ui);
+            });
+            if !a.log.is_empty() {
+                ui.push_id(&a.run.plan, |ui| {
+                    ui.collapsing("Engine log", |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(160.0)
+                            .stick_to_bottom(true)
+                            .show(ui, |ui| {
+                                for l in &a.log {
+                                    ui.label(RichText::new(l).monospace());
+                                }
+                            });
+                    });
+                });
+            }
         }
         let mut view = None;
         let mut show = None;
@@ -1246,6 +1107,9 @@ impl App {
                     }
                     for o in &r.omitted {
                         ui.colored_label(warn(ui), format!("Left out: {o}"));
+                    }
+                    if let Some(note) = &r.prepared {
+                        ui.small(note);
                     }
                     if let Some(m) = &r.message {
                         ui.label(m);
@@ -1413,6 +1277,13 @@ impl App {
 
     /// The map's layers, grouped as in RAS Mapper, each with a box to turn it on or off.
     fn layer_list(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        egui::ScrollArea::vertical()
+            .id_salt("layers")
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.layer_rows(ui, ctx));
+    }
+
+    fn layer_rows(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let mut result = Ok(());
         if self.map.shown.is_none() {
             ui.small("The map's layers are listed here.");
@@ -1423,7 +1294,16 @@ impl App {
         for i in (0..self.map.vectors.len()).rev() {
             let v = &self.map.vectors[i];
             let mut on = v.on;
-            if ui.checkbox(&mut on, &v.name).changed() {
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                match v.color {
+                    Some(color) => line_sample(ui, color),
+                    // The depth classes have a legend above the map.
+                    None => ui.add_space(LINE_SAMPLE + ui.spacing().item_spacing.x),
+                }
+                changed = ui.checkbox(&mut on, &v.name).changed();
+            });
+            if changed {
                 result = self.map.show_vector(i, on);
             }
         }
@@ -1546,6 +1426,16 @@ fn color_box(ui: &mut Ui, color: Color32) {
     let line = ui.visuals().widgets.noninteractive.bg_stroke;
     ui.painter()
         .rect_stroke(rect, 2.0, line, egui::StrokeKind::Inside);
+}
+
+/// Points.
+const LINE_SAMPLE: f32 = 16.0;
+
+fn line_sample(ui: &mut Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(LINE_SAMPLE, 14.0), egui::Sense::hover());
+    let middle = egui::pos2(rect.left(), rect.center().y - 1.5);
+    let line = egui::Rect::from_min_size(middle, egui::vec2(LINE_SAMPLE, 3.0));
+    ui.painter().rect_filled(line, 1.0, color);
 }
 
 fn swatch(ui: &mut Ui, color: Color32, text: &str) {

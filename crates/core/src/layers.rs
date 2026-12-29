@@ -290,9 +290,14 @@ fn family(group: &str) -> Option<&str> {
 /// The packed rows of `Info` and `Parts`: each feature's parts as ranges of `Points`.
 fn packed(info: &[i32], parts: &[i32]) -> Option<Vec<Vec<Range<u64>>>> {
     let parts = parts.as_chunks::<2>().0;
-    info.as_chunks::<4>()
-        .0
-        .iter()
+    let info = info.as_chunks::<4>().0;
+    // Each part belongs to one feature. Rows that claim more would fill the memory.
+    let claimed = info.iter().map(|row| usize::try_from(row[3]).ok());
+    let claimed = claimed.sum::<Option<usize>>()?;
+    if claimed > parts.len() {
+        return None;
+    }
+    info.iter()
         .map(|[start, count, first, n]| {
             let first = usize::try_from(*first).ok()?;
             let own = parts.get(first..first.checked_add(usize::try_from(*n).ok()?)?)?;

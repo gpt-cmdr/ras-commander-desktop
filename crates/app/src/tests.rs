@@ -235,7 +235,7 @@ fn a_plan_is_opened_run_compared_and_mapped() {
     h.run_steps(8);
     picture(&mut h, "running");
     wait(&mut h, "runs", |a| {
-        a.running.is_none() && a.queue.is_empty()
+        a.running.is_empty() && a.queue.is_empty()
     });
     assert_eq!(h.state().error, None);
     assert_eq!(h.state().runs.len(), before + able.len());
@@ -412,7 +412,7 @@ fn an_agent_runs_a_plan_only_with_approval() {
         a.answer(&ask.key, ask.solver).is_some()
     };
     wait(&mut h, "check", supported);
-    assert!(h.state().running.is_none(), "it ran without approval");
+    assert!(h.state().running.is_empty(), "it ran without approval");
     picture(&mut h, "approval");
     press(&mut h, "Decline");
     let (text, _) = said(&call(&mut h, "run_status", "{}"));
@@ -422,7 +422,7 @@ fn an_agent_runs_a_plan_only_with_approval() {
     call(&mut h, "start_run", &ask);
     wait(&mut h, "check", supported);
     press(&mut h, "Allow this run");
-    assert!(h.state().running.is_some(), "approval did not start it");
+    assert!(!h.state().running.is_empty(), "approval did not start it");
     assert!(
         h.state().allowed.is_empty(),
         "the permission was for one run"
@@ -430,8 +430,8 @@ fn an_agent_runs_a_plan_only_with_approval() {
     let (text, _) = said(&call(&mut h, "run_status", "{}"));
     assert!(text.contains(r#""state":"running""#), "{text}");
     // The solve itself is tested elsewhere.
-    h.state().running.as_ref().unwrap().cancel();
-    wait(&mut h, "cancel", |a| a.running.is_none());
+    h.state().running[0].run.cancel();
+    wait(&mut h, "cancel", |a| a.running.is_empty());
     let (text, _) = said(&call(&mut h, "run_status", "{}"));
     assert!(text.contains(r#""status":"cancelled""#), "{text}");
 
@@ -465,15 +465,23 @@ fn a_refused_plan_runs_only_with_a_permission_and_can_be_inspected() {
         .position(|p| p.native_results.is_some())
         .unwrap();
     app.check_selected(&ctx);
+    let source = app.map_source();
+    app.map_selected(&ctx);
     let mut h = harness(app);
     wait(&mut h, "assessment", checked);
     picture(&mut h, "refused");
     h.set_size(egui::vec2(900.0, 560.0));
     h.run_steps(5);
     picture(&mut h, "minimum");
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num2);
-    h.run_steps(3);
-    assert_eq!(h.state().below, None, "the shortcut closes an open panel");
+    for open in [Some(Tab::Runs), None] {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num2);
+        h.run_steps(3);
+        assert_eq!(
+            h.state().below,
+            open,
+            "the shortcut opens and closes a panel"
+        );
+    }
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num1);
     h.run_steps(3);
     assert!(!h.state().plan_panel);
@@ -491,7 +499,7 @@ fn a_refused_plan_runs_only_with_a_permission_and_can_be_inspected() {
     assert!(h.state().able().is_empty());
     h.get_by_label("Run plan").click();
     h.run_steps(2);
-    assert!(h.state().running.is_none(), "a refused plan was started");
+    assert!(h.state().running.is_empty(), "a refused plan was started");
     allow_what_it_needs(&mut h);
     let able = h.state().able();
     assert!(
@@ -503,14 +511,15 @@ fn a_refused_plan_runs_only_with_a_permission_and_can_be_inspected() {
     wait(&mut h, "assessment", checked);
     assert!(h.state().able().is_empty());
     wait_for_map(&mut h);
+    assert_eq!(h.state().map.shown, source, "a refused plan is still drawn");
     picture(&mut h, "refused-map");
 }
 
 #[test]
-fn switching_projects_discards_the_previous_map_override_and_log() {
+fn switching_projects_discards_the_previous_map_override_and_ticks() {
     let mut app = App::new(Settings::default());
     app.crs = "EPSG:2965".into();
-    app.log.push("previous run".into());
+    app.ticked.insert("p09".into());
     let path = Path::new("other.prj");
     let project = Project {
         path: path.into(),
@@ -521,7 +530,7 @@ fn switching_projects_discards_the_previous_map_override_and_log() {
     };
     app.opened(path, Ok((project, vec![])), &egui::Context::default());
     assert!(app.crs.is_empty());
-    assert!(app.log.is_empty());
+    assert!(app.ticked.is_empty());
 }
 
 #[test]
@@ -715,14 +724,233 @@ fn the_window_closes_after_a_map_was_shown() {
     map.show("a.hdf".into(), data, Mapper::default(), "", "ft")
         .unwrap();
     h.run_steps(2);
+    assert!(closes(&mut h), "the close button did nothing");
+}
+
+/// Presses the window's close button. False when the window stays open.
+fn closes(h: &mut Harness<'static, App>) -> bool {
     let root = h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT);
     root.unwrap().events.push(egui::ViewportEvent::Close);
     h.step();
-    let output = &h.output().viewport_output[&egui::ViewportId::ROOT];
+    !h.output().viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .contains(&egui::ViewportCommand::CancelClose)
+}
+
+#[test]
+fn closing_while_plans_run_asks_and_then_stops_them() {
+    let _window = one_window();
+    let (prj, engine) = small_project("close");
+    let dir = prj.parent().unwrap().to_owned();
+    for n in ["01", "02", "03"] {
+        std::fs::write(dir.join(format!("M.p{n}.tmp.hdf")), "hang").unwrap();
+    }
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    app.at_once = 2;
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    press(&mut h, "All");
+    press(&mut h, "Run 3 ticked plans");
+    assert!(!closes(&mut h), "closed without asking");
+    h.run_steps(2);
+    press(&mut h, "Keep running");
+    assert_eq!((h.state().running.len(), h.state().queue.len()), (2, 1));
+    assert!(!closes(&mut h), "closed without asking the second time");
+    h.run_steps(2);
+    press(&mut h, "Stop them and close");
+    assert!(!h.state().busy(), "a plan still runs or waits");
+    assert!(closes(&mut h), "the window stayed open");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A project of three plans, two of one geometry, for the stand-in engine of the core tests.
+fn small_project(name: &str) -> (PathBuf, Engine) {
+    let exe = std::env::current_exe().unwrap();
+    let target = exe.parent().unwrap().parent().unwrap();
+    let fake = format!("fake_engine{}", std::env::consts::EXE_SUFFIX);
+    let engine = Engine::new(target.join("examples").join(fake));
     assert!(
-        !output
-            .commands
-            .contains(&egui::ViewportCommand::CancelClose),
-        "the close button did nothing"
+        engine.exe.is_file(),
+        "run the whole workspace's tests: they build the engine"
     );
+    let dir = std::env::temp_dir().join(format!("ras-gui-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    write(
+        "M.prj",
+        "Proj Title=Small\nCurrent Plan=p02\nEnglish Units\nGeom File=g01\nGeom File=g02\n\
+         Unsteady File=u01\nPlan File=p01\nPlan File=p02\nPlan File=p03\nPlan File=p04\n",
+    );
+    write("M.g01", "Geom Title=Before\n");
+    write("M.g02", "Geom Title=After\n");
+    write("M.u01", "Flow Title=Storm\n");
+    write("M.x01", "HEC-RAS 6.6\nSection - Arrays Sizes\nid 01\n1 2\n");
+    write("M.x02", "HEC-RAS 6.6\nSection - Arrays Sizes\nid 03\n1 2\n");
+    for (n, title, g) in [
+        ("01", "Small storm", "01"),
+        ("02", "Large storm", "01"),
+        ("03", "Large storm after", "02"),
+        ("04", "Never computed", "02"),
+    ] {
+        write(
+            &format!("M.p{n}"),
+            &format!(
+                "Plan Title={title}\nShort Identifier=id {n}\nGeom File=g{g}\nFlow File=u01\n"
+            ),
+        );
+        if n != "04" {
+            write(&format!("M.p{n}.tmp.hdf"), "ok");
+            write(
+                &format!("M.b{n}"),
+                &format!("HEC-RAS 6.6\nProject Title, Plan Title and Plan ShortID\nS\nT\nid {n}\n"),
+            );
+        }
+    }
+    (dir.join("M.prj"), engine)
+}
+
+#[test]
+fn ticked_plans_run_together_and_each_shows_how_it_ended() {
+    let _window = one_window();
+    let (prj, engine) = small_project("ticked");
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    assert_eq!(app.error, None);
+    assert_eq!(app.ticked, HashSet::from(["p02".to_owned()]));
+    assert!(app.at_once >= 1);
+    app.at_once = 2;
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    let dir = prj.parent().unwrap().to_owned();
+    let runs = dir.join("fast-unsteady-runs");
+    assert!(!runs.exists(), "looking at a plan left something behind");
+    // The drawing of a file that is no HDF is refused, and that is not what is tested here.
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.state_mut().error = None;
+    h.run_steps(3);
+    h.get_by_label("Tick Never computed");
+    press(&mut h, "All");
+    assert_eq!(
+        h.state().ticked.len(),
+        3,
+        "a plan without input is not ticked"
+    );
+    press(&mut h, "Before");
+    assert_eq!(h.state().ticked, HashSet::from(["p03".to_owned()]));
+    press(&mut h, "Tick Small storm");
+    press(&mut h, "All");
+    picture(&mut h, "ticked");
+    press(&mut h, "Run 3 ticked plans");
+    assert!(h.state().running.len() <= 2);
+    wait(&mut h, "runs", |a| !a.busy());
+    assert_eq!(h.state().error, None);
+    assert_eq!(h.state().finished, 3);
+    for n in ["p01", "p02", "p03"] {
+        let run = h.state().runs.iter().find(|r| r.plan == n).unwrap();
+        assert_eq!(run.status, Status::Written, "{run:?}");
+        // One file is shared by p01 and p02, and it names p01.
+        assert_eq!(run.prepared.is_some(), n == "p02", "{n}");
+        assert!(belongs_to(h.state().project.as_ref().unwrap(), run));
+    }
+    h.run_steps(3);
+    picture(&mut h, "ticked-done");
+    // Reloading finds the same runs, and keeps what is ticked.
+    press(&mut h, "Reload");
+    wait(&mut h, "reload", |a| a.opening.is_none());
+    assert_eq!((h.state().runs.len(), h.state().ticked.len()), (3, 3));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn stop_ends_what_runs_and_what_waits() {
+    let _window = one_window();
+    let (prj, engine) = small_project("stop");
+    let dir = prj.parent().unwrap().to_owned();
+    for n in ["01", "02", "03"] {
+        std::fs::write(dir.join(format!("M.p{n}.tmp.hdf")), "hang").unwrap();
+    }
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    app.at_once = 1;
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    press(&mut h, "All");
+    press(&mut h, "Run 3 ticked plans");
+    assert_eq!((h.state().running.len(), h.state().queue.len()), (1, 2));
+    picture(&mut h, "waiting");
+    press(&mut h, "Stop");
+    wait(&mut h, "stop", |a| !a.busy());
+    let runs = &h.state().runs;
+    assert_eq!(runs.len(), 1, "a waiting plan was started");
+    assert_eq!(runs[0].status, Status::Cancelled);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_terrain_is_known_by_its_path_when_two_share_a_name() {
+    let raster = |path: &str| Raster {
+        name: "T".into(),
+        kind: "Terrain".into(),
+        path: path.into(),
+        checked: false,
+        crs: None,
+        style: Style::Terrain { colors: Vec::new() },
+        pixels: Err("missing".into()),
+        note: None,
+    };
+    let two = [raster("C:/m/Old/T.hdf"), raster("C:/m/New/T.hdf")];
+    assert_eq!(map::named(r".\new\t.hdf", &two), [1]);
+    assert_eq!(map::named(r"D:\elsewhere\T.hdf", &two), [] as [usize; 0]);
+    assert_eq!(map::named(r"D:\elsewhere\T.hdf", &two[..1]), [0]);
+}
+
+/// Runs every plan that has its input. Needs RAS_GUI_TEST_MANY_PRJ: a project with HEC-RAS results.
+#[test]
+#[ignore = "needs RAS_GUI_TEST_MANY_PRJ and FAST_UNSTEADY_EXE"]
+fn every_plan_of_a_project_runs_and_is_compared() {
+    let _window = one_window();
+    let prj = std::env::var_os("RAS_GUI_TEST_MANY_PRJ").expect("RAS_GUI_TEST_MANY_PRJ");
+    let mut app = App::new(engine_settings());
+    open(&mut app, Path::new(&prj));
+    app.runs.clear();
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    wait_for_map(&mut h);
+    press(&mut h, "All");
+    picture(&mut h, "many-ticked");
+    let n = h.state().ticked.len();
+    let start = Instant::now();
+    press(&mut h, &format!("Run {n} ticked plans"));
+    wait(&mut h, "half the runs", move |a| a.finished >= n / 2);
+    picture(&mut h, "many-running");
+    wait(&mut h, "runs", |a| !a.busy());
+    println!("{n} plans in {:?}", start.elapsed());
+    let working = |a: &App, r: &Record| {
+        let out = r.output.as_deref();
+        out.is_some_and(|o| matches!(a.verdict(o), plans::Verdict::Working))
+    };
+    wait(&mut h, "comparisons", move |a| {
+        !a.runs.iter().any(|r| working(a, r))
+    });
+    picture(&mut h, "many-done");
+    let app = h.state();
+    assert_eq!((app.runs.len(), &app.error), (n, &None));
+    for r in &app.runs {
+        let verdict = match r.output.as_deref().map(|o| app.verdict(o)) {
+            Some(plans::Verdict::Matches(d)) => format!("matches, {:.5}", d.largest),
+            Some(plans::Verdict::Differs(d)) => format!("differs, {:.5} at {}", d.largest, d.at),
+            Some(plans::Verdict::None(why)) => why,
+            Some(plans::Verdict::Working) | None => "no results".into(),
+        };
+        println!("{} {:?} {verdict} {:?}", r.plan, r.status, r.message);
+        assert_eq!(r.status, Status::Written);
+    }
 }

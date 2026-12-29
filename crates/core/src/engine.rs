@@ -4,6 +4,8 @@
 //! the child's, Cancel can stop it at any time, and the GUI works with any engine build (oneMKL,
 //! faer or CUDA) without being rebuilt.
 
+use crate::project::Companions;
+use crate::stage::Stage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read};
@@ -553,6 +555,8 @@ pub struct Request {
     pub engine: Engine,
     /// The plan HDF to read.
     pub input: PathBuf,
+    /// The files beside it that the engine also reads.
+    pub companions: Companions,
     /// Folder the run's own new folder is made in.
     pub runs_dir: PathBuf,
     /// `p04`
@@ -589,6 +593,9 @@ pub struct Record {
     /// Outputs the plan asks for that this run left out.
     #[serde(default)]
     pub omitted: Vec<String>,
+    /// What was done to the input for this run, when it was not read as it is.
+    #[serde(default)]
+    pub prepared: Option<String>,
     /// Why there is no output.
     pub message: Option<String>,
     /// The engine's own JSON report, unchanged.
@@ -777,9 +784,10 @@ pub fn run(
     let folder = new_folder(req, unix)?;
     let output = folder.join(output_name(&req.input));
     let partial = folder.join(PARTIAL);
+    let stage = Stage::new(&req.input, &req.companions, &folder.join("input"))?;
     let mut arguments = vec![
         "solve".to_owned(),
-        req.input.display().to_string(),
+        stage.input().display().to_string(),
         "--out".into(),
         partial.display().to_string(),
         "--threads".into(),
@@ -893,6 +901,7 @@ pub fn run(
         exit_code: status.code(),
         output: (state == Status::Written).then_some(output),
         omitted: omissions(&report),
+        prepared: stage.note(),
         message,
         report,
         folder: folder.clone(),
@@ -936,6 +945,7 @@ pub struct Running {
     done: Receiver<Result<Record, String>>,
     pub plan: String,
     pub solver: Solver,
+    pub threads: usize,
     pub started: Instant,
 }
 
@@ -947,6 +957,7 @@ impl Running {
         let (done_tx, done) = channel();
         let plan = req.plan.clone();
         let solver = req.choice.solver;
+        let threads = req.threads.max(1);
         let flag = cancel.clone();
         let thread = std::thread::spawn(move || {
             let on_line = wake.clone();
@@ -964,6 +975,7 @@ impl Running {
             done,
             plan,
             solver,
+            threads,
             started: Instant::now(),
         }
     }
@@ -1017,6 +1029,7 @@ mod tests {
             exit_code: Some(0),
             output: None,
             omitted: Vec::new(),
+            prepared: None,
             message: None,
             report: json!({"engine_report": {"solver": ran}}),
             folder: PathBuf::new(),

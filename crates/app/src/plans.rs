@@ -1,0 +1,716 @@
+//! The plan list beside the map, the details of the selected plan, and the runs that are going.
+
+use super::{App, Input, InputKind, Job, bad, good, path_label, primary, warn};
+use eframe::egui::{self, Atom, AtomExt as _, Color32, RichText, Ui};
+use ras_gui_core::commands::MAX_THREADS;
+use ras_gui_core::engine::{Progress, Record, Request, Running, Solver, Status};
+use ras_gui_core::project::PlanRow;
+use ras_gui_core::results::{self, Difference};
+use std::path::{Path, PathBuf};
+
+/// Comparisons with HEC-RAS that are read at the same time.
+const COMPARISONS: usize = 4;
+
+/// The height of a plan in the list, in points.
+const ROW: f32 = 27.0;
+
+/// A run in progress, with what it has said so far.
+pub(super) struct Active {
+    pub run: Running,
+    pub progress: Option<Progress>,
+    pub log: Vec<String>,
+}
+
+impl Active {
+    fn elapsed(&self) -> String {
+        format!("{:.0} s", self.run.started.elapsed().as_secs_f64())
+    }
+
+    pub fn bar(&self, ui: &mut Ui) {
+        match &self.progress {
+            Some(p) => {
+                let text = format!("{:.1} of {:.1} simulated hours", p.sim_hours, p.total_hours);
+                ui.add(egui::ProgressBar::new(p.fraction() as f32).text(text));
+            }
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(format!("Running for {}", self.elapsed()));
+                });
+            }
+        }
+    }
+}
+
+/// How a run's peaks compare with those of HEC-RAS.
+pub(super) enum Verdict {
+    Working,
+    Matches(Difference),
+    Differs(Difference),
+    /// HEC-RAS has no results for the plan, or they could not be compared.
+    None(String),
+}
+
+/// Where a plan stands, in a word or two for the list.
+struct State {
+    word: String,
+    color: Color32,
+    hint: String,
+}
+
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
+/// Half the processors, so the computer stays usable and memory is not the limit.
+pub(super) fn default_at_once() -> usize {
+    (cores() / 2).clamp(1, 8)
+}
+
+fn on_gpu(solver: Solver) -> bool {
+    matches!(solver, Solver::GpuAmg | Solver::GpuAmgVram)
+}
+
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+impl App {
+    pub(super) fn busy(&self) -> bool {
+        !self.running.is_empty() || !self.queue.is_empty()
+    }
+
+    fn active(&self, plan: &str) -> Option<&Active> {
+        self.running.iter().find(|a| a.run.plan == plan)
+    }
+
+    fn waiting(&self, plan: &str) -> bool {
+        self.queue.iter().any(|r| r.plan == plan)
+    }
+
+    fn latest(&self, plan: &str) -> Option<&Record> {
+        self.runs.iter().find(|r| r.plan == plan)
+    }
+
+    /// Runs every ticked plan with the chosen solver.
+    fn run_ticked(&mut self, ctx: &egui::Context) {
+        let plans = self.project.iter().flat_map(|p| p.plans.iter().enumerate());
+        let requests: Vec<Request> = plans
+            .filter(|(_, p)| self.ticked.contains(&p.number))
+            .filter_map(|(i, p)| {
+                let Input::Ready { path, .. } = &p.input else {
+                    return None;
+                };
+                let allowed = self.allowed.get(path).cloned().unwrap_or_default();
+                self.request(i, self.solver, self.threads, &allowed)
+            })
+            .collect();
+        self.enqueue(requests, ctx);
+    }
+
+    pub(super) fn enqueue(
+        &mut self,
+        requests: impl IntoIterator<Item = Request>,
+        ctx: &egui::Context,
+    ) {
+        if !self.busy() {
+            self.finished = 0;
+        }
+        self.queue.extend(requests);
+        self.start_waiting(ctx);
+    }
+
+    /// Starts as many waiting runs as may go together.
+    pub(super) fn start_waiting(&mut self, ctx: &egui::Context) {
+        loop {
+            // Together the runs use no more threads than the computer has.
+            let threads = self.running.iter().map(|a| a.run.threads).sum::<usize>();
+            let free = cores().saturating_sub(threads);
+            if self.running.len() >= self.at_once {
+                return;
+            }
+            let ready = |r: &Request| {
+                let mut others = self.running.iter().map(|a| &a.run);
+                // Two solvers of one plan are run to be compared, so neither slows the other.
+                (self.running.is_empty() || r.threads <= free)
+                    && !others
+                        .any(|o| o.plan == r.plan || (on_gpu(o.solver) && on_gpu(r.choice.solver)))
+            };
+            let Some(request) = self
+                .queue
+                .iter()
+                .position(ready)
+                .and_then(|i| self.queue.remove(i))
+            else {
+                return;
+            };
+            let wake = ctx.clone();
+            self.running.push(Active {
+                run: Running::start(request, move || wake.request_repaint()),
+                progress: None,
+                log: Vec::new(),
+            });
+        }
+    }
+
+    pub(super) fn stop_all(&mut self) {
+        self.queue.clear();
+        for a in &self.running {
+            a.run.cancel();
+        }
+    }
+
+    /// Takes what the runs have said, and the records of those that ended.
+    pub(super) fn poll_runs(&mut self, ctx: &egui::Context) {
+        let mut ended = Vec::new();
+        self.running.retain_mut(|a| {
+            let result = a.run.finished();
+            for event in a.run.new_events() {
+                match event {
+                    super::Event::Line(line) => a.log.push(line),
+                    super::Event::Progress(p) => a.progress = Some(p),
+                }
+            }
+            let extra = a.log.len().saturating_sub(super::LOG_LINES);
+            a.log.drain(..extra);
+            let going = result.is_none();
+            ended.extend(result);
+            going
+        });
+        if !ended.is_empty() {
+            for result in ended {
+                self.finished += 1;
+                match result {
+                    // The worker has already saved the record. Reload refreshes external runs.
+                    Ok(record) => {
+                        self.compare_with_native(&record);
+                        self.runs.insert(0, record);
+                    }
+                    Err(e) => {
+                        self.error = Some(e);
+                        self.queue.clear();
+                    }
+                }
+            }
+            self.start_waiting(ctx);
+        }
+        for job in self.compared.values_mut() {
+            job.poll();
+        }
+        let mut working = self
+            .compared
+            .values()
+            .filter(|j| j.ready().is_none())
+            .count();
+        while working < COMPARISONS
+            && let Some((run, native)) = self.to_compare.pop_front()
+        {
+            let file = run.clone();
+            let job = Job::start(ctx, move || results::compare(&file, &native));
+            self.compared.insert(run, job);
+            working += 1;
+        }
+    }
+
+    /// Notes a finished run to be compared with the HEC-RAS results of its plan.
+    fn compare_with_native(&mut self, record: &Record) {
+        let mut plans = self.project.iter().flat_map(|p| &p.plans);
+        let native = plans
+            .find(|p| p.number == record.plan)
+            .and_then(|p| p.native_results.clone());
+        if let (Some(run), Some(native)) = (record.output.clone(), native) {
+            self.to_compare.push_back((run, native));
+        }
+    }
+
+    /// Compares the latest run of each plan of a project that was just opened.
+    pub(super) fn compare_latest(&mut self) {
+        let plans = self.project.iter().flat_map(|p| &p.plans);
+        let latest: Vec<Record> = plans
+            .filter_map(|p| self.latest(&p.number).cloned())
+            .collect();
+        for record in &latest {
+            self.compare_with_native(record);
+        }
+    }
+
+    pub(super) fn verdict(&self, run: &Path) -> Verdict {
+        let Some(job) = self.compared.get(run) else {
+            return if self.to_compare.iter().any(|(r, _)| r == run) {
+                Verdict::Working
+            } else {
+                Verdict::None("There are no HEC-RAS results of this plan to compare with.".into())
+            };
+        };
+        match job.ready() {
+            None => Verdict::Working,
+            Some(Err(e)) => Verdict::None(format!("Not compared with HEC-RAS: {e}")),
+            Some(Ok(rows)) => match results::worst(rows) {
+                None => Verdict::None(
+                    "The HEC-RAS results hold no maximum water surface to compare with.".into(),
+                ),
+                Some(d) if d.largest <= results::tolerance(self.unit()) => {
+                    Verdict::Matches(d.clone())
+                }
+                Some(d) => Verdict::Differs(d.clone()),
+            },
+        }
+    }
+
+    fn unit(&self) -> &'static str {
+        self.project
+            .as_ref()
+            .map_or("model units", |p| p.length_unit())
+    }
+
+    /// The comparison in a sentence. It covers peaks only, and says so.
+    fn verdict_text(&self, d: &Difference) -> String {
+        let unit = self.unit();
+        if d.at.is_empty() {
+            return "Maximum water surfaces are the same as in HEC-RAS. Flows and hydrographs are \
+                    not compared here."
+                .into();
+        }
+        format!(
+            "Maximum water surfaces differ from HEC-RAS by at most {:.4} {unit}, at {} ({}). Flows \
+             and hydrographs are not compared here.",
+            d.largest, d.at, d.name
+        )
+    }
+
+    fn state(&self, ui: &Ui, p: &PlanRow) -> State {
+        let quiet = ui.visuals().weak_text_color();
+        let state = |word: &str, color, hint: String| State {
+            word: word.into(),
+            color,
+            hint,
+        };
+        if let Some(e) = &p.error {
+            return state("Unreadable", bad(ui), e.clone());
+        }
+        if let Some(a) = self.active(&p.number) {
+            let word = match &a.progress {
+                Some(p) => format!("Running {:.0}%", 100.0 * p.fraction()),
+                None => format!("Running {}", a.elapsed()),
+            };
+            return state(&word, ui.visuals().hyperlink_color, String::new());
+        }
+        if self.waiting(&p.number) {
+            return state("Waiting", quiet, "It starts when another run ends.".into());
+        }
+        if let Some(r) = self.latest(&p.number) {
+            let message = || r.message.clone().unwrap_or_default();
+            return match r.status {
+                Status::Refused => state("Can't run", warn(ui), message()),
+                Status::Failed => state("Failed", bad(ui), message()),
+                Status::Cancelled => state("Stopped", quiet, String::new()),
+                Status::Written => match r.output.as_deref().map(|o| self.verdict(o)) {
+                    Some(Verdict::Working) => state("Comparing", quiet, String::new()),
+                    Some(Verdict::Matches(d)) => state("Matches", good(ui), self.verdict_text(&d)),
+                    Some(Verdict::Differs(d)) => {
+                        let word = format!("Differs {:.2} {}", d.largest, self.unit());
+                        state(&word, warn(ui), self.verdict_text(&d))
+                    }
+                    Some(Verdict::None(why)) => state("Done", good(ui), why),
+                    None => state(
+                        "Results gone",
+                        quiet,
+                        "The results file was removed.".into(),
+                    ),
+                },
+            };
+        }
+        match &p.input {
+            Input::Ready { .. } => state("Ready", quiet, "Not run with this engine yet.".into()),
+            Input::Missing { reason, .. } if p.flow_kind == "unsteady" => {
+                state("Not prepared", warn(ui), format!("Missing: {reason}."))
+            }
+            Input::Missing { reason, .. } => {
+                let kind = match p.flow_kind {
+                    "steady" => "Steady flow",
+                    "quasi-unsteady" => "Quasi-unsteady",
+                    _ => "No flow file",
+                };
+                state(kind, quiet, format!("Not run here: {reason}."))
+            }
+        }
+    }
+
+    /// The plans, each with a box to run it, grouped by geometry.
+    pub(super) fn plan_list(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let Some(project) = self.project.take() else {
+            return;
+        };
+        ui.add_space(4.0);
+        ui.heading(&project.title);
+        for note in &project.notes {
+            ui.colored_label(warn(ui), note);
+        }
+        // `state` and the rest read the project from here.
+        let plans = project.plans.clone();
+        self.project = Some(project);
+        self.run_bar(ui, ctx, &plans);
+        ui.add_space(4.0);
+
+        let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+        for (i, p) in plans.iter().enumerate() {
+            match groups.iter_mut().find(|(g, _)| *g == p.geometry) {
+                Some((_, rows)) => rows.push(i),
+                None => groups.push((&p.geometry, vec![i])),
+            }
+        }
+        let mut chosen = None;
+        egui::ScrollArea::vertical()
+            .id_salt("plans")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if let [(_, rows)] = groups.as_slice() {
+                    for &i in rows {
+                        self.plan_row(ui, i, &plans[i], &mut chosen);
+                    }
+                    return;
+                }
+                for (geometry, rows) in &groups {
+                    let id = ui.make_persistent_id(("geometry", geometry));
+                    let name = match plans[rows[0]].geometry_title.as_str() {
+                        "" if geometry.is_empty() => "No geometry",
+                        "" => geometry,
+                        title => title,
+                    };
+                    egui::collapsing_header::CollapsingState::load_with_default_open(
+                        ui.ctx(),
+                        id,
+                        true,
+                    )
+                    .show_header(ui, |ui| self.group_header(ui, name, geometry, &plans, rows))
+                    .body_unindented(|ui| {
+                        for &i in rows {
+                            self.plan_row(ui, i, &plans[i], &mut chosen);
+                        }
+                    });
+                }
+            });
+        if let Some(i) = chosen {
+            self.select(i, ctx);
+        }
+    }
+
+    fn group_header(
+        &mut self,
+        ui: &mut Ui,
+        name: &str,
+        geometry: &str,
+        plans: &[PlanRow],
+        rows: &[usize],
+    ) {
+        let ready = |i: &&usize| matches!(plans[**i].input, Input::Ready { .. });
+        let numbers: Vec<&String> = rows
+            .iter()
+            .filter(ready)
+            .map(|&i| &plans[i].number)
+            .collect();
+        let on = numbers.iter().filter(|n| self.ticked.contains(**n)).count();
+        let mut all = on > 0 && on == numbers.len();
+        let text = RichText::new(name).strong();
+        let tick = egui::Checkbox::new(&mut all, text).indeterminate(on > 0 && on < numbers.len());
+        let tick = ui
+            .add_enabled(!numbers.is_empty(), tick)
+            .on_hover_text(format!("{geometry}: {}", count(rows.len(), "plan")));
+        if tick.changed() {
+            for n in numbers {
+                if all {
+                    self.ticked.insert(n.clone());
+                } else {
+                    self.ticked.remove(n);
+                }
+            }
+        }
+    }
+
+    fn plan_row(&mut self, ui: &mut Ui, i: usize, p: &PlanRow, chosen: &mut Option<usize>) {
+        let state = self.state(ui, p);
+        let size = egui::vec2(ui.available_width(), ROW);
+        let across = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(size, across, |ui| {
+            let ready = matches!(p.input, Input::Ready { .. });
+            let mut on = ready && self.ticked.contains(&p.number);
+            let tick = ui.add_enabled(ready, egui::Checkbox::without_text(&mut on));
+            tick.widget_info(|| {
+                let name = format!("Tick {}", p.title);
+                egui::WidgetInfo::selected(egui::Role::CheckBox, ready, on, name)
+            });
+            if tick.changed() {
+                if on {
+                    self.ticked.insert(p.number.clone());
+                } else {
+                    self.ticked.remove(&p.number);
+                }
+            }
+            let selected = i == self.selected;
+            let title = if selected {
+                RichText::new(&p.title).strong()
+            } else {
+                RichText::new(&p.title)
+            };
+            let status = RichText::new(&state.word).small().color(state.color);
+            let current = if p.current {
+                "\nThe project's current plan"
+            } else {
+                ""
+            };
+            let hint = format!("{}{current}\n{}", p.number, state.hint);
+            let row = egui::Button::new((title.atom_shrink(true), Atom::grow(), status))
+                .truncate()
+                .selected(selected)
+                .corner_radius(5.0)
+                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                .min_size(egui::vec2(ui.available_width(), ROW));
+            if ui.add(row).on_hover_text(hint.trim_end()).clicked() {
+                *chosen = Some(i);
+            }
+        });
+    }
+
+    /// The button that runs the ticked plans, how they run, and how far they are.
+    fn run_bar(&mut self, ui: &mut Ui, ctx: &egui::Context, plans: &[PlanRow]) {
+        if self.busy() {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                let (going, waiting) = (self.running.len(), self.queue.len());
+                let total = self.finished + going + waiting;
+                ui.horizontal(|ui| {
+                    ui.strong(format!("{} of {total} done", self.finished));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .button("Stop")
+                            .on_hover_text("Stops the runs that are going and those that wait")
+                            .clicked()
+                        {
+                            self.stop_all();
+                        }
+                    });
+                });
+                let parts = self.running.iter().filter_map(|a| a.progress);
+                let done = self.finished as f64 + parts.map(|p| p.fraction()).sum::<f64>();
+                let bar = egui::ProgressBar::new((done / total.max(1) as f64) as f32);
+                ui.add(bar.desired_height(6.0));
+                ui.small(format!("{going} running, {waiting} waiting"));
+            });
+        }
+        let ready: Vec<&PlanRow> = plans
+            .iter()
+            .filter(|p| matches!(p.input, Input::Ready { .. }))
+            .collect();
+        let n = ready
+            .iter()
+            .filter(|p| self.ticked.contains(&p.number))
+            .count();
+        ui.horizontal_wrapped(|ui| {
+            let can =
+                n > 0 && !self.busy() && self.opening.is_none() && self.description().is_some();
+            let text = match n {
+                0 => "Run ticked plans".into(),
+                n => format!("Run {}", count(n, "ticked plan")),
+            };
+            if ui.add_enabled(can, primary(&text)).clicked() {
+                self.run_ticked(ctx);
+            }
+            if ui.button("All").clicked() {
+                self.ticked = ready.iter().map(|p| p.number.clone()).collect();
+            }
+            if ui.button("None").clicked() {
+                self.ticked.clear();
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let about = self.description().cloned();
+            egui::ComboBox::from_id_salt("solver")
+                .width(80.0)
+                .selected_text(self.solver.flag())
+                .show_ui(ui, |ui| {
+                    for s in Solver::ALL {
+                        let built = about.as_ref().and_then(|d| d.solver(s).in_build);
+                        if built != Some(false) {
+                            ui.selectable_value(&mut self.solver, s, s.flag())
+                                .on_hover_text(s.label());
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("The solver for the next runs");
+            let label = ui
+                .label("At once")
+                .on_hover_text("Plans that run at the same time. Large 2D plans need much memory.");
+            ui.add(egui::DragValue::new(&mut self.at_once).range(1..=cores()))
+                .labelled_by(label.id);
+            let label = ui
+                .label("Threads each")
+                .on_hover_text("One is the engine's recommended setting.");
+            ui.add(egui::DragValue::new(&mut self.threads).range(1..=MAX_THREADS))
+                .labelled_by(label.id);
+        });
+    }
+
+    pub(super) fn plan_details(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let Some(p) = self.plan().cloned() else {
+            ui.label("This project lists no plans.");
+            return;
+        };
+        egui::ScrollArea::vertical()
+            .id_salt("plan details")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                let geometry = if p.geometry_title.is_empty() {
+                    &p.geometry
+                } else {
+                    &p.geometry_title
+                };
+                ui.small(format!("{}  •  {geometry}", p.number));
+                ui.heading(&p.title);
+                if let Some(e) = &p.error {
+                    ui.colored_label(bad(ui), e);
+                    return;
+                }
+                ui.label(&p.window);
+                self.plan_status(ui, ctx, &p);
+                if self.input().is_some() {
+                    self.run_controls(ui, ctx);
+                }
+                if let Input::Ready { newer_sources, .. } = &p.input
+                    && !newer_sources.is_empty()
+                {
+                    ui.colored_label(
+                        warn(ui),
+                        format!(
+                            "Edited after HEC-RAS last computed this plan: {}. The engine does not \
+                             see those edits until HEC-RAS computes the plan again.",
+                            newer_sources.join(", ")
+                        ),
+                    );
+                }
+                if self.input().is_some() {
+                    self.solvers(ui, ctx);
+                }
+                ui.collapsing("Files and intervals", |ui| plan_files(ui, &p));
+            });
+    }
+
+    /// The plan's state in full, with the results there are to look at.
+    fn plan_status(&mut self, ui: &mut Ui, ctx: &egui::Context, p: &PlanRow) {
+        let (mut view, mut show, mut stop) = (None, None, false);
+        ui.add_space(4.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let state = self.state(ui, p);
+            let ran_or_ready =
+                self.active(&p.number).is_none() && matches!(p.input, Input::Ready { .. });
+            ui.label(RichText::new(&state.word).strong().color(state.color));
+            if let Some(a) = self.active(&p.number) {
+                a.bar(ui);
+                if p.native_results.is_some() {
+                    ui.small("It is compared with the HEC-RAS results when it is done.");
+                }
+                stop = ui.button("Stop this plan").clicked();
+            } else if let Input::Missing { reason, .. } = &p.input {
+                if p.flow_kind == "unsteady" {
+                    ui.label(
+                        "The engine starts from files HEC-RAS writes when it computes a plan, and \
+                         some are not here. Compute this plan once in HEC-RAS, then press Reload.",
+                    );
+                }
+                ui.small(format!("{reason}."));
+            }
+            let output = self.latest(&p.number).and_then(|r| r.output.clone());
+            if output.is_some() || p.native_results.is_some() {
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(out) = output {
+                        if ui.button("View results").clicked() {
+                            view = Some(out.clone());
+                        }
+                        if ui.button("Show on map").clicked() {
+                            show = Some(out);
+                        }
+                    }
+                    if let Some(native) = &p.native_results
+                        && ui.button("View HEC-RAS results").clicked()
+                    {
+                        view = Some(native.clone());
+                    }
+                });
+            }
+            // Under the buttons, which then stay where they are when the comparison comes in.
+            if ran_or_ready && !state.hint.is_empty() {
+                ui.label(&state.hint);
+            }
+        });
+        if stop {
+            self.queue.retain(|r| r.plan != p.number);
+            if let Some(a) = self.active(&p.number) {
+                a.run.cancel();
+            }
+        }
+        if let Some(path) = view {
+            self.view_results(path, ctx);
+        }
+        if let Some(path) = show {
+            self.load_map(path, ctx);
+        }
+    }
+
+    fn run_controls(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let able = self.able();
+        let one = self.one_solver_only();
+        let number = self.plan().map(|p| p.number.clone()).unwrap_or_default();
+        let idle = self.opening.is_none() && self.active(&number).is_none();
+        let idle = idle && !self.waiting(&number);
+        ui.horizontal_wrapped(|ui| {
+            let ready = idle && able.contains(&self.solver);
+            if ui.add_enabled(ready, primary("Run plan")).clicked() {
+                self.start_runs(&[self.solver], ctx);
+            }
+            if able.len() > 1 && !one {
+                let text = format!("Run with all {} solvers", able.len());
+                if ui
+                    .add_enabled(idle, egui::Button::new(text))
+                    .on_hover_text("One after the other, to compare them")
+                    .clicked()
+                {
+                    self.start_runs(&able, ctx);
+                }
+            }
+        });
+    }
+}
+
+fn plan_files(ui: &mut Ui, p: &PlanRow) {
+    if let Input::Ready { path, kind, .. } = &p.input {
+        ui.label(match kind {
+            InputKind::PreSolve => "The engine reads the input HEC-RAS prepared:",
+            InputKind::Completed => {
+                "The engine reads the inputs in the HEC-RAS results file and ignores its results:"
+            }
+        });
+        path_label(ui, path);
+    }
+    egui::Grid::new("plan")
+        .num_columns(2)
+        .striped(true)
+        .show(ui, |ui| {
+            let mut row = |k: &str, v: &str| {
+                ui.strong(k);
+                ui.label(if v.is_empty() { "not stated" } else { v });
+                ui.end_row();
+            };
+            row("Short identifier", &p.short_id);
+            row("Flow type", p.flow_kind);
+            row("Geometry", &p.geometry);
+            row("Flow file", &p.flow);
+            for (k, v) in &p.intervals {
+                row(k, v);
+            }
+            row("Program version", &p.program_version);
+        });
+}
+
+/// A run's results and those of HEC-RAS that they are to be compared with.
+pub(super) type Pair = (PathBuf, PathBuf);
