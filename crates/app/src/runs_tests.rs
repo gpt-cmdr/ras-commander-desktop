@@ -162,6 +162,29 @@ fn an_agent_gets_the_map_it_asked_for_or_none() {
 }
 
 #[test]
+fn an_agent_is_told_why_a_solver_does_not_fit_a_plan() {
+    let _window = one_window();
+    let (prj, engine) = small_project("agentsolvers");
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    app.set_agent_access(true, &egui::Context::default());
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    let (state, _) = said(&call_while(&mut h, "project_state", "{}", |_| ()));
+    let state: serde_json::Value = serde_json::from_str(&state).unwrap();
+    let of = |name: &str| {
+        let mut all = state["solvers"].as_array().unwrap().iter();
+        all.find(|s| s["solver"] == name).unwrap()
+    };
+    assert_eq!(of("faer")["can_run"], true);
+    assert_eq!(of("amg")["can_run"], false);
+    assert_eq!(of("amg")["refuses"], json!(["Only for 2D flow areas"]));
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn a_run_of_an_earlier_input_is_not_the_answer_for_the_present_one() {
     let _window = one_window();
     let (prj, _) = small_project("ages");

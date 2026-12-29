@@ -359,10 +359,9 @@ impl App {
             .collect();
         let key = self.key();
         let answers = key.as_ref().and_then(|k| self.answers(k));
-        let solvers: Vec<Value> = answers
-            .into_iter()
-            .flatten()
-            .map(|(solver, answer)| match answer {
+        let answer = |solver: Solver| {
+            let (_, answer) = answers?.iter().find(|(s, _)| *s == solver)?;
+            Some(match answer {
                 Err(e) => json!({"solver": solver.flag(), "can_run": false, "error": e}),
                 Ok(a) => json!({
                     "solver": solver.flag(),
@@ -374,6 +373,17 @@ impl App {
                     "omitted_outputs": a.omitted,
                 }),
             })
+        };
+        // The engine was not asked about those that do not fit the plan.
+        let unfit = |solver: Solver| {
+            let why = self
+                .unfit(solver, self.plan())
+                .filter(|_| answers.is_some())?;
+            Some(json!({"solver": solver.flag(), "can_run": false, "refuses": [why]}))
+        };
+        let solvers = Solver::ALL.into_iter();
+        let solvers: Vec<Value> = solvers
+            .filter_map(|s| unfit(s).or_else(|| answer(s)))
             .collect();
         let about = self.description();
         json!({
