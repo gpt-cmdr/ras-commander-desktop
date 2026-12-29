@@ -335,24 +335,32 @@ pub fn make(mut layers: Layers, mapper: Mapper, wish: Wish) -> Result<Prepared, 
             _ => 0.0,
         };
         let id = add_dataset(&mut session, dataset(layer, system));
-        match style(&mut session, &name, kind) {
-            Ok(()) => {
-                if let Some(size) = size.filter(|_| pixels > 0.0)
-                    && let Some(layer) = session.project.map_mut().layer_mut(id)
-                {
-                    layer.min_scale = Some(size * metres / pixels / METRES_PER_PIXEL);
-                }
-                vectors.push(Vector {
-                    color: single_color(&name, kind),
-                    name,
-                    on: true,
-                    id: None,
-                });
-            }
-            Err(e) => {
+        let mut drawn = vec![(id, name, kind, pixels)];
+        if kind == LayerKind::CellResults {
+            // The copy shares the cells.
+            let map = session.project.map_mut();
+            let copy = map.layer(id).cloned().ok_or("a layer was lost")?;
+            let name = format!("{} cell faces", copy.name);
+            drawn.push((map.add_layer(copy), name, LayerKind::Cells, CELL_PIXELS));
+        }
+        for (id, name, kind, pixels) in drawn {
+            if let Err(e) = style(&mut session, id, &name, kind) {
                 notes.push(format!("{name}: {e}"));
                 run(&mut session, "layer.remove", json!({"layer": id}))?;
+                continue;
             }
+            if let Some(layer) = session.project.map_mut().layer_mut(id) {
+                layer.min_scale = size
+                    .filter(|_| pixels > 0.0)
+                    .map(|size| size * metres / pixels / METRES_PER_PIXEL);
+                layer.name.clone_from(&name);
+            }
+            vectors.push(Vector {
+                color: single_color(&name, kind),
+                name,
+                on: true,
+                id: None,
+            });
         }
     }
     let map = session.project.map_mut();
@@ -377,54 +385,54 @@ pub fn make(mut layers: Layers, mapper: Mapper, wish: Wish) -> Result<Prepared, 
     })
 }
 
-fn style(s: &mut Session, name: &str, kind: LayerKind) -> Result<(), String> {
+fn style(s: &mut Session, id: u32, name: &str, kind: LayerKind) -> Result<(), String> {
     match kind {
         LayerKind::CellResults => {
             // Dry cells would hide the wet extent under the lowest colour.
             run(
                 s,
                 "layer.definitionQuery",
-                json!({"layer": name, "where": "max_depth > 0"}),
+                json!({"layer": id, "where": "max_depth > 0"}),
             )?;
             run(
                 s,
                 "layer.symbology",
-                json!({"layer": name, "type": "graduated", "field": "max_depth",
+                json!({"layer": id, "type": "graduated", "field": "max_depth",
                        "classes": 7, "method": "quantile", "ramp": "Blues"}),
             )?;
-            run(s, "layer.outline", json!({"layer": name, "width": 0}))?;
+            run(s, "layer.outline", json!({"layer": id, "width": 0}))?;
         }
         LayerKind::Cells => {
-            run(s, "layer.noFill", json!({"layer": name}))?;
+            run(s, "layer.noFill", json!({"layer": id}))?;
             run(
                 s,
                 "layer.outline",
-                json!({"layer": name, "color": MESH_COLOR, "width": 0.8}),
+                json!({"layer": id, "color": MESH_COLOR, "width": 0.8}),
             )?;
         }
         LayerKind::Lines => {
             run(
                 s,
                 "layer.color",
-                json!({"layer": name, "color": line_color(name)}),
+                json!({"layer": id, "color": line_color(name)}),
             )?;
         }
         LayerKind::Polygons => {
-            run(s, "layer.noFill", json!({"layer": name}))?;
+            run(s, "layer.noFill", json!({"layer": id}))?;
             run(
                 s,
                 "layer.outline",
-                json!({"layer": name, "color": line_color(name), "width": 1.5}),
+                json!({"layer": id, "color": line_color(name), "width": 1.5}),
             )?;
         }
         LayerKind::Points => {
-            run(s, "layer.marker", json!({"layer": name, "size": 3}))?;
+            run(s, "layer.marker", json!({"layer": id, "size": 3}))?;
             run(
                 s,
                 "layer.color",
-                json!({"layer": name, "color": line_color(name)}),
+                json!({"layer": id, "color": line_color(name)}),
             )?;
-            run(s, "layer.outline", json!({"layer": name, "width": 0}))?;
+            run(s, "layer.outline", json!({"layer": id, "width": 0}))?;
         }
     }
     Ok(())
