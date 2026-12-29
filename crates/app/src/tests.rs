@@ -724,16 +724,46 @@ fn the_window_closes_after_a_map_was_shown() {
     map.show("a.hdf".into(), data, Mapper::default(), "", "ft")
         .unwrap();
     h.run_steps(2);
+    assert!(closes(&mut h), "the close button did nothing");
+}
+
+/// Presses the window's close button. False when the window stays open.
+fn closes(h: &mut Harness<'static, App>) -> bool {
     let root = h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT);
     root.unwrap().events.push(egui::ViewportEvent::Close);
     h.step();
-    let output = &h.output().viewport_output[&egui::ViewportId::ROOT];
-    assert!(
-        !output
-            .commands
-            .contains(&egui::ViewportCommand::CancelClose),
-        "the close button did nothing"
-    );
+    !h.output().viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .contains(&egui::ViewportCommand::CancelClose)
+}
+
+#[test]
+fn closing_while_plans_run_asks_and_then_stops_them() {
+    let _window = one_window();
+    let (prj, engine) = small_project("close");
+    let dir = prj.parent().unwrap().to_owned();
+    for n in ["01", "02", "03"] {
+        std::fs::write(dir.join(format!("M.p{n}.tmp.hdf")), "hang").unwrap();
+    }
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    app.at_once = 2;
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    press(&mut h, "All");
+    press(&mut h, "Run 3 ticked plans");
+    assert!(!closes(&mut h), "closed without asking");
+    h.run_steps(2);
+    press(&mut h, "Keep running");
+    assert_eq!((h.state().running.len(), h.state().queue.len()), (2, 1));
+    assert!(!closes(&mut h), "closed without asking the second time");
+    h.run_steps(2);
+    press(&mut h, "Stop them and close");
+    assert!(!h.state().busy(), "a plan still runs or waits");
+    assert!(closes(&mut h), "the window stayed open");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A project of three plans, two of one geometry, for the stand-in engine of the core tests.
