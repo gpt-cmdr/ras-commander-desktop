@@ -48,13 +48,9 @@ pub struct Tools {
 
 impl Tools {
     pub fn find() -> Self {
-        let releases = ["ProgramFiles(x86)", "ProgramFiles"]
-            .iter()
-            .filter_map(std::env::var_os)
-            .map(|p| PathBuf::from(p).join("HEC").join("HEC-RAS"))
-            .find(|p| p.is_dir())
-            .map(|p| installed(&p))
-            .unwrap_or_default();
+        let roots = ["ProgramFiles(x86)", "ProgramFiles"];
+        let roots = roots.iter().filter_map(std::env::var_os);
+        let releases = installed(roots.map(|p| PathBuf::from(p).join("HEC").join("HEC-RAS")));
         // Without HEC-RAS there is nothing for it to run.
         let python = (!releases.is_empty()).then(python).flatten();
         Self { releases, python }
@@ -92,9 +88,12 @@ fn number(name: &str) -> Vec<i64> {
     out
 }
 
-fn installed(root: &Path) -> Vec<Release> {
-    let folders = std::fs::read_dir(root).into_iter().flatten().flatten();
+/// The releases in these folders. The first folder that has a release gives it.
+fn installed(roots: impl IntoIterator<Item = PathBuf>) -> Vec<Release> {
+    let folders = roots.into_iter().filter_map(|r| std::fs::read_dir(r).ok());
     let mut all: Vec<Release> = folders
+        .flatten()
+        .flatten()
         .map(|e| Release {
             name: e.file_name().to_string_lossy().into_owned(),
             exe: e.path().join("Ras.exe"),
@@ -102,6 +101,7 @@ fn installed(root: &Path) -> Vec<Release> {
         .filter(|r| r.name.starts_with(|c: char| c.is_ascii_digit()) && r.exe.is_file())
         .collect();
     all.sort_by_key(|r| number(&r.name));
+    all.dedup_by(|a, b| a.name == b.name);
     all
 }
 
@@ -230,7 +230,7 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
             && let Some(exe) = &order.precompute
         {
             say(Said::Doing("Trying the Rust pre-compute engine".into()));
-            if with_rust(exe, plan, &order.runs_dir) {
+            if with_rust(exe, plan, &order.runs_dir, cancel)? {
                 say(Said::Ended(plan_number(plan), None));
                 continue;
             }
@@ -257,7 +257,9 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
     let mut command = quiet(python);
     // In its own folder, so no file of the project can stand in for a Python module.
     command.current_dir(&script.0).arg(&run_py);
-    command.arg(copy.0.join(order.project.file_name().unwrap_or_default()));
+    // The script works in another folder.
+    let project = copy.0.join(order.project.file_name().unwrap_or_default());
+    command.arg(std::path::absolute(&project).unwrap_or(project));
     command.arg(&order.release.exe);
     command.arg(match order.task {
         Task::Prepare => "prepare",
@@ -272,12 +274,40 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
     follow(child, &left, &copy.0, order, cancel, say)
 }
 
-fn with_rust(exe: &Path, plan: &Path, runs_dir: &Path) -> bool {
+/// Whether the Rust pre-compute engine made the plan's files. Being stopped is an error, so that
+/// HEC-RAS is not tried next.
+fn with_rust(
+    exe: &Path,
+    plan: &Path,
+    runs_dir: &Path,
+    cancel: &AtomicBool,
+) -> Result<bool, String> {
     let out = new_name(runs_dir, plan);
     let mut c = quiet(exe);
     c.arg("build").arg(plan).arg("--out").arg(&out);
     c.stdout(Stdio::null()).stderr(Stdio::null());
-    c.status().is_ok_and(|s| s.success())
+    let Ok(mut child) = c.spawn() else {
+        return Ok(false);
+    };
+    let ended = loop {
+        if cancel.load(Ordering::Relaxed) {
+            stop(&mut child);
+            break Err(STOPPED.into());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status.success()),
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => {
+                stop(&mut child);
+                break Ok(false);
+            }
+        }
+    };
+    if ended != Ok(true) && out.exists() {
+        // Half a set of files would be taken for a whole one.
+        drop(Temporary(out));
+    }
+    ended
 }
 
 /// A folder for what is made for a plan, not there yet.
@@ -626,6 +656,23 @@ mod tests {
         assert_eq!(nearest("6.7"), "7.0.2");
         assert_eq!(nearest("7.1"), "7.0.2");
         assert!(tools.problem().unwrap().contains("Python"));
+    }
+
+    #[test]
+    fn releases_come_from_every_folder_that_has_some() {
+        let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-releases").unwrap();
+        let roots = ["empty", "one", "two", "absent"].map(|n| dir.0.join(n));
+        std::fs::create_dir(&roots[0]).unwrap();
+        for (root, name) in [(1, "7.0.2"), (1, "6.6"), (2, "6.6"), (2, "6.4.1")] {
+            let folder = roots[root].join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("Ras.exe"), "").unwrap();
+        }
+        let first = roots[1].clone();
+        let found = installed(roots);
+        let names: Vec<&str> = found.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["6.4.1", "6.6", "7.0.2"]);
+        assert!(found[1].exe.starts_with(first));
     }
 
     #[test]

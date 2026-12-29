@@ -56,6 +56,15 @@ fn main() {
     if args[0].ends_with("run.py") {
         return hec_ras(&args[1..]);
     }
+    // The Rust pre-compute engine, stopped halfway.
+    if args[0] == "build" {
+        let out = std::path::Path::new(&args[3]);
+        std::fs::create_dir_all(out).unwrap();
+        let plan = std::path::Path::new(&args[1]).file_name().unwrap();
+        let half = format!("{}.tmp.hdf", plan.to_string_lossy());
+        std::fs::write(out.join(half), "half").unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
     if args[0] == "describe" {
         let exe = std::env::current_exe().unwrap();
         if exe

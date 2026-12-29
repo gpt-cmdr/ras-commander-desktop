@@ -592,6 +592,8 @@ fn switching_projects_discards_the_previous_map_override_and_ticks() {
     let mut app = App::new(Settings::default());
     app.crs = "EPSG:2965".into();
     app.ticked.insert("p09".into());
+    app.make.failed.insert("p01".into(), "no files".into());
+    app.make.release = Some("6.6".into());
     let path = Path::new("other.prj");
     let project = Project {
         path: path.into(),
@@ -603,6 +605,8 @@ fn switching_projects_discards_the_previous_map_override_and_ticks() {
     app.opened(path, Ok((project, vec![])), &egui::Context::default());
     assert!(app.crs.is_empty());
     assert!(app.ticked.is_empty());
+    assert!(app.make.failed.is_empty());
+    assert_eq!(app.make.release, None);
 }
 
 #[test]
@@ -1028,6 +1032,31 @@ fn a_plan_the_6_6_rules_do_not_cover_is_solved_as_7_0_2() {
     // It cannot stay at 6.6 for this plan.
     assert_eq!(app.version, None);
     assert_eq!(app.key().unwrap().version, Some(Version::V70));
+
+    // A run keeps the version that was looked at when another is chosen since.
+    let mut key = app.key_of(&plans[0]).unwrap();
+    assert_eq!(key.version, Some(Version::V66));
+    key.version = Some(Version::V70);
+    let run = app.request(0, Solver::Faer, 1, &key).unwrap();
+    assert_eq!(run.choice.version, Some(Version::V70));
+
+    // An engine without the nearest rules uses those it has, but not for a plan they do not cover.
+    let only = |h: &mut Harness<'static, App>, versions: &[Version]| {
+        let Some(Job::Ready(Ok(d))) = &mut h.state_mut().about else {
+            panic!("no description")
+        };
+        d.versions = versions.to_vec();
+        let app = h.state();
+        let plans = &app.project.as_ref().unwrap().plans;
+        [0, 2].map(|i| app.version_for(&plans[i]))
+    };
+    let v70 = Some(Version::V70);
+    assert_eq!(only(&mut h, &[Version::V70]), [v70, v70]);
+    h.state_mut().select(0, &ctx);
+    h.run_steps(3);
+    assert!(h.query_by_label("as 6.6").is_none());
+    assert_eq!(only(&mut h, &[Version::V66]), [Some(Version::V66), None]);
+    assert_eq!(only(&mut h, &[]), [None, None]);
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -1304,6 +1333,16 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     });
     h.run_steps(5);
     picture(&mut h, "made");
+
+    // New files the window could not take in are not passed over.
+    h.state_mut().make.refresh = Some(Job::Ready(Err("in use".into())));
+    h.run_steps(3);
+    let error = h.state().error.clone().unwrap();
+    assert!(
+        error.contains("in use") && error.contains("Reload"),
+        "{error}"
+    );
+    assert!(!h.state().make.working());
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }

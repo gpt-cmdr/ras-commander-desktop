@@ -2,6 +2,8 @@
 import json
 import sys
 import threading
+import time
+from pathlib import Path
 
 
 def say(**what):
@@ -12,20 +14,47 @@ import psutil
 from ras_commander import RasCmdr, RasPreprocess, RasPrj, init_ras_project
 
 
-def end_at_solver(done):
-    """Ends HEC-RAS when it starts its solver: what the solver reads is then complete. RAS Commander waits
-    for a line in the solver's log, which some plans write only much later."""
+def written(folder, stem, plan):
+    """The sizes and times of what the solver reads, or None until all of it is there."""
+    text = (folder / f"{stem}.p{plan}").read_text(errors="replace")
+    geometry = next(l[11:].strip() for l in text.splitlines() if l.startswith("Geom File=g"))
+    inputs = [folder / f"{stem}.b{plan}", folder / f"{stem}.x{geometry}"]
+    # The solver goes on writing to this one, so it does not come to rest.
+    hdf = folder / f"{stem}.p{plan}.tmp.hdf"
+    try:
+        about = [p.stat() for p in [hdf, *inputs]]
+    except OSError:
+        return None
+    if not all(a.st_size for a in about):
+        return None
+    return [(a.st_size, a.st_mtime_ns) for a in about[1:]]
+
+
+def end_at_solver(done, project, plan):
+    """Ends HEC-RAS once it has started its solver, what the solver reads is there and at rest, and
+    HEC-RAS's own writer (RasProcess) has ended. RAS Commander waits for a line in the solver's log,
+    which some plans write only at the end of the solve."""
+    before, since = None, 0.0
     while not done.wait(0.1):
         try:
             started = psutil.Process().children(recursive=True)
-            if any(p.name().lower().startswith("rasunsteady") for p in started):
-                # Ras.exe first, or it would act on the end of its solver.
-                started.sort(key=lambda p: p.name().lower() != "ras.exe")
-                for p in started:
-                    if p.name().lower().startswith("ras"):
-                        p.kill()
+            names = [p.name().lower() for p in started]
         except psutil.NoSuchProcess:
-            pass
+            continue
+        solving = any(n.startswith("rasunsteady") for n in names)
+        writing = any(n.startswith("rasprocess") for n in names)
+        now = written(project.parent, project.stem, plan) if solving and not writing else None
+        if now is None or now != before:
+            before, since = now, time.monotonic()
+        elif time.monotonic() - since >= 1:
+            # Ras.exe first, or it would act on the end of its solver.
+            for wanted in ("ras.exe", "rasunsteady"):
+                for p, name in zip(started, names):
+                    if name.startswith(wanted):
+                        try:
+                            p.kill()
+                        except psutil.NoSuchProcess:
+                            pass
 
 
 project, exe, task, *plans = sys.argv[1:]
@@ -36,7 +65,7 @@ for plan in plans:
     try:
         if task == "prepare":
             done = threading.Event()
-            threading.Thread(target=end_at_solver, args=(done,), daemon=True).start()
+            threading.Thread(target=end_at_solver, args=(done, Path(project), plan), daemon=True).start()
             try:
                 # Waiting is for the caller to end.
                 result = RasPreprocess.preprocess_plan(

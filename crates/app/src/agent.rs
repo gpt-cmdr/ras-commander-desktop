@@ -490,8 +490,7 @@ impl App {
         } else if allow && let Some(ask) = self.agent.ask.take() {
             self.agent
                 .record("run approved in the window".into(), &Ok(()));
-            if let Some(request) = self.request(ask.plan, ask.solver, ask.threads, &ask.key.allowed)
-            {
+            if let Some(request) = self.request(ask.plan, ask.solver, ask.threads, &ask.key) {
                 self.enqueue([request], ctx);
             }
         }

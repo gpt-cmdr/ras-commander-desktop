@@ -21,7 +21,7 @@ pub(super) struct Make {
     pub failed: HashMap<String, String>,
     /// The HEC-RAS version chosen for the selected plan.
     pub release: Option<String>,
-    refresh: Option<Job<Result<Project, String>>>,
+    pub refresh: Option<Job<Result<Project, String>>>,
 }
 
 impl Make {
@@ -155,8 +155,15 @@ impl App {
             job.poll();
         }
         let done = self.make.refresh.take_if(|j| matches!(j, Job::Ready(_)));
-        if let Some(Job::Ready(Ok(project))) = done {
-            self.refreshed(project, ctx);
+        match done {
+            Some(Job::Ready(Ok(project))) => self.refreshed(project, ctx),
+            Some(Job::Ready(Err(e))) => {
+                self.error = Some(format!(
+                    "The files were made, but the project could not be read again: {e}. Press \
+                     Reload to use them."
+                ));
+            }
+            _ => {}
         }
     }
 

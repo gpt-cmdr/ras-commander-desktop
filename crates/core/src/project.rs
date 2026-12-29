@@ -75,6 +75,8 @@ pub struct PlanRow {
     pub authored_in: String,
     /// The version that wrote the input, or the plan when there is no input.
     pub written_by: String,
+    /// The version that wrote `native_results`. Empty when they do not say.
+    pub results_from: String,
     /// Why the plan cannot be run as HEC-RAS 6.6: the engine has only the 7.0 rules for it.
     pub not_as_66: Option<&'static str>,
     /// What the plan names and the project does not have.
@@ -215,6 +217,7 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
         two_d: None,
         authored_in: String::new(),
         written_by: String::new(),
+        results_from: String::new(),
         not_as_66: None,
         problems: Vec::new(),
     }
@@ -292,6 +295,7 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         Input::Ready { path, .. } => hdf_version(path),
         Input::Missing { .. } => None,
     };
+    let results_from = native_results.as_deref().and_then(hdf_version);
     let authored_in = text_version(&program_version);
     let written_by = written_by.unwrap_or_else(|| authored_in.clone());
     PlanRow {
@@ -347,6 +351,7 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         two_d,
         authored_in,
         written_by,
+        results_from: results_from.unwrap_or_default(),
         not_as_66,
         problems,
     }

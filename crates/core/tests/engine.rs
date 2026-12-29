@@ -3,6 +3,7 @@
 use ras_gui_core::engine::{
     Choice, Engine, Event, OptIn, Record, Request, Running, Solver, Status, Version, history, run,
 };
+use ras_gui_core::native::{Order, Release, Task, Work, made};
 use ras_gui_core::project::Companions;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -275,4 +276,44 @@ fn a_plan_can_be_run_as_a_named_hec_ras_version() {
             .iter()
             .any(|a| a == "--allow-unqualified-ruleset")
     );
+}
+
+#[test]
+fn the_rust_pre_compute_engine_can_be_stopped() {
+    let req = request("precompute", "ok");
+    let folder = req.input.parent().unwrap().to_owned();
+    let plan = folder.join("M.p03");
+    std::fs::write(&plan, "Plan Title=Storm\nGeom File=g01\n").unwrap();
+    let work = Work::start(
+        Order {
+            project: folder.join("M.prj"),
+            runs_dir: req.runs_dir.clone(),
+            plans: vec![plan.clone()],
+            task: Task::Prepare,
+            release: Release {
+                name: "6.6".into(),
+                exe: PathBuf::new(),
+            },
+            // HEC-RAS is not tried after a stop. That would be another error.
+            python: None,
+            precompute: Some(fake()),
+        },
+        || (),
+    );
+    let start = Instant::now();
+    while made(&req.runs_dir, &plan).is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(20), "it never began");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    work.cancel();
+    let end = loop {
+        if let Some(end) = work.finished() {
+            break end;
+        }
+        assert!(start.elapsed() < Duration::from_secs(40), "it did not stop");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(end, Ok(()));
+    let left = made(&req.runs_dir, &plan);
+    assert!(left.is_empty(), "half-made files stayed: {left:?}");
 }

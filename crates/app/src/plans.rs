@@ -97,13 +97,7 @@ impl App {
         let plans = self.project.iter().flat_map(|p| p.plans.iter().enumerate());
         let requests: Vec<Request> = plans
             .filter(|(_, p)| self.ticked.contains(&p.number))
-            .filter_map(|(i, p)| {
-                let Input::Ready { path, .. } = &p.input else {
-                    return None;
-                };
-                let allowed = self.allowed.get(path).cloned().unwrap_or_default();
-                self.request(i, self.solver, self.threads, &allowed)
-            })
+            .filter_map(|(i, p)| self.request(i, self.solver, self.threads, &self.key_of(p)?))
             .collect();
         self.enqueue(requests, ctx);
     }
@@ -601,12 +595,13 @@ impl App {
         if known.is_empty() {
             return;
         }
-        let mut nearest = plans.iter().map(|p| p.nearest());
-        let first = nearest.next();
-        let own = first.filter(|v| nearest.all(|n| n == *v));
+        // What the runs are asked for, when that is one version for all.
+        let mut used = plans.iter().map(|p| self.version_for(p));
+        let first = used.next().flatten();
+        let shown = first.filter(|v| used.all(|n| n == Some(*v)));
+        let shown = shown.or(self.version);
         let name = |v: Version| format!("as {}", v.release());
         let before = self.version;
-        let shown = self.version.or(own);
         egui::ComboBox::from_id_salt("solve as")
             .width(70.0)
             .selected_text(shown.map_or_else(|| "as authored".into(), name))
@@ -774,11 +769,11 @@ impl App {
 
 /// Says so when a run was solved as another HEC-RAS version than the results it is compared with.
 fn other_version(p: &PlanRow, r: &Record) -> String {
+    let from = &p.results_from;
     match r.solved_as().map(Version::release) {
-        Some(v) if !p.written_by.is_empty() && v != p.written_by => format!(
-            " This run was solved as {v} and the HEC-RAS results are from {}.",
-            p.written_by
-        ),
+        Some(v) if !from.is_empty() && v != from => {
+            format!(" This run was solved as {v} and the HEC-RAS results are from {from}.")
+        }
         _ => String::new(),
     }
 }

@@ -251,6 +251,11 @@ impl App {
                 self.compared.clear();
                 self.to_compare.clear();
                 self.runs = runs;
+                if !same {
+                    // Another project's plans have the same numbers.
+                    self.make.failed.clear();
+                    self.make.release = None;
+                }
                 self.settings.last_project = Some(p.path.clone());
                 self.project = Some(p);
                 self.fit_solver();
@@ -319,21 +324,29 @@ impl App {
 
     /// The selected plan's input with what is allowed for it.
     fn key(&self) -> Option<Key> {
-        let input = self.input()?;
-        let allowed = self.allowed.get(&input).cloned().unwrap_or_default();
-        let version = self.version_for(self.plan()?);
+        self.key_of(self.plan()?)
+    }
+
+    fn key_of(&self, plan: &PlanRow) -> Option<Key> {
+        let Input::Ready { path, .. } = &plan.input else {
+            return None;
+        };
         Some(Key {
-            input,
-            allowed,
-            version,
+            input: path.clone(),
+            allowed: self.allowed.get(path).cloned().unwrap_or_default(),
+            version: self.version_for(plan),
         })
     }
 
-    /// The HEC-RAS version a plan is run as. `None` when the engine cannot be told.
+    /// The HEC-RAS version a plan is run as: the chosen one, or the nearest the engine has rules for.
+    /// `None` when there is none to tell the engine.
     fn version_for(&self, plan: &PlanRow) -> Option<Version> {
-        let version = self.version.unwrap_or_else(|| plan.nearest());
         let known = &self.description()?.versions;
-        known.contains(&version).then_some(version)
+        if let Some(chosen) = self.version {
+            return known.contains(&chosen).then_some(chosen);
+        }
+        let mut nearest_first = std::iter::once(plan.nearest()).chain(Version::ALL);
+        nearest_first.find(|v| known.contains(v) && self.not_as(*v, [plan]).is_none())
     }
 
     /// Why these plans cannot all be run as a HEC-RAS version.
@@ -475,13 +488,8 @@ impl App {
         answers.any(|(_, a)| a.as_ref().is_ok_and(Assessment::one_solver_only))
     }
 
-    fn request(
-        &self,
-        plan: usize,
-        solver: Solver,
-        threads: usize,
-        allowed: &OptIn,
-    ) -> Option<Request> {
+    /// A run with the version and permissions of `key`, which are the ones that were looked at.
+    fn request(&self, plan: usize, solver: Solver, threads: usize, key: &Key) -> Option<Request> {
         let project = self.project.as_ref()?;
         let row = project.plans.get(plan)?;
         let Input::Ready {
@@ -499,8 +507,8 @@ impl App {
             plan: row.number.clone(),
             choice: Choice {
                 solver,
-                version: self.version_for(row),
-                opt_in: about.grants(solver, allowed),
+                version: key.version,
+                opt_in: about.grants(solver, &key.allowed),
             },
             threads,
             progress: about.progress,
@@ -509,10 +517,10 @@ impl App {
 
     /// Runs the selected plan with each solver, one after the other.
     fn start_runs(&mut self, solvers: &[Solver], ctx: &egui::Context) {
-        let Some(Key { allowed, .. }) = self.key() else {
+        let Some(key) = self.key() else {
             return;
         };
-        let request = |&s| self.request(self.selected, s, self.threads, &allowed);
+        let request = |&s| self.request(self.selected, s, self.threads, &key);
         let requests: Vec<Request> = solvers.iter().filter_map(request).collect();
         self.enqueue(requests, ctx);
     }
