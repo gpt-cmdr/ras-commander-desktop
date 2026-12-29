@@ -20,9 +20,14 @@ HEC-RAS project, inspect its plans, run them with the Rust engine, and look at t
 - **Results**: highest maximum water surface per 2D flow area and for the cross sections, the run
   summary, and the difference in maximum water surface from the HEC-RAS results of the same plan or
   from another run.
-- **Map**: mesh cells coloured by maximum depth, cross sections, river centerlines and boundary
-  condition lines, drawn by an embedded [RustGIS](https://github.com/opengeos/RustGIS) map.
-  The scale bar is in feet for US customary models.
+- **Map**: fills the middle of the window and opens on the project's current plan, with the plans,
+  layers, plan details, runs and results in panels around it. It is drawn by an embedded
+  [RustGIS](https://github.com/opengeos/RustGIS). The scale bar is in feet for US customary models.
+- **Layers**: every geometry layer HEC-RAS wrote (2D areas, breaklines, refinement regions,
+  Manning's n and infiltration regions, structures, storage areas, cross sections and others) and
+  mesh cells coloured by maximum depth. The project's RAS Mapper terrains, land cover, soils and
+  infiltration layers can be turned on in RAS Mapper's colours. The terrain the plan's geometry
+  names is on at first.
 
 ## Solvers
 
@@ -36,7 +41,8 @@ HEC-RAS project, inspect its plans, run them with the Rust engine, and look at t
 
 `amg` and the GPU solvers are experimental in the engine. 1D finite-difference plans always use the
 engine's own solver, whichever is asked for, and `gpu-amg` solves small systems on the CPU.
-**Engine files** sets where the engine, oneMKL and the CUDA plugin are. The engine's release archives
+The engine, oneMKL and the CUDA plugin are found on their own when they are beside this program.
+When one is missing or does not load, **Engine files** appears and sets where they are. The engine's release archives
 hold no CUDA plugin; it is built from the engine source, `crates/fast-unsteady-gpu-dw-cuda/cuda`. A plugin that loads can still lack
 code for the installed card. The engine finds that out when the run starts, and the run then fails
 with the engine's message.
@@ -65,6 +71,9 @@ the engine's report) and `engine.log`.
 - Which plans run is up to the engine; its `docs/known-gaps.md` lists what it refuses.
 - Engines before `describe` and `--progress` were added (2026-12-25) work, but show elapsed time only.
 - 2D flow areas over 250,000 cells are drawn as an outline.
+- The street map downloads tiles from openstreetmap.org, which shows that server the area on screen.
+  **Street map** turns it off.
+- Terrain modifications are not drawn: the terrain is shown as it was before them.
 - A file that records no coordinate system is drawn in its own coordinates, with a note and no
   basemap. The program does not guess one.
 - No hydrographs, profiles or animation yet.
@@ -96,7 +105,7 @@ On Windows the window uses DirectX 12, which opens much faster than Vulkan did i
 cargo test
 ```
 
-Three window tests need HEC-RAS files and an engine, and are ignored by default; `crates/app/src/tests.rs` says how to
+Four window tests need HEC-RAS files and an engine, and are ignored by default; `crates/app/src/tests.rs` says how to
 run them.
 
 ## Design notes

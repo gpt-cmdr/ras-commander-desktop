@@ -11,6 +11,7 @@
 use super::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
+use ras_gui_core::mapper::Raster;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -98,17 +99,13 @@ fn press(h: &mut Harness<'static, App>, label: &str) {
 }
 
 fn wait_for_map(h: &mut Harness<'static, App>) {
-    assert!(h.state().tab == Tab::Map, "the map was not opened");
     wait(h, "map", |a| a.map_job.is_none());
     assert_eq!(h.state().error, None);
     println!("map notes: {:?}", h.state().map.notes);
     assert!(h.state().map.shown.is_some());
     assert!(!h.state().map.layer_names().is_empty());
     // RustGIS draws in the background and shows the last image, stretched, until it is done.
-    for _ in 0..60 {
-        std::thread::sleep(Duration::from_millis(25));
-        h.step();
-    }
+    settle(h);
 }
 
 fn picture(h: &mut Harness<'static, App>, name: &str) {
@@ -133,6 +130,9 @@ fn without_a_project_the_window_offers_to_open_one() {
     picture(&mut h, "error");
     press(&mut h, "Dismiss");
     assert!(h.state().error.is_none());
+    // The engine's files are only the user's concern when one is missing.
+    h.state_mut().engine = None;
+    h.run_steps(2);
     press(&mut h, "Engine files…");
     h.run_steps(5);
     picture(&mut h, "engine");
@@ -171,13 +171,14 @@ fn layers_land_on_the_map_in_the_models_coordinates() {
                 "river,wkt\n\"White\",\"MULTILINESTRING((406000 1800000, 406100 1800050))\"\n",
             ),
         ],
-        crs: None,
-        notes: Vec::new(),
+        ..Layers::default()
     };
-    map.show("a.hdf".into(), data(), "", "m").unwrap();
+    map.show("a.hdf".into(), data(), Mapper::default(), "", "m")
+        .unwrap();
     assert!(!map.scale_bar_in_feet());
     let metres = map.extent();
-    map.show("a.hdf".into(), data(), "", "ft").unwrap();
+    map.show("a.hdf".into(), data(), Mapper::default(), "", "ft")
+        .unwrap();
     assert!(map.scale_bar_in_feet());
     // RustGIS counts a drawing's coordinates as metres, so feet must arrive converted.
     let feet = map.extent();
@@ -186,7 +187,8 @@ fn layers_land_on_the_map_in_the_models_coordinates() {
     assert!(!map.placed, "an unknown coordinate system is never guessed");
     assert_eq!(map.notes.len(), 1, "{:?}", map.notes);
     assert_eq!(map.layer_names().len(), 2);
-    map.show("a.hdf".into(), data(), "EPSG:2965", "ft").unwrap();
+    map.show("a.hdf".into(), data(), Mapper::default(), "EPSG:2965", "ft")
+        .unwrap();
     assert!(map.scale_bar_in_feet());
     assert!(map.placed);
     assert!(map.notes.is_empty(), "{:?}", map.notes);
@@ -436,7 +438,6 @@ fn an_agent_runs_a_plan_only_with_approval() {
     let map = call(&mut h, "view_map", "{}");
     let (text, error) = said(&map);
     assert!(!error, "{text}");
-    assert!(h.state().tab == Tab::Map);
     let image = &map["content"][1];
     assert_eq!(image["mimeType"], "image/png");
     let size = image["data"].as_str().unwrap().len();
@@ -472,10 +473,15 @@ fn a_refused_plan_runs_only_with_a_permission_and_can_be_inspected() {
     picture(&mut h, "minimum");
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num2);
     h.run_steps(3);
-    assert!(h.state().tab == Tab::Runs);
+    assert_eq!(h.state().below, None, "the shortcut closes an open panel");
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num1);
     h.run_steps(3);
-    assert!(h.state().tab == Tab::Plan);
+    assert!(!h.state().plan_panel);
+    for key in [egui::Key::Num1, egui::Key::Num2] {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, key);
+        h.run_steps(3);
+    }
+    assert!(h.state().plan_panel && h.state().below == Some(Tab::Runs));
     // RustGIS follows the operating system, independently of the harness theme.
     h.input_mut().system_theme = Some(egui::Theme::Dark);
     h.run_steps(5);
@@ -496,7 +502,6 @@ fn a_refused_plan_runs_only_with_a_permission_and_can_be_inspected() {
     press(&mut h, "Withdraw");
     wait(&mut h, "assessment", checked);
     assert!(h.state().able().is_empty());
-    press(&mut h, "Show on map");
     wait_for_map(&mut h);
     picture(&mut h, "refused-map");
 }
@@ -549,5 +554,175 @@ fn projects_sharing_a_folder_do_not_share_plan_results() {
         app.runs
             .iter()
             .all(|r| r.input.to_string_lossy().contains("model.a."))
+    );
+}
+
+/// Needs a project with a terrain and classification layers in RAS Mapper: RAS_GUI_TEST_LAYERS_PRJ,
+/// and a plan of it: RAS_GUI_TEST_LAYERS_PLAN.
+#[test]
+#[ignore = "needs a HEC-RAS project with RAS Mapper layers"]
+fn ras_mapper_layers_turn_on_and_off() {
+    let _window = one_window();
+    let var = |name: &str| std::env::var_os(name).expect(name);
+    let mut app = App::new(engine_settings());
+    open(&mut app, Path::new(&var("RAS_GUI_TEST_LAYERS_PRJ")));
+    let plan = var("RAS_GUI_TEST_LAYERS_PLAN");
+    let plans = &app.project.as_ref().unwrap().plans;
+    app.selected = plans
+        .iter()
+        .position(|p| plan == p.number.as_str())
+        .unwrap();
+    app.map_selected(&egui::Context::default());
+    let mut h = harness(app);
+    wait_for_map(&mut h);
+    let on = |h: &Harness<'static, App>| -> Vec<usize> {
+        let all = h.state().map.pictures.iter().enumerate();
+        all.filter(|(_, p)| p.on).map(|(i, _)| i).collect()
+    };
+    let shown = on(&h);
+    let terrains = h.state().map.pictures.iter();
+    if terrains.clone().any(|p| p.raster.is_terrain()) {
+        assert_eq!(shown.len(), 1, "one terrain is shown at first");
+        let first = &h.state().map.pictures[shown[0]];
+        assert!(first.raster.is_terrain());
+        assert!(first.used || terrains.clone().all(|p| !p.used || !p.raster.is_terrain()));
+        println!("shown at first: {} {:?}", first.raster.name, first.notes);
+    }
+    settle(&mut h);
+    settle(&mut h);
+    picture(&mut h, "geometry");
+    assert!(h.state().map.vectors.iter().all(|v| v.on));
+    let ctx = h.ctx.clone();
+    for &i in &shown {
+        h.state_mut().map.show_picture(i, false, &ctx);
+    }
+    // A terrain the user turned off stays off.
+    h.state_mut().map_selected(&ctx);
+    wait_for_map(&mut h);
+    assert!(on(&h).is_empty());
+    // Tiles arrive at any time, so pictures are compared without them.
+    h.state_mut().map.set_streets(false).unwrap();
+    let extent = h.state().map.extent();
+    for i in 0..h.state().map.vectors.len() {
+        let name = h.state().map.vectors[i].name.clone();
+        let drawn = h.state_mut().map.picture().unwrap();
+        h.state_mut().map.show_vector(i, false).unwrap();
+        let without = h.state_mut().map.picture().unwrap();
+        if drawn == without {
+            println!("{name}: hidden under other layers");
+        }
+        h.state_mut().map.show_vector(i, true).unwrap();
+    }
+    for i in 0..h.state().map.pictures.len() {
+        let name = h.state().map.pictures[i].raster.name.clone();
+        if h.state().map.pictures[i].raster.pixels.is_err() {
+            println!("{name}: {:?}", h.state().map.pictures[i].problem);
+            continue;
+        }
+        let start = Instant::now();
+        h.state_mut().map.show_picture(i, true, &ctx);
+        println!("{name}: added in {:?}", start.elapsed());
+        wait(&mut h, "raster", move |a| !a.map.pictures[i].busy());
+        let p = &h.state().map.pictures[i];
+        println!("  ready in {:?}, notes {:?}", start.elapsed(), p.notes);
+        assert_eq!(p.problem, None, "{name}");
+        assert!(p.on);
+        if !p.raster.is_terrain() {
+            let classes = h.state().map.classes(p);
+            assert!(!classes.is_empty(), "{name}");
+            let unknown = classes.iter().filter(|c| c.1.contains("not in the layer"));
+            assert_eq!(unknown.count(), 0, "{name}: {classes:?}");
+        }
+        settle(&mut h);
+        picture(&mut h, &format!("raster-{i}"));
+        let drawn = h.state_mut().map.picture().unwrap();
+        h.state_mut().map.show_picture(i, false, &ctx);
+        let without = h.state_mut().map.picture().unwrap();
+        assert_ne!(drawn, without, "{name} changed nothing on the map");
+    }
+    assert_ne!(extent, [0.0; 4]);
+    // What was on stays on when the plan is shown again.
+    let last = h.state().map.pictures.len() - 1;
+    h.state_mut().map.show_picture(last, true, &ctx);
+    h.state_mut().map_selected(&ctx);
+    wait_for_map(&mut h);
+    assert!(h.state().map.pictures[last].on);
+    h.set_size(egui::vec2(900.0, 560.0));
+    settle(&mut h);
+    picture(&mut h, "small");
+}
+
+fn settle(h: &mut Harness<'static, App>) {
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(25));
+        h.step();
+    }
+}
+
+#[test]
+fn the_terrain_of_the_geometry_is_shown_first() {
+    let terrain = |name: &str, checked| Raster {
+        name: name.into(),
+        kind: "Terrain".into(),
+        path: format!("C:/model/{name}.hdf").into(),
+        checked,
+        crs: None,
+        style: Style::Terrain { colors: Vec::new() },
+        pixels: Err("missing".into()),
+        note: None,
+    };
+    let first = |source: &str, second_checked: bool| {
+        let mut map = map::Map::default();
+        let data = Layers {
+            sources: vec![source.into()],
+            ..Layers::default()
+        };
+        let mapper = Mapper {
+            rasters: vec![
+                terrain("A", false),
+                terrain("B", second_checked),
+                terrain("C", true),
+            ],
+            ..Mapper::default()
+        };
+        map.show("a.hdf".into(), data, mapper, "", "ft").unwrap();
+        let i = map.default_terrain().unwrap();
+        (
+            map.pictures[i].raster.name.clone(),
+            map.pictures[i].notes.len(),
+        )
+    };
+    assert_eq!(first(r".\Terrain\a.hdf", true), ("A".into(), 0));
+    // Without one of its own, the first that RAS Mapper shows, and a note that says so.
+    assert_eq!(first("gone.hdf", true), ("B".into(), 1));
+    assert_eq!(first("gone.hdf", false), ("C".into(), 1));
+}
+
+#[test]
+fn the_window_closes_after_a_map_was_shown() {
+    let _window = one_window();
+    let mut h = harness(App::new(Settings::default()));
+    let data = Layers {
+        layers: vec![layers::Layer {
+            name: "a".into(),
+            kind: layers::LayerKind::Lines,
+            csv: "row,wkt\n0,\"MULTILINESTRING((0 0, 9 9))\"\n".into(),
+            features: 1,
+        }],
+        ..Layers::default()
+    };
+    let map = &mut h.state_mut().map;
+    map.show("a.hdf".into(), data, Mapper::default(), "", "ft")
+        .unwrap();
+    h.run_steps(2);
+    let root = h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT);
+    root.unwrap().events.push(egui::ViewportEvent::Close);
+    h.step();
+    let output = &h.output().viewport_output[&egui::ViewportId::ROOT];
+    assert!(
+        !output
+            .commands
+            .contains(&egui::ViewportCommand::CancelClose),
+        "the close button did nothing"
     );
 }

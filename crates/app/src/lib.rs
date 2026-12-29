@@ -2,6 +2,7 @@
 
 mod agent;
 pub mod map;
+mod overlay;
 pub mod settings;
 
 use eframe::egui::{self, Color32, RichText, Ui};
@@ -13,6 +14,7 @@ use ras_gui_core::engine::{
     Running, Solver, Status,
 };
 use ras_gui_core::layers::{self, Layers};
+use ras_gui_core::mapper::{self, Mapper, Style};
 use ras_gui_core::project::{Input, InputKind, PlanRow, Project};
 use ras_gui_core::results::{self, Difference, Summary};
 use settings::Settings;
@@ -88,10 +90,8 @@ impl<T: Send + 'static> Job<T> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
-    Plan,
     Runs,
     Results,
-    Map,
 }
 
 /// A project and its earlier runs.
@@ -111,6 +111,9 @@ struct Viewed {
     comparison: Option<Job<Result<Vec<Difference>, String>>>,
 }
 
+/// What the map shows of one file: its layers, and the project's layers from RAS Mapper.
+type MapData = Result<(Layers, Mapper), String>;
+
 pub struct App {
     settings: Settings,
     engine: Option<Engine>,
@@ -120,7 +123,10 @@ pub struct App {
     project: Option<Project>,
     opening: Option<(PathBuf, Job<Opened>)>,
     selected: usize,
-    tab: Tab,
+    /// The panels around the map. `below` is the one under it.
+    plan_panel: bool,
+    layer_panel: bool,
+    below: Option<Tab>,
     checks: HashMap<Key, Job<Answers>>,
     /// Unqualified features the user has allowed, by input file, until the project is reopened.
     allowed: HashMap<PathBuf, OptIn>,
@@ -135,7 +141,7 @@ pub struct App {
     runs: Vec<Record>,
     viewed: Option<Viewed>,
     map: Map,
-    map_job: Option<(PathBuf, Job<Result<Layers, String>>)>,
+    map_job: Option<(PathBuf, Job<MapData>)>,
     crs: String,
     error: Option<String>,
     confirm_close: bool,
@@ -153,7 +159,9 @@ impl App {
             project: None,
             opening: None,
             selected: 0,
-            tab: Tab::Plan,
+            plan_panel: true,
+            layer_panel: true,
+            below: Some(Tab::Runs),
             checks: HashMap::new(),
             allowed: HashMap::new(),
             solver: Solver::default(),
@@ -203,10 +211,10 @@ impl App {
                 self.viewed = None;
                 self.map_job = None;
                 self.map = Map::default();
-                self.tab = Tab::Plan;
                 self.error = None;
                 self.save_settings();
                 self.check_selected(ctx);
+                self.map_selected(ctx);
             }
             Err(e) => self.error = Some(format!("Could not open {}: {e}", path.display())),
         }
@@ -226,6 +234,7 @@ impl App {
         if i != self.selected {
             self.selected = i;
             self.viewed = None;
+            self.map_selected(ctx);
         }
         self.check_selected(ctx);
     }
@@ -236,6 +245,15 @@ impl App {
             Input::Ready { path, .. } => Some(path.clone()),
             Input::Missing { .. } => None,
         }
+    }
+
+    /// The file whose layers the map shows for the selected plan. A plan the engine cannot run can
+    /// still have results or a geometry to look at.
+    fn map_source(&self) -> Option<PathBuf> {
+        let plan = self.plan()?;
+        self.input()
+            .or_else(|| plan.native_results.clone())
+            .or_else(|| plan.geometry_hdf.clone())
     }
 
     fn description(&self) -> Option<&Description> {
@@ -356,7 +374,7 @@ impl App {
         self.progress = None;
         let wake = ctx.clone();
         self.running = Some(Running::start(request, move || wake.request_repaint()));
-        self.tab = Tab::Runs;
+        self.below = Some(Tab::Runs);
     }
 
     fn view_results(&mut self, path: PathBuf, ctx: &egui::Context) {
@@ -395,13 +413,29 @@ impl App {
             reference,
             comparison,
         });
-        self.tab = Tab::Results;
+        self.below = Some(Tab::Results);
     }
 
     fn load_map(&mut self, path: PathBuf, ctx: &egui::Context) {
         let file = path.clone();
-        self.map_job = Some((path, Job::start(ctx, move || layers::read(&file))));
-        self.tab = Tab::Map;
+        let project = self.project.as_ref().map(|p| p.path.clone());
+        let read = move || {
+            let mapper = project.map(|p| mapper::read(&p)).unwrap_or_default();
+            Ok((layers::read(&file)?, mapper))
+        };
+        self.map_job = Some((path, Job::start(ctx, read)));
+    }
+
+    /// Shows the selected plan on the map.
+    fn map_selected(&mut self, ctx: &egui::Context) {
+        if let Some(path) = self.map_source() {
+            self.load_map(path, ctx);
+            return;
+        }
+        self.map_job = None;
+        if let Err(e) = self.map.clear() {
+            self.error = Some(e);
+        }
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -442,8 +476,11 @@ impl App {
             self.map_job.take_if(|(_, j)| matches!(j, Job::Ready(_)))
         {
             let unit = self.project.as_ref().map_or("", |p| p.length_unit());
-            let shown = result.and_then(|l| self.map.show(path, l, &self.crs, unit));
-            self.error = shown.err();
+            let shown = result.and_then(|(l, m)| self.map.show(path, l, m, &self.crs, unit));
+            if let Err(e) = shown {
+                self.error = Some(e);
+            }
+            self.map.restore(ctx);
             self.map_changed();
         }
         self.answer_agent(ctx);
@@ -506,43 +543,111 @@ impl App {
             egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, &ctx));
             return;
         }
-        egui::Panel::left("plans")
-            .default_size(252.0)
-            .min_size(175.0)
-            .max_size((ui.available_width() * 0.32).max(175.0))
-            .show(ui, |ui| self.plan_list(ui, &ctx));
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (tab, name, key) in [
-                    (Tab::Plan, "Plan", egui::Key::Num1),
-                    (Tab::Runs, "Runs", egui::Key::Num2),
-                    (Tab::Results, "Results", egui::Key::Num3),
-                    (Tab::Map, "Map", egui::Key::Num4),
-                ] {
-                    let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key);
-                    if self.agent.ask.is_none()
-                        && !self.confirm_close
-                        && ctx.input_mut(|i| i.consume_shortcut(&shortcut))
-                    {
-                        self.tab = tab;
-                    }
-                    ui.selectable_value(&mut self.tab, tab, RichText::new(name).strong())
-                        .on_hover_text(ctx.format_shortcut(&shortcut));
+        self.shortcuts(&ctx);
+        let (width, height) = (ui.available_width(), ui.available_height());
+        egui::Panel::left("project")
+            .default_size(235.0)
+            .min_size(170.0)
+            .max_size((width * 0.3).max(170.0))
+            .show(ui, |ui| {
+                if self.layer_panel {
+                    egui::Panel::bottom("layers")
+                        .resizable(true)
+                        .default_size(height * 0.52)
+                        .min_size(120.0)
+                        .max_size((height - 150.0).max(120.0))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| self.layer_list(ui, &ctx));
+                        });
                 }
+                self.plan_list(ui, &ctx);
             });
-            ui.separator();
-            match self.tab {
-                Tab::Plan => self.plan_tab(ui, &ctx),
-                Tab::Runs => self.runs_tab(ui, &ctx),
-                Tab::Results => self.results_tab(ui, &ctx),
-                Tab::Map => self.map_tab(ui, &ctx),
-            }
-        });
+        if self.plan_panel {
+            egui::Panel::right("plan")
+                .default_size(370.0)
+                .min_size(260.0)
+                .max_size((width * 0.42).max(260.0))
+                .show(ui, |ui| self.plan_details(ui, &ctx));
+        }
+        if let Some(tab) = self.below {
+            egui::Panel::bottom("below")
+                .resizable(true)
+                .default_size(height * 0.28)
+                .min_size(110.0)
+                .max_size((height * 0.7).max(110.0))
+                .show(ui, |ui| match tab {
+                    Tab::Runs => self.run_list(ui, &ctx),
+                    Tab::Results => self.results(ui, &ctx),
+                });
+        }
+        egui::CentralPanel::default().show(ui, |ui| self.map_view(ui, &ctx));
         if self.confirm_close {
             self.close_question(&ctx);
         } else {
             self.approval(&ctx);
         }
+    }
+
+    /// The buttons that open and close the panels around the map.
+    fn panel_buttons(&mut self, ui: &mut Ui) {
+        let key = |ui: &Ui, key| {
+            ui.ctx()
+                .format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key))
+        };
+        let hint = key(ui, egui::Key::Num1);
+        ui.toggle_value(&mut self.plan_panel, "Plan")
+            .on_hover_text(hint);
+        for (tab, name, k) in [
+            (Tab::Runs, "Runs", egui::Key::Num2),
+            (Tab::Results, "Results", egui::Key::Num3),
+        ] {
+            let hint = key(ui, k);
+            let on = self.below == Some(tab);
+            if ui.selectable_label(on, name).on_hover_text(hint).clicked() {
+                self.below = (!on).then_some(tab);
+            }
+        }
+        let hint = key(ui, egui::Key::Num4);
+        ui.toggle_value(&mut self.layer_panel, "Layers")
+            .on_hover_text(hint);
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.agent.ask.is_some() || self.confirm_close {
+            return;
+        }
+        let pressed = |key| {
+            let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key);
+            ctx.input_mut(|i| i.consume_shortcut(&shortcut))
+        };
+        if pressed(egui::Key::Num1) {
+            self.plan_panel = !self.plan_panel;
+        }
+        for (key, tab) in [
+            (egui::Key::Num2, Tab::Runs),
+            (egui::Key::Num3, Tab::Results),
+        ] {
+            if pressed(key) {
+                self.below = (self.below != Some(tab)).then_some(tab);
+            }
+        }
+        if pressed(egui::Key::Num4) {
+            self.layer_panel = !self.layer_panel;
+        }
+    }
+
+    /// Whether a file the engine needs is missing or does not load. They come with the program,
+    /// so otherwise there is nothing to set.
+    fn engine_problem(&self) -> bool {
+        let answers = self.key().and_then(|k| self.answers(&k));
+        self.engine.is_none()
+            || matches!(self.about.as_ref().and_then(Job::ready), Some(Err(_)))
+            || answers.is_some_and(|a| {
+                a.iter()
+                    .any(|(_, r)| r.as_ref().is_err_and(|e| e.contains("mkl_rt")))
+            })
     }
 
     fn close_question(&mut self, ctx: &egui::Context) {
@@ -604,7 +709,7 @@ impl App {
                     ui.colored_label(bad(ui), "fast-unsteady engine not found");
                 }
             }
-            if ui.button("Engine files…").clicked() {
+            if self.engine_problem() && ui.button("Engine files…").clicked() {
                 self.engine_files = !self.engine_files;
             }
             ui.separator();
@@ -619,6 +724,10 @@ impl App {
                 .clicked()
             {
                 self.agent.shown = !self.agent.shown;
+            }
+            if self.project.is_some() {
+                ui.separator();
+                self.panel_buttons(ui);
             }
         });
         if let Some((path, _)) = &self.opening {
@@ -761,7 +870,7 @@ impl App {
         }
     }
 
-    fn plan_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    fn plan_details(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let Some(p) = self.plan().cloned() else {
             ui.label("This project lists no plans.");
             return;
@@ -777,11 +886,6 @@ impl App {
                     && ui.button("View HEC-RAS results").clicked()
                 {
                     self.view_results(native.clone(), ctx);
-                }
-                if let Input::Ready { path, .. } = &p.input
-                    && ui.button("Show on map").clicked()
-                {
-                    self.load_map(path.clone(), ctx);
                 }
             });
             ui.label(format!("{}  •  {}", p.flow_kind, p.window));
@@ -849,7 +953,7 @@ impl App {
     fn solvers(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.heading("Solvers");
         if self.engine.is_none() {
-            ui.label("Choose an engine under Engine files to see what can run this plan.");
+            ui.label("The fast-unsteady engine was not found. Use Engine files… at the top to see what can run this plan.");
             return;
         }
         if let Some(Err(e)) = self.about.as_ref().and_then(Job::ready) {
@@ -1047,7 +1151,7 @@ impl App {
         );
     }
 
-    fn runs_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    fn run_list(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         if let Some(r) = &self.running {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -1095,7 +1199,7 @@ impl App {
             ui.heading("No runs yet");
             ui.label("Choose a plan and check which solvers can run it.");
             if ui.button("Review solvers").clicked() {
-                self.tab = Tab::Plan;
+                self.plan_panel = true;
             }
             return;
         }
@@ -1176,12 +1280,12 @@ impl App {
         }
     }
 
-    fn results_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    fn results(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let mut open = None;
         let Some(v) = &self.viewed else {
             ui.heading("Choose results");
             if ui.button("Browse runs").clicked() {
-                self.tab = Tab::Runs;
+                self.below = Some(Tab::Runs);
             }
             if let Some(native) = self.plan().and_then(|p| p.native_results.clone())
                 && ui.button("View HEC-RAS results").clicked()
@@ -1252,11 +1356,12 @@ impl App {
         }
     }
 
-    fn map_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    fn map_view(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let mut result = Ok(());
-        let input = self.input();
+        let source = self.map_source();
         ui.horizontal(|ui| {
-            if let Some(path) = &input
+            if let Some(path) = &source
+                && self.map.shown.as_ref() != Some(path)
                 && ui
                     .add_enabled(self.map_job.is_none(), egui::Button::new("Show this plan"))
                     .clicked()
@@ -1273,18 +1378,6 @@ impl App {
             if ui.button("Full extent").clicked() {
                 result = self.map.zoom_full();
             }
-            let mut streets = self.map.streets;
-            if self.map.placed
-                && ui
-                    .checkbox(&mut streets, "Street basemap")
-                    .on_hover_text(
-                        "Downloads tiles from openstreetmap.org, which shows that server the \
-                         area you are looking at.",
-                    )
-                    .changed()
-            {
-                result = self.map.set_streets(streets);
-            }
             path_label(ui, &shown);
         });
         if let Err(e) = result {
@@ -1295,7 +1388,7 @@ impl App {
         }
         if self.map.shown.is_none() {
             if self.map_job.is_none() {
-                ui.label("Choose Show this plan to inspect its geometry, or Show on map from a completed run to see results.");
+                ui.label("This plan has no HDF to draw: compute or preprocess it once in HEC-RAS.");
             }
             return;
         }
@@ -1318,23 +1411,148 @@ impl App {
         self.map.view(ui);
     }
 
+    /// The map's layers, grouped as in RAS Mapper, each with a box to turn it on or off.
+    fn layer_list(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let mut result = Ok(());
+        if self.map.shown.is_none() {
+            ui.small("The map's layers are listed here.");
+            return;
+        }
+        ui.strong("Geometry and results");
+        // The list reads from the top of the map down.
+        for i in (0..self.map.vectors.len()).rev() {
+            let v = &self.map.vectors[i];
+            let mut on = v.on;
+            if ui.checkbox(&mut on, &v.name).changed() {
+                result = self.map.show_vector(i, on);
+            }
+        }
+        let mut heading = "";
+        let mut change = None;
+        for (i, p) in self.map.pictures.iter().enumerate() {
+            let group = if p.raster.is_terrain() {
+                "Terrains"
+            } else {
+                "Map layers"
+            };
+            if group != heading {
+                ui.add_space(8.0);
+                ui.strong(group);
+                heading = group;
+            }
+            let mut on = p.on;
+            let readable = p.raster.pixels.is_ok();
+            let name = if p.used {
+                RichText::new(&p.raster.name).strong()
+            } else {
+                RichText::new(&p.raster.name)
+            };
+            let mut hint = format!("{}: {}", p.raster.kind, p.raster.path.display());
+            if p.used {
+                hint.push_str("\nThe geometry on the map was made with this layer.");
+            }
+            ui.horizontal(|ui| {
+                let row = ui.add_enabled(readable, egui::Checkbox::new(&mut on, name));
+                if row.on_hover_text(hint).changed() {
+                    change = Some((i, on));
+                }
+                if p.busy() {
+                    ui.spinner();
+                }
+            });
+            ui.indent(("layer", i), |ui| {
+                if !p.raster.is_terrain() && p.raster.kind != p.raster.name {
+                    ui.small(&p.raster.kind);
+                }
+                if let Some(problem) = &p.problem {
+                    ui.colored_label(warn(ui), problem);
+                }
+                if p.on {
+                    for note in &p.notes {
+                        ui.small(note);
+                    }
+                    self.raster_legend(ui, i, p);
+                }
+            });
+        }
+        if self.map.pictures.is_empty() {
+            ui.add_space(8.0);
+            ui.small("The project has no terrain or map layers in RAS Mapper.");
+        }
+        if self.map.placed {
+            ui.add_space(8.0);
+            ui.strong("Background");
+            let mut streets = self.map.streets;
+            let row = ui.checkbox(&mut streets, "Street map").on_hover_text(
+                "Downloads tiles from openstreetmap.org, which shows that server the area \
+                     you are looking at.",
+            );
+            if row.changed() {
+                result = self.map.set_streets(streets);
+            }
+        }
+        if let Some((i, on)) = change {
+            self.map.show_picture(i, on, ctx);
+        }
+        if let Err(e) = result {
+            self.error = Some(e);
+        }
+    }
+
+    fn raster_legend(&self, ui: &mut Ui, i: usize, picture: &map::Picture) {
+        if let Style::Terrain { colors } = &picture.raster.style {
+            let unit = self.project.as_ref().map_or("", |p| p.length_unit());
+            for (value, [r, g, b, _]) in colors.iter().rev() {
+                swatch(
+                    ui,
+                    Color32::from_rgb(*r, *g, *b),
+                    &format!("{value:.1} {unit}"),
+                );
+            }
+            return;
+        }
+        let classes = self.map.classes(picture);
+        if classes.is_empty() {
+            return;
+        }
+        egui::CollapsingHeader::new(format!("{} classes", classes.len()))
+            .id_salt(("classes", i))
+            .default_open(classes.len() <= 20)
+            .show(ui, |ui| {
+                for (color, text) in classes {
+                    swatch(ui, color, &text);
+                }
+            });
+    }
+
     /// The colours of the depth classes.
     fn legend(&self, ui: &mut Ui, unit: &str) {
         for (name, classes) in self.map.depth_classes() {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(format!("{name} ({unit})"));
                 for (color, low, high) in classes {
-                    let size = egui::vec2(14.0, 14.0);
-                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                    ui.painter().rect_filled(rect, 2.0, color);
-                    let line = ui.visuals().widgets.noninteractive.bg_stroke;
-                    ui.painter()
-                        .rect_stroke(rect, 2.0, line, egui::StrokeKind::Inside);
+                    color_box(ui, color);
                     ui.label(format!("{low:.2}–{high:.2}"));
                 }
             });
         }
     }
+}
+
+fn color_box(ui: &mut Ui, color: Color32) {
+    let size = egui::vec2(14.0, 14.0);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().rect_filled(rect, 2.0, color);
+    let line = ui.visuals().widgets.noninteractive.bg_stroke;
+    ui.painter()
+        .rect_stroke(rect, 2.0, line, egui::StrokeKind::Inside);
+}
+
+fn swatch(ui: &mut Ui, color: Color32, text: &str) {
+    ui.horizontal(|ui| {
+        color_box(ui, color);
+        ui.add(egui::Label::new(RichText::new(text).small()).wrap());
+    });
 }
 
 /// The name of HEC-RAS's own results among those to compare with.
