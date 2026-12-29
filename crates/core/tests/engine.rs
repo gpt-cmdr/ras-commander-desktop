@@ -101,7 +101,9 @@ fn a_plan_that_shares_its_geometry_gets_its_own_execution_file() {
 fn a_refusal_is_not_a_failure() {
     let r = go("refuse", "refuse");
     assert_eq!(r.status, Status::Refused);
-    assert_eq!(r.message.as_deref(), Some("plan.breach: b"));
+    let why = "A structure in this plan breaches.";
+    assert_eq!(r.message.as_deref(), Some(why));
+    assert_eq!(r.refusals()[0].key, "plan.breach");
     assert!(r.output.is_none());
 }
 

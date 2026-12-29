@@ -314,10 +314,14 @@ impl App {
 
     /// The offer to make the files the selected plan lacks.
     pub(super) fn make_box(&mut self, ui: &mut Ui, p: &PlanRow, ctx: &egui::Context) {
-        if self.make.stage(&p.number).is_some() {
-            self.made(ui, p);
-            return;
+        if self.make.stage(&p.number).is_none() {
+            self.make_button(ui, p, ctx);
         }
+        self.made(ui, p);
+    }
+
+    /// The button that has a plan's files made, for the first time or again.
+    pub(super) fn make_button(&mut self, ui: &mut Ui, p: &PlanRow, ctx: &egui::Context) {
         let name = self.release_for(p, Task::Prepare);
         let Some(tools) = self.tools(ctx).cloned() else {
             ui.horizontal(|ui| {
@@ -330,14 +334,21 @@ impl App {
         let release = tools.nearest(&name).map(|r| r.name.as_str());
         ui.horizontal_wrapped(|ui| {
             let idle = self.opening.is_none();
-            let button = ui.add_enabled(idle && problem.is_none(), primary("Create them"));
+            let idle = idle && self.make.stage(&p.number).is_none();
+            let text = if lacks_files(p) {
+                "Create them"
+            } else {
+                "Prepare again"
+            };
+            let button = ui.add_enabled(idle && problem.is_none(), primary(text));
             let button = match &problem {
                 Some(why) => button.on_disabled_hover_text(why),
                 None => button,
             };
             let button = button.on_hover_text(
                 "HEC-RAS works on a temporary copy beside the project's folder. What it makes is \
-                 kept with this program's runs. The project's own files are not changed.",
+                 kept with this program's runs. The project's own files and the results in them are \
+                 not changed.",
             );
             if let Some(release) = release {
                 ui.label(format!("with HEC-RAS {release}"));
@@ -349,7 +360,6 @@ impl App {
         if let Some(why) = &problem {
             ui.small(format!("{why}."));
         }
-        self.made(ui, p);
     }
 
     /// The offer to make the files of every plan that lacks them.

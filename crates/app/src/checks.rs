@@ -1,7 +1,9 @@
 //! What the engine says about plans: which solvers can run them, and what stops them.
 
 use super::*;
+use ras_gui_core::engine::Feature;
 use ras_gui_core::project::Companions;
+use ras_gui_core::refusals;
 use ras_gui_core::turns;
 use std::sync::{Arc, OnceLock};
 
@@ -324,8 +326,8 @@ impl App {
                                 }
                                 Some(Ok(a)) => match &a.opt_in {
                                     Some(o) => {
-                                        let text = format!("Needs {}", o.names().join(", "));
-                                        ui.colored_label(warn(ui), text);
+                                        ui.colored_label(warn(ui), "Needs your permission")
+                                            .on_hover_text(o.names().join("\n"));
                                     }
                                     None => {
                                         ui.colored_label(bad(ui), "Cannot run this plan");
@@ -340,7 +342,7 @@ impl App {
         self.solver = solver;
     }
 
-    /// Why the chosen solver can or cannot run the plan, and the permission that would admit it.
+    /// Why the chosen solver can or cannot run the plan, and what can be done about it.
     pub(super) fn answer_detail(
         &mut self,
         ui: &mut Ui,
@@ -352,20 +354,29 @@ impl App {
         let mut set = None;
         if !allowed.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(
-                    warn(ui),
-                    format!(
-                        "Allowed for this plan, for testing only: {}.",
-                        allowed.names().join(", ")
-                    ),
-                );
+                ui.colored_label(warn(ui), "Allowed for this plan, for testing only.")
+                    .on_hover_text(allowed.names().join("\n"));
                 if ui.button("Withdraw").clicked() {
                     set = Some(OptIn::default());
                 }
             });
         }
+        let stuck = |a: &Assessment| !a.supported && a.opt_in.is_none();
+        let plan = self.plan().filter(|_| match answer {
+            Some(Ok(a)) => stuck(a),
+            Some(Err(_)) => true,
+            None => false,
+        });
+        let old = plan.and_then(|p| Some((p.clone(), old_files(p)?)));
+        if let Some((plan, why)) = &old {
+            ui.colored_label(bad(ui), why);
+            self.make_button(ui, plan, ctx);
+        }
         match answer {
             None => {}
+            Some(Err(e)) if old.is_some() => {
+                ui.collapsing("Details", |ui| ui.label(e));
+            }
             Some(Err(e)) => {
                 ui.colored_label(bad(ui), e);
             }
@@ -374,39 +385,32 @@ impl App {
                     ui.colored_label(
                         bad(ui),
                         if a.opt_in.is_some() {
-                            "This solver needs your permission to run this plan, because of:"
+                            "This solver needs your permission to run this plan:"
                         } else {
-                            "This solver cannot run this plan, because of:"
+                            "This solver cannot run this plan:"
                         },
                     );
-                    for f in &a.blocking {
-                        ui.label(format!("• {} ({})", f.detail, f.key));
-                    }
-                    for known in &a.differs {
-                        ui.colored_label(warn(ui), format!("Compared with HEC-RAS: {known}"));
-                    }
-                    if !a.cleared_too.is_empty() {
-                        let keys: Vec<_> = a.cleared_too.iter().map(|f| f.key.as_str()).collect();
-                        ui.small(format!(
-                            "The same permission also clears: {}.",
-                            keys.join(", ")
-                        ));
-                    }
+                    refusal_list(ui, a);
                 }
                 if let Some(need) = &a.opt_in {
                     ui.label(
-                        "It would run with features that are not qualified against HEC-RAS. Use such \
-                         results for testing only.",
+                        "Results with this are not shown to match HEC-RAS. Compare them with HEC-RAS \
+                         before you rely on them.",
                     );
-                    let text = format!("Allow {}", need.names().join(", "));
-                    if ui.button(text).clicked() {
+                    let button = ui.button("Allow it for this plan");
+                    if button.on_hover_text(need.names().join("\n")).clicked() {
                         let mut more = allowed.clone();
                         more.add(need);
                         set = Some(more);
                     }
                 }
+                if stuck(a) {
+                    self.other_ways(ui, ctx);
+                }
                 for f in &a.not_compared {
-                    ui.colored_label(warn(ui), format!("{}: {}", f.key, f.detail));
+                    let what = refusals::in_words(std::slice::from_ref(&f.key));
+                    let text = format!("{what} Results with this: {}.", f.detail);
+                    ui.colored_label(warn(ui), text).on_hover_text(&f.key);
                 }
                 for o in &a.omitted {
                     ui.colored_label(warn(ui), format!("Will be left out: {o}"));
@@ -436,6 +440,62 @@ impl App {
             self.check_selected(ctx);
         }
     }
+
+    /// Offers what can run the selected plan when the chosen solver cannot.
+    fn other_ways(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let able = self.able().first().copied();
+        let hec_ras = self.tools(ctx).map(|t| t.problem());
+        ui.horizontal_wrapped(|ui| match (able, hec_ras) {
+            (Some(solver), _) => {
+                ui.label(format!("{} can run it.", solver.flag()));
+                if ui.button(format!("Use {}", solver.flag())).clicked() {
+                    self.solver = solver;
+                    self.hec_ras = false;
+                }
+            }
+            (None, Some(None)) if !self.hec_ras => {
+                ui.label("HEC-RAS can run it.");
+                self.hec_ras = ui.button("Use HEC-RAS").clicked();
+            }
+            (None, Some(Some(why))) => {
+                ui.label(format!("Only HEC-RAS can run it. {why}."));
+            }
+            _ => {}
+        });
+    }
+}
+
+/// Explains a refusal or failure when an old HEC-RAS wrote the plan's files.
+pub(super) fn old_files(plan: &PlanRow) -> Option<String> {
+    let by = &plan.written_by;
+    refusals::too_old(by).then(|| {
+        format!(
+            "HEC-RAS {by} wrote this plan's files. The engine needs them from 6.6 or later. Prepare \
+             them again?"
+        )
+    })
+}
+
+/// What stops a plan, or needs a permission, in sentences. The engine's own words are in the
+/// details.
+pub(super) fn refusal_list(ui: &mut Ui, a: &Assessment) {
+    for reason in refusals::reasons(&a.blocking) {
+        ui.label(format!("• {reason}"));
+    }
+    for known in &a.differs {
+        ui.colored_label(warn(ui), format!("Compared with HEC-RAS: {known}"));
+    }
+    let said: Vec<&Feature> = a.blocking.iter().chain(&a.cleared_too).collect();
+    details(ui, &said);
+}
+
+/// What the engine said, in its own words.
+pub(super) fn details(ui: &mut Ui, said: &[&Feature]) {
+    ui.collapsing("Details", |ui| {
+        for f in said {
+            ui.label(format!("{}: {}", f.key, f.detail));
+        }
+    });
 }
 
 /// Questions to the engine about a plan. Those that still wait their turn when this is dropped are

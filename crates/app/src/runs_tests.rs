@@ -255,7 +255,8 @@ fn a_few_looks_go_at_once_and_none_for_plans_gone_past() {
     h.run_steps(2);
     press(&mut h, "Run 1 ticked plan");
     assert!(h.state().before.is_some(), "the run was not asked for");
-    std::thread::sleep(Duration::from_millis(100));
+    // The look for the run gets in line on a thread of its own, late on a busy computer.
+    std::thread::sleep(Duration::from_secs(1));
     h.run_steps(2);
     assert_eq!(looks(), "", "more looks go than may");
     held.pop();
@@ -268,4 +269,68 @@ fn a_few_looks_go_at_once_and_none_for_plans_gone_past() {
     assert_eq!(looks, ["M.p01.tmp.hdf faer", "M.p02.tmp.hdf faer"]);
     drop(h);
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_refusal_is_said_in_words_with_what_to_do_about_it() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("words");
+    does(&dir, "01", "refuse");
+    does(&dir, "02", "breach");
+    does(&dir, "03", "refuse");
+    // An old HEC-RAS wrote the files of the first.
+    for name in ["M.p01.tmp.hdf", "M.b01", "M.x01"] {
+        let mut bytes = std::fs::read(dir.join(name)).unwrap();
+        let at = bytes.windows(7).position(|w| w == b"RAS 6.6").unwrap();
+        bytes[at..at + 7].copy_from_slice(b"RAS 6.1");
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+
+    choose(&mut h, 1);
+    wait(&mut h, "assessment", checked);
+    h.get_by_label("• A structure in this plan breaches.");
+    h.get_by_label("Allow it for this plan");
+    let key = |h: &Harness<'static, App>| h.query_all_by_label_contains("plan.breach").count();
+    assert_eq!(key(&h), 0, "the engine's key is in the main text");
+    picture(&mut h, "a permission in words");
+    press(&mut h, "Details");
+    h.run_steps(20);
+    assert_eq!(key(&h), 1);
+
+    choose(&mut h, 2);
+    wait(&mut h, "assessment", checked);
+    h.get_by_label("This solver cannot run this plan:");
+    h.get_by_label("HEC-RAS can run it.");
+    picture(&mut h, "a refusal in words");
+    press(&mut h, "Use HEC-RAS");
+    assert!(h.state().hec_ras);
+    h.state_mut().hec_ras = false;
+
+    choose(&mut h, 0);
+    wait(&mut h, "assessment", checked);
+    h.get_by_label_contains("HEC-RAS 6.1 wrote this plan's files.");
+    picture(&mut h, "files of an old HEC-RAS");
+    // The question before a run says it too.
+    press(&mut h, "Run plan");
+    wait(&mut h, "question", |a| a.question().is_some());
+    assert_eq!(
+        h.query_all_by_label_contains("HEC-RAS 6.1 wrote").count(),
+        2
+    );
+    picture(&mut h, "old files in the question");
+    press(&mut h, "Cancel");
+    press(&mut h, "Prepare again");
+    wait(&mut h, "files", |a| !a.make.working());
+    wait(&mut h, "assessment", |a| {
+        checked(a) && a.able() == [Solver::Faer]
+    });
+    let old = std::fs::read(dir.join("M.p01.tmp.hdf")).unwrap();
+    assert!(
+        old.windows(7).any(|w| w == b"RAS 6.1"),
+        "the old file is gone"
+    );
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

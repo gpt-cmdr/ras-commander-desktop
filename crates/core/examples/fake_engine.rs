@@ -1,8 +1,11 @@
-//! A stand-in for `fast-unsteady` that the tests run. The input file's text picks what it does.
+//! A stand-in for `fast-unsteady` that the tests run. The last line of the input file picks what it does.
 //! A copy named `old…` behaves like an engine from before `describe`. One named `noting…` writes down
 //! each look it takes at a plan, in `looks.txt` beside it.
 
 use std::io::Write as _;
+
+#[path = "../tests/data/prepared.rs"]
+mod prepared;
 
 const DESCRIBE: &str = r#"{"schema":"fast-unsteady-describe/v1","version":"9.9.9",
 "progress_schema":"fast-unsteady-progress/v1","gpu_plugin":{"loads":false,"detail":"no plugin"},
@@ -25,12 +28,12 @@ fn hec_ras(args: &[String]) {
         panic!("{args:?}")
     };
     let folder = std::path::Path::new(project).parent().unwrap();
-    let write = |name: String, text: &str| std::fs::write(folder.join(name), text).unwrap();
+    let write = |name: String, bytes: &[u8]| std::fs::write(folder.join(name), bytes).unwrap();
     for n in plans {
         println!(r#"RAS-GUI {{"started": "{n}"}}"#);
         match n.as_str() {
             "05" => {
-                write(format!("M.p{n}.computeMsgs.txt"), "No boundary at A\n");
+                write(format!("M.p{n}.computeMsgs.txt"), b"No boundary at A\n");
                 println!(r#"RAS-GUI {{"ended": "{n}", "error": "no files"}}"#);
                 continue;
             }
@@ -38,15 +41,9 @@ fn hec_ras(args: &[String]) {
             _ => {}
         }
         let pre_solve = if task == "prepare" { ".tmp" } else { "" };
-        write(format!("M.p{n}{pre_solve}.hdf"), "ok");
-        write(
-            format!("M.b{n}"),
-            &format!("HEC-RAS 6.6\nProject Title, Plan Title and Plan ShortID\nS\nT\nid {n}\n"),
-        );
-        write(
-            "M.x02".into(),
-            &format!("HEC-RAS 6.6\nSection - Arrays Sizes\nid {n}\n1 2\n"),
-        );
+        write(format!("M.p{n}{pre_solve}.hdf"), &prepared::hdf(n, "ok"));
+        write(format!("M.b{n}"), prepared::boundary(n).as_bytes());
+        write("M.x02".into(), prepared::execution(n).as_bytes());
         println!(r#"RAS-GUI {{"ended": "{n}", "error": null}}"#);
     }
 }
@@ -76,8 +73,9 @@ fn main() {
         println!("{DESCRIBE}");
         return;
     }
-    let mode = std::fs::read_to_string(&args[1]).unwrap_or_default();
-    let mode = mode.trim();
+    let input = std::fs::read(&args[1]).unwrap_or_default();
+    let input = String::from_utf8_lossy(&input);
+    let mode = input.lines().last().unwrap_or_default().trim();
     let refused = mode == "refuse" || (mode == "breach" && !has("plan.breach"));
     if args[0] == "capabilities" {
         if name.starts_with("noting") {

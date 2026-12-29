@@ -1,5 +1,6 @@
 //! Has the engine look at every plan before a run starts, so none is started only to be refused.
 
+use super::checks::{old_files, refusal_list};
 use super::{App, Key, Look, bad, primary, warn};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Assessment, OptIn, Request, Solver};
@@ -16,6 +17,8 @@ struct Row {
     plan: String,
     title: String,
     solver: Solver,
+    /// What to say when the engine cannot run it, if an old HEC-RAS wrote its files.
+    old: Option<String>,
     key: Key,
     look: Option<Look<Answer>>,
     answer: Option<Answer>,
@@ -39,14 +42,6 @@ impl Row {
 
     fn instead(&self) -> Option<Solver> {
         self.done()?.instead
-    }
-
-    fn why(&self) -> Vec<String> {
-        match self.done().map(|a| &a.run) {
-            Some(Ok(a)) => a.blocking.iter().map(|f| f.detail.clone()).collect(),
-            Some(Err(e)) => vec![e.clone()],
-            None => Vec::new(),
-        }
     }
 }
 
@@ -75,6 +70,7 @@ impl App {
                     plan: p.number.clone(),
                     title: p.title.clone(),
                     solver,
+                    old: old_files(p),
                     key: key.clone(),
                     look: None,
                     answer: known.map(|run| Answer { run, instead: None }),
@@ -305,34 +301,28 @@ impl App {
     }
 }
 
-/// A plan with what the engine has against it. The engine's names are in the hint.
+/// A plan with what the engine has against it.
 fn reasons(ui: &mut Ui, row: &Row, name_solver: bool) {
     let mut title = format!("{}  {}", row.plan, row.title);
     if name_solver {
         title = format!("{title}, {}", row.solver.flag());
     }
-    let why = row.why();
-    let (first, more) = why.split_at(why.len().min(2));
-    let keys = match row.done().map(|a| &a.run) {
-        Some(Ok(a)) => a.blocking.iter().map(|f| f.key.clone()).collect(),
-        _ => Vec::new(),
-    };
-    ui.strong(title).on_hover_text(keys.join("\n"));
+    ui.strong(title);
+    let old = row.old.as_ref().filter(|_| row.need().is_none());
     ui.indent((&row.plan, row.solver.flag()), |ui| {
-        for line in first {
-            ui.label(line);
+        if let Some(why) = old {
+            ui.label(why);
+            ui.small("Cancel this and select the plan for that.");
         }
-        if !more.is_empty() {
-            ui.collapsing(format!("{} more", more.len()), |ui| {
-                for line in more {
-                    ui.label(line);
-                }
-            });
-        }
-        if let Some(Ok(a)) = row.done().map(|a| &a.run) {
-            for known in &a.differs {
-                ui.colored_label(warn(ui), format!("Compared with HEC-RAS: {known}"));
+        match row.done().map(|a| &a.run) {
+            Some(Ok(a)) => refusal_list(ui, a),
+            Some(Err(e)) if old.is_some() => {
+                ui.collapsing("Details", |ui| ui.label(e));
             }
+            Some(Err(e)) => {
+                ui.label(e);
+            }
+            None => {}
         }
     });
 }

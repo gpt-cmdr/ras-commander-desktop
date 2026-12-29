@@ -5,6 +5,7 @@
 //! faer or CUDA) without being rebuilt.
 
 use crate::project::Companions;
+use crate::refusals;
 use crate::stage::Stage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -179,6 +180,10 @@ impl Engine {
 fn strings(value: &Value) -> Vec<String> {
     let items = value.as_array().into_iter().flatten();
     items.filter_map(Value::as_str).map(Into::into).collect()
+}
+
+fn refused(report: &Value) -> Vec<Feature> {
+    serde_json::from_value(report["refusals"].clone()).unwrap_or_default()
 }
 
 /// What comparisons with HEC-RAS showed, by permission.
@@ -451,14 +456,6 @@ impl Assessment {
     }
 }
 
-/// Features by which the 1D engine refuses any 2D plan.
-const ONLY_2D: [&str; 4] = [
-    "plan.2d_only",
-    "geometry.2d_flow_areas",
-    "geometry.bc_lines",
-    "geometry.no_cross_sections",
-];
-
 /// Splits the refused features into what blocks the plan and what is refused only along with it,
 /// from the engine's own trial of its permissions (`hint`). Without that trial all of them block.
 fn blockers(features: &[Feature], hint: &Value) -> (Vec<Feature>, Vec<Feature>) {
@@ -474,7 +471,7 @@ fn blockers(features: &[Feature], hint: &Value) -> (Vec<Feature>, Vec<Feature>) 
         // The 2D engine says why it rejects the plan. That the 1D engine cannot run a 2D plan is
         // then no news.
         if left.iter().any(|f| f.key == "route.model_rejected") {
-            left.retain(|f| !ONLY_2D.contains(&f.key.as_str()));
+            left.retain(|f| !refusals::only_2d(f));
         }
         return if left.is_empty() {
             (refused, Vec::new())
@@ -684,6 +681,11 @@ impl Record {
         self.report["engine_report"]["accuracy_tier"].as_str()
     }
 
+    /// What the engine refused.
+    pub fn refusals(&self) -> Vec<Feature> {
+        refused(&self.report)
+    }
+
     /// Unqualified features the run used.
     pub fn unqualified(&self) -> Vec<String> {
         strings(&self.report["unqualified_features_used"])
@@ -771,11 +773,17 @@ fn failure_text(report: &Value, stderr: &str, code: Option<i32>) -> String {
                 let detail = detail.split(';').next().unwrap_or(detail);
                 return format!("Model was authored in {detail}, which this engine does not run.");
             }
-            format!("{item}: {detail}")
+            refusals::failed_check(item, detail)
         })
         .collect();
     if !checks.is_empty() {
-        return checks.join("\n");
+        let mut lines: Vec<String> = Vec::new();
+        for check in checks {
+            if !lines.contains(&check) {
+                lines.push(check);
+            }
+        }
+        return lines.join("\n");
     }
     if !report["error"].is_null() {
         return report["error"].to_string();
@@ -921,19 +929,8 @@ pub fn run(
     } else if cancelled {
         (Status::Cancelled, Some("cancelled".into()))
     } else if report["verdict"] == "refused" {
-        let keys: Vec<String> = report["refusals"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|f| {
-                format!(
-                    "{}: {}",
-                    f["key"].as_str().unwrap_or("?"),
-                    f["detail"].as_str().unwrap_or("")
-                )
-            })
-            .collect();
-        (Status::Refused, Some(keys.join("\n")))
+        let why = refusals::reasons(&refused(&report));
+        (Status::Refused, Some(why.join("\n")))
     } else {
         (
             Status::Failed,

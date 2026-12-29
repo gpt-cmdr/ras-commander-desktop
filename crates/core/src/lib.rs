@@ -3,6 +3,7 @@
 //! - [`project`]: a HEC-RAS project's plans, and which of them the engine has an input file for.
 //! - [`engine`]: runs the `fast-unsteady` executable as a child process and records each run.
 //! - [`turns`]: how many looks at plans it takes at the same time.
+//! - [`refusals`]: what the engine has against a plan, in plain words.
 //! - [`results`]: summaries of a plan HDF, and a quick comparison of two of them.
 //! - [`layers`]: map layers read from a plan HDF.
 //! - [`mapper`]: RAS Mapper's list of a project's layers, and its terrains and classifications.
@@ -19,10 +20,15 @@ pub mod mapper;
 pub mod mcp;
 pub mod native;
 pub mod project;
+pub mod refusals;
 pub mod results;
 pub mod sources;
 pub mod stage;
 pub mod turns;
+
+#[cfg(test)]
+#[path = "../tests/data/prepared.rs"]
+mod made_up;
 
 /// Read budget for one metadata table.
 pub(crate) const META_BYTES: usize = 64 << 20;

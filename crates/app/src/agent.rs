@@ -3,12 +3,14 @@
 //! Its calls end in the same functions as the buttons. A run it asks for starts only when the user
 //! allows it in the window, and every call is shown and logged.
 
+use super::checks::refusal_list;
 use super::{App, Key, bad, good, warn};
 use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::engine::{Assessment, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
 use ras_gui_core::project::Input;
+use ras_gui_core::refusals;
 use serde_json::{Value, json};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -101,7 +103,7 @@ fn permission(names: &[String]) -> OptIn {
     }
 }
 
-fn refusals(a: &Assessment) -> Vec<String> {
+fn refused(a: &Assessment) -> Vec<String> {
     a.blocking
         .iter()
         .map(|f| format!("{}: {}", f.key, f.detail))
@@ -273,7 +275,7 @@ impl App {
                 } else {
                     format!(" It would run with allow_unqualified {needs:?}.")
                 };
-                let why = refusals(a).join("; ");
+                let why = refused(a).join("; ");
                 return Err(format!("the engine refuses this plan: {why}.{hint}"));
             }
         }
@@ -345,7 +347,7 @@ impl App {
                 Ok(a) => json!({
                     "solver": solver.flag(),
                     "can_run": a.supported,
-                    "refuses": refusals(a),
+                    "refuses": refused(a),
                     "cleared_by_same_permission":
                         a.cleared_too.iter().map(|f| &f.key).collect::<Vec<_>>(),
                     "needs": a.opt_in.as_ref().map(permission_names),
@@ -459,14 +461,15 @@ impl App {
                 ui.label(format!("Solved as HEC-RAS {}", version.release()));
             }
             if !ask.key.allowed.is_empty() {
+                let what = refusals::in_words(&ask.key.allowed.keys);
                 ui.colored_label(
                     warn(ui),
                     format!(
-                        "It also asks to allow {}, not qualified against HEC-RAS. The results \
-                         would be for testing only.",
-                        ask.key.allowed.names().join(", ")
+                        "It also asks to allow what is not shown to match HEC-RAS. {what} The \
+                         results would be for testing only."
                     ),
-                );
+                )
+                .on_hover_text(ask.key.allowed.names().join("\n"));
             }
             match answer {
                 None => {
@@ -482,10 +485,8 @@ impl App {
                     ui.colored_label(good(ui), "The engine can run this plan.");
                 }
                 Some(Ok(a)) => {
-                    ui.colored_label(bad(ui), "The engine refuses this plan:");
-                    for r in refusals(a) {
-                        ui.label(r);
-                    }
+                    ui.colored_label(bad(ui), "The engine cannot run this plan:");
+                    refusal_list(ui, a);
                 }
             }
             ui.small("The run gets a new folder. HEC-RAS files are not changed.");

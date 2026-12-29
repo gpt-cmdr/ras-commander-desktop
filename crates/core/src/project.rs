@@ -578,6 +578,7 @@ fn find_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{made_up, refusals};
 
     #[test]
     fn a_steady_plan_with_blank_dates_is_read_and_a_damaged_one_says_so() {
@@ -642,6 +643,34 @@ mod tests {
         assert_eq!(plan.age_of_results(), Age::Present);
         (plan.edited_ms, plan.input_ms) = (Some(100), None);
         assert_eq!(plan.age_of(&run(Some(5_000), 9)), Age::Present);
+    }
+
+    #[test]
+    fn a_plan_edited_since_keeps_the_version_that_wrote_its_files() {
+        let dir = std::env::temp_dir().join(format!("ras-gui-writer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, bytes: &[u8]| std::fs::write(dir.join(name), bytes).unwrap();
+        write(
+            "a.prj",
+            b"Proj Title=A\nEnglish Units\nGeom File=g01\nUnsteady File=u01\nPlan File=p01\n",
+        );
+        write("a.g01", b"Geom Title=G\n");
+        write("a.u01", b"Flow Title=F\n");
+        let plan = "Plan Title=T\nProgram Version=6.41\nGeom File=g01\nFlow File=u01\n";
+        write("a.p01", plan.as_bytes());
+        let old = |text: String| text.replace("RAS 6.6", "RAS 6.1");
+        write("a.b01", old(made_up::boundary("01")).as_bytes());
+        write("a.x01", old(made_up::execution("01")).as_bytes());
+        let mut hdf = made_up::hdf("01", "");
+        let at = hdf.windows(7).position(|w| w == b"RAS 6.6").unwrap();
+        hdf[at..at + 7].copy_from_slice(b"RAS 6.1");
+        write("a.p01.tmp.hdf", &hdf);
+        let plan = Project::open(&dir.join("a.prj")).unwrap().plans.remove(0);
+        // The version alone does not keep the plan from the engine. It explains a refusal.
+        assert!(matches!(plan.input, Input::Ready { .. }));
+        assert_eq!((&*plan.authored_in, &*plan.written_by), ("6.4.1", "6.1"));
+        assert!(refusals::too_old(&plan.written_by) && !refusals::too_old(&plan.authored_in));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

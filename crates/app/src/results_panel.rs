@@ -2,6 +2,7 @@
 
 use super::*;
 use ras_gui_core::project::Age;
+use ras_gui_core::refusals;
 
 impl App {
     /// The number of the plan that a file belongs to, and what of that plan it is. Plans can share
@@ -189,10 +190,10 @@ impl App {
                     }
                     let unqualified = r.unqualified();
                     if !unqualified.is_empty() {
-                        ui.colored_label(
-                            warn(ui),
-                            format!("Unqualified, for testing only: {}", unqualified.join(", ")),
-                        );
+                        let what = refusals::in_words(&unqualified);
+                        let text = format!("For testing only, not shown to match HEC-RAS. {what}");
+                        ui.colored_label(warn(ui), text)
+                            .on_hover_text(unqualified.join("\n"));
                     }
                     for o in &r.omitted {
                         ui.colored_label(warn(ui), format!("Left out: {o}"));
@@ -202,6 +203,12 @@ impl App {
                     }
                     if let Some(m) = &r.message {
                         ui.label(m);
+                    }
+                    let refused = r.refusals();
+                    if !refused.is_empty() {
+                        ui.push_id(&r.folder, |ui| {
+                            checks::details(ui, &refused.iter().collect::<Vec<_>>());
+                        });
                     }
                     if let Some(out) = &r.output {
                         ui.horizontal(|ui| {

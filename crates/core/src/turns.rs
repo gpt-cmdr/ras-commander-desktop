@@ -83,7 +83,9 @@ mod tests {
         let given_up = ask("given up", false);
         std::thread::sleep(Duration::from_millis(50));
         let _first = ask("first", true);
-        std::thread::sleep(Duration::from_millis(50));
+        while LINE.lock().unwrap().first == 0 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(went.try_recv().is_err(), "more go than may");
         drop(given_up);
         held.pop();
