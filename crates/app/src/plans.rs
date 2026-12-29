@@ -298,6 +298,11 @@ impl App {
         if self.waiting(&p.number) {
             return state("Waiting", quiet, "It starts when another run ends.".into());
         }
+        match self.make.stage(&p.number) {
+            Some(true) => return state("In HEC-RAS", ui.visuals().hyperlink_color, String::new()),
+            Some(false) => return state("Waiting", quiet, "HEC-RAS does another first.".into()),
+            None => {}
+        }
         if let Some(r) = self.latest(&p.number) {
             let message = || r.message.clone().unwrap_or_default();
             return match r.status {
@@ -510,6 +515,7 @@ impl App {
                 ui.small(format!("{going} running, {waiting} waiting"));
             });
         }
+        self.make_all(ui, plans, ctx);
         let ready: Vec<&PlanRow> = plans
             .iter()
             .filter(|p| matches!(p.input, Input::Ready { .. }))
@@ -580,7 +586,7 @@ impl App {
             ui.add(egui::DragValue::new(&mut self.at_once).range(1..=cores()))
                 .labelled_by(label.id);
             let label = ui
-                .label("Threads each")
+                .add(egui::Label::new("Threads each").extend())
                 .on_hover_text("One is the engine's recommended setting.");
             ui.add(egui::DragValue::new(&mut self.threads).range(1..=MAX_THREADS))
                 .labelled_by(label.id);
@@ -652,6 +658,7 @@ impl App {
                 self.plan_status(ui, ctx, &p);
                 if self.input().is_some() {
                     self.run_controls(ui, ctx);
+                    self.make_box(ui, &p, ctx);
                 }
                 missing_inputs(ui, &p);
                 if let Input::Ready { newer_sources, .. } = &p.input
@@ -692,9 +699,10 @@ impl App {
             } else if let Input::Missing { reason, .. } = &p.input {
                 if p.flow_kind == "unsteady" {
                     ui.label(
-                        "The engine starts from files HEC-RAS writes when it computes a plan, and \
-                         some are not here. Compute this plan once in HEC-RAS, then press Reload.",
+                        "The engine starts from files HEC-RAS writes when it prepares a plan, and \
+                         some are not here.",
                     );
+                    self.make_box(ui, p, ctx);
                 }
                 ui.small(format!("{reason}."));
             }

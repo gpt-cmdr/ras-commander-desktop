@@ -42,7 +42,7 @@ impl App {
             return;
         };
         // A run belongs to the open project.
-        let idle = !self.busy() && self.opening.is_none();
+        let idle = !self.busy() && !self.make.working() && self.opening.is_none();
         let (mut chosen, mut cancel) = (None, false);
         let modal = egui::Modal::new(egui::Id::unique("open dropped")).show(ctx, |ui| {
             ui.set_max_width(560.0);

@@ -2,7 +2,8 @@
 //! right, and runs and results below the map.
 
 mod agent;
-pub mod map;
+pub mod make;
+mod map;
 mod offer;
 mod overlay;
 mod plans;
@@ -155,6 +156,7 @@ pub struct App {
     compared: HashMap<PathBuf, Job<Result<Vec<Difference>, String>>>,
     to_compare: VecDeque<plans::Pair>,
     agent: agent::Agent,
+    make: make::Make,
     runs: Vec<Record>,
     viewed: Option<Viewed>,
     map: Map,
@@ -195,6 +197,7 @@ impl App {
             compared: HashMap::new(),
             to_compare: VecDeque::new(),
             agent,
+            make: make::Make::default(),
             runs: Vec::new(),
             viewed: None,
             map: Map::default(),
@@ -282,6 +285,7 @@ impl App {
         if i != self.selected {
             self.selected = i;
             self.viewed = None;
+            self.make.release = None;
             self.fit_solver();
             self.map_selected(ctx);
         }
@@ -638,13 +642,14 @@ impl App {
         self.answer_agent(ctx);
         self.answer_map();
         self.poll_runs(ctx);
+        self.poll_make(ctx);
     }
 
     pub fn logic(&mut self, ctx: &egui::Context, render: Option<RenderState>) {
         self.dropped(ctx);
         self.map.logic(ctx, render);
         self.poll(ctx);
-        if !self.running.is_empty() {
+        if !self.running.is_empty() || self.make.working() {
             // The elapsed time.
             ctx.request_repaint_after(Duration::from_millis(250));
             if ctx.input(|i| i.viewport().close_requested()) {
@@ -796,7 +801,11 @@ impl App {
 
     fn close_question(&mut self, ctx: &egui::Context) {
         egui::Modal::new(egui::Id::unique("close")).show(ctx, |ui| {
-            ui.label("Plans are still running. Closing the window stops them.");
+            ui.label(if self.make.working() {
+                "HEC-RAS is still working on a plan. Closing the window stops it, and plans that run."
+            } else {
+                "Plans are still running. Closing the window stops them."
+            });
             ui.horizontal(|ui| {
                 if ui.button("Keep running").clicked() {
                     self.confirm_close = false;
@@ -804,6 +813,7 @@ impl App {
                 if ui.button("Stop them and close").clicked() {
                     self.stop_all();
                     self.running.clear();
+                    self.make = make::Make::default();
                     self.confirm_close = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -824,7 +834,7 @@ impl App {
     fn top(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.horizontal_wrapped(|ui| {
             // A run belongs to the open project.
-            let idle = !self.busy() && self.opening.is_none();
+            let idle = !self.busy() && !self.make.working() && self.opening.is_none();
             if ui
                 .add_enabled(idle, egui::Button::new("Open project…"))
                 .clicked()
@@ -1364,7 +1374,11 @@ impl App {
         }
         if self.map.shown.is_none() {
             if self.map_job.is_none() {
-                ui.label("This plan has no HDF to draw: compute or preprocess it once in HEC-RAS.");
+                ui.label("This plan has no HDF to draw yet.");
+                if let Some(p) = self.plan().filter(|p| make::lacks_files(p)).cloned() {
+                    ui.label("HEC-RAS can create the files that hold its geometry and inputs.");
+                    self.make_box(ui, &p, ctx);
+                }
             }
             return;
         }

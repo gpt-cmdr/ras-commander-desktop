@@ -139,8 +139,12 @@ impl Project {
 
     /// Folder that holds every run this program makes for the project.
     pub fn runs_dir(&self) -> PathBuf {
-        self.dir().join("fast-unsteady-runs")
+        runs_dir(self.dir())
     }
+}
+
+fn runs_dir(project: &Path) -> PathBuf {
+    project.join("fast-unsteady-runs")
 }
 
 fn number(link: &SourceLink) -> String {
@@ -248,15 +252,29 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
     } else {
         None
     };
+    // HEC-RAS may also have worked on a copy of the project for this program.
+    let folder = plan.source.path.parent().unwrap_or(Path::new("."));
+    let made = crate::native::made(&runs_dir(folder), &plan.source.path);
+    let (made_pre_solve, made_results): (Vec<PathBuf>, Vec<PathBuf>) = made
+        .into_iter()
+        .partition(|p| p.to_string_lossy().ends_with(".tmp.hdf"));
     let native_results = (plan.results_hdf.availability == Availability::Present)
-        .then(|| plan.results_hdf.path.clone());
+        .then(|| plan.results_hdf.path.clone())
+        .into_iter()
+        .chain(made_results)
+        .max_by_key(|p| modified(p));
     let sources: Vec<&Path> = std::iter::once(plan.source.path.as_path())
         .chain(plan.geometry.as_ref().map(|g| g.path.as_path()))
         .chain(plan.flow.as_ref().map(|f| f.link.path.as_path()))
         .collect();
     let input = if kind == Some(FlowKind::Unsteady) {
         complete(
-            find_input(&plan.source.path, native_results.as_deref(), &sources),
+            find_input(
+                &plan.source.path,
+                made_pre_solve,
+                native_results.as_deref(),
+                &sources,
+            ),
             &plan.source.path,
             geometry,
         )
@@ -413,7 +431,7 @@ fn complete(mut input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
         geometry.and_then(|g| Some(g.with_extension(format!("x{}", digits(g)?)))),
     ];
     // Compared without case, as the engine does.
-    let present: Vec<PathBuf> = plan
+    let present: Vec<PathBuf> = path
         .parent()
         .and_then(|d| std::fs::read_dir(d).ok())
         .into_iter()
@@ -444,33 +462,36 @@ fn complete(mut input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
     let hdf = path.file_name().unwrap_or_default().to_string_lossy();
     Input::Missing {
         reason: format!(
-            "{hdf} is here, but the engine also needs {}, which HEC-RAS writes when it computes. \
-             Copy {} from the folder where the plan was computed, or compute the plan again in \
-             HEC-RAS",
+            "{hdf} is here, but the engine also needs {}, which HEC-RAS writes beside it when it \
+             computes",
             missing.join(" and "),
-            if missing.len() == 1 { "it" } else { "them" },
         ),
         hdf: Some(path.clone()),
     }
 }
 
 /// The newer of the pre-solve and completed HDFs, and the text files edited since it was written.
-fn find_input(plan: &Path, completed: Option<&Path>, sources: &[&Path]) -> Input {
+fn find_input(
+    plan: &Path,
+    mut pre_solve: Vec<PathBuf>,
+    completed: Option<&Path>,
+    sources: &[&Path],
+) -> Input {
     let mut name = plan.as_os_str().to_owned();
     name.push(".tmp.hdf");
-    let pre_solve = PathBuf::from(name);
-    let newest = [
-        modified(&pre_solve).map(|t| (t, pre_solve.as_path(), InputKind::PreSolve)),
-        completed.and_then(|p| Some((modified(p)?, p, InputKind::Completed))),
-    ]
-    .into_iter()
-    .flatten()
-    .max_by_key(|(t, ..)| *t);
+    pre_solve.push(PathBuf::from(name));
+    let pre_solve = pre_solve.iter().map(|p| (p.as_path(), InputKind::PreSolve));
+    let completed = completed.map(|p| (p, InputKind::Completed));
+    let newest = pre_solve
+        .chain(completed)
+        .filter_map(|(p, kind)| Some((modified(p)?, p, kind)))
+        .max_by_key(|(t, ..)| *t);
     let Some((written, path, kind)) = newest else {
         return Input::Missing {
-            reason: "no plan HDF: compute or preprocess this plan once in HEC-RAS (or RAS \
-                     Commander) so the engine has geometry tables and boundary conditions to read"
-                .into(),
+            reason:
+                "there is no plan HDF, which holds the geometry tables and boundary conditions the engine \
+                     reads"
+                    .into(),
             hdf: None,
         };
     };

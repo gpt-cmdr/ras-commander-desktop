@@ -17,9 +17,45 @@ const DESCRIBE: &str = r#"{"schema":"fast-unsteady-describe/v1","version":"9.9.9
 const OMITTED: &str =
     r#""omitted_outputs":{"entries":[{"output":"dss_file","reason":"no DSS file"}]}"#;
 
+/// Stands in for Python with RAS Commander and HEC-RAS: writes what they write for a plan, except for
+/// plan 05, which fails, and plan 06, which never ends.
+fn hec_ras(args: &[String]) {
+    let [project, _exe, task, plans @ ..] = args else {
+        panic!("{args:?}")
+    };
+    let folder = std::path::Path::new(project).parent().unwrap();
+    let write = |name: String, text: &str| std::fs::write(folder.join(name), text).unwrap();
+    for n in plans {
+        println!(r#"RAS-GUI {{"started": "{n}"}}"#);
+        match n.as_str() {
+            "05" => {
+                write(format!("M.p{n}.computeMsgs.txt"), "No boundary at A\n");
+                println!(r#"RAS-GUI {{"ended": "{n}", "error": "no files"}}"#);
+                continue;
+            }
+            "06" => std::thread::sleep(std::time::Duration::from_secs(60)),
+            _ => {}
+        }
+        let pre_solve = if task == "prepare" { ".tmp" } else { "" };
+        write(format!("M.p{n}{pre_solve}.hdf"), "ok");
+        write(
+            format!("M.b{n}"),
+            &format!("HEC-RAS 6.6\nProject Title, Plan Title and Plan ShortID\nS\nT\nid {n}\n"),
+        );
+        write(
+            "M.x02".into(),
+            &format!("HEC-RAS 6.6\nSection - Arrays Sizes\nid {n}\n1 2\n"),
+        );
+        println!(r#"RAS-GUI {{"ended": "{n}", "error": null}}"#);
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |a: &str| args.iter().any(|x| x == a);
+    if args[0].ends_with("run.py") {
+        return hec_ras(&args[1..]);
+    }
     if args[0] == "describe" {
         let exe = std::env::current_exe().unwrap();
         if exe

@@ -13,6 +13,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use ras_gui_core::layers::Layers;
 use ras_gui_core::mapper::{Mapper, Raster};
+use ras_gui_core::native::{Release, Tools};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -1219,4 +1220,126 @@ fn every_plan_of_a_project_runs_and_is_compared() {
         println!("{} {:?} {verdict} {:?}", r.plan, r.status, r.message);
         assert_eq!(r.status, Status::Written);
     }
+}
+
+/// An app whose HEC-RAS is the stand-in, with two more plans that were never computed.
+fn with_hec_ras(name: &str) -> (App, PathBuf) {
+    let (prj, engine) = small_project(name);
+    let dir = prj.parent().unwrap().to_owned();
+    let listed = std::fs::read_to_string(&prj).unwrap();
+    std::fs::write(&prj, listed + "Plan File=p05\nPlan File=p06\n").unwrap();
+    for n in ["05", "06"] {
+        let text = std::fs::read_to_string(dir.join("M.p04")).unwrap();
+        std::fs::write(dir.join(format!("M.p{n}")), text.replace("04", n)).unwrap();
+    }
+    let releases = ["6.4.1", "6.6", "7.0.2"].map(|name| Release {
+        name: name.into(),
+        exe: PathBuf::new(),
+    });
+    let mut app = App::new(Settings::default());
+    app.make.tools = Some(Job::Ready(Tools {
+        releases: releases.into(),
+        python: Some(engine.exe.clone()),
+    }));
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    (app, dir)
+}
+
+/// The names in a folder.
+fn names(dir: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(dir).unwrap().flatten();
+    let mut names: Vec<String> = entries
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Copies of the project that HEC-RAS worked on.
+fn copies() -> bool {
+    let parent = std::env::temp_dir();
+    let own = format!(".hec-ras-copy-of-M-{}-", std::process::id());
+    names(&parent).iter().any(|n| n.starts_with(&own))
+}
+
+#[test]
+fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("make");
+    let before = names(&dir);
+    let mut h = harness(app);
+    let ctx = egui::Context::default();
+    h.state_mut().select(3, &ctx);
+    h.run_steps(3);
+    h.get_by_label("Not prepared");
+    picture(&mut h, "not prepared");
+    // Offered beside the plan and on the empty map.
+    assert_eq!(h.get_all_by_label("Create them").count(), 2);
+    h.get_all_by_label("Create them").next().unwrap().click();
+    wait(&mut h, "files", |a| {
+        !a.make.working() && matches!(a.plan().unwrap().input, Input::Ready { .. })
+    });
+    wait(&mut h, "assessment", checked);
+    let app = h.state();
+    assert_eq!(app.plan().unwrap().number, "p04");
+    assert!(app.ticked.contains("p04"));
+    let Input::Ready { path, .. } = &app.plan().unwrap().input else {
+        unreachable!()
+    };
+    assert!(path.starts_with(dir.join("fast-unsteady-runs")));
+    let mut after = names(&dir);
+    after.retain(|n| n != "fast-unsteady-runs");
+    assert_eq!(after, before, "the project's own files stay as they are");
+    assert!(!copies());
+    press(&mut h, "Run plan");
+    wait(&mut h, "run", |a| !a.busy());
+    assert_eq!(h.state().runs[0].status, Status::Written);
+
+    // Computed in HEC-RAS, it has results to compare with.
+    assert!(h.state().plan().unwrap().native_results.is_none());
+    press(&mut h, "Run in HEC-RAS");
+    wait(&mut h, "HEC-RAS", |a| {
+        !a.make.working() && a.plan().unwrap().native_results.is_some()
+    });
+    h.run_steps(5);
+    picture(&mut h, "made");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn hec_ras_that_fails_says_why_and_can_be_stopped() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("make-fail");
+    let mut h = harness(app);
+    let ctx = egui::Context::default();
+    h.state_mut().select(4, &ctx);
+    h.run_steps(3);
+    press(&mut h, "Create the files of 3 plans");
+    wait(&mut h, "failure", |a| a.make.failed.contains_key("p05"));
+    let why = &h.state().make.failed["p05"];
+    assert!(
+        why.contains("no files") && why.contains("No boundary at A"),
+        "{why}"
+    );
+    // The one that never ends.
+    assert_eq!(h.state().make.stage("p06"), Some(true));
+    assert!(copies());
+    h.state_mut().select(5, &ctx);
+    h.run_steps(3);
+    picture(&mut h, "in HEC-RAS");
+    h.get_all_by_label("Stop HEC-RAS").next().unwrap().click();
+    wait(&mut h, "stop", |a| !a.make.working());
+    assert!(!copies());
+    let app = h.state();
+    assert!(
+        !app.make.failed.contains_key("p06"),
+        "stopping is not a failure"
+    );
+    let plans = &app.project.as_ref().unwrap().plans;
+    assert!(matches!(plans[3].input, Input::Ready { .. }));
+    assert!(matches!(plans[5].input, Input::Missing { .. }));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
