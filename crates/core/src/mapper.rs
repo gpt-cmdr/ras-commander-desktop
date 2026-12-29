@@ -670,6 +670,17 @@ mod tests {
     }
 
     #[test]
+    fn a_land_cover_without_its_classes_says_so() {
+        // A terrain's file has no classes either.
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../app/tests/data/ground.hdf");
+        let e = classification(Path::new(file), &HashMap::new()).unwrap_err();
+        assert!(
+            e.starts_with("ground.hdf has no table of its classes"),
+            "{e}"
+        );
+    }
+
+    #[test]
     fn the_whole_list_is_read_without_opening_its_files() {
         let dir = std::env::temp_dir().join(format!("ras-gui-mapper-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
