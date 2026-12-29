@@ -2,7 +2,21 @@
 
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let path = std::path::Path::new(args.first().ok_or("give a plan HDF")?);
+    let path = std::path::Path::new(args.first().ok_or("give a plan HDF or a project")?);
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("prj"))
+    {
+        for p in ras_gui_core::project::Project::open(path)?.plans {
+            let error = p.error.unwrap_or_default();
+            let done = p.native_results.is_some();
+            println!("{} 2D {:?} results {done} {error}", p.number, p.two_d);
+            for x in p.problems {
+                println!("    {}: {}", x.what, x.detail);
+            }
+        }
+        return Ok(());
+    }
     match ras_gui_core::results::summary(path) {
         Ok(s) => println!("{s:#?}"),
         Err(e) => println!("results: {e}"),
@@ -10,15 +24,8 @@ fn main() -> Result<(), String> {
     let layers = ras_gui_core::layers::read(path)?;
     println!("crs: {:?}\nnotes: {:?}", layers.crs, layers.notes);
     for l in &layers.layers {
-        let sample: String = l
-            .csv
-            .lines()
-            .nth(1)
-            .unwrap_or("")
-            .chars()
-            .take(160)
-            .collect();
-        println!("{} {:?} {} | {sample}", l.name, l.kind, l.features);
+        let sample: Vec<_> = l.columns.iter().map(|(name, _)| name).collect();
+        println!("{} {:?} {} | {sample:?}", l.name, l.kind, l.shapes.len());
     }
     if let Some(other) = args.get(1) {
         println!(

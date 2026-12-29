@@ -81,7 +81,8 @@ under `prepared`. The project's own file is not touched.
   files beside it. Compute or preprocess the plan once in HEC-RAS or RAS Commander first. This program does not run HEC-RAS or edit plans.
 - Which plans run is up to the engine; its `docs/known-gaps.md` lists what it refuses.
 - Engines before `describe` and `--progress` were added (2026-12-25) work, but show elapsed time only.
-- 2D flow areas over 250,000 cells are drawn as an outline.
+- Mesh cells and computation points are drawn once the map is close enough to tell them apart. The
+  layer list says **zoom in to see** until then.
 - The street map downloads tiles from openstreetmap.org, which shows that server the area on screen.
   **Street map** turns it off.
 - Terrain modifications are not drawn: the terrain is shown as it was before them.

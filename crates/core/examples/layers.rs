@@ -9,15 +9,8 @@ fn main() {
     match ras_gui_core::layers::read(&hdf) {
         Ok(l) => {
             for x in &l.layers {
-                let head: String = x
-                    .csv
-                    .lines()
-                    .nth(1)
-                    .unwrap_or("")
-                    .chars()
-                    .take(70)
-                    .collect();
-                println!("{:<32} {:>7} {:?} {head}", x.name, x.features, x.kind);
+                let head: Vec<_> = x.columns.iter().map(|(name, _)| name).collect();
+                println!("{:<32} {:>7} {:?} {head:?}", x.name, x.shapes.len(), x.kind);
             }
             println!("sources {:?}\nnotes {:?}", l.sources, l.notes);
         }

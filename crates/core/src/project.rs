@@ -1,7 +1,9 @@
 //! A HEC-RAS project as the GUI shows it.
 
+use crate::sources::{Problem, Reader};
 use ras_commander_fast_hdf::catalog::{
-    Availability, DeclaredDateTime, FlowKind, Plan, ProjectCatalog, ProjectUnits, SourceLink,
+    Availability, CatalogError, CatalogErrorKind, DeclaredDateTime, FlowKind, Plan, ProjectCatalog,
+    ProjectUnits, SourceDocument, SourceLink,
 };
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -66,6 +68,10 @@ pub struct PlanRow {
     pub geometry_hdf: Option<PathBuf>,
     /// Why the plan file could not be read.
     pub error: Option<String>,
+    /// Whether the geometry has a 2D flow area. `None` when its text cannot be read.
+    pub two_d: Option<bool>,
+    /// What the plan names and the project does not have.
+    pub problems: Vec<Problem>,
 }
 
 #[derive(Debug, Clone)]
@@ -81,14 +87,18 @@ impl Project {
     pub fn open(path: &Path) -> Result<Self, String> {
         let catalog = ProjectCatalog::open(path).map_err(|e| e.to_string())?;
         let current = catalog.current_plan.as_ref().map(|p| p.path.clone());
+        let mut reader = Reader::default();
         let plans = catalog
             .plans
             .iter()
             .map(|entry| {
                 let is_current = current.as_ref() == Some(&entry.link.path);
                 match &entry.plan {
-                    Ok(plan) => row(&entry.link, plan, is_current),
-                    Err(e) => broken_row(&entry.link, is_current, e.to_string()),
+                    Ok(plan) => row(&entry.link, plan, is_current, &mut reader),
+                    Err(e) => match without_blank_dates(e) {
+                        Some(plan) => row(&entry.link, &plan, is_current, &mut reader),
+                        None => broken_row(&entry.link, is_current, unreadable(e)),
+                    },
                 }
             })
             .collect();
@@ -135,6 +145,41 @@ fn number(link: &SourceLink) -> String {
         .unwrap_or_else(|| link.declared.clone())
 }
 
+/// A plan that could not be read, once more without the empty dates (`,,,`) HEC-RAS writes for a
+/// steady plan.
+fn without_blank_dates(e: &CatalogError) -> Option<Plan> {
+    if e.kind != CatalogErrorKind::Malformed {
+        return None;
+    }
+    let bytes = std::fs::read(&e.path).ok()?;
+    let blank = |line: &&[u8]| {
+        line.strip_prefix(b"Simulation Date=")
+            .is_some_and(|v| v.iter().all(|c| b", \r\n".contains(c)))
+    };
+    let kept: Vec<u8> = bytes
+        .split_inclusive(|c| *c == b'\n')
+        .filter(|l| !blank(l))
+        .flatten()
+        .copied()
+        .collect();
+    if kept.len() == bytes.len() {
+        return None;
+    }
+    Plan::from_document(SourceDocument::from_bytes(&e.path, kept).ok()?).ok()
+}
+
+/// Why a file could not be read. Published models can hold damaged files.
+fn unreadable(e: &CatalogError) -> String {
+    if e.kind == CatalogErrorKind::UnsupportedEncoding {
+        return format!(
+            "{} does not hold readable text. It is probably damaged, or encrypted. Get another \
+             copy of it.",
+            e.path.file_name().unwrap_or_default().display()
+        );
+    }
+    e.to_string()
+}
+
 fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
     PlanRow {
         number: number(link),
@@ -156,11 +201,32 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
         native_results: None,
         geometry_hdf: None,
         error: Some(error),
+        two_d: None,
+        problems: Vec::new(),
     }
 }
 
-fn row(link: &SourceLink, plan: &Plan, current: bool) -> PlanRow {
+fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> PlanRow {
     let kind = plan.flow.as_ref().map(|f| f.kind);
+    let geometry = plan.geometry.as_ref();
+    let flow = plan.flow.as_ref().map(|f| &f.link);
+    let mut problems: Vec<Problem> = [("Geometry file", geometry), ("Flow file", flow)]
+        .into_iter()
+        .filter_map(|(what, link)| {
+            let detail = match link {
+                None => "the plan names none".into(),
+                Some(l) if l.availability == Availability::Present => return None,
+                Some(l) => l.declared.clone(),
+            };
+            let what = what.into();
+            Some(Problem { what, detail })
+        })
+        .collect();
+    let geometry = geometry.map(|g| g.path.as_path());
+    if let (Some(FlowKind::Unsteady), Some(flow)) = (kind, flow) {
+        problems.extend(reader.problems(&flow.path, geometry));
+    }
+    let two_d = geometry.and_then(|g| reader.geometry(g)).map(|g| g.two_d);
     let native_results = (plan.results_hdf.availability == Availability::Present)
         .then(|| plan.results_hdf.path.clone());
     let sources: Vec<&Path> = std::iter::once(plan.source.path.as_path())
@@ -229,6 +295,8 @@ fn row(link: &SourceLink, plan: &Plan, current: bool) -> PlanRow {
             })
             .filter(|p| p.is_file()),
         error: None,
+        two_d,
+        problems,
     }
 }
 
@@ -354,6 +422,33 @@ fn find_input(plan: &Path, completed: Option<&Path>, sources: &[&Path]) -> Input
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_steady_plan_with_blank_dates_is_read_and_a_damaged_one_says_so() {
+        let dir = std::env::temp_dir().join(format!("ras-gui-dates-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, bytes: &[u8]| std::fs::write(dir.join(name), bytes).unwrap();
+        write(
+            "a.prj",
+            b"Proj Title=A\nCurrent Plan=p01\nEnglish Units\nGeom File=g01\nFlow File=f01\n\
+              Plan File=p01\nPlan File=p02\nPlan File=p03\n",
+        );
+        write("a.g01", b"Geom Title=G\n");
+        write("a.f01", b"Flow Title=F\n");
+        let plan = |date: &str| {
+            format!("Plan Title=T\r\nSimulation Date={date}\r\nGeom File=g01\r\nFlow File=f01\r\n")
+        };
+        write("a.p01", plan(",,,").as_bytes());
+        write("a.p02", plan("31ABC2007,2400,,").as_bytes());
+        write("a.p03", b"\xa6_\x00\xfd");
+        let plans = Project::open(&dir.join("a.prj")).unwrap().plans;
+        assert_eq!((plans[0].flow_kind, &plans[0].error), ("steady", &None));
+        assert_eq!(plans[0].two_d, Some(false));
+        assert!(plans[1].error.is_some(), "a wrong date is not a blank one");
+        let damaged = plans[2].error.as_deref().unwrap();
+        assert!(damaged.contains("damaged"), "{damaged}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn an_input_without_its_companion_files_is_not_offered() {

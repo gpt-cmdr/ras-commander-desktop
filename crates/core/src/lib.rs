@@ -18,6 +18,7 @@ pub mod mapper;
 pub mod mcp;
 pub mod project;
 pub mod results;
+pub mod sources;
 pub mod stage;
 
 /// Read budget for one metadata table.
