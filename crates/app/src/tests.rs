@@ -865,6 +865,68 @@ fn a_dropped_project_waits_for_the_plans_that_run() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn solvers_that_cannot_apply_are_off_and_missing_inputs_are_listed() {
+    let _window = one_window();
+    let (prj, engine) = small_project("fit");
+    let dir = prj.parent().unwrap().to_owned();
+    std::fs::write(
+        dir.join("M.u01"),
+        "Flow Title=Storm\nBoundary Location=R,A,1, , , , , \nFlow Hydrograph= 0 \n\
+         DSS File=in\\rain.dss\nDSS Path=//A/FLOW//1HOUR/R/\nUse DSS=True\n",
+    )
+    .unwrap();
+    // Only the second geometry has a 2D flow area.
+    std::fs::write(
+        dir.join("M.g02"),
+        "Geom Title=After\nStorage Area Is2D=-1\n",
+    )
+    .unwrap();
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    let why = |h: &Harness<'static, App>, s, numbers: &[&str]| {
+        let app = h.state();
+        let plans = &app.project.as_ref().unwrap().plans;
+        let plans = plans
+            .iter()
+            .filter(|p| numbers.contains(&p.number.as_str()));
+        app.unfit(s, plans)
+    };
+    assert_eq!(why(&h, Solver::Faer, &["p01", "p03"]), None);
+    assert!(why(&h, Solver::Mkl, &["p03"]).unwrap().contains("build"));
+    assert_eq!(why(&h, Solver::Amg, &["p03"]), None);
+    assert!(why(&h, Solver::Amg, &["p01"]).unwrap().contains("2D"));
+    let mixed = why(&h, Solver::Amg, &["p01", "p03"]).unwrap();
+    assert!(mixed.contains("1 of these 2"), "{mixed}");
+    assert!(
+        why(&h, Solver::GpuAmg, &["p03"])
+            .unwrap()
+            .contains("no plugin")
+    );
+    // The selected plan is 1D, so only the general solver is offered for it.
+    assert_eq!(h.state().able(), [Solver::Faer]);
+    assert_eq!(h.state().solver, Solver::Faer);
+    h.get_by_label("Missing from this project");
+    h.get_by_label("in\\rain.dss");
+    press(&mut h, "Solvers");
+    h.run_steps(20);
+    picture(&mut h, "fit");
+
+    // A 2D solver chosen for a 2D plan is not kept for a 1D one.
+    let ctx = egui::Context::default();
+    h.state_mut().select(2, &ctx);
+    h.state_mut().solver = Solver::Amg;
+    h.state_mut().fit_solver();
+    assert_eq!(h.state().solver, Solver::Amg);
+    h.state_mut().select(0, &ctx);
+    assert_eq!(h.state().solver, Solver::Faer);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A project of three plans, two of one geometry, for the stand-in engine of the core tests.
 fn small_project(name: &str) -> (PathBuf, Engine) {
     let exe = std::env::current_exe().unwrap();

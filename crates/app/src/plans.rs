@@ -321,9 +321,18 @@ impl App {
             };
         }
         match &p.input {
+            Input::Ready { .. } if !p.problems.is_empty() => state(
+                "Ready, inputs missing",
+                warn(ui),
+                format!("Not run with this engine yet.\n{}", problems(p)),
+            ),
             Input::Ready { .. } => state("Ready", quiet, "Not run with this engine yet.".into()),
             Input::Missing { reason, .. } if p.flow_kind == "unsteady" => {
-                state("Not prepared", warn(ui), format!("Missing: {reason}."))
+                let mut hint = format!("Missing: {reason}.");
+                if !p.problems.is_empty() {
+                    hint = format!("{hint}\n{}", problems(p));
+                }
+                state("Not prepared", warn(ui), hint)
             }
             Input::Missing { reason, .. } => {
                 let kind = match p.flow_kind {
@@ -500,18 +509,29 @@ impl App {
             .iter()
             .filter(|p| matches!(p.input, Input::Ready { .. }))
             .collect();
-        let n = ready
+        let ticked: Vec<&PlanRow> = ready
             .iter()
+            .copied()
             .filter(|p| self.ticked.contains(&p.number))
-            .count();
+            .collect();
+        let n = ticked.len();
+        let unfit = self.unfit(self.solver, ticked.iter().copied());
         ui.horizontal_wrapped(|ui| {
-            let can =
-                n > 0 && !self.busy() && self.opening.is_none() && self.description().is_some();
+            let can = n > 0
+                && unfit.is_none()
+                && !self.busy()
+                && self.opening.is_none()
+                && self.description().is_some();
             let text = match n {
                 0 => "Run ticked plans".into(),
                 n => format!("Run {}", count(n, "ticked plan")),
             };
-            if ui.add_enabled(can, primary(&text)).clicked() {
+            let run = ui.add_enabled(can, primary(&text));
+            let run = match &unfit {
+                Some(why) => run.on_disabled_hover_text(why),
+                None => run,
+            };
+            if run.clicked() {
                 self.run_ticked(ctx);
             }
             if ui.button("All").clicked() {
@@ -522,17 +542,23 @@ impl App {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            let about = self.description().cloned();
+            // What the choice is for: the ticked plans, or the selected one.
+            let plans: Vec<&PlanRow> = if ticked.is_empty() {
+                self.plan().into_iter().collect()
+            } else {
+                ticked.clone()
+            };
+            let choices = Solver::ALL.map(|s| (s, self.unfit(s, plans.iter().copied())));
             egui::ComboBox::from_id_salt("solver")
                 .width(80.0)
                 .selected_text(self.solver.flag())
                 .show_ui(ui, |ui| {
-                    for s in Solver::ALL {
-                        let built = about.as_ref().and_then(|d| d.solver(s).in_build);
-                        if built != Some(false) {
+                    for (s, why) in choices {
+                        ui.add_enabled_ui(why.is_none(), |ui| {
                             ui.selectable_value(&mut self.solver, s, s.flag())
-                                .on_hover_text(s.label());
-                        }
+                                .on_hover_text(s.label())
+                                .on_disabled_hover_text(why.unwrap_or_default());
+                        });
                     }
                 })
                 .response
@@ -576,6 +602,7 @@ impl App {
                 if self.input().is_some() {
                     self.run_controls(ui, ctx);
                 }
+                missing_inputs(ui, &p);
                 if let Input::Ready { newer_sources, .. } = &p.input
                     && !newer_sources.is_empty()
                 {
@@ -680,6 +707,38 @@ impl App {
             }
         });
     }
+}
+
+fn problems(p: &PlanRow) -> String {
+    let all = p.problems.iter();
+    let all: Vec<String> = all.map(|x| format!("{}: {}", x.what, x.detail)).collect();
+    all.join("\n")
+}
+
+/// What the plan's files name and the project does not have.
+fn missing_inputs(ui: &mut Ui, p: &PlanRow) {
+    if p.problems.is_empty() {
+        return;
+    }
+    ui.add_space(4.0);
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(
+            RichText::new("Missing from this project")
+                .strong()
+                .color(warn(ui)),
+        );
+        for x in &p.problems {
+            ui.label(format!("{}:", x.what));
+            ui.indent(&x.what, |ui| ui.monospace(&x.detail));
+        }
+        ui.small(if matches!(p.input, Input::Ready { .. }) {
+            "The engine reads the input HEC-RAS already prepared, so it can still run this plan. \
+             HEC-RAS needs these to prepare or compute it again."
+        } else {
+            "HEC-RAS needs these to prepare or compute this plan."
+        });
+    });
 }
 
 fn plan_files(ui: &mut Ui, p: &PlanRow) {

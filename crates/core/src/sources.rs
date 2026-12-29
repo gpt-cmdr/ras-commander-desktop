@@ -1,0 +1,316 @@
+//! What a plan names and does not have: files, and boundary conditions without data.
+//!
+//! Only what the text files state is checked, and only forms this program knows. Whether a DSS file
+//! holds the record a boundary names is not checked.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// Something a plan needs that is not there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    /// What needs it, such as `DSS file for 12 boundary conditions`.
+    pub what: String,
+    /// The file as the project names it, or what is wrong.
+    pub detail: String,
+}
+
+/// What a geometry's text says that plans need to know.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Geometry {
+    pub two_d: bool,
+    /// Area and name of each 2D boundary condition line.
+    lines: Vec<(String, String)>,
+}
+
+/// What an unsteady flow file says about its boundaries.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Flow {
+    /// The name of every boundary, for messages, with its area and line.
+    places: HashSet<(String, String)>,
+    without_data: Vec<String>,
+    /// DSS files and how many boundaries read each.
+    dss: BTreeMap<String, usize>,
+    /// Boundaries set to read DSS that name no file or no record.
+    unnamed_dss: Vec<String>,
+    /// Other files: what for, and the name.
+    files: Vec<(String, String)>,
+}
+
+/// Reads each file once: many plans share a geometry.
+#[derive(Default)]
+pub struct Reader {
+    geometries: HashMap<PathBuf, Option<Geometry>>,
+}
+
+impl Reader {
+    /// `None` when the text cannot be read.
+    pub fn geometry(&mut self, path: &Path) -> Option<&Geometry> {
+        self.geometries
+            .entry(path.to_owned())
+            .or_insert_with(|| Some(geometry(&text(path)?)))
+            .as_ref()
+    }
+
+    /// What an unsteady plan's flow file asks for and the project does not have.
+    pub fn problems(&mut self, flow: &Path, geometry: Option<&Path>) -> Vec<Problem> {
+        let Some(text) = text(flow) else {
+            return Vec::new();
+        };
+        let lines = geometry
+            .and_then(|g| self.geometry(g))
+            .map(|g| g.lines.clone())
+            .unwrap_or_default();
+        let flow_file = parse(&text);
+        let root = flow.parent().unwrap_or(Path::new("."));
+        problems(&flow_file, &lines, |name| exists(root, name))
+    }
+}
+
+fn problems(
+    flow: &Flow,
+    lines: &[(String, String)],
+    exists: impl Fn(&str) -> bool,
+) -> Vec<Problem> {
+    let mut found = Vec::new();
+    for (file, n) in &flow.dss {
+        if !exists(file) {
+            let s = if *n == 1 { "" } else { "s" };
+            found.push(Problem {
+                what: format!("DSS file for {n} boundary condition{s}"),
+                detail: file.clone(),
+            });
+        }
+    }
+    for (what, file) in &flow.files {
+        if !exists(file) {
+            found.push(Problem {
+                what: what.clone(),
+                detail: file.clone(),
+            });
+        }
+    }
+    let mut listed = |what: &str, names: Vec<String>| {
+        if !names.is_empty() {
+            found.push(Problem {
+                what: what.into(),
+                detail: names.join("; "),
+            });
+        }
+    };
+    listed("Boundary condition without data", flow.without_data.clone());
+    listed(
+        "Boundary condition that reads DSS but names no record",
+        flow.unnamed_dss.clone(),
+    );
+    let missing = lines.iter().filter(|l| !flow.places.contains(l));
+    listed(
+        "2D boundary line without a boundary condition",
+        missing
+            .map(|(area, name)| format!("{area}, {name}"))
+            .collect(),
+    );
+    found
+}
+
+fn text(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Whether a file is there, named as HEC-RAS on Windows names it.
+fn exists(root: &Path, name: &str) -> bool {
+    let name = name.trim().replace('\\', std::path::MAIN_SEPARATOR_STR);
+    root.join(name).is_file()
+}
+
+fn geometry(text: &str) -> Geometry {
+    let mut out = Geometry::default();
+    let mut area = String::new();
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("Storage Area Is2D=") {
+            out.two_d |= v.trim() == "-1";
+        } else if let Some(v) = line.strip_prefix("BC Line Name=") {
+            area.clear();
+            out.lines.push((String::new(), v.trim().into()));
+        } else if let Some(v) = line.strip_prefix("BC Line Storage Area=")
+            && let Some(last) = out.lines.last_mut()
+        {
+            area.push_str(v.trim());
+            last.0.clone_from(&area);
+        }
+    }
+    out
+}
+
+/// One `Boundary Location` with what follows it.
+#[derive(Default)]
+struct Boundary {
+    name: String,
+    /// `Flow Hydrograph= 0` and the like, with nothing else that gives data.
+    empty: bool,
+    /// Data of a kind that needs no hydrograph, or a hydrograph with values.
+    data: bool,
+    uses_dss: bool,
+    file: String,
+    record: String,
+}
+
+impl Boundary {
+    fn end(self, flow: &mut Flow) {
+        if self.uses_dss {
+            if self.file.is_empty() || self.record.is_empty() {
+                flow.unnamed_dss.push(self.name);
+            } else {
+                *flow.dss.entry(self.file).or_default() += 1;
+            }
+        } else if self.empty && !self.data {
+            flow.without_data.push(self.name);
+        }
+    }
+}
+
+fn parse(text: &str) -> Flow {
+    let mut flow = Flow::default();
+    let mut now: Option<Boundary> = None;
+    let (mut restart, mut restart_file) = (false, String::new());
+    // Gridded weather: the variable, then its settings.
+    let mut weather: BTreeMap<String, HashMap<String, String>> = BTreeMap::new();
+    let mut precipitation = false;
+    for line in text.lines() {
+        // The values under a hydrograph hold no `=`.
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if key == "Boundary Location" {
+            if let Some(b) = now.take() {
+                b.end(&mut flow);
+            }
+            let parts: Vec<&str> = value.split(',').map(str::trim).collect();
+            let part = |i: usize| (*parts.get(i).unwrap_or(&"")).to_owned();
+            flow.places.insert((part(5), part(7)));
+            let named: Vec<&str> = parts.iter().copied().filter(|p| !p.is_empty()).collect();
+            now = Some(Boundary {
+                name: named.join(", "),
+                ..Boundary::default()
+            });
+            continue;
+        }
+        if let Some(b) = &mut now {
+            match key {
+                "Use DSS" => b.uses_dss = value.eq_ignore_ascii_case("true"),
+                "DSS File" => b.file = value.into(),
+                "DSS Path" => b.record = value.into(),
+                "Friction Slope" | "Rating Curve" => b.data = true,
+                _ if key.ends_with("Hydrograph") => match value.parse::<usize>() {
+                    Ok(0) => b.empty = true,
+                    _ => b.data = true,
+                },
+                _ => {}
+            }
+        }
+        match key {
+            "Use Restart" => restart = value.parse::<i32>().is_ok_and(|v| v != 0),
+            "Restart Filename" => restart_file = value.into(),
+            "Precipitation Mode" => precipitation = value.eq_ignore_ascii_case("enable"),
+            "Met BC" => {
+                if let Some((variable, setting)) = value.split_once('|')
+                    && let Some((name, v)) = setting.split_once('=')
+                {
+                    let settings = weather.entry(variable.into()).or_default();
+                    settings.insert(name.trim().into(), v.trim().into());
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(b) = now {
+        b.end(&mut flow);
+    }
+    if restart {
+        flow.files.push(("Restart file".into(), restart_file));
+    }
+    for (variable, settings) in weather {
+        let is = |name: &str, value: &str| {
+            settings
+                .get(name)
+                .is_some_and(|v| v.eq_ignore_ascii_case(value))
+        };
+        let on = variable != "Precipitation" || precipitation;
+        if on && is("Mode", "Gridded") {
+            let source = settings.get("Gridded Source").map_or("DSS", String::as_str);
+            if let Some(file) = settings.get(&format!("Gridded {source} Filename"))
+                && !file.is_empty()
+            {
+                let what = format!("Gridded {} file", variable.to_lowercase());
+                flow.files.push((what, file.clone()));
+            }
+        }
+    }
+    flow
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GEOMETRY: &str = "Geom Title=G\nStorage Area Is2D=0\nStorage Area Is2D=-1\n\
+        BC Line Name=Inflow   \nBC Line Storage Area=Area 1  \nBC Line Name=Outflow\n\
+        BC Line Storage Area=Area 1\n";
+
+    const FLOW: &str = "Flow Title=F\nUse Restart=-1 \nRestart Filename=old.rst\n\
+        Boundary Location=Big River,Upper,10,  ,  ,  ,  ,  \nFlow Hydrograph= 0 \n\
+        DSS File=.\\in\\a.dss\nDSS Path=//A/FLOW//1HOUR/R/\nUse DSS=True\n\
+        Boundary Location=Big River,Lower,1, , , , , \nFriction Slope=0.001\n\
+        Boundary Location= , , , , ,Area 1 , ,Inflow \nFlow Hydrograph= 2 \n  1  2\nUse DSS=False\n\
+        Boundary Location=Small Creek,All,5, , , , , \nLateral Inflow Hydrograph= 0 \nUse DSS=False\n\
+        Boundary Location=Small Creek,All,4, , , , , \nFlow Hydrograph= 0 \nDSS File=.\\in\\a.dss\n\
+        DSS Path=\nUse DSS=True\nPrecipitation Mode=Enable\n\
+        Met BC=Precipitation|Mode=Gridded\nMet BC=Precipitation|Gridded Source=DSS\n\
+        Met BC=Precipitation|Gridded DSS Filename=rain.dss\n\
+        Met BC=Wind|Gridded DSS Filename=wind.dss\n";
+
+    #[test]
+    fn what_a_plan_names_and_does_not_have_is_found() {
+        let g = geometry(GEOMETRY);
+        assert!(g.two_d);
+        let found = |have: &[&str]| -> Vec<(String, String)> {
+            let all = problems(&parse(FLOW), &g.lines, |f| have.contains(&f));
+            all.into_iter().map(|p| (p.what, p.detail)).collect()
+        };
+        let text = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        let always = [
+            text("Boundary condition without data", "Small Creek, All, 5"),
+            text(
+                "Boundary condition that reads DSS but names no record",
+                "Small Creek, All, 4",
+            ),
+            text(
+                "2D boundary line without a boundary condition",
+                "Area 1, Outflow",
+            ),
+        ];
+        assert_eq!(found(&["old.rst", ".\\in\\a.dss", "rain.dss"]), always);
+        let missing = found(&[]);
+        assert_eq!(
+            missing[..3],
+            [
+                text("DSS file for 1 boundary condition", ".\\in\\a.dss"),
+                text("Restart file", "old.rst"),
+                text("Gridded precipitation file", "rain.dss"),
+            ]
+        );
+        assert_eq!(missing[3..], always);
+        assert!(!geometry("Storage Area Is2D=0\n").two_d);
+    }
+
+    #[test]
+    fn a_plan_with_everything_has_no_problems() {
+        let flow = "Use Restart= 0 \nRestart Filename=gone.rst\n\
+            Boundary Location=R,A,1, , , , , \nFlow Hydrograph= 1 \n 5\n\
+            Precipitation Mode=Disable\nMet BC=Precipitation|Mode=Gridded\n\
+            Met BC=Precipitation|Gridded DSS Filename=gone.dss\n";
+        assert_eq!(problems(&parse(flow), &[], |_| false), []);
+    }
+}

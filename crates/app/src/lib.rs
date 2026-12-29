@@ -217,7 +217,11 @@ impl App {
                 // Match the input name, not the parent directory (projects can move).
                 runs.retain(|r| belongs_to(&p, r));
                 self.crs.clear();
-                self.selected = p.plans.iter().position(|r| r.current).unwrap_or(0);
+                // One that cannot be read has nothing to show.
+                let readable = |r: &PlanRow| r.error.is_none();
+                let first = || p.plans.iter().position(readable);
+                let current = p.plans.iter().position(|r| r.current && readable(r));
+                self.selected = current.or_else(first).unwrap_or(0);
                 let same = self.project.as_ref().is_some_and(|old| old.path == p.path);
                 let ready = |r: &&PlanRow| matches!(r.input, Input::Ready { .. });
                 let runnable = p.plans.iter().filter(ready);
@@ -238,6 +242,7 @@ impl App {
                 self.runs = runs;
                 self.settings.last_project = Some(p.path.clone());
                 self.project = Some(p);
+                self.fit_solver();
                 self.checks.clear();
                 self.allowed.clear();
                 self.agent.ask = None;
@@ -269,6 +274,7 @@ impl App {
         if i != self.selected {
             self.selected = i;
             self.viewed = None;
+            self.fit_solver();
             self.map_selected(ctx);
         }
         self.check_selected(ctx);
@@ -374,9 +380,49 @@ impl App {
         }
         let answers = self.key().and_then(|k| self.answers(&k));
         let able = answers.into_iter().flatten();
-        able.filter(|(_, a)| a.as_ref().is_ok_and(|a| a.supported))
+        able.filter(|(s, _)| self.unfit(*s, self.plan()).is_none())
+            .filter(|(_, a)| a.as_ref().is_ok_and(|a| a.supported))
             .map(|(s, _)| *s)
             .collect()
+    }
+
+    /// Why a solver cannot be used for these plans, known without asking the engine about them.
+    fn unfit<'a>(
+        &self,
+        solver: Solver,
+        plans: impl IntoIterator<Item = &'a PlanRow>,
+    ) -> Option<String> {
+        let about = self.description()?;
+        let info = about.solver(solver);
+        if info.in_build == Some(false) {
+            return Some("Not in this engine build".into());
+        }
+        if info.two_d_only {
+            let (mut all, mut without) = (0, 0);
+            for p in plans {
+                all += 1;
+                without += usize::from(p.two_d == Some(false));
+            }
+            if without > 0 {
+                return Some(if without == all {
+                    "Only for 2D flow areas".into()
+                } else {
+                    format!("Only for 2D flow areas, which {without} of these {all} plans lack")
+                });
+            }
+        }
+        let problem = about.gpu_plugin_problem.as_ref();
+        let problem = problem.filter(|_| info.needs_gpu_plugin)?;
+        Some(format!("The CUDA plugin does not load: {problem}"))
+    }
+
+    /// Goes back to the engine's default when the chosen solver cannot run the selected plan.
+    fn fit_solver(&mut self) {
+        if self.unfit(self.solver, self.plan()).is_some()
+            && let Some(solver) = self.description().and_then(Description::default_solver)
+        {
+            self.solver = solver;
+        }
     }
 
     fn one_solver_only(&self) -> bool {
@@ -503,6 +549,7 @@ impl App {
                 if let Some(solver) = self.description().and_then(Description::default_solver) {
                     self.solver = solver;
                 }
+                self.fit_solver();
                 self.check_selected(ctx);
                 if let Some(key) = self.agent.ask.as_ref().map(|a| a.key.clone()) {
                     self.check(key, ctx);
@@ -911,7 +958,12 @@ impl App {
                         let info = about.as_ref().map(|d| d.solver(s)).unwrap_or_default();
                         let name = format!("{} ({})", s.label(), s.flag());
                         let label = if compact { s.flag() } else { name.as_str() };
-                        ui.radio_value(&mut solver, s, label).on_hover_text(&name);
+                        let unfit = self.unfit(s, self.plan());
+                        ui.add_enabled_ui(unfit.is_none(), |ui| {
+                            ui.radio_value(&mut solver, s, label)
+                                .on_hover_text(&name)
+                                .on_disabled_hover_text(unfit.as_deref().unwrap_or_default());
+                        });
                         let mut notes = Vec::new();
                         if info.default {
                             notes.push("engine default");
@@ -923,8 +975,8 @@ impl App {
                             notes.push("experimental");
                         }
                         ui.label(notes.join(", "));
-                        if info.in_build == Some(false) {
-                            ui.label("Not in this engine build");
+                        if let Some(why) = unfit {
+                            ui.weak(why);
                         } else {
                             match self.answer(&key, s) {
                                 None => {
