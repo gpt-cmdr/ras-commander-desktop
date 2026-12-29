@@ -1560,6 +1560,45 @@ fn a_plan_with_new_files_is_looked_at_again_before_it_runs() {
 }
 
 #[test]
+fn a_run_an_agent_waits_for_is_looked_at_again_when_the_plan_has_new_files() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("agent-again");
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    let plan = h.state().selected;
+    h.state_mut().agent.ask = Some(super::agent::Ask {
+        plan,
+        solver: Solver::Faer,
+        threads: 1,
+        key: h.state().key().unwrap(),
+    });
+    h.run_steps(2);
+    h.get_by_label("The engine can run this plan.");
+
+    // HEC-RAS finishes with the plan while the question is open.
+    let new = dir.join("M.p02.new.hdf");
+    std::fs::write(&new, "refuse").unwrap();
+    let row = &mut h.state_mut().project.as_mut().unwrap().plans[plan];
+    let Input::Ready { path, .. } = &mut row.input else {
+        panic!("{:?}", row.input)
+    };
+    path.clone_from(&new);
+    h.run_steps(2);
+    let ask = h.state().agent.ask.as_ref().unwrap();
+    assert_eq!(ask.key.input, new);
+    wait(&mut h, "answer", |a| {
+        let ask = a.agent.ask.as_ref().unwrap();
+        a.answer(&ask.key, ask.solver).is_some()
+    });
+    h.run_steps(2);
+    h.get_by_label("The engine refuses this plan:");
+    press(&mut h, "Allow this run");
+    assert!(!h.state().busy() && h.state().agent.ask.is_some());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_hec_ras_failure_shows_until_the_engine_runs_the_plan() {
     let _window = one_window();
     let (mut app, dir) = with_hec_ras("failure-stays");

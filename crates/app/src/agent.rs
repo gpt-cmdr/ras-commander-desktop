@@ -419,8 +419,24 @@ impl App {
         let _ = reply.send(answer);
     }
 
+    /// Has the plan of a waiting run looked at again when HEC-RAS has made new files for it.
+    fn look_again_for_agent(&mut self, ctx: &egui::Context) {
+        let Some(ask) = &mut self.agent.ask else {
+            return;
+        };
+        let mut plans = self.project.iter().flat_map(|p| &p.plans);
+        if let Some(Input::Ready { path, .. }) = plans.nth(ask.plan).map(|p| &p.input)
+            && *path != ask.key.input
+        {
+            ask.key.input.clone_from(path);
+            let key = ask.key.clone();
+            self.check(key, ctx);
+        }
+    }
+
     /// Asks the user about a run the agent wants.
     pub(super) fn approval(&mut self, ctx: &egui::Context) {
+        self.look_again_for_agent(ctx);
         let Some(ask) = &self.agent.ask else { return };
         let plans = self.project.iter().flat_map(|p| &p.plans);
         let plan = plans
