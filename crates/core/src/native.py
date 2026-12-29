@@ -14,15 +14,17 @@ import psutil
 from ras_commander import RasCmdr, RasPreprocess, RasPrj, init_ras_project
 
 
-def written(folder, stem, plan):
-    """The sizes and times of what the solver reads, or None until all of it is there."""
-    text = (folder / f"{stem}.p{plan}").read_text(errors="replace")
+def solver_files(project, plan):
+    """What the solver reads for a plan: the HDF, which it goes on writing to, and two it only reads."""
+    text = project.with_suffix(f".p{plan}").read_text(errors="replace")
     geometry = next(l[11:].strip() for l in text.splitlines() if l.startswith("Geom File=g"))
-    inputs = [folder / f"{stem}.b{plan}", folder / f"{stem}.x{geometry}"]
-    # The solver goes on writing to this one, so it does not come to rest.
-    hdf = folder / f"{stem}.p{plan}.tmp.hdf"
+    return [project.with_suffix(f".{e}") for e in (f"p{plan}.tmp.hdf", f"b{plan}", f"x{geometry}")]
+
+
+def written(files):
+    """The sizes and times of the files that come to rest, or None until all are there."""
     try:
-        about = [p.stat() for p in [hdf, *inputs]]
+        about = [p.stat() for p in files]
     except OSError:
         return None
     if not all(a.st_size for a in about):
@@ -30,7 +32,7 @@ def written(folder, stem, plan):
     return [(a.st_size, a.st_mtime_ns) for a in about[1:]]
 
 
-def end_at_solver(done, project, plan):
+def end_at_solver(done, files):
     """Ends HEC-RAS once it has started its solver, what the solver reads is there and at rest, and
     HEC-RAS's own writer (RasProcess) has ended. RAS Commander waits for a line in the solver's log,
     which some plans write only at the end of the solve."""
@@ -43,7 +45,7 @@ def end_at_solver(done, project, plan):
             continue
         solving = any(n.startswith("rasunsteady") for n in names)
         writing = any(n.startswith("rasprocess") for n in names)
-        now = written(project.parent, project.stem, plan) if solving and not writing else None
+        now = written(files) if solving and not writing else None
         if now is None or now != before:
             before, since = now, time.monotonic()
         elif time.monotonic() - since >= 1:
@@ -65,7 +67,8 @@ for plan in plans:
     try:
         if task == "prepare":
             done = threading.Event()
-            threading.Thread(target=end_at_solver, args=(done, Path(project), plan), daemon=True).start()
+            files = solver_files(Path(project), plan)
+            threading.Thread(target=end_at_solver, args=(done, files), daemon=True).start()
             try:
                 # Waiting is for the caller to end.
                 result = RasPreprocess.preprocess_plan(
