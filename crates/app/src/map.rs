@@ -1,20 +1,19 @@
 //! The RustGIS map, embedded: RustGIS holds the layers and draws them, and this program only gives
-//! it data through its commands.
+//! it data and says what shows.
 
-use crate::{Job, rasters};
+use crate::legend::{self, Ramp};
+use crate::tree::{self, Drawn, Files, Row};
+use crate::{Job, shapes};
 use eframe::{egui, egui_wgpu};
-use ras_gui_core::layers::{Column, Layer, LayerKind, Layers};
-use ras_gui_core::mapper::{Mapper, Raster, Style};
-use rustgis_engine::cmd::layer::add_dataset;
+use ras_gui_core::layers::{self, Layers};
+use ras_gui_core::mapper::{Colors, Mapper, What};
 use rustgis_engine::data::raster::Crs;
-use rustgis_engine::data::{Dataset, Feature, Field, FieldType, Geometry, GeometryType, value};
-use rustgis_engine::geom::Coord;
-use rustgis_engine::map::{RasterRenderer, Renderer, Rgba};
+use rustgis_engine::geom::Extent;
 use rustgis_engine::{Project, Session};
 use rustgis_ui_egui::RustGisApp;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const STREETS: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 /// RustGIS's name for a drawing in its own coordinates.
@@ -25,57 +24,72 @@ const STREETS_NAME: &str = "OpenStreetMap";
 /// Colour, lower bound and upper bound.
 pub type DepthClass = (egui::Color32, f64, f64);
 
-/// A layer of lines, regions, points or cells.
-pub struct Vector {
-    pub name: String,
-    pub on: bool,
-    /// The colour of its lines or points, when it has only one.
-    pub color: Option<egui::Color32>,
-    /// RustGIS's layer, once it is on the map.
-    id: Option<Value>,
+/// Where a map's layers are, and what they are measured in.
+#[derive(Clone, Default)]
+pub struct Place {
+    pub crs: String,
+    /// The model's length unit.
+    pub unit: String,
+    /// Whether the layers have a real position. Without one they are a drawing.
+    pub placed: bool,
 }
 
-/// A terrain or classification layer. Its pixels are read when it is first turned on.
-pub struct Picture {
-    pub raster: Raster,
-    /// Whether the geometry on the map was made with it.
-    pub used: bool,
-    pub on: bool,
-    pub problem: Option<String>,
-    pub notes: Vec<String>,
-    /// RustGIS's layers, the one on top first.
-    ids: Vec<u32>,
-    job: Option<Job<Result<rasters::Drawn, String>>>,
-}
-
-impl Picture {
-    pub fn busy(&self) -> bool {
-        self.job.is_some()
+impl Place {
+    pub fn system(&self) -> Result<Crs, String> {
+        if self.placed {
+            Crs::parse(&self.crs)
+        } else {
+            Ok(Crs::Engineering)
+        }
     }
+}
+
+/// What the user has chosen for a layer.
+#[derive(Clone, Default)]
+struct Choice {
+    on: Option<bool>,
+    open: Option<bool>,
+    transparency: Option<u8>,
+}
+
+/// Where a layer moves among those beside it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    Top,
+    Up,
+    Down,
+    Bottom,
 }
 
 pub struct Map {
     gis: RustGisApp,
-    pub vectors: Vec<Vector>,
-    pub pictures: Vec<Picture>,
-    /// What the user has turned on or off, kept when other results are shown.
-    chosen: HashMap<String, bool>,
-    /// The model's coordinate system and length unit.
-    crs: String,
-    unit: String,
-    /// West, south, east and north of the model, without its rasters.
-    model: [f64; 4],
+    /// The list of layers.
+    pub rows: Vec<Row>,
+    /// Kept when other results are shown, by [`Row::key`]. A choice for a layer that every
+    /// geometry or plan has is kept by the end of its key too, for those not looked at yet.
+    kept: HashMap<String, Choice>,
+    /// The order the user gave the rows below a row, by its key.
+    order: HashMap<String, Vec<String>>,
+    place: Place,
+    /// What the file on the map covers. A terrain can reach far beyond it.
+    model: Extent,
     /// The file whose layers are shown.
     pub shown: Option<PathBuf>,
+    /// The key of its row.
+    main: Option<String>,
     pub notes: Vec<String>,
     /// Whether the street map is wanted. It is drawn when the layers have a real position.
     pub streets: bool,
     /// Whether the layers have a real position.
     pub placed: bool,
+    /// The colours of [`layers::MAPS`].
+    pub ramps: [Ramp; 3],
+    /// Whether the user wants to see what the colours mean.
+    pub legend: bool,
+    /// The row that is being read. One at a time: each can fill much memory.
+    reading: Option<(String, Job<Result<Drawn, String>>)>,
     /// Frames left before the layers are put on the map ([`Map::land`]).
     fit: u8,
-    /// The layers for `vectors`, until they are on the map.
-    waiting: Vec<rustgis_engine::map::Layer>,
     /// Maps that were replaced ([`Map::free`]).
     old: Vec<Project>,
 }
@@ -100,55 +114,35 @@ impl Default for Map {
     fn default() -> Self {
         Self {
             gis: new_gis(),
-            vectors: Vec::new(),
-            pictures: Vec::new(),
-            chosen: HashMap::new(),
-            crs: String::new(),
-            unit: String::new(),
-            model: [0.0; 4],
+            rows: Vec::new(),
+            kept: HashMap::new(),
+            order: HashMap::new(),
+            place: Place::default(),
+            model: Extent::EMPTY,
             shown: None,
+            main: None,
             notes: Vec::new(),
             streets: true,
             placed: false,
+            ramps: Ramp::defaults(false),
+            legend: true,
+            reading: None,
             fit: 0,
-            waiting: Vec::new(),
             old: Vec::new(),
         }
     }
 }
 
-/// The last part of a path as HEC-RAS writes it, without case.
-fn file_name(path: &str) -> String {
-    let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
-    name.to_lowercase()
-}
-
-/// Layers can share a name, so the file tells them apart.
-fn picture_key(r: &Raster) -> String {
-    format!("{} | {}", r.name, r.path.display())
-}
-
-const MESH_COLOR: &str = "#374151";
-
-fn single_color(name: &str, kind: LayerKind) -> Option<egui::Color32> {
-    let color = match kind {
-        LayerKind::CellResults => return None,
-        LayerKind::Cells => MESH_COLOR,
-        LayerKind::Lines | LayerKind::Polygons | LayerKind::Points => line_color(name),
-    };
-    egui::Color32::from_hex(color).ok()
-}
-
 /// Which of the project's rasters a geometry names, by its path as HEC-RAS writes it. A project that
 /// was moved keeps the end of the path. The name alone is enough only when one raster has it.
-pub(crate) fn named(source: &str, rasters: &[Raster]) -> Vec<usize> {
+pub(crate) fn named(source: &str, rasters: &[&Path]) -> Vec<usize> {
     let clean = |p: &str| p.replace('\\', "/").to_lowercase();
     let source = clean(source);
     let end = source.trim_start_matches("./");
     if end.is_empty() {
         return Vec::new();
     }
-    let paths = rasters.iter().map(|r| clean(&r.path.to_string_lossy()));
+    let paths = rasters.iter().map(|p| clean(&p.to_string_lossy()));
     let paths: Vec<String> = paths.collect();
     let find = |same: &dyn Fn(&str) -> bool| -> Vec<usize> {
         let all = paths.iter().enumerate();
@@ -158,7 +152,8 @@ pub(crate) fn named(source: &str, rasters: &[Raster]) -> Vec<usize> {
     if !exact.is_empty() {
         return exact;
     }
-    let by_name = find(&|p| file_name(p) == file_name(end));
+    let name = |p: &str| p.rsplit('/').next().map(str::to_owned);
+    let by_name = find(&|p| name(p) == name(end));
     if by_name.len() == 1 {
         by_name
     } else {
@@ -166,148 +161,53 @@ pub(crate) fn named(source: &str, rasters: &[Raster]) -> Vec<usize> {
     }
 }
 
-pub fn line_color(name: &str) -> &'static str {
-    match name {
-        "Cross sections" => "#2E8B57",
-        "River centerlines" => "#1F5FBF",
-        "2D flow area perimeters" => "#334155",
-        "Storage areas" => "#0E7490",
-        "Structures" => "#111827",
-        "Breaklines" => "#DC2626",
-        "Refinement regions" => "#9333EA",
-        "Manning's n regions" => "#65A30D",
-        "Infiltration regions" => "#0891B2",
-        "Percent impervious regions" => "#64748B",
-        "Bank lines" => "#E11D48",
-        "Edge lines" => "#16A34A",
-        "Flow paths" => "#38BDF8",
-        "Reference lines" | "Reference points" => "#CA8A04",
-        "Computation points" => "#475569",
-        _ => "#C2410C",
-    }
-}
-
 /// What a map's layers are made with.
+#[derive(Default)]
 pub struct Wish {
-    crs: String,
-    unit: String,
+    /// The coordinate system the user has entered.
+    pub crs: String,
+    pub unit: String,
+    pub files: Files,
 }
 
 /// A map's layers, ready to be shown.
 pub struct Prepared {
-    vectors: Vec<Vector>,
-    /// RustGIS's layers for `vectors`.
-    layers: Vec<rustgis_engine::map::Layer>,
-    rasters: Vec<Raster>,
-    sources: Vec<String>,
-    model: [f64; 4],
-    crs: String,
-    unit: String,
-    placed: bool,
+    rows: Vec<Row>,
+    /// The row of the file on the map.
+    main: Option<usize>,
+    model: Extent,
+    place: Place,
+    /// RAS Mapper's colours for [`layers::MAPS`], and whether they go over the data.
+    colors: Vec<(usize, Colors, bool)>,
+    wse: Option<(f64, f64)>,
     notes: Vec<String>,
 }
 
-fn run(s: &mut Session, id: &str, params: Value) -> Result<Value, String> {
-    s.run(id, &params)
-}
-
-/// A layer as RustGIS keeps it, with its values typed: RustGIS would take a column of text that
-/// begins with blanks for text.
-fn dataset(layer: Layer, crs: Crs) -> Dataset {
-    let kind = match layer.kind {
-        LayerKind::Points => GeometryType::Point,
-        LayerKind::Lines => GeometryType::Polyline,
-        LayerKind::CellResults | LayerKind::Cells | LayerKind::Polygons => GeometryType::Polygon,
-    };
-    let typed = |c: &Column| match c {
-        Column::Text(_) => FieldType::Text,
-        Column::Number(_) => FieldType::Double,
-        Column::Row(_) => FieldType::Integer,
-    };
-    let columns = layer.columns.iter();
-    let fields = columns
-        .map(|(name, c)| Field::new(name, typed(c)))
-        .collect();
-    let mut data = Dataset::new(layer.name, kind, fields);
-    data.held_in = crs;
-    data.crs = Some(crs);
-    let line = |part: &[[f64; 2]]| part.iter().map(|[x, y]| Coord { x: *x, y: *y }).collect();
-    let rows = layer
-        .shapes
-        .iter()
-        .enumerate()
-        .map(|(i, mut parts)| Feature {
-            id: i as u64 + 1,
-            geometry: match kind {
-                GeometryType::Point => parts
-                    .next()
-                    .and_then(<[_]>::first)
-                    .map(|[x, y]| Geometry::Point(Coord { x: *x, y: *y })),
-                GeometryType::Polyline => Some(Geometry::Line(parts.map(line).collect())),
-                _ => Some(Geometry::Polygon(vec![parts.map(line).collect()])),
-            },
-            attrs: layer
-                .columns
-                .iter()
-                .map(|(_, c)| match c {
-                    Column::Text(v) => value::Value::Text(v[i].clone()),
-                    Column::Number(v) => v[i].map_or(value::Value::Null, value::Value::Float),
-                    Column::Row(v) => value::Value::Int(v[i]),
-                })
-                .collect(),
-        });
-    data.features = rows.collect();
-    data
-}
-
-/// Cells and their points are drawn once a cell is this many pixels wide. Smaller ones would only
-/// cover the map in one colour.
-const CELL_PIXELS: f64 = 3.0;
-const POINT_PIXELS: f64 = 6.0;
-/// At the 96 pixels per inch that map scales are given for.
-const METRES_PER_PIXEL: f64 = 0.0254 / 96.0;
-
-/// The middle width of a mesh's cells, from a thousand of them.
-fn cell_size(mesh: &Layer) -> Option<f64> {
-    let step = mesh.shapes.len().div_ceil(1000).max(1);
-    let cells = mesh.shapes.iter().step_by(step);
-    let mut widths: Vec<f64> = cells
-        .filter_map(|mut parts| {
-            let xs = parts.next()?.iter().map(|p| p[0]);
-            let (low, high) = xs.fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
-            Some(high - low)
-        })
-        .collect();
-    widths.sort_by(f64::total_cmp);
-    widths.get(widths.len() / 2).copied().filter(|w| *w > 0.0)
-}
-
-/// Makes the map's layers from a file's. This can take seconds for a large model, so it runs away
-/// from the window's thread. The wish's coordinate system is used when the file states none, then the
-/// projection file the project names for RAS Mapper. With none of them, the layers are drawn as a
-/// drawing without a place on the ground: a position is never guessed. The wish's unit is the
-/// model's length unit, which the scale bar uses.
-pub fn make(mut layers: Layers, mapper: Mapper, wish: Wish) -> Result<Prepared, String> {
-    let stated = layers
+/// Makes the list of layers, and the layers of the file that is to be shown. This can take seconds
+/// for a large model, so it runs away from the window's thread. The wish's coordinate system is
+/// used when the file states none, then the projection file the project names for RAS Mapper. With
+/// none of them, the layers are drawn as a drawing without a place on the ground: a position is
+/// never guessed.
+pub fn make(
+    file: &Path,
+    read: Option<Layers>,
+    mapper: Mapper,
+    wish: Wish,
+) -> Result<Prepared, String> {
+    let mut read = read.unwrap_or_default();
+    let stated = read
         .crs
         .take()
         .or_else(|| Some(wish.crs).filter(|c| !c.is_empty()))
-        .or(mapper.crs);
-    let placed = stated.is_some();
-    let crs = stated.unwrap_or_else(|| LOCAL.into());
-    let system = if placed {
-        Crs::parse(&crs)?
-    } else {
-        Crs::Engineering
+        .or_else(|| mapper.crs.clone());
+    let place = Place {
+        placed: stated.is_some(),
+        crs: stated.unwrap_or_else(|| LOCAL.into()),
+        unit: wish.unit,
     };
-    if !placed && wish.unit == "ft" {
-        // RustGIS takes a drawing's own coordinates as metres.
-        layers.scale(METRES_PER_FOOT);
-    }
-    let mut notes = layers.notes;
-    notes.extend(mapper.notes);
-    if !placed {
-        let scale = match wish.unit.as_str() {
+    let mut notes = mapper.notes.clone();
+    if !place.placed {
+        let scale = match place.unit.as_str() {
             "ft" | "m" => "",
             _ => " and the scale bar's units are not meaningful",
         };
@@ -317,125 +217,96 @@ pub fn make(mut layers: Layers, mapper: Mapper, wish: Wish) -> Result<Prepared, 
              Apply."
         ));
     }
-    let metres = if placed && wish.unit == "ft" {
-        METRES_PER_FOOT
-    } else {
-        1.0
-    };
-    let mesh = |l: &&Layer| matches!(l.kind, LayerKind::Cells | LayerKind::CellResults);
-    let sizes = layers.layers.iter().filter(mesh);
-    let size = sizes.filter_map(cell_size).reduce(f64::min);
-    let mut session = Session::new(Project::default());
-    let mut vectors = Vec::new();
-    for layer in layers.layers {
-        let (name, kind) = (layer.name.clone(), layer.kind);
-        let pixels = match kind {
-            LayerKind::Cells => CELL_PIXELS,
-            LayerKind::Points if name == "Computation points" => POINT_PIXELS,
-            _ => 0.0,
+    // The first that has colours for a map decides for all of them.
+    let mut colors: Vec<(usize, Colors, bool)> = Vec::new();
+    for item in mapper.groups.iter().flat_map(|g| &g.items) {
+        let What::Results(parts) = &item.what else {
+            continue;
         };
-        let id = add_dataset(&mut session, dataset(layer, system));
-        let mut drawn = vec![(id, name, kind, pixels)];
-        if kind == LayerKind::CellResults {
-            // The copy shares the cells.
-            let map = session.project.map_mut();
-            let copy = map.layer(id).cloned().ok_or("a layer was lost")?;
-            let name = format!("{} cell faces", copy.name);
-            drawn.push((map.add_layer(copy), name, LayerKind::Cells, CELL_PIXELS));
-        }
-        for (id, name, kind, pixels) in drawn {
-            if let Err(e) = style(&mut session, id, &name, kind) {
-                notes.push(format!("{name}: {e}"));
-                run(&mut session, "layer.remove", json!({"layer": id}))?;
-                continue;
+        for part in parts.iter().filter(|p| !p.colors.is_empty()) {
+            let map = layers::MAPS.iter().position(|(name, _)| *name == part.name);
+            if let Some(map) = map.filter(|m| !colors.iter().any(|c| c.0 == *m)) {
+                colors.push((map, part.colors.clone(), part.stretched));
             }
-            if let Some(layer) = session.project.map_mut().layer_mut(id) {
-                layer.min_scale = size
-                    .filter(|_| pixels > 0.0)
-                    .map(|size| size * metres / pixels / METRES_PER_PIXEL);
-                layer.name.clone_from(&name);
-            }
-            vectors.push(Vector {
-                color: single_color(&name, kind),
-                name,
-                on: true,
-                id: None,
-            });
         }
     }
-    let map = session.project.map_mut();
-    let e = map.full_extent();
-    // RustGIS keeps each layer's places on the map and takes them again when it draws the layer.
-    let (flat, key) = (map.flat(), map.projection.code());
-    for layer in &mut map.layers {
-        layer.projected_in(&flat, &key);
+    let shown = (!file.as_os_str().is_empty()).then_some((file, read.results));
+    let (mut rows, main) = tree::list(mapper, &wish.files, shown);
+    let sources = std::mem::take(&mut read.sources);
+    ground(&mut rows, &sources, shown.is_some());
+    if !place.placed {
+        for row in &mut rows {
+            // They have a place on the ground, and this drawing has none to match.
+            let ours = matches!(row.what, None | Some(What::Geometry(_) | What::Results(_)));
+            if !ours && !row.dead {
+                row.dead = true;
+                row.problem = Some("enter the model's coordinate system first".into());
+            }
+        }
     }
-    // The one on top is first.
-    let layers_made: Vec<_> = std::mem::take(&mut map.layers).into_iter().rev().collect();
-    Ok(Prepared {
-        model: [e.min_x, e.min_y, e.max_x, e.max_y],
-        layers: layers_made,
-        vectors,
-        rasters: mapper.rasters,
-        sources: layers.sources,
-        crs,
-        unit: wish.unit,
-        placed,
+    let mut out = Prepared {
+        rows,
+        main,
+        model: Extent::EMPTY,
+        place,
+        colors,
+        wse: None,
         notes,
-    })
+    };
+    if let Some(i) = main {
+        let row = &mut out.rows[i];
+        let parts = match row.what.take() {
+            Some(What::Geometry(parts) | What::Results(parts)) => parts,
+            _ => Vec::new(),
+        };
+        let drawn = shapes::rows(read, &parts, row, &out.place)?;
+        row.extent = drawn.extent;
+        out.model = drawn.extent;
+        out.wse = drawn.wse;
+        out.notes.extend(drawn.notes);
+        out.rows.splice(i + 1..i + 1, drawn.rows);
+    }
+    Ok(out)
 }
 
-fn style(s: &mut Session, id: u32, name: &str, kind: LayerKind) -> Result<(), String> {
-    match kind {
-        LayerKind::CellResults => {
-            // Dry cells would hide the wet extent under the lowest colour.
-            run(
-                s,
-                "layer.definitionQuery",
-                json!({"layer": id, "where": "max_depth > 0"}),
-            )?;
-            run(
-                s,
-                "layer.symbology",
-                json!({"layer": id, "type": "graduated", "field": "max_depth",
-                       "classes": 7, "method": "quantile", "ramp": "Blues"}),
-            )?;
-            run(s, "layer.outline", json!({"layer": id, "width": 0}))?;
-        }
-        LayerKind::Cells => {
-            run(s, "layer.noFill", json!({"layer": id}))?;
-            run(
-                s,
-                "layer.outline",
-                json!({"layer": id, "color": MESH_COLOR, "width": 0.8}),
-            )?;
-        }
-        LayerKind::Lines => {
-            run(
-                s,
-                "layer.color",
-                json!({"layer": id, "color": line_color(name)}),
-            )?;
-        }
-        LayerKind::Polygons => {
-            run(s, "layer.noFill", json!({"layer": id}))?;
-            run(
-                s,
-                "layer.outline",
-                json!({"layer": id, "color": line_color(name), "width": 1.5}),
-            )?;
-        }
-        LayerKind::Points => {
-            run(s, "layer.marker", json!({"layer": id, "size": 3}))?;
-            run(
-                s,
-                "layer.color",
-                json!({"layer": id, "color": line_color(name)}),
-            )?;
-            run(s, "layer.outline", json!({"layer": id, "width": 0}))?;
-        }
+/// Ticks one terrain: the one the geometry was made with. When it names none that the project has,
+/// that is the first one ticked in RAS Mapper, or else the first, with a note that says so.
+fn ground(rows: &mut [Row], sources: &[String], geometry: bool) {
+    let is = |r: &Row| matches!(r.what, Some(What::Terrain(_) | What::Classes(_)));
+    let rasters: Vec<usize> = (0..rows.len()).filter(|&i| is(&rows[i])).collect();
+    let paths = rasters.iter().filter_map(|&i| rows[i].path.as_deref());
+    let paths: Vec<&Path> = paths.collect();
+    let used = sources.iter().flat_map(|s| named(s, &paths));
+    let used: Vec<usize> = used.map(|k| rasters[k]).collect();
+    for i in used {
+        rows[i].used = true;
+        rows[i]
+            .hint
+            .push_str("\nThe geometry on the map was made with this layer.");
     }
-    Ok(())
+    let terrain = |i: &usize| matches!(rows[*i].what, Some(What::Terrain(_)));
+    let terrains: Vec<usize> = rasters.into_iter().filter(terrain).collect();
+    let first = |of: fn(&Row) -> bool| terrains.iter().copied().find(|&i| of(&rows[i]));
+    let known = first(|r| r.used);
+    let Some(i) = known
+        .or_else(|| first(|r| r.on && !r.dead))
+        .or_else(|| first(|r| !r.dead))
+    else {
+        return;
+    };
+    for k in terrains {
+        rows[k].on = k == i;
+    }
+    if known.is_none() && geometry {
+        rows[i].notes.push(
+            "The plan's geometry names no terrain that is in this project, so it may have been \
+             made with another one."
+                .into(),
+        );
+    }
+    if let Some(group) = tree::parent(rows, i) {
+        rows[group].on = true;
+    }
 }
 
 impl Map {
@@ -449,16 +320,20 @@ impl Map {
         }
         self.gis.logic(ctx);
         self.free();
-        for i in 0..self.pictures.len() {
-            let Some(job) = &mut self.pictures[i].job else {
-                continue;
-            };
+        if let Some((_, job)) = &mut self.reading {
             job.poll();
-            if let Some(Job::Ready(drawn)) =
-                self.pictures[i].job.take_if(|j| matches!(j, Job::Ready(_)))
-            {
-                self.added(i, drawn);
-            }
+        }
+        if let Some((key, Job::Ready(drawn))) =
+            self.reading.take_if(|(_, j)| matches!(j, Job::Ready(_)))
+        {
+            self.add(&key, drawn);
+        }
+        if self.reading.is_none()
+            && let Some(i) = self.unread()
+        {
+            let (row, place) = (self.rows[i].clone(), self.place.clone());
+            let read = move || tree::read(&row, &place);
+            self.reading = Some((self.rows[i].key.clone(), Job::start(ctx, read)));
         }
     }
 
@@ -466,178 +341,223 @@ impl Map {
         self.gis.session.run(id, &params)
     }
 
-    /// What the layers are to be made with, for [`make`].
-    pub fn wish(&self, crs: &str, unit: &str) -> Wish {
-        Wish {
-            crs: crs.trim().into(),
-            unit: unit.into(),
-        }
+    /// The first row that is to be shown and has not been read.
+    fn unread(&self) -> Option<usize> {
+        let rows = self.rows.iter().zip(tree::showing(&self.rows));
+        let wanted = |(r, on): (&Row, bool)| on && r.what.is_some() && r.problem.is_none();
+        rows.map(wanted).position(|w| w)
+    }
+
+    /// The name of the layer that is being read.
+    pub fn reading(&self) -> Option<&str> {
+        let row = self.rows.iter().find(|r| self.is_reading(r))?;
+        Some(&row.name)
+    }
+
+    pub fn is_reading(&self, row: &Row) -> bool {
+        self.reading
+            .as_ref()
+            .is_some_and(|(key, _)| *key == row.key)
+    }
+
+    /// Whether a layer that is turned on is still being made.
+    pub fn busy(&self) -> bool {
+        self.reading.is_some() || self.unread().is_some()
     }
 
     /// Replaces the map's layers with those [`make`] made.
     pub fn show(&mut self, file: PathBuf, made: Prepared) -> Result<(), String> {
+        let other = self.shown.as_ref() != Some(&file);
+        let before = self.main.take();
         self.clear()?;
-        self.placed = made.placed;
-        self.crs = made.crs;
-        self.unit = made.unit;
-        self.gis.ui.measurement_imperial = self.unit == "ft";
+        self.placed = made.place.placed;
+        self.place = made.place;
+        self.gis.ui.measurement_imperial = self.place.unit == "ft";
         self.notes = made.notes;
-        self.vectors = made.vectors;
         self.model = made.model;
-        for v in &mut self.vectors {
-            // It can have been turned off while the layers were made.
-            v.on = self.chosen.get(&v.name).copied().unwrap_or(true);
+        self.rows = made.rows;
+        self.main = made.main.map(|i| self.rows[i].key.clone());
+        if other {
+            // The plan that is selected shows, and the one before it does not, however their
+            // boxes were left.
+            let group = made.main.and_then(|i| tree::parent(&self.rows, i));
+            let group = group.map(|i| self.rows[i].key.clone());
+            for key in before.iter().chain(&self.main).chain(&group) {
+                if let Some(choice) = self.kept.get_mut(key) {
+                    choice.on = None;
+                }
+            }
         }
-        self.waiting = made.layers;
+        let mut rows = std::mem::take(&mut self.rows);
+        self.keep(&mut rows);
+        self.rows = rows;
+        self.sort();
+        for (map, colors, stretched) in made.colors {
+            self.ramps[map].set(colors, stretched);
+        }
+        if let Some(range) = made.wse {
+            self.ramps[2].fit(range);
+        }
         if self.streets
             && self.placed
             && let Err(e) = self.set_streets(true)
         {
             self.notes.push(format!("street map: {e}"));
         }
-        let sources = made.sources.iter();
-        let used: Vec<usize> = sources.flat_map(|s| named(s, &made.rasters)).collect();
-        for (i, raster) in made.rasters.into_iter().enumerate() {
-            self.pictures.push(Picture {
-                used: used.contains(&i),
-                problem: raster.pixels.as_ref().err().cloned(),
-                notes: raster.note.iter().cloned().collect(),
-                raster,
-                on: false,
-                ids: Vec::new(),
-                job: None,
-            });
-        }
         self.fit = EMPTY_FRAMES;
-        self.shown = Some(file);
+        self.shown = Some(file).filter(|f| !f.as_os_str().is_empty());
         Ok(())
     }
 
-    /// Puts the layers that [`Map::show`] was given on the map.
-    pub(crate) fn land(&mut self) {
-        self.fit = 0;
-        let map = self.gis.session.project.map_mut();
-        for (v, mut layer) in self.vectors.iter_mut().zip(self.waiting.drain(..)) {
-            layer.visible = v.on;
-            v.id = Some(json!(map.add_layer(layer)));
-        }
-        self.redraw();
-    }
-
-    /// Whether this layer is on but not drawn, because its cells are too small at this scale.
-    pub fn too_small(&self, i: usize) -> bool {
-        let map = self.gis.session.project.map();
-        let id = self.vectors[i].id.as_ref().and_then(Value::as_u64);
-        id.and_then(|id| map.layer(u32::try_from(id).ok()?))
-            .is_some_and(|l| l.min_scale.is_some_and(|m| map.scale() > m))
-    }
-
-    /// Turns on the terrain the plan's geometry was made with, and the rasters the user had turned
-    /// on before other results were shown. What the user turned off stays off.
-    pub fn restore(&mut self, ctx: &egui::Context) {
-        let terrain = self.default_terrain();
-        for i in 0..self.pictures.len() {
-            let key = picture_key(&self.pictures[i].raster);
-            let on = self.chosen.get(&key).copied();
-            if on.unwrap_or(terrain == Some(i)) {
-                self.turn_picture(i, true, ctx);
-            }
-        }
-    }
-
-    /// The geometry's terrain. When it names none that the project has, the first one turned on in
-    /// RAS Mapper, or else the first, with a note that says so.
-    pub fn default_terrain(&mut self) -> Option<usize> {
-        let terrains = || {
-            let all = self.pictures.iter().enumerate();
-            all.filter(|(_, p)| p.raster.is_terrain())
-        };
-        if let Some((i, _)) = terrains().find(|(_, p)| p.used) {
-            return Some(i);
-        }
-        let (i, _) = terrains()
-            .find(|(_, p)| p.raster.checked)
-            .or_else(|| terrains().next())?;
-        self.pictures[i].notes.push(
-            "The plan's geometry names no terrain that is in this project, so it may have been \
-             made with another one."
-                .into(),
-        );
-        Some(i)
-    }
-
-    fn visible(&mut self, id: &Value, on: bool) -> Result<(), String> {
-        self.run("layer.visibility", json!({"layer": id, "visible": on}))
-            .map(|_| ())
-    }
-
-    pub fn show_vector(&mut self, i: usize, on: bool) -> Result<(), String> {
-        if let Some(id) = self.vectors[i].id.clone() {
-            self.visible(&id, on)?;
-        }
-        self.vectors[i].on = on;
-        self.chosen.insert(self.vectors[i].name.clone(), on);
-        Ok(())
-    }
-
-    /// Whether a layer that is turned on is still being made.
-    pub fn busy(&self) -> bool {
-        self.pictures.iter().any(Picture::busy)
-    }
-
-    pub fn show_picture(&mut self, i: usize, on: bool, ctx: &egui::Context) {
-        self.chosen
-            .insert(picture_key(&self.pictures[i].raster), on);
-        self.turn_picture(i, on, ctx);
-    }
-
-    fn turn_picture(&mut self, i: usize, on: bool, ctx: &egui::Context) {
-        let p = &mut self.pictures[i];
-        p.on = on;
-        if !p.ids.is_empty() {
-            for id in p.ids.clone() {
-                if let Err(e) = self.visible(&json!(id), on) {
-                    self.pictures[i].problem = Some(e);
+    /// Gives rows what the user has chosen for them.
+    fn keep(&self, rows: &mut [Row]) {
+        for row in rows {
+            // The layer's own choice first, then the one for its like in another file.
+            let like = row.key.rsplit('|').next().unwrap_or_default();
+            for key in [like, &row.key] {
+                if let Some(c) = self.kept.get(key) {
+                    row.on = c.on.unwrap_or(row.on);
+                    row.open = c.open.unwrap_or(row.open);
+                    row.transparency = c.transparency.unwrap_or(row.transparency);
                 }
             }
-            return;
         }
-        if !on || p.job.is_some() {
-            return;
-        }
-        if !self.placed {
-            // Rasters have a place on the ground, and this drawing has none to match.
-            p.on = false;
-            p.problem = Some("enter the model's coordinate system first".into());
-            return;
-        }
-        p.problem = None;
-        let (raster, crs, unit) = (p.raster.clone(), self.crs.clone(), self.unit.clone());
-        let read = move || rasters::read(&raster, &crs, &unit);
-        p.job = Some(Job::start(ctx, read));
     }
 
-    /// Puts a raster under the model's own layers: classifications over terrains.
-    fn added(&mut self, i: usize, drawn: Result<rasters::Drawn, String>) {
-        let below: usize = self.pictures[i + 1..].iter().map(|p| p.ids.len()).sum();
-        let p = &mut self.pictures[i];
-        let drawn = match drawn {
+    fn choose(&mut self, i: usize, set: impl Fn(&mut Choice)) {
+        let key = self.rows[i].key.clone();
+        let like = key.rsplit('|').next().unwrap_or_default().to_owned();
+        for key in [like, key] {
+            set(self.kept.entry(key).or_default());
+        }
+    }
+
+    fn sort(&mut self) {
+        for (key, order) in &self.order {
+            if let Some(i) = self.rows.iter().position(|r| r.key == *key) {
+                tree::sort(&mut self.rows, i, order);
+            }
+        }
+    }
+
+    /// Ticks or unticks a row. Ticking one ticks those above it too, or it would not show.
+    pub fn turn(&mut self, i: usize, on: bool) {
+        let mut next = Some(i);
+        while let Some(k) = next {
+            let row = &mut self.rows[k];
+            row.on = on;
+            if on && !row.dead {
+                // It can be tried again.
+                row.problem = None;
+            }
+            self.choose(k, |c| c.on = Some(on));
+            next = tree::parent(&self.rows, k).filter(|_| on);
+        }
+        self.arrange();
+    }
+
+    pub fn fold(&mut self, i: usize, open: bool) {
+        self.rows[i].open = open;
+        self.choose(i, |c| c.open = Some(open));
+    }
+
+    pub fn see_through(&mut self, i: usize, percent: u8) {
+        self.rows[i].transparency = percent;
+        self.choose(i, |c| c.transparency = Some(percent));
+        self.arrange();
+    }
+
+    /// Where a row could go: its place among the rows beside it, and how many those are.
+    pub fn place_of(&self, i: usize) -> Option<(usize, usize)> {
+        let beside = tree::children(&self.rows, tree::parent(&self.rows, i)?);
+        Some((beside.iter().position(|&k| k == i)?, beside.len()))
+    }
+
+    pub fn shift(&mut self, i: usize, to: Move) {
+        let Some((parent, (at, n))) = tree::parent(&self.rows, i).zip(self.place_of(i)) else {
+            return;
+        };
+        let beside = tree::children(&self.rows, parent);
+        let mut order: Vec<String> = beside.iter().map(|&k| self.rows[k].key.clone()).collect();
+        let key = order.remove(at);
+        let to = match to {
+            Move::Top => 0,
+            Move::Up => at.saturating_sub(1),
+            Move::Down => (at + 1).min(n - 1),
+            Move::Bottom => n - 1,
+        };
+        order.insert(to, key);
+        tree::sort(&mut self.rows, parent, &order);
+        self.order.insert(self.rows[parent].key.clone(), order);
+        self.arrange();
+    }
+
+    /// Takes in what was read for a row.
+    fn add(&mut self, key: &str, drawn: Result<Drawn, String>) {
+        let Some(i) = self.rows.iter().position(|r| r.key == *key) else {
+            return;
+        };
+        let row = &mut self.rows[i];
+        let mut drawn = match drawn {
             Ok(drawn) => drawn,
             Err(e) => {
-                p.on = false;
-                p.problem = Some(e);
+                row.on = false;
+                row.problem = Some(e);
                 return;
             }
         };
-        p.notes.extend(drawn.notes);
+        row.what = None;
+        row.open |= !drawn.rows.is_empty();
+        row.layers = drawn.layers;
+        row.notes.extend(drawn.notes);
+        row.color = drawn.color;
+        row.legend = drawn.legend;
+        row.extent = drawn.extent;
+        if self.model.is_empty() {
+            // There was nothing to zoom to.
+            self.model = drawn.extent;
+            self.fit = EMPTY_FRAMES;
+        }
+        if let Some(range) = drawn.wse {
+            self.ramps[2].fit(range);
+        }
+        self.keep(&mut drawn.rows);
+        self.rows.splice(i + 1..i + 1, drawn.rows);
+        self.sort();
+        self.arrange();
+    }
+
+    /// Puts the layers that were read on the map.
+    pub(crate) fn land(&mut self) {
+        self.fit = 0;
+        self.arrange();
+    }
+
+    /// Makes the map show what the list says: its layers in this order, and those that are ticked.
+    fn arrange(&mut self) {
+        if self.fit > 0 {
+            return;
+        }
         let map = self.gis.session.project.map_mut();
-        let to = map.layers.len() - below;
-        for mut layer in drawn.layers.into_iter().rev() {
-            // It can have been turned off while it was being read.
-            layer.visible = p.on;
-            p.ids.insert(0, map.add_layer(layer));
-            let layer = map.layers.remove(0);
-            map.layers.insert(to, layer);
+        let on: Vec<bool> = tree::showing(&self.rows).collect();
+        let mut states = HashMap::new();
+        for (row, on) in self.rows.iter_mut().zip(on) {
+            for mut layer in row.layers.drain(..) {
+                if let Some(m) = row.map {
+                    shapes::recolor(&mut layer, m, &self.ramps[m]);
+                }
+                row.ids.push(map.add_layer(layer));
+            }
+            for id in &row.ids {
+                states.insert(*id, (states.len(), on, row.transparency));
+            }
+        }
+        map.layers.sort_by_key(|l| states.get(&l.id).map(|s| s.0));
+        for layer in &mut map.layers {
+            if let Some((_, on, transparency)) = states.get(&layer.id) {
+                layer.visible = *on;
+                layer.transparency = f32::from(*transparency);
+            }
         }
         self.redraw();
     }
@@ -647,48 +567,56 @@ impl Map {
         self.gis.session.revision = self.gis.session.revision.wrapping_add(1);
     }
 
-    /// The classes a layer's pixels hold, with the colours they are drawn in.
-    pub fn classes(&self, picture: &Picture) -> Vec<(egui::Color32, String)> {
-        let Style::Classes(classes) = &picture.raster.style else {
-            return Vec::new();
+    /// Whether this layer is on but not drawn, because its cells are too small at this scale.
+    pub fn too_small(&self, i: usize) -> bool {
+        let map = self.gis.session.project.map();
+        let layer = self.rows[i].ids.first().and_then(|id| map.layer(*id));
+        layer.is_some_and(|l| l.min_scale.is_some_and(|m| map.scale() > m))
+    }
+
+    /// The row whose colours the legend explains: the first one on the map that has any.
+    pub fn explained(&self) -> Option<usize> {
+        let rows = self.rows.iter().zip(tree::showing(&self.rows));
+        let explained = |(r, on): (&Row, bool)| {
+            on && !r.ids.is_empty() && (r.map.is_some() || r.legend.is_some())
         };
-        let id = picture.ids.first();
-        let layer = id.and_then(|id| self.gis.session.project.map().layer(*id));
-        let raster = layer.and_then(|l| l.raster.as_ref());
-        let Some(RasterRenderer::UniqueValues { values, .. }) = raster.map(|r| &r.style.renderer)
-        else {
-            return Vec::new();
-        };
-        values
-            .iter()
-            .filter(|(_, color)| color.0[3] > 0)
-            .map(|(value, Rgba([r, g, b, _]))| {
-                let class = classes.iter().find(|c| c.id == *value as i64);
-                let text = match class {
-                    Some(c) if c.detail.is_empty() => c.name.clone(),
-                    Some(c) => format!("{} ({})", c.name, c.detail),
-                    None => format!("{value} (not in the layer's table)"),
-                };
-                (egui::Color32::from_rgb(*r, *g, *b), text)
-            })
-            .collect()
+        rows.map(explained).position(|e| e)
+    }
+
+    /// Chooses the range of colours for one of [`layers::MAPS`], or takes that back.
+    pub fn choose_range(&mut self, map: usize, range: Option<(f64, f64)>) {
+        self.ramps[map].chosen = range;
+        let gis = self.gis.session.project.map_mut();
+        for row in self.rows.iter().filter(|r| r.map == Some(map)) {
+            for id in &row.ids {
+                if let Some(layer) = gis.layer_mut(*id) {
+                    shapes::recolor(layer, map, &self.ramps[map]);
+                }
+            }
+        }
+        self.redraw();
     }
 
     /// Empties the map for another project, which starts with its own layers turned on. The street
     /// map stays off once it was turned off: its tiles tell another server where the model is.
-    pub fn forget(&mut self) -> Result<(), String> {
-        self.chosen.clear();
+    pub fn forget(&mut self, metric: bool) -> Result<(), String> {
+        self.kept.clear();
+        self.order.clear();
+        self.main = None;
+        self.ramps = Ramp::defaults(metric);
         self.clear()
     }
 
     /// Takes everything off the map.
     pub fn clear(&mut self) -> Result<(), String> {
         self.shown = None;
-        self.vectors.clear();
-        self.pictures.clear();
+        self.model = Extent::EMPTY;
+        self.reading = None;
         self.notes.clear();
         let mut old = std::mem::take(&mut self.gis.session.project);
-        old.map_mut().layers.append(&mut self.waiting);
+        for row in self.rows.drain(..) {
+            old.map_mut().layers.extend(row.layers);
+        }
         self.old.push(old);
         self.run("project.new", json!({})).map(|_| ())
     }
@@ -720,8 +648,19 @@ impl Map {
 
     /// Zooms to the model. A terrain can reach far beyond it.
     pub fn zoom_full(&mut self) -> Result<(), String> {
-        let extent = self.model;
-        if extent[0] < extent[2] && extent[1] < extent[3] {
+        self.zoom(self.model)
+    }
+
+    /// What a row and those below it cover, as far as they were read.
+    pub fn extent_of(&self, i: usize) -> Extent {
+        let rows = &self.rows[i..tree::end(&self.rows, i)];
+        rows.iter()
+            .fold(Extent::EMPTY, |all, r| all.union(&r.extent))
+    }
+
+    pub fn zoom(&mut self, e: Extent) -> Result<(), String> {
+        if e.min_x < e.max_x && e.min_y < e.max_y {
+            let extent = [e.min_x, e.min_y, e.max_x, e.max_y];
             self.run("map.zoomToExtent", json!({"extent": extent}))
         } else {
             self.run("map.zoomFull", json!({}))
@@ -736,34 +675,23 @@ impl Map {
         rustgis_engine::cmd::share::map_png(&mut self.gis.session, None, None, Some(96.0))
     }
 
-    /// Per depth layer, its name and classes. Every 2D flow area
-    /// has its own classes.
+    /// The depth layers that show, with the colours of their depths.
     pub fn depth_classes(&self) -> Vec<(String, Vec<DepthClass>)> {
-        let mut layers = Vec::new();
-        for l in &self.gis.session.project.map().layers {
-            let Renderer::Graduated {
-                breaks,
-                symbols,
-                min,
-                ..
-            } = &l.renderer
-            else {
-                continue;
-            };
-            if !l.visible {
-                continue;
-            }
-            let mut low = *min;
-            let mut classes = Vec::new();
-            for (high, symbol) in breaks.iter().zip(symbols) {
-                let [r, g, b, a] = symbol.fill.0;
-                let color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
-                classes.push((color, low, *high));
-                low = *high;
-            }
-            layers.push((l.name.clone(), classes));
-        }
-        layers
+        let stops = legend::labelled(&self.ramps[0].stops());
+        let class = |p: &[(f64, [u8; 4])]| {
+            let [r, g, b, _] = p[1].1;
+            (egui::Color32::from_rgb(r, g, b), p[0].0, p[1].0)
+        };
+        let classes: Vec<DepthClass> = stops.windows(2).map(class).collect();
+        let rows = self.rows.iter().zip(tree::showing(&self.rows));
+        rows.filter(|(r, on)| *on && r.map == Some(0))
+            .map(|(r, _)| (r.name.clone(), classes.clone()))
+            .collect()
+    }
+
+    /// Whether anything can be seen on the map.
+    pub fn empty(&self) -> bool {
+        !self.rows.iter().any(Row::draws)
     }
 
     pub fn view(&mut self, ui: &mut egui::Ui) {
@@ -784,13 +712,16 @@ impl Map {
 
     #[cfg(test)]
     pub(crate) fn layer_names(&self) -> Vec<String> {
-        self.gis
-            .session
-            .project
-            .maps
-            .iter()
-            .flat_map(|m| m.layers.iter().map(|l| l.name.clone()))
+        let maps = self.gis.session.project.maps.iter();
+        maps.flat_map(|m| m.layers.iter().map(|l| l.name.clone()))
             .collect()
+    }
+
+    /// The row with this name.
+    #[cfg(test)]
+    pub(crate) fn row(&self, name: &str) -> usize {
+        let at = self.rows.iter().position(|r| r.name == name);
+        at.unwrap_or_else(|| panic!("no {name}"))
     }
 
     #[cfg(test)]

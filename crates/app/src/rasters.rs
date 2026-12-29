@@ -1,120 +1,179 @@
 //! Terrains and classifications as RustGIS draws them. Reading one, its statistics and its style
 //! take seconds for a large terrain, so nothing here runs on the window's thread.
 
-use crate::map::METRES_PER_FOOT;
+use crate::legend::{self, Legend};
+use crate::map::{METRES_PER_FOOT, Place};
 use crate::overlay;
-use ras_gui_core::mapper::{Class, Color, Pixels, Raster, Style};
+use crate::tree::Drawn;
+use eframe::egui::Color32;
+use ras_gui_core::mapper::{self, Class, Color, Pixels};
 use rustgis_engine::cmd::raster::add_raster;
 use rustgis_engine::map::color::{CustomRamp, RampKind};
 use rustgis_engine::map::raster::RasterLayer;
-use rustgis_engine::map::{Layer, RasterRenderer, Rgba};
+use rustgis_engine::map::{RasterRenderer, Rgba};
 use rustgis_engine::{Project, Session};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::HashMap;
+use std::path::Path;
 
-/// Percent. The street map stays readable through the terrain.
-const TERRAIN_TRANSPARENCY: u8 = 35;
 /// How opaque a class is that RAS Mapper has given no colour.
 const CLASS_OPACITY: u8 = 128;
 
-/// One raster's layers, ready to be put on a map.
-pub struct Drawn {
-    /// The one on top first.
-    pub layers: Vec<Layer>,
-    /// What is drawn differently from RAS Mapper.
-    pub notes: Vec<String>,
+/// Reads a terrain, for RAS Mapper's colours by elevation or, without any, for its usual ones.
+pub fn terrain(
+    path: &Path,
+    name: &str,
+    colors: &[(f64, Color)],
+    place: &Place,
+) -> Result<Drawn, String> {
+    let raster = mapper::terrain(path)?;
+    let mut s = Session::new(Project::default());
+    let mut notes = add(&mut s, &raster, name, place)?;
+    notes.extend(raster.note);
+    let layers = &s.project.map().layers;
+    let pixels = layers
+        .iter()
+        .filter_map(|l| l.raster.as_ref()?.data.as_ref());
+    let bands = pixels.filter_map(|r| r.bands.first());
+    let (low, high) = bands.fold((f64::MAX, f64::MIN), |(low, high), b| {
+        (low.min(b.stats.min), high.max(b.stats.max))
+    });
+    let ends = colors.first().zip(colors.last());
+    let stops = match ends.is_some_and(|(a, b)| a.0 < b.0) {
+        true => colors.to_vec(),
+        false => legend::over(&legend::TERRAIN, (low, high.max(low + 1.0))),
+    };
+    let ids: Vec<u32> = layers.iter().map(|l| l.id).collect();
+    for id in ids {
+        shade(&mut s, id, name, &stops, place)?;
+    }
+    Ok(drawn(s, notes, Legend::Ramp(stops)))
 }
 
-/// Reads and styles a raster. `crs` is the map's system, for one that states none, and `unit` the
-/// model's length unit.
-pub fn read(raster: &Raster, crs: &str, unit: &str) -> Result<Drawn, String> {
-    let crs = raster.crs.as_deref().unwrap_or(crs);
-    let mut notes = Vec::new();
+/// Reads a land cover, soils or infiltration layer.
+pub fn classes(
+    path: &Path,
+    name: &str,
+    colors: &HashMap<i64, Color>,
+    place: &Place,
+) -> Result<Drawn, String> {
+    let raster = mapper::classification(path, colors)?;
     let mut s = Session::new(Project::default());
-    match raster.pixels.as_ref()? {
+    let mut notes = add(&mut s, &raster, name, place)?;
+    notes.extend(raster.note);
+    let ids: Vec<u32> = s.project.map().layers.iter().map(|l| l.id).collect();
+    let mut list = Vec::new();
+    for id in ids {
+        list = class_colors(&mut s, id, &raster.classes)?;
+    }
+    Ok(drawn(s, notes, Legend::Classes(list)))
+}
+
+fn drawn(mut s: Session, notes: Vec<String>, legend: Legend) -> Drawn {
+    let map = s.project.map_mut();
+    Drawn {
+        extent: map.full_extent(),
+        layers: std::mem::take(&mut map.layers),
+        notes,
+        legend: Some(legend),
+        ..Drawn::default()
+    }
+}
+
+/// Puts a raster's pixels in a session, and says what is drawn differently from RAS Mapper.
+fn add(
+    s: &mut Session,
+    raster: &mapper::Raster,
+    name: &str,
+    place: &Place,
+) -> Result<Vec<String>, String> {
+    let crs = raster.crs.as_deref().unwrap_or(&place.crs);
+    match &raster.pixels {
         // Each lands over the one before it.
         Pixels::Files(files) => {
             for file in files.iter().rev() {
-                let source = json!({"path": file, "qgisStyle": false, "name": raster.name,
+                let source = json!({"path": file, "qgisStyle": false, "name": name,
                                     "crs": crs, "zoom": false});
-                let added = s.run("layer.addData", &source)?;
-                style(&mut s, &added["layer"], raster, unit)?;
+                s.run("layer.addData", &source)?;
             }
+            Ok(Vec::new())
         }
         Pixels::Combined {
             first,
             second,
             classes,
         } => {
-            let (pixels, said) = overlay::combine(first, second, classes, crs)?;
-            notes = said;
+            let (pixels, notes) = overlay::combine(first, second, classes, crs)?;
             // It is never saved, so there is no file to keep with it.
             let layer = RasterLayer::from_written(pixels, "classes.tif", Vec::new());
-            let added = add_raster(&mut s, &raster.name, layer)?;
-            style(&mut s, &added["layer"], raster, unit)?;
+            add_raster(s, name, layer)?;
+            Ok(notes)
         }
     }
-    Ok(Drawn {
-        layers: std::mem::take(&mut s.project.map_mut().layers),
-        notes,
-    })
 }
 
-fn style(s: &mut Session, id: &Value, raster: &Raster, unit: &str) -> Result<(), String> {
-    match &raster.style {
-        Style::Terrain { colors } => terrain(s, id, &raster.name, colors, unit),
-        Style::Classes(classes) => class_colors(s, id, classes),
-    }
-}
-
-fn terrain(
+fn shade(
     s: &mut Session,
-    id: &Value,
+    id: u32,
     name: &str,
-    colors: &[(f64, Color)],
-    unit: &str,
+    stops: &[(f64, Color)],
+    place: &Place,
 ) -> Result<(), String> {
+    let (low, high) = (stops[0].0, stops[stops.len() - 1].0);
+    let color = |(v, [r, g, b, _]): &(f64, Color)| {
+        let part = (v - low) / (high - low);
+        (Some(part), Rgba([*r, *g, *b, u8::MAX]))
+    };
+    let stops = stops.iter().map(color).collect();
+    let ramp = CustomRamp::new(&format!("{name} elevations"), RampKind::Sequential, stops)?;
     // Heights are in the model's unit, and RustGIS measures the ground in metres.
-    let z = if unit == "ft" { METRES_PER_FOOT } else { 1.0 };
-    let mut style = json!({"layer": id, "type": "shadedRelief", "zFactor": z, "balanced": true});
-    let range = colors.first().zip(colors.last()).map(|(a, b)| (a.0, b.0));
-    if let Some((low, high)) = range.filter(|(low, high)| high > low) {
-        let stops = colors
-            .iter()
-            .map(|(v, [r, g, b, _])| (Some((v - low) / (high - low)), Rgba([*r, *g, *b, u8::MAX])))
-            .collect();
-        let ramp = CustomRamp::new(&format!("{name} elevations"), RampKind::Sequential, stops)?;
-        style["ramp"] = json!(ramp.name());
-        // The layer keeps its own copy.
-        s.project.ramps = vec![ramp];
-        s.run("raster.symbology", &style)?;
-        let stretch = json!({"layer": id, "type": "custom", "min": low, "max": high});
-        s.run("raster.stretch", &stretch)?;
+    let z = if place.unit == "ft" {
+        METRES_PER_FOOT
     } else {
-        s.run("raster.symbology", &style)?;
-    }
-    let see_through = json!({"layer": id, "value": TERRAIN_TRANSPARENCY});
-    s.run("layer.transparency", &see_through).map(|_| ())
+        1.0
+    };
+    let style = json!({"layer": id, "type": "shadedRelief", "zFactor": z, "balanced": true,
+                       "ramp": ramp.name()});
+    // The layer keeps its own copy.
+    s.project.ramps = vec![ramp];
+    s.run("raster.symbology", &style)?;
+    let stretch = json!({"layer": id, "type": "custom", "min": low, "max": high});
+    s.run("raster.stretch", &stretch).map(|_| ())
 }
 
-fn class_colors(s: &mut Session, id: &Value, classes: &[Class]) -> Result<(), String> {
+/// Gives each class its colour, and returns the colours with the names of the classes.
+fn class_colors(
+    s: &mut Session,
+    id: u32,
+    classes: &[Class],
+) -> Result<Vec<(Color32, String)>, String> {
     s.run("raster.symbology", &json!({"layer": id, "type": "unique"}))?;
     let by_id: HashMap<i64, &Class> = classes.iter().map(|c| (c.id, c)).collect();
-    let layer = id.as_u64().and_then(|id| u32::try_from(id).ok());
-    let renderer = layer
-        .and_then(|id| s.project.map_mut().layer_mut(id)?.raster.as_mut())
-        .map(|r| &mut r.style.renderer);
-    let Some(RasterRenderer::UniqueValues { values, .. }) = renderer else {
+    let layer = s.project.map_mut().layer_mut(id);
+    let raster = layer.and_then(|l| l.raster.as_mut());
+    let Some(RasterRenderer::UniqueValues { values, .. }) = raster.map(|r| &mut r.style.renderer)
+    else {
         return Err("its classes could not be coloured".into());
     };
+    let mut list = Vec::new();
     for (value, color) in values {
         let class = by_id.get(&(*value as i64));
         color.0[3] = CLASS_OPACITY;
         match class {
-            Some(c) if c.name == "NoData" => color.0[3] = 0,
+            Some(c) if c.name == "NoData" => {
+                color.0[3] = 0;
+                continue;
+            }
             Some(Class { color: Some(c), .. }) => *color = Rgba(*c),
             _ => {}
         }
+        let text = match class {
+            Some(c) if c.detail.is_empty() => c.name.clone(),
+            Some(c) => format!("{} ({})", c.name, c.detail),
+            None => format!("{value} (not in the layer's table)"),
+        };
+        let [r, g, b, _] = color.0;
+        list.push((Color32::from_rgb(r, g, b), text));
     }
-    Ok(())
+    Ok(list)
 }

@@ -5,6 +5,7 @@ mod agent;
 mod before;
 mod checks;
 mod layer_panel;
+mod legend;
 pub mod make;
 mod map;
 mod offer;
@@ -13,6 +14,8 @@ mod plans;
 mod rasters;
 mod results_panel;
 pub mod settings;
+mod shapes;
+mod tree;
 
 use checks::{Answers, Key, Look};
 use eframe::egui::{self, Color32, RichText, Ui};
@@ -23,7 +26,7 @@ use ras_gui_core::engine::{
     Version,
 };
 use ras_gui_core::layers;
-use ras_gui_core::mapper::{self, Style};
+use ras_gui_core::mapper;
 use ras_gui_core::project::{Input, InputKind, PlanRow, Project};
 use ras_gui_core::results::{self, Difference, Summary};
 use ras_gui_core::stage::Stage;
@@ -272,7 +275,8 @@ impl App {
                 self.map_error = None;
                 if !same {
                     self.crs.clear();
-                    self.error = self.map.forget().err();
+                    let unit = self.project.as_ref().map(Project::length_unit);
+                    self.error = self.map.forget(unit == Some("m")).err();
                 }
                 self.save_settings();
                 self.compare_latest();
@@ -385,7 +389,6 @@ impl App {
                     let _ = self.map.clear();
                 }
             }
-            self.map.restore(ctx);
             self.map_changed(&path, shown);
         }
         self.answer_agent(ctx);
@@ -472,7 +475,7 @@ impl App {
     /// The selected plan, and the map's layers below it.
     fn right_side(&mut self, ui: &mut Ui, height: f32, ctx: &egui::Context) {
         if !self.plan_panel {
-            self.layer_list(ui, ctx);
+            self.layer_list(ui);
             return;
         }
         if self.layer_panel {
@@ -481,7 +484,7 @@ impl App {
                 .default_size(height * 0.45)
                 .min_size(90.0)
                 .max_size((height - 150.0).max(90.0))
-                .show(ui, |ui| self.layer_list(ui, ctx));
+                .show(ui, |ui| self.layer_list(ui));
         }
         self.plan_details(ui, ctx);
     }

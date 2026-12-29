@@ -48,7 +48,8 @@ fn drawn(app: &App) -> Drawn {
         layers: vec![line_layer("Cross sections", &[[0.0, 0.0], [100.0, 50.0]])],
         ..Layers::default()
     };
-    map::make(layers, Mapper::default(), app.map.wish("", "ft"))
+    let mapper = Mapper::default();
+    map::make(reading(app), Some(layers), mapper, wish("", "ft"))
 }
 
 fn reading(app: &App) -> &Path {

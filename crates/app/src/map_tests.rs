@@ -2,9 +2,11 @@
 
 use super::tests::*;
 use super::*;
-use egui_kittest::Harness;
+use crate::legend::Legend;
+use crate::tree::Files;
+use egui_kittest::{Harness, kittest::Queryable};
 use ras_gui_core::layers::Layers;
-use ras_gui_core::mapper::{Class, Mapper, Pixels, Raster};
+use ras_gui_core::mapper::Mapper;
 use rustgis_engine::data::raster::{self, ColorHint, Crs, GeoTransform, geotiff};
 use std::time::Instant;
 
@@ -39,86 +41,232 @@ fn geotiff(path: &Path, cells: u32) {
     std::fs::write(path, geotiff::write(&r.unwrap(), 0).unwrap()).unwrap();
 }
 
-fn raster(name: &str, file: &Path, style: Style) -> Raster {
-    Raster {
-        name: name.into(),
-        kind: "Terrain".into(),
-        path: file.with_extension("hdf"),
-        checked: false,
-        crs: None,
-        style,
-        pixels: Ok(Pixels::Files(vec![file.into()])),
-        note: None,
+/// A project's folder with a terrain, a land cover and RAS Mapper's list of them.
+fn mapped(name: &str) -> PathBuf {
+    let dir = folder(name);
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    for (file, cells) in [("ground", 40), ("cover", 20)] {
+        let hdf = format!("{file}.hdf");
+        std::fs::copy(data.join(&hdf), dir.join(&hdf)).unwrap();
+        geotiff(&dir.join(format!("{file}.tif")), cells);
+    }
+    std::fs::write(dir.join("a.prj"), "EPSG:2965").unwrap();
+    std::fs::write(
+        dir.join("a.rasmap"),
+        r#"<RASMapper><RASProjectionFilename Filename=".\a.prj" />
+          <Features /><Geometries Checked="True" Expanded="True">
+            <Layer Name="Gone" Type="RASGeometry" Filename=".\a.g09.hdf" /></Geometries>
+          <Results Checked="True" Expanded="True">
+            <Layer Name="Before" Type="RASResults" Filename=".\a.p01.hdf">
+              <Layer Name="depth" Type="RASResultsMap" Checked="True"><MapParameters MapType="depth" />
+                <SurfaceFill Colors="-16711681,-16777077" Values="0,8" /></Layer></Layer></Results>
+          <MapLayers Expanded="True">
+            <Layer Name="Tiles" Type="WMSLayer" Filename=".\tiles.xml" />
+            <Layer Name="Land cover" Type="LandCoverLayer" Filename=".\cover.hdf" /></MapLayers>
+          <Terrains Checked="True" Expanded="True">
+            <Layer Name="Ground" Type="TerrainLayer" Filename=".\ground.hdf" /></Terrains></RASMapper>"#,
+    )
+    .unwrap();
+    dir
+}
+
+/// A plan's results: a cross section, and a mesh with its highest depths.
+fn results(depths: [f64; 3]) -> Layers {
+    let line = [[405950.0, 1799950.0], [406150.0, 1800150.0]];
+    let mut cells = layers::Shapes::default();
+    for x in [405950.0, 406000.0, 406050.0] {
+        let (y, side) = (1800000.0, 50.0);
+        cells.push([[[x, y], [x + side, y], [x + side, y + side], [x, y + side]]]);
+    }
+    let column = |plus: f64| layers::Column::Number(depths.map(|d| Some(d + plus)).into());
+    let mesh = layers::Layer {
+        name: "Cell Faces".into(),
+        kind: layers::LayerKind::Cells,
+        columns: vec![
+            ("max_depth".into(), column(0.0)),
+            ("max_wse".into(), column(900.0)),
+        ],
+        shapes: cells,
+    };
+    Layers {
+        layers: vec![line_layer("Cross Sections", &line), mesh],
+        results: true,
+        sources: vec!["ground.hdf".into()],
+        ..Layers::default()
     }
 }
 
-/// A plan's cross section over a terrain and a land cover.
-fn small_map(dir: &Path) -> (Layers, Mapper) {
-    let (ground, cover) = (dir.join("ground.tif"), dir.join("cover.tif"));
-    geotiff(&ground, 40);
-    geotiff(&cover, 20);
-    let line = [[405950.0, 1799950.0], [406150.0, 1800150.0]];
-    let layers = Layers {
-        layers: vec![line_layer("Cross sections", &line)],
-        sources: vec!["ground.hdf".into()],
-        ..Layers::default()
-    };
-    let class = |id: i64| Class {
-        id,
-        name: format!("Class {id}"),
-        detail: String::new(),
-        color: None,
-    };
-    let mapper = Mapper {
-        crs: Some("EPSG:2965".into()),
-        rasters: vec![
-            raster(
-                "Land cover",
-                &cover,
-                Style::Classes((0..10).map(class).collect()),
-            ),
-            raster("Ground", &ground, Style::Terrain { colors: Vec::new() }),
-        ],
-        ..Mapper::default()
-    };
-    (layers, mapper)
+/// Puts a plan's results on the map with the rest of the project's layers.
+fn show(map: &mut Map, dir: &Path, file: &str, depths: [f64; 3]) {
+    let file = dir.join(file);
+    let mapper = mapper::read(&dir.join("a.prj"));
+    let made = map::make(&file, Some(results(depths)), mapper, wish("", "ft")).unwrap();
+    map.show(file, made).unwrap();
+}
+
+/// The same without a window, which would put the layers on the map after a few frames.
+fn show_now(map: &mut Map, dir: &Path, file: &str, depths: [f64; 3]) {
+    show(map, dir, file, depths);
+    map.land();
+}
+
+/// Waits until every layer that is turned on was read.
+fn read_all(map: &mut Map) {
+    let ctx = egui::Context::default();
+    let start = Instant::now();
+    map.logic(&ctx, None);
+    while map.busy() {
+        assert!(start.elapsed() < Duration::from_secs(60), "timed out");
+        std::thread::sleep(Duration::from_millis(5));
+        map.logic(&ctx, None);
+    }
+    for row in &map.rows {
+        assert!(row.dead || row.problem.is_none(), "{:?}", row.problem);
+    }
+}
+
+fn turn(map: &mut Map, name: &str, on: bool) {
+    map.turn(map.row(name), on);
+}
+
+/// The layers that show, the one on top first.
+fn showing(map: &Map) -> Vec<&str> {
+    let rows = map.rows.iter().zip(tree::showing(&map.rows));
+    let rows = rows.filter(|(r, on)| *on && r.draws());
+    rows.map(|(r, _)| r.name.as_str()).collect()
 }
 
 #[test]
-fn rasters_are_read_away_from_the_windows_thread() {
+fn layers_are_read_once_turned_on_and_away_from_the_windows_thread() {
     let _window = one_window();
-    let dir = folder("rasters");
-    let (layers, mapper) = small_map(&dir);
-    let mut app = App::new(Settings::default());
-    app.map.streets = false;
-    let ctx = egui::Context::default();
-    let made = map::make(layers, mapper, app.map.wish("", "ft")).unwrap();
-    app.map.show("a.hdf".into(), made).unwrap();
-    app.map.restore(&ctx);
+    let dir = mapped("rasters");
+    let mut map = Map::default();
+    map.streets = false;
+    show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
     // The terrain is wanted, and it is another thread that reads it.
-    assert!(app.map.pictures[1].on && app.map.pictures[1].busy());
-    assert!(!app.map.layer_names().contains(&"Ground".to_owned()));
-    app.map.show_picture(0, true, &ctx);
-    assert!(app.map.pictures[0].busy());
-    // One that is turned off again before it is read is not shown.
-    app.map.show_picture(0, false, &ctx);
-    app.map.land();
-    let start = Instant::now();
-    while app.map.busy() {
-        assert!(start.elapsed() < Duration::from_secs(60), "timed out");
-        std::thread::sleep(Duration::from_millis(5));
-        app.map.logic(&ctx, None);
-    }
-    for p in &app.map.pictures {
-        assert_eq!(p.problem, None, "{}", p.raster.name);
-    }
-    assert!(!app.map.pictures[0].on);
-    assert_eq!(app.map.classes(&app.map.pictures[0]).len(), 10);
-    assert_eq!(
-        app.map.layer_names(),
-        ["Cross sections", "Land cover", "Ground"],
-        "the one on top first"
+    map.logic(&egui::Context::default(), None);
+    assert_eq!(map.reading(), Some("Ground"));
+    assert!(!showing(&map).contains(&"Ground"));
+    // One that is turned off again before it is read does not show.
+    turn(&mut map, "Land cover", true);
+    turn(&mut map, "Land cover", false);
+    read_all(&mut map);
+    let model = ["Cross Sections", "Cell Faces", "Depth (Max)"];
+    assert_eq!(showing(&map)[..3], model, "cells show over the depths");
+    assert_eq!(showing(&map)[3..], ["Ground"]);
+    assert!(
+        map.rows[map.row("Land cover")].what.is_some(),
+        "it was read"
     );
+    turn(&mut map, "Land cover", true);
+    read_all(&mut map);
+    assert_eq!(showing(&map)[3..], ["Land cover", "Ground"]);
+    let cover = &map.rows[map.row("Land cover")];
+    assert!(matches!(&cover.legend, Some(Legend::Classes(c)) if c.len() == 10));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_list_is_ras_mappers_and_says_what_cannot_be_shown() {
+    let dir = mapped("list");
+    let files = Files {
+        results: vec![
+            ("Before".into(), dir.join("a.p01.hdf")),
+            ("After".into(), dir.join("a.p02.hdf")),
+        ],
+        ..Files::default()
+    };
+    let list = |mapper, shown: &str| {
+        let shown = dir.join(shown);
+        let (rows, main) = tree::list(mapper, &files, Some((&shown, true)));
+        assert_eq!(rows[main.unwrap()].path, Some(shown));
+        let line = |r: &tree::Row| format!("{}{}", "  ".repeat(r.level), r.name);
+        let on = rows.iter().filter(|r| r.on).map(|r| r.name.clone());
+        let on: Vec<_> = on.collect();
+        let dead = rows.iter().filter(|r| r.dead);
+        let dead: Vec<_> = dead.map(|r| r.problem.clone().unwrap()).collect();
+        let lines: Vec<_> = rows.iter().map(line).collect();
+        (lines, on, dead)
+    };
+    let (lines, on, dead) = list(mapper::read(&dir.join("a.prj")), "a.p02.hdf");
+    let expected = [
+        "Features",
+        "Geometries",
+        "  Gone",
+        "Results",
+        "  Before",
+        "  After",
+        "Map Layers",
+        "  Tiles",
+        "  Land cover",
+        "Terrains",
+        "  Ground",
+    ];
+    assert_eq!(lines, expected);
+    // Of the results, the plan that is selected and not the one RAS Mapper had ticked.
+    assert_eq!(on, ["Geometries", "Results", "After", "Terrains"]);
+    assert_eq!(dead.len(), 3, "{dead:?}");
+    assert_eq!(dead[0], "a.g09.hdf is missing");
+    assert_eq!(dead[1], "a.p01.hdf is missing");
+    assert!(dead[2].contains("does not draw"), "{dead:?}");
+    // A project RAS Mapper has not been opened for has its plans.
+    let (lines, ..) = list(Mapper::default(), "a.p02.hdf");
+    assert_eq!(lines[2..5], ["Results", "  Before", "  After"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_box_turns_everything_below_it_off_and_everything_above_it_on() {
+    let dir = mapped("boxes");
+    let mut map = Map::default();
+    map.streets = false;
+    show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
+    turn(&mut map, "Results", false);
+    assert!(showing(&map).is_empty());
+    assert!(map.explained().is_none(), "a legend of nothing");
+    turn(&mut map, "WSE (Max)", true);
+    let all = ["Cross Sections", "Cell Faces", "Depth (Max)", "WSE (Max)"];
+    assert_eq!(showing(&map), all);
+    let top = map.explained().unwrap();
+    assert_eq!(map.rows[top].name, "Depth (Max)", "the legend's layer");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_layer_moves_among_those_beside_it() {
+    let dir = mapped("order");
+    let mut map = Map::default();
+    map.streets = false;
+    show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
+    turn(&mut map, "WSE (Max)", true);
+    let wse = map.row("WSE (Max)");
+    assert_eq!(map.place_of(wse), Some((2, 3)), "after Geometry and Depth");
+    map.shift(wse, map::Move::Up);
+    assert_eq!(showing(&map)[2..], ["WSE (Max)", "Depth (Max)"]);
+    assert_eq!(map.layer_names()[2..], ["WSE (Max)", "Depth (Max)"]);
+    map.shift(map.row("WSE (Max)"), map::Move::Top);
+    assert_eq!(map.layer_names()[0], "WSE (Max)");
+    assert_eq!(map.layer_names().len(), 4, "the others came along");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn plans_are_drawn_with_the_same_colours_until_the_user_changes_them() {
+    let dir = mapped("colours");
+    let mut map = Map::default();
+    map.streets = false;
+    let highest = |map: &Map| map.depth_classes()[0].1.last().unwrap().2;
+    show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
+    assert_eq!(highest(&map), 8.0, "RAS Mapper's own");
+    show_now(&mut map, &dir, "a.p02.hdf", [10.0, 20.0, 30.0]);
+    assert_eq!(highest(&map), 8.0);
+    assert_eq!(map.ramps[2].range(), (901.0, 903.0), "of the first plan");
+    map.choose_range(0, Some((0.0, 25.0)));
+    assert_eq!(highest(&map), 25.0);
+    show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
+    assert_eq!(highest(&map), 25.0);
+    map.choose_range(0, None);
+    assert_eq!(highest(&map), 8.0);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -127,11 +275,11 @@ fn reloading_keeps_what_was_chosen_for_the_map_and_another_project_does_not() {
     let project = |name: &str| Project {
         path: name.into(),
         title: name.into(),
-        units: "English",
+        units: "US customary",
         plans: vec![],
         notes: vec![],
     };
-    let dir = folder("reload");
+    let dir = mapped("reload");
     let ctx = egui::Context::default();
     let mut app = App::new(Settings {
         no_street_map: true,
@@ -139,29 +287,111 @@ fn reloading_keeps_what_was_chosen_for_the_map_and_another_project_does_not() {
     });
     let open = |app: &mut App, name: &str| {
         app.opened(Path::new(name), Ok((project(name), vec![])), &ctx);
-        assert!(app.map.shown.is_none(), "another map is still there");
-        let (layers, mapper) = small_map(&dir);
-        let made = map::make(layers, mapper, app.map.wish(&app.crs, "ft")).unwrap();
-        app.map.show("a.hdf".into(), made).unwrap();
-        app.map.restore(&ctx);
+        show_now(&mut app.map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
+        turn(&mut app.map, "WSE (Max)", true);
+        assert!(!app.map.streets, "the street map came back by itself");
     };
-    let on = |app: &App| {
+    let state = |app: &App| {
         let map = &app.map;
-        assert!(!map.streets, "the street map came back by itself");
-        (map.vectors[0].on, map.pictures[0].on, map.pictures[1].on)
+        let row = |name: &str| &map.rows[map.row(name)];
+        let shown: Vec<_> = showing(map).into_iter().map(String::from).collect();
+        let cover = row("Land cover");
+        (shown, cover.on, cover.transparency, row("Geometry").open)
     };
     open(&mut app, "a.prj");
-    assert_eq!(on(&app), (true, false, true));
-    app.map.show_vector(0, false).unwrap();
-    app.map.show_picture(0, true, &ctx);
-    app.map.show_picture(1, false, &ctx);
+    let first = state(&app);
+    let names = ["Cross Sections", "Cell Faces", "Depth (Max)", "WSE (Max)"];
+    assert_eq!(first, (names.map(String::from).into(), false, 0, true));
+    turn(&mut app.map, "Cross Sections", false);
+    turn(&mut app.map, "Land cover", true);
+    app.map.see_through(app.map.row("Land cover"), 40);
+    app.map.fold(app.map.row("Geometry"), false);
+    app.map.shift(app.map.row("WSE (Max)"), map::Move::Top);
     app.crs = "EPSG:2965".into();
     open(&mut app, "a.prj");
-    assert_eq!(on(&app), (false, true, false));
+    let names = ["WSE (Max)", "Cell Faces", "Depth (Max)"];
+    let kept = (names.map(String::from).into(), true, 40, false);
+    assert_eq!(state(&app), kept);
     assert_eq!(app.crs, "EPSG:2965");
+    app.opened(Path::new("b.prj"), Ok((project("b.prj"), vec![])), &ctx);
+    assert!(app.map.empty(), "another project's map is still there");
     open(&mut app, "b.prj");
-    assert_eq!(on(&app), (true, false, true));
+    assert_eq!(state(&app), first);
     assert_eq!(app.crs, "");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The list and the legend as a user sees and uses them.
+#[test]
+fn the_list_and_the_legend_are_used_in_the_window() {
+    let _window = one_window();
+    let dir = mapped("window");
+    let mut app = App::new(Settings {
+        no_street_map: true,
+        ..Settings::default()
+    });
+    let (prj, _) = small_project("layers");
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    show(&mut h.state_mut().map, &dir, "a.p01.hdf", [1.0, 2.0, 9.0]);
+    wait(&mut h, "terrain", |a| !a.map.busy());
+    settle(&mut h);
+    picture(&mut h, "layers");
+    h.get_by_label("Colours from 0.00 to 8.00");
+    // Folding a group hides what is below it, and leaves it on the map.
+    h.get_by_label("Cross Sections");
+    press(&mut h, "Layers of Geometry");
+    assert!(h.query_by_label("Cross Sections").is_none());
+    assert!(showing(&h.state().map).contains(&"Cross Sections"));
+    // The menu of a layer.
+    let depth = h.get_by_role_and_label(egui::Role::CheckBox, "Depth (Max)");
+    depth.click_secondary();
+    h.run_steps(3);
+    picture(&mut h, "layer-menu");
+    press(&mut h, "Move to the Top");
+    assert_eq!(showing(&h.state().map)[0], "Depth (Max)");
+    // The legend can be hidden.
+    press(&mut h, "Legend");
+    assert!(h.query_by_label("Colours from 0.00 to 8.00").is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Hundreds of layers, none of which is turned on, are neither read nor slow to list.
+#[test]
+fn a_long_list_stays_quick() {
+    let _window = one_window();
+    let dir = folder("many");
+    let layer = |i: usize| {
+        let path = dir.join(format!("{i}.shp"));
+        std::fs::write(&path, "").unwrap();
+        mapper::Item {
+            name: format!("Layer {i}"),
+            on: false,
+            open: false,
+            path,
+            what: mapper::What::Shapes(None),
+        }
+    };
+    let mut mapper = Mapper::default();
+    mapper.group("Map Layers").items = (0..500).map(layer).collect();
+    let made = map::make(Path::new(""), None, mapper, wish("EPSG:2965", "ft")).unwrap();
+    let mut app = App::new(Settings::default());
+    app.map.streets = false;
+    app.map.show("".into(), made).unwrap();
+    let mut h = Harness::builder()
+        .with_size([300.0, 700.0])
+        .build_ui_state(|ui, app: &mut App| app.layer_list(ui), app);
+    h.run_steps(3);
+    assert!(!h.state().map.busy());
+    let mut times = [0; 21].map(|_| {
+        let start = Instant::now();
+        h.step();
+        start.elapsed()
+    });
+    times.sort();
+    println!("a frame of 500 layers: {:?}", times[10]);
+    assert!(times[10] < Duration::from_millis(60), "{times:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -7,21 +7,56 @@ use ras_commander_fast_hdf::hdf::metadata::{CompoundTable, MetadataValue};
 use ras_commander_fast_hdf::hdf::xs_geometry::OneDLineFamily;
 use ras_commander_fast_hdf::hdf::xs1d::CrossSection;
 use ras_commander_fast_hdf::hdf::{NumericArray, NumericValues, ReadOnlyHdfSession};
-use ras_commander_fast_hdf::mesh::GeometryPolicy;
+use ras_commander_fast_hdf::mesh::{GeometryPolicy, Topology};
+use std::iter::repeat_n;
 use std::ops::Range;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayerKind {
-    /// Mesh cells with a `max_depth` column.
-    CellResults,
-    /// Mesh cells without results.
+    /// Mesh cells. With results they have a column for each of [`MAPS`] that the file holds.
     Cells,
     Lines,
     /// Regions, storage areas and other polygons.
     Polygons,
     Points,
 }
+
+/// The layers of a geometry, in the order of RAS Mapper's list and by its names.
+const ORDER: [&str; 19] = [
+    "Rivers",
+    "Junctions",
+    "Bank Lines",
+    "Flow Paths",
+    "Cross Sections",
+    "Edge Lines",
+    "Storage Areas",
+    "Perimeters",
+    "Breaklines",
+    "Refinement Regions",
+    "Cell Faces",
+    "Computation Points",
+    "Structures",
+    "Boundary Condition Lines",
+    "Reference Lines",
+    "Reference Points",
+    "Manning's n Regions",
+    "Infiltration Regions",
+    "Percent Impervious Regions",
+];
+
+/// Whether RAS Mapper has the layer under a geometry's "2D Flow Areas".
+pub fn of_2d_area(name: &str) -> bool {
+    let place = |name| ORDER.iter().position(|n| *n == name);
+    (place("Perimeters")..=place("Computation Points")).contains(&place(name))
+}
+
+/// RAS Mapper's maps of a plan's results, with the column that holds the highest value of a cell.
+pub const MAPS: [(&str, &str); 3] = [
+    ("Depth", "max_depth"),
+    ("Velocity", "max_velocity"),
+    ("WSE", "max_wse"),
+];
 
 /// One value for each feature.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,8 +126,10 @@ pub struct Layer {
 
 #[derive(Debug, Clone, Default)]
 pub struct Layers {
-    /// Bottom layer first.
+    /// In the order of RAS Mapper's list, top layer first.
     pub layers: Vec<Layer>,
+    /// Whether the file holds results.
+    pub results: bool,
     /// The projection text stored in the file.
     pub crs: Option<String>,
     pub notes: Vec<String>,
@@ -119,63 +156,104 @@ fn finite(v: Option<f64>) -> Option<f64> {
     v.filter(|v| v.is_finite())
 }
 
-fn mesh(s: &ReadOnlyHdfSession, area: &str, notes: &mut Vec<String>) -> Result<Layer, String> {
-    let topology = s
-        .read_topology_bounded(area, VALUE_BYTES)
-        .map_err(|e| e.to_string())?
-        .topology;
-    let packed = topology
-        .assemble(GeometryPolicy::QuarantineInvalid, 2)
-        .map_err(|e| e.to_string())?;
-    let wse = cell_max_wse(s, area).ok();
-    let has_wse = wse.is_some();
-    let ground = s
-        .read_numeric_bounded(
-            &format!("{AREAS}/{area}/Cells Minimum Elevation"),
-            None,
-            VALUE_BYTES,
-        )
-        .ok()
-        .and_then(|a| floats(&a).ok());
-    let at = |v: &Option<Vec<f64>>, id: &i64| finite(v.as_ref()?.get(*id as usize).copied());
-    let cells = packed.cell_ids.iter();
-    let wse: Vec<_> = cells.clone().map(|id| at(&wse, id)).collect();
-    let ground = cells.clone().map(|id| at(&ground, id));
-    let both = wse.iter().zip(ground);
-    let depth: Vec<Option<f64>> = both.map(|(w, g)| Some(((*w)? - g?).max(0.0))).collect();
-    let mut shapes = Shapes::default();
-    for ends in packed.offsets.windows(2) {
-        let ring = &packed.coordinates[ends[0] as usize..ends[1] as usize];
-        shapes.push([close(ring)]);
+/// The cells of every 2D flow area, with the highest values of each. RAS Mapper has the areas in
+/// one layer too.
+#[derive(Default)]
+struct Cells {
+    /// The name of each area and how many cells it has.
+    areas: Vec<(String, usize)>,
+    id: Vec<i64>,
+    /// In the order of [`MAPS`].
+    highest: [Vec<Option<f64>>; 3],
+    shapes: Shapes,
+    results: bool,
+}
+
+impl Cells {
+    fn add(
+        &mut self,
+        s: &ReadOnlyHdfSession,
+        area: &str,
+        notes: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let topology = s
+            .read_topology_bounded(area, VALUE_BYTES)
+            .map_err(|e| e.to_string())?
+            .topology;
+        let packed = topology
+            .assemble(GeometryPolicy::QuarantineInvalid, 2)
+            .map_err(|e| e.to_string())?;
+        let wse = cell_max_wse(s, area).ok();
+        let ground = format!("{AREAS}/{area}/Cells Minimum Elevation");
+        let ground = s.read_numeric_bounded(&ground, None, VALUE_BYTES).ok();
+        let ground = ground.and_then(|a| floats(&a).ok());
+        let velocity = cell_max_velocity(s, area, &topology);
+        let at = |v: &Option<Vec<f64>>, id: i64| finite(v.as_ref()?.get(id as usize).copied());
+        let mut any = false;
+        let mut wet = false;
+        for (&id, ends) in packed.cell_ids.iter().zip(packed.offsets.windows(2)) {
+            let ring = &packed.coordinates[ends[0] as usize..ends[1] as usize];
+            self.shapes.push([close(ring)]);
+            self.id.push(id);
+            let level = at(&wse, id);
+            let depth = level.zip(at(&ground, id)).map(|(w, g)| (w - g).max(0.0));
+            any |= depth.is_some();
+            // A dry cell has the level of its ground, which is not a water surface.
+            let is_wet = depth.is_some_and(|d| d > 0.0);
+            wet |= is_wet;
+            let values = [depth, at(&velocity, id), level];
+            for (all, v) in self.highest.iter_mut().zip(values) {
+                all.push(v.filter(|_| is_wet));
+            }
+        }
+        self.areas.push((area.to_owned(), packed.cell_ids.len()));
+        self.results |= wse.is_some();
+        if wse.is_some() && !wet {
+            let why = if any {
+                "every cell stays dry"
+            } else {
+                "the file has no maximum water surface for any cell"
+            };
+            notes.push(format!(
+                "2D flow area {area}: {why}, so no depths are drawn"
+            ));
+        }
+        Ok(())
     }
-    let mut columns = vec![column("cell_id", Column::Row(cells.copied().collect()))];
-    // Without one wet cell there are no depths to colour.
-    let wet = depth.iter().flatten().any(|d| *d > 0.0);
-    if has_wse && !wet {
-        let why = if depth.iter().any(Option::is_some) {
-            "every cell stays dry"
-        } else {
-            "the file has no maximum water surface for any cell"
-        };
-        notes.push(format!(
-            "2D flow area {area}: {why}, so no depths are drawn"
-        ));
+
+    fn layer(self) -> Layer {
+        let mut columns = vec![column("cell_id", Column::Row(self.id))];
+        if self.areas.len() > 1 {
+            let names = self.areas.into_iter();
+            let names = names.flat_map(|(name, cells)| repeat_n(name, cells));
+            columns.push(column("area", Column::Text(names.collect())));
+        }
+        for ((_, name), values) in MAPS.into_iter().zip(self.highest) {
+            if values.iter().any(Option::is_some) {
+                columns.push(column(name, Column::Number(values)));
+            }
+        }
+        Layer {
+            name: "Cell Faces".into(),
+            kind: LayerKind::Cells,
+            columns,
+            shapes: self.shapes,
+        }
     }
-    if wet {
-        columns.push(column("max_wse", Column::Number(wse)));
-        columns.push(column("max_depth", Column::Number(depth)));
-    }
-    let (what, kind) = if wet {
-        ("maximum depth", LayerKind::CellResults)
-    } else {
-        ("mesh", LayerKind::Cells)
-    };
-    Ok(Layer {
-        name: format!("{area} {what}"),
-        kind,
-        columns,
-        shapes,
-    })
+}
+
+/// The highest velocity at any face of each cell. `None` without velocities in the file.
+fn cell_max_velocity(s: &ReadOnlyHdfSession, area: &str, mesh: &Topology) -> Option<Vec<f64>> {
+    let name = "Maximum Face Velocity";
+    let faces = s.read_mesh_summary_values(area, name, None, META_BYTES, VALUE_BYTES);
+    // The highest value of every face comes first, then its time.
+    let faces = floats(&faces.ok()?).ok()?;
+    let cells = mesh.cell_info.rows().into_iter().map(|cell| {
+        let own = (cell[0]..cell[0] + cell[1]).filter_map(|i| mesh.cell_faces.get([i as usize, 0]));
+        let own = own.filter_map(|face| faces.get(*face as usize));
+        own.fold(f64::NAN, |high, v| high.max(v.abs()))
+    });
+    Some(cells.collect())
 }
 
 /// The ring's points, with the first one again at the end.
@@ -229,7 +307,7 @@ fn one_d(s: &ReadOnlyHdfSession, out: &mut Layers) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     if let Some(d) = centerlines.value() {
         out.layers.push(lines(
-            "River centerlines",
+            "Rivers",
             vec![row_numbers(d.features.len())],
             &d.points,
             d.features.iter().map(|f| f.parts.as_slice()),
@@ -241,6 +319,7 @@ fn one_d(s: &ReadOnlyHdfSession, out: &mut Layers) -> Result<(), String> {
     if let Some(d) = cuts.value() {
         let sections = s.cross_sections(META_BYTES).map_err(|e| e.to_string())?;
         let wse = xs_max_wse(s).unwrap_or_default();
+        out.results |= !wse.is_empty();
         let rows = || d.features.iter().map(|f| f.id.row as usize);
         let wse = rows().map(|r| finite(wse.get(r).map(|w| w.1))).collect();
         let text = |of: fn(&CrossSection) -> &String| {
@@ -248,7 +327,7 @@ fn one_d(s: &ReadOnlyHdfSession, out: &mut Layers) -> Result<(), String> {
             Column::Text(all.map(Option::unwrap_or_default).collect())
         };
         out.layers.push(lines(
-            "Cross sections",
+            "Cross Sections",
             vec![
                 column("river", text(|x| &x.river)),
                 column("reach", text(|x| &x.reach)),
@@ -269,7 +348,7 @@ fn boundaries(s: &ReadOnlyHdfSession, out: &mut Layers) -> Result<(), String> {
     if let Some(d) = bc.value() {
         let names = d.features.iter().map(|f| f.name.clone());
         out.layers.push(lines(
-            "2D boundary condition lines",
+            "Boundary Condition Lines",
             vec![column("name", Column::Text(names.collect()))],
             &d.points,
             d.features.iter().map(|f| f.parts.as_slice()),
@@ -290,19 +369,15 @@ pub(crate) fn strings(table: &CompoundTable, name: &str) -> Option<Vec<String>> 
 fn family(group: &str) -> Option<&str> {
     Some(match group {
         "Cross Sections" | "River Centerlines" | "Boundary Condition Lines" => return None,
-        "2D Flow Areas" => "2D flow area perimeters",
+        "2D Flow Areas" => "Perimeters",
         "2D Flow Area Break Lines" => "Breaklines",
-        "2D Flow Area Refinement Regions" => "Refinement regions",
-        "Land Cover (Manning's n)" => "Manning's n regions",
-        "Infiltration" => "Infiltration regions",
-        "Percent Impervious" => "Percent impervious regions",
-        "Storage Areas" => "Storage areas",
-        "Structures" => "Structures",
-        "River Bank Lines" => "Bank lines",
-        "River Edge Lines" => "Edge lines",
-        "River Flow Paths" => "Flow paths",
-        "Reference Lines" => "Reference lines",
-        "Reference Points" => "Reference points",
+        "2D Flow Area Refinement Regions" => "Refinement Regions",
+        "Land Cover (Manning's n)" => "Manning's n Regions",
+        "Infiltration" => "Infiltration Regions",
+        "Percent Impervious" => "Percent Impervious Regions",
+        "River Bank Lines" => "Bank Lines",
+        "River Edge Lines" => "Edge Lines",
+        "River Flow Paths" => "Flow Paths",
         // HEC-RAS stores every family alike, so one this program does not know is drawn too.
         other => other,
     })
@@ -427,13 +502,8 @@ fn points(name: &str, columns: Vec<(String, Column)>, xy: &[f64]) -> Layer {
 
 /// Every other family of lines, regions and points in the geometry.
 fn families(s: &ReadOnlyHdfSession, out: &mut Layers) -> Result<(), String> {
-    let mut groups = s
-        .group_members("Geometry")
-        .map_err(|e| e.to_string())?
-        .groups;
-    // Regions under lines, so that neither hides the other.
-    groups.sort_by_key(|g| !(g.contains("Area") || g.contains("Land Cover")));
-    for group in groups {
+    let groups = s.group_members("Geometry").map_err(|e| e.to_string())?;
+    for group in groups.groups {
         let Some(label) = family(&group) else {
             continue;
         };
@@ -446,7 +516,7 @@ fn families(s: &ReadOnlyHdfSession, out: &mut Layers) -> Result<(), String> {
     let cells = "Geometry/2D Flow Areas/Cell Points";
     if let Ok(a) = s.read_numeric_bounded(cells, None, VALUE_BYTES) {
         let xy = floats(&a)?;
-        let layer = points("Computation points", vec![row_numbers(xy.len() / 2)], &xy);
+        let layer = points("Computation Points", vec![row_numbers(xy.len() / 2)], &xy);
         out.layers.push(layer);
     }
     Ok(())
@@ -466,12 +536,14 @@ pub fn read(path: &Path) -> Result<Layers, String> {
         }
         Err(e) => out.notes.push(format!("coordinate system: {e}")),
     }
+    let mut cells = Cells::default();
     for area in areas(&s)? {
-        match mesh(&s, &area, &mut out.notes) {
-            Ok(l) => out.layers.push(l),
-            Err(e) => out.notes.push(format!("2D flow area {area}: {e}")),
+        if let Err(e) = cells.add(&s, &area, &mut out.notes) {
+            out.notes.push(format!("2D flow area {area}: {e}"));
         }
     }
+    out.results = cells.results;
+    out.layers.push(cells.layer());
     if let Err(e) = families(&s, &mut out) {
         out.notes.push(format!("geometry: {e}"));
     }
@@ -489,6 +561,8 @@ pub fn read(path: &Path) -> Result<Layers, String> {
         out.notes.push(format!("boundary condition lines: {e}"));
     }
     out.layers.retain(|l| !l.shapes.is_empty());
+    let place = |l: &Layer| ORDER.iter().position(|n| *n == l.name);
+    out.layers.sort_by_key(|l| place(l).unwrap_or(ORDER.len()));
     Ok(out)
 }
 
