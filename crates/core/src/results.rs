@@ -163,7 +163,7 @@ fn cells(values: Vec<f64>) -> impl Iterator<Item = (String, f64)> {
         .map(|(i, v)| (format!("cell {i}"), v))
 }
 
-fn text(v: &MetadataValue) -> String {
+pub(crate) fn text(v: &MetadataValue) -> String {
     let join = |v: Vec<String>| v.join(", ");
     match v {
         MetadataValue::Signed(v) => join(v.iter().map(ToString::to_string).collect()),

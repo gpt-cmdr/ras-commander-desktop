@@ -16,6 +16,7 @@ pub mod find;
 pub mod layers;
 pub mod mapper;
 pub mod mcp;
+pub mod native;
 pub mod project;
 pub mod results;
 pub mod sources;

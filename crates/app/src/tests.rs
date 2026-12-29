@@ -13,6 +13,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use ras_gui_core::layers::Layers;
 use ras_gui_core::mapper::{Mapper, Raster};
+use ras_gui_core::native::{Release, Tools};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -591,6 +592,8 @@ fn switching_projects_discards_the_previous_map_override_and_ticks() {
     let mut app = App::new(Settings::default());
     app.crs = "EPSG:2965".into();
     app.ticked.insert("p09".into());
+    app.make.failed.insert("p01".into(), "no files".into());
+    app.make.release = Some("6.6".into());
     let path = Path::new("other.prj");
     let project = Project {
         path: path.into(),
@@ -602,6 +605,8 @@ fn switching_projects_discards_the_previous_map_override_and_ticks() {
     app.opened(path, Ok((project, vec![])), &egui::Context::default());
     assert!(app.crs.is_empty());
     assert!(app.ticked.is_empty());
+    assert!(app.make.failed.is_empty());
+    assert_eq!(app.make.release, None);
 }
 
 #[test]
@@ -989,6 +994,69 @@ fn solvers_that_cannot_apply_are_off_and_missing_inputs_are_listed() {
     assert_eq!(h.state().solver, Solver::Amg);
     h.state_mut().select(0, &ctx);
     assert_eq!(h.state().solver, Solver::Faer);
+    // The version to solve as follows the plan until one is picked.
+    let release = |h: &Harness<'static, App>| h.state().key().unwrap().version.unwrap().release();
+    assert_eq!(release(&h), "6.6");
+    h.state_mut().version = Some(Version::V70);
+    assert_eq!(release(&h), "7.0.2");
+    h.state_mut().check_selected(&ctx);
+    wait(&mut h, "assessment as 7.0.2", checked);
+    h.get_by_label("Model was authored in HEC-RAS 6.4.1");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_plan_the_6_6_rules_do_not_cover_is_solved_as_7_0_2() {
+    let _window = one_window();
+    let (prj, engine) = small_project("version");
+    let dir = prj.parent().unwrap().to_owned();
+    std::fs::write(
+        dir.join("M.g02"),
+        "Geom Title=After\nType RM Length L Ch R = 1 ,100 ,1,1,1\nStorage Area Is2D=-1\n",
+    )
+    .unwrap();
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    let ctx = egui::Context::default();
+    h.state_mut().version = Some(Version::V66);
+    h.state_mut().select(2, &ctx);
+    let app = h.state();
+    let plans = &app.project.as_ref().unwrap().plans;
+    assert!(app.not_as(Version::V66, plans).is_some());
+    assert_eq!(app.not_as(Version::V70, plans), None);
+    assert_eq!(app.not_as(Version::V66, &plans[..2]), None);
+    // It cannot stay at 6.6 for this plan.
+    assert_eq!(app.version, None);
+    assert_eq!(app.key().unwrap().version, Some(Version::V70));
+
+    // A run keeps the version that was looked at when another is chosen since.
+    let mut key = app.key_of(&plans[0]).unwrap();
+    assert_eq!(key.version, Some(Version::V66));
+    key.version = Some(Version::V70);
+    let run = app.request(0, Solver::Faer, 1, &key).unwrap();
+    assert_eq!(run.choice.version, Some(Version::V70));
+
+    // An engine without the nearest rules uses those it has, but not for a plan they do not cover.
+    let only = |h: &mut Harness<'static, App>, versions: &[Version]| {
+        let Some(Job::Ready(Ok(d))) = &mut h.state_mut().about else {
+            panic!("no description")
+        };
+        d.versions = versions.to_vec();
+        let app = h.state();
+        let plans = &app.project.as_ref().unwrap().plans;
+        [0, 2].map(|i| app.version_for(&plans[i]))
+    };
+    let v70 = Some(Version::V70);
+    assert_eq!(only(&mut h, &[Version::V70]), [v70, v70]);
+    h.state_mut().select(0, &ctx);
+    h.run_steps(3);
+    assert!(h.query_by_label("as 6.6").is_none());
+    assert_eq!(only(&mut h, &[Version::V66]), [Some(Version::V66), None]);
+    assert_eq!(only(&mut h, &[]), [None, None]);
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -1026,7 +1094,8 @@ fn small_project(name: &str) -> (PathBuf, Engine) {
         write(
             &format!("M.p{n}"),
             &format!(
-                "Plan Title={title}\nShort Identifier=id {n}\nGeom File=g{g}\nFlow File=u01\n"
+                "Plan Title={title}\nProgram Version=6.41\nShort Identifier=id {n}\nGeom File=g{g}\n\
+                 Flow File=u01\n"
             ),
         );
         if n != "04" {
@@ -1180,4 +1249,136 @@ fn every_plan_of_a_project_runs_and_is_compared() {
         println!("{} {:?} {verdict} {:?}", r.plan, r.status, r.message);
         assert_eq!(r.status, Status::Written);
     }
+}
+
+/// An app whose HEC-RAS is the stand-in, with two more plans that were never computed.
+fn with_hec_ras(name: &str) -> (App, PathBuf) {
+    let (prj, engine) = small_project(name);
+    let dir = prj.parent().unwrap().to_owned();
+    let listed = std::fs::read_to_string(&prj).unwrap();
+    std::fs::write(&prj, listed + "Plan File=p05\nPlan File=p06\n").unwrap();
+    for n in ["05", "06"] {
+        let text = std::fs::read_to_string(dir.join("M.p04")).unwrap();
+        std::fs::write(dir.join(format!("M.p{n}")), text.replace("04", n)).unwrap();
+    }
+    let releases = ["6.4.1", "6.6", "7.0.2"].map(|name| Release {
+        name: name.into(),
+        exe: PathBuf::new(),
+    });
+    let mut app = App::new(Settings::default());
+    app.make.tools = Some(Job::Ready(Tools {
+        releases: releases.into(),
+        python: Some(engine.exe.clone()),
+    }));
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    (app, dir)
+}
+
+/// The names in a folder.
+fn names(dir: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(dir).unwrap().flatten();
+    let mut names: Vec<String> = entries
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Copies of the project that HEC-RAS worked on.
+fn copies() -> bool {
+    let parent = std::env::temp_dir();
+    let own = format!(".hec-ras-copy-of-M-{}-", std::process::id());
+    names(&parent).iter().any(|n| n.starts_with(&own))
+}
+
+#[test]
+fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("make");
+    let before = names(&dir);
+    let mut h = harness(app);
+    let ctx = egui::Context::default();
+    h.state_mut().select(3, &ctx);
+    h.run_steps(3);
+    h.get_by_label("Not prepared");
+    picture(&mut h, "not prepared");
+    // Offered beside the plan and on the empty map.
+    assert_eq!(h.get_all_by_label("Create them").count(), 2);
+    h.get_all_by_label("Create them").next().unwrap().click();
+    wait(&mut h, "files", |a| {
+        !a.make.working() && matches!(a.plan().unwrap().input, Input::Ready { .. })
+    });
+    wait(&mut h, "assessment", checked);
+    let app = h.state();
+    assert_eq!(app.plan().unwrap().number, "p04");
+    assert!(app.ticked.contains("p04"));
+    let Input::Ready { path, .. } = &app.plan().unwrap().input else {
+        unreachable!()
+    };
+    assert!(path.starts_with(dir.join("fast-unsteady-runs")));
+    let mut after = names(&dir);
+    after.retain(|n| n != "fast-unsteady-runs");
+    assert_eq!(after, before, "the project's own files stay as they are");
+    assert!(!copies());
+    press(&mut h, "Run plan");
+    wait(&mut h, "run", |a| !a.busy());
+    assert_eq!(h.state().runs[0].status, Status::Written);
+
+    // Computed in HEC-RAS, it has results to compare with.
+    assert!(h.state().plan().unwrap().native_results.is_none());
+    press(&mut h, "Run in HEC-RAS");
+    wait(&mut h, "HEC-RAS", |a| {
+        !a.make.working() && a.plan().unwrap().native_results.is_some()
+    });
+    h.run_steps(5);
+    picture(&mut h, "made");
+
+    // New files the window could not take in are not passed over.
+    h.state_mut().make.refresh = Some(Job::Ready(Err("in use".into())));
+    h.run_steps(3);
+    let error = h.state().error.clone().unwrap();
+    assert!(
+        error.contains("in use") && error.contains("Reload"),
+        "{error}"
+    );
+    assert!(!h.state().make.working());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn hec_ras_that_fails_says_why_and_can_be_stopped() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("make-fail");
+    let mut h = harness(app);
+    let ctx = egui::Context::default();
+    h.state_mut().select(4, &ctx);
+    h.run_steps(3);
+    press(&mut h, "Create the files of 3 plans");
+    wait(&mut h, "failure", |a| a.make.failed.contains_key("p05"));
+    let why = &h.state().make.failed["p05"];
+    assert!(
+        why.contains("no files") && why.contains("No boundary at A"),
+        "{why}"
+    );
+    // The one that never ends.
+    assert_eq!(h.state().make.stage("p06"), Some(true));
+    assert!(copies());
+    h.state_mut().select(5, &ctx);
+    h.run_steps(3);
+    picture(&mut h, "in HEC-RAS");
+    h.get_all_by_label("Stop HEC-RAS").next().unwrap().click();
+    wait(&mut h, "stop", |a| !a.make.working());
+    assert!(!copies());
+    let app = h.state();
+    assert!(
+        !app.make.failed.contains_key("p06"),
+        "stopping is not a failure"
+    );
+    let plans = &app.project.as_ref().unwrap().plans;
+    assert!(matches!(plans[3].input, Input::Ready { .. }));
+    assert!(matches!(plans[5].input, Input::Missing { .. }));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

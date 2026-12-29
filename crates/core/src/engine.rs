@@ -153,12 +153,14 @@ impl Engine {
         &self,
         input: &Path,
         description: &Description,
+        version: Option<Version>,
         opt_ins: &OptIn,
     ) -> Vec<(Solver, Result<Assessment, String>)> {
         let one = |solver: Solver| {
             let opt_ins = &description.grants(solver, opt_ins);
             let choice = |keys: &OptIn| Choice {
                 solver,
+                version,
                 opt_in: keys.clone(),
             };
             let mut answer = self.assess(input, &choice(opt_ins))?;
@@ -257,6 +259,8 @@ pub struct Description {
     pub gpu_plugin_problem: Option<String>,
     /// Whether `solve` takes `--progress`.
     pub progress: bool,
+    /// The HEC-RAS versions any plan can be run as. Empty for an engine without `--ruleset`.
+    pub versions: Vec<Version>,
 }
 
 impl Description {
@@ -296,6 +300,14 @@ impl Description {
                 detail.unwrap_or("the CUDA plugin does not load").into()
             }),
             progress: report["progress_schema"] == PROGRESS_SCHEMA,
+            versions: {
+                let listed = report["rulesets"].as_array();
+                let has = |v: &Version| {
+                    let mut names = listed.into_iter().flatten();
+                    names.any(|r| r["name"] == v.flag())
+                };
+                Version::ALL.into_iter().filter(has).collect()
+            },
         }
     }
 
@@ -383,10 +395,39 @@ impl OptIn {
     }
 }
 
-/// The solver and permissions a plan is checked and run with.
+/// The HEC-RAS version whose solver rules a plan is run under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Version {
+    V66,
+    V70,
+}
+
+impl Version {
+    pub const ALL: [Self; 2] = [Self::V66, Self::V70];
+
+    /// The `--ruleset` value.
+    pub fn flag(self) -> &'static str {
+        match self {
+            Self::V66 => "6.6",
+            Self::V70 => "7.0",
+        }
+    }
+
+    /// The release the engine is compared with.
+    pub fn release(self) -> &'static str {
+        match self {
+            Self::V66 => "6.6",
+            Self::V70 => "7.0.2",
+        }
+    }
+}
+
+/// The solver, HEC-RAS version and permissions a plan is checked and run with.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Choice {
     pub solver: Solver,
+    /// `None` leaves it to the engine, which then runs only plans of the versions it knows.
+    pub version: Option<Version>,
     pub opt_in: OptIn,
 }
 
@@ -396,7 +437,11 @@ impl Choice {
         for key in &self.opt_in.keys {
             args.extend(["--allow-unqualified-feature".to_owned(), key.clone()]);
         }
-        if self.opt_in.ruleset {
+        if let Some(version) = self.version {
+            args.extend(["--ruleset".to_owned(), version.flag().to_owned()]);
+        }
+        // Naming the version is the permission to run under it.
+        if self.opt_in.ruleset || self.version.is_some() {
             args.push("--allow-unqualified-ruleset".into());
         }
         args
@@ -428,6 +473,14 @@ impl Assessment {
     }
 }
 
+/// Features by which the 1D engine refuses any 2D plan.
+const ONLY_2D: [&str; 4] = [
+    "plan.2d_only",
+    "geometry.2d_flow_areas",
+    "geometry.bc_lines",
+    "geometry.no_cross_sections",
+];
+
 /// Splits the refused features into what blocks the plan and what is refused only along with it,
 /// from the engine's own trial of its permissions (`hint`). Without that trial all of them block.
 fn blockers(features: &[Feature], hint: &Value) -> (Vec<Feature>, Vec<Feature>) {
@@ -438,8 +491,13 @@ fn blockers(features: &[Feature], hint: &Value) -> (Vec<Feature>, Vec<Feature>) 
         .collect();
     if hint["verdict_with_keys"] != "supported" {
         // Left over with every permission given. The others would not be enough.
-        let left = serde_json::from_value::<Vec<Feature>>(hint["remaining_refusals"].clone())
+        let mut left = serde_json::from_value::<Vec<Feature>>(hint["remaining_refusals"].clone())
             .unwrap_or_default();
+        // The 2D engine says why it rejects the plan. That the 1D engine cannot run a 2D plan is
+        // then no news.
+        if left.iter().any(|f| f.key == "route.model_rejected") {
+            left.retain(|f| !ONLY_2D.contains(&f.key.as_str()));
+        }
         return if left.is_empty() {
             (refused, Vec::new())
         } else {
@@ -627,6 +685,13 @@ impl Record {
         })
     }
 
+    /// The HEC-RAS version the run was asked to solve as.
+    pub fn solved_as(&self) -> Option<Version> {
+        let at = self.arguments.iter().position(|a| a == "--ruleset")?;
+        let name = self.arguments.get(at + 1)?;
+        Version::ALL.into_iter().find(|v| v.flag() == name)
+    }
+
     /// Seconds spent computing.
     pub fn compute_seconds(&self) -> Option<f64> {
         self.report["engine_report"]["run_s"].as_f64()
@@ -711,11 +776,14 @@ fn failure_text(report: &Value, stderr: &str, code: Option<i32>) -> String {
         .flatten()
         .filter(|c| c["ok"] == json!(false))
         .map(|c| {
-            format!(
-                "{}: {}",
-                c["item"].as_str().unwrap_or("?"),
-                c["detail"].as_str().unwrap_or("")
-            )
+            let item = c["item"].as_str().unwrap_or("?");
+            let detail = c["detail"].as_str().unwrap_or("");
+            if item.contains("File Version") {
+                // An engine without `--ruleset`, which runs only plans of the versions it knows.
+                let detail = detail.split(';').next().unwrap_or(detail);
+                return format!("Model was authored in {detail}, which this engine does not run.");
+            }
+            format!("{item}: {detail}")
         })
         .collect();
     if !checks.is_empty() {
@@ -1070,6 +1138,11 @@ mod tests {
         let hint = json!({"verdict_with_keys": "refused",
             "remaining_refusals": [{"key": "solver.route", "detail": "use mkl"}]});
         assert_eq!(keys(hint), (of(&["solver.route"]), of(&[])));
+        // What makes it a 2D plan is not what the 2D engine rejects it for.
+        let hint = json!({"verdict_with_keys": "refused", "remaining_refusals": [
+            {"key": "plan.2d_only"}, {"key": "geometry.no_cross_sections"},
+            {"key": "route.model_rejected", "detail": "no such start"}]});
+        assert_eq!(keys(hint), (of(&["route.model_rejected"]), of(&[])));
         // The engine tried nothing: nothing is left out.
         let all = of(&["plan.breach", "geometry.structures", "bc.odd"]);
         assert_eq!(keys(Value::Null), (all, of(&[])));

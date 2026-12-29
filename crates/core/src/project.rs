@@ -1,5 +1,6 @@
 //! A HEC-RAS project as the GUI shows it.
 
+use crate::engine::Version;
 use crate::sources::{Problem, Reader};
 use ras_commander_fast_hdf::catalog::{
     Availability, CatalogError, CatalogErrorKind, DeclaredDateTime, FlowKind, Plan, ProjectCatalog,
@@ -70,6 +71,14 @@ pub struct PlanRow {
     pub error: Option<String>,
     /// Whether the geometry has a 2D flow area. `None` when its text cannot be read.
     pub two_d: Option<bool>,
+    /// The HEC-RAS version the plan was saved in, such as `6.4.1`. Empty when it does not say.
+    pub authored_in: String,
+    /// The version that wrote the input, or the plan when there is no input.
+    pub written_by: String,
+    /// The version that wrote `native_results`. Empty when they do not say.
+    pub results_from: String,
+    /// Why the plan cannot be run as HEC-RAS 6.6: the engine has only the 7.0 rules for it.
+    pub not_as_66: Option<&'static str>,
     /// What the plan names and the project does not have.
     pub problems: Vec<Problem>,
 }
@@ -134,8 +143,12 @@ impl Project {
 
     /// Folder that holds every run this program makes for the project.
     pub fn runs_dir(&self) -> PathBuf {
-        self.dir().join("fast-unsteady-runs")
+        runs_dir(self.dir())
     }
+}
+
+fn runs_dir(project: &Path) -> PathBuf {
+    project.join("fast-unsteady-runs")
 }
 
 fn number(link: &SourceLink) -> String {
@@ -202,6 +215,10 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
         geometry_hdf: None,
         error: Some(error),
         two_d: None,
+        authored_in: String::new(),
+        written_by: String::new(),
+        results_from: String::new(),
+        not_as_66: None,
         problems: Vec::new(),
     }
 }
@@ -226,20 +243,68 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
     if let (Some(FlowKind::Unsteady), Some(flow)) = (kind, flow) {
         problems.extend(reader.problems(&flow.path, geometry));
     }
-    let two_d = geometry.and_then(|g| reader.geometry(g)).map(|g| g.two_d);
+    let shape = geometry.and_then(|g| reader.geometry(g));
+    let two_d = shape.map(|g| g.two_d);
+    let finite_volume = || {
+        let text = std::fs::read(&plan.source.path).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        let mut lines = text.lines();
+        lines.any(|l| l.trim_end() == "UNET 1D Methodology=Finite Volume")
+    };
+    let not_as_66 = if shape.is_some_and(|g| g.one_d && g.two_d) {
+        Some("Plans with cross sections and 2D flow areas run as 7.0.2 only")
+    } else if shape.is_some_and(|g| g.one_d) && finite_volume() {
+        Some("Finite-volume 1D plans run as 7.0.2 only")
+    } else {
+        None
+    };
+    // HEC-RAS may also have worked on a copy of the project for this program.
+    let folder = plan.source.path.parent().unwrap_or(Path::new("."));
+    let made = crate::native::made(&runs_dir(folder), &plan.source.path);
+    let (made_pre_solve, made_results): (Vec<PathBuf>, Vec<PathBuf>) = made
+        .into_iter()
+        .partition(|p| p.to_string_lossy().ends_with(".tmp.hdf"));
     let native_results = (plan.results_hdf.availability == Availability::Present)
-        .then(|| plan.results_hdf.path.clone());
+        .then(|| plan.results_hdf.path.clone())
+        .into_iter()
+        .chain(made_results)
+        .max_by_key(|p| modified(p));
     let sources: Vec<&Path> = std::iter::once(plan.source.path.as_path())
         .chain(plan.geometry.as_ref().map(|g| g.path.as_path()))
         .chain(plan.flow.as_ref().map(|f| f.link.path.as_path()))
         .collect();
+    let input = if kind == Some(FlowKind::Unsteady) {
+        complete(
+            find_input(
+                &plan.source.path,
+                made_pre_solve,
+                native_results.as_deref(),
+                &sources,
+            ),
+            &plan.source.path,
+            geometry,
+        )
+    } else {
+        Input::Missing {
+            reason: "the engine runs unsteady-flow plans only".into(),
+            hdf: None,
+        }
+    };
+    let program_version = plan.program_version.clone().unwrap_or_default();
+    let written_by = match &input {
+        Input::Ready { path, .. } => hdf_version(path),
+        Input::Missing { .. } => None,
+    };
+    let results_from = native_results.as_deref().and_then(hdf_version);
+    let authored_in = text_version(&program_version);
+    let written_by = written_by.unwrap_or_else(|| authored_in.clone());
     PlanRow {
         number: number(link),
         path: link.path.clone(),
         title: plan.title.clone(),
         short_id: plan.short_identifier.clone().unwrap_or_default(),
         current,
-        program_version: plan.program_version.clone().unwrap_or_default(),
+        program_version,
         flow_kind: match kind {
             Some(FlowKind::Steady) => "steady",
             Some(FlowKind::Unsteady) => "unsteady",
@@ -271,19 +336,7 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
             .iter()
             .map(|(k, v)| (k.clone(), v.raw.clone()))
             .collect(),
-        input: if kind == Some(FlowKind::Unsteady) {
-            let geometry = plan.geometry.as_ref().map(|g| g.path.as_path());
-            complete(
-                find_input(&plan.source.path, native_results.as_deref(), &sources),
-                &plan.source.path,
-                geometry,
-            )
-        } else {
-            Input::Missing {
-                reason: "the engine runs unsteady-flow plans only".into(),
-                hdf: None,
-            }
-        },
+        input,
         native_results,
         geometry_hdf: plan
             .geometry
@@ -296,7 +349,49 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
             .filter(|p| p.is_file()),
         error: None,
         two_d,
+        authored_in,
+        written_by,
+        results_from: results_from.unwrap_or_default(),
+        not_as_66,
         problems,
+    }
+}
+
+impl PlanRow {
+    /// The version to run the plan as when none is chosen: its own, or the nearest the engine has.
+    pub fn nearest(&self) -> Version {
+        if self.written_by.starts_with("7.") || self.not_as_66.is_some() {
+            Version::V70
+        } else {
+            Version::V66
+        }
+    }
+}
+
+/// `6.4.1` from a plan HDF's `HEC-RAS 6.4.1 June 2023`.
+fn hdf_version(path: &Path) -> Option<String> {
+    let session = crate::results::open(path).ok()?;
+    let attributes = session.typed_group_attributes("/").ok()?;
+    let version = attributes.iter().find(|a| a.name == "File Version")?;
+    let text = crate::results::text(&version.value);
+    let number = text.strip_prefix("HEC-RAS ")?.split_whitespace().next()?;
+    Some(number.to_owned())
+}
+
+/// `6.4.1` from a plan file's `6.41`.
+fn text_version(number: &str) -> String {
+    let number = number.trim();
+    match number.split_once('.') {
+        Some((major, minor)) if minor.len() == 2 && minor.bytes().all(|b| b.is_ascii_digit()) => {
+            let (a, b) = minor.split_at(1);
+            let patch = if b == "0" {
+                String::new()
+            } else {
+                format!(".{b}")
+            };
+            format!("{major}.{a}{patch}")
+        }
+        _ => number.to_owned(),
     }
 }
 
@@ -346,7 +441,7 @@ fn complete(mut input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
         geometry.and_then(|g| Some(g.with_extension(format!("x{}", digits(g)?)))),
     ];
     // Compared without case, as the engine does.
-    let present: Vec<PathBuf> = plan
+    let present: Vec<PathBuf> = path
         .parent()
         .and_then(|d| std::fs::read_dir(d).ok())
         .into_iter()
@@ -377,33 +472,36 @@ fn complete(mut input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
     let hdf = path.file_name().unwrap_or_default().to_string_lossy();
     Input::Missing {
         reason: format!(
-            "{hdf} is here, but the engine also needs {}, which HEC-RAS writes when it computes. \
-             Copy {} from the folder where the plan was computed, or compute the plan again in \
-             HEC-RAS",
+            "{hdf} is here, but the engine also needs {}, which HEC-RAS writes beside it when it \
+             computes",
             missing.join(" and "),
-            if missing.len() == 1 { "it" } else { "them" },
         ),
         hdf: Some(path.clone()),
     }
 }
 
 /// The newer of the pre-solve and completed HDFs, and the text files edited since it was written.
-fn find_input(plan: &Path, completed: Option<&Path>, sources: &[&Path]) -> Input {
+fn find_input(
+    plan: &Path,
+    mut pre_solve: Vec<PathBuf>,
+    completed: Option<&Path>,
+    sources: &[&Path],
+) -> Input {
     let mut name = plan.as_os_str().to_owned();
     name.push(".tmp.hdf");
-    let pre_solve = PathBuf::from(name);
-    let newest = [
-        modified(&pre_solve).map(|t| (t, pre_solve.as_path(), InputKind::PreSolve)),
-        completed.and_then(|p| Some((modified(p)?, p, InputKind::Completed))),
-    ]
-    .into_iter()
-    .flatten()
-    .max_by_key(|(t, ..)| *t);
+    pre_solve.push(PathBuf::from(name));
+    let pre_solve = pre_solve.iter().map(|p| (p.as_path(), InputKind::PreSolve));
+    let completed = completed.map(|p| (p, InputKind::Completed));
+    let newest = pre_solve
+        .chain(completed)
+        .filter_map(|(p, kind)| Some((modified(p)?, p, kind)))
+        .max_by_key(|(t, ..)| *t);
     let Some((written, path, kind)) = newest else {
         return Input::Missing {
-            reason: "no plan HDF: compute or preprocess this plan once in HEC-RAS (or RAS \
-                     Commander) so the engine has geometry tables and boundary conditions to read"
-                .into(),
+            reason:
+                "there is no plan HDF, which holds the geometry tables and boundary conditions the engine \
+                     reads"
+                    .into(),
             hdf: None,
         };
     };
@@ -444,6 +542,15 @@ mod tests {
         let plans = Project::open(&dir.join("a.prj")).unwrap().plans;
         assert_eq!((plans[0].flow_kind, &plans[0].error), ("steady", &None));
         assert_eq!(plans[0].two_d, Some(false));
+        assert_eq!(plans[0].nearest(), Version::V66);
+        for (text, version) in [
+            ("6.41", "6.4.1"),
+            ("5.03", "5.0.3"),
+            ("6.60", "6.6"),
+            ("", ""),
+        ] {
+            assert_eq!(text_version(text), version);
+        }
         assert!(plans[1].error.is_some(), "a wrong date is not a blank one");
         let damaged = plans[2].error.as_deref().unwrap();
         assert!(damaged.contains("damaged"), "{damaged}");

@@ -21,6 +21,11 @@ HEC-RAS project, inspect its plans, run them with the Rust engine, and look at t
 - **Solvers**: the engine's own answer for this plan from each of its solvers: runs, or what blocks it.
   Where the engine offers an explicit permission for a feature it has not qualified, **Allow**
   passes it on; the run is then marked unqualified.
+- **HEC-RAS version**: the list beside the solver picks the version to solve as, 6.6 or 7.0.2, whatever
+  version wrote the plan. Until one is picked, each plan is solved as its own version or the nearest to
+  it. Plans with cross sections and 2D areas, and finite-volume 1D plans, are solved as 7.0.2 only.
+- **Create them**: a plan without the files the engine reads can have HEC-RAS make them. **Run in
+  HEC-RAS** computes a plan in any installed HEC-RAS, so there is something to compare with.
 - **Runs**: every run so far with the solver that actually ran, its time and its log. **Run with all
   solvers** runs one plan with each solver that accepts it, one after another.
 - **Results**: highest maximum water surface per 2D flow area and for the cross sections, the run
@@ -75,11 +80,25 @@ refuses it for any other plan. For such a plan this program gives the engine a c
 plan's own short identifier, in a folder that is removed when the engine is done. `run.json` says so
 under `prepared`. The project's own file is not touched.
 
+## HEC-RAS
+
+**Create them** and **Run in HEC-RAS** need Windows, HEC-RAS and Python with
+[RAS Commander](https://github.com/gpt-cmdr/ras-commander) (`pip install ras-commander`; set
+`RAS_COMMANDER_PYTHON` when `python` is not the one that has it). HEC-RAS works on a temporary copy
+beside the project's folder, so that relative paths still hold; the copy leaves out earlier results and
+is removed at the end. What HEC-RAS makes is kept in `fast-unsteady-runs/hec-ras/`. When
+`fast-precompute` is beside this program, it is tried first; it accepts only the plans it is qualified for.
+
+HEC-RAS can stop at a message box of its own, for example about an old option in a plan. It waits for an
+answer there.
+
 ## Limits
 
 - The engine needs a plan HDF (`.p##.tmp.hdf` or a completed `.p##.hdf`) and the `.b##` and `.x##`
-  files beside it. Compute or preprocess the plan once in HEC-RAS or RAS Commander first. This program does not run HEC-RAS or edit plans.
+  files beside it. **Create them** has HEC-RAS make them. This program does not edit plans.
 - Which plans run is up to the engine; its `docs/known-gaps.md` lists what it refuses.
+- Geometry tables are those of the HEC-RAS version that prepared the plan. Solving as another version does
+  not compute them again.
 - Engines before `describe` and `--progress` were added (2026-12-25) work, but show elapsed time only.
 - Mesh cells and computation points are drawn once the map is close enough to tell them apart. The
   layer list says **zoom in to see** until then.

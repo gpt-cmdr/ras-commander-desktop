@@ -2,7 +2,8 @@
 //! right, and runs and results below the map.
 
 mod agent;
-pub mod map;
+pub mod make;
+mod map;
 mod offer;
 mod overlay;
 mod plans;
@@ -13,6 +14,7 @@ use eframe::egui_wgpu::RenderState;
 use map::{Map, Prepared};
 use ras_gui_core::engine::{
     self, Assessment, Choice, Description, Engine, Event, OptIn, Record, Request, Solver, Status,
+    Version,
 };
 use ras_gui_core::layers;
 use ras_gui_core::mapper::{self, Style};
@@ -100,8 +102,15 @@ enum Tab {
 /// A project and its earlier runs.
 type Opened = Result<(Project, Vec<Record>), String>;
 
-/// An input file, and the unqualified features allowed for it.
-type Key = (PathBuf, OptIn);
+/// What the engine is asked about.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
+    input: PathBuf,
+    /// The unqualified features allowed for it.
+    allowed: OptIn,
+    /// The HEC-RAS version to run it as.
+    version: Option<Version>,
+}
 /// Each solver's answer about an input.
 type Answers = Vec<(Solver, Result<Assessment, String>)>;
 
@@ -131,6 +140,8 @@ pub struct App {
     /// Unqualified features the user has allowed, by input file, until the project is reopened.
     allowed: HashMap<PathBuf, OptIn>,
     solver: Solver,
+    /// The HEC-RAS version to run plans as. `None` is each plan's own, or the nearest to it.
+    version: Option<Version>,
     threads: usize,
     /// How many plans may run at the same time.
     at_once: usize,
@@ -145,6 +156,7 @@ pub struct App {
     compared: HashMap<PathBuf, Job<Result<Vec<Difference>, String>>>,
     to_compare: VecDeque<plans::Pair>,
     agent: agent::Agent,
+    make: make::Make,
     runs: Vec<Record>,
     viewed: Option<Viewed>,
     map: Map,
@@ -175,6 +187,7 @@ impl App {
             checks: HashMap::new(),
             allowed: HashMap::new(),
             solver: Solver::default(),
+            version: None,
             threads: 1,
             at_once: plans::default_at_once(),
             ticked: HashSet::new(),
@@ -184,6 +197,7 @@ impl App {
             compared: HashMap::new(),
             to_compare: VecDeque::new(),
             agent,
+            make: make::Make::default(),
             runs: Vec::new(),
             viewed: None,
             map: Map::default(),
@@ -237,6 +251,11 @@ impl App {
                 self.compared.clear();
                 self.to_compare.clear();
                 self.runs = runs;
+                if !same {
+                    // Another project's plans have the same numbers.
+                    self.make.failed.clear();
+                    self.make.release = None;
+                }
                 self.settings.last_project = Some(p.path.clone());
                 self.project = Some(p);
                 self.fit_solver();
@@ -271,6 +290,7 @@ impl App {
         if i != self.selected {
             self.selected = i;
             self.viewed = None;
+            self.make.release = None;
             self.fit_solver();
             self.map_selected(ctx);
         }
@@ -304,9 +324,41 @@ impl App {
 
     /// The selected plan's input with what is allowed for it.
     fn key(&self) -> Option<Key> {
-        let input = self.input()?;
-        let allowed = self.allowed.get(&input).cloned().unwrap_or_default();
-        Some((input, allowed))
+        self.key_of(self.plan()?)
+    }
+
+    fn key_of(&self, plan: &PlanRow) -> Option<Key> {
+        let Input::Ready { path, .. } = &plan.input else {
+            return None;
+        };
+        Some(Key {
+            input: path.clone(),
+            allowed: self.allowed.get(path).cloned().unwrap_or_default(),
+            version: self.version_for(plan),
+        })
+    }
+
+    /// The HEC-RAS version a plan is run as: the chosen one, or the nearest the engine has rules for.
+    /// `None` when there is none to tell the engine.
+    fn version_for(&self, plan: &PlanRow) -> Option<Version> {
+        let known = &self.description()?.versions;
+        if let Some(chosen) = self.version {
+            return known.contains(&chosen).then_some(chosen);
+        }
+        let mut nearest_first = std::iter::once(plan.nearest()).chain(Version::ALL);
+        nearest_first.find(|v| known.contains(v) && self.not_as(*v, [plan]).is_none())
+    }
+
+    /// Why these plans cannot all be run as a HEC-RAS version.
+    fn not_as<'a>(
+        &self,
+        version: Version,
+        plans: impl IntoIterator<Item = &'a PlanRow>,
+    ) -> Option<&'static str> {
+        let mut plans = plans.into_iter();
+        (version == Version::V66)
+            .then(|| plans.find_map(|p| p.not_as_66))
+            .flatten()
     }
 
     /// Asks the engine what it can do, then about the selected plan. Each is asked once.
@@ -334,30 +386,32 @@ impl App {
         let companions = project.plans.iter().find_map(|p| match &p.input {
             Input::Ready {
                 path, companions, ..
-            } if *path == key.0 => Some(companions.clone()),
+            } if *path == key.input => Some(companions.clone()),
             _ => None,
         });
         let runs = project.runs_dir();
-        self.checks
-            .entry(key)
-            .or_insert_with_key(|(input, allowed)| {
-                let (input, allowed) = (input.clone(), allowed.clone());
-                Job::start(ctx, move || {
-                    static NEXT: AtomicUsize = AtomicUsize::new(0);
-                    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-                    let new = !runs.exists();
-                    let dir = runs.join(format!(".check-{}-{n}", std::process::id()));
-                    let answers = match Stage::new(&input, &companions.unwrap_or_default(), &dir) {
-                        Ok(stage) => engine.assess_all(stage.input(), &description, &allowed),
-                        Err(e) => Solver::ALL.map(|s| (s, Err(e.clone()))).into(),
-                    };
-                    if new {
-                        // Only looking at a plan leaves nothing behind. One with runs in it stays.
-                        let _ = std::fs::remove_dir(&runs);
-                    }
-                    answers
-                })
-            });
+        self.checks.entry(key).or_insert_with_key(|key| {
+            let Key {
+                input,
+                allowed,
+                version,
+            } = key.clone();
+            Job::start(ctx, move || {
+                static NEXT: AtomicUsize = AtomicUsize::new(0);
+                let n = NEXT.fetch_add(1, Ordering::Relaxed);
+                let new = !runs.exists();
+                let dir = runs.join(format!(".check-{}-{n}", std::process::id()));
+                let answers = match Stage::new(&input, &companions.unwrap_or_default(), &dir) {
+                    Ok(stage) => engine.assess_all(stage.input(), &description, version, &allowed),
+                    Err(e) => Solver::ALL.map(|s| (s, Err(e.clone()))).into(),
+                };
+                if new {
+                    // Only looking at a plan leaves nothing behind. One with runs in it stays.
+                    let _ = std::fs::remove_dir(&runs);
+                }
+                answers
+            })
+        });
     }
 
     fn answers(&self, key: &Key) -> Option<&Answers> {
@@ -420,6 +474,12 @@ impl App {
         {
             self.solver = solver;
         }
+        if self
+            .version
+            .is_some_and(|v| self.not_as(v, self.plan()).is_some())
+        {
+            self.version = None;
+        }
     }
 
     fn one_solver_only(&self) -> bool {
@@ -428,13 +488,8 @@ impl App {
         answers.any(|(_, a)| a.as_ref().is_ok_and(Assessment::one_solver_only))
     }
 
-    fn request(
-        &self,
-        plan: usize,
-        solver: Solver,
-        threads: usize,
-        allowed: &OptIn,
-    ) -> Option<Request> {
+    /// A run with the version and permissions of `key`, which are the ones that were looked at.
+    fn request(&self, plan: usize, solver: Solver, threads: usize, key: &Key) -> Option<Request> {
         let project = self.project.as_ref()?;
         let row = project.plans.get(plan)?;
         let Input::Ready {
@@ -452,7 +507,8 @@ impl App {
             plan: row.number.clone(),
             choice: Choice {
                 solver,
-                opt_in: about.grants(solver, allowed),
+                version: key.version,
+                opt_in: about.grants(solver, &key.allowed),
             },
             threads,
             progress: about.progress,
@@ -461,10 +517,10 @@ impl App {
 
     /// Runs the selected plan with each solver, one after the other.
     fn start_runs(&mut self, solvers: &[Solver], ctx: &egui::Context) {
-        let Some((_, allowed)) = self.key() else {
+        let Some(key) = self.key() else {
             return;
         };
-        let request = |&s| self.request(self.selected, s, self.threads, &allowed);
+        let request = |&s| self.request(self.selected, s, self.threads, &key);
         let requests: Vec<Request> = solvers.iter().filter_map(request).collect();
         self.enqueue(requests, ctx);
     }
@@ -550,6 +606,14 @@ impl App {
                 }
                 self.fit_solver();
                 self.check_selected(ctx);
+                // The versions the engine knows were not known when the run was asked for.
+                let plans = self.project.as_ref().map(|p| &p.plans);
+                let row = self.agent.ask.as_ref().zip(plans);
+                let row = row.and_then(|(ask, plans)| plans.get(ask.plan));
+                let version = row.and_then(|p| self.version_for(p));
+                if let Some(ask) = &mut self.agent.ask {
+                    ask.key.version = version;
+                }
                 if let Some(key) = self.agent.ask.as_ref().map(|a| a.key.clone()) {
                     self.check(key, ctx);
                 }
@@ -586,13 +650,14 @@ impl App {
         self.answer_agent(ctx);
         self.answer_map();
         self.poll_runs(ctx);
+        self.poll_make(ctx);
     }
 
     pub fn logic(&mut self, ctx: &egui::Context, render: Option<RenderState>) {
         self.dropped(ctx);
         self.map.logic(ctx, render);
         self.poll(ctx);
-        if !self.running.is_empty() {
+        if !self.running.is_empty() || self.make.working() {
             // The elapsed time.
             ctx.request_repaint_after(Duration::from_millis(250));
             if ctx.input(|i| i.viewport().close_requested()) {
@@ -744,7 +809,11 @@ impl App {
 
     fn close_question(&mut self, ctx: &egui::Context) {
         egui::Modal::new(egui::Id::unique("close")).show(ctx, |ui| {
-            ui.label("Plans are still running. Closing the window stops them.");
+            ui.label(if self.make.working() {
+                "HEC-RAS is still working on a plan. Closing the window stops it, and plans that run."
+            } else {
+                "Plans are still running. Closing the window stops them."
+            });
             ui.horizontal(|ui| {
                 if ui.button("Keep running").clicked() {
                     self.confirm_close = false;
@@ -752,6 +821,7 @@ impl App {
                 if ui.button("Stop them and close").clicked() {
                     self.stop_all();
                     self.running.clear();
+                    self.make = make::Make::default();
                     self.confirm_close = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -772,7 +842,7 @@ impl App {
     fn top(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.horizontal_wrapped(|ui| {
             // A run belongs to the open project.
-            let idle = !self.busy() && self.opening.is_none();
+            let idle = !self.busy() && !self.make.working() && self.opening.is_none();
             if ui
                 .add_enabled(idle, egui::Button::new("Open project…"))
                 .clicked()
@@ -1012,7 +1082,7 @@ impl App {
         answer: Option<&Result<Assessment, String>>,
         ctx: &egui::Context,
     ) {
-        let (input, allowed) = key;
+        let Key { input, allowed, .. } = key;
         let mut set = None;
         if !allowed.is_empty() {
             ui.horizontal_wrapped(|ui| {
@@ -1312,7 +1382,11 @@ impl App {
         }
         if self.map.shown.is_none() {
             if self.map_job.is_none() {
-                ui.label("This plan has no HDF to draw: compute or preprocess it once in HEC-RAS.");
+                ui.label("This plan has no HDF to draw yet.");
+                if let Some(p) = self.plan().filter(|p| make::lacks_files(p)).cloned() {
+                    ui.label("HEC-RAS can create the files that hold its geometry and inputs.");
+                    self.make_box(ui, &p, ctx);
+                }
             }
             return;
         }
@@ -1530,8 +1604,9 @@ fn belongs_to(project: &Project, record: &Record) -> bool {
 
 fn run_name(r: &Record) -> String {
     let folder = r.folder.file_name().unwrap_or_default().to_string_lossy();
+    let version = r.solved_as().map(|v| format!(", as {}", v.release()));
     match r.solver_text() {
-        Some(s) => format!("{folder} ({s})"),
+        Some(s) => format!("{folder} ({s}{})", version.unwrap_or_default()),
         None => folder.into_owned(),
     }
 }
