@@ -184,12 +184,15 @@ fn every_solver_in_the_build_gets_its_own_answer() {
     assert_eq!(solvers, Solver::ALL[1..], "oneMKL is not in this build");
     for (solver, answer) in answers {
         let a = answer.unwrap();
-        assert_eq!(a.supported, solver != Solver::GpuAmgVram, "{solver:?}");
-        // The second of the solver's two keys is the one this plan needs.
-        let keys = a.opt_in.map(|o| o.keys);
-        let needs = (!a.supported).then(|| vec!["solver.gpu_swe".to_owned()]);
-        assert_eq!(keys, needs, "{solver:?}");
+        // Choosing the whole-GPU solver gives the keys the engine wants for it.
+        assert!(a.supported && a.opt_in.is_none(), "{solver:?}");
     }
+    let own = |s| d.grants(s, &OptIn::default()).keys;
+    assert_eq!(
+        own(Solver::GpuAmgVram),
+        ["solver.gpu_dw_vram", "solver.gpu_swe"]
+    );
+    assert!(own(Solver::GpuAmg).is_empty());
 }
 
 #[test]

@@ -19,7 +19,8 @@ pub(super) struct Make {
     orders: VecDeque<Order>,
     /// Why a plan's files could not be made, by plan number.
     pub failed: HashMap<String, String>,
-    /// The HEC-RAS version chosen for the selected plan.
+    /// The installed HEC-RAS chosen to run plans. `None` is the one each plan was authored in, or the
+    /// nearest to it.
     pub release: Option<String>,
     pub refresh: Option<Job<Result<Project, String>>>,
 }
@@ -56,26 +57,113 @@ pub(super) fn lacks_files(p: &PlanRow) -> bool {
 }
 
 impl App {
-    fn tools(&mut self, ctx: &egui::Context) -> Option<&Tools> {
+    pub(super) fn tools(&mut self, ctx: &egui::Context) -> Option<&Tools> {
         let tools = &mut self.make.tools;
         let job = tools.get_or_insert_with(|| Job::start(ctx, Tools::find));
         job.poll();
         job.ready()
     }
 
-    /// The version to use for a plan: the chosen one, or the one that suits the task best.
+    /// The version to use for a plan.
     fn release_for(&self, p: &PlanRow, task: Task) -> String {
-        if let Some(chosen) = &self.make.release {
-            return chosen.clone();
-        }
         match task {
             // The engine reads what the version it solves as writes.
             Task::Prepare => {
                 let version = self.version_for(p).unwrap_or_else(|| p.nearest());
                 version.release().into()
             }
-            Task::Compute => p.authored_in.clone(),
+            Task::Compute => {
+                let chosen = self.make.release.as_ref();
+                chosen.unwrap_or(&p.authored_in).clone()
+            }
         }
+    }
+
+    /// Has HEC-RAS compute plans, one after the other.
+    pub(super) fn run_in_hec_ras(&mut self, plans: &[usize], ctx: &egui::Context) {
+        let all = self.project.iter().flat_map(|p| p.plans.iter().enumerate());
+        let chosen = all.filter(|(i, p)| plans.contains(i) && self.make.stage(&p.number).is_none());
+        let chosen: Vec<PlanRow> = chosen.map(|(_, p)| p.clone()).collect();
+        if !chosen.is_empty() {
+            self.order(&chosen.iter().collect::<Vec<_>>(), Task::Compute, ctx);
+        }
+    }
+
+    /// The installed HEC-RAS that runs the plans.
+    pub(super) fn release_choice(&mut self, ui: &mut Ui, ctx: &egui::Context, plans: &[&PlanRow]) {
+        let Some(tools) = self.tools(ctx).cloned() else {
+            return;
+        };
+        let own: Vec<String> = plans
+            .iter()
+            .filter_map(|p| tools.nearest(&p.authored_in))
+            .map(|r| r.name.clone())
+            .collect();
+        let alike = own.windows(2).all(|w| w[0] == w[1]);
+        let each = "Each plan's version";
+        let shown = match (&self.make.release, own.first()) {
+            (Some(chosen), _) => chosen.as_str(),
+            (None, Some(first)) if alike => first,
+            _ => each,
+        }
+        .to_owned();
+        // The one it was authored in may not be installed.
+        let authored = plans.iter().map(|p| p.authored_in.as_str());
+        let absent = authored
+            .filter(|a| !a.is_empty())
+            .find(|a| !tools.releases.iter().any(|r| r.name == **a));
+        let hint = match absent {
+            Some(a) => format!(
+                "The installed HEC-RAS that runs the plans. {a}, which a plan was authored in, is not \
+                 installed here."
+            ),
+            None => "The installed HEC-RAS that runs the plans".into(),
+        };
+        egui::ComboBox::from_id_salt("HEC-RAS release")
+            .width(70.0)
+            .selected_text(&shown)
+            .show_ui(ui, |ui| {
+                if !alike {
+                    ui.selectable_value(&mut self.make.release, None, each);
+                }
+                for r in tools.releases.iter().rev() {
+                    if ui.selectable_label(r.name == shown, &r.name).clicked() {
+                        self.make.release = Some(r.name.clone());
+                    }
+                }
+            })
+            .response
+            .on_hover_text(hint);
+    }
+
+    /// What HEC-RAS is doing.
+    pub(super) fn make_bar(&mut self, ui: &mut Ui) {
+        let Some(work) = &self.make.work else {
+            return;
+        };
+        let waiting = self
+            .make
+            .orders
+            .iter()
+            .map(|o| o.plans.len())
+            .sum::<usize>();
+        let left = work.left.len() + waiting;
+        let seconds = work.started.elapsed().as_secs();
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spinner();
+                ui.strong("HEC-RAS is working");
+                ui.label(format!("{}:{:02}", seconds / 60, seconds % 60));
+                if ui.button("Stop HEC-RAS").clicked() {
+                    self.make.stop();
+                }
+            });
+            ui.small(&self.make.doing);
+            if left > 1 {
+                ui.small(format!("{left} plans left"));
+            }
+        });
     }
 
     fn order(&mut self, plans: &[&PlanRow], task: Task, ctx: &egui::Context) {
@@ -197,35 +285,40 @@ impl App {
         }
     }
 
-    /// The offer to make the files the selected plan lacks, or to compute it in HEC-RAS.
-    pub(super) fn make_box(&mut self, ui: &mut Ui, p: &PlanRow, ctx: &egui::Context) {
-        let task = if lacks_files(p) {
-            Task::Prepare
-        } else {
-            Task::Compute
-        };
-        if let Some(now) = self.make.stage(&p.number) {
-            ui.horizontal_wrapped(|ui| {
-                ui.spinner();
-                ui.label(if now {
-                    self.make.doing.as_str()
-                } else {
-                    "Waiting for HEC-RAS to finish another plan"
-                });
-                if ui.button("Stop HEC-RAS").clicked() {
-                    self.make.stop();
-                }
-            });
-            let long = |w: &Work| w.started.elapsed() > LONG;
-            if now && self.make.work.as_ref().is_some_and(long) {
-                ui.small(
-                    "If this does not end, look for a HEC-RAS message box, which may be behind \
-                     this window. It waits for your answer.",
-                );
+    /// What HEC-RAS is doing with the selected plan, or why it could not do it. Whether it is busy
+    /// with it.
+    pub(super) fn made(&mut self, ui: &mut Ui, p: &PlanRow) -> bool {
+        let Some(now) = self.make.stage(&p.number) else {
+            if let Some(why) = self.make.failed.get(&p.number) {
+                ui.colored_label(bad(ui), format!("HEC-RAS could not do it: {why}"));
             }
+            return false;
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.spinner();
+            ui.label(if now {
+                self.make.doing.as_str()
+            } else {
+                "Waiting for HEC-RAS to finish another plan"
+            });
+        });
+        let long = |w: &Work| w.started.elapsed() > LONG;
+        if now && self.make.work.as_ref().is_some_and(long) {
+            ui.small(
+                "If this does not end, look for a HEC-RAS message box, which may be behind this \
+                 window. It waits for your answer.",
+            );
+        }
+        true
+    }
+
+    /// The offer to make the files the selected plan lacks.
+    pub(super) fn make_box(&mut self, ui: &mut Ui, p: &PlanRow, ctx: &egui::Context) {
+        if self.make.stage(&p.number).is_some() {
+            self.made(ui, p);
             return;
         }
-        let name = self.release_for(p, task);
+        let name = self.release_for(p, Task::Prepare);
         let Some(tools) = self.tools(ctx).cloned() else {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -234,18 +327,10 @@ impl App {
             return;
         };
         let problem = tools.problem();
-        let release = tools.nearest(&name).map(|r| r.name.clone());
+        let release = tools.nearest(&name).map(|r| r.name.as_str());
         ui.horizontal_wrapped(|ui| {
             let idle = self.opening.is_none();
-            let text = match task {
-                Task::Prepare => "Create them",
-                Task::Compute => "Run in HEC-RAS",
-            };
-            let button = match task {
-                Task::Prepare => primary(text),
-                Task::Compute => egui::Button::new(text),
-            };
-            let button = ui.add_enabled(idle && problem.is_none(), button);
+            let button = ui.add_enabled(idle && problem.is_none(), primary("Create them"));
             let button = match &problem {
                 Some(why) => button.on_disabled_hover_text(why),
                 None => button,
@@ -254,33 +339,17 @@ impl App {
                 "HEC-RAS works on a temporary copy beside the project's folder. What it makes is \
                  kept with this program's runs. The project's own files are not changed.",
             );
-            let clicked = button.clicked();
-            if let Some(release) = &release {
-                egui::ComboBox::from_id_salt("HEC-RAS release")
-                    .width(70.0)
-                    .selected_text(format!("HEC-RAS {release}"))
-                    .show_ui(ui, |ui| {
-                        for r in tools.releases.iter().rev() {
-                            if ui.selectable_label(r.name == *release, &r.name).clicked() {
-                                self.make.release = Some(r.name.clone());
-                            }
-                        }
-                    })
-                    .response
-                    .on_hover_text("The installed HEC-RAS that does it");
+            if let Some(release) = release {
+                ui.label(format!("with HEC-RAS {release}"));
             }
-            if clicked {
-                self.order(&[p], task, ctx);
+            if button.clicked() {
+                self.order(&[p], Task::Prepare, ctx);
             }
         });
-        if task == Task::Prepare
-            && let Some(why) = &problem
-        {
+        if let Some(why) = &problem {
             ui.small(format!("{why}."));
         }
-        if let Some(why) = self.make.failed.get(&p.number) {
-            ui.colored_label(bad(ui), format!("HEC-RAS could not do it: {why}"));
-        }
+        self.made(ui, p);
     }
 
     /// The offer to make the files of every plan that lacks them.
@@ -306,7 +375,6 @@ impl App {
             .on_disabled_hover_text(problem.unwrap_or_default())
             .clicked()
         {
-            self.make.release = None;
             self.order(&lacking, Task::Prepare, ctx);
         }
     }

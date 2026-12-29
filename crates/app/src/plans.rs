@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 /// Comparisons with HEC-RAS that are read at the same time.
 const COMPARISONS: usize = 4;
 
+/// Among the solvers, HEC-RAS itself.
+const HEC_RAS: &str = "HEC-RAS";
+
 /// The height of a plan in the list, in points.
 const ROW: f32 = 27.0;
 
@@ -92,14 +95,30 @@ impl App {
         self.runs.iter().find(|r| r.plan == plan)
     }
 
-    /// Runs every ticked plan with the chosen solver.
+    /// Whether what is chosen to run plans, the engine or HEC-RAS, has what it needs for this one.
+    pub(super) fn can_tick(&self, p: &PlanRow) -> bool {
+        if self.hec_ras {
+            p.error.is_none() && p.flow_kind == "unsteady"
+        } else {
+            matches!(p.input, Input::Ready { .. })
+        }
+    }
+
+    /// Runs plans with the chosen solver, or in HEC-RAS when that is chosen.
+    fn run_chosen(&mut self, plans: &[usize], ctx: &egui::Context) {
+        if self.hec_ras {
+            self.run_in_hec_ras(plans, ctx);
+        } else {
+            self.ask_runs(plans, &[self.solver], ctx);
+        }
+    }
+
+    /// Runs every ticked plan.
     fn run_ticked(&mut self, ctx: &egui::Context) {
         let plans = self.project.iter().flat_map(|p| p.plans.iter().enumerate());
-        let requests: Vec<Request> = plans
-            .filter(|(_, p)| self.ticked.contains(&p.number))
-            .filter_map(|(i, p)| self.request(i, self.solver, self.threads, &self.key_of(p)?))
-            .collect();
-        self.enqueue(requests, ctx);
+        let ticked = plans.filter(|(_, p)| self.can_tick(p) && self.ticked.contains(&p.number));
+        let ticked: Vec<usize> = ticked.map(|(i, _)| i).collect();
+        self.run_chosen(&ticked, ctx);
     }
 
     pub(super) fn enqueue(
@@ -138,6 +157,7 @@ impl App {
             else {
                 return;
             };
+            self.make.failed.remove(&request.plan);
             let wake = ctx.clone();
             self.running.push(Active {
                 run: Running::start(request, move || wake.request_repaint()),
@@ -297,6 +317,9 @@ impl App {
             Some(false) => return state("Waiting", quiet, "HEC-RAS does another first.".into()),
             None => {}
         }
+        if let Some(why) = self.make.failed.get(&p.number) {
+            return state("HEC-RAS failed", bad(ui), why.clone());
+        }
         if let Some(r) = self.latest(&p.number) {
             let message = || r.message.clone().unwrap_or_default();
             return match r.status {
@@ -325,15 +348,25 @@ impl App {
         }
         match &p.input {
             Input::Ready { .. } => {
-                let (word, color) = if p.problems.is_empty() {
-                    ("Ready", quiet)
-                } else {
-                    ("Ready, inputs missing", warn(ui))
+                let mut hint = "Not run with this engine yet.".to_owned();
+                if p.native_results.is_some() {
+                    hint = format!("It has results from HEC-RAS {}. {hint}", p.results_from);
+                }
+                let (word, color) = match (&p.native_results, p.problems.is_empty()) {
+                    (_, false) => ("Ready, inputs missing", warn(ui)),
+                    (Some(_), true) => ("HEC-RAS results", good(ui)),
+                    (None, true) => ("Ready", quiet),
                 };
-                state(word, color, "Not run with this engine yet.".into())
+                state(word, color, hint.replace("  ", " "))
             }
             Input::Missing { reason, .. } if p.flow_kind == "unsteady" => {
-                state("Not prepared", warn(ui), format!("Missing: {reason}."))
+                let missing = format!("Missing: {reason}.");
+                if p.native_results.is_none() {
+                    return state("Not prepared", warn(ui), missing);
+                }
+                let from = format!("It has results from HEC-RAS {}.", p.results_from);
+                let hint = format!("{} {missing}", from.replace(" .", "."));
+                state("Results, not prepared", warn(ui), hint)
             }
             Input::Missing { reason, .. } => {
                 let kind = match p.flow_kind {
@@ -413,7 +446,7 @@ impl App {
         plans: &[PlanRow],
         rows: &[usize],
     ) {
-        let ready = |i: &&usize| matches!(plans[**i].input, Input::Ready { .. });
+        let ready = |i: &&usize| self.can_tick(&plans[**i]);
         let numbers: Vec<&String> = rows
             .iter()
             .filter(ready)
@@ -442,7 +475,7 @@ impl App {
         let size = egui::vec2(ui.available_width(), ROW);
         let across = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(size, across, |ui| {
-            let ready = matches!(p.input, Input::Ready { .. });
+            let ready = self.can_tick(p);
             let mut on = ready && self.ticked.contains(&p.number);
             let tick = ui.add_enabled(ready, egui::Checkbox::without_text(&mut on));
             tick.widget_info(|| {
@@ -509,28 +542,19 @@ impl App {
                 ui.small(format!("{going} running, {waiting} waiting"));
             });
         }
+        self.make_bar(ui);
+        self.before_bar(ui);
         self.make_all(ui, plans, ctx);
-        let ready: Vec<&PlanRow> = plans
-            .iter()
-            .filter(|p| matches!(p.input, Input::Ready { .. }))
-            .collect();
+        let ready: Vec<&PlanRow> = plans.iter().filter(|p| self.can_tick(p)).collect();
         let ticked: Vec<&PlanRow> = ready
             .iter()
             .copied()
             .filter(|p| self.ticked.contains(&p.number))
             .collect();
         let n = ticked.len();
-        let unfit = self.unfit(self.solver, ticked.iter().copied());
-        let not_as = self
-            .version
-            .and_then(|v| self.not_as(v, ticked.iter().copied()));
-        let unfit = unfit.or(not_as.map(Into::into));
+        let unfit = self.why_not(&ticked, ctx);
         ui.horizontal_wrapped(|ui| {
-            let can = n > 0
-                && unfit.is_none()
-                && !self.busy()
-                && self.opening.is_none()
-                && self.description().is_some();
+            let can = n > 0 && unfit.is_none() && !self.busy();
             let text = match n {
                 0 => "Run ticked plans".into(),
                 n => format!("Run {}", count(n, "ticked plan")),
@@ -559,20 +583,45 @@ impl App {
                 ticked.clone()
             };
             let choices = Solver::ALL.map(|s| (s, self.unfit(s, plans.iter().copied())));
+            let native = match self.tools(ctx) {
+                None => Some("Looking for HEC-RAS".into()),
+                Some(tools) => tools.problem(),
+            };
+            let shown = if self.hec_ras {
+                HEC_RAS
+            } else {
+                self.solver.flag()
+            };
             egui::ComboBox::from_id_salt("solver")
                 .width(80.0)
-                .selected_text(self.solver.flag())
+                .selected_text(shown)
                 .show_ui(ui, |ui| {
                     for (s, why) in choices {
                         ui.add_enabled_ui(why.is_none(), |ui| {
-                            ui.selectable_value(&mut self.solver, s, s.flag())
+                            let on = !self.hec_ras && self.solver == s;
+                            let item = ui
+                                .selectable_label(on, s.flag())
                                 .on_hover_text(s.label())
                                 .on_disabled_hover_text(why.unwrap_or_default());
+                            if item.clicked() {
+                                self.solver = s;
+                                self.hec_ras = false;
+                            }
                         });
                     }
+                    ui.separator();
+                    ui.add_enabled_ui(native.is_none(), |ui| {
+                        ui.selectable_value(&mut self.hec_ras, true, HEC_RAS)
+                            .on_hover_text("HEC-RAS itself, as installed on this computer")
+                            .on_disabled_hover_text(native.unwrap_or_default());
+                    });
                 })
                 .response
-                .on_hover_text("The solver for the next runs");
+                .on_hover_text("What runs the plans");
+            if self.hec_ras {
+                self.release_choice(ui, ctx, &plans);
+                return;
+            }
             self.version_choice(ui, ctx, &plans);
             let label = ui
                 .label("At once")
@@ -655,9 +704,11 @@ impl App {
                     ui.label(format!("Its files were made by HEC-RAS {prepared}"));
                 }
                 self.plan_status(ui, ctx, &p);
+                if self.can_tick(&p) {
+                    self.run_controls(ui, &p, ctx);
+                }
                 if self.input().is_some() {
-                    self.run_controls(ui, ctx);
-                    self.make_box(ui, &p, ctx);
+                    self.made(ui, &p);
                 }
                 missing_inputs(ui, &p);
                 if let Input::Ready { newer_sources, .. } = &p.input
@@ -742,25 +793,62 @@ impl App {
         }
     }
 
-    fn run_controls(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    /// Why these plans cannot be run with what is chosen, as far as that is known without a look at
+    /// them.
+    fn why_not(&mut self, plans: &[&PlanRow], ctx: &egui::Context) -> Option<String> {
+        let busy = self.why_not_now(plans, ctx);
+        busy.or_else(|| {
+            let engine = !self.hec_ras;
+            engine.then(|| self.unfit(self.solver, plans.iter().copied()))?
+        })
+    }
+
+    /// The part of `why_not` that is the same with every solver of the engine.
+    fn why_not_now(&mut self, plans: &[&PlanRow], ctx: &egui::Context) -> Option<String> {
+        if self.opening.is_some() {
+            return Some("A project is being opened".into());
+        }
+        if self.before.is_some() {
+            return Some("The engine is looking at the plans".into());
+        }
+        if self.hec_ras {
+            if plans.iter().any(|p| self.make.stage(&p.number).is_some()) {
+                return Some("HEC-RAS is already working on it".into());
+            }
+            return match self.tools(ctx) {
+                None => Some("Looking for HEC-RAS".into()),
+                Some(tools) => tools.problem(),
+            };
+        }
+        if self.description().is_none() {
+            return Some("The engine is not ready".into());
+        }
+        let not_as = self
+            .version
+            .and_then(|v| self.not_as(v, plans.iter().copied()));
+        not_as.map(Into::into)
+    }
+
+    fn run_controls(&mut self, ui: &mut Ui, p: &PlanRow, ctx: &egui::Context) {
         let able = self.able();
         let one = self.one_solver_only();
-        let number = self.plan().map(|p| p.number.clone()).unwrap_or_default();
-        let idle = self.opening.is_none() && self.active(&number).is_none();
-        let idle = idle && !self.waiting(&number);
+        let idle = self.active(&p.number).is_none() && !self.waiting(&p.number);
+        let unfit = self.why_not(&[p], ctx);
+        let not_now = self.why_not_now(&[p], ctx);
         ui.horizontal_wrapped(|ui| {
-            let ready = idle && able.contains(&self.solver);
-            if ui.add_enabled(ready, primary("Run plan")).clicked() {
-                self.start_runs(&[self.solver], ctx);
+            let run = ui.add_enabled(idle && unfit.is_none(), primary("Run plan"));
+            let run = run.on_disabled_hover_text(unfit.clone().unwrap_or("It runs already".into()));
+            if run.clicked() {
+                self.run_chosen(&[self.selected], ctx);
             }
-            if able.len() > 1 && !one {
+            if able.len() > 1 && !one && !self.hec_ras {
                 let text = format!("Run with all {} solvers", able.len());
                 if ui
-                    .add_enabled(idle, egui::Button::new(text))
+                    .add_enabled(idle && not_now.is_none(), egui::Button::new(text))
                     .on_hover_text("One after the other, to compare them")
                     .clicked()
                 {
-                    self.start_runs(&able, ctx);
+                    self.ask_runs(&[self.selected], &able, ctx);
                 }
             }
         });

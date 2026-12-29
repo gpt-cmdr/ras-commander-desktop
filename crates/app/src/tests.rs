@@ -10,7 +10,7 @@
 
 use super::*;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{By, Queryable as _};
 use ras_gui_core::layers::Layers;
 use ras_gui_core::mapper::{Mapper, Raster};
 use ras_gui_core::native::{Release, Tools};
@@ -50,6 +50,11 @@ fn engine_settings() -> Settings {
 /// Whether the engine has answered about the selected plan.
 fn checked(app: &App) -> bool {
     app.key().is_some_and(|k| app.answers(&k).is_some())
+}
+
+/// Whether the engine still looks at plans that were asked to be run.
+fn looking(app: &App) -> bool {
+    app.before.is_some() && app.question().is_none()
 }
 
 /// Presses the button for the permission the selected solver needs, when it needs one.
@@ -569,9 +574,16 @@ fn a_refused_plan_runs_only_with_a_permission_and_can_be_inspected() {
     h.set_size(SIZE.into());
     h.run_steps(5);
     assert!(h.state().able().is_empty());
-    h.get_by_label("Run plan").click();
-    h.run_steps(2);
-    assert!(h.state().running.is_empty(), "a refused plan was started");
+    press(&mut h, "Run plan");
+    wait(&mut h, "question", |a| a.before.is_some());
+    wait(&mut h, "answer", |a| !looking(a));
+    picture(&mut h, "before");
+    h.get_by_label("Run them anyway");
+    press(&mut h, "Cancel");
+    assert!(
+        !h.state().busy() && h.state().before.is_none(),
+        "a refused plan was started"
+    );
     allow_what_it_needs(&mut h);
     let able = h.state().able();
     assert!(
@@ -824,6 +836,7 @@ fn closing_while_plans_run_asks_and_then_stops_them() {
     wait(&mut h, "assessment", checked);
     press(&mut h, "All");
     press(&mut h, "Run 3 ticked plans");
+    wait(&mut h, "start", |a| a.before.is_none());
     assert!(!closes(&mut h), "closed without asking");
     h.run_steps(2);
     press(&mut h, "Keep running");
@@ -1142,6 +1155,7 @@ fn ticked_plans_run_together_and_each_shows_how_it_ended() {
     press(&mut h, "All");
     picture(&mut h, "ticked");
     press(&mut h, "Run 3 ticked plans");
+    wait(&mut h, "start", |a| a.before.is_none());
     assert!(h.state().running.len() <= 2);
     wait(&mut h, "runs", |a| !a.busy());
     assert_eq!(h.state().error, None);
@@ -1179,6 +1193,7 @@ fn stop_ends_what_runs_and_what_waits() {
     wait(&mut h, "assessment", checked);
     press(&mut h, "All");
     press(&mut h, "Run 3 ticked plans");
+    wait(&mut h, "start", |a| a.before.is_none());
     assert_eq!((h.state().running.len(), h.state().queue.len()), (1, 2));
     picture(&mut h, "waiting");
     press(&mut h, "Stop");
@@ -1327,7 +1342,11 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
 
     // Computed in HEC-RAS, it has results to compare with.
     assert!(h.state().plan().unwrap().native_results.is_none());
-    press(&mut h, "Run in HEC-RAS");
+    h.state_mut().hec_ras = true;
+    h.run_steps(2);
+    press(&mut h, "Run plan");
+    h.run_steps(2);
+    h.get_by_label("HEC-RAS is working");
     wait(&mut h, "HEC-RAS", |a| {
         !a.make.working() && a.plan().unwrap().native_results.is_some()
     });
@@ -1379,6 +1398,238 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     let plans = &app.project.as_ref().unwrap().plans;
     assert!(matches!(plans[3].input, Input::Ready { .. }));
     assert!(matches!(plans[5].input, Input::Missing { .. }));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn list_that_shows(value: &str) -> By<'_> {
+    By::new().role(egui::accesskit::Role::ComboBox).value(value)
+}
+
+/// Opens a list and picks an item in it.
+fn pick(h: &mut Harness<'static, App>, list: &str, item: &str) {
+    h.get(list_that_shows(list)).click();
+    h.run_steps(3);
+    h.get_all_by_label(item).last().unwrap().click();
+    h.run_steps(3);
+}
+
+#[test]
+fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("native");
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    // The engine has nothing to read for the last plans.
+    let row =
+        |h: &Harness<'static, App>, i: usize| h.state().project.as_ref().unwrap().plans[i].clone();
+    assert!(!h.state().can_tick(&row(&h, 3)));
+    pick(&mut h, "faer", "HEC-RAS");
+    assert!(h.state().hec_ras && h.state().can_tick(&row(&h, 3)));
+    // The installed versions, with the one the plans were authored in picked beforehand.
+    h.get(list_that_shows("6.4.1"));
+    assert!(h.query_by_label("Threads each").is_none());
+    assert_eq!(h.state().make.release, None);
+    pick(&mut h, "6.4.1", "7.0.2");
+    assert_eq!(h.state().make.release.as_deref(), Some("7.0.2"));
+    let ctx = egui::Context::default();
+    h.state_mut().select(3, &ctx);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().make.release.as_deref(),
+        Some("7.0.2"),
+        "it holds for the next plan"
+    );
+    picture(&mut h, "HEC-RAS chosen");
+
+    h.state_mut().ticked = ["p01", "p04", "p05"].map(Into::into).into();
+    h.run_steps(2);
+    press(&mut h, "Run 3 ticked plans");
+    wait(&mut h, "HEC-RAS", |a| !a.make.working());
+    let plans = &h.state().project.as_ref().unwrap().plans;
+    let done = |i: usize| plans[i].native_results.is_some();
+    assert!(done(0) && done(3) && !done(4));
+    assert!(h.state().make.failed.contains_key("p05"));
+    h.get_by_label_contains("HEC-RAS failed");
+    assert!(h.state().runs.is_empty(), "the engine ran too");
+    picture(&mut h, "HEC-RAS done");
+
+    // A reload keeps what is ticked, also a plan that only HEC-RAS can take.
+    press(&mut h, "Reload");
+    wait(&mut h, "reload", |a| a.opening.is_none());
+    assert_eq!(h.state().ticked.len(), 3);
+    wait(&mut h, "assessment", checked);
+
+    pick(&mut h, "HEC-RAS", "faer");
+    assert!(!h.state().hec_ras);
+    // Picking a solver of the engine under the plan does the same.
+    h.state_mut().hec_ras = true;
+    h.run_steps(2);
+    press(&mut h, "Solvers");
+    let faer = By::new().role(egui::accesskit::Role::RadioButton);
+    h.get(faer.label_contains("faer")).click();
+    h.run_steps(2);
+    assert!(!h.state().hec_ras && h.state().solver == Solver::Faer);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn no_plan_is_started_only_to_be_refused() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("before");
+    std::fs::write(dir.join("M.p02.tmp.hdf"), "breach").unwrap();
+    std::fs::write(dir.join("M.p03.tmp.hdf"), "refuse").unwrap();
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    h.state_mut().ticked = ["p01", "p02", "p03"].map(Into::into).into();
+    h.run_steps(2);
+    press(&mut h, "Run 3 ticked plans");
+    wait(&mut h, "answers", |a| !looking(a));
+    picture(&mut h, "before they run");
+    assert!(h.state().running.is_empty(), "it started before the answer");
+    h.get_by_label("1 is ready to run.");
+    // HEC-RAS is not started for the refused one unless that is asked for.
+    assert_eq!(h.state().question(), Some([true, true, false]));
+    press(&mut h, "Run 2 plans");
+    wait(&mut h, "runs", |a| !a.busy());
+    let mut ran: Vec<_> = h
+        .state()
+        .runs
+        .iter()
+        .map(|r| (r.plan.clone(), r.status))
+        .collect();
+    ran.sort_by(|a, b| a.0.cmp(&b.0));
+    let written = |p: &str| (p.to_owned(), Status::Written);
+    assert_eq!(ran, [written("p01"), written("p02")]);
+
+    // What was allowed is remembered, so only the plan the engine cannot run is asked about.
+    press(&mut h, "Run 3 ticked plans");
+    wait(&mut h, "answers", |a| !looking(a));
+    h.get_by_label("2 are ready to run.");
+    assert!(h.query_by_label("Run them anyway").is_none());
+    press(&mut h, "Cancel");
+    assert!(h.state().before.is_none() && !h.state().busy());
+
+    // With nothing else to run, HEC-RAS is what is offered.
+    h.state_mut().ticked = ["p03".to_owned()].into();
+    h.run_steps(2);
+    press(&mut h, "Run 1 ticked plan");
+    wait(&mut h, "answers", |a| !looking(a));
+    assert_eq!(h.state().question(), Some([true, true, true]));
+    press(&mut h, "Run 1 plan");
+    wait(&mut h, "HEC-RAS", |a| !a.make.working());
+    let plans = &h.state().project.as_ref().unwrap().plans;
+    assert!(plans[2].native_results.is_some());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_plan_with_new_files_is_looked_at_again_before_it_runs() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("again");
+    std::fs::write(dir.join("M.p02.tmp.hdf"), "breach").unwrap();
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    h.state_mut().ticked = ["p02".to_owned()].into();
+    h.run_steps(2);
+    press(&mut h, "Run 1 ticked plan");
+    wait(&mut h, "answers", |a| !looking(a));
+    h.get_by_label("Run them anyway");
+
+    // HEC-RAS finishes with the plan while the question is open.
+    let new = dir.join("M.p02.new.hdf");
+    std::fs::write(&new, "refuse").unwrap();
+    let plan = &mut h.state_mut().project.as_mut().unwrap().plans[1];
+    let Input::Ready { path, .. } = &mut plan.input else {
+        panic!("{:?}", plan.input)
+    };
+    *path = new;
+    press(&mut h, "Run 1 plan");
+    wait(&mut h, "answers", |a| !looking(a));
+    h.get_by_label("The engine cannot run these:");
+    assert!(!h.state().busy() && h.state().runs.is_empty());
+
+    // Opening a project drops what was asked for in the one before.
+    let prj = h.state().project.as_ref().unwrap().path.clone();
+    h.state_mut().open_project(&prj, &egui::Context::default());
+    assert!(h.state().before.is_none());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_run_an_agent_waits_for_is_looked_at_again_when_the_plan_has_new_files() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("agent-again");
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    let plan = h.state().selected;
+    h.state_mut().agent.ask = Some(super::agent::Ask {
+        plan,
+        solver: Solver::Faer,
+        threads: 1,
+        key: h.state().key().unwrap(),
+    });
+    h.run_steps(2);
+    h.get_by_label("The engine can run this plan.");
+
+    // HEC-RAS finishes with the plan while the question is open.
+    let new = dir.join("M.p02.new.hdf");
+    std::fs::write(&new, "refuse").unwrap();
+    let row = &mut h.state_mut().project.as_mut().unwrap().plans[plan];
+    let Input::Ready { path, .. } = &mut row.input else {
+        panic!("{:?}", row.input)
+    };
+    path.clone_from(&new);
+    h.run_steps(2);
+    let ask = h.state().agent.ask.as_ref().unwrap();
+    assert_eq!(ask.key.input, new);
+    wait(&mut h, "answer", |a| {
+        let ask = a.agent.ask.as_ref().unwrap();
+        a.answer(&ask.key, ask.solver).is_some()
+    });
+    h.run_steps(2);
+    h.get_by_label("The engine refuses this plan:");
+    press(&mut h, "Allow this run");
+    assert!(!h.state().busy() && h.state().agent.ask.is_some());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_hec_ras_failure_shows_until_the_engine_runs_the_plan() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("failure-stays");
+    std::fs::write(dir.join("M.p01.tmp.hdf"), "hang").unwrap();
+    app.at_once = 1;
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    h.state_mut().make.failed.insert("p02".into(), "no".into());
+    h.state_mut().ticked = ["p01", "p02"].map(Into::into).into();
+    h.run_steps(2);
+    press(&mut h, "Run 2 ticked plans");
+    wait(&mut h, "start", |a| a.before.is_none());
+    assert_eq!((h.state().running.len(), h.state().queue.len()), (1, 1));
+    press(&mut h, "Stop");
+    wait(&mut h, "stop", |a| !a.busy());
+    let shown = |h: &Harness<'static, App>| h.query_all_by_label_contains("HEC-RAS failed").count();
+    assert!(shown(&h) > 0);
+    h.state_mut().ticked = ["p02".to_owned()].into();
+    h.run_steps(2);
+    press(&mut h, "Run 1 ticked plan");
+    wait(&mut h, "start", |a| a.before.is_none());
+    wait(&mut h, "run", |a| !a.busy());
+    assert_eq!(h.state().runs[0].status, Status::Written);
+    assert_eq!(shown(&h), 0);
+
+    // Results of HEC-RAS are named also when the engine lacks files for the plan.
+    let plan = &mut h.state_mut().project.as_mut().unwrap().plans[3];
+    assert!(matches!(plan.input, Input::Missing { .. }));
+    plan.native_results = Some(dir.join("M.p04.hdf"));
+    h.run_steps(2);
+    h.get_by_label_contains("Results, not prepared");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -19,13 +19,17 @@ HEC-RAS project, inspect its plans, run them with the Rust engine, and look at t
 - **Plan**: how the selected plan stands, its simulation window, files and intervals, and whether text
   files were edited after HEC-RAS last computed it.
 - **Solvers**: the engine's own answer for this plan from each of its solvers: runs, or what blocks it.
-  Where the engine offers an explicit permission for a feature it has not qualified, **Allow**
-  passes it on; the run is then marked unqualified.
+  Before plans run, the engine looks at each of them. When one needs a permission, for a feature that is
+  not shown to match HEC-RAS, or cannot be run with the chosen solver, a question lists it with the
+  reason and what can be done: run it anyway, use another solver, or use HEC-RAS. Runs with a permission
+  are marked unqualified. Choosing `gpu-amg-vram` is the permission that solver itself needs.
 - **HEC-RAS version**: the list beside the solver picks the version to solve as, 6.6 or 7.0.2, whatever
   version wrote the plan. Until one is picked, each plan is solved as its own version or the nearest to
   it. Plans with cross sections and 2D areas, and finite-volume 1D plans, are solved as 7.0.2 only.
-- **Create them**: a plan without the files the engine reads can have HEC-RAS make them. **Run in
-  HEC-RAS** computes a plan in any installed HEC-RAS, so there is something to compare with.
+- **HEC-RAS as the solver**: HEC-RAS is the last entry in the list of solvers. The list beside it then
+  has the installed versions, with the one the plans were authored in, or the nearest to it, picked. It
+  also runs plans the engine has no input for.
+- **Create them**: a plan without the files the engine reads can have HEC-RAS make them.
 - **Runs**: every run so far with the solver that actually ran, its time and its log. **Run with all
   solvers** runs one plan with each solver that accepts it, one after another.
 - **Results**: highest maximum water surface per 2D flow area and for the cross sections, the run
@@ -82,7 +86,7 @@ under `prepared`. The project's own file is not touched.
 
 ## HEC-RAS
 
-**Create them** and **Run in HEC-RAS** need Windows, HEC-RAS and Python with
+**Create them** and running plans in HEC-RAS need Windows, HEC-RAS and Python with
 [RAS Commander](https://github.com/gpt-cmdr/ras-commander) (`pip install ras-commander`; set
 `RAS_COMMANDER_PYTHON` when `python` is not the one that has it). HEC-RAS works on a temporary copy
 beside the project's folder, so that relative paths still hold; the copy leaves out earlier results and

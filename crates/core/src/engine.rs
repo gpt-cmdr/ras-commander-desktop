@@ -143,12 +143,39 @@ impl Engine {
             blocking,
             cleared_too,
             opt_in,
+            differs: known(&hint["known_differences"]),
+            not_compared: {
+                let listed = report["run_with_warning"].as_array();
+                let listed = listed.into_iter().flatten();
+                let feature = |w: &Value| Feature {
+                    key: w["key"].as_str().unwrap_or_default().into(),
+                    detail: w["known"].as_str().unwrap_or_default().into(),
+                    support: String::new(),
+                };
+                listed.map(feature).collect()
+            },
             omitted: omissions(&report),
         })
     }
 
-    /// The answer for every solver the build has, or may have. A refused solver that needs a key
-    /// of its own (the VRAM-resident one) is tried with each, so the answer names the one it needs.
+    /// The answer for one solver, with the user's permissions and the keys that go with it.
+    pub fn assess_solver(
+        &self,
+        input: &Path,
+        description: &Description,
+        solver: Solver,
+        version: Option<Version>,
+        opt_ins: &OptIn,
+    ) -> Result<Assessment, String> {
+        let choice = Choice {
+            solver,
+            version,
+            opt_in: description.grants(solver, opt_ins),
+        };
+        self.assess(input, &choice)
+    }
+
+    /// The answer for every solver the build has, or may have.
     pub fn assess_all(
         &self,
         input: &Path,
@@ -156,55 +183,14 @@ impl Engine {
         version: Option<Version>,
         opt_ins: &OptIn,
     ) -> Vec<(Solver, Result<Assessment, String>)> {
-        let one = |solver: Solver| {
-            let opt_ins = &description.grants(solver, opt_ins);
-            let choice = |keys: &OptIn| Choice {
-                solver,
-                version,
-                opt_in: keys.clone(),
-            };
-            let mut answer = self.assess(input, &choice(opt_ins))?;
-            if !answer.supported && answer.opt_in.is_none() {
-                let mut own = description.solver(solver).opt_in_keys;
-                own.retain(|key| !opt_ins.keys.contains(key));
-                // Each key alone, then all of them, so what is left does not depend on their order.
-                let mut trials: Vec<_> = own.iter().map(|key| vec![key.clone()]).collect();
-                if own.len() > 1 {
-                    trials.push(own);
-                }
-                let mut beyond = None;
-                for trial in trials {
-                    let mut keys = opt_ins.clone();
-                    keys.keys.extend_from_slice(&trial);
-                    let tried = self.assess(input, &choice(&keys))?;
-                    let more = if tried.supported {
-                        Some(OptIn::default())
-                    } else {
-                        tried.opt_in
-                    };
-                    if let Some(mut more) = more {
-                        more.keys.splice(0..0, trial);
-                        answer.opt_in = Some(more);
-                        answer.blocking.extend(tried.blocking);
-                        answer.cleared_too = tried.cleared_too;
-                        beyond = None;
-                        break;
-                    }
-                    beyond = Some((tried.blocking, tried.cleared_too));
-                }
-                // Asking for the solver's own key would not help: what is behind it is the reason.
-                if let Some((blocking, cleared_too)) = beyond {
-                    answer.blocking = blocking;
-                    answer.cleared_too = cleared_too;
-                }
-            }
-            Ok(answer)
-        };
         std::thread::scope(|scope| {
             let threads = Solver::ALL
                 .into_iter()
                 .filter(|&s| description.solver(s).in_build != Some(false))
-                .map(|s| (s, scope.spawn(move || one(s))))
+                .map(|s| {
+                    let one = move || self.assess_solver(input, description, s, version, opt_ins);
+                    (s, scope.spawn(one))
+                })
                 .collect::<Vec<_>>();
             threads
                 .into_iter()
@@ -220,6 +206,15 @@ impl Engine {
 fn strings(value: &Value) -> Vec<String> {
     let items = value.as_array().into_iter().flatten();
     items.filter_map(Value::as_str).map(Into::into).collect()
+}
+
+/// What comparisons with HEC-RAS showed, by permission.
+fn known(value: &Value) -> Vec<String> {
+    let entries = value.as_object().into_iter().flatten();
+    entries
+        .filter_map(|(_, what)| what.as_str())
+        .map(Into::into)
+        .collect()
 }
 
 /// Outputs the plan asks for that the engine does not write.
@@ -324,14 +319,19 @@ impl Description {
         found.map_or_else(|| solver.known(), |(_, info)| info.clone())
     }
 
-    /// What of `opt_ins` to pass with a solver: a key that belongs to another solver is left out.
+    /// What to pass with a solver: the keys the engine wants for the solver itself, which choosing it
+    /// grants, and `opt_ins` without the keys that belong to another solver.
     pub fn grants(&self, solver: Solver, opt_ins: &OptIn) -> OptIn {
         let own = self.solver(solver).opt_in_keys;
         let foreign = |key: &String| {
             let mut all = self.solvers.iter();
             !own.contains(key) && all.any(|(_, info)| info.opt_in_keys.contains(key))
         };
-        OptIn {
+        let mut granted = OptIn {
+            keys: own.clone(),
+            ruleset: false,
+        };
+        granted.add(&OptIn {
             keys: opt_ins
                 .keys
                 .iter()
@@ -339,7 +339,8 @@ impl Description {
                 .cloned()
                 .collect(),
             ruleset: opt_ins.ruleset,
-        }
+        });
+        granted
     }
 
     pub fn default_solver(&self) -> Option<Solver> {
@@ -460,6 +461,10 @@ pub struct Assessment {
     pub cleared_too: Vec<Feature>,
     /// The permission with which a refused plan would run.
     pub opt_in: Option<OptIn>,
+    /// How far results with that permission were found to be from those of HEC-RAS.
+    pub differs: Vec<String>,
+    /// What runs although it is not qualified against HEC-RAS, and what is known of it.
+    pub not_compared: Vec<Feature>,
     /// Outputs the plan asks for that a run would leave out.
     pub omitted: Vec<String>,
 }
