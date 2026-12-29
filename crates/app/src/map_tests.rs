@@ -321,6 +321,49 @@ fn reloading_keeps_what_was_chosen_for_the_map_and_another_project_does_not() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// What lies under a mesh shone through between its small cells, so depths looked paler than their
+/// colours in the legend.
+#[test]
+fn small_cells_have_the_colours_of_the_legend() {
+    let _window = one_window();
+    let mut cells = layers::Shapes::default();
+    let n = 250;
+    for i in 0..n * n {
+        let (x, y) = (f64::from(i % n) * 10.0, f64::from(i / n) * 10.0);
+        cells.push([[[x, y], [x + 10.0, y], [x + 10.0, y + 10.0], [x, y + 10.0]]]);
+    }
+    let depths = layers::Column::Number(vec![Some(7.6); (n * n) as usize]);
+    let mesh = layers::Layer {
+        name: "Cell Faces".into(),
+        kind: layers::LayerKind::Cells,
+        columns: vec![("max_depth".into(), depths)],
+        shapes: cells,
+    };
+    let layers = Layers {
+        layers: vec![mesh],
+        results: true,
+        ..Layers::default()
+    };
+    let file = Path::new("a.p01.hdf");
+    let made = map::make(file, Some(layers), Mapper::default(), wish("", "ft")).unwrap();
+    let mut app = App::new(Settings::default());
+    open(&mut app, &small_project("cells").0);
+    let mut h = harness(app);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.state_mut().map.show(file.into(), made).unwrap();
+    settle(&mut h);
+    picture(&mut h, "small-cells");
+    let image = h.render().unwrap();
+    let mut colors: Vec<_> = (0..60)
+        .map(|i| image.get_pixel(560 + i * 4, 470).0)
+        .collect();
+    colors.sort();
+    // The class from 7.5 to 7.75 ft.
+    let expected = [0, 125, 196];
+    let far = |c: &[u8; 4]| (0..3).any(|k| c[k].abs_diff(expected[k]) > 8);
+    assert!(!colors.iter().any(far), "{colors:?}");
+}
+
 /// The list and the legend as a user sees and uses them.
 #[test]
 fn the_list_and_the_legend_are_used_in_the_window() {

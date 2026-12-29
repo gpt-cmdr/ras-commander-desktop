@@ -130,14 +130,17 @@ fn steps(stops: &[(f64, Color)], n: usize, t: f64) -> Colors {
 
 /// RustGIS colours a layer of shapes in classes. With this many they look like one ramp.
 const CLASSES: usize = 60;
+/// Pixels. A cell's edge covers only parts of pixels, and lets what is below it through. Without an
+/// outline of its own colour, a mesh of small cells looks paler than the legend.
+const OUTLINE: f32 = 1.0;
 
 /// Draws a layer's `field` in these colours. Values above the last have its colour too.
 pub fn renderer(field: &str, stops: &Colors) -> Renderer {
     let classes = steps(stops, CLASSES.div_ceil(stops.len() - 1), 0.5);
     let symbol = |(_, c): &(f64, Color)| Symbol {
         fill: Rgba(*c),
-        stroke: Rgba([0; 4]),
-        stroke_width: 0.0,
+        stroke: Rgba(*c),
+        stroke_width: OUTLINE,
         size: 0.0,
         marker: Marker::Circle,
     };
