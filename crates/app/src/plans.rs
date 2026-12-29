@@ -321,18 +321,16 @@ impl App {
             };
         }
         match &p.input {
-            Input::Ready { .. } if !p.problems.is_empty() => state(
-                "Ready, inputs missing",
-                warn(ui),
-                format!("Not run with this engine yet.\n{}", problems(p)),
-            ),
-            Input::Ready { .. } => state("Ready", quiet, "Not run with this engine yet.".into()),
+            Input::Ready { .. } => {
+                let (word, color) = if p.problems.is_empty() {
+                    ("Ready", quiet)
+                } else {
+                    ("Ready, inputs missing", warn(ui))
+                };
+                state(word, color, "Not run with this engine yet.".into())
+            }
             Input::Missing { reason, .. } if p.flow_kind == "unsteady" => {
-                let mut hint = format!("Missing: {reason}.");
-                if !p.problems.is_empty() {
-                    hint = format!("{hint}\n{}", problems(p));
-                }
-                state("Not prepared", warn(ui), hint)
+                state("Not prepared", warn(ui), format!("Missing: {reason}."))
             }
             Input::Missing { reason, .. } => {
                 let kind = match p.flow_kind {
@@ -467,7 +465,10 @@ impl App {
             } else {
                 ""
             };
-            let hint = format!("{}{current}\n{}", p.number, state.hint);
+            let mut hint = format!("{}{current}\n{}", p.number, state.hint);
+            if !p.problems.is_empty() {
+                hint = format!("{}\n{}", hint.trim_end(), problems(p));
+            }
             let row = egui::Button::new((title.atom_shrink(true), Atom::grow(), status))
                 .truncate()
                 .selected(selected)

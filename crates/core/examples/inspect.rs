@@ -24,15 +24,8 @@ fn main() -> Result<(), String> {
     let layers = ras_gui_core::layers::read(path)?;
     println!("crs: {:?}\nnotes: {:?}", layers.crs, layers.notes);
     for l in &layers.layers {
-        let sample: String = l
-            .csv
-            .lines()
-            .nth(1)
-            .unwrap_or("")
-            .chars()
-            .take(160)
-            .collect();
-        println!("{} {:?} {} | {sample}", l.name, l.kind, l.features);
+        let sample: Vec<_> = l.columns.iter().map(|(name, _)| name).collect();
+        println!("{} {:?} {} | {sample:?}", l.name, l.kind, l.shapes.len());
     }
     if let Some(other) = args.get(1) {
         println!(

@@ -11,7 +11,8 @@
 use super::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use ras_gui_core::mapper::Raster;
+use ras_gui_core::layers::Layers;
+use ras_gui_core::mapper::{Mapper, Raster};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -108,6 +109,77 @@ fn wait_for_map(h: &mut Harness<'static, App>) {
     settle(h);
 }
 
+fn line_layer(name: &str, points: &[[f64; 2]]) -> layers::Layer {
+    let mut shapes = layers::Shapes::default();
+    shapes.push([points.iter().copied()]);
+    layers::Layer {
+        name: name.into(),
+        kind: layers::LayerKind::Lines,
+        columns: Vec::new(),
+        shapes,
+    }
+}
+
+fn show(map: &mut Map, layers: Layers, crs: &str, unit: &str) -> Result<(), String> {
+    let made = map::make(layers, Mapper::default(), map.wish(crs, unit))?;
+    map.show("a.hdf".into(), made)?;
+    map.land();
+    Ok(())
+}
+
+/// Draws the geometry or plan HDF in `RAS_GUI_TEST_MESH` and prints how long the window's own
+/// thread was busy. A long frame is a window that does not answer.
+#[test]
+fn a_large_mesh_leaves_the_window_free() {
+    let Some(file) = std::env::var_os("RAS_GUI_TEST_MESH") else {
+        return;
+    };
+    let _window = one_window();
+    let mut h = harness(App::new(Settings::default()));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    h.state_mut().project = Some(Project::open(&small_project("mesh").0).unwrap());
+    h.state_mut().map.streets = false;
+    h.state_mut().load_map(file.into(), &ctx);
+    let start = std::time::Instant::now();
+    let frame = |h: &mut Harness<'static, App>, what: &str, n: usize| {
+        let mut times = Vec::new();
+        for _ in 0..n {
+            let t = std::time::Instant::now();
+            h.step();
+            times.push(t.elapsed().as_millis());
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        let max = times.iter().max().copied().unwrap_or(0);
+        if max > 60 || n > 1 {
+            println!(
+                "{:?} {what}: longest frame {max} ms of {n}",
+                start.elapsed()
+            );
+        }
+        max
+    };
+    while h.state().map_job.is_some() {
+        frame(&mut h, "loading", 1);
+    }
+    frame(&mut h, "shown", 100);
+    println!("notes {:?}", h.state().map.notes);
+    picture(&mut h, "mesh-full");
+    let middle = h.get_by_label("Full extent").rect().center() + egui::vec2(300.0, 350.0);
+    for zoom in 0..8 {
+        h.input_mut().events.push(egui::Event::PointerMoved(middle));
+        h.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Wheel,
+            delta: egui::vec2(0.0, 200.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+        frame(&mut h, &format!("zoom {zoom}"), 60);
+    }
+    picture(&mut h, "mesh-near");
+}
+
 fn picture(h: &mut Harness<'static, App>, name: &str) {
     if let Some(dir) = std::env::var_os("RAS_GUI_TEST_PICTURES") {
         let image = h.render().unwrap();
@@ -148,37 +220,37 @@ fn a_file_that_is_no_project_is_an_error_not_a_crash() {
 
 #[test]
 fn layers_land_on_the_map_in_the_models_coordinates() {
-    let mut map = Map::default();
-    let layer = |name: &str, kind, csv: &str| layers::Layer {
-        name: name.into(),
-        kind,
-        csv: csv.into(),
-        features: 1,
-    };
+    let map = &mut Map::default();
     // NAD83 / Indiana East (US survey feet), near Muncie.
-    let data = || Layers {
-        layers: vec![
-            layer(
-                "depth",
-                layers::LayerKind::CellResults,
-                "cell_id,max_wse,max_depth,wkt\n\
-                 0,940,2,\"POLYGON((406000 1800000, 406050 1800000, 406050 1800050, 406000 1800000))\"\n\
-                 1,941,3,\"POLYGON((406050 1800000, 406100 1800000, 406100 1800050, 406050 1800000))\"\n",
-            ),
-            layer(
-                "Cross sections",
-                layers::LayerKind::Lines,
-                "river,wkt\n\"White\",\"MULTILINESTRING((406000 1800000, 406100 1800050))\"\n",
-            ),
-        ],
-        ..Layers::default()
+    let data = || {
+        let mut cells = layers::Shapes::default();
+        for x in [405950.0, 406000.0, 406050.0] {
+            let (y, side) = (1800000.0, 50.0);
+            cells.push([[[x, y], [x + side, y], [x + side, y + side], [x, y]]]);
+        }
+        let depth = layers::Layer {
+            name: "depth".into(),
+            kind: layers::LayerKind::CellResults,
+            // RustGIS would take values that begin with blanks for text.
+            columns: vec![(
+                "max_depth".into(),
+                layers::Column::Number(vec![None, Some(2.0), Some(3.0)]),
+            )],
+            shapes: cells,
+        };
+        let name = layers::Column::Text(vec!["White".into()]);
+        let line = [[406000.0, 1800000.0], [406100.0, 1800050.0]];
+        let mut sections = line_layer("Cross sections", &line);
+        sections.columns = vec![("river".into(), name)];
+        Layers {
+            layers: vec![depth, sections],
+            ..Layers::default()
+        }
     };
-    map.show("a.hdf".into(), data(), Mapper::default(), "", "m")
-        .unwrap();
+    show(map, data(), "", "m").unwrap();
     assert!(!map.scale_bar_in_feet());
     let metres = map.extent();
-    map.show("a.hdf".into(), data(), Mapper::default(), "", "ft")
-        .unwrap();
+    show(map, data(), "", "ft").unwrap();
     assert!(map.scale_bar_in_feet());
     // RustGIS counts a drawing's coordinates as metres, so feet must arrive converted.
     let feet = map.extent();
@@ -187,8 +259,7 @@ fn layers_land_on_the_map_in_the_models_coordinates() {
     assert!(!map.placed, "an unknown coordinate system is never guessed");
     assert_eq!(map.notes.len(), 1, "{:?}", map.notes);
     assert_eq!(map.layer_names().len(), 2);
-    map.show("a.hdf".into(), data(), Mapper::default(), "EPSG:2965", "ft")
-        .unwrap();
+    show(map, data(), "EPSG:2965", "ft").unwrap();
     assert!(map.scale_bar_in_feet());
     assert!(map.placed);
     assert!(map.notes.is_empty(), "{:?}", map.notes);
@@ -694,7 +765,8 @@ fn the_terrain_of_the_geometry_is_shown_first() {
             ],
             ..Mapper::default()
         };
-        map.show("a.hdf".into(), data, mapper, "", "ft").unwrap();
+        let made = map::make(data, mapper, map.wish("", "ft")).unwrap();
+        map.show("a.hdf".into(), made).unwrap();
         let i = map.default_terrain().unwrap();
         (
             map.pictures[i].raster.name.clone(),
@@ -712,17 +784,11 @@ fn the_window_closes_after_a_map_was_shown() {
     let _window = one_window();
     let mut h = harness(App::new(Settings::default()));
     let data = Layers {
-        layers: vec![layers::Layer {
-            name: "a".into(),
-            kind: layers::LayerKind::Lines,
-            csv: "row,wkt\n0,\"MULTILINESTRING((0 0, 9 9))\"\n".into(),
-            features: 1,
-        }],
+        layers: vec![line_layer("a", &[[0.0, 0.0], [9.0, 9.0]])],
         ..Layers::default()
     };
     let map = &mut h.state_mut().map;
-    map.show("a.hdf".into(), data, Mapper::default(), "", "ft")
-        .unwrap();
+    show(map, data, "", "ft").unwrap();
     h.run_steps(2);
     assert!(closes(&mut h), "the close button did nothing");
 }

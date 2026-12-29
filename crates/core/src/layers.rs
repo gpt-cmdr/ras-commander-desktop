@@ -1,19 +1,15 @@
-//! Map layers from a plan or geometry HDF, as delimited text with WKT geometry, which RustGIS
-//! places with the model's own coordinate system.
+//! Map layers from a plan or geometry HDF, in the model's own coordinates.
 
 use crate::results::{AREAS, areas, cell_max_wse, floats, open, xs_max_wse};
 use crate::{META_BYTES, VALUE_BYTES};
 use ras_commander_fast_hdf::hdf::lines::GeometryFamily;
 use ras_commander_fast_hdf::hdf::metadata::{CompoundTable, MetadataValue};
 use ras_commander_fast_hdf::hdf::xs_geometry::OneDLineFamily;
+use ras_commander_fast_hdf::hdf::xs1d::CrossSection;
 use ras_commander_fast_hdf::hdf::{NumericArray, NumericValues, ReadOnlyHdfSession};
 use ras_commander_fast_hdf::mesh::GeometryPolicy;
-use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::Path;
-
-/// Cells drawn per 2D flow area. A larger area is drawn as its outline.
-pub const MAX_CELLS: usize = 250_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayerKind {
@@ -21,20 +17,76 @@ pub enum LayerKind {
     CellResults,
     /// Mesh cells without results.
     Cells,
-    AreaOutline,
     Lines,
     /// Regions, storage areas and other polygons.
     Polygons,
     Points,
 }
 
+/// One value for each feature.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Column {
+    Text(Vec<String>),
+    Number(Vec<Option<f64>>),
+    Row(Vec<i64>),
+}
+
+impl Column {
+    /// The values of these rows, in this order.
+    fn take(&self, rows: &[usize]) -> Self {
+        match self {
+            Self::Text(v) => Self::Text(rows.iter().map(|i| v[*i].clone()).collect()),
+            Self::Number(v) => Self::Number(rows.iter().map(|i| v[*i]).collect()),
+            Self::Row(v) => Self::Row(rows.iter().map(|i| v[*i]).collect()),
+        }
+    }
+}
+
+/// The features' points in one list. A large mesh has millions of them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Shapes {
+    points: Vec<[f64; 2]>,
+    /// Where each part ends in `points`.
+    parts: Vec<usize>,
+    /// Where each feature ends in `parts`.
+    features: Vec<usize>,
+}
+
+impl Shapes {
+    /// Adds a feature made of these parts.
+    pub fn push<P: IntoIterator<Item = [f64; 2]>>(&mut self, parts: impl IntoIterator<Item = P>) {
+        for part in parts {
+            self.points.extend(part);
+            self.parts.push(self.points.len());
+        }
+        self.features.push(self.parts.len());
+    }
+
+    pub fn len(&self) -> usize {
+        self.features.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.features.is_empty()
+    }
+
+    /// Each feature's parts.
+    pub fn iter(&self) -> impl Iterator<Item = impl Iterator<Item = &[[f64; 2]]>> {
+        let start = |ends: &[usize], i: usize| if i == 0 { 0 } else { ends[i - 1] };
+        (0..self.features.len()).map(move |i| {
+            (start(&self.features, i)..self.features[i])
+                .map(move |p| &self.points[start(&self.parts, p)..self.parts[p]])
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Layer {
     pub name: String,
     pub kind: LayerKind,
-    /// CSV with a `wkt` column.
-    pub csv: String,
-    pub features: usize,
+    /// The names of the columns and their values.
+    pub columns: Vec<(String, Column)>,
+    pub shapes: Shapes,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -52,41 +104,19 @@ impl Layers {
     /// Multiplies every coordinate by `factor`.
     pub fn scale(&mut self, factor: f64) {
         for layer in &mut self.layers {
-            let mut csv = String::with_capacity(layer.csv.len());
-            for line in layer.csv.split_inclusive('\n') {
-                // The WKT is the last column and the only text after the last `,"`.
-                let (attributes, wkt) = line.split_at(line.rfind(",\"").unwrap_or(line.len()));
-                csv.push_str(attributes);
-                for word in wkt.split_inclusive([' ', ',', '(', ')', '"']) {
-                    let number = word.trim_end_matches([' ', ',', '(', ')', '"']);
-                    match number.parse::<f64>() {
-                        Ok(v) => {
-                            let _ = write!(csv, "{}{}", v * factor, &word[number.len()..]);
-                        }
-                        Err(_) => csv.push_str(word),
-                    }
-                }
+            for p in &mut layer.shapes.points {
+                *p = p.map(|v| v * factor);
             }
-            layer.csv = csv;
         }
     }
 }
 
-fn coordinates(out: &mut String, points: impl Iterator<Item = [f64; 2]>) {
-    for (i, [x, y]) in points.enumerate() {
-        let comma = if i == 0 { "" } else { ", " };
-        let _ = write!(out, "{comma}{x} {y}");
-    }
+fn column(name: &str, values: Column) -> (String, Column) {
+    (name.into(), values)
 }
 
-fn quote(text: &str) -> String {
-    format!("\"{}\"", text.replace('"', "\"\""))
-}
-
-fn number(v: Option<f64>) -> String {
+fn finite(v: Option<f64>) -> Option<f64> {
     v.filter(|v| v.is_finite())
-        .map(|v| v.to_string())
-        .unwrap_or_default()
 }
 
 fn mesh(s: &ReadOnlyHdfSession, area: &str, notes: &mut Vec<String>) -> Result<Layer, String> {
@@ -94,29 +124,11 @@ fn mesh(s: &ReadOnlyHdfSession, area: &str, notes: &mut Vec<String>) -> Result<L
         .read_topology_bounded(area, VALUE_BYTES)
         .map_err(|e| e.to_string())?
         .topology;
-    if topology.cell_info.nrows() > MAX_CELLS {
-        notes.push(format!(
-            "2D flow area {area} has more than {MAX_CELLS} cells: only its outline is drawn"
-        ));
-        let p = s
-            .read_mesh_perimeter(area, VALUE_BYTES)
-            .map_err(|e| e.to_string())?;
-        let mut csv = String::from("name,wkt\n");
-        let ring = p.ring;
-        let _ = write!(csv, "{},\"POLYGON((", quote(area));
-        coordinates(&mut csv, ring.into_iter());
-        csv.push_str("))\"\n");
-        return Ok(Layer {
-            name: format!("{area} outline"),
-            kind: LayerKind::AreaOutline,
-            csv,
-            features: 1,
-        });
-    }
     let packed = topology
         .assemble(GeometryPolicy::QuarantineInvalid, 2)
         .map_err(|e| e.to_string())?;
     let wse = cell_max_wse(s, area).ok();
+    let has_wse = wse.is_some();
     let ground = s
         .read_numeric_bounded(
             &format!("{AREAS}/{area}/Cells Minimum Elevation"),
@@ -125,75 +137,90 @@ fn mesh(s: &ReadOnlyHdfSession, area: &str, notes: &mut Vec<String>) -> Result<L
         )
         .ok()
         .and_then(|a| floats(&a).ok());
-    let mut csv = String::from("cell_id,max_wse,max_depth,wkt\n");
-    for (i, id) in packed.cell_ids.iter().enumerate() {
-        let cell = *id as usize;
-        let w = wse.as_ref().and_then(|v| v.get(cell).copied());
-        let g = ground.as_ref().and_then(|v| v.get(cell).copied());
-        let depth = w.zip(g).map(|(w, g)| (w - g).max(0.0));
-        let _ = write!(csv, "{id},{},{},\"POLYGON((", number(w), number(depth));
-        let ring = &packed.coordinates[packed.offsets[i] as usize..packed.offsets[i + 1] as usize];
-        coordinates(&mut csv, close(ring.to_vec()).into_iter());
-        csv.push_str("))\"\n");
+    let at = |v: &Option<Vec<f64>>, id: &i64| finite(v.as_ref()?.get(*id as usize).copied());
+    let cells = packed.cell_ids.iter();
+    let wse: Vec<_> = cells.clone().map(|id| at(&wse, id)).collect();
+    let ground = cells.clone().map(|id| at(&ground, id));
+    let both = wse.iter().zip(ground);
+    let depth: Vec<Option<f64>> = both.map(|(w, g)| Some(((*w)? - g?).max(0.0))).collect();
+    let mut shapes = Shapes::default();
+    for ends in packed.offsets.windows(2) {
+        let ring = &packed.coordinates[ends[0] as usize..ends[1] as usize];
+        shapes.push([close(ring)]);
     }
-    let has_results = wse.is_some() && ground.is_some();
+    let mut columns = vec![column("cell_id", Column::Row(cells.copied().collect()))];
+    // Without one wet cell there are no depths to colour.
+    let wet = depth.iter().flatten().any(|d| *d > 0.0);
+    if has_wse && !wet {
+        let why = if depth.iter().any(Option::is_some) {
+            "every cell stays dry"
+        } else {
+            "the file has no maximum water surface for any cell"
+        };
+        notes.push(format!(
+            "2D flow area {area}: {why}, so no depths are drawn"
+        ));
+    }
+    if wet {
+        columns.push(column("max_wse", Column::Number(wse)));
+        columns.push(column("max_depth", Column::Number(depth)));
+    }
+    let (what, kind) = if wet {
+        ("maximum depth", LayerKind::CellResults)
+    } else {
+        ("mesh", LayerKind::Cells)
+    };
     Ok(Layer {
-        name: if has_results {
-            format!("{area} maximum depth")
-        } else {
-            format!("{area} mesh")
-        },
-        kind: if has_results {
-            LayerKind::CellResults
-        } else {
-            LayerKind::Cells
-        },
-        csv,
-        features: packed.cell_ids.len(),
+        name: format!("{area} {what}"),
+        kind,
+        columns,
+        shapes,
     })
 }
 
-fn close(mut ring: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
-    if ring.first() != ring.last() {
-        ring.extend(ring.first().copied());
-    }
-    ring
+/// The ring's points, with the first one again at the end.
+fn close(ring: &[[f64; 2]]) -> impl Iterator<Item = [f64; 2]> {
+    let first = ring.first().filter(|p| ring.last() != Some(p));
+    ring.iter().chain(first).copied()
 }
 
-/// Rows of lines from a shared point array: (first column, second column, parts).
+/// Rows of lines from a shared point array. A row without a line is left out.
 fn lines<'a>(
     name: &str,
-    header: &str,
+    columns: Vec<(String, Column)>,
     points: &NumericArray,
-    rows: impl Iterator<Item = (String, &'a [Range<u64>])>,
+    rows: impl Iterator<Item = &'a [Range<u64>]>,
 ) -> Result<Layer, String> {
     let xy = floats(points)?;
-    let mut csv = format!("{header},wkt\n");
-    let mut features = 0;
-    for (attributes, parts) in rows {
-        let mut wkt = String::new();
-        for part in parts.iter().filter(|p| p.end - p.start > 1) {
-            if !wkt.is_empty() {
-                wkt.push_str(", ");
-            }
-            wkt.push('(');
-            let part = xy
-                .get(part.start as usize * 2..part.end as usize * 2)
-                .ok_or("a line's points are outside the table")?;
-            coordinates(&mut wkt, part.as_chunks::<2>().0.iter().copied());
-            wkt.push(')');
-        }
-        if !wkt.is_empty() {
-            let _ = writeln!(csv, "{attributes},\"MULTILINESTRING({wkt})\"");
-            features += 1;
+    let xy = xy.as_chunks::<2>().0;
+    let mut shapes = Shapes::default();
+    let mut kept = Vec::new();
+    for (row, parts) in rows.enumerate() {
+        let parts = parts.iter().filter(|p| p.end - p.start > 1);
+        let parts: Option<Vec<_>> = parts
+            .map(|p| xy.get(p.start as usize..p.end as usize))
+            .collect();
+        let parts = parts.ok_or("a line's points are outside the table")?;
+        if !parts.is_empty() {
+            shapes.push(parts.into_iter().map(|p| p.iter().copied()));
+            kept.push(row);
         }
     }
     Ok(Layer {
         name: name.into(),
         kind: LayerKind::Lines,
-        csv,
-        features,
+        columns: taken(&columns, &kept),
+        shapes,
     })
+}
+
+fn taken(columns: &[(String, Column)], rows: &[usize]) -> Vec<(String, Column)> {
+    let all = columns.iter();
+    all.map(|(name, c)| (name.clone(), c.take(rows))).collect()
+}
+
+fn row_numbers(n: usize) -> (String, Column) {
+    column("row", Column::Row((0..n as i64).collect()))
 }
 
 fn one_d(s: &ReadOnlyHdfSession, out: &mut Layers) -> Result<(), String> {
@@ -203,11 +230,9 @@ fn one_d(s: &ReadOnlyHdfSession, out: &mut Layers) -> Result<(), String> {
     if let Some(d) = centerlines.value() {
         out.layers.push(lines(
             "River centerlines",
-            "row",
+            vec![row_numbers(d.features.len())],
             &d.points,
-            d.features
-                .iter()
-                .map(|f| (f.id.row.to_string(), f.parts.as_slice())),
+            d.features.iter().map(|f| f.parts.as_slice()),
         )?);
     }
     let cuts = s
@@ -216,25 +241,22 @@ fn one_d(s: &ReadOnlyHdfSession, out: &mut Layers) -> Result<(), String> {
     if let Some(d) = cuts.value() {
         let sections = s.cross_sections(META_BYTES).map_err(|e| e.to_string())?;
         let wse = xs_max_wse(s).unwrap_or_default();
+        let rows = || d.features.iter().map(|f| f.id.row as usize);
+        let wse = rows().map(|r| finite(wse.get(r).map(|w| w.1))).collect();
+        let text = |of: fn(&CrossSection) -> &String| {
+            let all = rows().map(|r| sections.sections.get(r).map(of).cloned());
+            Column::Text(all.map(Option::unwrap_or_default).collect())
+        };
         out.layers.push(lines(
             "Cross sections",
-            "river,reach,station,max_wse",
+            vec![
+                column("river", text(|x| &x.river)),
+                column("reach", text(|x| &x.reach)),
+                column("station", text(|x| &x.station)),
+                column("max_wse", Column::Number(wse)),
+            ],
             &d.points,
-            d.features.iter().map(|f| {
-                let row = f.id.row as usize;
-                let (river, reach, station) = sections
-                    .sections
-                    .get(row)
-                    .map_or(("", "", ""), |x| (&x.river, &x.reach, &x.station));
-                let attributes = format!(
-                    "{},{},{},{}",
-                    quote(river),
-                    quote(reach),
-                    quote(station),
-                    number(wse.get(row).map(|w| w.1))
-                );
-                (attributes, f.parts.as_slice())
-            }),
+            d.features.iter().map(|f| f.parts.as_slice()),
         )?);
     }
     Ok(())
@@ -245,13 +267,12 @@ fn boundaries(s: &ReadOnlyHdfSession, out: &mut Layers) -> Result<(), String> {
         .geometry_family(GeometryFamily::BoundaryConditions, VALUE_BYTES)
         .map_err(|e| e.to_string())?;
     if let Some(d) = bc.value() {
+        let names = d.features.iter().map(|f| f.name.clone());
         out.layers.push(lines(
             "2D boundary condition lines",
-            "name",
+            vec![column("name", Column::Text(names.collect()))],
             &d.points,
-            d.features
-                .iter()
-                .map(|f| (quote(&f.name), f.parts.as_slice())),
+            d.features.iter().map(|f| f.parts.as_slice()),
         )?);
     }
     Ok(())
@@ -326,32 +347,26 @@ fn group_layer(s: &ReadOnlyHdfSession, group: &str, label: &str) -> Result<Optio
             .map_err(text)
     };
     // Any of these names a feature, or says what it is.
-    let table = |rows: usize| -> (String, Vec<String>) {
-        let mut header = String::from("row");
-        let mut cells: Vec<String> = (0..rows).map(|i| i.to_string()).collect();
+    let table = |rows: usize| {
+        let mut columns = vec![row_numbers(rows)];
         let table = has("Attributes")
             .then(|| s.simple_compound(&format!("{root}/Attributes"), META_BYTES))
             .and_then(Result::ok);
         for name in ["Name", "Type", "Connection", "River", "Reach", "RS"] {
-            let Some(column) = table.as_ref().and_then(|t| strings(t, name)) else {
-                continue;
-            };
-            if column.len() == rows {
-                let _ = write!(header, ",{}", name.to_lowercase());
-                for (cell, value) in cells.iter_mut().zip(column) {
-                    let _ = write!(cell, ",{}", quote(value.trim()));
-                }
+            let values = table.as_ref().and_then(|t| strings(t, name));
+            if let Some(values) = values.filter(|v| v.len() == rows) {
+                let values = values.iter().map(|v| v.trim().to_owned()).collect();
+                columns.push(column(&name.to_lowercase(), Column::Text(values)));
             }
         }
-        (header, cells)
+        columns
     };
     if group == "Reference Points" {
         let Some(name) = ["Points", "Polyline Points"].into_iter().find(|n| has(n)) else {
             return Ok(None);
         };
         let xy = floats(&read(name)?)?;
-        let (header, cells) = table(xy.len() / 2);
-        return Ok(Some(points(label, &header, &cells, &xy)));
+        return Ok(Some(points(label, table(xy.len() / 2), &xy)));
     }
     let Some(prefix) = ["Polygon", "Polyline", "Centerline", "Flow Path Lines"]
         .into_iter()
@@ -371,45 +386,42 @@ fn group_layer(s: &ReadOnlyHdfSession, group: &str, label: &str) -> Result<Optio
         return Err("its table of points is not stored as HEC-RAS stores it".into());
     };
     let features = packed(info, parts).ok_or("its table of points is damaged")?;
-    let (header, cells) = table(features.len());
+    let columns = table(features.len());
     if prefix != "Polygon" {
-        let rows = cells.into_iter().zip(features.iter().map(Vec::as_slice));
-        return lines(label, &header, &xy, rows).map(Some);
+        let rows = features.iter().map(Vec::as_slice);
+        return lines(label, columns, &xy, rows).map(Some);
     }
     let xy = floats(&xy)?;
     let xy = xy.as_chunks::<2>().0;
-    let mut csv = format!("{header},wkt\n");
-    let mut count = 0;
-    for (cell, parts) in cells.iter().zip(&features) {
+    let mut shapes = Shapes::default();
+    let mut rows = Vec::new();
+    for (row, parts) in features.iter().enumerate() {
         for part in parts.iter().filter(|p| p.end - p.start > 2) {
             let ring = xy
                 .get(part.start as usize..part.end as usize)
                 .ok_or("a polygon's points are outside the table")?;
-            let _ = write!(csv, "{cell},\"POLYGON((");
-            coordinates(&mut csv, close(ring.to_vec()).into_iter());
-            csv.push_str("))\"\n");
-            count += 1;
+            shapes.push([close(ring)]);
+            rows.push(row);
         }
     }
     Ok(Some(Layer {
         name: label.into(),
         kind: LayerKind::Polygons,
-        csv,
-        features: count,
+        columns: taken(&columns, &rows),
+        shapes,
     }))
 }
 
-fn points(name: &str, header: &str, cells: &[String], xy: &[f64]) -> Layer {
-    let mut csv = format!("{header},wkt\n");
-    let xy = xy.as_chunks::<2>().0;
-    for (cell, [x, y]) in cells.iter().zip(xy) {
-        let _ = writeln!(csv, "{cell},\"POINT({x} {y})\"");
+fn points(name: &str, columns: Vec<(String, Column)>, xy: &[f64]) -> Layer {
+    let mut shapes = Shapes::default();
+    for point in xy.as_chunks::<2>().0 {
+        shapes.push([[*point]]);
     }
     Layer {
         name: name.into(),
         kind: LayerKind::Points,
-        csv,
-        features: xy.len(),
+        columns,
+        shapes,
     }
 }
 
@@ -434,16 +446,8 @@ fn families(s: &ReadOnlyHdfSession, out: &mut Layers) -> Result<(), String> {
     let cells = "Geometry/2D Flow Areas/Cell Points";
     if let Ok(a) = s.read_numeric_bounded(cells, None, VALUE_BYTES) {
         let xy = floats(&a)?;
-        let n = xy.len() / 2;
-        if n > MAX_CELLS {
-            out.notes.push(format!(
-                "Computation points: more than {MAX_CELLS}, so they are not drawn"
-            ));
-        } else {
-            let rows: Vec<String> = (0..n).map(|i| i.to_string()).collect();
-            let layer = points("Computation points", "row", &rows, &xy);
-            out.layers.push(layer);
-        }
+        let layer = points("Computation points", vec![row_numbers(xy.len() / 2)], &xy);
+        out.layers.push(layer);
     }
     Ok(())
 }
@@ -484,7 +488,7 @@ pub fn read(path: &Path) -> Result<Layers, String> {
     if let Err(e) = boundaries(&s, &mut out) {
         out.notes.push(format!("boundary condition lines: {e}"));
     }
-    out.layers.retain(|l| l.features > 0);
+    out.layers.retain(|l| !l.shapes.is_empty());
     Ok(out)
 }
 
@@ -506,19 +510,36 @@ mod tests {
     }
 
     #[test]
-    fn scaling_changes_coordinates_and_nothing_else() {
-        let csv = "river,station,wkt\n\"Big, \"\"8\"\" 4\",10,\"MULTILINESTRING((2 -4, 1e3 6), (0 1, 2 3))\"\n";
+    fn scaling_changes_every_coordinate() {
+        let mut shapes = Shapes::default();
+        shapes.push([vec![[2.0, -4.0], [1e3, 6.0]], vec![[0.0, 1.0], [2.0, 3.0]]]);
+        shapes.push([[[8.0, 8.0]]]);
         let mut l = Layers::default();
         l.layers.push(Layer {
             name: "a".into(),
             kind: LayerKind::Lines,
-            csv: csv.into(),
-            features: 1,
+            columns: vec![row_numbers(2)],
+            shapes,
         });
         l.scale(0.5);
+        let features: Vec<Vec<&[[f64; 2]]>> =
+            l.layers[0].shapes.iter().map(Iterator::collect).collect();
+        let first: [&[[f64; 2]]; 2] = [&[[1.0, -2.0], [500.0, 3.0]], &[[0.0, 0.5], [1.0, 1.5]]];
+        assert_eq!(features, [first.to_vec(), vec![&[[4.0, 4.0]]]]);
+    }
+
+    #[test]
+    fn rows_without_a_shape_leave_their_values_out_too() {
+        let columns = [
+            column("name", Column::Text(vec!["a".into(), "b".into()])),
+            column("max_wse", Column::Number(vec![None, Some(2.0)])),
+        ];
         assert_eq!(
-            l.layers[0].csv,
-            "river,station,wkt\n\"Big, \"\"8\"\" 4\",10,\"MULTILINESTRING((1 -2, 500 3), (0 0.5, 1 1.5))\"\n"
+            taken(&columns, &[1, 1]),
+            [
+                column("name", Column::Text(vec!["b".into(), "b".into()])),
+                column("max_wse", Column::Number(vec![Some(2.0), Some(2.0)])),
+            ]
         );
     }
 }

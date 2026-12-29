@@ -10,12 +10,12 @@ pub mod settings;
 
 use eframe::egui::{self, Color32, RichText, Ui};
 use eframe::egui_wgpu::RenderState;
-use map::Map;
+use map::{Map, Prepared};
 use ras_gui_core::engine::{
     self, Assessment, Choice, Description, Engine, Event, OptIn, Record, Request, Solver, Status,
 };
-use ras_gui_core::layers::{self, Layers};
-use ras_gui_core::mapper::{self, Mapper, Style};
+use ras_gui_core::layers;
+use ras_gui_core::mapper::{self, Style};
 use ras_gui_core::project::{Input, InputKind, PlanRow, Project};
 use ras_gui_core::results::{self, Difference, Summary};
 use ras_gui_core::stage::Stage;
@@ -114,9 +114,6 @@ struct Viewed {
     comparison: Option<Job<Result<Vec<Difference>, String>>>,
 }
 
-/// What the map shows of one file: its layers, and the project's layers from RAS Mapper.
-type MapData = Result<(Layers, Mapper), String>;
-
 pub struct App {
     settings: Settings,
     engine: Option<Engine>,
@@ -151,7 +148,7 @@ pub struct App {
     runs: Vec<Record>,
     viewed: Option<Viewed>,
     map: Map,
-    map_job: Option<(PathBuf, Job<MapData>)>,
+    map_job: Option<(PathBuf, Job<Result<Prepared, String>>)>,
     crs: String,
     error: Option<String>,
     /// The part of `error` that a map which loads clears.
@@ -514,9 +511,11 @@ impl App {
     fn load_map(&mut self, path: PathBuf, ctx: &egui::Context) {
         let file = path.clone();
         let project = self.project.as_ref().map(|p| p.path.clone());
+        let unit = self.project.as_ref().map_or("", |p| p.length_unit());
+        let wish = self.map.wish(&self.crs, unit);
         let read = move || {
             let mapper = project.map(|p| mapper::read(&p)).unwrap_or_default();
-            Ok((layers::read(&file)?, mapper))
+            map::make(layers::read(&file)?, mapper, wish)
         };
         self.map_job = Some((path, Job::start(ctx, read)));
     }
@@ -571,8 +570,7 @@ impl App {
         if let Some((path, Job::Ready(result))) =
             self.map_job.take_if(|(_, j)| matches!(j, Job::Ready(_)))
         {
-            let unit = self.project.as_ref().map_or("", |p| p.length_unit());
-            let shown = result.and_then(|(l, m)| self.map.show(path, l, m, &self.crs, unit));
+            let shown = result.and_then(|made| self.map.show(path, made));
             // An error about an earlier map no longer holds.
             let old = self.map_error.take();
             if old.is_some() && self.error == old {
@@ -1364,6 +1362,9 @@ impl App {
                     None => ui.add_space(LINE_SAMPLE + ui.spacing().item_spacing.x),
                 }
                 changed = ui.checkbox(&mut on, &v.name).changed();
+                if on && self.map.too_small(i) {
+                    ui.weak("zoom in to see");
+                }
             });
             if changed {
                 result = self.map.show_vector(i, on);
