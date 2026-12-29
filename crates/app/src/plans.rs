@@ -3,7 +3,7 @@
 use super::{App, Input, InputKind, Job, bad, good, path_label, primary, warn};
 use eframe::egui::{self, Atom, AtomExt as _, Color32, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
-use ras_gui_core::engine::{Progress, Record, Request, Running, Solver, Status};
+use ras_gui_core::engine::{Progress, Record, Request, Running, Solver, Status, Version};
 use ras_gui_core::project::PlanRow;
 use ras_gui_core::results::{self, Difference};
 use std::path::{Path, PathBuf};
@@ -306,10 +306,14 @@ impl App {
                 Status::Cancelled => state("Stopped", quiet, String::new()),
                 Status::Written => match r.output.as_deref().map(|o| self.verdict(o)) {
                     Some(Verdict::Working) => state("Comparing", quiet, String::new()),
-                    Some(Verdict::Matches(d)) => state("Matches", good(ui), self.verdict_text(&d)),
+                    Some(Verdict::Matches(d)) => {
+                        let text = self.verdict_text(&d) + &other_version(p, r);
+                        state("Matches", good(ui), text)
+                    }
                     Some(Verdict::Differs(d)) => {
                         let word = format!("Differs {:.2} {}", d.largest, self.unit());
-                        state(&word, warn(ui), self.verdict_text(&d))
+                        let text = self.verdict_text(&d) + &other_version(p, r);
+                        state(&word, warn(ui), text)
                     }
                     Some(Verdict::None(why)) => state("Done", good(ui), why),
                     None => state(
@@ -517,6 +521,10 @@ impl App {
             .collect();
         let n = ticked.len();
         let unfit = self.unfit(self.solver, ticked.iter().copied());
+        let not_as = self
+            .version
+            .and_then(|v| self.not_as(v, ticked.iter().copied()));
+        let unfit = unfit.or(not_as.map(Into::into));
         ui.horizontal_wrapped(|ui| {
             let can = n > 0
                 && unfit.is_none()
@@ -544,8 +552,9 @@ impl App {
         });
         ui.horizontal_wrapped(|ui| {
             // What the choice is for: the ticked plans, or the selected one.
+            let selected = self.plan().cloned();
             let plans: Vec<&PlanRow> = if ticked.is_empty() {
-                self.plan().into_iter().collect()
+                selected.iter().collect()
             } else {
                 ticked.clone()
             };
@@ -564,6 +573,7 @@ impl App {
                 })
                 .response
                 .on_hover_text("The solver for the next runs");
+            self.version_choice(ui, ctx, &plans);
             let label = ui
                 .label("At once")
                 .on_hover_text("Plans that run at the same time. Large 2D plans need much memory.");
@@ -575,6 +585,43 @@ impl App {
             ui.add(egui::DragValue::new(&mut self.threads).range(1..=MAX_THREADS))
                 .labelled_by(label.id);
         });
+    }
+
+    /// The HEC-RAS version the engine solves as.
+    fn version_choice(&mut self, ui: &mut Ui, ctx: &egui::Context, plans: &[&PlanRow]) {
+        let Some(known) = self.description().map(|d| d.versions.clone()) else {
+            return;
+        };
+        if known.is_empty() {
+            return;
+        }
+        let mut nearest = plans.iter().map(|p| p.nearest());
+        let first = nearest.next();
+        let own = first.filter(|v| nearest.all(|n| n == *v));
+        let name = |v: Version| format!("as {}", v.release());
+        let before = self.version;
+        let shown = self.version.or(own);
+        egui::ComboBox::from_id_salt("solve as")
+            .width(70.0)
+            .selected_text(shown.map_or_else(|| "as authored".into(), name))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.version, None, "Nearest to each plan's version");
+                for v in known {
+                    let why = self.not_as(v, plans.iter().copied());
+                    ui.add_enabled_ui(why.is_none(), |ui| {
+                        let text = format!("HEC-RAS {}", v.release());
+                        ui.selectable_value(&mut self.version, Some(v), text)
+                            .on_disabled_hover_text(why.unwrap_or_default());
+                    });
+                }
+            })
+            .response
+            .on_hover_text(
+                "The HEC-RAS version the engine solves as, whatever version wrote the plan",
+            );
+        if self.version != before {
+            self.check_selected(ctx);
+        }
     }
 
     pub(super) fn plan_details(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -599,6 +646,9 @@ impl App {
                     return;
                 }
                 ui.label(&p.window);
+                if !p.written_by.is_empty() {
+                    ui.label(format!("Model was authored in HEC-RAS {}", p.written_by));
+                }
                 self.plan_status(ui, ctx, &p);
                 if self.input().is_some() {
                     self.run_controls(ui, ctx);
@@ -707,6 +757,17 @@ impl App {
                 }
             }
         });
+    }
+}
+
+/// Says so when a run was solved as another HEC-RAS version than the results it is compared with.
+fn other_version(p: &PlanRow, r: &Record) -> String {
+    match r.solved_as().map(Version::release) {
+        Some(v) if !p.written_by.is_empty() && v != p.written_by => format!(
+            " This run was solved as {v} and the HEC-RAS results are from {}.",
+            p.written_by
+        ),
+        _ => String::new(),
     }
 }
 

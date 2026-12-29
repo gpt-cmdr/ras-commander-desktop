@@ -19,6 +19,8 @@ pub struct Problem {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Geometry {
     pub two_d: bool,
+    /// Whether it has cross sections.
+    pub one_d: bool,
     /// Area and name of each 2D boundary condition line.
     lines: Vec<(String, String)>,
 }
@@ -130,6 +132,8 @@ fn geometry(text: &str) -> Geometry {
     for line in text.lines() {
         if let Some(v) = line.strip_prefix("Storage Area Is2D=") {
             out.two_d |= v.trim() == "-1";
+        } else if line.starts_with("Type RM Length") {
+            out.one_d = true;
         } else if let Some(v) = line.strip_prefix("BC Line Name=") {
             area.clear();
             out.lines.push((String::new(), v.trim().into()));

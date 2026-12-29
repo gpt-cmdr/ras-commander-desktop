@@ -1,7 +1,7 @@
 //! Engine runs against `examples/fake_engine.rs`, which `cargo test` builds.
 
 use ras_gui_core::engine::{
-    Choice, Engine, Event, OptIn, Record, Request, Running, Solver, Status, history, run,
+    Choice, Engine, Event, OptIn, Record, Request, Running, Solver, Status, Version, history, run,
 };
 use ras_gui_core::project::Companions;
 use std::path::PathBuf;
@@ -29,6 +29,7 @@ fn request(test: &str, mode: &str) -> Request {
         plan: "p03".into(),
         choice: Choice {
             solver: Solver::Faer,
+            version: None,
             opt_in: OptIn::default(),
         },
         threads: 1,
@@ -175,7 +176,9 @@ fn every_solver_in_the_build_gets_its_own_answer() {
     assert!(d.progress);
     assert_eq!(d.default_solver(), Some(Solver::Faer));
     assert_eq!(d.gpu_plugin_problem.as_deref(), Some("no plugin"));
-    let answers = req.engine.assess_all(&req.input, &d, &OptIn::default());
+    let answers = req
+        .engine
+        .assess_all(&req.input, &d, None, &OptIn::default());
     let solvers: Vec<_> = answers.iter().map(|(s, _)| *s).collect();
     assert_eq!(solvers, Solver::ALL[1..], "oneMKL is not in this build");
     for (solver, answer) in answers {
@@ -194,7 +197,9 @@ fn a_solver_no_permission_can_help_says_why() {
     for mode in ["route", "route, first key"] {
         let req = request("route", mode);
         let d = req.engine.describe().unwrap();
-        let answers = req.engine.assess_all(&req.input, &d, &OptIn::default());
+        let answers = req
+            .engine
+            .assess_all(&req.input, &d, None, &OptIn::default());
         let (solver, answer) = answers.into_iter().last().unwrap();
         assert_eq!(solver, Solver::GpuAmgVram);
         let a = answer.unwrap();
@@ -236,7 +241,9 @@ fn an_engine_without_describe_still_works() {
     let d = req.engine.describe().unwrap();
     assert!(d.version.is_empty() && !d.progress);
     assert_eq!(d.solver(Solver::Mkl).in_build, None);
-    let answers = req.engine.assess_all(&req.input, &d, &OptIn::default());
+    let answers = req
+        .engine
+        .assess_all(&req.input, &d, None, &OptIn::default());
     assert_eq!(answers.len(), Solver::ALL.len());
 }
 
@@ -251,4 +258,21 @@ fn assessment_reads_refusals_and_a_missing_engine_is_an_error() {
     let none = Engine::new("no-such-engine".into());
     assert!(none.assess(&req.input, &req.choice).is_err());
     assert!(none.describe().is_err());
+}
+
+#[test]
+fn a_plan_can_be_run_as_a_named_hec_ras_version() {
+    let mut req = request("version", "ok");
+    let d = req.engine.describe().unwrap();
+    assert_eq!(d.versions, Version::ALL);
+    req.choice.version = Some(Version::V70);
+    let r = run(&req, &AtomicBool::new(false), |_| {}).unwrap();
+    assert_eq!(r.solved_as(), Some(Version::V70));
+    let at = r.arguments.iter().position(|a| a == "--ruleset").unwrap();
+    assert_eq!(r.arguments[at + 1], "7.0");
+    assert!(
+        r.arguments
+            .iter()
+            .any(|a| a == "--allow-unqualified-ruleset")
+    );
 }

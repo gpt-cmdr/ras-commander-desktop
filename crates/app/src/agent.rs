@@ -6,7 +6,7 @@
 use super::{App, Key, bad, good, warn};
 use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
-use ras_gui_core::engine::{Assessment, OptIn, Record, Solver, Status};
+use ras_gui_core::engine::{Assessment, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
 use ras_gui_core::project::Input;
 use serde_json::{Value, json};
@@ -121,6 +121,7 @@ fn run_json(r: &Record) -> Value {
         "message": r.message,
         "solver_that_ran": r.solver(),
         "solver_asked_for": r.asked(),
+        "solved_as_hec_ras": r.solved_as().map(Version::release),
         "compute_seconds": r.compute_seconds(),
         "wall_seconds": r.wall_seconds,
         "accuracy_tier": r.accuracy_tier(),
@@ -248,7 +249,11 @@ impl App {
         let plan = self.plan_index(run.plan.as_deref())?;
         self.select(plan, ctx);
         let input = self.input().ok_or("this plan has no input file")?;
-        let key = (input, permission(&run.allow_unqualified));
+        let key = Key {
+            input,
+            allowed: permission(&run.allow_unqualified),
+            version: self.plan().and_then(|p| self.version_for(p)),
+        };
         self.check(key.clone(), ctx);
         if let Some(answer) = self.answer(&key, solver) {
             let a = answer.as_ref().map_err(Clone::clone)?;
@@ -317,7 +322,7 @@ impl App {
                     Input::Missing { reason, .. } => (None, Some(reason)),
                 };
                 json!({"plan": p.number, "title": p.title, "flow": p.flow_kind,
-                       "current": p.current, "window": p.window, "input": input,
+                       "current": p.current, "window": p.window, "authored_in_hec_ras": p.written_by, "input": input,
                        "no_input_because": missing, "hec_ras_results": p.native_results})
             })
             .collect();
@@ -352,9 +357,10 @@ impl App {
             "selected": self.plan().map(|p| &p.number),
             "plans": plans,
             "checking": self.engine.is_some() && key.is_some() && answers.is_none(),
-            "allowed_unqualified": key.as_ref().map(|k| permission_names(&k.1)),
+            "allowed_unqualified": key.as_ref().map(|k| permission_names(&k.allowed)),
             "solvers": solvers,
             "selected_solver": self.solver.flag(),
+            "solved_as_hec_ras": key.as_ref().and_then(|k| k.version).map(Version::release),
             "runs": self.runs.iter().take(20).map(|r| json!({
                 "run": r.folder.file_name().unwrap_or_default().to_string_lossy(),
                 "plan": r.plan, "solver": r.solver(), "has_results": r.output.is_some(),
@@ -435,13 +441,16 @@ impl App {
                 ask.solver.flag(),
                 ask.threads
             ));
-            if !ask.key.1.is_empty() {
+            if let Some(version) = ask.key.version {
+                ui.label(format!("Solved as HEC-RAS {}", version.release()));
+            }
+            if !ask.key.allowed.is_empty() {
                 ui.colored_label(
                     warn(ui),
                     format!(
                         "It also asks to allow {}, not qualified against HEC-RAS. The results \
                          would be for testing only.",
-                        ask.key.1.names().join(", ")
+                        ask.key.allowed.names().join(", ")
                     ),
                 );
             }
@@ -481,7 +490,8 @@ impl App {
         } else if allow && let Some(ask) = self.agent.ask.take() {
             self.agent
                 .record("run approved in the window".into(), &Ok(()));
-            if let Some(request) = self.request(ask.plan, ask.solver, ask.threads, &ask.key.1) {
+            if let Some(request) = self.request(ask.plan, ask.solver, ask.threads, &ask.key.allowed)
+            {
                 self.enqueue([request], ctx);
             }
         }

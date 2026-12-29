@@ -989,6 +989,44 @@ fn solvers_that_cannot_apply_are_off_and_missing_inputs_are_listed() {
     assert_eq!(h.state().solver, Solver::Amg);
     h.state_mut().select(0, &ctx);
     assert_eq!(h.state().solver, Solver::Faer);
+    // The version to solve as follows the plan until one is picked.
+    let release = |h: &Harness<'static, App>| h.state().key().unwrap().version.unwrap().release();
+    assert_eq!(release(&h), "6.6");
+    h.state_mut().version = Some(Version::V70);
+    assert_eq!(release(&h), "7.0.2");
+    h.state_mut().check_selected(&ctx);
+    wait(&mut h, "assessment as 7.0.2", checked);
+    h.get_by_label("Model was authored in HEC-RAS 6.4.1");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_plan_the_6_6_rules_do_not_cover_is_solved_as_7_0_2() {
+    let _window = one_window();
+    let (prj, engine) = small_project("version");
+    let dir = prj.parent().unwrap().to_owned();
+    std::fs::write(
+        dir.join("M.g02"),
+        "Geom Title=After\nType RM Length L Ch R = 1 ,100 ,1,1,1\nStorage Area Is2D=-1\n",
+    )
+    .unwrap();
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    let ctx = egui::Context::default();
+    h.state_mut().version = Some(Version::V66);
+    h.state_mut().select(2, &ctx);
+    let app = h.state();
+    let plans = &app.project.as_ref().unwrap().plans;
+    assert!(app.not_as(Version::V66, plans).is_some());
+    assert_eq!(app.not_as(Version::V70, plans), None);
+    assert_eq!(app.not_as(Version::V66, &plans[..2]), None);
+    // It cannot stay at 6.6 for this plan.
+    assert_eq!(app.version, None);
+    assert_eq!(app.key().unwrap().version, Some(Version::V70));
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -1026,7 +1064,8 @@ fn small_project(name: &str) -> (PathBuf, Engine) {
         write(
             &format!("M.p{n}"),
             &format!(
-                "Plan Title={title}\nShort Identifier=id {n}\nGeom File=g{g}\nFlow File=u01\n"
+                "Plan Title={title}\nProgram Version=6.41\nShort Identifier=id {n}\nGeom File=g{g}\n\
+                 Flow File=u01\n"
             ),
         );
         if n != "04" {

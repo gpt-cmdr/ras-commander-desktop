@@ -5,6 +5,7 @@ use std::io::Write as _;
 
 const DESCRIBE: &str = r#"{"schema":"fast-unsteady-describe/v1","version":"9.9.9",
 "progress_schema":"fast-unsteady-progress/v1","gpu_plugin":{"loads":false,"detail":"no plugin"},
+"rulesets":[{"name":"7.0"},{"name":"6.6"}],
 "solvers":[
 {"name":"mkl","in_build":false},
 {"name":"faer","in_build":true,"default":true},
