@@ -473,6 +473,14 @@ impl Assessment {
     }
 }
 
+/// Features by which the 1D engine refuses any 2D plan.
+const ONLY_2D: [&str; 4] = [
+    "plan.2d_only",
+    "geometry.2d_flow_areas",
+    "geometry.bc_lines",
+    "geometry.no_cross_sections",
+];
+
 /// Splits the refused features into what blocks the plan and what is refused only along with it,
 /// from the engine's own trial of its permissions (`hint`). Without that trial all of them block.
 fn blockers(features: &[Feature], hint: &Value) -> (Vec<Feature>, Vec<Feature>) {
@@ -483,8 +491,13 @@ fn blockers(features: &[Feature], hint: &Value) -> (Vec<Feature>, Vec<Feature>) 
         .collect();
     if hint["verdict_with_keys"] != "supported" {
         // Left over with every permission given. The others would not be enough.
-        let left = serde_json::from_value::<Vec<Feature>>(hint["remaining_refusals"].clone())
+        let mut left = serde_json::from_value::<Vec<Feature>>(hint["remaining_refusals"].clone())
             .unwrap_or_default();
+        // The 2D engine says why it rejects the plan. That the 1D engine cannot run a 2D plan is
+        // then no news.
+        if left.iter().any(|f| f.key == "route.model_rejected") {
+            left.retain(|f| !ONLY_2D.contains(&f.key.as_str()));
+        }
         return if left.is_empty() {
             (refused, Vec::new())
         } else {
@@ -1125,6 +1138,11 @@ mod tests {
         let hint = json!({"verdict_with_keys": "refused",
             "remaining_refusals": [{"key": "solver.route", "detail": "use mkl"}]});
         assert_eq!(keys(hint), (of(&["solver.route"]), of(&[])));
+        // What makes it a 2D plan is not what the 2D engine rejects it for.
+        let hint = json!({"verdict_with_keys": "refused", "remaining_refusals": [
+            {"key": "plan.2d_only"}, {"key": "geometry.no_cross_sections"},
+            {"key": "route.model_rejected", "detail": "no such start"}]});
+        assert_eq!(keys(hint), (of(&["route.model_rejected"]), of(&[])));
         // The engine tried nothing: nothing is left out.
         let all = of(&["plan.breach", "geometry.structures", "bc.odd"]);
         assert_eq!(keys(Value::Null), (all, of(&[])));

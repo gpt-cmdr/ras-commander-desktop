@@ -652,8 +652,12 @@ impl App {
                     return;
                 }
                 ui.label(&p.window);
-                if !p.written_by.is_empty() {
-                    ui.label(format!("Model was authored in HEC-RAS {}", p.written_by));
+                let (authored, prepared) = (&p.authored_in, &p.written_by);
+                if !authored.is_empty() {
+                    ui.label(format!("Model was authored in HEC-RAS {authored}"));
+                }
+                if prepared != authored {
+                    ui.label(format!("Its files were made by HEC-RAS {prepared}"));
                 }
                 self.plan_status(ui, ctx, &p);
                 if self.input().is_some() {

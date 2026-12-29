@@ -322,7 +322,7 @@ impl App {
                     Input::Missing { reason, .. } => (None, Some(reason)),
                 };
                 json!({"plan": p.number, "title": p.title, "flow": p.flow_kind,
-                       "current": p.current, "window": p.window, "authored_in_hec_ras": p.written_by, "input": input,
+                       "current": p.current, "window": p.window, "authored_in_hec_ras": p.authored_in, "input": input,
                        "no_input_because": missing, "hec_ras_results": p.native_results})
             })
             .collect();

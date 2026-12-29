@@ -71,7 +71,9 @@ pub struct PlanRow {
     pub error: Option<String>,
     /// Whether the geometry has a 2D flow area. `None` when its text cannot be read.
     pub two_d: Option<bool>,
-    /// The HEC-RAS version that wrote the input, such as `6.4.1`, or the plan when there is none.
+    /// The HEC-RAS version the plan was saved in, such as `6.4.1`. Empty when it does not say.
+    pub authored_in: String,
+    /// The version that wrote the input, or the plan when there is no input.
     pub written_by: String,
     /// Why the plan cannot be run as HEC-RAS 6.6: the engine has only the 7.0 rules for it.
     pub not_as_66: Option<&'static str>,
@@ -211,6 +213,7 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
         geometry_hdf: None,
         error: Some(error),
         two_d: None,
+        authored_in: String::new(),
         written_by: String::new(),
         not_as_66: None,
         problems: Vec::new(),
@@ -289,7 +292,8 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         Input::Ready { path, .. } => hdf_version(path),
         Input::Missing { .. } => None,
     };
-    let written_by = written_by.unwrap_or_else(|| text_version(&program_version));
+    let authored_in = text_version(&program_version);
+    let written_by = written_by.unwrap_or_else(|| authored_in.clone());
     PlanRow {
         number: number(link),
         path: link.path.clone(),
@@ -341,6 +345,7 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
             .filter(|p| p.is_file()),
         error: None,
         two_d,
+        authored_in,
         written_by,
         not_as_66,
         problems,

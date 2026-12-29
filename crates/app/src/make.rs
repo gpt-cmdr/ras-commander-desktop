@@ -74,7 +74,7 @@ impl App {
                 let version = self.version_for(p).unwrap_or_else(|| p.nearest());
                 version.release().into()
             }
-            Task::Compute => p.written_by.clone(),
+            Task::Compute => p.authored_in.clone(),
         }
     }
 
