@@ -9,7 +9,7 @@
 use crate::project::Companions;
 use std::path::{Path, PathBuf};
 
-const PLAN_NAMES: &str = "Project Title, Plan Title and Plan ShortID";
+pub(crate) const PLAN_NAMES: &str = "Project Title, Plan Title and Plan ShortID";
 const FIRST_SECTION: &str = "Section - Arrays Sizes";
 
 /// Where the engine reads a plan from. A folder made for it is removed when this is dropped.
@@ -101,7 +101,7 @@ impl Drop for Stage {
 }
 
 /// The place of the line `n` lines after the only line that says `title`, without its line ending.
-fn line_after(file: &[u8], title: &str, n: usize) -> Option<std::ops::Range<usize>> {
+pub(crate) fn line_after(file: &[u8], title: &str, n: usize) -> Option<std::ops::Range<usize>> {
     let mut start = 0;
     let mut lines = Vec::new();
     for line in file.split_inclusive(|b| *b == b'\n') {

@@ -279,8 +279,8 @@ fn a_refusal_is_said_in_words_with_what_to_do_about_it() {
     does(&dir, "01", "refuse");
     does(&dir, "02", "breach");
     does(&dir, "03", "refuse");
-    // An old HEC-RAS wrote the files of the first.
-    for name in ["M.p01.tmp.hdf", "M.b01", "M.x01"] {
+    // An old HEC-RAS wrote the files of the third, which shares none with the others.
+    for name in ["M.p03.tmp.hdf", "M.b03", "M.x02"] {
         let mut bytes = std::fs::read(dir.join(name)).unwrap();
         let at = bytes.windows(7).position(|w| w == b"RAS 6.6").unwrap();
         bytes[at..at + 7].copy_from_slice(b"RAS 6.1");
@@ -300,7 +300,7 @@ fn a_refusal_is_said_in_words_with_what_to_do_about_it() {
     h.run_steps(20);
     assert_eq!(key(&h), 1);
 
-    choose(&mut h, 2);
+    choose(&mut h, 0);
     wait(&mut h, "assessment", checked);
     h.get_by_label("This solver cannot run this plan:");
     h.get_by_label("HEC-RAS can run it.");
@@ -309,7 +309,7 @@ fn a_refusal_is_said_in_words_with_what_to_do_about_it() {
     assert!(h.state().hec_ras);
     h.state_mut().hec_ras = false;
 
-    choose(&mut h, 0);
+    choose(&mut h, 2);
     wait(&mut h, "assessment", checked);
     h.get_by_label_contains("HEC-RAS 6.1 wrote this plan's files.");
     picture(&mut h, "files of an old HEC-RAS");
@@ -327,7 +327,7 @@ fn a_refusal_is_said_in_words_with_what_to_do_about_it() {
     wait(&mut h, "assessment", |a| {
         checked(a) && a.able() == [Solver::Faer]
     });
-    let old = std::fs::read(dir.join("M.p01.tmp.hdf")).unwrap();
+    let old = std::fs::read(dir.join("M.p03.tmp.hdf")).unwrap();
     assert!(
         old.windows(7).any(|w| w == b"RAS 6.1"),
         "the old file is gone"
@@ -406,6 +406,36 @@ fn files_a_plan_names_and_lacks_are_said_before_anything_is_copied() {
     assert_eq!(h.state().make.stage("p05"), None);
     h.state_mut().make.stop();
     wait(&mut h, "stop", |a| !a.make.working());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_plan_with_half_its_files_is_not_offered_as_ready() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("half");
+    // As left by a copy that was stopped, and by files of another plan.
+    let hdf = dir.join("M.p01.tmp.hdf");
+    let bytes = std::fs::read(&hdf).unwrap();
+    std::fs::write(&hdf, &bytes[..bytes.len() / 2]).unwrap();
+    std::fs::write(dir.join("M.b02"), prepared::boundary("03")).unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    let plans = &h.state().project.as_ref().unwrap().plans;
+    let ready: Vec<&str> = plans
+        .iter()
+        .filter(|p| matches!(p.input, Input::Ready { .. }))
+        .map(|p| p.number.as_str())
+        .collect();
+    assert_eq!(ready, ["p03"]);
+    choose(&mut h, 0);
+    h.run_steps(3);
+    h.get_by_label_contains("M.p01.tmp.hdf is cut off");
+    h.get_by_label("Not prepared");
+    picture(&mut h, "half the files");
+    choose(&mut h, 1);
+    h.run_steps(3);
+    h.get_by_label_contains("M.p02.tmp.hdf and M.b02 are not from the same preparation");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }

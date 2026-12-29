@@ -1,6 +1,7 @@
 //! A HEC-RAS project as the GUI shows it.
 
 use crate::engine::{Record, Version, written_ms};
+use crate::prepared;
 use crate::sources::{Problem, Reader};
 use ras_commander_fast_hdf::catalog::{
     Availability, CatalogError, CatalogErrorKind, DeclaredDateTime, FlowKind, Plan, ProjectCatalog,
@@ -494,7 +495,8 @@ fn modified(path: &Path) -> Option<SystemTime> {
 }
 
 /// The engine also reads the plan's `.b##` file and the geometry's `.x##` file, which HEC-RAS writes
-/// when it computes or preprocesses. Copies of a project often leave them out.
+/// when it computes or preprocesses. Copies of a project often leave them out. Files that are not whole
+/// or not of one preparation are as good as none.
 fn complete(mut input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
     let Input::Ready {
         path, companions, ..
@@ -534,7 +536,13 @@ fn complete(mut input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
         let [boundary, execution] = expected.map(|p| p.as_ref().and_then(find));
         companions.boundary = boundary.unwrap_or_default();
         companions.execution = execution.unwrap_or_default();
-        return input;
+        return match prepared::problem(path, companions) {
+            None => input,
+            Some(reason) => Input::Missing {
+                reason,
+                hdf: Some(path.clone()),
+            },
+        };
     }
     let hdf = path.file_name().unwrap_or_default().to_string_lossy();
     Input::Missing {
@@ -698,12 +706,18 @@ mod tests {
         };
         assert_eq!(hdf, Some(dir.join("a.p28.hdf")), "it can still be drawn");
         assert!(reason.contains("a.b28 and a.x04"), "{reason}");
-        std::fs::write(dir.join("a.B28"), "").unwrap();
+        std::fs::write(dir.join("a.B28"), made_up::boundary("28")).unwrap();
         let Input::Missing { reason, .. } = look() else {
             panic!("offered without a.x04");
         };
         assert!(reason.contains("needs a.x04,"), "{reason}");
-        std::fs::write(dir.join("a.x04"), "").unwrap();
+        std::fs::write(dir.join("a.x04"), made_up::execution("28")).unwrap();
+        std::fs::write(dir.join("a.p28.hdf"), made_up::hdf("27", "")).unwrap();
+        let Input::Missing { reason, .. } = look() else {
+            panic!("offered with the files of another plan");
+        };
+        assert!(reason.contains("not from the same"), "{reason}");
+        std::fs::write(dir.join("a.p28.hdf"), made_up::hdf("28", "")).unwrap();
         let Input::Ready { companions, .. } = look() else {
             panic!("not offered with both");
         };

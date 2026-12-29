@@ -5,6 +5,8 @@
 //! relative paths such as `..\Terrain` still hold. What it writes is kept among the project's runs and
 //! the copy is removed. The project's own files stay as they are.
 
+use crate::prepared;
+use crate::project::Companions;
 use serde_json::Value;
 use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::path::{Path, PathBuf};
@@ -496,28 +498,43 @@ fn with_messages(error: &str, copy: &Path, plan: &Path) -> String {
     }
 }
 
-/// Moves what was made for a plan out of the copy.
+/// The plan's `.b##` and `.x##` in a folder.
+fn companions(folder: &Path, plan: &Path) -> Result<Companions, String> {
+    let geometry = geometry_number(plan).ok_or("the plan names no geometry")?;
+    let file = |extension: String| {
+        let name = plan.with_extension(extension);
+        folder.join(name.file_name().unwrap_or_default())
+    };
+    Ok(Companions {
+        boundary: file(format!("b{}", &plan_number(plan)[1..])),
+        execution: file(format!("x{geometry}")),
+    })
+}
+
+/// Checks what was made for a plan and moves it out of the copy.
 fn keep(copy: &Path, plan: &Path, order: &Order) -> Result<(), String> {
     let hdf = match order.task {
         Task::Prepare => ".tmp.hdf",
         Task::Compute => ".hdf",
     };
     let name = plan.file_name().unwrap_or_default().to_string_lossy();
-    let geometry = geometry_number(plan).ok_or("the plan names no geometry")?;
     let hdf = copy.join(format!("{name}{hdf}"));
-    let boundary = copy.join(
-        plan.with_extension(format!("b{}", &plan_number(plan)[1..]))
-            .file_name()
-            .unwrap_or_default(),
-    );
-    let execution = copy.join(
-        plan.with_extension(format!("x{geometry}"))
-            .file_name()
-            .unwrap_or_default(),
-    );
     if !hdf.is_file() {
         return Err(with_messages("No plan HDF was written", copy, plan));
     }
+    let companions = companions(copy, plan)?;
+    let wrong = match order.task {
+        Task::Prepare => prepared::problem(&hdf, &companions),
+        Task::Compute => prepared::whole(&hdf).err(),
+    };
+    if let Some(e) = wrong {
+        let e = format!("What was made cannot be used: {e}");
+        return Err(with_messages(&e, copy, plan));
+    }
+    let Companions {
+        boundary,
+        execution,
+    } = companions;
     let to = new_name(&order.runs_dir, plan);
     let failed = |e: std::io::Error| format!("could not keep the files in {}: {e}", to.display());
     std::fs::create_dir(&to).map_err(failed)?;
@@ -700,6 +717,7 @@ impl Drop for Work {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::made_up;
 
     #[test]
     fn the_nearest_release_is_the_named_one_or_the_next() {
@@ -807,9 +825,14 @@ mod tests {
 
         // What was made for a plan is found again, and only for that plan.
         std::fs::create_dir(made_dir(&order.runs_dir)).unwrap();
-        for name in ["M.p02.tmp.hdf", "M.b02", "M.x04"] {
-            std::fs::write(to.join(name), "made").unwrap();
-        }
+        let write = |name: &str, bytes: &[u8]| std::fs::write(to.join(name), bytes).unwrap();
+        write("M.p02.tmp.hdf", &made_up::hdf("02", ""));
+        write("M.x04", made_up::execution("02").as_bytes());
+        write("M.b02", b"HEC-RAS 6.6 Sept");
+        let e = keep(&to, &order.plans[0], &order).unwrap_err();
+        assert!(e.contains("cannot be used: M.b02 is cut off"), "{e}");
+        assert!(made(&order.runs_dir, &order.plans[0]).is_empty());
+        write("M.b02", made_up::boundary("02").as_bytes());
         keep(&to, &order.plans[0], &order).unwrap();
         let found = made(&order.runs_dir, &order.plans[0]);
         assert_eq!(found.len(), 1);

@@ -775,8 +775,8 @@ impl App {
             } else if let Input::Missing { reason, .. } = &p.input {
                 if p.flow_kind == "unsteady" {
                     ui.label(
-                        "The engine starts from files HEC-RAS writes when it prepares a plan, and \
-                         some are not here.",
+                        "The engine starts from files HEC-RAS writes when it prepares a plan. Some \
+                         are missing or cannot be used.",
                     );
                     self.make_box(ui, p, ctx);
                 }

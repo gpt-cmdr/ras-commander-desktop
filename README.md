@@ -105,7 +105,8 @@ answer there.
 ## Limits
 
 - The engine needs a plan HDF (`.p##.tmp.hdf` or a completed `.p##.hdf`) and the `.b##` and `.x##`
-  files beside it. **Create them** makes them. This program does not edit plans.
+  files beside it, whole and from the same preparation. **Create them** makes them. This program does not
+  edit plans.
 - Which plans run is up to the engine; its `docs/known-gaps.md` lists what it refuses.
 - The engine often cannot read files that HEC-RAS 6.3 and earlier wrote. When it cannot, the program
   offers to have a newer HEC-RAS prepare the plan again. The old files, with their results, stay.
