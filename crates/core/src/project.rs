@@ -47,6 +47,8 @@ pub struct PlanRow {
     pub input: Input,
     /// The HEC-RAS results file, when there is one.
     pub native_results: Option<PathBuf>,
+    /// The geometry HDF, when there is one.
+    pub geometry_hdf: Option<PathBuf>,
     /// Why the plan file could not be read.
     pub error: Option<String>,
 }
@@ -135,6 +137,7 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
             reason: "the plan file could not be read".into(),
         },
         native_results: None,
+        geometry_hdf: None,
         error: Some(error),
     }
 }
@@ -181,13 +184,27 @@ fn row(link: &SourceLink, plan: &Plan, current: bool) -> PlanRow {
             .map(|(k, v)| (k.clone(), v.raw.clone()))
             .collect(),
         input: if kind == Some(FlowKind::Unsteady) {
-            find_input(&plan.source.path, native_results.as_deref(), &sources)
+            let geometry = plan.geometry.as_ref().map(|g| g.path.as_path());
+            complete(
+                find_input(&plan.source.path, native_results.as_deref(), &sources),
+                &plan.source.path,
+                geometry,
+            )
         } else {
             Input::Missing {
                 reason: "the engine runs unsteady-flow plans only".into(),
             }
         },
         native_results,
+        geometry_hdf: plan
+            .geometry
+            .as_ref()
+            .map(|g| {
+                let mut name = g.path.as_os_str().to_owned();
+                name.push(".hdf");
+                PathBuf::from(name)
+            })
+            .filter(|p| p.is_file()),
         error: None,
     }
 }
@@ -211,6 +228,46 @@ fn describe_link(link: &SourceLink) -> String {
 
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
+}
+
+/// The engine also reads the plan's `.b##` file and the geometry's `.x##` file, which HEC-RAS writes
+/// when it computes or preprocesses. Copies of a project often leave them out.
+fn complete(input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
+    let Input::Ready { path, .. } = &input else {
+        return input;
+    };
+    let digits = |p: &Path| Some(p.extension()?.to_str()?.get(1..)?.to_owned());
+    let expected = [
+        digits(plan).map(|n| plan.with_extension(format!("b{n}"))),
+        geometry.and_then(|g| Some(g.with_extension(format!("x{}", digits(g)?)))),
+    ];
+    // Compared without case, as the engine does.
+    let present: Vec<String> = plan
+        .parent()
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().to_lowercase()))
+        .collect();
+    let missing: Vec<String> = expected
+        .iter()
+        .flatten()
+        .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
+        .filter(|n| !present.contains(&n.to_lowercase()))
+        .collect();
+    if missing.is_empty() {
+        return input;
+    }
+    let hdf = path.file_name().unwrap_or_default().to_string_lossy();
+    Input::Missing {
+        reason: format!(
+            "{hdf} is here, but the engine also needs {}, which HEC-RAS writes when it computes. \
+             Copy {} from the folder where the plan was computed, or compute the plan again in \
+             HEC-RAS",
+            missing.join(" and "),
+            if missing.len() == 1 { "it" } else { "them" },
+        ),
+    }
 }
 
 /// The newer of the pre-solve and completed HDFs, and the text files edited since it was written.
@@ -240,5 +297,34 @@ fn find_input(plan: &Path, completed: Option<&Path>, sources: &[&Path]) -> Input
             .filter(|s| modified(s).is_some_and(|t| t > written))
             .filter_map(|s| Some(s.file_name()?.to_string_lossy().into_owned()))
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_input_without_its_companion_files_is_not_offered() {
+        let dir = std::env::temp_dir().join(format!("ras-gui-companions-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ready = || Input::Ready {
+            path: dir.join("a.p28.hdf"),
+            kind: InputKind::Completed,
+            newer_sources: Vec::new(),
+        };
+        let look = || complete(ready(), &dir.join("a.p28"), Some(&dir.join("a.g04")));
+        let Input::Missing { reason } = look() else {
+            panic!("offered without a.b28 and a.x04");
+        };
+        assert!(reason.contains("a.b28 and a.x04"), "{reason}");
+        std::fs::write(dir.join("a.B28"), "").unwrap();
+        let Input::Missing { reason } = look() else {
+            panic!("offered without a.x04");
+        };
+        assert!(reason.contains("needs a.x04,"), "{reason}");
+        std::fs::write(dir.join("a.x04"), "").unwrap();
+        assert_eq!(look(), ready());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -723,7 +723,7 @@ fn failure_text(report: &Value, stderr: &str, code: Option<i32>) -> String {
             // STATUS_DLL_NOT_FOUND.
             Some(c) if c as u32 == 0xC000_0135 => "Windows could not start the engine because a \
                 library it needs was not found. A oneMKL build needs the folder that holds \
-                mkl_rt.3.dll: choose it under Engine files."
+                mkl_rt.3.dll: choose its folder under Engine files."
                 .into(),
             Some(c) => format!("the engine stopped with exit code {c} and no message"),
             None => "the engine was stopped by the system".into(),

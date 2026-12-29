@@ -4,8 +4,9 @@
 use crate::results::{AREAS, areas, cell_max_wse, floats, open, xs_max_wse};
 use crate::{META_BYTES, VALUE_BYTES};
 use ras_commander_fast_hdf::hdf::lines::GeometryFamily;
+use ras_commander_fast_hdf::hdf::metadata::{CompoundTable, MetadataValue};
 use ras_commander_fast_hdf::hdf::xs_geometry::OneDLineFamily;
-use ras_commander_fast_hdf::hdf::{NumericArray, ReadOnlyHdfSession};
+use ras_commander_fast_hdf::hdf::{NumericArray, NumericValues, ReadOnlyHdfSession};
 use ras_commander_fast_hdf::mesh::GeometryPolicy;
 use std::fmt::Write as _;
 use std::ops::Range;
@@ -22,6 +23,9 @@ pub enum LayerKind {
     Cells,
     AreaOutline,
     Lines,
+    /// Regions, storage areas and other polygons.
+    Polygons,
+    Points,
 }
 
 #[derive(Debug, Clone)]
@@ -40,6 +44,8 @@ pub struct Layers {
     /// The projection text stored in the file.
     pub crs: Option<String>,
     pub notes: Vec<String>,
+    /// The terrain, land cover and other layers the geometry was made with, as the file names them.
+    pub sources: Vec<String>,
 }
 
 impl Layers {
@@ -251,6 +257,192 @@ fn boundaries(s: &ReadOnlyHdfSession, out: &mut Layers) -> Result<(), String> {
     Ok(())
 }
 
+/// The text of a table's column.
+pub(crate) fn strings(table: &CompoundTable, name: &str) -> Option<Vec<String>> {
+    match &table.columns.iter().find(|c| c.name == name)?.value {
+        MetadataValue::Strings(v) => Some(v.clone()),
+        _ => None,
+    }
+}
+
+/// How RAS Mapper names a geometry group. `None` for a group drawn by another function.
+fn family(group: &str) -> Option<&str> {
+    Some(match group {
+        "Cross Sections" | "River Centerlines" | "Boundary Condition Lines" => return None,
+        "2D Flow Areas" => "2D flow area perimeters",
+        "2D Flow Area Break Lines" => "Breaklines",
+        "2D Flow Area Refinement Regions" => "Refinement regions",
+        "Land Cover (Manning's n)" => "Manning's n regions",
+        "Infiltration" => "Infiltration regions",
+        "Percent Impervious" => "Percent impervious regions",
+        "Storage Areas" => "Storage areas",
+        "Structures" => "Structures",
+        "River Bank Lines" => "Bank lines",
+        "River Edge Lines" => "Edge lines",
+        "River Flow Paths" => "Flow paths",
+        "Reference Lines" => "Reference lines",
+        "Reference Points" => "Reference points",
+        // HEC-RAS stores every family alike, so one this program does not know is drawn too.
+        other => other,
+    })
+}
+
+/// The packed rows of `Info` and `Parts`: each feature's parts as ranges of `Points`.
+fn packed(info: &[i32], parts: &[i32]) -> Option<Vec<Vec<Range<u64>>>> {
+    let parts = parts.as_chunks::<2>().0;
+    info.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|[start, count, first, n]| {
+            let first = usize::try_from(*first).ok()?;
+            let own = parts.get(first..first.checked_add(usize::try_from(*n).ok()?)?)?;
+            own.iter()
+                .map(|[a, n]| {
+                    let (a, n) = (u64::try_from(*a).ok()?, u64::try_from(*n).ok()?);
+                    if a + n > u64::try_from(*count).ok()? {
+                        return None;
+                    }
+                    let a = u64::try_from(*start).ok()? + a;
+                    Some(a..a + n)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// One geometry group's lines, polygons or points, with the names its table holds.
+fn group_layer(s: &ReadOnlyHdfSession, group: &str, label: &str) -> Result<Option<Layer>, String> {
+    let root = format!("Geometry/{group}");
+    let text = |e: ras_commander_fast_hdf::Error| e.to_string();
+    let members = s.group_members(&root).map_err(text)?.datasets;
+    let has = |name: &str| members.iter().any(|d| d == name);
+    let read = |name: &str| {
+        s.read_numeric_bounded(&format!("{root}/{name}"), None, VALUE_BYTES)
+            .map_err(text)
+    };
+    // Any of these names a feature, or says what it is.
+    let table = |rows: usize| -> (String, Vec<String>) {
+        let mut header = String::from("row");
+        let mut cells: Vec<String> = (0..rows).map(|i| i.to_string()).collect();
+        let table = has("Attributes")
+            .then(|| s.simple_compound(&format!("{root}/Attributes"), META_BYTES))
+            .and_then(Result::ok);
+        for name in ["Name", "Type", "Connection", "River", "Reach", "RS"] {
+            let Some(column) = table.as_ref().and_then(|t| strings(t, name)) else {
+                continue;
+            };
+            if column.len() == rows {
+                let _ = write!(header, ",{}", name.to_lowercase());
+                for (cell, value) in cells.iter_mut().zip(column) {
+                    let _ = write!(cell, ",{}", quote(value.trim()));
+                }
+            }
+        }
+        (header, cells)
+    };
+    if group == "Reference Points" {
+        let Some(name) = ["Points", "Polyline Points"].into_iter().find(|n| has(n)) else {
+            return Ok(None);
+        };
+        let xy = floats(&read(name)?)?;
+        let (header, cells) = table(xy.len() / 2);
+        return Ok(Some(points(label, &header, &cells, &xy)));
+    }
+    let Some(prefix) = ["Polygon", "Polyline", "Centerline", "Flow Path Lines"]
+        .into_iter()
+        .find(|p| {
+            ["Info", "Parts", "Points"]
+                .iter()
+                .all(|d| has(&format!("{p} {d}")))
+        })
+    else {
+        return Ok(None);
+    };
+    let info = read(&format!("{prefix} Info"))?;
+    let parts = read(&format!("{prefix} Parts"))?;
+    let xy = read(&format!("{prefix} Points"))?;
+    let (NumericValues::I32(info), NumericValues::I32(parts)) = (&info.values, &parts.values)
+    else {
+        return Err("its table of points is not stored as HEC-RAS stores it".into());
+    };
+    let features = packed(info, parts).ok_or("its table of points is damaged")?;
+    let (header, cells) = table(features.len());
+    if prefix != "Polygon" {
+        let rows = cells.into_iter().zip(features.iter().map(Vec::as_slice));
+        return lines(label, &header, &xy, rows).map(Some);
+    }
+    let xy = floats(&xy)?;
+    let xy = xy.as_chunks::<2>().0;
+    let mut csv = format!("{header},wkt\n");
+    let mut count = 0;
+    for (cell, parts) in cells.iter().zip(&features) {
+        for part in parts.iter().filter(|p| p.end - p.start > 2) {
+            let ring = xy
+                .get(part.start as usize..part.end as usize)
+                .ok_or("a polygon's points are outside the table")?;
+            let _ = write!(csv, "{cell},\"POLYGON((");
+            coordinates(&mut csv, close(ring.to_vec()).into_iter());
+            csv.push_str("))\"\n");
+            count += 1;
+        }
+    }
+    Ok(Some(Layer {
+        name: label.into(),
+        kind: LayerKind::Polygons,
+        csv,
+        features: count,
+    }))
+}
+
+fn points(name: &str, header: &str, cells: &[String], xy: &[f64]) -> Layer {
+    let mut csv = format!("{header},wkt\n");
+    let xy = xy.as_chunks::<2>().0;
+    for (cell, [x, y]) in cells.iter().zip(xy) {
+        let _ = writeln!(csv, "{cell},\"POINT({x} {y})\"");
+    }
+    Layer {
+        name: name.into(),
+        kind: LayerKind::Points,
+        csv,
+        features: xy.len(),
+    }
+}
+
+/// Every other family of lines, regions and points in the geometry.
+fn families(s: &ReadOnlyHdfSession, out: &mut Layers) -> Result<(), String> {
+    let mut groups = s
+        .group_members("Geometry")
+        .map_err(|e| e.to_string())?
+        .groups;
+    // Regions under lines, so that neither hides the other.
+    groups.sort_by_key(|g| !(g.contains("Area") || g.contains("Land Cover")));
+    for group in groups {
+        let Some(label) = family(&group) else {
+            continue;
+        };
+        match group_layer(s, &group, label) {
+            Ok(Some(layer)) => out.layers.push(layer),
+            Ok(None) => {}
+            Err(e) => out.notes.push(format!("{label}: {e}")),
+        }
+    }
+    let cells = "Geometry/2D Flow Areas/Cell Points";
+    if let Ok(a) = s.read_numeric_bounded(cells, None, VALUE_BYTES) {
+        let xy = floats(&a)?;
+        let n = xy.len() / 2;
+        if n > MAX_CELLS {
+            out.notes.push(format!(
+                "Computation points: more than {MAX_CELLS}, so they are not drawn"
+            ));
+        } else {
+            let rows: Vec<String> = (0..n).map(|i| i.to_string()).collect();
+            let layer = points("Computation points", "row", &rows, &xy);
+            out.layers.push(layer);
+        }
+    }
+    Ok(())
+}
+
 /// Reads the layers a file holds. A layer that cannot be read becomes a note.
 pub fn read(path: &Path) -> Result<Layers, String> {
     let s = open(path)?;
@@ -271,6 +463,16 @@ pub fn read(path: &Path) -> Result<Layers, String> {
             Err(e) => out.notes.push(format!("2D flow area {area}: {e}")),
         }
     }
+    if let Err(e) = families(&s, &mut out) {
+        out.notes.push(format!("geometry: {e}"));
+    }
+    if let Ok(attributes) = s.typed_group_attributes("Geometry") {
+        for a in attributes {
+            if let (true, MetadataValue::Strings(v)) = (a.name.ends_with(" Filename"), a.value) {
+                out.sources.extend(v);
+            }
+        }
+    }
     if let Err(e) = one_d(&s, &mut out) {
         out.notes.push(format!("1D geometry: {e}"));
     }
@@ -284,6 +486,19 @@ pub fn read(path: &Path) -> Result<Layers, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_rows_outside_their_tables_are_refused() {
+        let parts = [0, 3, 0, 2, 2, 2];
+        let info = [0, 3, 0, 1, 3, 4, 1, 2];
+        assert_eq!(
+            packed(&info, &parts),
+            Some(vec![vec![0..3], vec![3..5, 5..7]])
+        );
+        for bad in [[0, 3, 2, 2], [0, 1, 0, 1], [0, -1, 0, 1], [0, 3, -1, 1]] {
+            assert_eq!(packed(&bad, &parts), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn scaling_changes_coordinates_and_nothing_else() {

@@ -3969,6 +3969,7 @@ checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
 name = "ras-commander-fast-gui"
 version = "0.1.0-exp"
 dependencies = [
+ "base64 0.22.1",
  "eframe",
  "egui_kittest",
  "ras-gui-core",
@@ -4005,6 +4006,7 @@ dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
  "ras-commander-fast-hdf",
+ "roxmltree",
  "serde",
  "serde_json",
  "tiny_http",

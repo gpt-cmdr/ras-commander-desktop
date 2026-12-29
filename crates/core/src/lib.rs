@@ -4,6 +4,7 @@
 //! - [`engine`]: runs the `fast-unsteady` executable as a child process and records each run.
 //! - [`results`]: summaries of a plan HDF, and a quick comparison of two of them.
 //! - [`layers`]: map layers read from a plan HDF.
+//! - [`mapper`]: the terrains and classification layers RAS Mapper shows for a project.
 //! - [`commands`]: what an agent can ask of the open window, defined once.
 //! - [`mcp`]: serves those commands to an MCP client on this computer.
 //!
@@ -12,6 +13,7 @@
 pub mod commands;
 pub mod engine;
 pub mod layers;
+pub mod mapper;
 pub mod mcp;
 pub mod project;
 pub mod results;

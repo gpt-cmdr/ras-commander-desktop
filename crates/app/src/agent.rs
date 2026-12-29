@@ -361,7 +361,7 @@ impl App {
                 let run = self.run_named(name)?;
                 run.output.clone().ok_or("that run has no results")?
             }
-            None => self.input().ok_or("this plan has no input file")?,
+            None => self.map_source().ok_or("this plan has no HDF to draw")?,
         };
         self.load_map(file, ctx);
         Ok(())
