@@ -3,6 +3,7 @@
 use super::{App, Job, Key, bad, primary, warn};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Assessment, OptIn, Request, Solver};
+use ras_gui_core::project::{Companions, Input, PlanRow};
 
 /// Plans the engine looks at together.
 const LOOKS: usize = 4;
@@ -20,6 +21,7 @@ struct Row {
     title: String,
     solver: Solver,
     key: Key,
+    companions: Companions,
     /// `None` until it is its turn.
     answer: Option<Job<Answer>>,
 }
@@ -79,6 +81,7 @@ impl App {
                     title: p.title.clone(),
                     solver,
                     key: key.clone(),
+                    companions: companions(p),
                     answer: known.map(|run| Job::Ready(Answer { run, instead: None })),
                 });
             }
@@ -113,7 +116,7 @@ impl App {
         if before.rows.iter().any(|r| r.done().is_none()) {
             self.before = Some(before);
         } else if before.rows.iter().all(Row::supported) {
-            self.start_asked(&before.rows, [false; 3], ctx);
+            self.start_asked(before.rows, [false; 3], ctx);
         } else {
             let runs = |r: &Row| r.supported() || r.need().is_some() || r.instead().is_some();
             // Offered as the one thing left to do. Next to other runs it is easily overlooked.
@@ -145,16 +148,37 @@ impl App {
         })
     }
 
-    fn start_asked(&mut self, rows: &[Row], choice: [bool; 3], ctx: &egui::Context) {
+    fn start_asked(&mut self, mut rows: Vec<Row>, choice: [bool; 3], ctx: &egui::Context) {
         let [anyway, other, hec_ras] = choice;
+        // HEC-RAS may have made new files for a plan since the engine looked at it.
+        let mut again = false;
+        rows.retain_mut(|row| {
+            let plans = self.project.iter().flat_map(|p| &p.plans);
+            let Some(p) = plans.into_iter().find(|p| p.number == row.plan) else {
+                return false;
+            };
+            let Some(now) = self.key_of(p) else {
+                return false;
+            };
+            if now.input != row.key.input || companions(p) != row.companions {
+                (row.key.input, row.companions) = (now.input, companions(p));
+                row.answer = None;
+                again = true;
+            }
+            true
+        });
+        if again {
+            self.before = Some(Before { rows, choice: None });
+            self.poll_before(ctx);
+            return;
+        }
         let index = |app: &Self, plan: &str| {
             let mut plans = app.project.iter().flat_map(|p| &p.plans);
             plans.position(|p| p.number == plan)
         };
         let mut requests: Vec<Request> = Vec::new();
         let mut natives = Vec::new();
-        for row in rows {
-            // The project may have been read again since.
+        for row in &rows {
             let Some(i) = index(self, &row.plan) else {
                 continue;
             };
@@ -233,6 +257,7 @@ impl App {
         // The plans, not the runs: HEC-RAS computes a plan once.
         let mut natives: Vec<&str> = never.iter().map(|r| r.plan.as_str()).collect();
         natives.dedup();
+        let on = matches!(hec_ras, Some(None));
         egui::Modal::new(egui::Id::unique("before")).show(ctx, |ui| {
             ui.set_max_width(560.0);
             ui.heading("Before they run");
@@ -281,8 +306,8 @@ impl App {
                         for r in &never {
                             reasons(ui, r, several);
                         }
-                        let on = matches!(hec_ras, Some(None));
-                        choice[2] &= on;
+                        // It stays as it was while HEC-RAS is still looked for.
+                        choice[2] &= on || hec_ras.is_none();
                         ui.add_enabled_ui(on, |ui| {
                             let why = hec_ras.clone().flatten();
                             ui.checkbox(&mut choice[2], "Run them in HEC-RAS instead")
@@ -295,7 +320,7 @@ impl App {
             let n = ready.len()
                 + chosen(choice[0], need.len())
                 + chosen(choice[1], instead.len())
-                + chosen(choice[2], natives.len());
+                + chosen(choice[2] && on, natives.len());
             ui.horizontal(|ui| {
                 let text = match n {
                     0 => "Run".into(),
@@ -310,13 +335,21 @@ impl App {
         if run
             && let Some(Before {
                 rows,
-                choice: Some(choice),
+                choice: Some([anyway, other, native]),
             }) = self.before.take()
         {
-            self.start_asked(&rows, choice, ctx);
+            self.start_asked(rows, [anyway, other, native && on], ctx);
         } else if cancel {
             self.before = None;
         }
+    }
+}
+
+/// The other files the engine reads with a plan's own.
+fn companions(plan: &PlanRow) -> Companions {
+    match &plan.input {
+        Input::Ready { companions, .. } => companions.clone(),
+        Input::Missing { .. } => Companions::default(),
     }
 }
 

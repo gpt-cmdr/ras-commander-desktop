@@ -1454,8 +1454,22 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     assert!(h.state().runs.is_empty(), "the engine ran too");
     picture(&mut h, "HEC-RAS done");
 
+    // A reload keeps what is ticked, also a plan that only HEC-RAS can take.
+    press(&mut h, "Reload");
+    wait(&mut h, "reload", |a| a.opening.is_none());
+    assert_eq!(h.state().ticked.len(), 3);
+    wait(&mut h, "assessment", checked);
+
     pick(&mut h, "HEC-RAS", "faer");
     assert!(!h.state().hec_ras);
+    // Picking a solver of the engine under the plan does the same.
+    h.state_mut().hec_ras = true;
+    h.run_steps(2);
+    press(&mut h, "Solvers");
+    let faer = By::new().role(egui::accesskit::Role::RadioButton);
+    h.get(faer.label_contains("faer")).click();
+    h.run_steps(2);
+    assert!(!h.state().hec_ras && h.state().solver == Solver::Faer);
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -1507,6 +1521,76 @@ fn no_plan_is_started_only_to_be_refused() {
     wait(&mut h, "HEC-RAS", |a| !a.make.working());
     let plans = &h.state().project.as_ref().unwrap().plans;
     assert!(plans[2].native_results.is_some());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_plan_with_new_files_is_looked_at_again_before_it_runs() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("again");
+    std::fs::write(dir.join("M.p02.tmp.hdf"), "breach").unwrap();
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    h.state_mut().ticked = ["p02".to_owned()].into();
+    h.run_steps(2);
+    press(&mut h, "Run 1 ticked plan");
+    wait(&mut h, "answers", |a| !looking(a));
+    h.get_by_label("Run them anyway");
+
+    // HEC-RAS finishes with the plan while the question is open.
+    let new = dir.join("M.p02.new.hdf");
+    std::fs::write(&new, "refuse").unwrap();
+    let plan = &mut h.state_mut().project.as_mut().unwrap().plans[1];
+    let Input::Ready { path, .. } = &mut plan.input else {
+        panic!("{:?}", plan.input)
+    };
+    *path = new;
+    press(&mut h, "Run 1 plan");
+    wait(&mut h, "answers", |a| !looking(a));
+    h.get_by_label("The engine cannot run these:");
+    assert!(!h.state().busy() && h.state().runs.is_empty());
+
+    // Opening a project drops what was asked for in the one before.
+    let prj = h.state().project.as_ref().unwrap().path.clone();
+    h.state_mut().open_project(&prj, &egui::Context::default());
+    assert!(h.state().before.is_none());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_hec_ras_failure_shows_until_the_engine_runs_the_plan() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("failure-stays");
+    std::fs::write(dir.join("M.p01.tmp.hdf"), "hang").unwrap();
+    app.at_once = 1;
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    h.state_mut().make.failed.insert("p02".into(), "no".into());
+    h.state_mut().ticked = ["p01", "p02"].map(Into::into).into();
+    h.run_steps(2);
+    press(&mut h, "Run 2 ticked plans");
+    wait(&mut h, "start", |a| a.before.is_none());
+    assert_eq!((h.state().running.len(), h.state().queue.len()), (1, 1));
+    press(&mut h, "Stop");
+    wait(&mut h, "stop", |a| !a.busy());
+    let shown = |h: &Harness<'static, App>| h.query_all_by_label_contains("HEC-RAS failed").count();
+    assert!(shown(&h) > 0);
+    h.state_mut().ticked = ["p02".to_owned()].into();
+    h.run_steps(2);
+    press(&mut h, "Run 1 ticked plan");
+    wait(&mut h, "start", |a| a.before.is_none());
+    wait(&mut h, "run", |a| !a.busy());
+    assert_eq!(h.state().runs[0].status, Status::Written);
+    assert_eq!(shown(&h), 0);
+
+    // Results of HEC-RAS are named also when the engine lacks files for the plan.
+    let plan = &mut h.state_mut().project.as_mut().unwrap().plans[3];
+    assert!(matches!(plan.input, Input::Missing { .. }));
+    plan.native_results = Some(dir.join("M.p04.hdf"));
+    h.run_steps(2);
+    h.get_by_label_contains("Results, not prepared");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -129,9 +129,6 @@ impl App {
         if !self.busy() {
             self.finished = 0;
         }
-        let requests = requests.into_iter().inspect(|r| {
-            self.make.failed.remove(&r.plan);
-        });
         self.queue.extend(requests);
         self.start_waiting(ctx);
     }
@@ -160,6 +157,7 @@ impl App {
             else {
                 return;
             };
+            self.make.failed.remove(&request.plan);
             let wake = ctx.clone();
             self.running.push(Active {
                 run: Running::start(request, move || wake.request_repaint()),
@@ -362,7 +360,13 @@ impl App {
                 state(word, color, hint.replace("  ", " "))
             }
             Input::Missing { reason, .. } if p.flow_kind == "unsteady" => {
-                state("Not prepared", warn(ui), format!("Missing: {reason}."))
+                let missing = format!("Missing: {reason}.");
+                if p.native_results.is_none() {
+                    return state("Not prepared", warn(ui), missing);
+                }
+                let from = format!("It has results from HEC-RAS {}.", p.results_from);
+                let hint = format!("{} {missing}", from.replace(" .", "."));
+                state("Results, not prepared", warn(ui), hint)
             }
             Input::Missing { reason, .. } => {
                 let kind = match p.flow_kind {
@@ -792,6 +796,15 @@ impl App {
     /// Why these plans cannot be run with what is chosen, as far as that is known without a look at
     /// them.
     fn why_not(&mut self, plans: &[&PlanRow], ctx: &egui::Context) -> Option<String> {
+        let busy = self.why_not_now(plans, ctx);
+        busy.or_else(|| {
+            let engine = !self.hec_ras;
+            engine.then(|| self.unfit(self.solver, plans.iter().copied()))?
+        })
+    }
+
+    /// The part of `why_not` that is the same with every solver of the engine.
+    fn why_not_now(&mut self, plans: &[&PlanRow], ctx: &egui::Context) -> Option<String> {
         if self.opening.is_some() {
             return Some("A project is being opened".into());
         }
@@ -813,8 +826,7 @@ impl App {
         let not_as = self
             .version
             .and_then(|v| self.not_as(v, plans.iter().copied()));
-        self.unfit(self.solver, plans.iter().copied())
-            .or(not_as.map(Into::into))
+        not_as.map(Into::into)
     }
 
     fn run_controls(&mut self, ui: &mut Ui, p: &PlanRow, ctx: &egui::Context) {
@@ -822,6 +834,7 @@ impl App {
         let one = self.one_solver_only();
         let idle = self.active(&p.number).is_none() && !self.waiting(&p.number);
         let unfit = self.why_not(&[p], ctx);
+        let not_now = self.why_not_now(&[p], ctx);
         ui.horizontal_wrapped(|ui| {
             let run = ui.add_enabled(idle && unfit.is_none(), primary("Run plan"));
             let run = run.on_disabled_hover_text(unfit.clone().unwrap_or("It runs already".into()));
@@ -831,7 +844,7 @@ impl App {
             if able.len() > 1 && !one && !self.hec_ras {
                 let text = format!("Run with all {} solvers", able.len());
                 if ui
-                    .add_enabled(idle && unfit.is_none(), egui::Button::new(text))
+                    .add_enabled(idle && not_now.is_none(), egui::Button::new(text))
                     .on_hover_text("One after the other, to compare them")
                     .clicked()
                 {
