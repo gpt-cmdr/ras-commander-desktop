@@ -766,6 +766,96 @@ fn closing_while_plans_run_asks_and_then_stops_them() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+fn drop_on_window(h: &mut Harness<'static, App>, path: &Path) {
+    let file = std::sync::Arc::new(Dropped(path.into()));
+    h.input_mut().dropped_files.push(file);
+    h.step();
+    wait(h, "search", |a| {
+        a.offer.as_ref().is_none_or(|j| j.ready().is_some())
+    });
+}
+
+#[test]
+fn a_dropped_folder_or_project_file_is_opened_after_asking() {
+    let _window = one_window();
+    let (prj, engine) = small_project("drop");
+    let dir = prj.parent().unwrap().to_owned();
+    std::fs::write(dir.join("Texas.prj"), "PROJCS[\"NAD_1983\"]").unwrap();
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    let mut h = harness(app);
+    h.input_mut()
+        .hovered_files
+        .push(egui::HoveredFile::default());
+    h.run_steps(2);
+    picture(&mut h, "drop-hint");
+    h.input_mut().hovered_files.clear();
+
+    drop_on_window(&mut h, &dir);
+    h.get_by_label("Open this HEC-RAS project?");
+    let place = Path::new(dir.file_name().unwrap()).join("M.prj");
+    h.get_by_label(&place.display().to_string());
+    picture(&mut h, "drop-folder");
+    press(&mut h, "Cancel");
+    assert!(h.state().offer.is_none() && h.state().opening.is_none());
+    assert!(h.state().project.is_none());
+
+    drop_on_window(&mut h, &dir.join("Texas.prj"));
+    assert!(h.state().offer.is_none());
+    let error = h.state().error.clone().unwrap();
+    assert!(error.contains("Map projection files"), "{error}");
+
+    drop_on_window(&mut h, &prj);
+    press(&mut h, "Open");
+    wait(&mut h, "opening", |a| a.opening.is_none());
+    assert_eq!(h.state().project.as_ref().unwrap().path, prj);
+
+    // With a project open, a folder of two projects asks which.
+    let other = dir.join("Other.prj");
+    std::fs::write(&other, "Proj Title=Other\nEnglish Units\n").unwrap();
+    drop_on_window(&mut h, &dir);
+    picture(&mut h, "drop-two");
+    press(&mut h, "Other");
+    wait(&mut h, "opening", |a| a.opening.is_none());
+    assert_eq!(h.state().project.as_ref().unwrap().path, other);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_dropped_project_waits_for_the_plans_that_run() {
+    let _window = one_window();
+    let (prj, engine) = small_project("drop-busy");
+    let dir = prj.parent().unwrap().to_owned();
+    std::fs::write(dir.join("M.p02.tmp.hdf"), "hang").unwrap();
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    press(&mut h, "Run 1 ticked plan");
+    drop_on_window(&mut h, &prj);
+    press(&mut h, "Open");
+    assert!(h.state().opening.is_none() && h.state().busy());
+    press(&mut h, "Cancel");
+    press(&mut h, "Stop");
+    wait(&mut h, "stop", |a| !a.busy());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A project of three plans, two of one geometry, for the stand-in engine of the core tests.
 fn small_project(name: &str) -> (PathBuf, Engine) {
     let exe = std::env::current_exe().unwrap();
