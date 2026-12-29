@@ -122,6 +122,49 @@ fn rasters_are_read_away_from_the_windows_thread() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn reloading_keeps_what_was_chosen_for_the_map_and_another_project_does_not() {
+    let project = |name: &str| Project {
+        path: name.into(),
+        title: name.into(),
+        units: "English",
+        plans: vec![],
+        notes: vec![],
+    };
+    let dir = folder("reload");
+    let ctx = egui::Context::default();
+    let mut app = App::new(Settings {
+        no_street_map: true,
+        ..Settings::default()
+    });
+    let open = |app: &mut App, name: &str| {
+        app.opened(Path::new(name), Ok((project(name), vec![])), &ctx);
+        assert!(app.map.shown.is_none(), "another map is still there");
+        let (layers, mapper) = small_map(&dir);
+        let made = map::make(layers, mapper, app.map.wish(&app.crs, "ft")).unwrap();
+        app.map.show("a.hdf".into(), made).unwrap();
+        app.map.restore(&ctx);
+    };
+    let on = |app: &App| {
+        let map = &app.map;
+        assert!(!map.streets, "the street map came back by itself");
+        (map.vectors[0].on, map.pictures[0].on, map.pictures[1].on)
+    };
+    open(&mut app, "a.prj");
+    assert_eq!(on(&app), (true, false, true));
+    app.map.show_vector(0, false).unwrap();
+    app.map.show_picture(0, true, &ctx);
+    app.map.show_picture(1, false, &ctx);
+    app.crs = "EPSG:2965".into();
+    open(&mut app, "a.prj");
+    assert_eq!(on(&app), (false, true, false));
+    assert_eq!(app.crs, "EPSG:2965");
+    open(&mut app, "b.prj");
+    assert_eq!(on(&app), (true, false, true));
+    assert_eq!(app.crs, "");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Opens the project in `RAS_GUI_TEST_STALL_PRJ` and prints how long the window's own thread was
 /// busy in its longest frame, while the map loads and afterwards. In a long frame the window does
 /// not answer and the spinner stands still.
@@ -143,6 +186,13 @@ fn a_large_project_opens_without_a_long_frame() {
     frames.of(&mut h, "reading rasters", rasters);
     frames.count(&mut h, "drawing", 200);
     picture(&mut h, "stall");
+    // The whole map is replaced.
+    h.state_mut().open_project(Path::new(&prj), &ctx);
+    frames.of(&mut h, "reloading", |a| a.opening.is_some());
+    h.state_mut().map.streets = false;
+    frames.of(&mut h, "reading layers again", |a| a.map_job.is_some());
+    frames.of(&mut h, "reading rasters again", rasters);
+    frames.count(&mut h, "drawing again", 100);
     println!("longest frame: {} ms", frames.longest);
     // Reading the rasters in a frame took 370 ms with small ones and 3.5 s with large ones.
     assert!(frames.longest < 250);

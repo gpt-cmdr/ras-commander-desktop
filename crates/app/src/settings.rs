@@ -13,6 +13,8 @@ pub struct Settings {
     /// The CUDA plugin of the GPU solvers, when it is not beside the engine.
     pub gpu_plugin: Option<PathBuf>,
     pub last_project: Option<PathBuf>,
+    /// The user has turned the street map off, whose tiles are downloaded for the area on screen.
+    pub no_street_map: bool,
     /// Where these are kept; `None` keeps them in memory only.
     #[serde(skip)]
     pub file: Option<PathBuf>,

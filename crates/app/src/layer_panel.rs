@@ -65,7 +65,7 @@ impl App {
             if ui.button("Full extent").clicked() {
                 result = self.map.zoom_full();
             }
-            path_label(ui, &shown);
+            self.file_label(ui, &shown);
         });
         if let Err(e) = result {
             self.error = Some(e);
@@ -74,7 +74,12 @@ impl App {
             ui.colored_label(warn(ui), n);
         }
         if self.map.shown.is_none() {
-            if self.map_job.is_none() {
+            if self.map_job.is_some() {
+                return;
+            }
+            if let Some(e) = &self.map_error {
+                ui.colored_label(bad(ui), format!("This plan could not be drawn: {e}"));
+            } else {
                 ui.label("This plan has no HDF to draw yet.");
                 if let Some(p) = self.plan().filter(|p| make::lacks_files(p)).cloned() {
                     ui.label("HEC-RAS can create the files that hold its geometry and inputs.");
@@ -99,7 +104,14 @@ impl App {
         }
         let unit = self.project.as_ref().map_or("", |p| p.length_unit());
         self.legend(ui, unit);
+        let rect = ui.available_rect_before_wrap();
         self.map.view(ui);
+        let shown = self.map.shown.as_ref();
+        if self.map_job.is_some() && shown.is_some_and(|f| self.of_another_plan(f)) {
+            // The map of the plan before stays until this one's is read, but does not pass for it.
+            let veil = ui.visuals().panel_fill.gamma_multiply(0.7);
+            ui.painter().rect_filled(rect, 0.0, veil);
+        }
     }
 
     /// The map's layers, grouped as in RAS Mapper, each with a box to turn it on or off.
@@ -199,6 +211,8 @@ impl App {
             );
             if row.changed() {
                 result = self.map.set_streets(streets);
+                self.settings.no_street_map = !streets;
+                self.save_settings();
             }
         }
         if let Some((i, on)) = change {

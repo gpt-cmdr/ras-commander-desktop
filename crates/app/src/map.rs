@@ -76,6 +76,8 @@ pub struct Map {
     fit: u8,
     /// The layers for `vectors`, until they are on the map.
     waiting: Vec<rustgis_engine::map::Layer>,
+    /// Maps that were replaced ([`Map::free`]).
+    old: Vec<Project>,
 }
 
 /// How many frames are drawn without the new layers. RustGIS draws a change to a map away from the
@@ -110,6 +112,7 @@ impl Default for Map {
             placed: false,
             fit: 0,
             waiting: Vec::new(),
+            old: Vec::new(),
         }
     }
 }
@@ -437,6 +440,7 @@ impl Map {
             self.gis.session.mark_saved();
         }
         self.gis.logic(ctx);
+        self.free();
         for i in 0..self.pictures.len() {
             let Some(job) = &mut self.pictures[i].job else {
                 continue;
@@ -662,17 +666,32 @@ impl Map {
             .collect()
     }
 
+    /// Empties the map for another project, which starts with its own layers turned on. The street
+    /// map stays off once it was turned off: its tiles tell another server where the model is.
+    pub fn forget(&mut self) -> Result<(), String> {
+        self.chosen.clear();
+        self.clear()
+    }
+
     /// Takes everything off the map.
     pub fn clear(&mut self) -> Result<(), String> {
         self.shown = None;
         self.vectors.clear();
         self.pictures.clear();
         self.notes.clear();
-        // Freeing a large mesh takes a while.
-        let old = std::mem::take(&mut self.gis.session.project);
-        let waiting = std::mem::take(&mut self.waiting);
-        std::thread::spawn(move || drop((old, waiting)));
+        let mut old = std::mem::take(&mut self.gis.session.project);
+        old.map_mut().layers.append(&mut self.waiting);
+        self.old.push(old);
         self.run("project.new", json!({})).map(|_| ())
+    }
+
+    /// Frees the maps that were replaced on a thread of their own, which takes a while for a large
+    /// mesh. RustGIS can still be drawing one, and would then free it on the window's thread.
+    fn free(&mut self) {
+        if !self.old.is_empty() && !self.gis.map.drawing() {
+            let old = std::mem::take(&mut self.old);
+            std::thread::spawn(move || drop(old));
+        }
     }
 
     /// Street tiles come from openstreetmap.org: the requests show that server which area is

@@ -170,6 +170,8 @@ pub struct App {
 
 impl App {
     pub fn new(settings: Settings) -> Self {
+        let mut map = Map::default();
+        map.streets = !settings.no_street_map;
         let log = settings.file.as_ref();
         let agent = agent::Agent::new(log.map(|f| f.with_file_name("agent-log.jsonl")));
         Self {
@@ -201,7 +203,7 @@ impl App {
             make: make::Make::default(),
             runs: Vec::new(),
             viewed: None,
-            map: Map::default(),
+            map,
             map_job: None,
             crs: String::new(),
             error: None,
@@ -228,13 +230,14 @@ impl App {
                 // Sibling projects share fast-unsteady-runs and can both have a p01.
                 // Match the input name, not the parent directory (projects can move).
                 runs.retain(|r| belongs_to(&p, r));
-                self.crs.clear();
+                let same = self.project.as_ref().is_some_and(|old| old.path == p.path);
                 // One that cannot be read has nothing to show.
                 let readable = |r: &PlanRow| r.error.is_none();
                 let first = || p.plans.iter().position(readable);
                 let current = p.plans.iter().position(|r| r.current && readable(r));
-                self.selected = current.or_else(first).unwrap_or(0);
-                let same = self.project.as_ref().is_some_and(|old| old.path == p.path);
+                let shown = self.plan().filter(|_| same).map(|r| r.number.clone());
+                let shown = shown.and_then(|n| p.plans.iter().position(|r| r.number == n));
+                self.selected = shown.or(current).or_else(first).unwrap_or(0);
                 let ready = |r: &&PlanRow| matches!(r.input, Input::Ready { .. });
                 let runnable = p.plans.iter().filter(ready);
                 self.ticked = if same {
@@ -265,10 +268,12 @@ impl App {
                 self.agent.ask = None;
                 self.before = None;
                 self.viewed = None;
-                self.map_job = None;
-                self.map = Map::default();
                 self.error = None;
                 self.map_error = None;
+                if !same {
+                    self.crs.clear();
+                    self.error = self.map.forget().err();
+                }
                 self.save_settings();
                 self.compare_latest();
                 self.check_selected(ctx);

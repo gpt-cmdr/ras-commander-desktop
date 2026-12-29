@@ -107,7 +107,7 @@ answer there.
 - Mesh cells and computation points are drawn once the map is close enough to tell them apart. The
   layer list says **zoom in to see** until then.
 - The street map downloads tiles from openstreetmap.org, which shows that server the area on screen.
-  **Street map** turns it off.
+  **Street map** turns it off, and it stays off until you turn it on again.
 - Terrain modifications are not drawn: the terrain is shown as it was before them.
 - A file that records no coordinate system is drawn in its own coordinates, with a note and no
   basemap. The program does not guess one.
