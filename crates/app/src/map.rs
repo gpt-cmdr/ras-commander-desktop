@@ -101,6 +101,10 @@ const EMPTY_FRAMES: u8 = 4;
 
 fn new_gis() -> RustGisApp {
     let mut gis = RustGisApp::new(Session::new(Project::default()));
+    // The processor draws the map, as RustGIS does by default. Drawing on the graphics card is a
+    // beta there. With much of a mesh of 593,000 cells in view it took longer, and its first frame
+    // held up the window for 0.2 s.
+    gis.map.gpu_enabled = false;
     // Commands run on the window's own thread.
     gis.session.in_place_wait = false;
     gis.session.on_window_thread = true;
