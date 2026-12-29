@@ -3,7 +3,124 @@
 use super::tests::*;
 use super::*;
 use egui_kittest::Harness;
+use ras_gui_core::layers::Layers;
+use ras_gui_core::mapper::{Class, Mapper, Pixels, Raster};
+use rustgis_engine::data::raster::{self, ColorHint, Crs, GeoTransform, geotiff};
 use std::time::Instant;
+
+/// A folder of this test's own.
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ras-gui-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A square GeoTIFF near Muncie whose values are whole numbers from 0 to 9.
+fn geotiff(path: &Path, cells: u32) {
+    let transform = GeoTransform {
+        origin_x: 405900.0,
+        origin_y: 1800200.0,
+        pixel_width: 300.0 / f64::from(cells),
+        pixel_height: -300.0 / f64::from(cells),
+    };
+    let values = (0..cells * cells).map(|i| ((i / cells) * 10 / cells) as f32);
+    let r = raster::Raster::new(
+        "r",
+        cells,
+        cells,
+        vec![values.collect()],
+        transform,
+        Crs::Epsg(2965),
+        Some(-9999.0),
+        ColorHint::Gray,
+        "Float32",
+    );
+    std::fs::write(path, geotiff::write(&r.unwrap(), 0).unwrap()).unwrap();
+}
+
+fn raster(name: &str, file: &Path, style: Style) -> Raster {
+    Raster {
+        name: name.into(),
+        kind: "Terrain".into(),
+        path: file.with_extension("hdf"),
+        checked: false,
+        crs: None,
+        style,
+        pixels: Ok(Pixels::Files(vec![file.into()])),
+        note: None,
+    }
+}
+
+/// A plan's cross section over a terrain and a land cover.
+fn small_map(dir: &Path) -> (Layers, Mapper) {
+    let (ground, cover) = (dir.join("ground.tif"), dir.join("cover.tif"));
+    geotiff(&ground, 40);
+    geotiff(&cover, 20);
+    let line = [[405950.0, 1799950.0], [406150.0, 1800150.0]];
+    let layers = Layers {
+        layers: vec![line_layer("Cross sections", &line)],
+        sources: vec!["ground.hdf".into()],
+        ..Layers::default()
+    };
+    let class = |id: i64| Class {
+        id,
+        name: format!("Class {id}"),
+        detail: String::new(),
+        color: None,
+    };
+    let mapper = Mapper {
+        crs: Some("EPSG:2965".into()),
+        rasters: vec![
+            raster(
+                "Land cover",
+                &cover,
+                Style::Classes((0..10).map(class).collect()),
+            ),
+            raster("Ground", &ground, Style::Terrain { colors: Vec::new() }),
+        ],
+        ..Mapper::default()
+    };
+    (layers, mapper)
+}
+
+#[test]
+fn rasters_are_read_away_from_the_windows_thread() {
+    let _window = one_window();
+    let dir = folder("rasters");
+    let (layers, mapper) = small_map(&dir);
+    let mut app = App::new(Settings::default());
+    app.map.streets = false;
+    let ctx = egui::Context::default();
+    let made = map::make(layers, mapper, app.map.wish("", "ft")).unwrap();
+    app.map.show("a.hdf".into(), made).unwrap();
+    app.map.restore(&ctx);
+    // The terrain is wanted, and it is another thread that reads it.
+    assert!(app.map.pictures[1].on && app.map.pictures[1].busy());
+    assert!(!app.map.layer_names().contains(&"Ground".to_owned()));
+    app.map.show_picture(0, true, &ctx);
+    assert!(app.map.pictures[0].busy());
+    // One that is turned off again before it is read is not shown.
+    app.map.show_picture(0, false, &ctx);
+    app.map.land();
+    let start = Instant::now();
+    while app.map.busy() {
+        assert!(start.elapsed() < Duration::from_secs(60), "timed out");
+        std::thread::sleep(Duration::from_millis(5));
+        app.map.logic(&ctx, None);
+    }
+    for p in &app.map.pictures {
+        assert_eq!(p.problem, None, "{}", p.raster.name);
+    }
+    assert!(!app.map.pictures[0].on);
+    assert_eq!(app.map.classes(&app.map.pictures[0]).len(), 10);
+    assert_eq!(
+        app.map.layer_names(),
+        ["Cross sections", "Land cover", "Ground"],
+        "the one on top first"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
 
 /// Opens the project in `RAS_GUI_TEST_STALL_PRJ` and prints how long the window's own thread was
 /// busy in its longest frame, while the map loads and afterwards. In a long frame the window does
@@ -27,6 +144,8 @@ fn a_large_project_opens_without_a_long_frame() {
     frames.count(&mut h, "drawing", 200);
     picture(&mut h, "stall");
     println!("longest frame: {} ms", frames.longest);
+    // Reading the rasters in a frame took 370 ms with small ones and 3.5 s with large ones.
+    assert!(frames.longest < 250);
 }
 
 /// The time the window's thread needs for its frames.

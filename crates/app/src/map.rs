@@ -1,16 +1,14 @@
 //! The RustGIS map, embedded: RustGIS holds the layers and draws them, and this program only gives
 //! it data through its commands.
 
-use crate::{Job, overlay};
-use base64::Engine as _;
+use crate::{Job, rasters};
 use eframe::{egui, egui_wgpu};
 use ras_gui_core::layers::{Column, Layer, LayerKind, Layers};
-use ras_gui_core::mapper::{Class, Mapper, Pixels, Raster, Style};
+use ras_gui_core::mapper::{Mapper, Raster, Style};
 use rustgis_engine::cmd::layer::add_dataset;
 use rustgis_engine::data::raster::Crs;
 use rustgis_engine::data::{Dataset, Feature, Field, FieldType, Geometry, GeometryType, value};
 use rustgis_engine::geom::Coord;
-use rustgis_engine::map::color::{CustomRamp, RampKind};
 use rustgis_engine::map::{RasterRenderer, Renderer, Rgba};
 use rustgis_engine::{Project, Session};
 use rustgis_ui_egui::RustGisApp;
@@ -21,9 +19,7 @@ use std::path::PathBuf;
 const STREETS: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 /// RustGIS's name for a drawing in its own coordinates.
 const LOCAL: &str = "ENGINEERING";
-/// Percent. The street map stays readable through the terrain.
-const TERRAIN_TRANSPARENCY: u8 = 35;
-const METRES_PER_FOOT: f64 = 0.3048;
+pub(crate) const METRES_PER_FOOT: f64 = 0.3048;
 const STREETS_NAME: &str = "OpenStreetMap";
 
 /// Colour, lower bound and upper bound.
@@ -39,9 +35,6 @@ pub struct Vector {
     id: Option<Value>,
 }
 
-/// A combined raster's file and notes, once made.
-type Made = Result<(Vec<u8>, Vec<String>), String>;
-
 /// A terrain or classification layer. Its pixels are read when it is first turned on.
 pub struct Picture {
     pub raster: Raster,
@@ -51,8 +44,8 @@ pub struct Picture {
     pub problem: Option<String>,
     pub notes: Vec<String>,
     /// RustGIS's layers, the one on top first.
-    ids: Vec<Value>,
-    job: Option<Job<Made>>,
+    ids: Vec<u32>,
+    job: Option<Job<Result<rasters::Drawn, String>>>,
 }
 
 impl Picture {
@@ -120,9 +113,6 @@ impl Default for Map {
         }
     }
 }
-
-/// How opaque a class is that RAS Mapper has given no colour.
-const CLASS_OPACITY: u8 = 128;
 
 /// The last part of a path as HEC-RAS writes it, without case.
 fn file_name(path: &str) -> String {
@@ -452,16 +442,10 @@ impl Map {
                 continue;
             };
             job.poll();
-            if let Some(Job::Ready(made)) =
+            if let Some(Job::Ready(drawn)) =
                 self.pictures[i].job.take_if(|j| matches!(j, Job::Ready(_)))
             {
-                let added = made.and_then(|(file, notes)| {
-                    self.pictures[i].notes.extend(notes);
-                    let data = base64::engine::general_purpose::STANDARD.encode(file);
-                    let source = json!({"fileName": "classes.tif", "data": data});
-                    self.add_raster(i, "layer.addDataBytes", source)
-                });
-                self.added(i, added);
+                self.added(i, drawn);
             }
         }
     }
@@ -525,6 +509,7 @@ impl Map {
             layer.visible = v.on;
             v.id = Some(json!(map.add_layer(layer)));
         }
+        self.redraw();
     }
 
     /// Whether this layer is on but not drawn, because its cells are too small at this scale.
@@ -599,7 +584,7 @@ impl Map {
         p.on = on;
         if !p.ids.is_empty() {
             for id in p.ids.clone() {
-                if let Err(e) = self.visible(&id, on) {
+                if let Err(e) = self.visible(&json!(id), on) {
                     self.pictures[i].problem = Some(e);
                 }
             }
@@ -615,135 +600,39 @@ impl Map {
             return;
         }
         p.problem = None;
-        match p.raster.pixels.clone() {
-            Err(e) => self.added(i, Err(e)),
-            Ok(Pixels::Files(files)) => {
-                for file in files {
-                    let source = json!({"path": file, "qgisStyle": false});
-                    if let Err(e) = self.add_raster(i, "layer.addData", source) {
-                        return self.added(i, Err(e));
-                    }
-                }
-                self.added(i, Ok(()));
-            }
-            Ok(Pixels::Combined {
-                first,
-                second,
-                classes,
-            }) => {
-                let crs = p.raster.crs.clone().unwrap_or_else(|| self.crs.clone());
-                p.job = Some(Job::start(ctx, move || {
-                    overlay::combine(&first, &second, &classes, &crs)
-                }));
-            }
-        }
+        let (raster, crs, unit) = (p.raster.clone(), self.crs.clone(), self.unit.clone());
+        let read = move || rasters::read(&raster, &crs, &unit);
+        p.job = Some(Job::start(ctx, read));
     }
 
-    /// Notes how adding a raster ended. One that failed leaves nothing on the map.
-    fn added(&mut self, i: usize, result: Result<(), String>) {
-        let Err(e) = result else {
-            // It can have been turned off while it was being made.
-            let on = self.pictures[i].on;
-            for id in self.pictures[i].ids.clone() {
-                if let Err(e) = self.visible(&id, on) {
-                    self.pictures[i].problem = Some(e);
-                }
+    /// Puts a raster under the model's own layers: classifications over terrains.
+    fn added(&mut self, i: usize, drawn: Result<rasters::Drawn, String>) {
+        let below: usize = self.pictures[i + 1..].iter().map(|p| p.ids.len()).sum();
+        let p = &mut self.pictures[i];
+        let drawn = match drawn {
+            Ok(drawn) => drawn,
+            Err(e) => {
+                p.on = false;
+                p.problem = Some(e);
+                return;
             }
-            return;
         };
-        for id in std::mem::take(&mut self.pictures[i].ids) {
-            // The first problem is the one to show.
-            let _ = self.run("layer.remove", json!({"layer": id}));
-        }
-        self.pictures[i].on = false;
-        self.pictures[i].problem = Some(e);
-    }
-
-    /// Adds one raster under the model's own layers: classifications over terrains, and each file
-    /// of a layer under the one before it.
-    fn add_raster(&mut self, i: usize, command: &str, mut source: Value) -> Result<(), String> {
-        let raster = self.pictures[i].raster.clone();
-        source["name"] = json!(raster.name);
-        source["crs"] = json!(raster.crs.as_ref().unwrap_or(&self.crs));
-        source["zoom"] = json!(false);
-        // Its style needs its values, so this waits for them.
-        self.gis.session.in_place_wait = true;
-        let done = self.run(command, source).and_then(|added| {
-            let id = added["layer"].clone();
-            self.pictures[i].ids.push(id.clone());
-            let below = self.pictures[i + 1..].iter().map(|p| p.ids.len()).sum();
-            let count = self.gis.session.project.map().layers.len();
-            let to = count.saturating_sub(1).saturating_sub(below);
-            self.run("layer.move", json!({"layer": id, "to": to}))?;
-            match &raster.style {
-                Style::Terrain { colors } => self.style_terrain(&id, &raster.name, colors),
-                Style::Classes(classes) => self.style_classes(&id, classes),
-            }
-        });
-        self.gis.session.in_place_wait = false;
-        done
-    }
-
-    fn style_terrain(
-        &mut self,
-        id: &Value,
-        name: &str,
-        colors: &[(f64, [u8; 4])],
-    ) -> Result<(), String> {
-        // Heights are in the model's unit, and RustGIS measures the ground in metres.
-        let z = if self.unit == "ft" {
-            METRES_PER_FOOT
-        } else {
-            1.0
-        };
-        let mut style = json!({"layer": id, "type": "shadedRelief", "zFactor": z,
-                               "balanced": true});
-        let range = colors.first().zip(colors.last()).map(|(a, b)| (a.0, b.0));
-        if let Some((low, high)) = range.filter(|(low, high)| high > low) {
-            let stops = colors
-                .iter()
-                .map(|(v, [r, g, b, _])| {
-                    (Some((v - low) / (high - low)), Rgba([*r, *g, *b, u8::MAX]))
-                })
-                .collect();
-            let ramp = CustomRamp::new(&format!("{name} elevations"), RampKind::Sequential, stops)?;
-            style["ramp"] = json!(ramp.name());
-            let ramps = &mut self.gis.session.project.ramps;
-            ramps.retain(|r| r.name() != ramp.name());
-            ramps.push(ramp);
-            self.run("raster.symbology", style)?;
-            self.run(
-                "raster.stretch",
-                json!({"layer": id, "type": "custom", "min": low, "max": high}),
-            )?;
-        } else {
-            self.run("raster.symbology", style)?;
-        }
-        let see_through = json!({"layer": id, "value": TERRAIN_TRANSPARENCY});
-        self.run("layer.transparency", see_through).map(|_| ())
-    }
-
-    fn style_classes(&mut self, id: &Value, classes: &[Class]) -> Result<(), String> {
-        self.run("raster.symbology", json!({"layer": id, "type": "unique"}))?;
-        let by_id: HashMap<i64, &Class> = classes.iter().map(|c| (c.id, c)).collect();
-        let layer = id.as_u64().and_then(|id| u32::try_from(id).ok());
+        p.notes.extend(drawn.notes);
         let map = self.gis.session.project.map_mut();
-        let renderer = layer
-            .and_then(|id| map.layer_mut(id)?.raster.as_mut())
-            .map(|r| &mut r.style.renderer);
-        let Some(RasterRenderer::UniqueValues { values, .. }) = renderer else {
-            return Err("its classes could not be coloured".into());
-        };
-        for (value, color) in values {
-            let class = by_id.get(&(*value as i64));
-            color.0[3] = CLASS_OPACITY;
-            match class {
-                Some(c) if c.name == "NoData" => color.0[3] = 0,
-                Some(Class { color: Some(c), .. }) => *color = Rgba(*c),
-                _ => {}
-            }
+        let to = map.layers.len() - below;
+        for mut layer in drawn.layers.into_iter().rev() {
+            // It can have been turned off while it was being read.
+            layer.visible = p.on;
+            p.ids.insert(0, map.add_layer(layer));
+            let layer = map.layers.remove(0);
+            map.layers.insert(to, layer);
         }
-        Ok(())
+        self.redraw();
+    }
+
+    /// RustGIS sees a change made without one of its commands by this number.
+    fn redraw(&mut self) {
+        self.gis.session.revision = self.gis.session.revision.wrapping_add(1);
     }
 
     /// The classes a layer's pixels hold, with the colours they are drawn in.
@@ -751,8 +640,8 @@ impl Map {
         let Style::Classes(classes) = &picture.raster.style else {
             return Vec::new();
         };
-        let id = picture.ids.first().and_then(Value::as_u64);
-        let layer = id.and_then(|id| self.gis.session.project.map().layer(id as u32));
+        let id = picture.ids.first();
+        let layer = id.and_then(|id| self.gis.session.project.map().layer(*id));
         let raster = layer.and_then(|l| l.raster.as_ref());
         let Some(RasterRenderer::UniqueValues { values, .. }) = raster.map(|r| &r.style.renderer)
         else {

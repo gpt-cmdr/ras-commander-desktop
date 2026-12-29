@@ -55,6 +55,9 @@ impl App {
             if self.map_job.is_some() {
                 ui.spinner();
                 ui.label("Reading layers…");
+            } else if let Some(p) = self.map.pictures.iter().find(|p| p.busy()) {
+                ui.spinner();
+                ui.label(format!("Reading {}…", p.raster.name));
             }
             let Some(shown) = self.map.shown.clone() else {
                 return;

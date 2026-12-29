@@ -10,6 +10,7 @@ mod map;
 mod offer;
 mod overlay;
 mod plans;
+mod rasters;
 mod results_panel;
 pub mod settings;
 
