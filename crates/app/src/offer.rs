@@ -32,6 +32,11 @@ impl App {
         }
     }
 
+    /// Whether the question is on screen. A search that still runs leaves the window usable.
+    pub(super) fn offer_is_shown(&self) -> bool {
+        self.offer.as_ref().is_some_and(|j| j.ready().is_some())
+    }
+
     pub(super) fn offer_question(&mut self, ctx: &egui::Context) {
         let Some(Ok(found)) = self.offer.as_ref().and_then(Job::ready) else {
             return;

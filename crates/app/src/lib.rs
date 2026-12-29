@@ -657,7 +657,7 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.agent.ask.is_some() || self.confirm_close || self.offer.is_some() {
+        if self.agent.ask.is_some() || self.confirm_close || self.offer_is_shown() {
             return;
         }
         let pressed = |key| {

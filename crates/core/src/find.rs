@@ -1,5 +1,6 @@
 //! Finds the HEC-RAS projects in what a user drops on the window.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -25,7 +26,9 @@ pub fn projects(paths: &[PathBuf]) -> Result<Vec<Found>, String> {
         }
     }
     found.sort_by(|a, b| a.path.cmp(&b.path));
-    found.dedup();
+    // Two paths can lead to one file, such as a link to a folder beside that folder.
+    let mut seen = HashSet::new();
+    found.retain(|f| seen.insert(f.path.canonicalize().unwrap_or_else(|_| f.path.clone())));
     if found.is_empty() {
         return Err(problem.unwrap_or_else(|| "nothing was dropped".into()));
     }
@@ -73,8 +76,9 @@ fn in_one(path: &Path) -> Result<Vec<Found>, String> {
 /// The projects directly in a folder, and its folders.
 fn in_folder(dir: &Path) -> std::io::Result<(Vec<Found>, Vec<PathBuf>)> {
     let (mut found, mut folders) = (Vec::new(), Vec::new());
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
+    // An entry that cannot be read does not hide the others.
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let path = entry.path();
         if path.is_dir() {
             folders.push(path);
         } else if is_prj(&path)
@@ -132,6 +136,7 @@ mod tests {
         // Its own project, not the projection file beside it or the project in a folder below.
         assert_eq!(titles(&["a"]).unwrap(), ["First"]);
         assert_eq!(titles(&["a", "a/Model.prj"]).unwrap(), ["First"]);
+        assert_eq!(titles(&["a", "b/../a"]).unwrap(), ["First"]);
         assert_eq!(titles(&["a/Model.g01", "b"]).unwrap(), ["Second"]);
         assert_eq!(titles(&[""]).unwrap(), ["First", "Second"]);
         let error = |name| titles(&[name]).unwrap_err();

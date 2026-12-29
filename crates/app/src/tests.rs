@@ -822,6 +822,15 @@ fn a_dropped_folder_or_project_file_is_opened_after_asking() {
     wait(&mut h, "opening", |a| a.opening.is_none());
     assert_eq!(h.state().project.as_ref().unwrap().path, prj);
 
+    // A search that still runs shows nothing, so it does not take the keys.
+    let (_search, unfinished) = channel();
+    h.state_mut().offer = Some(Job::Working(unfinished));
+    let shown = h.state().layer_panel;
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num4);
+    h.run_steps(2);
+    assert_ne!(h.state().layer_panel, shown);
+    h.state_mut().offer = None;
+
     // With a project open, a folder of two projects asks which.
     let other = dir.join("Other.prj");
     std::fs::write(&other, "Proj Title=Other\nEnglish Units\n").unwrap();
