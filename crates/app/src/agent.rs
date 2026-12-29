@@ -11,7 +11,7 @@ use ras_gui_core::mcp::{Message, Reply, Server};
 use ras_gui_core::project::Input;
 use serde_json::{Value, json};
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -24,7 +24,8 @@ const RULESET: &str = "ruleset";
 
 /// A run the agent asked for.
 pub(super) struct Ask {
-    pub plan: usize,
+    /// The plan's number: the list can be read again before the user answers.
+    pub plan: String,
     pub solver: Solver,
     pub threads: usize,
     pub key: Key,
@@ -44,8 +45,9 @@ pub(super) struct Agent {
     pub shown: bool,
     /// The last run asked for was declined.
     declined: bool,
-    map: Option<Sender<Answer>>,
-    /// How the map it asked for loaded. Answered once its layers are all drawn.
+    /// The file it asked to see on the map. Answered once its layers are all drawn.
+    map: Option<(PathBuf, Sender<Answer>)>,
+    /// How that file loaded.
     loaded: Option<Result<(), String>>,
     log: Vec<Entry>,
     log_file: Option<PathBuf>,
@@ -175,10 +177,10 @@ impl App {
                     };
                     let answer = if let Command::ViewMap { run } = command {
                         match self.agent_map(run.as_deref(), ctx) {
-                            Ok(()) => {
+                            Ok(file) => {
                                 self.agent.record(what, &Ok(()));
                                 // Answered when the layers are read. An earlier wait ends here.
-                                self.agent.map = Some(reply);
+                                self.agent.map = Some((file, reply));
                                 self.agent.loaded = None;
                                 continue;
                             }
@@ -222,7 +224,7 @@ impl App {
             .ok_or_else(|| format!("no run named {name}"))
     }
 
-    fn plan_index(&self, number: Option<&str>) -> Result<usize, String> {
+    pub(super) fn plan_index(&self, number: Option<&str>) -> Result<usize, String> {
         let Some(number) = number else {
             return Ok(self.selected);
         };
@@ -246,8 +248,9 @@ impl App {
                 Solver::from_flag(name).ok_or_else(|| format!("no solver named {name}"))?
             }
         };
-        let plan = self.plan_index(run.plan.as_deref())?;
-        self.select(plan, ctx);
+        self.select(self.plan_index(run.plan.as_deref())?, ctx);
+        let plan = self.plan().ok_or("this project lists no plans")?;
+        let plan = plan.number.clone();
         let input = self.input().ok_or("this plan has no input file")?;
         let key = Key {
             input,
@@ -368,24 +371,26 @@ impl App {
         })
     }
 
-    fn agent_map(&mut self, run: Option<&str>, ctx: &egui::Context) -> Result<(), String> {
+    /// Puts what an agent wants to see on the map, and returns the file.
+    fn agent_map(&mut self, run: Option<&str>, ctx: &egui::Context) -> Result<PathBuf, String> {
         if self.project.is_none() || self.opening.is_some() {
             return Err("no project is open in the window".into());
         }
-        let file = match run {
-            Some(name) => {
-                let run = self.run_named(name)?;
-                run.output.clone().ok_or("that run has no results")?
-            }
-            None => self.map_source().ok_or("this plan has no HDF to draw")?,
+        let Some(name) = run else {
+            let file = self.map_source().ok_or("this plan has no HDF to draw")?;
+            self.load_map(file.clone(), ctx);
+            return Ok(file);
         };
-        self.load_map(file, ctx);
-        Ok(())
+        let run = self.run_named(name)?;
+        let plan = run.plan.clone();
+        let file = run.output.clone().ok_or("that run has no results")?;
+        self.show_run(&plan, file.clone(), ctx);
+        Ok(file)
     }
 
-    /// Called when the map has new layers, or could not get them.
-    pub(super) fn map_changed(&mut self, outcome: Result<(), String>) {
-        if self.agent.map.is_some() {
+    /// Called when the map has the layers of a file, or could not get them.
+    pub(super) fn map_changed(&mut self, file: &Path, outcome: Result<(), String>) {
+        if self.agent.map.as_ref().is_some_and(|(f, _)| f == file) {
             self.agent.loaded = Some(outcome);
         }
     }
@@ -395,17 +400,20 @@ impl App {
         if self.map.busy() || self.map_job.is_some() {
             return;
         }
-        let Some(outcome) = self.agent.loaded.take() else {
+        let Some((file, reply)) = self.agent.map.take() else {
             return;
         };
-        let Some(reply) = self.agent.map.take() else {
-            return;
-        };
-        let answer = match outcome {
-            Err(e) => Err(e),
-            Ok(()) => self.map.picture().map(|png| Reply {
+        let answer = match self.agent.loaded.take() {
+            Some(Err(e)) => Err(e),
+            // The user, or another call, has changed the plan or the map meanwhile.
+            _ if self.map.shown.as_ref() != Some(&file) => {
+                Err("the window went on to show something else; ask for the map again".into())
+            }
+            _ => self.map.picture().map(|png| Reply {
                 value: json!({
-                    "shown": self.map.shown,
+                    "shown": file,
+                    "plan": self.what_is(&file).map(|(plan, _)| plan),
+                    "is": self.what_is(&file).map(|(_, what)| what),
                     "notes": self.map.notes,
                     "has_real_position": self.map.placed,
                     "max_depth_classes": self.map.depth_classes().iter().map(|(name, classes)| {
@@ -422,11 +430,10 @@ impl App {
     /// Asks the user about a run the agent wants.
     pub(super) fn approval(&mut self, ctx: &egui::Context) {
         let Some(ask) = &self.agent.ask else { return };
-        let plans = self.project.iter().flat_map(|p| &p.plans);
+        let mut plans = self.project.iter().flat_map(|p| &p.plans);
         let plan = plans
-            .skip(ask.plan)
+            .find(|p| p.number == ask.plan)
             .map(|p| format!("{}  {}", p.number, p.title))
-            .next()
             .unwrap_or_default();
         let answer = self.answer(&ask.key, ask.solver);
         let ready = matches!(answer, Some(Ok(a)) if a.supported);
@@ -488,11 +495,23 @@ impl App {
             let no = Err("declined in the window".into());
             self.agent.record("run".into(), &no);
         } else if allow && let Some(ask) = self.agent.ask.take() {
-            self.agent
-                .record("run approved in the window".into(), &Ok(()));
-            if let Some(request) = self.request(ask.plan, ask.solver, ask.threads, &ask.key) {
-                self.enqueue([request], ctx);
+            let request = self.plan_index(Some(&ask.plan)).ok();
+            let request = request.and_then(|i| self.request(i, ask.solver, ask.threads, &ask.key));
+            let started = match request {
+                Some(request) => {
+                    self.enqueue([request], ctx);
+                    Ok(())
+                }
+                None => {
+                    self.agent.declined = true;
+                    Err("the plan's files changed meanwhile; ask for the run again".to_owned())
+                }
+            };
+            if let Err(e) = &started {
+                self.error = Some(format!("The run did not start: {e}"));
             }
+            self.agent
+                .record("run approved in the window".into(), &started);
         }
     }
 

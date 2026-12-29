@@ -264,12 +264,13 @@ fn layers_land_on_the_map_in_the_models_coordinates() {
     assert!((ratio - 0.3048).abs() < 1e-6, "{ratio}");
     assert!(!map.placed, "an unknown coordinate system is never guessed");
     assert_eq!(map.notes.len(), 1, "{:?}", map.notes);
-    assert_eq!(map.layer_names().len(), 2);
+    let names = ["Cross sections", "depth cell faces", "depth"];
+    assert_eq!(map.layer_names(), names, "the one on top first");
     show(map, data(), "EPSG:2965", "ft").unwrap();
     assert!(map.scale_bar_in_feet());
     assert!(map.placed);
     assert!(map.notes.is_empty(), "{:?}", map.notes);
-    assert_eq!(map.layer_names().len(), 2);
+    assert_eq!(map.layer_names(), names);
     let classes = map.depth_classes();
     assert_eq!(classes.len(), 1, "only the depth layer has a legend");
     assert_eq!(classes[0].1.last().unwrap().2, 3.0);
@@ -412,13 +413,23 @@ fn agent_call(url: &str, token: &str, name: &str, arguments: &str) -> serde_json
 }
 
 /// The text of a tool's answer, and whether it is an error.
-fn said(result: &serde_json::Value) -> (String, bool) {
+pub(super) fn said(result: &serde_json::Value) -> (String, bool) {
     let text = result["content"][0]["text"].as_str().unwrap().to_owned();
     (text, result["isError"] == true)
 }
 
 /// Calls a tool while the window keeps drawing, as it does for a user.
 fn call(h: &mut Harness<'static, App>, name: &str, arguments: &str) -> serde_json::Value {
+    call_while(h, name, arguments, |_| ())
+}
+
+/// Calls a tool while `meanwhile` happens in the window.
+pub(super) fn call_while(
+    h: &mut Harness<'static, App>,
+    name: &str,
+    arguments: &str,
+    mut meanwhile: impl FnMut(&mut Harness<'static, App>),
+) -> serde_json::Value {
     let server = h.state().agent.server.as_ref().unwrap();
     let (url, token) = (server.url(), server.token().to_owned());
     let (name, arguments) = (name.to_owned(), arguments.to_owned());
@@ -428,6 +439,7 @@ fn call(h: &mut Harness<'static, App>, name: &str, arguments: &str) -> serde_jso
         assert!(start.elapsed() < Duration::from_secs(120), "no answer");
         std::thread::sleep(Duration::from_millis(10));
         h.step();
+        meanwhile(h);
     }
     client.join().unwrap()
 }
@@ -1258,8 +1270,8 @@ fn every_plan_of_a_project_runs_and_is_compared() {
         let verdict = match r.output.as_deref().map(|o| app.verdict(o)) {
             Some(plans::Verdict::Matches(d)) => format!("matches, {:.5}", d.largest),
             Some(plans::Verdict::Differs(d)) => format!("differs, {:.5} at {}", d.largest, d.at),
-            Some(plans::Verdict::None(why)) => why,
-            Some(plans::Verdict::Working) | None => "no results".into(),
+            Some(plans::Verdict::Not(why)) => why,
+            Some(plans::Verdict::Working | plans::Verdict::None) | None => "no results".into(),
         };
         println!("{} {:?} {verdict} {:?}", r.plan, r.status, r.message);
         assert_eq!(r.status, Status::Written);
@@ -1454,6 +1466,9 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     assert!(h.state().runs.is_empty(), "the engine ran too");
     picture(&mut h, "HEC-RAS done");
 
+    // What the map says moves the lists.
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.run_steps(2);
     pick(&mut h, "HEC-RAS", "faer");
     assert!(!h.state().hec_ras);
     drop(h);

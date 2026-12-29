@@ -294,13 +294,30 @@ impl App {
     }
 
     fn select(&mut self, i: usize, ctx: &egui::Context) {
-        if i != self.selected {
-            self.selected = i;
-            self.viewed = None;
-            self.fit_solver();
+        if self.change_plan(i) {
             self.map_selected(ctx);
         }
         self.check_selected(ctx);
+    }
+
+    /// Selects a plan without drawing it. Returns whether another one was selected.
+    fn change_plan(&mut self, i: usize) -> bool {
+        let other = i != self.selected;
+        if other {
+            self.selected = i;
+            self.viewed = None;
+            self.forget_map_error();
+            self.fit_solver();
+        }
+        other
+    }
+
+    /// Takes back an error about an earlier map, which no longer holds.
+    fn forget_map_error(&mut self) {
+        let old = self.map_error.take();
+        if old.is_some() && self.error == old {
+            self.error = None;
+        }
     }
 
     /// The selected plan's input file.
@@ -332,7 +349,7 @@ impl App {
                 // The versions the engine knows were not known when the run was asked for.
                 let plans = self.project.as_ref().map(|p| &p.plans);
                 let row = self.agent.ask.as_ref().zip(plans);
-                let row = row.and_then(|(ask, plans)| plans.get(ask.plan));
+                let row = row.and_then(|(a, plans)| plans.iter().find(|p| p.number == a.plan));
                 let version = row.and_then(|p| self.version_for(p));
                 if let Some(ask) = &mut self.agent.ask {
                     ask.key.version = version;
@@ -357,18 +374,19 @@ impl App {
         if let Some((path, Job::Ready(result))) =
             self.map_job.take_if(|(_, j)| matches!(j, Job::Ready(_)))
         {
-            let shown = result.and_then(|made| self.map.show(path, made));
-            // An error about an earlier map no longer holds.
-            let old = self.map_error.take();
-            if old.is_some() && self.error == old {
-                self.error = None;
-            }
+            let shown = result.and_then(|made| self.map.show(path.clone(), made));
+            self.forget_map_error();
             if let Err(e) = &shown {
                 self.error = Some(e.clone());
                 self.map_error = Some(e.clone());
+                // The map of the plan before this one would pass for this one's.
+                let old = self.map.shown.clone();
+                if old.is_some_and(|f| self.of_another_plan(&f)) {
+                    let _ = self.map.clear();
+                }
             }
             self.map.restore(ctx);
-            self.map_changed(shown);
+            self.map_changed(&path, shown);
         }
         self.answer_agent(ctx);
         self.answer_map();
@@ -795,5 +813,7 @@ fn path_label(ui: &mut Ui, path: &Path) {
 
 #[cfg(test)]
 mod map_tests;
+#[cfg(test)]
+mod runs_tests;
 #[cfg(test)]
 mod tests;

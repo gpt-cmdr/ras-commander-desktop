@@ -15,7 +15,9 @@ HEC-RAS project, inspect its plans, run them with the Rust engine, and look at t
   or is done.
 - **Comparison**: when a run ends, its maximum water surfaces are compared with the HEC-RAS results of
   the same plan. **Matches** means no cross section or cell differs by more than 0.01 ft (0.003 m);
-  otherwise the list shows the largest difference. Flows and hydrographs are not compared.
+  otherwise the list shows the largest difference. Flows and hydrographs are not compared, and neither
+  are results on another mesh or other cross sections; the plan's details say so. A run made before the
+  plan was edited is marked **Edited since run**.
 - **Plan**: how the selected plan stands, its simulation window, files and intervals, and whether text
   files were edited after HEC-RAS last computed it.
 - **Solvers**: the engine's own answer for this plan from each of its solvers: runs, or what blocks it.

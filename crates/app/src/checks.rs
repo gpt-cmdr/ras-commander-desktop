@@ -183,7 +183,8 @@ impl App {
         answers.any(|(_, a)| a.as_ref().is_ok_and(Assessment::one_solver_only))
     }
 
-    /// A run with the version and permissions of `key`, which are the ones that were looked at.
+    /// A run with the input, version and permissions of `key`, which are the ones that were looked
+    /// at. `None` when the plan has another input by now.
     pub(super) fn request(
         &self,
         plan: usize,
@@ -199,6 +200,9 @@ impl App {
         else {
             return None;
         };
+        if *path != key.input {
+            return None;
+        }
         let about = self.description()?;
         Some(Request {
             engine: self.engine.clone()?,

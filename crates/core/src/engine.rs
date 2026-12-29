@@ -647,6 +647,9 @@ pub struct Record {
     pub plan: String,
     pub engine: PathBuf,
     pub input: PathBuf,
+    /// When `input` was written, as this run read it: milliseconds since 1970.
+    #[serde(default)]
+    pub input_written_ms: Option<u64>,
     pub arguments: Vec<String>,
     pub started_unix: u64,
     pub wall_seconds: f64,
@@ -715,6 +718,13 @@ impl Record {
 }
 
 const SCHEMA: &str = "ras-fast-gui-run/v1";
+
+/// When a file was last written, in milliseconds since 1970.
+pub fn written_ms(file: &Path) -> Option<u64> {
+    let time = std::fs::metadata(file).ok()?.modified().ok()?;
+    let ms = time.duration_since(UNIX_EPOCH).ok()?.as_millis();
+    u64::try_from(ms).ok()
+}
 
 /// A new folder for one run: never an existing one, so no earlier result is replaced.
 fn new_folder(req: &Request, unix: u64) -> Result<PathBuf, String> {
@@ -854,6 +864,7 @@ pub fn run(
     let unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    let input_written_ms = written_ms(&req.input);
     let folder = new_folder(req, unix)?;
     let output = folder.join(output_name(&req.input));
     let partial = folder.join(PARTIAL);
@@ -968,6 +979,7 @@ pub fn run(
         plan: req.plan.clone(),
         engine: req.engine.exe.clone(),
         input: req.input.clone(),
+        input_written_ms,
         arguments,
         started_unix: unix,
         wall_seconds: started.elapsed().as_secs_f64(),
@@ -1096,6 +1108,7 @@ mod tests {
             plan: String::new(),
             engine: PathBuf::new(),
             input: PathBuf::new(),
+            input_written_ms: None,
             arguments: ["solve", "x", "--solver", "gpu-amg"].map(Into::into).into(),
             started_unix: 0,
             wall_seconds: 0.0,

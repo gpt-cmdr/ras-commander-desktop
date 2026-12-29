@@ -1,0 +1,225 @@
+//! Runs, their results and the plans they belong to.
+
+use super::tests::*;
+use super::*;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use ras_gui_core::layers::Layers;
+use ras_gui_core::mapper::Mapper;
+use serde_json::json;
+use std::sync::mpsc::Sender;
+
+/// Writes an earlier run of a plan, whose input was written at `read`, and returns its results.
+fn earlier(prj: &Path, plan: &str, name: &str, status: &str, read: u64) -> PathBuf {
+    let dir = prj.parent().unwrap();
+    let folder = dir.join("fast-unsteady-runs").join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let results = folder.join(format!("M.{plan}.hdf"));
+    std::fs::write(&results, "results").unwrap();
+    let record = json!({
+        "schema": "ras-fast-gui-run/v1", "plan": plan, "engine": "engine",
+        "input": dir.join(format!("M.{plan}.tmp.hdf")), "input_written_ms": read,
+        "output": (status == "written").then_some(&results), "status": status,
+        "message": "It was refused.", "arguments": ["--solver", "faer"], "started_unix": 1,
+        "wall_seconds": 1.0, "report": {}
+    });
+    std::fs::write(folder.join("run.json"), record.to_string()).unwrap();
+    results
+}
+
+/// When a plan's input was written.
+fn input_of(prj: &Path, plan: &str) -> u64 {
+    engine::written_ms(&prj.with_file_name(format!("M.{plan}.tmp.hdf"))).unwrap()
+}
+
+type Drawn = Result<Prepared, String>;
+
+/// Stands in for the reading of the file that the map is about to show.
+fn hold_map(app: &mut App) -> Sender<Drawn> {
+    let (send, receive) = channel();
+    app.map_job.as_mut().expect("nothing is read for the map").1 = Job::Working(receive);
+    send
+}
+
+fn drawn(app: &App) -> Drawn {
+    let layers = Layers {
+        layers: vec![line_layer("Cross sections", &[[0.0, 0.0], [100.0, 50.0]])],
+        ..Layers::default()
+    };
+    map::make(layers, Mapper::default(), app.map.wish("", "ft"))
+}
+
+fn reading(app: &App) -> &Path {
+    &app.map_job.as_ref().unwrap().0
+}
+
+fn choose(h: &mut Harness<'static, App>, plan: usize) {
+    let ctx = h.ctx.clone();
+    h.state_mut().select(plan, &ctx);
+}
+
+#[test]
+fn the_map_and_the_results_say_whose_they_are() {
+    let _window = one_window();
+    let (prj, _) = small_project("whose");
+    let of_p01 = earlier(&prj, "p01", "p01-faer", "written", input_of(&prj, "p01"));
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.state_mut().error = None;
+    h.state_mut().below = Some(Tab::Runs);
+    h.run_steps(3);
+    assert_eq!(h.state().plan().unwrap().number, "p02");
+
+    // The run is of another plan than the selected one, which is selected with it.
+    press(&mut h, "Show on map");
+    assert_eq!(h.state().plan().unwrap().number, "p01");
+    assert_eq!(reading(h.state()), of_p01);
+    let send = hold_map(h.state_mut());
+    send.send(drawn(h.state())).unwrap();
+    wait_for_map(&mut h);
+    h.get_by_label("Small storm: p01-faer");
+    press(&mut h, "View results");
+    h.run_steps(3);
+    assert_eq!(h.get_all_by_label("Small storm: p01-faer").count(), 2);
+    picture(&mut h, "a run on the map");
+
+    // Until the next plan is read, the map is still that of the plan before, and says so.
+    choose(&mut h, 2);
+    let send = hold_map(h.state_mut());
+    h.run_steps(3);
+    assert!(h.state().viewed.is_none());
+    assert!(h.state().of_another_plan(&of_p01));
+    h.get_by_label("Small storm: p01-faer");
+    picture(&mut h, "the map before is veiled");
+    // What the first of two quick changes reads never arrives.
+    choose(&mut h, 1);
+    assert!(send.send(drawn(h.state())).is_err());
+
+    // A plan that cannot be drawn does not keep the map of the one before.
+    let send = hold_map(h.state_mut());
+    send.send(Err("No layers.".into())).unwrap_or_default();
+    h.run_steps(3);
+    assert_eq!(h.state().map.shown, None);
+    h.get_by_label("This plan could not be drawn: No layers.");
+    assert_eq!(h.state().error.as_deref(), Some("No layers."));
+    // That is about this plan only.
+    choose(&mut h, 3);
+    h.run_steps(3);
+    assert_eq!(h.state().error, None);
+    h.get_by_label("This plan has no HDF to draw yet.");
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn an_agent_gets_the_map_it_asked_for_or_none() {
+    let _window = one_window();
+    let (prj, _) = small_project("agentmap");
+    let of_p01 = earlier(&prj, "p01", "p01-faer", "written", input_of(&prj, "p01"));
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    open(&mut app, &prj);
+    app.set_agent_access(true, &egui::Context::default());
+    let mut h = harness(app);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    let run = r#"{"run":"p01-faer"}"#;
+    let mut done = false;
+    let answer = call_while(&mut h, "view_map", run, |h| {
+        if !done && h.state().map_job.is_some() {
+            done = true;
+            assert_eq!(h.state().plan().unwrap().number, "p01");
+            assert_eq!(reading(h.state()), of_p01);
+            let send = hold_map(h.state_mut());
+            send.send(drawn(h.state())).unwrap();
+        }
+    });
+    let (text, error) = said(&answer);
+    let shown: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(!error, "{text}");
+    assert_eq!(
+        (&shown["plan"], &shown["is"]),
+        (&json!("p01"), &json!("p01-faer"))
+    );
+
+    // The user goes to a plan with nothing to draw before the map is there.
+    let mut done = false;
+    let answer = call_while(&mut h, "view_map", run, |h| {
+        if !done && h.state().map_job.is_some() {
+            done = true;
+            choose(h, 3);
+        }
+    });
+    let (text, error) = said(&answer);
+    assert!(error && text.contains("something else"), "{text}");
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_run_of_an_earlier_input_is_not_the_answer_for_the_present_one() {
+    let _window = one_window();
+    let (prj, _) = small_project("ages");
+    let hour = 3_600_000;
+    // Before the plan was edited, after that but of other files, and a refusal of other files.
+    earlier(&prj, "p01", "p01-faer", "written", 1);
+    let later = input_of(&prj, "p02") + hour;
+    let of_p02 = earlier(&prj, "p02", "p02-faer", "written", later);
+    earlier(&prj, "p03", "p03-faer", "refused", 1);
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.state_mut().error = None;
+    h.state_mut().below = Some(Tab::Runs);
+    h.run_steps(3);
+    let row = |h: &Harness<'static, App>, title: &str, word: &str| {
+        let rows = h.query_all_by_label_contains(title);
+        let texts: Vec<_> = rows.filter_map(|r| r.accesskit_node().label()).collect();
+        assert!(texts.iter().any(|t| t.ends_with(word)), "{texts:?}");
+    };
+    row(&h, "Small storm", "Edited since run");
+    row(&h, "Large storm", "Done");
+    row(&h, "Large storm after", "Ready");
+    let edited = "The plan was edited after this run";
+    assert_eq!(
+        h.query_all_by_label_contains(edited).count(),
+        2,
+        "p01 and p03"
+    );
+    assert!(
+        h.query_all_by_label_contains("made again after this run")
+            .count()
+            > 1
+    );
+    picture(&mut h, "earlier runs");
+
+    // Results that could not be compared are no plain success.
+    let why = "2D flow area A has 9 cells in one and 8 in the other";
+    let job = Job::Ready(Err(why.to_owned()));
+    h.state_mut().compared.insert(of_p02, job);
+    h.run_steps(3);
+    row(&h, "Large storm", "Done, not compared");
+    assert!(h.query_by_label_contains(why).is_some());
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_run_reads_the_input_that_was_looked_at() {
+    let _window = one_window();
+    let (prj, engine) = small_project("lookedat");
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    let app = h.state_mut();
+    let mut key = app.key().unwrap();
+    assert!(app.request(app.selected, app.solver, 1, &key).is_some());
+    key.input = prj.with_file_name("M.p02.earlier.hdf");
+    assert!(app.request(app.selected, app.solver, 1, &key).is_none());
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
