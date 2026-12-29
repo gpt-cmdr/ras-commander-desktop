@@ -5,6 +5,7 @@ use super::{App, Input, InputKind, Job, bad, good, path_label, primary, warn};
 use eframe::egui::{self, Atom, AtomExt as _, Color32, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
 use ras_gui_core::engine::{Progress, Record, Request, Running, Solver, Status, Version};
+use ras_gui_core::native::Task;
 use ras_gui_core::project::{Age, PlanRow};
 use ras_gui_core::results::{self, Difference};
 use std::path::{Path, PathBuf};
@@ -318,12 +319,18 @@ impl App {
             return state("Waiting", quiet, "It starts when another run ends.".into());
         }
         match self.make.stage(&p.number) {
-            Some(true) => return state("In HEC-RAS", ui.visuals().hyperlink_color, String::new()),
-            Some(false) => return state("Waiting", quiet, "HEC-RAS does another first.".into()),
+            Some(true) => {
+                let word = match self.make.work.as_ref().map(|w| w.task) {
+                    Some(Task::Compute) => "In HEC-RAS",
+                    _ => "Preparing",
+                };
+                return state(word, ui.visuals().hyperlink_color, String::new());
+            }
+            Some(false) => return state("Waiting", quiet, "Another plan goes first.".into()),
             None => {}
         }
         if let Some(why) = self.make.failed.get(&p.number) {
-            return state("HEC-RAS failed", bad(ui), why.clone());
+            return state("Failed", bad(ui), why.clone());
         }
         let latest = self.latest(&p.number);
         // Why an earlier input was refused or failed does not hold for the present one.
@@ -604,7 +611,7 @@ impl App {
             let choices = Solver::ALL.map(|s| (s, self.unfit(s, plans.iter().copied())));
             let native = match self.tools(ctx) {
                 None => Some("Looking for HEC-RAS".into()),
-                Some(tools) => tools.problem(),
+                Some(tools) => tools.problem(Task::Compute),
             };
             let shown = if self.hec_ras {
                 HEC_RAS
@@ -827,7 +834,7 @@ impl App {
             }
             return match self.tools(ctx) {
                 None => Some("Looking for HEC-RAS".into()),
-                Some(tools) => tools.problem(),
+                Some(tools) => tools.problem(Task::Compute),
             };
         }
         if self.description().is_none() {

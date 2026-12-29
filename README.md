@@ -32,7 +32,8 @@ HEC-RAS project, inspect its plans, run them with the Rust engine, and look at t
 - **HEC-RAS as the solver**: HEC-RAS is the last entry in the list of solvers. The list beside it then
   has the installed versions, with the one the plans were authored in, or the nearest to it, picked. It
   also runs plans the engine has no input for.
-- **Create them**: a plan without the files the engine reads can have HEC-RAS make them.
+- **Create them**: makes the files the engine reads for a plan that lacks them, with the Rust pre-compute
+  program or HEC-RAS. It first says which files the plan names are not there.
 - **Runs**: every run so far with the solver that actually ran, its time and its log. **Run with all
   solvers** runs one plan with each solver that accepts it, one after another.
 - **Results**: highest maximum water surface per 2D flow area and for the cross sections, the run
@@ -91,12 +92,12 @@ under `prepared`. The project's own file is not touched.
 
 ## HEC-RAS
 
-**Create them** and running plans in HEC-RAS need Windows, HEC-RAS and Python with
-[RAS Commander](https://github.com/gpt-cmdr/ras-commander) (`pip install ras-commander`; set
-`RAS_COMMANDER_PYTHON` when `python` is not the one that has it). HEC-RAS works on a temporary copy
+When `fast-precompute` is beside this program, **Create them** tries it first. It needs neither HEC-RAS
+nor Python, and takes only the plans it is qualified for. Other plans, and running plans in HEC-RAS, need Windows, HEC-RAS
+and Python with [RAS Commander](https://github.com/gpt-cmdr/ras-commander) (`pip install ras-commander`;
+set `RAS_COMMANDER_PYTHON` when `python` is not the one that has it). HEC-RAS works on a temporary copy
 beside the project's folder, so that relative paths still hold; the copy leaves out earlier results and
-is removed at the end. What HEC-RAS makes is kept in `fast-unsteady-runs/hec-ras/`. When
-`fast-precompute` is beside this program, it is tried first; it accepts only the plans it is qualified for.
+is removed at the end. What either makes is kept in `fast-unsteady-runs/hec-ras/`.
 
 HEC-RAS can stop at a message box of its own, for example about an old option in a plan. It waits for an
 answer there.
@@ -104,7 +105,7 @@ answer there.
 ## Limits
 
 - The engine needs a plan HDF (`.p##.tmp.hdf` or a completed `.p##.hdf`) and the `.b##` and `.x##`
-  files beside it. **Create them** has HEC-RAS make them. This program does not edit plans.
+  files beside it. **Create them** makes them. This program does not edit plans.
 - Which plans run is up to the engine; its `docs/known-gaps.md` lists what it refuses.
 - The engine often cannot read files that HEC-RAS 6.3 and earlier wrote. When it cannot, the program
   offers to have a newer HEC-RAS prepare the plan again. The old files, with their results, stay.

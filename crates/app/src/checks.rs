@@ -2,6 +2,7 @@
 
 use super::*;
 use ras_gui_core::engine::Feature;
+use ras_gui_core::native::Task;
 use ras_gui_core::project::Companions;
 use ras_gui_core::refusals;
 use ras_gui_core::turns;
@@ -444,7 +445,7 @@ impl App {
     /// Offers what can run the selected plan when the chosen solver cannot.
     fn other_ways(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let able = self.able().first().copied();
-        let hec_ras = self.tools(ctx).map(|t| t.problem());
+        let hec_ras = self.tools(ctx).map(|t| t.problem(Task::Compute));
         ui.horizontal_wrapped(|ui| match (able, hec_ras) {
             (Some(solver), _) => {
                 ui.label(format!("{} can run it.", solver.flag()));
@@ -459,6 +460,9 @@ impl App {
             }
             (None, Some(Some(why))) => {
                 ui.label(format!("Only HEC-RAS can run it. {why}."));
+                if ui.button("Look for HEC-RAS again").clicked() {
+                    self.make.look_again();
+                }
             }
             _ => {}
         });

@@ -136,7 +136,7 @@ impl App {
             } else {
                 ui.label("This plan has no HDF to draw yet.");
                 if let Some(p) = self.plan().filter(|p| make::lacks_files(p)).cloned() {
-                    ui.label("HEC-RAS can create the files that hold its geometry and inputs.");
+                    ui.label("The files that hold its geometry and inputs are not there yet.");
                     self.make_box(ui, &p, ctx);
                 }
             }

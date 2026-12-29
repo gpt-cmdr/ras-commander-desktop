@@ -6,7 +6,7 @@
 //! the copy is removed. The project's own files stay as they are.
 
 use serde_json::Value;
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -42,8 +42,17 @@ pub struct Release {
 pub struct Tools {
     /// Oldest first.
     pub releases: Vec<Release>,
-    /// The Python that has RAS Commander, or why there is none.
+    /// The Python that has RAS Commander.
     pub python: Option<PathBuf>,
+    /// The Rust pre-compute program beside this one.
+    pub precompute: Option<PathBuf>,
+}
+
+/// An installed HEC-RAS and the Python that runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HecRas {
+    pub release: Release,
+    pub python: PathBuf,
 }
 
 impl Tools {
@@ -53,21 +62,32 @@ impl Tools {
         let releases = installed(roots.map(|p| PathBuf::from(p).join("HEC").join("HEC-RAS")));
         // Without HEC-RAS there is nothing for it to run.
         let python = (!releases.is_empty()).then(python).flatten();
-        Self { releases, python }
+        Self {
+            releases,
+            python,
+            precompute: precompute(),
+        }
     }
 
-    /// What is missing, in words.
-    pub fn problem(&self) -> Option<String> {
-        if self.releases.is_empty() {
-            Some("HEC-RAS is not installed on this computer".into())
-        } else if self.python.is_none() {
-            Some(format!(
-                "Python with RAS Commander was not found. Install Python, run \"pip install \
-                 ras-commander\", or set {PYTHON_ENV} to the python.exe that has it"
-            ))
-        } else {
-            None
-        }
+    /// The HEC-RAS nearest to this name, or what is missing, in words.
+    pub fn hec_ras(&self, name: &str) -> Result<HecRas, String> {
+        let release = self.nearest(name).cloned();
+        Ok(HecRas {
+            release: release.ok_or("HEC-RAS is not installed on this computer")?,
+            python: self.python.clone().ok_or_else(|| {
+                format!(
+                    "HEC-RAS is here, but the Python with RAS Commander that runs it is not. Install \
+                     Python and run \"pip install ras-commander\". If it is in a place of its own, \
+                     set {PYTHON_ENV} to its python.exe and start this program again"
+                )
+            })?,
+        })
+    }
+
+    /// What is missing for a task, in words.
+    pub fn problem(&self, task: Task) -> Option<String> {
+        let rust = task == Task::Prepare && self.precompute.is_some();
+        self.hec_ras("").err().filter(|_| !rust)
     }
 
     /// The release of this name, or the nearest later one, or the latest.
@@ -108,8 +128,20 @@ fn installed(roots: impl IntoIterator<Item = PathBuf>) -> Vec<Release> {
 fn python() -> Option<PathBuf> {
     let named = std::env::var_os(PYTHON_ENV).map(PathBuf::from);
     let usual = ["python", "python3"].map(PathBuf::from);
-    named.into_iter().chain(usual).find(|p| {
+    // The PATH this program was started with does not know a Python installed since.
+    let places = [
+        ("LOCALAPPDATA", r"Programs\Python"),
+        ("LOCALAPPDATA", "Python"),
+        ("ProgramFiles", ""),
+    ];
+    let places = places
+        .into_iter()
+        .filter_map(|(root, folder)| Some(PathBuf::from(std::env::var_os(root)?).join(folder)));
+    let all = named.into_iter().chain(usual).chain(pythons(places));
+    all.into_iter().find(|p| {
         let mut c = quiet(p);
+        // Without a Python, the `python` of the Python install manager would install one now.
+        c.env("PYTHON_MANAGER_AUTOMATIC_INSTALL", "false");
         c.args([
             "-c",
             "import importlib.util as u, sys; sys.exit(u.find_spec('ras_commander') is None)",
@@ -118,6 +150,13 @@ fn python() -> Option<PathBuf> {
         c.stdout(Stdio::null()).stderr(Stdio::null());
         c.status().is_ok_and(|s| s.success())
     })
+}
+
+/// Every `python.exe` one folder below these.
+fn pythons(places: impl Iterator<Item = PathBuf>) -> impl Iterator<Item = PathBuf> {
+    let folders = places.filter_map(|p| std::fs::read_dir(p).ok()).flatten();
+    let found = folders.flatten().map(|e| e.path().join("python.exe"));
+    found.filter(|p| p.is_file())
 }
 
 fn quiet(program: &Path) -> Command {
@@ -132,8 +171,7 @@ fn quiet(program: &Path) -> Command {
     c
 }
 
-/// The Rust pre-compute engine beside this program.
-pub fn precompute() -> Option<PathBuf> {
+fn precompute() -> Option<PathBuf> {
     let name = format!("fast-precompute{}", std::env::consts::EXE_SUFFIX);
     let beside = std::env::current_exe().ok()?.parent()?.join(name);
     beside.is_file().then_some(beside)
@@ -148,8 +186,9 @@ pub struct Order {
     /// The plan files, such as `Model.p02`.
     pub plans: Vec<PathBuf>,
     pub task: Task,
-    pub release: Release,
-    pub python: Option<PathBuf>,
+    /// What does it, or what is missing for that.
+    pub hec_ras: Result<HecRas, String>,
+    /// Tried before HEC-RAS when plans are to be prepared.
     pub precompute: Option<PathBuf>,
 }
 
@@ -224,31 +263,41 @@ const STOPPED: &str = "stopped";
 fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(), String> {
     std::fs::create_dir_all(made_dir(&order.runs_dir))
         .map_err(|e| format!("could not create {}: {e}", order.runs_dir.display()))?;
-    let mut left = Vec::new();
-    for plan in &order.plans {
-        if order.task == Task::Prepare
-            && let Some(exe) = &order.precompute
-        {
-            say(Said::Doing("Trying the Rust pre-compute engine".into()));
-            if with_rust(exe, plan, &order.runs_dir, cancel)? {
-                say(Said::Ended(plan_number(plan), None));
-                continue;
-            }
-        }
-        left.push(plan);
-    }
-    if left.is_empty() {
-        return Ok(());
-    }
-    let python = order.python.as_ref();
-    let python = python.ok_or("Python with RAS Commander was not found")?;
     let folder = order.project.parent().ok_or("the project has no folder")?;
     let beside = folder
         .parent()
         .ok_or("the project's folder has no parent")?;
     let stem = order.project.file_stem().unwrap_or_default();
-    let name = format!(".hec-ras-copy-of-{}", stem.to_string_lossy());
-    let copy = Temporary::new(beside, &name)?;
+    let stem = stem.to_string_lossy();
+    let mut left = Vec::new();
+    for plan in &order.plans {
+        if order.task == Task::Prepare
+            && let Some(exe) = &order.precompute
+        {
+            say(Said::Doing("Trying the Rust pre-compute program".into()));
+            // It does not write into the project's folder.
+            let out = Temporary::new(beside, &format!(".pre-compute-of-{stem}"))?;
+            let declined = with_rust(exe, plan, &out.0.join("files"), order, cancel)?;
+            match (declined, &order.hec_ras) {
+                (None, _) => say(Said::Ended(plan_number(plan), None)),
+                (Some(_), Ok(_)) => left.push(plan),
+                (Some(why), Err(missing)) => {
+                    let why = format!(
+                        "The Rust pre-compute program cannot prepare this plan, so it needs HEC-RAS. \
+                         {missing}.\nThe pre-compute program says: {why}"
+                    );
+                    say(Said::Ended(plan_number(plan), Some(why)));
+                }
+            }
+        } else {
+            left.push(plan);
+        }
+    }
+    if left.is_empty() {
+        return Ok(());
+    }
+    let HecRas { release, python } = order.hec_ras.as_ref().map_err(Clone::clone)?;
+    let copy = Temporary::new(beside, &format!(".hec-ras-copy-of-{stem}"))?;
     copy_project(order, folder, &copy.0, cancel, say)?;
 
     let script = Temporary::new(&std::env::temp_dir(), "ras-gui-native")?;
@@ -260,7 +309,7 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
     // The script works in another folder.
     let project = copy.0.join(order.project.file_name().unwrap_or_default());
     command.arg(std::path::absolute(&project).unwrap_or(project));
-    command.arg(&order.release.exe);
+    command.arg(&release.exe);
     command.arg(match order.task {
         Task::Prepare => "prepare",
         Task::Compute => "compute",
@@ -271,43 +320,66 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
     let child = command
         .spawn()
         .map_err(|e| format!("could not start {}: {e}", python.display()))?;
-    follow(child, &left, &copy.0, order, cancel, say)
+    follow(child, &left, &copy.0, order, &release.name, cancel, say)
 }
 
-/// Whether the Rust pre-compute engine made the plan's files. Being stopped is an error, so that
-/// HEC-RAS is not tried next.
+/// Has the Rust pre-compute program make the plan's files, and says why it did not. Being stopped is
+/// an error, so that HEC-RAS is not tried next.
 fn with_rust(
     exe: &Path,
     plan: &Path,
-    runs_dir: &Path,
+    out: &Path,
+    order: &Order,
     cancel: &AtomicBool,
-) -> Result<bool, String> {
-    let out = new_name(runs_dir, plan);
+) -> Result<Option<String>, String> {
     let mut c = quiet(exe);
-    c.arg("build").arg(plan).arg("--out").arg(&out);
-    c.stdout(Stdio::null()).stderr(Stdio::null());
-    let Ok(mut child) = c.spawn() else {
-        return Ok(false);
+    c.arg("build").arg(plan).arg("--out").arg(out);
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match c.spawn() {
+        Ok(child) => child,
+        Err(e) => return Ok(Some(format!("it did not start: {e}"))),
     };
-    let ended = loop {
+    let report = read_to_end(child.stdout.take());
+    let error = read_to_end(child.stderr.take());
+    loop {
         if cancel.load(Ordering::Relaxed) {
             stop(&mut child);
-            break Err(STOPPED.into());
+            return Err(STOPPED.into());
         }
         match child.try_wait() {
-            Ok(Some(status)) => break Ok(status.success()),
+            Ok(Some(status)) if status.success() => return Ok(keep(out, plan, order).err()),
+            Ok(Some(status)) => {
+                let error = error.join().unwrap_or_default();
+                let error = error.lines().next().map(str::to_owned);
+                let why = declined(&report.join().unwrap_or_default()).or(error);
+                return Ok(Some(why.unwrap_or(status.to_string())));
+            }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(_) => {
+            Err(e) => {
                 stop(&mut child);
-                break Ok(false);
+                return Ok(Some(format!("lost track of it: {e}")));
             }
         }
-    };
-    if ended != Ok(true) && out.exists() {
-        // Half a set of files would be taken for a whole one.
-        drop(Temporary(out));
     }
-    ended
+}
+
+/// Why the pre-compute program does not take a plan, from its report.
+fn declined(report: &str) -> Option<String> {
+    let report: Value = serde_json::from_str(report).ok()?;
+    let features = report["features"].as_array()?.iter();
+    let why: Vec<&str> = features.filter_map(|f| f["detail"].as_str()).collect();
+    (!why.is_empty()).then(|| why.join("; "))
+}
+
+/// Reads all a program says on a thread of its own, so the program never waits for a reader.
+fn read_to_end(from: Option<impl Read + Send + 'static>) -> JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut from) = from {
+            let _ = from.read_to_end(&mut bytes);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
 }
 
 /// A folder for what is made for a plan, not there yet.
@@ -315,7 +387,8 @@ fn new_name(runs_dir: &Path, plan: &Path) -> PathBuf {
     let name = plan.file_name().unwrap_or_default().to_string_lossy();
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     let ms = since.map_or(0, |d| d.as_millis());
-    made_dir(runs_dir).join(format!("{name}-{ms}"))
+    let mut names = (ms..).map(|ms| made_dir(runs_dir).join(format!("{name}-{ms}")));
+    names.find(|p| !p.exists()).unwrap_or_default()
 }
 
 /// Reads what the script says, and stops it and HEC-RAS when asked to.
@@ -324,6 +397,7 @@ fn follow(
     plans: &[&PathBuf],
     copy: &Path,
     order: &Order,
+    release: &str,
     cancel: &AtomicBool,
     say: &dyn Fn(Said),
 ) -> Result<(), String> {
@@ -335,14 +409,7 @@ fn follow(
             }
         });
     }
-    let stderr = child.stderr.take();
-    let log = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut s) = stderr {
-            let _ = s.read_to_end(&mut bytes);
-        }
-        String::from_utf8_lossy(&bytes).into_owned()
-    });
+    let log = read_to_end(child.stderr.take());
     let mut ended = 0;
     let mut hear = |line: String| {
         let said = line.strip_prefix(MARK);
@@ -354,7 +421,6 @@ fn follow(
                 Task::Prepare => "preparing",
                 Task::Compute => "computing",
             };
-            let release = &order.release.name;
             say(Said::Doing(format!("HEC-RAS {release} is {doing} p{n}")));
         }
         if let Some(n) = said["ended"].as_str() {
@@ -450,7 +516,7 @@ fn keep(copy: &Path, plan: &Path, order: &Order) -> Result<(), String> {
             .unwrap_or_default(),
     );
     if !hdf.is_file() {
-        return Err(with_messages("HEC-RAS wrote no plan HDF", copy, plan));
+        return Err(with_messages("No plan HDF was written", copy, plan));
     }
     let to = new_name(&order.runs_dir, plan);
     let failed = |e: std::io::Error| format!("could not keep the files in {}: {e}", to.display());
@@ -470,8 +536,9 @@ fn geometry_number(plan: &Path) -> Option<String> {
     let bytes = std::fs::read(plan).ok()?;
     let text = String::from_utf8_lossy(&bytes);
     let mut lines = text.lines();
-    let name = lines.find_map(|l| l.strip_prefix("Geom File=g"))?;
-    Some(name.trim().to_owned())
+    let name = lines.find_map(|l| l.strip_prefix("Geom File="))?;
+    let number = name.trim().strip_prefix(['g', 'G'])?;
+    Some(number.to_owned())
 }
 
 /// The project's files, without earlier results the plans do not name.
@@ -570,7 +637,6 @@ pub struct Work {
     /// The plans by number (`p02`) that have not ended yet.
     pub left: Vec<String>,
     pub task: Task,
-    pub release: String,
 }
 
 impl Work {
@@ -579,7 +645,7 @@ impl Work {
         let (said_tx, said) = channel();
         let (done_tx, done) = channel();
         let left = order.plans.iter().map(|p| plan_number(p)).collect();
-        let (task, release) = (order.task, order.release.name.clone());
+        let task = order.task;
         let flag = cancel.clone();
         let thread = std::thread::spawn(move || {
             let result = carry_out(&order, &flag, &|s| {
@@ -597,7 +663,6 @@ impl Work {
             started: Instant::now(),
             left,
             task,
-            release,
         }
     }
 
@@ -648,14 +713,35 @@ mod tests {
         releases.sort_by_key(|r| number(&r.name));
         let tools = Tools {
             releases,
-            python: None,
+            ..Tools::default()
         };
         let nearest = |name| tools.nearest(name).unwrap().name.as_str();
         assert_eq!(nearest("6.4.1"), "6.4.1");
         assert_eq!(nearest("6.5"), "6.6");
         assert_eq!(nearest("6.7"), "7.0.2");
         assert_eq!(nearest("7.1"), "7.0.2");
-        assert!(tools.problem().unwrap().contains("Python"));
+        let problem = |tools: &Tools, task| tools.problem(task).unwrap_or_default();
+        assert!(problem(&tools, Task::Compute).contains("Python"));
+        assert!(problem(&tools, Task::Prepare).contains("Python"));
+        // The Rust program can prepare plans, and not compute them in HEC-RAS.
+        let rust = Tools {
+            precompute: Some(PathBuf::new()),
+            ..Tools::default()
+        };
+        assert_eq!(rust.problem(Task::Prepare), None);
+        assert!(problem(&rust, Task::Compute).contains("not installed"));
+    }
+
+    #[test]
+    fn a_python_installed_since_is_found() {
+        let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-python").unwrap();
+        for folder in ["Python39", "Empty"] {
+            std::fs::create_dir(dir.0.join(folder)).unwrap();
+        }
+        let exe = dir.0.join("Python39").join("python.exe");
+        std::fs::write(&exe, "").unwrap();
+        let places = [dir.0.join("absent"), dir.0.clone()];
+        assert_eq!(pythons(places.into_iter()).collect::<Vec<_>>(), [exe]);
     }
 
     #[test]
@@ -684,7 +770,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         };
-        write("M.p02", "Geom File=g04\nFlow File=u01\n");
+        write("M.p02", "Geom File= G04 \nFlow File=u01\n");
         write("M.u01", "Prior WS Filename=M.p03.hdf\n");
         for name in [
             "M.p02.hdf",
@@ -703,11 +789,7 @@ mod tests {
             runs_dir: from.join("fast-unsteady-runs"),
             plans: vec![from.join("M.p02")],
             task: Task::Prepare,
-            release: Release {
-                name: "6.6".into(),
-                exe: PathBuf::new(),
-            },
-            python: None,
+            hec_ras: Err(String::new()),
             precompute: None,
         };
         copy_project(&order, &from, &to, &AtomicBool::new(false), &|_| ()).unwrap();
@@ -735,8 +817,14 @@ mod tests {
             assert!(found[0].with_file_name(name).is_file(), "{name}");
         }
         assert!(made(&order.runs_dir, &from.join("M.p03")).is_empty());
+        let names = [(); 2].map(|()| {
+            let name = new_name(&order.runs_dir, &order.plans[0]);
+            std::fs::create_dir(&name).unwrap();
+            name
+        });
+        assert_ne!(names[0], names[1], "made in the same moment");
         order.task = Task::Compute;
         let e = keep(&to, &order.plans[0], &order).unwrap_err();
-        assert!(e.contains("no plan HDF"), "{e}");
+        assert!(e.contains("No plan HDF"), "{e}");
     }
 }

@@ -21,6 +21,15 @@ const DESCRIBE: &str = r#"{"schema":"fast-unsteady-describe/v1","version":"9.9.9
 const OMITTED: &str =
     r#""omitted_outputs":{"entries":[{"output":"dss_file","reason":"no DSS file"}]}"#;
 
+/// Writes what HEC-RAS leaves for a plan, prepared or computed.
+fn made(folder: &std::path::Path, n: &str, prepared: bool) {
+    let write = |name: String, bytes: &[u8]| std::fs::write(folder.join(name), bytes).unwrap();
+    let pre_solve = if prepared { ".tmp" } else { "" };
+    write(format!("M.p{n}{pre_solve}.hdf"), &prepared::hdf(n, "ok"));
+    write(format!("M.b{n}"), prepared::boundary(n).as_bytes());
+    write("M.x02".into(), prepared::execution(n).as_bytes());
+}
+
 /// Stands in for Python with RAS Commander and HEC-RAS: writes what they write for a plan, except for
 /// plan 05, which fails, and plan 06, which never ends.
 fn hec_ras(args: &[String]) {
@@ -28,23 +37,40 @@ fn hec_ras(args: &[String]) {
         panic!("{args:?}")
     };
     let folder = std::path::Path::new(project).parent().unwrap();
-    let write = |name: String, bytes: &[u8]| std::fs::write(folder.join(name), bytes).unwrap();
     for n in plans {
         println!(r#"RAS-GUI {{"started": "{n}"}}"#);
         match n.as_str() {
             "05" => {
-                write(format!("M.p{n}.computeMsgs.txt"), b"No boundary at A\n");
+                let messages = folder.join(format!("M.p{n}.computeMsgs.txt"));
+                std::fs::write(messages, "No boundary at A\n").unwrap();
                 println!(r#"RAS-GUI {{"ended": "{n}", "error": "no files"}}"#);
                 continue;
             }
             "06" => std::thread::sleep(std::time::Duration::from_secs(60)),
             _ => {}
         }
-        let pre_solve = if task == "prepare" { ".tmp" } else { "" };
-        write(format!("M.p{n}{pre_solve}.hdf"), &prepared::hdf(n, "ok"));
-        write(format!("M.b{n}"), prepared::boundary(n).as_bytes());
-        write("M.x02".into(), prepared::execution(n).as_bytes());
+        made(folder, n, task == "prepare");
         println!(r#"RAS-GUI {{"ended": "{n}", "error": null}}"#);
+    }
+}
+
+/// Stands in for the Rust pre-compute program: makes a plan's files, except for plan 05, which it does
+/// not take, and plan 06, with which it never ends.
+fn pre_compute(plan: &str, out: &str) {
+    let (_, n) = plan.rsplit_once(".p").unwrap();
+    if n == "05" {
+        println!(r#"{{"verdict":"refused","features":[{{"key":"k","detail":"not qualified"}}]}}"#);
+        std::process::exit(3);
+    }
+    let (plan, out) = (std::path::Path::new(plan), std::path::Path::new(out));
+    if out.starts_with(plan.parent().unwrap()) {
+        eprintln!("--out must be outside the project directory");
+        std::process::exit(1);
+    }
+    std::fs::create_dir(out).unwrap();
+    made(out, n, true);
+    if n == "06" {
+        std::thread::sleep(std::time::Duration::from_secs(60));
     }
 }
 
@@ -54,14 +80,8 @@ fn main() {
     if args[0].ends_with("run.py") {
         return hec_ras(&args[1..]);
     }
-    // The Rust pre-compute engine, stopped halfway.
     if args[0] == "build" {
-        let out = std::path::Path::new(&args[3]);
-        std::fs::create_dir_all(out).unwrap();
-        let plan = std::path::Path::new(&args[1]).file_name().unwrap();
-        let half = format!("{}.tmp.hdf", plan.to_string_lossy());
-        std::fs::write(out.join(half), "half").unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(60));
+        return pre_compute(&args[1], &args[3]);
     }
     let exe = std::env::current_exe().unwrap();
     let name = exe.file_name().unwrap().to_string_lossy().into_owned();

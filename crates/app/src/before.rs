@@ -4,6 +4,7 @@ use super::checks::{old_files, refusal_list};
 use super::{App, Key, Look, bad, primary, warn};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Assessment, OptIn, Request, Solver};
+use ras_gui_core::native::Task;
 
 /// What the engine says of one run.
 #[derive(Clone)]
@@ -195,7 +196,7 @@ impl App {
 
     /// Asks what to do with plans that cannot simply be run.
     pub(super) fn before_question(&mut self, ctx: &egui::Context) {
-        let hec_ras = self.tools(ctx).map(|t| t.problem());
+        let hec_ras = self.tools(ctx).map(|t| t.problem(Task::Compute));
         let Some(before) = &mut self.before else {
             return;
         };

@@ -1,8 +1,8 @@
-//! Has HEC-RAS make the files a plan lacks, or compute a plan.
+//! Has the files a plan lacks made, or a plan computed in HEC-RAS.
 
-use super::{App, Input, Job, bad, primary};
+use super::{App, Input, Job, bad, primary, warn};
 use eframe::egui::{self, Ui};
-use ras_gui_core::native::{self, Order, Said, Task, Tools, Work};
+use ras_gui_core::native::{Order, Said, Task, Tools, Work};
 use ras_gui_core::project::{PlanRow, Project};
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
@@ -10,11 +10,11 @@ use std::time::Duration;
 /// How long HEC-RAS works before the window says what it may be waiting for.
 const LONG: Duration = Duration::from_secs(30);
 
-/// What HEC-RAS is asked to make, and how that went.
+/// What is asked to be made, and how that went.
 #[derive(Default)]
 pub(super) struct Make {
     pub tools: Option<Job<Tools>>,
-    work: Option<Work>,
+    pub work: Option<Work>,
     doing: String,
     orders: VecDeque<Order>,
     /// Why a plan's files could not be made, by plan number.
@@ -41,6 +41,12 @@ impl Make {
                 .any(|e| e.eq_ignore_ascii_case(plan))
                 .then_some(false)
         })
+    }
+
+    /// Has HEC-RAS and Python looked for again when something was missing.
+    pub fn look_again(&mut self) {
+        let lacks = |t: &Tools| t.problem(Task::Compute).is_some();
+        self.tools.take_if(|t| t.ready().is_some_and(lacks));
     }
 
     /// Ends the work, and HEC-RAS with it.
@@ -136,7 +142,7 @@ impl App {
             .on_hover_text(hint);
     }
 
-    /// What HEC-RAS is doing.
+    /// What is being made.
     pub(super) fn make_bar(&mut self, ui: &mut Ui) {
         let Some(work) = &self.make.work else {
             return;
@@ -149,13 +155,17 @@ impl App {
             .sum::<usize>();
         let left = work.left.len() + waiting;
         let seconds = work.started.elapsed().as_secs();
+        let (what, stop) = match work.task {
+            Task::Prepare => ("Preparing plans", "Stop preparing"),
+            Task::Compute => ("HEC-RAS is working", "Stop HEC-RAS"),
+        };
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.spinner();
-                ui.strong("HEC-RAS is working");
+                ui.strong(what);
                 ui.label(format!("{}:{:02}", seconds / 60, seconds % 60));
-                if ui.button("Stop HEC-RAS").clicked() {
+                if ui.button(stop).clicked() {
                     self.make.stop();
                 }
             });
@@ -179,20 +189,17 @@ impl App {
         // The plans of one version share a copy of the project.
         let mut orders: Vec<Order> = Vec::new();
         for (name, plan) in named {
-            let Some(release) = tools.nearest(&name).cloned() else {
-                return;
-            };
+            let hec_ras = tools.hec_ras(&name);
             self.make.failed.remove(&plan.number);
-            match orders.iter_mut().find(|o| o.release == release) {
+            match orders.iter_mut().find(|o| o.hec_ras == hec_ras) {
                 Some(o) => o.plans.push(plan.path.clone()),
                 None => orders.push(Order {
                     project: path.clone(),
                     runs_dir: runs_dir.clone(),
                     plans: vec![plan.path.clone()],
                     task,
-                    release,
-                    python: tools.python.clone(),
-                    precompute: native::precompute(),
+                    hec_ras,
+                    precompute: tools.precompute.clone(),
                 }),
             }
         }
@@ -285,12 +292,11 @@ impl App {
         }
     }
 
-    /// What HEC-RAS is doing with the selected plan, or why it could not do it. Whether it is busy
-    /// with it.
+    /// What is being made for the selected plan, or why it could not be. Whether it is being made.
     pub(super) fn made(&mut self, ui: &mut Ui, p: &PlanRow) -> bool {
         let Some(now) = self.make.stage(&p.number) else {
             if let Some(why) = self.make.failed.get(&p.number) {
-                ui.colored_label(bad(ui), format!("HEC-RAS could not do it: {why}"));
+                ui.colored_label(bad(ui), format!("It could not be done. {why}"));
             }
             return false;
         };
@@ -299,7 +305,7 @@ impl App {
             ui.label(if now {
                 self.make.doing.as_str()
             } else {
-                "Waiting for HEC-RAS to finish another plan"
+                "Waiting for another plan to be finished"
             });
         });
         let long = |w: &Work| w.started.elapsed() > LONG;
@@ -330,17 +336,28 @@ impl App {
             });
             return;
         };
-        let problem = tools.problem();
-        let release = tools.nearest(&name).map(|r| r.name.as_str());
+        let problem = tools.problem(Task::Prepare);
+        let hec_ras = tools.hec_ras(&name).ok().map(|h| h.release.name);
+        let missing = p.missing_files();
+        if !missing.is_empty() {
+            let text = format!(
+                "Files this plan names are not there: {}. Put them in place and press Reload. The plan \
+                 cannot be prepared without them.",
+                missing.join(", ")
+            );
+            ui.colored_label(warn(ui), text);
+        }
         ui.horizontal_wrapped(|ui| {
             let idle = self.opening.is_none();
             let idle = idle && self.make.stage(&p.number).is_none();
-            let text = if lacks_files(p) {
-                "Create them"
+            let button = if !missing.is_empty() {
+                egui::Button::new("Try it anyway")
+            } else if lacks_files(p) {
+                primary("Create them")
             } else {
-                "Prepare again"
+                primary("Prepare again")
             };
-            let button = ui.add_enabled(idle && problem.is_none(), primary(text));
+            let button = ui.add_enabled(idle && problem.is_none(), button);
             let button = match &problem {
                 Some(why) => button.on_disabled_hover_text(why),
                 None => button,
@@ -350,8 +367,18 @@ impl App {
                  kept with this program's runs. The project's own files and the results in them are \
                  not changed.",
             );
-            if let Some(release) = release {
-                ui.label(format!("with HEC-RAS {release}"));
+            const RUST: &str = "with the Rust pre-compute program";
+            match (&tools.precompute, &hec_ras) {
+                (Some(_), Some(name)) => {
+                    ui.label(format!("{RUST}, or HEC-RAS {name} if that cannot"));
+                }
+                (Some(_), None) => {
+                    ui.label(format!("{RUST}, which takes only some plans"));
+                }
+                (None, Some(name)) => {
+                    ui.label(format!("with HEC-RAS {name}"));
+                }
+                (None, None) => {}
             }
             if button.clicked() {
                 self.order(&[p], Task::Prepare, ctx);
@@ -360,26 +387,49 @@ impl App {
         if let Some(why) = &problem {
             ui.small(format!("{why}."));
         }
+        if hec_ras.is_none() {
+            let button = ui.button("Look for HEC-RAS again");
+            if button
+                .on_hover_text("After you installed HEC-RAS or Python")
+                .clicked()
+            {
+                self.make.look_again();
+            }
+        }
     }
 
     /// The offer to make the files of every plan that lacks them.
     pub(super) fn make_all(&mut self, ui: &mut Ui, plans: &[PlanRow], ctx: &egui::Context) {
         let lacking = plans.iter().filter(|p| lacks_files(p));
-        let lacking: Vec<&PlanRow> = lacking
-            .filter(|p| self.make.stage(&p.number).is_none())
-            .collect();
+        let lacking = lacking.filter(|p| self.make.stage(&p.number).is_none());
+        let (lacking, without): (Vec<&PlanRow>, Vec<&PlanRow>) =
+            lacking.partition(|p| p.missing_files().is_empty());
+        if lacking.len() + without.len() < 2 {
+            return;
+        }
+        if !without.is_empty() {
+            let numbers: Vec<&str> = without.iter().map(|p| p.number.as_str()).collect();
+            let text = match numbers.as_slice() {
+                [one] => format!("{one} names files that are not there. Select it to see them."),
+                _ => format!(
+                    "{} plans name files that are not there. Select one to see them.",
+                    numbers.len()
+                ),
+            };
+            ui.small(text).on_hover_text(numbers.join(", "));
+        }
         if lacking.len() < 2 {
             return;
         }
-        let Some(problem) = self.tools(ctx).map(Tools::problem) else {
+        let Some(problem) = self.tools(ctx).map(|t| t.problem(Task::Prepare)) else {
             return;
         };
         let text = format!("Create the files of {} plans", lacking.len());
         let idle = self.opening.is_none();
         let button = ui.add_enabled(idle && problem.is_none(), egui::Button::new(text));
         let button = button.on_hover_text(
-            "Has HEC-RAS prepare the plans that are not, one after the other, on a temporary copy \
-             of the project",
+            "Prepares the plans that are not, one after the other. HEC-RAS works on a temporary copy \
+             of the project.",
         );
         if button
             .on_disabled_hover_text(problem.unwrap_or_default())

@@ -1,4 +1,4 @@
-//! Has HEC-RAS prepare or compute plans: `native <project.prj> prepare|compute <release> <p01>...`.
+//! Prepares or computes plans as the window does: `native <project.prj> prepare|compute <release> <p01>...`.
 
 use ras_gui_core::native::{Order, Said, Task, Tools, Work};
 use ras_gui_core::project::Project;
@@ -11,9 +11,6 @@ fn main() -> Result<(), String> {
     };
     let project = Project::open(Path::new(project))?;
     let tools = Tools::find();
-    if let Some(problem) = tools.problem() {
-        return Err(problem);
-    }
     let chosen = project.plans.iter().filter(|p| plans.contains(&p.number));
     let order = Order {
         project: project.path.clone(),
@@ -24,9 +21,8 @@ fn main() -> Result<(), String> {
         } else {
             Task::Compute
         },
-        release: tools.nearest(release).cloned().ok_or("no HEC-RAS")?,
-        python: tools.python,
-        precompute: None,
+        hec_ras: tools.hec_ras(release),
+        precompute: tools.precompute,
     };
     let mut work = Work::start(order, || ());
     loop {

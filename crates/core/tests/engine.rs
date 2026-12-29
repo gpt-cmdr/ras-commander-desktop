@@ -4,7 +4,7 @@ use ras_gui_core::engine::{
     Assessment, Choice, Description, Engine, Event, OptIn, Record, Request, Running, Solver,
     Status, Version, history, run,
 };
-use ras_gui_core::native::{Order, Release, Task, Work, made};
+use ras_gui_core::native::{Order, Task, Work, made};
 use ras_gui_core::project::Companions;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -284,8 +284,17 @@ fn a_plan_can_be_run_as_a_named_hec_ras_version() {
 #[test]
 fn the_rust_pre_compute_engine_can_be_stopped() {
     let req = request("precompute", "ok");
-    let folder = req.input.parent().unwrap().to_owned();
-    let plan = folder.join("M.p03");
+    let beside = req.input.parent().unwrap().to_owned();
+    let folder = beside.join("model");
+    std::fs::create_dir(&folder).unwrap();
+    // Where the files are made, until all of them are there.
+    let half_made = || {
+        let all = std::fs::read_dir(&beside).unwrap().flatten();
+        let mut all = all.map(|e| e.path().join("files"));
+        all.any(|p| p.exists())
+    };
+    // The stand-in never ends with this one.
+    let plan = folder.join("M.p06");
     std::fs::write(&plan, "Plan Title=Storm\nGeom File=g01\n").unwrap();
     let work = Work::start(
         Order {
@@ -293,18 +302,14 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
             runs_dir: req.runs_dir.clone(),
             plans: vec![plan.clone()],
             task: Task::Prepare,
-            release: Release {
-                name: "6.6".into(),
-                exe: PathBuf::new(),
-            },
             // HEC-RAS is not tried after a stop. That would be another error.
-            python: None,
+            hec_ras: Err("not here".into()),
             precompute: Some(fake()),
         },
         || (),
     );
     let start = Instant::now();
-    while made(&req.runs_dir, &plan).is_empty() {
+    while !half_made() {
         assert!(start.elapsed() < Duration::from_secs(20), "it never began");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -317,6 +322,5 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(end, Ok(()));
-    let left = made(&req.runs_dir, &plan);
-    assert!(left.is_empty(), "half-made files stayed: {left:?}");
+    assert!(!half_made() && made(&req.runs_dir, &plan).is_empty());
 }

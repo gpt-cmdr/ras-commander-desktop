@@ -249,13 +249,16 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
     let mut problems: Vec<Problem> = [("Geometry file", geometry), ("Flow file", flow)]
         .into_iter()
         .filter_map(|(what, link)| {
-            let detail = match link {
-                None => "the plan names none".into(),
+            let (detail, missing) = match link {
+                None => ("the plan names none".into(), false),
                 Some(l) if l.availability == Availability::Present => return None,
-                Some(l) => l.declared.clone(),
+                Some(l) => (l.declared.clone(), true),
             };
-            let what = what.into();
-            Some(Problem { what, detail })
+            Some(Problem {
+                what: what.into(),
+                detail,
+                missing,
+            })
         })
         .collect();
     let geometry = geometry.map(|g| g.path.as_path());
@@ -385,6 +388,12 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
 }
 
 impl PlanRow {
+    /// Files the plan names that are not there.
+    pub fn missing_files(&self) -> Vec<&str> {
+        let missing = self.problems.iter().filter(|p| p.missing);
+        missing.map(|p| p.detail.as_str()).collect()
+    }
+
     /// The version to run the plan as when none is chosen: its own, or the nearest the engine has.
     pub fn nearest(&self) -> Version {
         if self.written_by.starts_with("7.") || self.not_as_66.is_some() {

@@ -1312,6 +1312,7 @@ pub(super) fn with_hec_ras(name: &str) -> (App, PathBuf) {
     app.make.tools = Some(Job::Ready(Tools {
         releases: releases.into(),
         python: Some(engine.exe.clone()),
+        precompute: None,
     }));
     app.engine = Some(engine);
     open(&mut app, &prj);
@@ -1415,7 +1416,7 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     h.state_mut().select(5, &ctx);
     h.run_steps(3);
     picture(&mut h, "in HEC-RAS");
-    h.get_all_by_label("Stop HEC-RAS").next().unwrap().click();
+    h.get_all_by_label("Stop preparing").next().unwrap().click();
     wait(&mut h, "stop", |a| !a.make.working());
     assert!(!copies());
     let app = h.state();
@@ -1478,7 +1479,7 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     let done = |i: usize| plans[i].native_results.is_some();
     assert!(done(0) && done(3) && !done(4));
     assert!(h.state().make.failed.contains_key("p05"));
-    h.get_by_label_contains("HEC-RAS failed");
+    h.get_by_label_contains("Failed");
     assert!(h.state().runs.is_empty(), "the engine ran too");
     picture(&mut h, "HEC-RAS done");
 

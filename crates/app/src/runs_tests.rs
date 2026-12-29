@@ -6,6 +6,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ras_gui_core::layers::Layers;
 use ras_gui_core::mapper::Mapper;
+use ras_gui_core::native::Tools;
 use ras_gui_core::turns;
 use serde_json::json;
 use std::sync::Arc;
@@ -331,6 +332,80 @@ fn a_refusal_is_said_in_words_with_what_to_do_about_it() {
         old.windows(7).any(|w| w == b"RAS 6.1"),
         "the old file is gone"
     );
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn plans_are_prepared_without_hec_ras_or_it_says_what_is_needed() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("rust");
+    app.make.tools = Some(Job::Ready(Tools {
+        precompute: app.engine.as_ref().map(|e| e.exe.clone()),
+        ..Tools::default()
+    }));
+    let mut h = harness(app);
+    let create = |h: &mut Harness<'static, App>, plan: usize| {
+        choose(h, plan);
+        h.run_steps(3);
+        h.get_all_by_label("Create them").next().unwrap().click();
+        h.run_steps(2);
+        wait(h, "files", |a| !a.make.working());
+    };
+    create(&mut h, 3);
+    let app = h.state();
+    assert_eq!(app.make.failed.get("p04"), None);
+    assert!(matches!(app.plan().unwrap().input, Input::Ready { .. }));
+    // The program does not take the next one.
+    create(&mut h, 4);
+    let why = &h.state().make.failed["p05"];
+    assert!(
+        why.contains("needs HEC-RAS")
+            && why.contains("not installed")
+            && why.contains("not qualified"),
+        "{why}"
+    );
+    let beside = std::fs::read_dir(dir.parent().unwrap()).unwrap().flatten();
+    let own = format!(".pre-compute-of-M-{}-", std::process::id());
+    let left = beside.filter(|e| e.file_name().to_string_lossy().starts_with(&own));
+    assert_eq!(left.count(), 0);
+    h.run_steps(3);
+    picture(&mut h, "not without HEC-RAS");
+    let again = "Look for HEC-RAS again";
+    h.get_all_by_label(again).next().unwrap().click();
+    h.run_steps(2);
+    wait(&mut h, "HEC-RAS", |a| {
+        let tools = a.make.tools.as_ref().and_then(Job::ready);
+        tools.is_some_and(|t| t.precompute.is_none())
+    });
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn files_a_plan_names_and_lacks_are_said_before_anything_is_copied() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("lacking");
+    let plan = std::fs::read_to_string(dir.join("M.p05")).unwrap();
+    std::fs::write(dir.join("M.p05"), plan.replace("u01", "u02")).unwrap();
+    let flow = "Flow Title=After\nUse Restart=-1\nRestart Filename=start.rst\n";
+    std::fs::write(dir.join("M.u02"), flow).unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    choose(&mut h, 4);
+    h.run_steps(3);
+    h.get_all_by_label_contains("are not there: start.rst")
+        .next()
+        .unwrap();
+    assert!(h.query_by_label("Create them").is_none());
+    assert!(h.query_all_by_label("Try it anyway").count() > 0);
+    h.get_by_label("p05 names files that are not there. Select it to see them.");
+    picture(&mut h, "files that are not there");
+    press(&mut h, "Create the files of 2 plans");
+    wait(&mut h, "the first", |a| a.make.stage("p06") == Some(true));
+    assert_eq!(h.state().make.stage("p05"), None);
+    h.state_mut().make.stop();
+    wait(&mut h, "stop", |a| !a.make.working());
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }

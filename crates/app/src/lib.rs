@@ -267,6 +267,7 @@ impl App {
                     self.make.failed.clear();
                     self.make.release = None;
                 }
+                self.make.look_again();
                 self.settings.last_project = Some(p.path.clone());
                 self.project = Some(p);
                 self.fit_solver();

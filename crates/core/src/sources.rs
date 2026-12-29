@@ -13,6 +13,8 @@ pub struct Problem {
     pub what: String,
     /// The file as the project names it, or what is wrong.
     pub detail: String,
+    /// Whether it is a file that is not there.
+    pub missing: bool,
 }
 
 /// What a geometry's text says that plans need to know.
@@ -81,6 +83,7 @@ fn problems(
             found.push(Problem {
                 what: format!("DSS file for {n} boundary condition{s}"),
                 detail: file.clone(),
+                missing: true,
             });
         }
     }
@@ -89,6 +92,7 @@ fn problems(
             found.push(Problem {
                 what: what.clone(),
                 detail: file.clone(),
+                missing: true,
             });
         }
     }
@@ -97,6 +101,7 @@ fn problems(
             found.push(Problem {
                 what: what.into(),
                 detail: names.join("; "),
+                missing: false,
             });
         }
     };
@@ -296,6 +301,8 @@ mod tests {
             ),
         ];
         assert_eq!(found(&["old.rst", ".\\in\\a.dss", "rain.dss"]), always);
+        let files = problems(&parse(FLOW), &g.lines, |_| false);
+        assert_eq!(files.iter().filter(|p| p.missing).count(), 3);
         let missing = found(&[]);
         assert_eq!(
             missing[..3],
