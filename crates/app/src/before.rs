@@ -241,7 +241,10 @@ impl App {
                 .max_height(height.max(120.0))
                 .show(ui, |ui| {
                     if !ready.is_empty() {
-                        ui.label(format!("{} without any remarks.", runs(ready.len())));
+                        ui.label(match ready.len() {
+                            1 => "1 is ready to run.".to_owned(),
+                            n => format!("{n} are ready to run."),
+                        });
                     }
                     if !need.is_empty() {
                         ui.add_space(6.0);
@@ -314,14 +317,6 @@ impl App {
         } else if cancel {
             self.before = None;
         }
-    }
-}
-
-fn runs(n: usize) -> String {
-    if n == 1 {
-        "1 can run".into()
-    } else {
-        format!("{n} can run")
     }
 }
 

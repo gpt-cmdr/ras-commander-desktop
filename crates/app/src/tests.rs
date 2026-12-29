@@ -1474,7 +1474,7 @@ fn no_plan_is_started_only_to_be_refused() {
     wait(&mut h, "answers", |a| !looking(a));
     picture(&mut h, "before they run");
     assert!(h.state().running.is_empty(), "it started before the answer");
-    h.get_by_label("1 can run without any remarks.");
+    h.get_by_label("1 is ready to run.");
     // HEC-RAS is not started for the refused one unless that is asked for.
     assert_eq!(h.state().question(), Some([true, true, false]));
     press(&mut h, "Run 2 plans");
@@ -1492,7 +1492,7 @@ fn no_plan_is_started_only_to_be_refused() {
     // What was allowed is remembered, so only the plan the engine cannot run is asked about.
     press(&mut h, "Run 3 ticked plans");
     wait(&mut h, "answers", |a| !looking(a));
-    h.get_by_label("2 can run without any remarks.");
+    h.get_by_label("2 are ready to run.");
     assert!(h.query_by_label("Run them anyway").is_none());
     press(&mut h, "Cancel");
     assert!(h.state().before.is_none() && !h.state().busy());
