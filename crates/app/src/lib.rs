@@ -788,4 +788,6 @@ fn path_label(ui: &mut Ui, path: &Path) {
 }
 
 #[cfg(test)]
+mod map_tests;
+#[cfg(test)]
 mod tests;

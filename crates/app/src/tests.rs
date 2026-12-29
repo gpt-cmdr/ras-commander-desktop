@@ -17,16 +17,16 @@ use ras_gui_core::native::{Release, Tools};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-const SIZE: [f32; 2] = [1360.0, 860.0];
+pub(super) const SIZE: [f32; 2] = [1360.0, 860.0];
 
 /// Held by each test that opens a window. The program has one window; two graphics devices in one
 /// process, both saving pictures on a busy machine, sometimes crashed the test program.
-fn one_window() -> MutexGuard<'static, ()> {
+pub(super) fn one_window() -> MutexGuard<'static, ()> {
     static ONE: Mutex<()> = Mutex::new(());
     ONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn open(app: &mut App, path: &Path) {
+pub(super) fn open(app: &mut App, path: &Path) {
     let ctx = egui::Context::default();
     app.open_project(path, &ctx);
     assert!(app.able().is_empty());
@@ -48,7 +48,7 @@ fn engine_settings() -> Settings {
 }
 
 /// Whether the engine has answered about the selected plan.
-fn checked(app: &App) -> bool {
+pub(super) fn checked(app: &App) -> bool {
     app.key().is_some_and(|k| app.answers(&k).is_some())
 }
 
@@ -69,7 +69,7 @@ fn allow_what_it_needs(h: &mut Harness<'static, App>) {
     }
 }
 
-fn harness(app: App) -> Harness<'static, App> {
+pub(super) fn harness(app: App) -> Harness<'static, App> {
     Harness::builder().with_size(SIZE).wgpu().build_ui_state(
         |ui, app: &mut App| {
             let ctx = ui.ctx().clone();
@@ -80,7 +80,7 @@ fn harness(app: App) -> Harness<'static, App> {
     )
 }
 
-fn wait(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App) -> bool) {
+pub(super) fn wait(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App) -> bool) {
     let start = Instant::now();
     while !done(h.state()) {
         assert!(
@@ -94,7 +94,7 @@ fn wait(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App) -> bool) 
 }
 
 /// Fails unless the whole button is inside the window, where a user can press it.
-fn press(h: &mut Harness<'static, App>, label: &str) {
+pub(super) fn press(h: &mut Harness<'static, App>, label: &str) {
     let node = h.get_all_by_label(label).next().unwrap();
     let rect = node.rect();
     assert!(
@@ -105,7 +105,7 @@ fn press(h: &mut Harness<'static, App>, label: &str) {
     h.run_steps(2);
 }
 
-fn wait_for_map(h: &mut Harness<'static, App>) {
+pub(super) fn wait_for_map(h: &mut Harness<'static, App>) {
     wait(h, "map", |a| a.map_job.is_none());
     assert_eq!(h.state().error, None);
     println!("map notes: {:?}", h.state().map.notes);
@@ -115,7 +115,7 @@ fn wait_for_map(h: &mut Harness<'static, App>) {
     settle(h);
 }
 
-fn line_layer(name: &str, points: &[[f64; 2]]) -> layers::Layer {
+pub(super) fn line_layer(name: &str, points: &[[f64; 2]]) -> layers::Layer {
     let mut shapes = layers::Shapes::default();
     shapes.push([points.iter().copied()]);
     layers::Layer {
@@ -186,7 +186,7 @@ fn a_large_mesh_leaves_the_window_free() {
     picture(&mut h, "mesh-near");
 }
 
-fn picture(h: &mut Harness<'static, App>, name: &str) {
+pub(super) fn picture(h: &mut Harness<'static, App>, name: &str) {
     if let Some(dir) = std::env::var_os("RAS_GUI_TEST_PICTURES") {
         let image = h.render().unwrap();
         image
@@ -749,7 +749,7 @@ fn ras_mapper_layers_turn_on_and_off() {
     picture(&mut h, "small");
 }
 
-fn settle(h: &mut Harness<'static, App>) {
+pub(super) fn settle(h: &mut Harness<'static, App>) {
     for _ in 0..60 {
         std::thread::sleep(Duration::from_millis(25));
         h.step();
@@ -1075,7 +1075,7 @@ fn a_plan_the_6_6_rules_do_not_cover_is_solved_as_7_0_2() {
 }
 
 /// A project of three plans, two of one geometry, for the stand-in engine of the core tests.
-fn small_project(name: &str) -> (PathBuf, Engine) {
+pub(super) fn small_project(name: &str) -> (PathBuf, Engine) {
     let exe = std::env::current_exe().unwrap();
     let target = exe.parent().unwrap().parent().unwrap();
     let fake = format!("fake_engine{}", std::env::consts::EXE_SUFFIX);
