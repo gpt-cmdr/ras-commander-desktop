@@ -2,6 +2,7 @@
 //! right, and runs and results below the map.
 
 mod agent;
+mod before;
 pub mod make;
 mod map;
 mod offer;
@@ -140,6 +141,10 @@ pub struct App {
     /// Unqualified features the user has allowed, by input file, until the project is reopened.
     allowed: HashMap<PathBuf, OptIn>,
     solver: Solver,
+    /// Whether HEC-RAS itself runs plans, in place of the engine.
+    hec_ras: bool,
+    /// Runs that wait for the engine to look at their plans.
+    before: Option<before::Before>,
     /// The HEC-RAS version to run plans as. `None` is each plan's own, or the nearest to it.
     version: Option<Version>,
     threads: usize,
@@ -187,6 +192,8 @@ impl App {
             checks: HashMap::new(),
             allowed: HashMap::new(),
             solver: Solver::default(),
+            hec_ras: false,
+            before: None,
             version: None,
             threads: 1,
             at_once: plans::default_at_once(),
@@ -262,6 +269,7 @@ impl App {
                 self.checks.clear();
                 self.allowed.clear();
                 self.agent.ask = None;
+                self.before = None;
                 self.viewed = None;
                 self.map_job = None;
                 self.map = Map::default();
@@ -290,7 +298,6 @@ impl App {
         if i != self.selected {
             self.selected = i;
             self.viewed = None;
-            self.make.release = None;
             self.fit_solver();
             self.map_selected(ctx);
         }
@@ -373,16 +380,33 @@ impl App {
             return;
         };
         if self.about.is_none() {
-            let engine = engine.clone();
             self.about = Some(Job::start(ctx, move || engine.describe()));
         }
-        // Without it, `poll` comes back here when the description is in.
-        let Some(description) = self.description().cloned() else {
+        if self.checks.contains_key(&key) {
             return;
-        };
-        let Some(project) = &self.project else {
-            return;
-        };
+        }
+        // Without the description there is no job yet, and `poll` comes back here when it is in.
+        let (version, allowed) = (key.version, key.allowed.clone());
+        let job = self.look(&key, ctx, move |engine, stage, about| match stage {
+            Ok(stage) => engine.assess_all(stage.input(), about, version, &allowed),
+            Err(e) => Solver::ALL.map(|s| (s, Err(e.clone()))).into(),
+        });
+        if let Some(job) = job {
+            self.checks.insert(key, job);
+        }
+    }
+
+    /// Asks the engine something about a plan, away from the window. A plan that needs files of its
+    /// own for that has them only until the answer is in.
+    fn look<T: Send + 'static>(
+        &self,
+        key: &Key,
+        ctx: &egui::Context,
+        ask: impl FnOnce(&Engine, Result<&Stage, String>, &Description) -> T + Send + 'static,
+    ) -> Option<Job<T>> {
+        let engine = self.engine.clone()?;
+        let description = self.description()?.clone();
+        let project = self.project.as_ref()?;
         let companions = project.plans.iter().find_map(|p| match &p.input {
             Input::Ready {
                 path, companions, ..
@@ -390,28 +414,21 @@ impl App {
             _ => None,
         });
         let runs = project.runs_dir();
-        self.checks.entry(key).or_insert_with_key(|key| {
-            let Key {
-                input,
-                allowed,
-                version,
-            } = key.clone();
-            Job::start(ctx, move || {
-                static NEXT: AtomicUsize = AtomicUsize::new(0);
-                let n = NEXT.fetch_add(1, Ordering::Relaxed);
-                let new = !runs.exists();
-                let dir = runs.join(format!(".check-{}-{n}", std::process::id()));
-                let answers = match Stage::new(&input, &companions.unwrap_or_default(), &dir) {
-                    Ok(stage) => engine.assess_all(stage.input(), &description, version, &allowed),
-                    Err(e) => Solver::ALL.map(|s| (s, Err(e.clone()))).into(),
-                };
-                if new {
-                    // Only looking at a plan leaves nothing behind. One with runs in it stays.
-                    let _ = std::fs::remove_dir(&runs);
-                }
-                answers
-            })
-        });
+        let input = key.input.clone();
+        Some(Job::start(ctx, move || {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let new = !runs.exists();
+            let dir = runs.join(format!(".check-{}-{n}", std::process::id()));
+            let stage = Stage::new(&input, &companions.unwrap_or_default(), &dir);
+            let answer = ask(&engine, stage.as_ref().map_err(Clone::clone), &description);
+            drop(stage);
+            if new {
+                // Only looking at a plan leaves nothing behind. One with runs in it stays.
+                let _ = std::fs::remove_dir(&runs);
+            }
+            answer
+        }))
     }
 
     fn answers(&self, key: &Key) -> Option<&Answers> {
@@ -513,16 +530,6 @@ impl App {
             threads,
             progress: about.progress,
         })
-    }
-
-    /// Runs the selected plan with each solver, one after the other.
-    fn start_runs(&mut self, solvers: &[Solver], ctx: &egui::Context) {
-        let Some(key) = self.key() else {
-            return;
-        };
-        let request = |&s| self.request(self.selected, s, self.threads, &key);
-        let requests: Vec<Request> = solvers.iter().filter_map(request).collect();
-        self.enqueue(requests, ctx);
     }
 
     fn view_results(&mut self, path: PathBuf, ctx: &egui::Context) {
@@ -649,6 +656,7 @@ impl App {
         }
         self.answer_agent(ctx);
         self.answer_map();
+        self.poll_before(ctx);
         self.poll_runs(ctx);
         self.poll_make(ctx);
     }
@@ -719,6 +727,8 @@ impl App {
             self.close_question(&ctx);
         } else if self.agent.ask.is_some() {
             self.approval(&ctx);
+        } else if self.before.is_some() {
+            self.before_question(&ctx);
         } else {
             self.offer_question(&ctx);
         }
@@ -971,6 +981,7 @@ impl App {
             self.engine = find_engine(&self.settings);
             self.save_settings();
             self.about = None;
+            self.before = None;
             self.checks.clear();
             self.check_selected(ctx);
         }
@@ -1116,6 +1127,9 @@ impl App {
                     for f in &a.blocking {
                         ui.label(format!("• {} ({})", f.detail, f.key));
                     }
+                    for known in &a.differs {
+                        ui.colored_label(warn(ui), format!("Compared with HEC-RAS: {known}"));
+                    }
                     if !a.cleared_too.is_empty() {
                         let keys: Vec<_> = a.cleared_too.iter().map(|f| f.key.as_str()).collect();
                         ui.small(format!(
@@ -1135,6 +1149,9 @@ impl App {
                         more.add(need);
                         set = Some(more);
                     }
+                }
+                for f in &a.not_compared {
+                    ui.colored_label(warn(ui), format!("{}: {}", f.key, f.detail));
                 }
                 for o in &a.omitted {
                     ui.colored_label(warn(ui), format!("Will be left out: {o}"));

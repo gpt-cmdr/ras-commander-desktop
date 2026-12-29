@@ -1,0 +1,358 @@
+//! Has the engine look at every plan before a run starts, so none is started only to be refused.
+
+use super::{App, Job, Key, bad, primary, warn};
+use eframe::egui::{self, Ui};
+use ras_gui_core::engine::{Assessment, OptIn, Request, Solver};
+
+/// Plans the engine looks at together.
+const LOOKS: usize = 4;
+
+/// What the engine says of one run.
+#[derive(Clone)]
+struct Answer {
+    run: Result<Assessment, String>,
+    /// The engine's default solver, when it can run a plan that the chosen one cannot.
+    instead: Option<Solver>,
+}
+
+struct Row {
+    plan: String,
+    title: String,
+    solver: Solver,
+    key: Key,
+    /// `None` until it is its turn.
+    answer: Option<Job<Answer>>,
+}
+
+impl Row {
+    fn done(&self) -> Option<&Answer> {
+        self.answer.as_ref()?.ready()
+    }
+
+    /// The permission it needs, when that is all it needs.
+    fn need(&self) -> Option<&OptIn> {
+        let a = self.done()?.run.as_ref().ok()?;
+        a.opt_in.as_ref().filter(|_| !a.supported)
+    }
+
+    fn supported(&self) -> bool {
+        self.done()
+            .is_some_and(|a| a.run.as_ref().is_ok_and(|a| a.supported))
+    }
+
+    fn instead(&self) -> Option<Solver> {
+        self.done()?.instead
+    }
+
+    fn why(&self) -> Vec<String> {
+        match self.done().map(|a| &a.run) {
+            Some(Ok(a)) => a.blocking.iter().map(|f| f.detail.clone()).collect(),
+            Some(Err(e)) => vec![e.clone()],
+            None => Vec::new(),
+        }
+    }
+}
+
+/// Runs that were asked for and have not started.
+pub(super) struct Before {
+    rows: Vec<Row>,
+    /// Whether to run those that need a permission, those another solver can run, and those only
+    /// HEC-RAS can run. `None` until the engine has looked at all of them.
+    choice: Option<[bool; 3]>,
+}
+
+impl App {
+    /// Runs plans with each of these solvers, once the engine has said that it can.
+    pub(super) fn ask_runs(&mut self, plans: &[usize], solvers: &[Solver], ctx: &egui::Context) {
+        let mut rows = Vec::new();
+        for &i in plans {
+            let Some(p) = self.project.as_ref().and_then(|p| p.plans.get(i)) else {
+                continue;
+            };
+            let Some(key) = self.key_of(p) else { continue };
+            for &solver in solvers {
+                let known = self.answer(&key, solver).cloned();
+                // A refusal is looked at again, for a solver that can run it.
+                let known = known.filter(|a| a.as_ref().is_ok_and(|a| a.supported));
+                rows.push(Row {
+                    plan: p.number.clone(),
+                    title: p.title.clone(),
+                    solver,
+                    key: key.clone(),
+                    answer: known.map(|run| Job::Ready(Answer { run, instead: None })),
+                });
+            }
+        }
+        if !rows.is_empty() {
+            self.before = Some(Before { rows, choice: None });
+            self.poll_before(ctx);
+        }
+    }
+
+    pub(super) fn poll_before(&mut self, ctx: &egui::Context) {
+        let Some(mut before) = self.before.take() else {
+            return;
+        };
+        if before.choice.is_some() {
+            self.before = Some(before);
+            return;
+        }
+        let mut looking = 0;
+        for row in &mut before.rows {
+            if let Some(job) = &mut row.answer {
+                job.poll();
+                looking += usize::from(job.ready().is_none());
+            }
+        }
+        for row in &mut before.rows {
+            if looking < LOOKS && row.answer.is_none() {
+                row.answer = self.look_before(row.solver, &row.key, ctx);
+                looking += 1;
+            }
+        }
+        if before.rows.iter().any(|r| r.done().is_none()) {
+            self.before = Some(before);
+        } else if before.rows.iter().all(Row::supported) {
+            self.start_asked(&before.rows, [false; 3], ctx);
+        } else {
+            let runs = |r: &Row| r.supported() || r.need().is_some() || r.instead().is_some();
+            // Offered as the one thing left to do. Next to other runs it is easily overlooked.
+            let only_hec_ras = !before.rows.iter().any(runs);
+            before.choice = Some([true, true, only_hec_ras]);
+            self.before = Some(before);
+        }
+    }
+
+    fn look_before(&self, solver: Solver, key: &Key, ctx: &egui::Context) -> Option<Job<Answer>> {
+        let default = self.description()?.default_solver();
+        let default = default.filter(|d| *d != solver);
+        let (version, allowed) = (key.version, key.allowed.clone());
+        self.look(key, ctx, move |engine, stage, about| {
+            let input = match stage {
+                Ok(stage) => stage.input(),
+                Err(e) => {
+                    let run = Err(e);
+                    return Answer { run, instead: None };
+                }
+            };
+            let ask = |s| engine.assess_solver(input, about, s, version, &allowed);
+            let run = ask(solver);
+            let stuck = !run
+                .as_ref()
+                .is_ok_and(|a| a.supported || a.opt_in.is_some());
+            let instead = default.filter(|d| stuck && ask(*d).is_ok_and(|a| a.supported));
+            Answer { run, instead }
+        })
+    }
+
+    fn start_asked(&mut self, rows: &[Row], choice: [bool; 3], ctx: &egui::Context) {
+        let [anyway, other, hec_ras] = choice;
+        let index = |app: &Self, plan: &str| {
+            let mut plans = app.project.iter().flat_map(|p| &p.plans);
+            plans.position(|p| p.number == plan)
+        };
+        let mut requests: Vec<Request> = Vec::new();
+        let mut natives = Vec::new();
+        for row in rows {
+            // The project may have been read again since.
+            let Some(i) = index(self, &row.plan) else {
+                continue;
+            };
+            let mut key = row.key.clone();
+            let mut solver = row.solver;
+            if let Some(need) = row.need() {
+                if !anyway {
+                    continue;
+                }
+                key.allowed.add(need);
+                self.allowed.insert(key.input.clone(), key.allowed.clone());
+            } else if let Some(instead) = row.instead() {
+                if !other {
+                    continue;
+                }
+                solver = instead;
+            } else if !row.supported() {
+                if hec_ras && !natives.contains(&i) {
+                    natives.push(i);
+                }
+                continue;
+            }
+            requests.extend(self.request(i, solver, self.threads, &key));
+        }
+        self.run_in_hec_ras(&natives, ctx);
+        self.enqueue(requests, ctx);
+        self.check_selected(ctx);
+    }
+
+    /// What the open question would run, when there is one.
+    #[cfg(test)]
+    pub(super) fn question(&self) -> Option<[bool; 3]> {
+        self.before.as_ref()?.choice
+    }
+
+    /// How far the engine is with looking at the plans.
+    pub(super) fn before_bar(&mut self, ui: &mut Ui) {
+        let Some(before) = self.before.as_ref().filter(|b| b.choice.is_none()) else {
+            return;
+        };
+        let all = before.rows.len();
+        let done = before.rows.iter().filter(|r| r.done().is_some()).count();
+        let mut cancel = false;
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(if all == 1 {
+                "Checking that the engine can run it".into()
+            } else {
+                format!("Checking that the engine can run them: {done} of {all}")
+            });
+            cancel = ui.button("Cancel").clicked();
+        });
+        if cancel {
+            self.before = None;
+        }
+    }
+
+    /// Asks what to do with plans that cannot simply be run.
+    pub(super) fn before_question(&mut self, ctx: &egui::Context) {
+        let hec_ras = self.tools(ctx).map(|t| t.problem());
+        let Some(before) = &mut self.before else {
+            return;
+        };
+        let Some(choice) = &mut before.choice else {
+            return;
+        };
+        let (mut run, mut cancel) = (false, false);
+        let rows = &before.rows;
+        let several = rows.iter().any(|r| r.solver != rows[0].solver);
+        let group = |test: &dyn Fn(&Row) -> bool| rows.iter().filter(|r| test(r)).collect();
+        let ready: Vec<&Row> = group(&Row::supported);
+        let need: Vec<&Row> = group(&|r| r.need().is_some());
+        let instead: Vec<&Row> = group(&|r| r.instead().is_some());
+        let never: Vec<&Row> =
+            group(&|r| !r.supported() && r.need().is_none() && r.instead().is_none());
+        // The plans, not the runs: HEC-RAS computes a plan once.
+        let mut natives: Vec<&str> = never.iter().map(|r| r.plan.as_str()).collect();
+        natives.dedup();
+        egui::Modal::new(egui::Id::unique("before")).show(ctx, |ui| {
+            ui.set_max_width(560.0);
+            ui.heading("Before they run");
+            let height = ctx.content_rect().height() * 0.55;
+            egui::ScrollArea::vertical()
+                .max_height(height.max(120.0))
+                .show(ui, |ui| {
+                    if !ready.is_empty() {
+                        ui.label(format!("{} without any remarks.", runs(ready.len())));
+                    }
+                    if !need.is_empty() {
+                        ui.add_space(6.0);
+                        ui.colored_label(
+                            warn(ui),
+                            "These use something whose results are not shown to match HEC-RAS. Compare \
+                             them with HEC-RAS before you rely on them:",
+                        );
+                        for r in &need {
+                            reasons(ui, r, several);
+                        }
+                        ui.checkbox(&mut choice[0], "Run them anyway");
+                    }
+                    if let Some(solver) = instead.first().and_then(|r| r.instead()) {
+                        ui.add_space(6.0);
+                        let with = rows[0].solver.flag();
+                        ui.colored_label(
+                            bad(ui),
+                            if several {
+                                "The chosen solver cannot run these:".into()
+                            } else {
+                                format!("{with} cannot run these:")
+                            },
+                        );
+                        for r in &instead {
+                            reasons(ui, r, several);
+                        }
+                        let text = format!("Run them with {} instead", solver.flag());
+                        ui.checkbox(&mut choice[1], text);
+                    }
+                    if !never.is_empty() {
+                        ui.add_space(6.0);
+                        ui.colored_label(bad(ui), "The engine cannot run these:");
+                        for r in &never {
+                            reasons(ui, r, several);
+                        }
+                        let on = matches!(hec_ras, Some(None));
+                        choice[2] &= on;
+                        ui.add_enabled_ui(on, |ui| {
+                            let why = hec_ras.clone().flatten();
+                            ui.checkbox(&mut choice[2], "Run them in HEC-RAS instead")
+                                .on_disabled_hover_text(why.unwrap_or("Looking for HEC-RAS".into()));
+                        });
+                    }
+                });
+            ui.add_space(8.0);
+            let chosen = |on: bool, n: usize| if on { n } else { 0 };
+            let n = ready.len()
+                + chosen(choice[0], need.len())
+                + chosen(choice[1], instead.len())
+                + chosen(choice[2], natives.len());
+            ui.horizontal(|ui| {
+                let text = match n {
+                    0 => "Run".into(),
+                    1 => "Run 1 plan".into(),
+                    _ if several => format!("Start {n} runs"),
+                    _ => format!("Run {n} plans"),
+                };
+                run = ui.add_enabled(n > 0, primary(&text)).clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if run
+            && let Some(Before {
+                rows,
+                choice: Some(choice),
+            }) = self.before.take()
+        {
+            self.start_asked(&rows, choice, ctx);
+        } else if cancel {
+            self.before = None;
+        }
+    }
+}
+
+fn runs(n: usize) -> String {
+    if n == 1 {
+        "1 can run".into()
+    } else {
+        format!("{n} can run")
+    }
+}
+
+/// A plan with what the engine has against it. The engine's names are in the hint.
+fn reasons(ui: &mut Ui, row: &Row, name_solver: bool) {
+    let mut title = format!("{}  {}", row.plan, row.title);
+    if name_solver {
+        title = format!("{title}, {}", row.solver.flag());
+    }
+    let why = row.why();
+    let (first, more) = why.split_at(why.len().min(2));
+    let keys = match row.done().map(|a| &a.run) {
+        Some(Ok(a)) => a.blocking.iter().map(|f| f.key.clone()).collect(),
+        _ => Vec::new(),
+    };
+    ui.strong(title).on_hover_text(keys.join("\n"));
+    ui.indent((&row.plan, row.solver.flag()), |ui| {
+        for line in first {
+            ui.label(line);
+        }
+        if !more.is_empty() {
+            ui.collapsing(format!("{} more", more.len()), |ui| {
+                for line in more {
+                    ui.label(line);
+                }
+            });
+        }
+        if let Some(Ok(a)) = row.done().map(|a| &a.run) {
+            for known in &a.differs {
+                ui.colored_label(warn(ui), format!("Compared with HEC-RAS: {known}"));
+            }
+        }
+    });
+}

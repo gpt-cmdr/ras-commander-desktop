@@ -135,7 +135,7 @@ fn picture_key(r: &Raster) -> String {
     format!("{} | {}", r.name, r.path.display())
 }
 
-const MESH_COLOR: &str = "#7A8793";
+const MESH_COLOR: &str = "#374151";
 
 fn single_color(name: &str, kind: LayerKind) -> Option<egui::Color32> {
     let color = match kind {
@@ -406,7 +406,7 @@ fn style(s: &mut Session, name: &str, kind: LayerKind) -> Result<(), String> {
             run(
                 s,
                 "layer.outline",
-                json!({"layer": name, "color": MESH_COLOR, "width": 0.5}),
+                json!({"layer": name, "color": MESH_COLOR, "width": 0.8}),
             )?;
         }
         LayerKind::Lines => {
