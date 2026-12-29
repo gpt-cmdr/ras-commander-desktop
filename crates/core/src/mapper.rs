@@ -29,8 +29,8 @@ const GROUPS: [(&str, &str); 6] = [
 /// RAS Mapper's list of layers.
 #[derive(Debug, Clone)]
 pub struct Mapper {
-    /// The text of the project's projection file.
-    pub crs: Option<String>,
+    /// The text of the project's projection file, if it names one, or why it cannot be read.
+    pub crs: Result<Option<String>, String>,
     pub groups: Vec<Group>,
     pub notes: Vec<String>,
 }
@@ -92,7 +92,7 @@ impl Default for Mapper {
             items: Vec::new(),
         };
         Self {
-            crs: None,
+            crs: Ok(None),
             groups: GROUPS.map(group).into(),
             notes: Vec::new(),
         }
@@ -175,13 +175,10 @@ pub fn read(project: &Path) -> Mapper {
     let root = document.root_element();
     if let Some(name) = child(root, "RASProjectionFilename").and_then(|n| n.attribute("Filename")) {
         let path = resolve(dir, name);
-        match std::fs::read_to_string(&path) {
-            Ok(text) if !text.trim().is_empty() => out.crs = Some(text.trim().to_owned()),
-            Ok(_) => {}
-            Err(e) => out
-                .notes
-                .push(format!("projection file {}: {e}", path.display())),
-        }
+        out.crs = projection(&path).map(Some).map_err(|e| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            format!("The project's projection file {name} {e}.")
+        });
     }
     for (group, (element, _)) in out.groups.iter_mut().zip(GROUPS) {
         let Some(node) = child(root, element) else {
@@ -192,6 +189,32 @@ pub fn read(project: &Path) -> Mapper {
         group.items = layers(node).filter_map(|l| item(dir, l)).collect();
     }
     out
+}
+
+/// The text of a projection file, or what is wrong with it.
+pub fn projection(path: &Path) -> Result<String, String> {
+    match std::fs::read(path) {
+        // Some hold a name with letters of an older encoding.
+        Ok(bytes) => match String::from_utf8_lossy(&bytes).trim() {
+            "" => Err("is empty".into()),
+            text => Ok(text.to_owned()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("is missing".into()),
+        Err(e) => Err(format!("cannot be read: {e}")),
+    }
+}
+
+/// The coordinate system that a terrain or a classification layer states in its own file, or in
+/// the `.vrt` file RAS Mapper writes beside a terrain.
+pub fn system(path: &Path) -> Option<String> {
+    let hdf = open(&path.with_extension("hdf")).ok();
+    hdf.and_then(|s| first(&s, "/", "Projection")).or_else(|| {
+        let text = std::fs::read_to_string(path.with_extension("vrt")).ok()?;
+        let document = Document::parse(&text).ok()?;
+        let node = document.descendants().find(|n| n.has_tag_name("SRS"))?;
+        let text = node.text()?.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    })
 }
 
 fn layers<'a, 'i>(node: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
@@ -394,7 +417,7 @@ pub fn terrain(path: &Path) -> Result<Raster, String> {
             .into()
     });
     Ok(Raster {
-        crs: first(&s, "/", "Projection"),
+        crs: system(path),
         pixels: terrain_files(&s)?,
         classes: Vec::new(),
         note,
@@ -676,7 +699,7 @@ mod tests {
         std::fs::write(dir.join("p.prj"), "PROJCS[\"x\"]\n").unwrap();
         let mut m = read(&dir.join("a.prj"));
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(m.crs.as_deref(), Some("PROJCS[\"x\"]"));
+        assert_eq!(m.crs, Ok(Some("PROJCS[\"x\"]".into())));
         let item = |m: &mut Mapper, group: &str, i: usize| m.group(group).items[i].clone();
         let gauges = item(&mut m, "Features", 0);
         assert!(gauges.on && gauges.path.ends_with("Features/Gauges.shp"));

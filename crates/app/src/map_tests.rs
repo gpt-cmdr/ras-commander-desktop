@@ -321,6 +321,67 @@ fn reloading_keeps_what_was_chosen_for_the_map_and_another_project_does_not() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn without_a_projection_file_the_terrains_coordinate_system_is_used() {
+    let dir = mapped("projection");
+    std::fs::remove_file(dir.join("a.prj")).unwrap();
+    let mut map = Map::default();
+    map.streets = false;
+    show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
+    assert!(!map.placed, "a position was guessed");
+    let missing = "The project's projection file a.prj is missing.";
+    assert_eq!(map.notes[0], missing);
+    assert!(map.rows[map.row("Ground")].dead);
+    // RAS Mapper writes this file beside a terrain.
+    let vrt = "<VRTDataset><SRS>EPSG:2965</SRS></VRTDataset>";
+    std::fs::write(dir.join("ground.vrt"), vrt).unwrap();
+    show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
+    assert!(map.placed);
+    assert_eq!(map.notes.len(), 2, "{:?}", map.notes);
+    assert_eq!(map.notes[0], missing);
+    assert!(map.notes[1].contains("coordinate system of Ground"));
+    read_all(&mut map);
+    assert!(showing(&map).contains(&"Ground"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_projection_file_can_be_chosen() {
+    let dir = folder("choose");
+    let file = |name: &str, text: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        map::projection(&path)
+    };
+    assert_eq!(file("a.prj", " EPSG:2965\n"), Ok("EPSG:2965".into()));
+    let project = file("b.prj", "Proj Title=Muncie\nCurrent Plan=p04\n").unwrap_err();
+    assert!(project.contains("A HEC-RAS project file ends in .prj too"));
+    assert_eq!(file("c.prj", "").unwrap_err(), "c.prj is empty.");
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // What was chosen is used at once.
+    let _window = one_window();
+    let line = [[405950.0, 1799950.0], [406150.0, 1800150.0]];
+    let layers = Layers {
+        layers: vec![line_layer("Cross Sections", &line)],
+        ..Layers::default()
+    };
+    let shown = Path::new("a.g01.hdf");
+    let made = map::make(shown, Some(layers), Mapper::default(), wish("", "ft")).unwrap();
+    let mut app = App::new(Settings::default());
+    open(&mut app, &small_project("choose").0);
+    let mut h = harness(app);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.state_mut().map.show(shown.into(), made).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Choose a .prj file…");
+    picture(&mut h, "no-coordinates");
+    h.state_mut().projection = Some(Job::Ready(Some(Ok("EPSG:2965".into()))));
+    h.step();
+    assert_eq!(h.state().crs, "EPSG:2965");
+    assert_eq!(h.state().map_job.as_ref().unwrap().0, shown);
+}
+
 /// What lies under a mesh shone through between its small cells, so depths looked paler than their
 /// colours in the legend.
 #[test]

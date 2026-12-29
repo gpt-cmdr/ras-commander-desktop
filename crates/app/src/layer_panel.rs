@@ -145,19 +145,9 @@ impl App {
         if self.map.shown.is_none() && self.map.empty() {
             return;
         }
-        // Also after a system was typed in, so that a wrong one can be corrected.
+        // Also after a system was entered, so that a wrong one can be corrected.
         if !self.map.placed || !self.crs.is_empty() {
-            ui.horizontal(|ui| {
-                let label = ui.label("Coordinate system if missing");
-                ui.add(egui::TextEdit::singleline(&mut self.crs).hint_text("EPSG:2965"))
-                    .labelled_by(label.id);
-                let idle = self.map_job.is_none() && !self.crs.trim().is_empty();
-                if ui.add_enabled(idle, egui::Button::new("Apply")).clicked()
-                    && let Some(shown) = self.map.shown.clone()
-                {
-                    self.load_map(shown, ctx);
-                }
-            });
+            ui.horizontal(|ui| self.coordinate_system(ui, ctx));
         }
         let rect = ui.available_rect_before_wrap();
         self.map.view(ui);
@@ -169,6 +159,39 @@ impl App {
         }
         if self.map.legend {
             self.legend(ctx, rect);
+        }
+    }
+
+    /// Asks for the coordinate system of a model that has none.
+    fn coordinate_system(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let label = ui.label("Coordinate system");
+        let field = egui::TextEdit::singleline(&mut self.crs).hint_text("EPSG:2965");
+        let field = ui.add(field.desired_width(160.0)).labelled_by(label.id);
+        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let idle = self.map_job.is_none() && !self.crs.trim().is_empty();
+        let mut apply = ui.add_enabled(idle, egui::Button::new("Apply")).clicked();
+        apply |= idle && entered;
+        let choose = egui::Button::new("Choose a .prj file…");
+        if ui.add_enabled(self.projection.is_none(), choose).clicked() {
+            let file = || {
+                let dialog = rfd::FileDialog::new().add_filter("Projection file", &["prj"]);
+                Some(map::projection(&dialog.pick_file()?))
+            };
+            self.projection = Some(Job::start(ctx, file));
+        }
+        if let Some(job) = &mut self.projection {
+            job.poll();
+        }
+        match self.projection.take_if(|j| j.ready().is_some()) {
+            Some(Job::Ready(Some(Ok(text)))) => {
+                self.crs = text;
+                apply = true;
+            }
+            Some(Job::Ready(Some(Err(e)))) => self.error = Some(e),
+            _ => {}
+        }
+        if apply {
+            self.load_map(self.map.shown.clone().unwrap_or_default(), ctx);
         }
     }
 

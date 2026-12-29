@@ -163,7 +163,10 @@ pub struct App {
     viewed: Option<Viewed>,
     map: Map,
     map_job: Option<(PathBuf, Job<Result<Prepared, String>>)>,
+    /// The coordinate system the user has entered: an EPSG code or the text of a projection file.
     crs: String,
+    /// The projection file the user is choosing.
+    projection: Option<Job<Option<Result<String, String>>>>,
     error: Option<String>,
     /// The part of `error` that a map which loads clears.
     map_error: Option<String>,
@@ -209,6 +212,7 @@ impl App {
             map,
             map_job: None,
             crs: String::new(),
+            projection: None,
             error: None,
             map_error: None,
             confirm_close: false,
@@ -275,6 +279,7 @@ impl App {
                 self.map_error = None;
                 if !same {
                     self.crs.clear();
+                    self.projection = None;
                     let unit = self.project.as_ref().map(Project::length_unit);
                     self.error = self.map.forget(unit == Some("m")).err();
                 }

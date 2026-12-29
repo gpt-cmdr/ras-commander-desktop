@@ -6,7 +6,7 @@ use crate::tree::{self, Drawn, Files, Row};
 use crate::{Job, shapes};
 use eframe::{egui, egui_wgpu};
 use ras_gui_core::layers::{self, Layers};
-use ras_gui_core::mapper::{Colors, Mapper, What};
+use ras_gui_core::mapper::{self, Colors, Mapper, What};
 use rustgis_engine::data::raster::Crs;
 use rustgis_engine::geom::Extent;
 use rustgis_engine::{Project, Session};
@@ -185,9 +185,9 @@ pub struct Prepared {
 
 /// Makes the list of layers, and the layers of the file that is to be shown. This can take seconds
 /// for a large model, so it runs away from the window's thread. The wish's coordinate system is
-/// used when the file states none, then the projection file the project names for RAS Mapper. With
-/// none of them, the layers are drawn as a drawing without a place on the ground: a position is
-/// never guessed.
+/// used when the file states none, then the projection file the project names for RAS Mapper, then
+/// that of a terrain or land cover. With none of them, the layers are drawn as a drawing without a
+/// place on the ground: a position is never guessed.
 pub fn make(
     file: &Path,
     read: Option<Layers>,
@@ -195,28 +195,8 @@ pub fn make(
     wish: Wish,
 ) -> Result<Prepared, String> {
     let mut read = read.unwrap_or_default();
-    let stated = read
-        .crs
-        .take()
-        .or_else(|| Some(wish.crs).filter(|c| !c.is_empty()))
-        .or_else(|| mapper.crs.clone());
-    let place = Place {
-        placed: stated.is_some(),
-        crs: stated.unwrap_or_else(|| LOCAL.into()),
-        unit: wish.unit,
-    };
     let mut notes = mapper.notes.clone();
-    if !place.placed {
-        let scale = match place.unit.as_str() {
-            "ft" | "m" => "",
-            _ => " and the scale bar's units are not meaningful",
-        };
-        notes.push(format!(
-            "This file does not say which coordinate system it uses, so it is drawn without \
-             a real position{scale}. If you know the system, enter its EPSG code and press \
-             Apply."
-        ));
-    }
+    let named = mapper.crs.clone();
     // The first that has colours for a map decides for all of them.
     let mut colors: Vec<(usize, Colors, bool)> = Vec::new();
     for item in mapper.groups.iter().flat_map(|g| &g.items) {
@@ -234,7 +214,37 @@ pub fn make(
     let (mut rows, main) = tree::list(mapper, &wish.files, shown);
     let sources = std::mem::take(&mut read.sources);
     ground(&mut rows, &sources, shown.is_some());
+    let known = |crs: &String| Crs::parse(crs).is_ok();
+    let typed = Some(wish.crs).filter(|c| !c.is_empty());
+    let mut crs = read.crs.take().filter(known).or(typed);
+    if crs.is_none() {
+        match named {
+            Ok(text) => crs = text.filter(known),
+            Err(why) => notes.push(why),
+        }
+    }
+    if crs.is_none()
+        && let Some((name, text)) = borrowed(&rows)
+    {
+        notes.push(format!(
+            "The map uses the coordinate system of {name}, because the project has none of its own."
+        ));
+        crs = Some(text);
+    }
+    let place = Place {
+        placed: crs.is_some(),
+        crs: crs.unwrap_or_else(|| LOCAL.into()),
+        unit: wish.unit,
+    };
     if !place.placed {
+        let scale = match place.unit.as_str() {
+            "ft" | "m" => "",
+            _ => " and the scale bar's units are not meaningful",
+        };
+        notes.push(format!(
+            "The model's coordinate system is not known, so it is drawn without a real \
+             position{scale}. Enter its EPSG code, or choose its projection file."
+        ));
         for row in &mut rows {
             // They have a place on the ground, and this drawing has none to match.
             let ours = matches!(row.what, None | Some(What::Geometry(_) | What::Results(_)));
@@ -267,6 +277,32 @@ pub fn make(
         out.rows.splice(i + 1..i + 1, drawn.rows);
     }
     Ok(out)
+}
+
+/// The coordinate system that a terrain or a land cover states in its own file, with that layer's
+/// name. One the geometry was made with comes first, then a terrain, then one that is ticked.
+fn borrowed(rows: &[Row]) -> Option<(&str, String)> {
+    let raster = |r: &&Row| matches!(r.what, Some(What::Terrain(_) | What::Classes(_)));
+    let mut rasters: Vec<&Row> = rows.iter().filter(raster).filter(|r| !r.dead).collect();
+    let terrain = |r: &Row| matches!(r.what, Some(What::Terrain(_)));
+    rasters.sort_by_key(|r| (!r.used, !terrain(r), !r.on));
+    rasters.into_iter().find_map(|r| {
+        let crs = mapper::system(r.path.as_deref()?)?;
+        Crs::parse(&crs).is_ok().then_some((r.name.as_str(), crs))
+    })
+}
+
+/// Reads a projection file, such as the user has chosen.
+pub fn projection(path: &Path) -> Result<String, String> {
+    let name = tree::file_name(path);
+    let text = mapper::projection(path).map_err(|e| format!("{name} {e}."))?;
+    match Crs::parse(&text) {
+        Ok(_) => Ok(text),
+        Err(_) => Err(format!(
+            "{name} holds no coordinate system that this program knows. A HEC-RAS project file ends \
+             in .prj too."
+        )),
+    }
 }
 
 /// Ticks one terrain: the one the geometry was made with. When it names none that the project has,

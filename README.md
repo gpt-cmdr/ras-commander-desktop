@@ -118,8 +118,9 @@ answer there.
 - Terrain modifications are not drawn: the terrain is shown as it was before them.
 - Event conditions and web maps are listed but not drawn. Of a plan's results, only the highest values
   are mapped.
-- A file that records no coordinate system is drawn in its own coordinates, with a note and no
-  basemap. The program does not guess one.
+- A model whose files, RAS Mapper project and terrain state no coordinate system is drawn in its own
+  coordinates, with a note and no basemap, until you enter an EPSG code or choose a `.prj` file. The
+  program does not guess one.
 - No hydrographs, profiles or animation yet.
 
 ## Build and run

@@ -17,7 +17,8 @@ fn main() {
         Err(e) => println!("{e}"),
     }
     let m = ras_gui_core::mapper::read(&prj);
-    println!("projection file: {}, notes {:?}", m.crs.is_some(), m.notes);
+    let crs = m.crs.map(|text| text.is_some());
+    println!("projection file: {crs:?}, notes {:?}", m.notes);
     for group in &m.groups {
         println!("{} (shown: {})", group.name, group.on);
         for item in &group.items {
