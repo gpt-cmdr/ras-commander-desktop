@@ -4064,8 +4064,8 @@ dependencies = [
 name = "ras-gui-core"
 version = "0.1.0-exp"
 dependencies = [
- "base64 0.22.1",
- "getrandom 0.3.4",
+ "base64 0.23.1",
+ "getrandom 0.4.4",
  "ras-commander-fast-hdf",
  "roxmltree",
  "serde",

@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "pull_request": 34,
+  "reviewed_commit": "90e8a3506b64b247c7556ea16730e99794365035",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "security",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "both versions of both libraries compared line by line, with their build scripts, licences and least Rust version",
+        "checksums against crates.io, cargo tree, cargo metadata and cargo audit",
+        "71 + 19 tests of core, clippy, format and the public check"
+      ],
+      "tried_to_break": [
+        "packing compared with that of Python for 12 lengths, with every kind of end mark and letter",
+        "20 keys: all different, 43 letters, 32 bytes each",
+        "random bytes for 0, 32 and 4096 bytes"
+      ]
+    }
+  ],
+  "rounds": 1,
+  "findings": [
+    {
+      "lane": "security",
+      "severity": "minor",
+      "summary": "base64 0.23 compiles code with unsafe blocks by default. This program does not call it.",
+      "at": "crates/core/Cargo.toml",
+      "outcome": "withdrawn",
+      "why": "RustGIS brings the same version with the same settings into the program, so leaving it out here changes nothing. The two packers used here do not reach that code."
+    },
+    {
+      "lane": "security",
+      "severity": "minor",
+      "summary": "The tests would not notice a key of another form or a picture packed without its end marks.",
+      "at": "crates/core/src/mcp.rs",
+      "outcome": "later",
+      "why": "The tests were like that before. The reviewer compared both with Python by hand.",
+      "issue": 37
+    },
+    {
+      "lane": "security",
+      "severity": "minor",
+      "summary": "The entry in the list of changes says that the key is in the address. The agent sends it with each request.",
+      "at": "changelog.d/34.md",
+      "outcome": "later",
+      "why": "Only the wording, put right together with the tests.",
+      "issue": 37
+    }
+  ],
+  "files_reviewed": [
+    "Cargo.lock",
+    "changelog.d/34.md",
+    "crates/core/Cargo.toml"
+  ],
+  "not_checked": "The reviewer did not run the window tests or the finished program, nor the tests on Linux. All of them passed on GitHub."
+}
