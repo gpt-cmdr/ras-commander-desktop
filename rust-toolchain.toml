@@ -1,0 +1,5 @@
+# The one toolchain that builds and checks this program.
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"
