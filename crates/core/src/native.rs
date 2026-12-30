@@ -17,6 +17,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod outside;
+
 const SCRIPT: &str = include_str!("native.py");
 const MARK: &str = "RAS-GUI ";
 
@@ -566,44 +568,43 @@ fn copy_project(
     cancel: &AtomicBool,
     say: &dyn Fn(Said),
 ) -> Result<(), String> {
-    let mut texts = String::new();
-    for plan in &order.plans {
-        let plan_text = std::fs::read(plan).unwrap_or_default();
-        let plan_text = String::from_utf8_lossy(&plan_text).into_owned();
-        let flow = plan_text.lines().find_map(|l| l.strip_prefix("Flow File="));
-        if let Some(flow) = flow {
-            let flow = std::fs::read(plan.with_extension(flow.trim())).unwrap_or_default();
-            texts.push_str(&String::from_utf8_lossy(&flow));
-        }
-        texts.push_str(&plan_text);
-    }
-    let texts = texts.to_ascii_lowercase();
     let failed = |p: &Path, e: std::io::Error| format!("could not copy {}: {e}", p.display());
     let mut files = Vec::new();
     let mut folders = vec![(from.to_owned(), to.to_owned())];
     while let Some((dir, new)) = folders.pop() {
         for entry in std::fs::read_dir(&dir).map_err(|e| failed(&dir, e))? {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(STOPPED.into());
+            }
             let path = entry.map_err(|e| failed(&dir, e))?.path();
             let name = path.file_name().unwrap_or_default();
             let about = std::fs::metadata(&path).map_err(|e| failed(&path, e))?;
             let new = new.join(name);
-            let lower = name.to_string_lossy().to_ascii_lowercase();
             if about.is_dir() {
-                if path != order.runs_dir && lower != ".git" {
+                // A junction can lead back to the project, or even to the copy beside it.
+                if path != order.runs_dir
+                    && !name.eq_ignore_ascii_case(".git")
+                    && !outside::loops_back(&path, from, to).map_err(|e| failed(&path, e))?
+                {
                     std::fs::create_dir(&new).map_err(|e| failed(&path, e))?;
                     folders.push((path, new));
                 }
-            } else if !is_plan_result(&lower) || texts.contains(&lower) {
+            } else {
                 files.push((path, new, about));
             }
         }
     }
+    let mut texts = outside::include(order, from, to, &mut files, cancel)?;
     let total: u64 = files.iter().map(|(.., about)| about.len()).sum();
     let mut done = 0;
     let mut buffer = vec![0; 4 << 20];
     let mut told = Instant::now();
     for (path, new, about) in files {
-        let mut read = std::fs::File::open(&path).map_err(|e| failed(&path, e))?;
+        // Use the very text we checked, even if someone has since saved the plan again.
+        let mut read: Box<dyn Read> = match texts.remove(&path) {
+            Some(bytes) => Box::new(std::io::Cursor::new(bytes)),
+            None => Box::new(std::fs::File::open(&path).map_err(|e| failed(&path, e))?),
+        };
         let mut write = std::fs::File::create(&new).map_err(|e| failed(&new, e))?;
         loop {
             if cancel.load(Ordering::Relaxed) {
@@ -713,6 +714,9 @@ impl Drop for Work {
         }
     }
 }
+
+#[cfg(test)]
+mod copy_tests;
 
 #[cfg(test)]
 mod tests {
