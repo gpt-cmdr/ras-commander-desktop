@@ -4,7 +4,9 @@ use super::results_panel::{MADE_AGAIN, OLD_RESULTS, run_name};
 use super::{App, Input, InputKind, Job, bad, good, path_label, primary, warn};
 use eframe::egui::{self, Atom, AtomExt as _, Color32, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
-use ras_gui_core::engine::{Progress, Record, Request, Running, Solver, Status, Version};
+use ras_gui_core::engine::{
+    Assessment, Progress, Record, Request, Running, Solver, Status, Version,
+};
 use ras_gui_core::native::Task;
 use ras_gui_core::project::{Age, PlanRow};
 use ras_gui_core::refusals;
@@ -412,12 +414,24 @@ impl App {
                 if p.native_results.is_some() {
                     hint = format!("It has results from HEC-RAS {}. {hint}", p.results_from);
                 }
-                let (word, color) = match (&p.native_results, p.problems.is_empty()) {
-                    (_, false) => ("Ready, inputs missing", warn(ui)),
-                    (Some(_), true) => ("HEC-RAS results", good(ui)),
-                    (None, true) => ("Ready", quiet),
+                let ready = match self.can_run(p) {
+                    Can::No(word, why) => return state(&word, warn(ui), format!("{why} {hint}")),
+                    Can::Yes => "Ready",
+                    Can::Unknown => {
+                        let with = self.solver.flag();
+                        let when = "is checked when you select or tick the plan";
+                        hint = format!(
+                            "{hint} Its files are there. Whether {with} can run it {when}."
+                        );
+                        "Prepared"
+                    }
                 };
-                state(word, color, hint.replace("  ", " "))
+                let (word, color) = match (&p.native_results, p.problems.is_empty()) {
+                    (_, false) => (format!("{ready}, inputs missing"), warn(ui)),
+                    (Some(_), true) => ("HEC-RAS results".into(), good(ui)),
+                    (None, true) => (ready.into(), quiet),
+                };
+                state(&word, color, hint.replace("  ", " "))
             }
             Input::Missing { reason, .. } if p.flow_kind == "unsteady" => {
                 let missing = format!("Missing: {reason}.");
@@ -441,6 +455,40 @@ impl App {
                 };
                 state(kind, quiet, format!("Not run here: {reason}."))
             }
+        }
+    }
+
+    /// Whether what is chosen to run plans can run this one, whose files are there. The engine is not
+    /// asked here.
+    fn can_run(&self, p: &PlanRow) -> Can {
+        if self.hec_ras {
+            return Can::Yes;
+        }
+        let solver = self.solver;
+        let not_with = || format!("Not with {}", solver.flag());
+        if let Some(why) = self.unfit(solver, [p]) {
+            return Can::No(not_with(), format!("{why}."));
+        }
+        let Some(key) = self.key_of(p) else {
+            return Can::Unknown;
+        };
+        let assessment = match self.answer(&key, solver) {
+            None => return Can::Unknown,
+            Some(Err(why)) => return Can::No("Can't run".into(), why.clone()),
+            Some(Ok(a)) if a.supported => return Can::Yes,
+            Some(Ok(a)) => a,
+        };
+        let why = refusals::reasons(&assessment.blocking).join(" ");
+        if assessment.opt_in.is_some() {
+            let what = "It runs only with your permission.";
+            return Can::No("Needs permission".into(), format!("{what} {why}"));
+        }
+        let runs = |(s, a): &&(Solver, Result<Assessment, String>)| {
+            a.as_ref().is_ok_and(|a| a.supported) && self.unfit(*s, [p]).is_none()
+        };
+        match self.answers(&key).and_then(|all| all.iter().find(runs)) {
+            Some((other, _)) => Can::No(not_with(), format!("{} can run it. {why}", other.flag())),
+            None => Can::No("Can't run".into(), why),
         }
     }
 
@@ -1043,6 +1091,14 @@ pub(super) fn steps_note(r: &Record) -> Option<String> {
         ));
     }
     (!notes.is_empty()).then(|| notes.join(" "))
+}
+
+enum Can {
+    Yes,
+    /// In a word, and why.
+    No(String, String),
+    /// The engine has not looked at it yet.
+    Unknown,
 }
 
 /// Whether it is a plan that HEC-RAS can be asked to compute.

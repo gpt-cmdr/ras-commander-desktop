@@ -1,13 +1,14 @@
 //! Looks at plans that are not prepared. HEC-RAS can take hours to prepare a large one, and a plan that
 //! no solver of the engine runs is better known before.
 
-use super::checks::{details, old_files};
+use super::checks::{Look, details, old_files};
 use super::make::lacks_files;
 use super::{App, Job, bad, warn};
 use eframe::egui::{self, Ui};
-use ras_gui_core::engine::{Description, Early, Version};
+use ras_gui_core::engine::{Description, Early, Engine, Version};
 use ras_gui_core::project::PlanRow;
 use ras_gui_core::refusals;
+use ras_gui_core::turns;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -24,7 +25,7 @@ fn unprepared(p: &PlanRow) -> bool {
 #[derive(Default)]
 pub(super) struct EarlyLooks {
     found: HashMap<Asked, Option<Early>>,
-    job: Option<Job<Found>>,
+    going: HashMap<Asked, Look<Found>>,
 }
 
 impl App {
@@ -35,13 +36,14 @@ impl App {
     /// Takes in what the engine found, and has it look at the plans it has not seen yet, the selected
     /// one first.
     pub(super) fn poll_early(&mut self, ctx: &egui::Context) {
-        if let Some(job) = &mut self.early.job {
-            job.poll();
+        for look in self.early.going.values_mut() {
+            look.job.poll();
         }
-        match self.early.job.take_if(|j| j.ready().is_some()) {
-            Some(Job::Ready(found)) => self.early.found.extend(found),
-            _ if self.early.job.is_some() => return,
-            _ => {}
+        let ended = |_: &Asked, look: &mut Look<Found>| look.job.ready().is_some();
+        for (_, look) in self.early.going.extract_if(ended) {
+            if let Job::Ready(found) = look.job {
+                self.early.found.extend(found);
+            }
         }
         let mut plans = self.project.iter().flat_map(|p| &p.plans);
         if !plans.any(unprepared) {
@@ -58,32 +60,49 @@ impl App {
         let plans = plans.filter(|p| unprepared(p));
         let mut new: Vec<Asked> = Vec::new();
         for key in plans.map(|p| self.early_key(p)) {
-            if !self.early.found.contains_key(&key) && !new.contains(&key) {
+            if self.early.going.len() + new.len() == turns::LOOKS.at_once {
+                break;
+            }
+            let known = self.early.found.contains_key(&key) || self.early.going.contains_key(&key);
+            if !known && !new.contains(&key) {
                 new.push(key);
             }
         }
-        if new.is_empty() {
-            return;
+        for key in new {
+            let look = self.early_look(&engine, key.clone(), ctx);
+            self.early.going.insert(key, look);
         }
-        let versions = self.description().map(|d| d.versions.clone());
-        let versions = versions.unwrap_or_default();
-        self.early.job = Some(Job::start(ctx, move || {
-            let mut found = Found::new();
-            for (plan, version) in new {
-                let look = |v| engine.early_check(&plan, v).ok();
-                let first = look(version);
-                if first.as_ref().is_some_and(|e| !e.refusals.is_empty()) {
-                    // Another version may run it.
-                    let others = versions.iter().map(|v| Some(*v)).filter(|v| *v != version);
-                    found.extend(others.map(|v| ((plan.clone(), v), look(v))));
-                }
-                found.push(((plan, version), first));
-            }
-            found
-        }));
     }
 
-    /// Forgets what was found: the files or the engine are others now.
+    /// Looks at one plan, and at what other versions would make of it when it is refused.
+    fn early_look(&self, engine: &Engine, key: Asked, ctx: &egui::Context) -> Look<Found> {
+        let versions = self.description().map(|d| d.versions.clone());
+        let versions = versions.unwrap_or_default();
+        let engine = engine.clone();
+        Look::start(ctx, 1 + versions.len(), move |waiting| {
+            let (plan, version) = key;
+            let look = |v| {
+                let _turn = turns::LOOKS.turn(false, waiting)?;
+                engine.early_check(&plan, v).ok()
+            };
+            let mut found = Found::new();
+            let first = look(version);
+            if first.as_ref().is_some_and(|e| !e.refusals.is_empty()) {
+                // Another version may run it.
+                let others = versions.iter().map(|v| Some(*v)).filter(|v| *v != version);
+                found.extend(others.map(|v| ((plan.clone(), v), look(v))));
+            }
+            found.push(((plan, version), first));
+            found
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn early_going(&self) -> usize {
+        self.early.going.len()
+    }
+
+    /// Forgets what was found, and asks no more: the files or the engine are others now.
     pub(super) fn forget_early(&mut self) {
         self.early = EarlyLooks::default();
     }

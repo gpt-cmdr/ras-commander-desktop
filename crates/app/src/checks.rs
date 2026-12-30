@@ -6,7 +6,7 @@ use ras_gui_core::native::Task;
 use ras_gui_core::project::Companions;
 use ras_gui_core::refusals;
 use ras_gui_core::turns;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 impl App {
     pub(super) fn description(&self) -> Option<&Description> {
@@ -77,6 +77,7 @@ impl App {
             })
             .collect();
         self.checks.retain(|k, _| inputs.contains(&&*k.input));
+        self.looks.retain(|(k, _), _| inputs.contains(&&*k.input));
         self.look_again_for_agent(ctx);
         self.look_again_before(ctx);
         self.check_selected(ctx);
@@ -149,16 +150,16 @@ impl App {
             allowed,
             version,
         } = key.clone();
-        let wanted = Arc::new(AtomicUsize::new(most));
-        let waiting = Arc::downgrade(&wanted);
-        let job = Job::start(ctx, move || {
+        Some(Look::start(ctx, most, move |waiting| {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
             let dir = runs.join(format!(".check-{}-{n}", std::process::id()));
             let new = !runs.exists();
             let stage = OnceLock::new();
             let answer = answer(&|solver| {
-                let _turn = turns::turn(first, &waiting).ok_or("nobody waits for this")?;
+                let _turn = turns::LOOKS
+                    .turn(first, waiting)
+                    .ok_or("nobody waits for this")?;
                 let stage = stage.get_or_init(|| Stage::new(&input, &companions, &dir));
                 let input = stage.as_ref().map_err(Clone::clone)?.input();
                 engine.assess_solver(input, &about, solver, version, &allowed)
@@ -169,8 +170,7 @@ impl App {
                 let _ = std::fs::remove_dir(&runs);
             }
             answer
-        });
-        Some(Look { job, wanted })
+        }))
     }
 
     pub(super) fn answers(&self, key: &Key) -> Option<&Answers> {
@@ -178,8 +178,44 @@ impl App {
     }
 
     pub(super) fn answer(&self, key: &Key, solver: Solver) -> Option<&Result<Assessment, String>> {
-        let mut answers = self.answers(key)?.iter();
-        answers.find(|(s, _)| *s == solver).map(|(_, a)| a)
+        let mut answers = self.answers(key).into_iter().flatten();
+        let all = answers.find(|(s, _)| *s == solver).map(|(_, a)| a);
+        all.or_else(|| self.looks.get(&(key.clone(), solver))?.job.ready())
+    }
+
+    /// Has the engine look at the ticked plans with the chosen solver, so that the list says which of
+    /// them it can run. Runs that were asked for have looks of their own, which go first.
+    pub(super) fn look_at_ticked(&mut self, ctx: &egui::Context) {
+        for look in self.looks.values_mut() {
+            look.job.poll();
+        }
+        let solver = self.solver;
+        let mut wanted: Vec<Key> = Vec::new();
+        if !self.hec_ras && self.before.is_none() && self.opening.is_none() {
+            let plans = self.project.iter().flat_map(|p| &p.plans);
+            let plans = plans.filter(|p| self.ticked.contains(&p.number));
+            let plans = plans.filter(|p| self.unfit(solver, [*p]).is_none());
+            wanted.extend(plans.filter_map(|p| self.key_of(p)));
+        }
+        self.looks
+            .retain(|(k, s), look| look.waiting() == 0 || *s == solver && wanted.contains(k));
+        for key in wanted {
+            let going = self.looks.values().filter(|l| l.job.ready().is_none());
+            if going.count() >= turns::LOOKS.at_once {
+                break;
+            }
+            // The selected plan is looked at with every solver anyway.
+            if self.checks.contains_key(&key) || self.answer(&key, solver).is_some() {
+                continue;
+            }
+            self.ask_about(ctx);
+            let place = (key, solver);
+            if !self.looks.contains_key(&place)
+                && let Some(look) = self.look(&place.0, false, 1, ctx, move |ask| ask(solver))
+            {
+                self.looks.insert(place, look);
+            }
+        }
     }
 
     /// The solvers that can run the selected plan as things are.
@@ -543,7 +579,27 @@ pub(super) struct Look<T> {
     wanted: Arc<AtomicUsize>,
 }
 
-impl<T> Look<T> {
+impl<T: Send + 'static> Look<T> {
+    /// Asks away from the window. `most` turns are waited for, with what `ask` is given.
+    pub(super) fn start(
+        ctx: &egui::Context,
+        most: usize,
+        ask: impl FnOnce(&Weak<AtomicUsize>) -> T + Send + 'static,
+    ) -> Self {
+        let wanted = Arc::new(AtomicUsize::new(most));
+        let waiting = Arc::downgrade(&wanted);
+        let job = Job::start(ctx, move || ask(&waiting));
+        Self { job, wanted }
+    }
+
+    /// One that is over.
+    pub(super) fn done(answer: T) -> Self {
+        Self {
+            job: Job::Ready(answer),
+            wanted: Arc::default(),
+        }
+    }
+
     fn waiting(&self) -> usize {
         self.wanted.load(Ordering::Relaxed)
     }

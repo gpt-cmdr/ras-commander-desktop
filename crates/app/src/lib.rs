@@ -35,6 +35,7 @@ use results_panel::belongs_to;
 use settings::Settings;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
@@ -175,6 +176,8 @@ pub struct App {
     layer_panel: bool,
     below: Option<Tab>,
     checks: HashMap<Key, Look<Answers>>,
+    /// What one solver said of a plan that was ticked or was to be run.
+    looks: HashMap<(Key, Solver), Look<Result<Assessment, String>>>,
     /// What stops plans that are not prepared.
     early: early::EarlyLooks,
     /// Unqualified features the user has allowed, by plan number, until the project is reopened.
@@ -207,6 +210,8 @@ pub struct App {
     viewed: Option<Viewed>,
     map: Map,
     map_job: Option<(PathBuf, Job<Result<Prepared, String>>)>,
+    /// Gone when the map is to show something else: its reading is given up then.
+    map_wanted: Arc<AtomicUsize>,
     /// A test answers in place of the reading of files, however fast that is.
     #[cfg(test)]
     hold_maps: bool,
@@ -248,6 +253,7 @@ impl App {
             layer_panel: true,
             below: None,
             checks: HashMap::new(),
+            looks: HashMap::new(),
             early: early::EarlyLooks::default(),
             allowed: HashMap::new(),
             solver: Solver::default(),
@@ -269,6 +275,7 @@ impl App {
             viewed: None,
             map,
             map_job: None,
+            map_wanted: Arc::default(),
             #[cfg(test)]
             hold_maps: false,
             crs: String::new(),
@@ -342,6 +349,7 @@ impl App {
                 self.project = Some(p);
                 self.fit_solver();
                 self.checks.clear();
+                self.looks.clear();
                 self.forget_early();
                 self.allowed.clear();
                 self.agent.ask = None;
@@ -475,6 +483,7 @@ impl App {
         self.answer_map();
         self.poll_early(ctx);
         self.poll_before(ctx);
+        self.look_at_ticked(ctx);
         self.poll_runs(ctx);
         self.poll_make(ctx);
     }
@@ -777,6 +786,7 @@ impl App {
                 self.about = None;
                 self.before = None;
                 self.checks.clear();
+                self.looks.clear();
                 self.forget_early();
                 self.check_selected(ctx);
             }
@@ -983,6 +993,7 @@ impl App {
             self.about = None;
             self.before = None;
             self.checks.clear();
+            self.looks.clear();
             self.forget_early();
             self.check_selected(ctx);
         }
@@ -995,6 +1006,7 @@ impl App {
             self.about = None;
             self.before = None;
             self.checks.clear();
+            self.looks.clear();
             self.forget_early();
             self.check_selected(ctx);
         }

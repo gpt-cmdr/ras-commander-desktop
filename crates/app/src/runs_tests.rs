@@ -351,9 +351,9 @@ fn a_few_looks_go_at_once_and_none_for_plans_gone_past() {
     std::fs::copy(&engine.exe, &noting).unwrap();
     let looks = || std::fs::read_to_string(prj.with_file_name("looks.txt")).unwrap_or_default();
     // Others look at plans, as many as may.
-    let count = Arc::new(AtomicUsize::new(turns::AT_ONCE));
-    let held = || turns::turn(false, &Arc::downgrade(&count)).unwrap();
-    let mut held: Vec<_> = (0..turns::AT_ONCE).map(|_| held()).collect();
+    let count = Arc::new(AtomicUsize::new(turns::LOOKS.at_once));
+    let held = || turns::LOOKS.turn(false, &Arc::downgrade(&count)).unwrap();
+    let mut held: Vec<_> = (0..turns::LOOKS.at_once).map(|_| held()).collect();
 
     let mut app = App::new(Settings::default());
     app.engine = Some(Engine::new(noting));
@@ -372,7 +372,7 @@ fn a_few_looks_go_at_once_and_none_for_plans_gone_past() {
     press(&mut h, "Run 1 ticked plan");
     assert!(h.state().before.is_some(), "the run was not asked for");
     // The look for the run gets in line on a thread of its own, late on a busy computer.
-    wait(&mut h, "the look in line", |_| turns::first_in_line() > 0);
+    wait(&mut h, "the look in line", |_| turns::LOOKS.first() > 0);
     assert_eq!(looks(), "", "more looks go than may");
     held.pop();
     wait(&mut h, "looks and the run", |a| {
@@ -380,8 +380,80 @@ fn a_few_looks_go_at_once_and_none_for_plans_gone_past() {
     });
     let looks = looks();
     // The one before a run goes first, and a 2D solver is not asked about a 1D plan.
-    let looks: Vec<&str> = looks.lines().collect();
+    let of_prepared = looks.lines().filter(|l| !l.ends_with(" early"));
+    let looks: Vec<&str> = of_prepared.collect();
     assert_eq!(looks, ["M.p01.tmp.hdf faer", "M.p02.tmp.hdf faer"]);
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn the_list_says_what_the_engine_said_and_nothing_before_that() {
+    let _window = one_window();
+    let (prj, engine) = small_project("said");
+    let dir = prj.parent().unwrap().to_owned();
+    does(&dir, "01", "refuse");
+    does(&dir, "03", "breach");
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.run_steps(3);
+    h.get_by_label("Large storm Ready");
+    h.get_by_label("Small storm Prepared");
+    h.get_by_label("Large storm after Prepared");
+    assert!(h.state().looks.is_empty(), "nobody has asked about others");
+    picture(&mut h, "nobody has asked");
+
+    press(&mut h, "All");
+    let known = |a: &App| a.looks.values().filter(|l| l.job.ready().is_some()).count();
+    wait(&mut h, "looks at the ticked plans", |a| known(a) == 2);
+    h.run_steps(3);
+    h.get_by_label("Small storm Can't run");
+    h.get_by_label("Large storm Ready");
+    h.get_by_label("Large storm after Needs permission");
+    picture(&mut h, "what the engine said");
+    // HEC-RAS needs nobody's word for it.
+    h.state_mut().hec_ras = true;
+    h.run_steps(3);
+    h.get_by_label("Small storm Ready");
+    h.state_mut().hec_ras = false;
+
+    // What was found before a run stays known when nothing is run.
+    h.state_mut().looks.clear();
+    press(&mut h, "Run 3 ticked plans");
+    wait(&mut h, "question", |a| a.question().is_some());
+    press(&mut h, "Cancel");
+    h.run_steps(3);
+    h.get_by_label("Small storm Can't run");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_map_nobody_waits_for_any_more_is_not_read() {
+    let _window = one_window();
+    let (prj, _) = small_project("maps");
+    let line = &turns::MAPS;
+    let count = Arc::new(AtomicUsize::new(line.at_once));
+    let held = (0..line.at_once).map(|_| line.turn(false, &Arc::downgrade(&count)).unwrap());
+    let held: Vec<_> = held.collect();
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    choose(&mut h, 0);
+    h.run_steps(2);
+    let past = Arc::downgrade(&h.state().map_wanted);
+    assert_eq!(past.strong_count(), 1);
+    choose(&mut h, 2);
+    h.run_steps(2);
+    assert_eq!(past.strong_count(), 0, "a plan gone past is still read");
+    assert!(h.state().map_job.is_some(), "more are read than may");
+    drop(held);
+    wait(&mut h, "map", |a| a.map_job.is_none());
     drop(h);
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }

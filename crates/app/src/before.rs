@@ -128,6 +128,11 @@ impl App {
                     row.answer = look.job.ready().cloned();
                 }
             }
+            // The list says it from now on, whatever becomes of the run.
+            if let Some(answer) = &row.answer {
+                let place = (row.key.clone(), row.solver);
+                self.looks.insert(place, Look::done(answer.run.clone()));
+            }
         }
         if before.rows.iter().any(|r| r.done().is_none()) {
             self.before = Some(before);
