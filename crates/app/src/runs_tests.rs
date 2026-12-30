@@ -668,7 +668,7 @@ fn an_older_whole_input_is_used_and_said_to_be_older() {
     let mut h = harness(app);
     choose(&mut h, 0);
     h.run_steps(5);
-    h.get_by_label(&format!("{why}. The older M.p01.hdf is used instead."));
+    h.get_by_label(&format!("{why}. M.p01.hdf is used instead."));
     drop(h);
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }

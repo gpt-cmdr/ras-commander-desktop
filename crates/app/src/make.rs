@@ -24,7 +24,7 @@ pub(super) struct Make {
     pub release: Option<String>,
     pub refresh: Option<Job<Result<Project, String>>>,
     /// Whether more was made since the project began to be read again.
-    more: bool,
+    pub more: bool,
     /// Whether to prepare plans too that no solver of the engine can run.
     pub all_the_same: bool,
 }

@@ -392,6 +392,7 @@ impl App {
                        "no_input_because": missing, "newer_input_not_used_because": passed_over,
                        "edited_since_input": edited, "hec_ras_results": p.native_results,
                        "hec_ras_also_wrote": p.also_written,
+                       "hec_ras_wrote_but_not_kept": p.not_kept,
                        "cannot_run_even_if_prepared": self.early(p).map(|e| json!({
                            "as_hec_ras": self.version_for(p).map(Version::release),
                            "because": refused(&e.refusals),

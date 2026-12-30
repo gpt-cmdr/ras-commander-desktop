@@ -59,6 +59,7 @@ fn hec_ras(args: &[String]) {
         println!(r#"RAS-GUI {{"started": "{n}"}}"#);
         match n.as_str() {
             "05" => {
+                write_more(folder, n);
                 let messages = folder.join(format!("M.p{n}.computeMsgs.txt"));
                 std::fs::write(messages, "No boundary at A\n").unwrap();
                 if ended(n, r#""no files""#) {

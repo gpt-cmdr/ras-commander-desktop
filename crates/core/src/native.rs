@@ -22,7 +22,7 @@ mod extras;
 mod outside;
 
 use extras::Extras;
-pub(crate) use extras::beside;
+pub(crate) use extras::{beside, not_kept};
 
 const SCRIPT: &str = include_str!("native.py");
 const MARK: &str = "RAS-GUI ";
@@ -446,7 +446,7 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
     let HecRas { release, python } = order.hec_ras.as_ref().map_err(Clone::clone)?;
     let copy = Temporary::new(beside, &format!(".hec-ras-copy-of-{stem}"))?;
     let written = copy_project(order, folder, &copy.0, cancel, say)?;
-    let extras = Extras::new(&copy.0, &order.project, written);
+    let extras = Extras::new(&copy.0, written);
 
     let script = Temporary::new(&std::env::temp_dir(), "ras-gui-native")?;
     let run_py = script.0.join("run.py");
@@ -586,6 +586,9 @@ fn follow(
                 }
                 (_, None) => Ok(()),
             };
+            if kept.is_err() {
+                extras.skip();
+            }
             // The script waits for this with the next plan, which can write into the same files.
             if let Some(script) = &mut go_on {
                 let _ = script.write_all(b"\n");
@@ -700,22 +703,21 @@ fn keep(
     let to = new_name(&order.runs_dir, plan);
     let failed = |e: std::io::Error| format!("could not keep the files in {}: {e}", to.display());
     std::fs::create_dir(&to).map_err(failed)?;
-    if order.task == Task::Compute
-        && let Some((extras, last)) = extras
-        && let Err(e) = extras.keep(&to, last)
-    {
-        // Half of them would look like all of them.
-        let _ = std::fs::remove_dir_all(&to);
-        return Err(failed(e));
-    }
+    let more = match extras {
+        Some((extras, last)) if order.task == Task::Compute => extras.keep(&to, last),
+        _ => Ok(()),
+    };
     // The HDF comes last: once it is there, so is what belongs to it.
     for file in [boundary, execution, hdf] {
         if file.is_file() {
             let new = to.join(file.file_name().unwrap_or_default());
-            std::fs::rename(&file, new).map_err(failed)?;
+            extras::take(&file, &new, false).map_err(failed)?;
         }
     }
-    Ok(())
+    more.map_err(|e| {
+        let to = outside::shown(&to);
+        format!("The results are in {to}, but not everything else HEC-RAS wrote with them ({e})")
+    })
 }
 
 /// `04` from the plan's `Geom File=g04`.

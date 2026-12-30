@@ -787,10 +787,7 @@ impl App {
                 } = &p.input
                 {
                     let used = path.file_name().unwrap_or_default().to_string_lossy();
-                    ui.colored_label(
-                        warn(ui),
-                        format!("{why}. The older {used} is used instead."),
-                    );
+                    ui.colored_label(warn(ui), format!("{why}. {used} is used instead."));
                 }
                 if let Input::Ready { newer_sources, .. } = &p.input
                     && !newer_sources.is_empty()
@@ -859,11 +856,18 @@ impl App {
                 let names = p.also_written.iter().filter_map(|f| f.file_name());
                 let names: Vec<_> = names.map(|n| n.to_string_lossy()).collect();
                 ui.label(format!(
-                    "HEC-RAS also wrote {}. It worked on a copy, so files with these names in or \
-                     beside your project are as they were. The new ones are in",
+                    "With these results HEC-RAS also wrote {}. It worked on a copy, so files with \
+                     these names in or beside your project are as they were. The new ones are in",
                     names.join(" and ")
                 ));
                 ui.small(folder.display().to_string());
+            }
+            if let Some(files) = &p.not_kept {
+                let text = format!(
+                    "HEC-RAS also wrote these files, but they could not be kept. Another program \
+                     may have had them open. If you need them, compute the plan again.\n{files}"
+                );
+                ui.colored_label(warn(ui), text);
             }
             // Under the buttons, which then stay where they are when the comparison comes in.
             if ran_or_ready && !state.hint.is_empty() {
