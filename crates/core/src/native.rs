@@ -775,7 +775,7 @@ fn keep(
     }
     Ok(more.err().map(|e| {
         let to = outside::shown(&to);
-        format!("The results are in {to}, but not everything else HEC-RAS wrote with them ({e})")
+        format!("What HEC-RAS made is in {to}, but not everything it wrote or showed with it ({e})")
     }))
 }
 

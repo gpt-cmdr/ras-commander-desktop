@@ -235,15 +235,14 @@ impl App {
         if let Some(work) = &mut self.make.work {
             // Asked first, so nothing said before the end is missed.
             let end = work.finished();
-            let mut made = false;
+            // Something new can be there even if it failed or was stopped, such as the run in the list.
+            let mut made = end.is_some();
             for said in work.news() {
                 match said {
                     Said::Doing(what) => self.make.doing = what,
-                    Said::Ended(_, None) => made = true,
-                    Said::Ended(plan, Some(why)) => {
-                        self.make.failed.insert(plan, why);
-                        // It is in the list of runs.
-                        made |= work.task == Task::Compute;
+                    Said::Ended(plan, why) => {
+                        made = true;
+                        self.make.failed.extend(why.map(|why| (plan, why)));
                     }
                 }
             }

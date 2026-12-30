@@ -774,7 +774,7 @@ impl App {
                 }
                 if let Some(messages) = &p.input_messages {
                     let text = format!(
-                        "While it made them, HEC-RAS showed this, and nobody saw it:\n{messages}"
+                        "While HEC-RAS made the plan's files, it showed this, and nobody saw it:\n{messages}"
                     );
                     ui.colored_label(warn(ui), text);
                 }
