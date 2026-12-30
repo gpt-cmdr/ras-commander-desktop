@@ -1,6 +1,7 @@
 //! The runs, their results and how those compare.
 
 use super::*;
+use ras_gui_core::native::NativeRun;
 use ras_gui_core::project::Age;
 use ras_gui_core::refusals;
 
@@ -28,8 +29,20 @@ impl App {
             };
             Some((p.number.clone(), what.to_owned()))
         };
+        let before = self.project.iter().flat_map(|p| &p.hec_ras_runs);
+        let mut before = before.filter(|r| is(r.output.as_ref()));
+        let before = || before.next().map(|r| (r.plan.clone(), hec_ras_run_name(r)));
         let plans = self.project.iter().flat_map(|p| &p.plans);
-        self.plan().into_iter().chain(plans).find_map(what)
+        let now = self.plan().into_iter().chain(plans).find_map(what);
+        now.or_else(before)
+    }
+
+    /// What HEC-RAS computed for a plan besides the results that count as the plan's.
+    pub(super) fn other_hec_ras_results(&self, plan: &PlanRow) -> Vec<(String, PathBuf)> {
+        let runs = self.project.iter().flat_map(|p| &p.hec_ras_runs);
+        let runs = runs.filter(|r| r.plan == plan.number && r.output != plan.native_results);
+        runs.filter_map(|r| Some((hec_ras_run_name(r), r.output.clone()?)))
+            .collect()
     }
 
     /// A file on the map or in the results by its plan and what it is, with the file itself as a
@@ -76,10 +89,7 @@ impl App {
         match self.plan_named(&run.plan)?.age_of(run) {
             Age::Present => None,
             Age::MadeAgain => Some(MADE_AGAIN),
-            Age::Edited => Some(
-                "The plan was edited after this run. Run it again for results of the plan as it is \
-                 now.",
-            ),
+            Age::Edited => Some(EDITED_SINCE),
         }
     }
 
@@ -117,7 +127,8 @@ impl App {
         let native = native.map(|p| (NATIVE.to_owned(), p.clone()));
         let runs = self.runs.iter().filter(|r| r.plan == plan.number);
         let runs = runs.filter_map(|r| Some((run_name(r), r.output.clone()?)));
-        native.chain(runs).filter(|(_, p)| p != path).collect()
+        let all = native.chain(runs).chain(self.other_hec_ras_results(plan));
+        all.filter(|(_, p)| p != path).collect()
     }
 
     pub(super) fn view_against(
@@ -142,7 +153,9 @@ impl App {
     }
 
     pub(super) fn run_list(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        if self.runs.is_empty() && self.running.is_empty() {
+        let hec_ras = self.project.iter().flat_map(|p| &p.hec_ras_runs);
+        let mut hec_ras = hec_ras.peekable();
+        if self.runs.is_empty() && self.running.is_empty() && hec_ras.peek().is_none() {
             ui.heading("No runs yet");
             ui.label("Tick plans in the list and run them.");
             return;
@@ -174,6 +187,9 @@ impl App {
         let mut show = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for r in &self.runs {
+                while let Some(h) = hec_ras.next_if(|h| h.started_unix >= r.started_unix) {
+                    self.hec_ras_run(ui, h, &mut view, &mut show);
+                }
                 ui.group(|ui| {
                     ui.horizontal_wrapped(|ui| {
                         let (color, word) = match r.status {
@@ -235,18 +251,11 @@ impl App {
                             checks::details(ui, &refused.iter().collect::<Vec<_>>());
                         });
                     }
-                    if let Some(out) = &r.output {
-                        ui.horizontal(|ui| {
-                            if ui.button("View results").clicked() {
-                                view = Some((r.plan.clone(), out.clone()));
-                            }
-                            if ui.button("Show on map").clicked() {
-                                show = Some((r.plan.clone(), out.clone()));
-                            }
-                            path_label(ui, out);
-                        });
-                    }
+                    results_buttons(ui, &r.plan, r.output.as_deref(), &mut view, &mut show);
                 });
+            }
+            for h in hec_ras {
+                self.hec_ras_run(ui, h, &mut view, &mut show);
             }
         });
         if let Some((plan, out)) = view {
@@ -259,6 +268,37 @@ impl App {
         if let Some((plan, out)) = show {
             self.show_run(&plan, out, ctx);
         }
+    }
+
+    /// A plan that HEC-RAS computed, in the list of runs.
+    fn hec_ras_run(&self, ui: &mut Ui, r: &NativeRun, view: &mut Pick, show: &mut Pick) {
+        ui.group(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                let (color, word) = match r.output {
+                    Some(_) => (good(ui), "Completed"),
+                    None => (bad(ui), "Failed"),
+                };
+                ui.colored_label(color, word);
+                ui.strong(hec_ras_run_name(r));
+                if let Some(s) = r.seconds {
+                    ui.label(format!("{s:.1} s in total"));
+                }
+            });
+            let plan = self.plan_named(&r.plan);
+            if r.output.is_some() && plan.is_some_and(|p| p.edited_ms > Some(r.read_ms)) {
+                ui.colored_label(warn(ui), EDITED_SINCE);
+            }
+            if let Some(why) = &r.error {
+                ui.label(why);
+            }
+            if let Some(messages) = &r.messages {
+                ui.colored_label(warn(ui), format!("HEC-RAS showed this:\n{messages}"));
+            }
+            if let Some(files) = &r.not_kept {
+                ui.colored_label(warn(ui), format!("Could not be kept:\n{files}"));
+            }
+            results_buttons(ui, &r.plan, r.output.as_deref(), view, show);
+        });
     }
 
     pub(super) fn results(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -377,6 +417,36 @@ pub(super) fn belongs_to(project: &Project, record: &Record) -> bool {
         expected.push(*suffix);
         input.eq_ignore_ascii_case(&expected)
     })
+}
+
+/// A plan and one of its results files, when a button was pressed for them.
+type Pick = Option<(String, PathBuf)>;
+
+const EDITED_SINCE: &str =
+    "The plan was edited after this run. Run it again for results of the plan as it is now.";
+
+fn results_buttons(
+    ui: &mut Ui,
+    plan: &str,
+    output: Option<&Path>,
+    view: &mut Pick,
+    show: &mut Pick,
+) {
+    let Some(out) = output else { return };
+    ui.horizontal(|ui| {
+        if ui.button("View results").clicked() {
+            *view = Some((plan.to_owned(), out.to_owned()));
+        }
+        if ui.button("Show on map").clicked() {
+            *show = Some((plan.to_owned(), out.to_owned()));
+        }
+        path_label(ui, out);
+    });
+}
+
+fn hec_ras_run_name(r: &NativeRun) -> String {
+    let hec_ras = format!("HEC-RAS {}", r.hec_ras);
+    format!("{} ({})", r.name(), hec_ras.trim_end())
 }
 
 pub(super) fn run_name(r: &Record) -> String {

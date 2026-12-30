@@ -455,6 +455,29 @@ fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
         let said = format!("RAS: Warning in p{n}");
         assert_eq!(row.messages.as_deref(), Some(said.as_str()));
     }
+    // All three are in the list of runs, the failed one with its reason.
+    let mut runs = project.hec_ras_runs;
+    runs.sort_by(|a, b| a.plan.cmp(&b.plan));
+    let plans: Vec<&str> = runs.iter().map(|r| r.plan.as_str()).collect();
+    assert_eq!(plans, ["p03", "p04", "p05"]);
+    for r in &runs {
+        assert!(r.hec_ras == "6.6" && r.seconds.is_some() && r.read_ms / 1000 <= r.started_unix);
+        assert_eq!(r.output.is_some(), r.plan != "p05");
+        assert_eq!(r.messages.is_some(), r.output.is_some());
+    }
+    assert!(runs[2].error.as_ref().unwrap().contains("No boundary at A"));
+    assert_eq!(runs[0].error, None);
+    // Results from before the list was kept are in it too. Prepared files are no run.
+    std::fs::remove_file(runs[0].folder.join("run.json")).unwrap();
+    let prepared = runs[0].folder.with_file_name("M.p03-5");
+    std::fs::create_dir(&prepared).unwrap();
+    std::fs::write(prepared.join("M.p03.tmp.hdf"), "x").unwrap();
+    let again = Project::open(&folder.join("M.prj")).unwrap().hec_ras_runs;
+    assert_eq!(again.len(), 3);
+    let old = again.iter().find(|r| r.plan == "p03").unwrap();
+    assert_eq!((old.hec_ras.as_str(), old.seconds), ("", None));
+    assert_eq!(old.output, runs[0].output);
+
     let old = std::fs::read_to_string(shared.join("Results.dss")).unwrap();
     assert_eq!(old, "last year\n");
     assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 1);

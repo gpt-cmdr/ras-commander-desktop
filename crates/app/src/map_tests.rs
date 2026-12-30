@@ -278,6 +278,7 @@ fn reloading_keeps_what_was_chosen_for_the_map_and_another_project_does_not() {
         units: "US customary",
         plans: vec![],
         notes: vec![],
+        hec_ras_runs: vec![],
     };
     let dir = mapped("reload");
     let ctx = egui::Context::default();
@@ -387,6 +388,7 @@ fn the_coordinate_system_can_be_entered_where_only_a_terrain_waits_for_it() {
         units: "US customary",
         plans,
         notes: vec![],
+        hec_ras_runs: vec![],
     };
     let mut app = App::new(Settings {
         no_street_map: true,

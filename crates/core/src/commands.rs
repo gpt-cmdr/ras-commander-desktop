@@ -18,7 +18,8 @@ pub const COMMANDS: [Spec; 5] = [
     Spec {
         name: "project_state",
         summary: "The open project: its plans and their input files, the selected plan, the engine, \
-                  and for the selected plan which solvers can run it and what each refuses.",
+                  earlier runs of the engine and of HEC-RAS, and for the selected plan which \
+                  solvers can run it and what each refuses.",
         read_only: true,
         properties: || json!({}),
     },
@@ -32,8 +33,9 @@ pub const COMMANDS: [Spec; 5] = [
     Spec {
         name: "start_run",
         summary: "Ask to run a plan. The person at the window must approve each run, so this returns \
-                  at once: follow it with run_status. A run writes to a new folder and never changes \
-                  HEC-RAS files.",
+                  at once: follow it with run_status. An answer that starts with \"not now\" means that \
+                  the plan is being worked on: ask again when that has ended. A run writes to a \
+                  new folder and never changes HEC-RAS files.",
         read_only: false,
         properties: || {
             json!({
@@ -64,7 +66,8 @@ pub const COMMANDS: [Spec; 5] = [
         read_only: true,
         properties: || {
             json!({"run": {"type": "string",
-                           "description": "A run's folder name. Omit for the latest."}})
+                           "description": "A run's name in project_state. Omit for the latest run of \
+                                           the engine."}})
         },
     },
     Spec {
@@ -74,7 +77,8 @@ pub const COMMANDS: [Spec; 5] = [
         read_only: false,
         properties: || {
             json!({"run": {"type": "string",
-                           "description": "A run's folder name. Omit for the selected plan's input."}})
+                           "description": "A run's name in project_state. Omit for the selected plan's \
+                                           input."}})
         },
     },
 ];

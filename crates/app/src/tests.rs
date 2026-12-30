@@ -897,6 +897,7 @@ fn switching_projects_discards_the_previous_map_override_and_ticks() {
         units: "SI",
         plans: vec![],
         notes: vec![],
+        hec_ras_runs: vec![],
     };
     app.opened(path, Ok((project, vec![])), &egui::Context::default());
     assert!(app.crs.is_empty());
@@ -915,6 +916,7 @@ fn projects_sharing_a_folder_do_not_share_plan_results() {
         units: "SI",
         plans: vec![],
         notes: vec![],
+        hec_ras_runs: vec![],
     };
     let record = |input: &str| {
         serde_json::from_value(serde_json::json!({
@@ -1765,6 +1767,30 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     h.get_by_label_contains("Failed");
     assert!(h.state().runs.is_empty(), "the engine ran too");
     picture(&mut h, "HEC-RAS done");
+    // Each is in the list of runs, with the reason of the one that failed.
+    press(&mut h, "Runs");
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label_contains("(HEC-RAS 7.0.2)").count(), 3);
+    h.get_by_label_contains("No boundary at A");
+    assert_eq!(h.get_all_by_label("Show on map").count(), 2);
+    picture(&mut h, "HEC-RAS runs");
+    press(&mut h, "Runs");
+    // Computed once more, the results before are still there to compare with.
+    h.state_mut().ticked = ["p04".into()].into();
+    let before = h.state().project.as_ref().unwrap().plans[3]
+        .native_results
+        .clone();
+    h.run_steps(2);
+    press(&mut h, "Run 1 ticked plan");
+    wait(&mut h, "HEC-RAS again", |a| !a.make.working());
+    let plan = h.state().project.as_ref().unwrap().plans[3].clone();
+    assert_ne!(plan.native_results, before);
+    let others = h.state().references(plan.native_results.as_ref().unwrap());
+    let others: Vec<_> = others.into_iter().map(|(_, file)| file).collect();
+    assert_eq!(others, [before.clone().unwrap()]);
+    let (of, what) = h.state().what_is(before.as_ref().unwrap()).unwrap();
+    assert!(of == "p04" && what.contains("HEC-RAS 7.0.2"), "{what}");
+    h.state_mut().ticked = ["p01", "p04", "p05"].map(Into::into).into();
 
     // A reload keeps what is ticked, also a plan that only HEC-RAS can take.
     press(&mut h, "Reload");

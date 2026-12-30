@@ -4,7 +4,7 @@ use super::tests::*;
 use super::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use ras_gui_core::commands::Command;
+use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::layers::Layers;
 use ras_gui_core::mapper::Mapper;
 use ras_gui_core::native::Tools;
@@ -521,6 +521,88 @@ fn files_a_plan_names_and_lacks_are_said_before_anything_is_copied() {
     assert_eq!(h.state().make.stage("p05"), None);
     h.state_mut().make.stop();
     wait(&mut h, "stop", |a| !a.make.working());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn hec_ras_does_not_compute_a_plan_that_lacks_files_unless_asked_to() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("lacking-native");
+    // The engine has its input, HEC-RAS lacks a file.
+    let plan = std::fs::read_to_string(dir.join("M.p01")).unwrap();
+    std::fs::write(dir.join("M.p01"), plan.replace("u01", "u02")).unwrap();
+    let flow = "Flow Title=After\nUse Restart=-1\nRestart Filename=start.rst\n";
+    std::fs::write(dir.join("M.u02"), flow).unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    app.ticked = ["p01", "p04"].map(Into::into).into();
+    let mut h = harness(app);
+    choose(&mut h, 0);
+    h.run_steps(3);
+    let row = |h: &Harness<'static, App>| h.state().plan().unwrap().clone();
+    assert!(h.state().can_tick(&row(&h)));
+    h.state_mut().hec_ras = true;
+    h.run_steps(3);
+    assert!(!h.state().can_tick(&row(&h)));
+    h.get_by_label("Run 1 ticked plan");
+    assert!(h.query_by_label("Run plan").is_none());
+    picture(&mut h, "HEC-RAS lacks files");
+    press(&mut h, "Run it anyway");
+    wait(&mut h, "HEC-RAS", |a| {
+        !a.make.working() && a.plan().unwrap().native_results.is_some()
+    });
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_plan_is_worked_on_in_one_place_at_a_time() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("one-place");
+    let mut h = harness(app);
+    let ctx = egui::Context::default();
+    wait(&mut h, "assessment", checked);
+    // HEC-RAS never ends with plan 06, so plan 01 waits.
+    h.state_mut().run_in_hec_ras(&[5], &ctx);
+    h.state_mut().run_in_hec_ras(&[0], &ctx);
+    let ask = || {
+        Command::StartRun(StartRun {
+            plan: Some("p01".into()),
+            ..StartRun::default()
+        })
+    };
+    choose(&mut h, 0);
+    h.run_steps(3);
+    let enabled = |h: &Harness<'static, App>, label: &str| {
+        !h.get_by_label(label).accesskit_node().is_disabled()
+    };
+    assert!(!enabled(&h, "Run plan"));
+    let why = h.state_mut().perform(ask(), &ctx).err().unwrap();
+    assert!(why.contains("p01 already waits for HEC-RAS"), "{why}");
+    // Another plan can run meanwhile.
+    choose(&mut h, 1);
+    h.run_steps(3);
+    assert!(enabled(&h, "Run plan"));
+    choose(&mut h, 5);
+    let p06 = h.state().plan().unwrap().clone();
+    let why = h.state().not_now(&[&p06]).unwrap();
+    assert_eq!(why, "HEC-RAS is working on p06");
+    h.state_mut().make.stop();
+    wait(&mut h, "stop", |a| !a.make.working());
+
+    // An agent asked for the run before HEC-RAS got the plan. A yes has to wait then.
+    choose(&mut h, 0);
+    h.state_mut().perform(ask(), &ctx).unwrap();
+    h.state_mut().run_in_hec_ras(&[5], &ctx);
+    h.state_mut().run_in_hec_ras(&[0], &ctx);
+    h.run_steps(3);
+    h.get_by_label("p01 already waits for HEC-RAS");
+    assert!(!enabled(&h, "Allow this run"));
+    picture(&mut h, "not while HEC-RAS has it");
+    h.state_mut().make.stop();
+    wait(&mut h, "stop again", |a| !a.make.working());
+    h.run_steps(3);
+    assert!(enabled(&h, "Allow this run"));
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }

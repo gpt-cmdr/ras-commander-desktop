@@ -13,6 +13,9 @@ const NOT_KEPT: &str = "not kept.txt";
 /// Lies beside results or prepared files when HEC-RAS showed messages while it made them.
 const MESSAGES: &str = "messages of HEC-RAS.txt";
 
+/// Lies beside results and says which run they are of ([`super::runs`]).
+pub(super) const RUN: &str = "run.json";
+
 type State = (u64, Option<SystemTime>);
 
 pub(super) struct Extras {
@@ -22,6 +25,8 @@ pub(super) struct Extras {
     known: HashMap<PathBuf, State>,
     /// What HEC-RAS showed while it worked on the plan that just ended.
     pub messages: Vec<String>,
+    /// The run of that plan, when it is computed.
+    pub run: Option<super::Going>,
 }
 
 fn is(path: &Path, extension: &str) -> bool {
@@ -74,6 +79,7 @@ impl Extras {
             written: written.map(|(p, name)| (one_case(&p), name)).collect(),
             known: HashMap::new(),
             messages: Vec::new(),
+            run: None,
         };
         extras.known = extras.now();
         extras
@@ -129,6 +135,9 @@ impl Extras {
             }
         }
         self.known = now;
+        if let Some(run) = &self.run {
+            run.note(to, None);
+        }
         if !lost.is_empty() {
             fs::write(to.join(NOT_KEPT), lost)?;
         }
@@ -151,7 +160,7 @@ pub(crate) fn beside(results: &Path) -> Vec<PathBuf> {
         let extension = p.extension().unwrap_or_default().to_string_lossy();
         let numbered = matches!(extension.as_bytes(), [b'b' | b'B' | b'x' | b'X', n @ ..]
             if n.len() == 2 && n.iter().all(u8::is_ascii_digit));
-        numbered || p == results || [NOT_KEPT, MESSAGES].contains(&name(p).as_str())
+        numbered || p == results || [NOT_KEPT, MESSAGES, RUN].contains(&name(p).as_str())
     };
     let mut files: Vec<_> = files.filter(|p| !ours(p)).collect();
     files.sort();

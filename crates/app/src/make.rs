@@ -242,6 +242,8 @@ impl App {
                     Said::Ended(_, None) => made = true,
                     Said::Ended(plan, Some(why)) => {
                         self.make.failed.insert(plan, why);
+                        // It is in the list of runs.
+                        made |= work.task == Task::Compute;
                     }
                 }
             }
@@ -372,8 +374,7 @@ impl App {
         }
         let useless = self.early_box(ui, p, ctx);
         ui.horizontal_wrapped(|ui| {
-            let idle = self.opening.is_none();
-            let idle = idle && self.make.stage(&p.number).is_none();
+            let not_now = self.not_now(&[p]);
             let button = if useless {
                 egui::Button::new("Prepare it anyway")
             } else if !missing.is_empty() {
@@ -383,8 +384,8 @@ impl App {
             } else {
                 primary("Prepare again")
             };
-            let button = ui.add_enabled(idle && problem.is_none(), button);
-            let button = match &problem {
+            let button = ui.add_enabled(not_now.is_none() && problem.is_none(), button);
+            let button = match problem.as_ref().or(not_now.as_ref()) {
                 Some(why) => button.on_disabled_hover_text(why),
                 None => button,
             };

@@ -1,6 +1,7 @@
 //! A HEC-RAS project as the GUI shows it.
 
 use crate::engine::{Record, Version, written_ms};
+use crate::native::NativeRun;
 use crate::prepared;
 use crate::sources::{Problem, Reader};
 use ras_commander_fast_hdf::catalog::{
@@ -118,6 +119,8 @@ pub struct Project {
     pub units: &'static str,
     pub plans: Vec<PlanRow>,
     pub notes: Vec<String>,
+    /// What HEC-RAS computed for this program, newest first.
+    pub hec_ras_runs: Vec<NativeRun>,
 }
 
 impl Project {
@@ -139,6 +142,7 @@ impl Project {
                 }
             })
             .collect();
+        let folder = catalog.source.path.parent().unwrap_or(Path::new("."));
         Ok(Self {
             path: catalog.source.path.clone(),
             title: catalog.title.clone(),
@@ -153,6 +157,7 @@ impl Project {
                 .iter()
                 .map(|d| format!("{d:?}"))
                 .collect(),
+            hec_ras_runs: crate::native::runs(&runs_dir(folder)),
         })
     }
 

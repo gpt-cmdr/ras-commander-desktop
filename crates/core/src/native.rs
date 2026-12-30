@@ -20,9 +20,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod extras;
 mod outside;
+mod runs;
 
 use extras::Extras;
 pub(crate) use extras::{beside, messages, not_kept};
+pub use runs::NativeRun;
+pub(crate) use runs::runs;
+use runs::{Going, now_ms};
 
 const SCRIPT: &str = include_str!("native.py");
 const MARK: &str = "RAS-GUI ";
@@ -445,6 +449,7 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
     }
     let HecRas { release, python } = order.hec_ras.as_ref().map_err(Clone::clone)?;
     let copy = Temporary::new(beside, &format!(".hec-ras-copy-of-{stem}"))?;
+    let read_ms = now_ms();
     let written = copy_project(order, folder, &copy.0, cancel, say)?;
     let extras = Extras::new(&copy.0, written);
 
@@ -469,7 +474,8 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
     let child = command
         .spawn()
         .map_err(|e| format!("could not start {}: {e}", python.display()))?;
-    follow(child, &left, extras, order, &release.name, cancel, say)
+    let from = (release.name.as_str(), read_ms);
+    follow(child, &left, extras, order, from, cancel, say)
 }
 
 /// Has the Rust pre-compute program make the plan's files, and says why it did not. Being stopped is
@@ -496,7 +502,9 @@ fn with_rust(
             return Err(STOPPED.into());
         }
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(keep(out, plan, order, None).err()),
+            Ok(Some(status)) if status.success() => {
+                return Ok(keep(out, plan, order, None).err());
+            }
             Ok(Some(status)) => {
                 let error = error.join().unwrap_or_default();
                 let error = error.lines().next().map(str::to_owned);
@@ -546,7 +554,7 @@ fn follow(
     plans: &[&PathBuf],
     mut extras: Extras,
     order: &Order,
-    release: &str,
+    (release, read_ms): (&str, u64),
     cancel: &AtomicBool,
     say: &dyn Fn(Said),
 ) -> Result<(), String> {
@@ -573,6 +581,9 @@ fn follow(
             };
             now = format!("HEC-RAS {release} is {doing} p{n}");
             say(Said::Doing(now.clone()));
+            let plan = plans.iter().find(|p| plan_number(p)[1..] == *n);
+            let plan = plan.filter(|_| order.task == Task::Compute);
+            extras.run = plan.map(|p| Going::new(p, release, read_ms));
         }
         if let Some(since) = said["quiet"].as_str() {
             say(Said::Doing(format!(
@@ -603,16 +614,22 @@ fn follow(
                     let last = ended == plans.len();
                     keep(&copy, plan, order, Some((&mut extras, last)))
                 }
-                (_, None) => Ok(()),
+                (_, None) => Ok(None),
             };
-            if kept.is_err() {
+            if let Err(why) = &kept {
                 extras.skip();
+                if let (Some(run), Some(plan)) = (&extras.run, plan) {
+                    let folder = new_name(&order.runs_dir, plan);
+                    if std::fs::create_dir(&folder).is_ok() {
+                        run.note(&folder, Some(why));
+                    }
+                }
             }
             // The script waits for this with the next plan, which can write into the same files.
             if let Some(script) = &mut go_on {
                 let _ = script.write_all(b"\n");
             }
-            say(Said::Ended(number, kept.err()));
+            say(Said::Ended(number, kept.unwrap_or_else(Some)));
         }
     };
     let status = loop {
@@ -690,13 +707,13 @@ fn companions(folder: &Path, plan: &Path) -> Result<Companions, String> {
 }
 
 /// Checks what was made for a plan and moves it out of the copy, with what else HEC-RAS wrote and
-/// whether this was the last plan.
+/// whether this was the last plan. Returns what went wrong although the results are kept.
 fn keep(
     copy: &Path,
     plan: &Path,
     order: &Order,
     extras: Option<(&mut Extras, bool)>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let hdf = match order.task {
         Task::Prepare => ".tmp.hdf",
         Task::Compute => ".hdf",
@@ -734,10 +751,10 @@ fn keep(
             extras::take(&file, &new, false).map_err(failed)?;
         }
     }
-    more.map_err(|e| {
+    Ok(more.err().map(|e| {
         let to = outside::shown(&to);
         format!("The results are in {to}, but not everything else HEC-RAS wrote with them ({e})")
-    })
+    }))
 }
 
 /// `04` from the plan's `Geom File=g04`.
