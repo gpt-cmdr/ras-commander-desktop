@@ -1368,6 +1368,8 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
 
     // Computed in HEC-RAS, it has results to compare with.
     assert!(h.state().plan().unwrap().native_results.is_none());
+    let text = std::fs::read_to_string(dir.join("M.p04")).unwrap();
+    std::fs::write(dir.join("M.p04"), text + "DSS File=..\\Out.dss\n").unwrap();
     h.state_mut().hec_ras = true;
     h.run_steps(2);
     press(&mut h, "Run plan");
@@ -1377,6 +1379,8 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
         !a.make.working() && a.plan().unwrap().native_results.is_some()
     });
     h.run_steps(5);
+    h.get_by_label_contains("HEC-RAS also wrote M.p04.02JAN2000 0000.rst and Out.dss.");
+    assert!(!dir.with_file_name("Out.dss").exists());
     picture(&mut h, "made");
 
     // New files the window could not take in are not passed over.

@@ -1,10 +1,12 @@
 //! HEC-RAS can write a catalogue even beside a DSS file it only reads.
 
 use super::{Order, STOPPED, is_plan_result, plan_number};
-use std::collections::HashMap;
+use crate::sources;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::io::{Error, ErrorKind};
+use std::ops::Range;
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) fn loops_back(path: &Path, from: &Path, to: &Path) -> std::io::Result<bool> {
@@ -36,6 +38,14 @@ pub(super) fn loops_back(path: &Path, from: &Path, to: &Path) -> std::io::Result
 
 type File = (PathBuf, PathBuf, fs::Metadata);
 
+/// What the copy is made of.
+pub(super) struct Contents {
+    /// The texts as the copy has them.
+    pub texts: HashMap<PathBuf, Vec<u8>>,
+    /// The files the plans write beside their results: where in the copy, and their names.
+    pub written: HashMap<PathBuf, String>,
+}
+
 /// Read each chosen text once, before counting the bytes to copy.
 pub(super) fn include(
     order: &Order,
@@ -43,14 +53,12 @@ pub(super) fn include(
     to: &Path,
     files: &mut Vec<File>,
     cancel: &AtomicBool,
-) -> Result<HashMap<PathBuf, Vec<u8>>, String> {
-    let root = from
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", from.display()))?;
+) -> Result<Contents, String> {
     let mut outside = Outside {
-        root,
+        root: from.canonicalize().map_err(|e| unreadable(from, &e))?,
         to,
         names: HashMap::new(),
+        written: HashMap::new(),
     };
     let stem = order.project.file_stem().unwrap_or_default();
     let mut available = HashMap::new();
@@ -71,10 +79,8 @@ pub(super) fn include(
         let Some(path) = available.remove(&ext) else {
             continue;
         };
-        let mut bytes =
-            fs::read(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
-        let project = ext == "prj";
-        let plan = !project && ext.starts_with('p');
+        let mut bytes = fs::read(path).map_err(|e| unreadable(path, &e))?;
+        let plan = ext.starts_with('p') && ext != "prj";
         for line in bytes.split(|&b| b == b'\n') {
             if cancel.load(Ordering::Relaxed) {
                 return Err(STOPPED.into());
@@ -84,21 +90,27 @@ pub(super) fn include(
             }
             let text = String::from_utf8_lossy(line).to_ascii_lowercase();
             if plan
-                && let Some((key, value)) = text.trim_start_matches('\u{feff}').split_once('=')
-                && matches!(key.trim(), "flow file" | "geom file")
-                && matches!(
-                    value.trim().as_bytes(),
-                    [b'u' | b'f' | b'q' | b'g', b'0'..=b'9', b'0'..=b'9']
-                )
+                && let Some((key, value)) = text.split_once('=')
+                && key.trim().ends_with(" file")
+                && let [kind, b'0'..=b'9', b'0'..=b'9'] = value.trim().as_bytes()
             {
-                wanted.push(value.trim().to_owned());
+                match kind {
+                    // Flow, geometry, sediment and water quality.
+                    b'u' | b'f' | b'q' | b'g' | b's' | b'w' => wanted.push(value.trim().to_owned()),
+                    // A plan whose results this one starts from.
+                    b'p' => {
+                        let stem = stem.to_string_lossy().to_ascii_lowercase();
+                        mentioned.push_str(&format!("{stem}.{}.hdf\n", value.trim()));
+                    }
+                    _ => {}
+                }
             }
             if text.contains(".hdf") {
                 mentioned.push_str(&text);
                 mentioned.push('\n');
             }
         }
-        outside.rewrite(&mut bytes, project || plan, cancel)?;
+        outside.rewrite(&mut bytes, &ext, cancel)?;
         texts.insert(path.clone(), bytes);
     }
     files.retain(|(path, _, _)| {
@@ -109,61 +121,115 @@ pub(super) fn include(
             .to_ascii_lowercase();
         !is_plan_result(&name) || mentioned.contains(&name)
     });
-    for (source, (local, read)) in outside.names {
-        if read {
-            let about = fs::metadata(&source)
-                .map_err(|e| format!("could not read {}: {e}", source.display()))?;
-            files.push((source, to.join(local), about));
+    for name in outside.names.into_values().filter(|n| n.read) {
+        match fs::metadata(&name.source) {
+            Ok(about) if about.is_file() => files.push((name.source, to.join(name.local), about)),
+            Ok(_) => {
+                let folder = shown(&name.source);
+                return Err(format!(
+                    "{folder} is a folder, but the plan names it as a file"
+                ));
+            }
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+                return Err(unreadable(&name.source, &e));
+            }
+            // It isn't there, which the window says before. HEC-RAS finds nothing in the copy either.
+            Err(_) => {}
         }
     }
-    Ok(texts)
+    Ok(Contents {
+        texts,
+        written: outside.written,
+    })
+}
+
+/// A path as people write it. Windows itself puts `\\?\` in front of some.
+pub(super) fn shown(path: &Path) -> String {
+    let path = path.display().to_string();
+    match path.strip_prefix(r"\\?\") {
+        Some(p) => match p.strip_prefix(r"UNC\") {
+            Some(p) => format!(r"\\{p}"),
+            None => p.to_owned(),
+        },
+        None => path,
+    }
+}
+
+pub(super) fn unreadable(path: &Path, e: &Error) -> String {
+    format!(
+        "{} can't be read, so HEC-RAS was not started. If another program has the file open, close \
+         that program and try again. ({e})",
+        shown(path)
+    )
+}
+
+/// What a text wants of a file it names.
+#[derive(Clone, Copy, PartialEq)]
+enum Use {
+    Reads,
+    Writes,
+    /// It names the file, but has it switched off.
+    Off,
+    /// It reads the file where it is: other files can belong to it.
+    InPlace,
+}
+
+struct Name {
+    source: PathBuf,
+    /// Its place in the copy.
+    local: PathBuf,
+    read: bool,
 }
 
 struct Outside<'a> {
     root: PathBuf,
     to: &'a Path,
     // A plan can name an output before a flow names the same file as an input.
-    names: HashMap<PathBuf, (PathBuf, bool)>,
+    names: HashMap<PathBuf, Name>,
+    written: HashMap<PathBuf, String>,
 }
 
 impl Outside<'_> {
     fn rewrite(
         &mut self,
         bytes: &mut Vec<u8>,
-        writes_dss: bool,
+        ext: &str,
         cancel: &AtomicBool,
     ) -> Result<(), String> {
+        let xml = bytes.trim_ascii_start().starts_with(b"<");
         let mut changes = Vec::new();
-        let mut offset = 0;
-        for line in bytes.split_inclusive(|&b| b == b'\n') {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(STOPPED.into());
+        for (range, kind) in names(bytes, xml, ext, cancel)? {
+            let named = self.named(&bytes[range.clone()], xml);
+            let path = &named.path;
+            if kind == Use::InPlace {
+                let tried = match fs::metadata(path) {
+                    Ok(about) if about.is_dir() => fs::read_dir(path).map(drop),
+                    Ok(_) => fs::File::open(path).map(drop),
+                    Err(e) if e.kind() == ErrorKind::PermissionDenied => Err(e),
+                    Err(_) => Ok(()),
+                };
+                tried.map_err(|e| unreadable(path, &e))?;
+                continue;
             }
-            let end = offset + line.trim_ascii_end().len();
-            offset += line.len();
-            let Some((value, output)) = filename(line, writes_dss) else {
+            let Some(local) = self.local(&named, kind)? else {
                 continue;
             };
-            let utf8 = std::str::from_utf8(value);
-            let name = match utf8 {
-                Ok(name) => name.to_owned(),
-                Err(_) => value.iter().copied().map(windows_1252).collect(),
-            };
-            if let Some(local) = self.local(&name, output)? {
-                let name = format!(".\\{}", local.to_string_lossy().replace('/', "\\"));
-                let replacement = if utf8.is_ok() {
-                    name.into_bytes()
-                } else {
-                    name.chars()
-                        .map(|c| {
-                            (0..=255)
-                                .find(|&b| windows_1252(b) == c)
-                                .ok_or_else(|| format!("cannot write the file name {name}"))
-                        })
-                        .collect::<Result<_, _>>()?
-                };
-                changes.push((end - value.len()..end, replacement));
+            let mut name = format!(".\\{}", local.to_string_lossy().replace('/', "\\"));
+            if xml {
+                name = name.replace('&', "&amp;");
             }
+            let name = if named.utf8 {
+                name.into_bytes()
+            } else {
+                name.chars()
+                    .map(|c| {
+                        (0..=255)
+                            .find(|&b| windows_1252(b) == c)
+                            .ok_or_else(|| format!("HEC-RAS has no letters for the name {name}"))
+                    })
+                    .collect::<Result<_, _>>()?
+            };
+            changes.push((range, name));
         }
         for (range, name) in changes.into_iter().rev() {
             bytes.splice(range, name);
@@ -171,57 +237,152 @@ impl Outside<'_> {
         Ok(())
     }
 
-    fn local(&mut self, name: &str, output: bool) -> Result<Option<PathBuf>, String> {
-        let path = PathBuf::from(name.replace('\\', std::path::MAIN_SEPARATOR_STR));
-        let source = self.root.join(&path);
-        let resolved = match source.canonicalize() {
-            Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::NotFound && !output => return Ok(None),
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                // An output can be new. Resolve its folder instead.
-                match (source.parent(), source.file_name()) {
-                    (Some(parent), Some(file)) => parent
-                        .canonicalize()
-                        .unwrap_or_else(|_| parent.to_owned())
-                        .join(file),
-                    _ => return Err(format!("expected a file name in {name}")),
+    /// The file a text means. HEC-RAS writes Windows-1252, other programs don't always, and some
+    /// names are good text in both. Then the file that is there counts.
+    fn named(&self, value: &[u8], xml: bool) -> Named {
+        let named = |name: String, utf8| {
+            let mut name = name.replace('\\', std::path::MAIN_SEPARATOR_STR);
+            if xml {
+                for (code, letter) in [("&apos;", "'"), ("&amp;", "&")] {
+                    name = name.replace(code, letter);
                 }
             }
-            Err(e) => return Err(format!("could not read {}: {e}", source.display())),
+            let path = PathBuf::from(name);
+            let within = path
+                .components()
+                .all(|c| matches!(c, Component::CurDir | Component::Normal(_)));
+            let path = match drive(&path) {
+                // `C:name` is meant from the folder HEC-RAS works in. On another drive that is its root.
+                Some(letter) if !path.has_root() => {
+                    let rest: PathBuf = path.components().skip(1).collect();
+                    if drive(&self.root) == Some(letter) {
+                        self.root.join(rest)
+                    } else {
+                        PathBuf::from(format!("{}:\\", char::from(letter))).join(rest)
+                    }
+                }
+                _ => self.root.join(path),
+            };
+            Named { path, utf8, within }
         };
-        if let Ok(local) = resolved.strip_prefix(&self.root)
+        let ansi = named(value.iter().copied().map(windows_1252).collect(), false);
+        if let Ok(name) = std::str::from_utf8(value)
+            && !name.is_ascii()
+        {
+            let utf8 = named(name.to_owned(), true);
+            if utf8.path.exists() && !ansi.path.exists() {
+                return utf8;
+            }
+        }
+        ansi
+    }
+
+    /// Where the copy has a file, if its text has to say something else than before.
+    fn local(&mut self, named: &Named, kind: Use) -> Result<Option<PathBuf>, String> {
+        let source = real(&named.path);
+        let file = source.file_name().unwrap_or_default().to_string_lossy();
+        if let Ok(local) = source.strip_prefix(&self.root)
             && !local.components().any(|c| c == Component::ParentDir)
         {
-            if path
-                .components()
-                .all(|c| matches!(c, Component::CurDir | Component::Normal(_)))
-            {
-                return Ok(None);
+            if kind == Use::Writes {
+                self.written.insert(self.to.join(local), file.into_owned());
             }
-            return Ok(Some(local.to_owned()));
+            return Ok((!named.within).then(|| local.to_owned()));
         }
-        if let Some((local, read)) = self.names.get_mut(&resolved) {
-            *read |= !output;
-            return Ok(Some(local.clone()));
+        // The same file, also with letters of another size where there is nothing to ask yet.
+        let key = one_case(&source);
+        let local = match self.names.get_mut(&key) {
+            Some(known) => {
+                known.read |= kind == Use::Reads;
+                known.local.clone()
+            }
+            None => {
+                let local = self.new_folder()?.join(plain(&file));
+                let name = Name {
+                    source: source.clone(),
+                    local: local.clone(),
+                    read: kind == Use::Reads,
+                };
+                self.names.insert(key, name);
+                local
+            }
+        };
+        if kind == Use::Writes {
+            self.written.insert(self.to.join(&local), file.into_owned());
         }
-        let file = resolved
-            .file_name()
-            .ok_or_else(|| format!("expected a file name in {name}"))?;
-        let mut n = self.names.len();
-        let local = loop {
-            n += 1;
-            let folder = format!("outside-{n}");
+        Ok(Some(local))
+    }
+
+    /// A folder of the copy that the project doesn't have.
+    fn new_folder(&self) -> Result<PathBuf, String> {
+        for n in self.names.len() + 1.. {
+            let folder = PathBuf::from(format!("outside-{n}"));
             if self.root.join(&folder).exists() {
                 continue;
             }
             match fs::create_dir(self.to.join(&folder)) {
-                Ok(()) => break Path::new(&folder).join(file),
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(format!("could not make a folder for {name}: {e}")),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("could not write beside the project: {e}")),
+                Ok(()) => return Ok(folder),
             }
-        };
-        self.names.insert(resolved, (local.clone(), !output));
-        Ok(Some(local))
+        }
+        unreachable!()
+    }
+}
+
+/// A file a text names.
+struct Named {
+    path: PathBuf,
+    /// Whether the text names it in UTF-8.
+    utf8: bool,
+    /// Whether the name leads nowhere else than into the project's folder, also in the copy.
+    within: bool,
+}
+
+/// The same for every way to write a path in large and small letters, where they don't differ.
+pub(super) fn one_case(path: &Path) -> PathBuf {
+    if cfg!(windows) {
+        path.to_string_lossy().to_lowercase().into()
+    } else {
+        path.to_owned()
+    }
+}
+
+fn drive(path: &Path) -> Option<u8> {
+    match path.components().next()? {
+        Component::Prefix(p) => match p.kind() {
+            Prefix::Disk(d) | Prefix::VerbatimDisk(d) => Some(d.to_ascii_uppercase()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Where a path leads, also when the file or its folder isn't there.
+fn real(path: &Path) -> PathBuf {
+    let whole = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let known = whole.ancestors().find_map(|folder| {
+        let real = folder.canonicalize().ok()?;
+        let rest = whole.strip_prefix(folder).ok()?;
+        // Joining nothing would add a separator.
+        Some(if rest.as_os_str().is_empty() {
+            real
+        } else {
+            real.join(rest)
+        })
+    });
+    known.unwrap_or(whole)
+}
+
+/// A name for the copy that is the same in every code page and that Windows can store.
+fn plain(name: &str) -> String {
+    let good = |c: char| c.is_ascii_graphic() && !"\"<>|?*:&".contains(c) || c == ' ';
+    if !name.is_empty() && name.chars().all(good) {
+        return name.to_owned();
+    }
+    match name.rsplit_once('.') {
+        Some((_, e)) if e.chars().all(|c| c.is_ascii_alphanumeric()) => format!("file.{e}"),
+        _ => "file".into(),
     }
 }
 
@@ -236,31 +397,95 @@ fn windows_1252(b: u8) -> char {
     }
 }
 
-fn filename(line: &[u8], writes_dss: bool) -> Option<(&[u8], bool)> {
-    let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
-    let mut equal = line.iter().position(|&b| b == b'=')?;
-    if line[..equal]
-        .trim_ascii()
-        .to_ascii_lowercase()
-        .ends_with(b"met bc")
-    {
-        let pipe = line.iter().position(|&b| b == b'|')?;
-        equal = pipe + line[pipe..].iter().position(|&b| b == b'=')?;
+/// The names of files in a text, and what it wants of each.
+fn names(
+    text: &[u8],
+    xml: bool,
+    ext: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<(Range<usize>, Use)>, String> {
+    if xml {
+        return Ok(in_xml(text));
     }
-    let key = line[..equal].trim_ascii().to_ascii_lowercase();
-    let value = line[equal + 1..].trim_ascii();
-    if value.is_empty() || key.ends_with(b"dss file") && value.eq_ignore_ascii_case(b"dss") {
-        return None;
-    }
-    let export = key.ends_with(b"dss export filename");
-    if export
-        || key.ends_with(b"dss file")
-        || key.ends_with(b"dss filename")
-        || key.ends_with(b"restart filename")
-        || key.ends_with(b"prior ws filename")
-    {
-        Some((value, export || writes_dss && key == b"dss file"))
+    let writes = ext == "prj" || ext.starts_with('p');
+    let off = if ext.starts_with('u') {
+        sources::switched_off(&String::from_utf8_lossy(text))
     } else {
-        None
+        HashSet::new()
+    };
+    let mut found = Vec::new();
+    let mut offset = 0;
+    for line in text.split_inclusive(|&b| b == b'\n') {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(STOPPED.into());
+        }
+        if let Some((value, mut kind)) = in_line(line, writes) {
+            if off.contains(&*String::from_utf8_lossy(&line[value.clone()])) {
+                kind = Use::Off;
+            }
+            found.push((offset + value.start..offset + value.end, kind));
+        }
+        offset += line.len();
     }
+    Ok(found)
+}
+
+/// Sediment and quasi-steady flow files: `<DSS File="rain.dss" Path="/A/B/"/>`.
+fn in_xml(text: &[u8]) -> Vec<(Range<usize>, Use)> {
+    let find = |from: usize, what: &[u8]| {
+        let at = text[from..].windows(what.len()).position(|w| w == what);
+        at.map(|n| from + n)
+    };
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(tag) = find(at, b"<DSS ") {
+        at = find(tag, b">").unwrap_or(text.len());
+        if let Some(name) = find(tag, b" File=\"").filter(|&n| n < at) {
+            let start = name + b" File=\"".len();
+            if let Some(end) = find(start, b"\"").filter(|&end| end > start) {
+                found.push((start..end, Use::Reads));
+            }
+        }
+    }
+    found
+}
+
+fn in_line(line: &[u8], writes: bool) -> Option<(Range<usize>, Use)> {
+    let mut start = 0;
+    let mut equal = line.iter().position(|&b| b == b'=')?;
+    if line[..equal].to_ascii_lowercase().ends_with(b"met bc") {
+        start = line.iter().position(|&b| b == b'|')? + 1;
+        equal = start + line[start..].iter().position(|&b| b == b'=')?;
+    }
+    let key = line[start..equal].to_ascii_lowercase();
+    let key = key.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&key);
+    let mut value = line[equal + 1..].trim_ascii();
+    if let [b'"', inner @ .., b'"'] = value {
+        value = inner;
+    }
+    let is = |ends: &[&str]| {
+        ends.iter()
+            .any(|e| key.trim_ascii_end().ends_with(e.as_bytes()))
+    };
+    let kind = if value.is_empty() || is(&["dss file"]) && value.eq_ignore_ascii_case(b"dss") {
+        return None;
+    } else if writes && (key == b"dss file" || is(&["dss export filename", "gradation file name"]))
+    {
+        Use::Writes
+    } else if is(&["gdal filename", "gdal folder"]) {
+        Use::InPlace
+    } else if is(&[
+        "dss file",
+        "dss filename",
+        "restart filename",
+        "prior ws filename",
+        "hotstart file",
+        "specific gage file",
+    ]) {
+        Use::Reads
+    } else {
+        return None;
+    };
+    let start = value.as_ptr() as usize - line.as_ptr() as usize;
+    Some((start..start + value.len(), kind))
 }

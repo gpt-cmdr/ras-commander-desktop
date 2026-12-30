@@ -12,7 +12,7 @@ fn copy(from: &Path, to: &Path, plans: &[&str]) -> Result<(), String> {
         hec_ras: Err(String::new()),
         precompute: None,
     };
-    copy_project(&order, from, to, &AtomicBool::new(false), &|_| {})
+    copy_project(&order, from, to, &AtomicBool::new(false), &|_| {}).map(drop)
 }
 
 fn contents(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -111,7 +111,7 @@ fn both_plans_read_and_write_only_in_the_copy() {
 
     // In file and line order, including outputs which must start out absent.
     let mut expected = [
-        "", "", "one", "one", "two", "state", "one", "inside", "prior", "one",
+        "", "", "one", "one", "two", "state", "", "one", "inside", "prior", "one",
     ]
     .into_iter();
     let mut targets = BTreeMap::new();
@@ -126,7 +126,6 @@ fn both_plans_read_and_write_only_in_the_copy() {
                 || key.starts_with("plan file=")
                 || key.starts_with("flow file=")
                 || key.starts_with("geom file=")
-                || key.contains("missing.dss")
             {
                 assert_eq!(new, line);
                 continue;
@@ -228,14 +227,15 @@ fn a_new_local_output_and_a_windows_filename() {
     assert_eq!(fs::read(to.join("M.prj")).unwrap(), b"DSS File=.\\new.dss");
     let flow = fs::read(to.join("M.q01")).unwrap();
     let folder = flow
-        .strip_prefix(b"DSS File=.\\")
+        .trim_ascii_end()
+        .strip_prefix(br"DSS File=.\")
         .unwrap()
-        .strip_suffix(b"\\\xe9t\xe9.dss\n")
+        .strip_suffix(br"\file.dss")
         .unwrap();
     assert_eq!(
         fs::read(
             to.join(std::str::from_utf8(folder).unwrap())
-                .join("été.dss")
+                .join("file.dss")
         )
         .unwrap(),
         b"rain"
@@ -283,4 +283,280 @@ fn geometry_can_name_an_earlier_result_and_only_selected_plans_need_inputs() {
     let project = fs::read_to_string(to.join("M.prj")).unwrap();
     assert!(project.starts_with("\u{feff}DSS File=.\\"));
     assert!(!contents(&to).values().any(|b| b == b"old output"));
+}
+
+/// A project `M` beside a folder `Shared`, and what its copy says.
+struct Model {
+    dir: Temporary,
+}
+
+impl Model {
+    fn new(name: &str, texts: &[(&str, &[u8])]) -> Self {
+        let dir = Temporary::new(&std::env::temp_dir(), name).unwrap();
+        fs::create_dir(dir.0.join("model")).unwrap();
+        fs::create_dir(dir.0.join("Shared")).unwrap();
+        for (file, text) in texts {
+            fs::write(dir.0.join("model").join(file), text).unwrap();
+        }
+        Self { dir }
+    }
+
+    fn shared(&self, file: &str, contents: &str) -> PathBuf {
+        let path = self.dir.0.join("Shared").join(file);
+        fs::write(&path, contents).unwrap();
+        path
+    }
+
+    fn copy(&self, plans: &[&str]) -> Result<(), String> {
+        copy(&self.dir.0.join("model"), &self.dir.0.join("copy"), plans)
+    }
+
+    /// What a text of the copy says after `before`, up to `after`, as a file in the copy.
+    fn named(&self, text: &str, before: &str, after: char) -> PathBuf {
+        let bytes = fs::read(self.dir.0.join("copy").join(text)).unwrap();
+        let text = String::from_utf8(bytes).expect("a name that every program reads alike");
+        let (_, rest) = text.split_once(before).unwrap();
+        let name = rest.split(after).next().unwrap().trim();
+        assert!(name.starts_with(".\\"), "{name} is outside the copy");
+        let name = name.replace("&amp;", "&");
+        let name = name.replace('\\', std::path::MAIN_SEPARATOR_STR);
+        self.dir.0.join("copy").join(name)
+    }
+
+    fn has(&self, contents_of: &str) -> bool {
+        let copy = contents(&self.dir.0.join("copy"));
+        copy.values().any(|b| b == contents_of.as_bytes())
+    }
+}
+
+/// HEC-RAS writes sediment and quasi-steady flow files in one line of XML.
+#[test]
+fn sediment_and_water_quality_files_are_followed() {
+    let xml = |file: &str| {
+        format!(
+            "<?xml version=\"1.0\"?><Data><Data Source=\"1\"><DSS File=\"\" Path=\"\"/></Data>\
+             <Data Source=\"1\"><DSS File=\"{file}\" Path=\"/A/B/C/\"/></Data></Data>"
+        )
+    };
+    let model = Model::new(
+        "ras-gui-sediment",
+        &[
+            ("M.prj", b"Plan File=p01\r\n"),
+            (
+                "M.p01",
+                b"Flow File=q02\r\nSediment File=s01\r\nWater Quality File=w01\r\n\
+                  Sediment Hotstart File=..\\Shared\\hot.hdf\r\n",
+            ),
+            ("M.q02", xml("..\\Shared\\flow.dss").as_bytes()),
+            ("M.s01", xml("..\\Shared\\Bed &amp; load.dss").as_bytes()),
+            ("M.w01", b"DSS File=..\\Shared\\quality.dss\r\n"),
+        ],
+    );
+    let kinds = ["hot.hdf", "flow.dss", "Bed & load.dss", "quality.dss"];
+    for kind in kinds {
+        model.shared(kind, kind);
+    }
+    model.copy(&["M.p01"]).unwrap();
+    let named = [
+        model.named("M.p01", "Hotstart File=", '\r'),
+        model.named(
+            "M.q02",
+            "<DSS File=\"\" Path=\"\"/></Data><Data Source=\"1\"><DSS File=\"",
+            '"',
+        ),
+        model.named(
+            "M.s01",
+            "<DSS File=\"\" Path=\"\"/></Data><Data Source=\"1\"><DSS File=\"",
+            '"',
+        ),
+        model.named("M.w01", "DSS File=", '\r'),
+    ];
+    for (file, contents) in named.iter().zip(kinds) {
+        assert_eq!(fs::read_to_string(file).unwrap(), contents);
+    }
+}
+
+/// The two bytes of `Ã©` are also a good `é` in UTF-8. Only one of the files is there.
+#[test]
+fn a_name_is_read_as_the_file_that_is_there() {
+    for there in ["Ã©.dss", "é.dss"] {
+        let model = Model::new(
+            "ras-gui-letters",
+            &[
+                ("M.prj", b"Plan File=p01\n"),
+                ("M.p01", b"Flow File=u01\n"),
+                ("M.u01", b"DSS File=..\\Shared\\\xc3\xa9.dss\n"),
+            ],
+        );
+        model.shared(there, there);
+        model.copy(&["M.p01"]).unwrap();
+        let named = model.named("M.u01", "DSS File=", '\n');
+        assert_eq!(fs::read_to_string(named).unwrap(), there);
+    }
+}
+
+#[test]
+fn a_file_that_is_switched_off_is_not_copied_and_cannot_stop_the_run() {
+    let model = Model::new(
+        "ras-gui-off",
+        &[
+            ("M.prj", b"Plan File=p01\n"),
+            ("M.p01", b"Flow File=u01\n"),
+            (
+                "M.u01",
+                b"Use Restart= 0 \nRestart Filename=..\\Shared\\old.rst\n\
+                  Boundary Location=R,A,1, , , , , \nFlow Hydrograph= 1 \n 5\n\
+                  DSS File=..\\Shared\\flow.dss\nDSS Path=/A/\nUse DSS=False\n\
+                  Boundary Location=R,A,2, , , , , \nGate Name=1\n\
+                  Gate DSS Path=/B/\nGate Use DSS=True\n\
+                  DSS File=..\\Shared\\gate.dss\nDSS Path=\nUse DSS=False\n\
+                  Precipitation Mode=Disable\nMet BC=Precipitation|Mode=Gridded\n\
+                  Met BC=Precipitation|Gridded DSS Filename=..\\Shared\\rain.dss\n",
+            ),
+        ],
+    );
+    for name in ["flow.dss", "rain.dss", "gate.dss"] {
+        model.shared(name, name);
+    }
+    let mut old = fs::OpenOptions::new();
+    old.write(true).create_new(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut old, 0);
+    let _in_use = old.open(model.dir.0.join("Shared/old.rst")).unwrap();
+    model.copy(&["M.p01"]).unwrap();
+    assert!(!model.has("flow.dss") && !model.has("rain.dss"));
+    assert!(model.has("gate.dss"));
+    let names = [
+        "Restart Filename=",
+        "/B/\nGate Use DSS=True\nDSS File=",
+        "Gridded DSS Filename=",
+    ];
+    let there = names.map(|n| model.named("M.u01", n, '\n').exists());
+    assert_eq!(there, [false, true, false]);
+}
+
+/// The first plan makes the file, so it isn't there when the copy is made.
+#[test]
+fn a_file_that_is_not_there_yet_has_one_place_in_the_copy() {
+    let model = Model::new(
+        "ras-gui-chain",
+        &[
+            ("M.prj", b"Plan File=p01\nPlan File=p02\n"),
+            ("M.p01", b"Flow File=u01\nDSS File=..\\Shared\\Chain.dss\n"),
+            ("M.u01", b"Flow Title=1\nDSS File=..\\Gone\\never.dss\n"),
+            ("M.p02", b"Flow File=u02\n"),
+            ("M.u02", b"DSS File=..\\shared\\chain.dss\n"),
+        ],
+    );
+    let model_dir = model.dir.0.join("model");
+    if cfg!(not(windows)) {
+        fs::write(model_dir.join("M.u02"), "DSS File=..\\Shared\\Chain.dss\n").unwrap();
+    }
+    model.copy(&["M.p01", "M.p02"]).unwrap();
+    let made = model.named("M.p01", "DSS File=", '\n');
+    assert_eq!(model.named("M.u02", "DSS File=", '\n'), made);
+    assert!(made.parent().unwrap().is_dir() && !made.exists());
+    assert_ne!(model.named("M.u01", "DSS File=", '\n'), made);
+}
+
+/// `C:name` is meant from the folder HEC-RAS works in, not from the one this program works in.
+#[cfg(windows)]
+#[test]
+fn a_drive_without_a_folder_means_the_project() {
+    let model = Model::new("ras-gui-drive", &[("M.prj", b"Plan File=p01\n")]);
+    let dir = model.dir.0.join("model");
+    let drive = &dir.to_str().unwrap()[..2];
+    let texts = [
+        ("M.p01", "Flow File=u01\n".to_owned()),
+        ("M.u01", format!("DSS File={drive}in.dss\n")),
+        ("in.dss", "inside".into()),
+    ];
+    for (name, text) in &texts {
+        fs::write(dir.join(name), text).unwrap();
+    }
+    model.copy(&["M.p01"]).unwrap();
+    let named = model.named("M.u01", "DSS File=", '\n');
+    assert_eq!(named, model.dir.0.join("copy").join(".\\in.dss"));
+    // Letters of another size, and a folder that is not there yet.
+    let upper = dir.to_str().unwrap().to_uppercase();
+    fs::write(
+        dir.join("M.p01"),
+        format!("DSS File={upper}\\New\\out.dss\n"),
+    )
+    .unwrap();
+    fs::remove_dir_all(model.dir.0.join("copy")).unwrap();
+    model.copy(&["M.p01"]).unwrap();
+    let named = model.named("M.p01", "DSS File=", '\n');
+    assert_eq!(named, model.dir.0.join("copy").join(".\\New\\out.dss"));
+}
+
+/// Pictures of rain can have files beside them that belong to them, so they are read where they are.
+#[cfg(windows)]
+#[test]
+fn rain_from_pictures_is_read_in_place_and_tried_first() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let flow = b"Precipitation Mode=Enable\nMet BC=Precipitation|Mode=Gridded\n\
+        Met BC=Precipitation|Gridded Source=GDAL Raster File(s)\n\
+        Met BC=Precipitation|Gridded GDAL Filename=..\\Shared\\rain.nc\n";
+    let texts: [(&str, &[u8]); 3] = [
+        ("M.prj", b"Plan File=p01\n"),
+        ("M.p01", b"Flow File=u01\n"),
+        ("M.u01", flow),
+    ];
+    let model = Model::new("ras-gui-raster", &texts);
+    let rain = model.shared("rain.nc", "rain");
+    model.copy(&["M.p01"]).unwrap();
+    assert_eq!(fs::read(model.dir.0.join("copy/M.u01")).unwrap(), flow);
+    assert!(!model.has("rain"));
+    fs::remove_dir_all(model.dir.0.join("copy")).unwrap();
+    let _in_use = fs::OpenOptions::new().read(true).share_mode(0).open(&rain);
+    let error = model.copy(&["M.p01"]).unwrap_err();
+    assert!(error.contains("rain.nc"), "{error}");
+}
+
+/// Stopping, and a file that another program writes meanwhile, are noticed between two pieces.
+#[test]
+fn the_copy_can_be_stopped_and_is_never_half_of_a_changed_file() {
+    let model = Model::new(
+        "ras-gui-meanwhile",
+        &[
+            ("M.prj", b"Plan File=p01\n"),
+            ("M.p01", b"Flow File=u01\n"),
+            ("M.u01", b"DSS File=..\\Shared\\big.dss\n"),
+        ],
+    );
+    let big = model.shared("big.dss", "");
+    fs::File::options()
+        .write(true)
+        .open(&big)
+        .unwrap()
+        .set_len(9 << 20)
+        .unwrap();
+    let from = model.dir.0.join("model");
+    let cancel = AtomicBool::new(false);
+    let try_it = |to: &str, meanwhile: &dyn Fn()| {
+        let to = model.dir.0.join(to);
+        fs::create_dir(&to).unwrap();
+        let order = Order {
+            project: from.join("M.prj"),
+            runs_dir: from.join("runs"),
+            plans: vec![from.join("M.p01")],
+            task: Task::Compute,
+            hec_ras: Err(String::new()),
+            precompute: None,
+        };
+        copy_project(&order, &from, &to, &cancel, &|_| meanwhile()).map(drop)
+    };
+    try_it("whole", &|| ()).unwrap();
+    let error = try_it("changed", &|| fs::write(&big, "new").unwrap()).unwrap_err();
+    assert!(error.contains("big.dss"), "{error}");
+    fs::File::options()
+        .write(true)
+        .open(&big)
+        .unwrap()
+        .set_len(9 << 20)
+        .unwrap();
+    let stopped = try_it("stopped", &|| cancel.store(true, Ordering::Relaxed));
+    assert_eq!(stopped, Err(STOPPED.into()));
 }

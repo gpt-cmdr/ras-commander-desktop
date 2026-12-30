@@ -386,9 +386,9 @@ impl App {
                 None => button,
             };
             let button = button.on_hover_text(
-                "HEC-RAS works on a temporary copy beside the project's folder. What it makes is \
-                 kept with this program's runs. The project's own files and the results in them are \
-                 not changed.",
+                "HEC-RAS works on a temporary copy beside the project's folder. The results, and \
+                 the DSS and restart files it writes with them, are kept with this program's runs. \
+                 The project's own files and the results in them are not changed.",
             );
             const RUST: &str = "with the Rust pre-compute program";
             match (&tools.precompute, &hec_ras) {

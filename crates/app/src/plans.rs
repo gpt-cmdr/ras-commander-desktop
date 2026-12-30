@@ -828,6 +828,16 @@ impl App {
                     }
                 });
             }
+            if let Some(folder) = p.also_written.first().and_then(|f| f.parent()) {
+                let names = p.also_written.iter().filter_map(|f| f.file_name());
+                let names: Vec<_> = names.map(|n| n.to_string_lossy()).collect();
+                ui.label(format!(
+                    "HEC-RAS also wrote {}. It worked on a copy, so files with these names in or \
+                     beside your project are as they were. The new ones are in",
+                    names.join(" and ")
+                ));
+                ui.small(folder.display().to_string());
+            }
             // Under the buttons, which then stay where they are when the comparison comes in.
             if ran_or_ready && !state.hint.is_empty() {
                 ui.label(&state.hint);

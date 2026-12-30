@@ -39,6 +39,8 @@ struct Flow {
     unnamed_dss: Vec<String>,
     /// Other files: what for, and the name.
     files: Vec<(String, String)>,
+    /// Files it names, but not to read them.
+    off: HashSet<String>,
 }
 
 /// Reads each file once: many plans share a geometry.
@@ -69,6 +71,16 @@ impl Reader {
         let root = flow.parent().unwrap_or(Path::new("."));
         problems(&flow_file, &lines, |name| exists(root, name))
     }
+}
+
+/// The files an unsteady flow file names and says it does not use.
+pub(crate) fn switched_off(text: &str) -> HashSet<String> {
+    let mut flow = parse(text);
+    let used = flow.files.iter().map(|(_, file)| file);
+    for file in flow.dss.keys().chain(used) {
+        flow.off.remove(file);
+    }
+    flow.off
 }
 
 fn problems(
@@ -128,7 +140,7 @@ fn text(path: &Path) -> Option<String> {
 /// Whether a file is there, named as HEC-RAS on Windows names it.
 fn exists(root: &Path, name: &str) -> bool {
     let name = name.trim().replace('\\', std::path::MAIN_SEPARATOR_STR);
-    root.join(name).is_file()
+    root.join(name).exists()
 }
 
 fn geometry(text: &str) -> Geometry {
@@ -160,19 +172,27 @@ struct Boundary {
     empty: bool,
     /// Data of a kind that needs no hydrograph, or a hydrograph with values.
     data: bool,
-    uses_dss: bool,
+    /// Unless it does not say.
+    uses_dss: Option<bool>,
+    /// Whether its gates read the DSS file.
+    gates_use_dss: bool,
     file: String,
     record: String,
 }
 
 impl Boundary {
     fn end(self, flow: &mut Flow) {
-        if self.uses_dss {
+        if self.uses_dss == Some(false) && !self.gates_use_dss {
+            flow.off.insert(self.file.clone());
+        }
+        if self.uses_dss == Some(true) {
             if self.file.is_empty() || self.record.is_empty() {
                 flow.unnamed_dss.push(self.name);
             } else {
                 *flow.dss.entry(self.file).or_default() += 1;
             }
+        } else if self.gates_use_dss && !self.file.is_empty() {
+            *flow.dss.entry(self.file).or_default() += 1;
         } else if self.empty && !self.data {
             flow.without_data.push(self.name);
         }
@@ -182,10 +202,10 @@ impl Boundary {
 fn parse(text: &str) -> Flow {
     let mut flow = Flow::default();
     let mut now: Option<Boundary> = None;
-    let (mut restart, mut restart_file) = (false, String::new());
+    let (mut restart, mut restart_file) = (None, String::new());
     // Gridded weather: the variable, then its settings.
     let mut weather: BTreeMap<String, HashMap<String, String>> = BTreeMap::new();
-    let mut precipitation = false;
+    let mut precipitation = None;
     for line in text.lines() {
         // The values under a hydrograph hold no `=`.
         let Some((key, value)) = line.split_once('=') else {
@@ -208,7 +228,8 @@ fn parse(text: &str) -> Flow {
         }
         if let Some(b) = &mut now {
             match key {
-                "Use DSS" => b.uses_dss = value.eq_ignore_ascii_case("true"),
+                "Use DSS" => b.uses_dss = Some(value.eq_ignore_ascii_case("true")),
+                "Gate Use DSS" => b.gates_use_dss |= value.eq_ignore_ascii_case("true"),
                 "DSS File" => b.file = value.into(),
                 "DSS Path" => b.record = value.into(),
                 "Friction Slope" | "Rating Curve" => b.data = true,
@@ -220,9 +241,9 @@ fn parse(text: &str) -> Flow {
             }
         }
         match key {
-            "Use Restart" => restart = value.parse::<i32>().is_ok_and(|v| v != 0),
+            "Use Restart" => restart = Some(value.parse::<i32>().is_ok_and(|v| v != 0)),
             "Restart Filename" => restart_file = value.into(),
-            "Precipitation Mode" => precipitation = value.eq_ignore_ascii_case("enable"),
+            "Precipitation Mode" => precipitation = Some(value.eq_ignore_ascii_case("enable")),
             "Met BC" => {
                 if let Some((variable, setting)) = value.split_once('|')
                     && let Some((name, v)) = setting.split_once('=')
@@ -237,8 +258,10 @@ fn parse(text: &str) -> Flow {
     if let Some(b) = now {
         b.end(&mut flow);
     }
-    if restart {
-        flow.files.push(("Restart file".into(), restart_file));
+    match restart {
+        Some(true) => flow.files.push(("Restart file".into(), restart_file)),
+        Some(false) => drop(flow.off.insert(restart_file)),
+        None => {}
     }
     for (variable, settings) in weather {
         let is = |name: &str, value: &str| {
@@ -246,16 +269,25 @@ fn parse(text: &str) -> Flow {
                 .get(name)
                 .is_some_and(|v| v.eq_ignore_ascii_case(value))
         };
-        let on = variable != "Precipitation" || precipitation;
+        let on = variable != "Precipitation" || precipitation == Some(true);
         if on && is("Mode", "Gridded") {
+            // `DSS` or `GDAL Raster File(s)`, which can also be a whole folder.
             let source = settings.get("Gridded Source").map_or("DSS", String::as_str);
-            if let Some(file) = settings.get(&format!("Gridded {source} Filename"))
-                && !file.is_empty()
-            {
+            let source = source.split(' ').next().unwrap_or_default();
+            let named =
+                ["Filename", "Folder"].map(|n| settings.get(&format!("Gridded {source} {n}")));
+            if let Some(file) = named.into_iter().flatten().find(|f| !f.is_empty()) {
                 let what = format!("Gridded {} file", variable.to_lowercase());
                 flow.files.push((what, file.clone()));
             }
         }
+        if variable == "Precipitation" && precipitation.is_none() || !settings.contains_key("Mode")
+        {
+            continue;
+        }
+        let names = settings.into_iter();
+        let names = names.filter(|(n, _)| n.ends_with(" Filename") || n.ends_with(" Folder"));
+        flow.off.extend(names.map(|(_, file)| file));
     }
     flow
 }
@@ -314,6 +346,26 @@ mod tests {
         );
         assert_eq!(missing[3..], always);
         assert!(!geometry("Storage Area Is2D=0\n").two_d);
+    }
+
+    #[test]
+    fn a_dss_file_of_gates_and_rain_from_pictures_are_missed_too() {
+        let flow = "Boundary Location=R,A,1, , , , , \nGate Name=1\nGate DSS Path=/B/\n\
+            Gate Use DSS=True\nDSS File=gates.dss\nUse DSS=False\n\
+            Boundary Location=R,A,2, , , , , \nFlow Hydrograph= 1 \n 5\nDSS File=off.dss\n\
+            Use DSS=False\nUse Restart=0\nRestart Filename=old.rst\nPrecipitation Mode=Enable\n\
+            Met BC=Precipitation|Mode=Gridded\nMet BC=Precipitation|Gridded DSS Filename=r.dss\n\
+            Met BC=Precipitation|Gridded Source=GDAL Raster File(s)\n\
+            Met BC=Precipitation|Gridded GDAL Filename=\n\
+            Met BC=Precipitation|Gridded GDAL Folder=Rain\n";
+        let missed: Vec<String> = problems(&parse(flow), &[], |_| false)
+            .into_iter()
+            .map(|p| p.detail)
+            .collect();
+        assert_eq!(missed, ["gates.dss", "Rain"]);
+        let mut off: Vec<String> = switched_off(flow).into_iter().collect();
+        off.sort();
+        assert_eq!(off, ["", "off.dss", "old.rst", "r.dss"]);
     }
 
     #[test]

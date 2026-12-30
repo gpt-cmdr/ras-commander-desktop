@@ -77,6 +77,8 @@ pub struct PlanRow {
     pub input: Input,
     /// The HEC-RAS results file, when there is one.
     pub native_results: Option<PathBuf>,
+    /// DSS and restart files HEC-RAS wrote with `native_results`, when it did so for this program.
+    pub also_written: Vec<PathBuf>,
     /// The geometry HDF, when there is one.
     pub geometry_hdf: Option<PathBuf>,
     /// Why the plan file could not be read.
@@ -229,6 +231,7 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
             hdf: None,
         },
         native_results: None,
+        also_written: Vec::new(),
         geometry_hdf: None,
         error: Some(error),
         two_d: None,
@@ -366,6 +369,11 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
             .collect(),
         input,
         results_ms: native_results.as_deref().and_then(written_ms),
+        also_written: native_results
+            .as_deref()
+            .filter(|p| p.starts_with(runs_dir(folder)))
+            .map(crate::native::beside)
+            .unwrap_or_default(),
         native_results,
         edited_ms,
         input_ms,
