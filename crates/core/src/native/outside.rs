@@ -79,6 +79,9 @@ pub(super) fn include(
     let own = own.file_name().unwrap_or_default();
     let mut mentioned = String::new();
     while let Some(ext) = wanted.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(STOPPED.into());
+        }
         let Some(path) = available.remove(&ext) else {
             continue;
         };
@@ -141,6 +144,9 @@ pub(super) fn include(
         !is_plan_result(&name) || mentioned.contains(&name)
     });
     for mut name in outside.names.into_values().filter(|n| n.read) {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(STOPPED.into());
+        }
         // HEC-DSS adds the ending itself.
         if name.source.extension().is_none() && !name.source.exists() {
             name.source.set_extension("dss");
@@ -476,7 +482,7 @@ fn names(
     cancel: &AtomicBool,
 ) -> Result<Vec<(Range<usize>, Use)>, String> {
     if xml {
-        return Ok(in_xml(text));
+        return in_xml(text, cancel);
     }
     let writes = ext == "prj" || ext.starts_with('p');
     let off = if ext.starts_with('u') {
@@ -502,7 +508,7 @@ fn names(
 }
 
 /// Sediment and quasi-steady flow files: `<DSS File="rain.dss" Path="/A/B/"/>`.
-fn in_xml(text: &[u8]) -> Vec<(Range<usize>, Use)> {
+fn in_xml(text: &[u8], cancel: &AtomicBool) -> Result<Vec<(Range<usize>, Use)>, String> {
     let find = |from: usize, what: &[u8]| {
         let at = text[from..].windows(what.len()).position(|w| w == what);
         at.map(|n| from + n)
@@ -510,6 +516,9 @@ fn in_xml(text: &[u8]) -> Vec<(Range<usize>, Use)> {
     let mut found = Vec::new();
     let mut at = 0;
     while let Some(tag) = find(at, b"<DSS ") {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(STOPPED.into());
+        }
         at = find(tag, b">").unwrap_or(text.len());
         if let Some(name) = find(tag, b" File=\"").filter(|&n| n < at) {
             let start = name + b" File=\"".len();
@@ -518,7 +527,7 @@ fn in_xml(text: &[u8]) -> Vec<(Range<usize>, Use)> {
             }
         }
     }
-    found
+    Ok(found)
 }
 
 fn in_line(line: &[u8], writes: bool) -> Option<(Range<usize>, Use)> {

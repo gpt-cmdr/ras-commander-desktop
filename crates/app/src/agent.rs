@@ -172,8 +172,8 @@ impl App {
                 Ok(server) => self.agent.server = Some(server),
                 Err(e) => self.error = Some(e),
             }
-        } else {
-            self.agent.server = None;
+        } else if let Some(server) = self.agent.server.take() {
+            self.stop_server(server);
             self.agent.ask = None;
             self.agent.map = None;
             self.agent.loaded = None;
@@ -187,6 +187,16 @@ impl App {
     }
 
     pub(super) fn answer_agent(&mut self, ctx: &egui::Context) {
+        if self.agent.server.as_ref().is_some_and(Server::is_done) {
+            // It ended without being switched off.
+            self.agent.server = None;
+            self.agent.ask = None;
+            self.agent.map = None;
+            self.agent.loaded = None;
+            self.error =
+                Some("Agent access stopped unexpectedly. Switch it on again to retry.".into());
+            return;
+        }
         let messages = self.agent.server.as_ref().map(Server::messages);
         for message in messages.unwrap_or_default() {
             match message {

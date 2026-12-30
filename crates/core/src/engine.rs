@@ -4,6 +4,7 @@
 //! the child's, Cancel can stop it at any time, and the GUI works with any engine build (oneMKL,
 //! faer or CUDA) without being rebuilt.
 
+use crate::native::read_to_end;
 use crate::project::Companions;
 use crate::refusals;
 use crate::stage::Stage;
@@ -14,11 +15,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const EXE_ENV: &str = "FAST_UNSTEADY_EXE";
+
+/// The engine says what it can do without reading any model.
+const DESCRIBES_WITHIN: Duration = Duration::from_secs(30);
 
 /// The engine's file name on this platform.
 pub fn exe_name() -> String {
@@ -85,21 +89,51 @@ impl Engine {
         c
     }
 
-    /// Runs a short command to its end and reads its JSON.
-    fn ask(&self, args: &[String]) -> Result<(Option<i32>, Value, String), String> {
-        let out = self
+    /// Runs a command that writes nothing to its end and reads its JSON. The engine is ended when it
+    /// takes longer than `most`, or once nobody wants its answer any more.
+    fn ask(
+        &self,
+        args: &[String],
+        most: Duration,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<(Option<i32>, Value, String), String> {
+        let mut child = self
             .command()
             .args(args)
-            .output()
+            .spawn()
             .map_err(|e| format!("could not start {}: {e}", self.exe.display()))?;
-        let report = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        Ok((out.status.code(), report, stderr))
+        // Both pipes are read while it works: a full one would stop it.
+        let report = read_to_end(child.stdout.take());
+        let stderr = read_to_end(child.stderr.take());
+        let started = Instant::now();
+        let status = loop {
+            let why = match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if !wanted() => "nobody waits for this".into(),
+                Ok(None) if started.elapsed() > most => {
+                    format!(
+                        "the engine did not answer within {} seconds",
+                        most.as_secs()
+                    )
+                }
+                Ok(None) => {
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+                Err(e) => format!("lost track of the engine: {e}"),
+            };
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(why);
+        };
+        let report = report.join().unwrap_or_default();
+        let report = serde_json::from_str(&report).unwrap_or(Value::Null);
+        Ok((status.code(), report, stderr.join().unwrap_or_default()))
     }
 
     /// What this build can do. An engine from before `describe` gives [`Description::unknown`].
     pub fn describe(&self) -> Result<Description, String> {
-        let (code, report, stderr) = self.ask(&["describe".into()])?;
+        let (code, report, stderr) = self.ask(&["describe".into()], DESCRIBES_WITHIN, &|| true)?;
         if code == Some(0) && report["schema"] == "fast-unsteady-describe/v1" {
             return Ok(Description::read(&report));
         }
@@ -111,13 +145,18 @@ impl Engine {
     }
 
     /// What no solver runs of a plan that is not prepared yet, from its text file and geometry. Takes a
-    /// moment where the preparation can take hours. Writes nothing.
-    pub fn early_check(&self, plan: &Path, version: Option<Version>) -> Result<Early, String> {
+    /// moment where the preparation can take hours. Writes nothing. Gives up once it is not `wanted`.
+    pub fn early_check(
+        &self,
+        plan: &Path,
+        version: Option<Version>,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Early, String> {
         let mut args = vec!["early-check".to_owned(), plan.display().to_string()];
         if let Some(version) = version {
             args.extend(["--ruleset".to_owned(), version.flag().to_owned()]);
         }
-        let (code, report, stderr) = self.ask(&args)?;
+        let (code, report, stderr) = self.ask(&args, Duration::MAX, wanted)?;
         if !matches!(code, Some(0 | 3)) || report["schema"] != "fast-unsteady-early-check/v1" {
             return Err(failure_text(&report, &stderr, code));
         }
@@ -127,11 +166,17 @@ impl Engine {
         })
     }
 
-    /// Asks which of the plan's features the engine supports with these choices. Writes nothing.
-    pub fn assess(&self, input: &Path, choice: &Choice) -> Result<Assessment, String> {
+    /// Asks which of the plan's features the engine supports with these choices. Writes nothing. It
+    /// reads the plan's whole HDF, which can take minutes, and gives up once it is not `wanted`.
+    pub fn assess(
+        &self,
+        input: &Path,
+        choice: &Choice,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Assessment, String> {
         let mut args = vec!["capabilities".to_owned(), input.display().to_string()];
         args.extend(choice.arguments());
-        let (code, report, stderr) = self.ask(&args)?;
+        let (code, report, stderr) = self.ask(&args, Duration::MAX, wanted)?;
         let list = |key: &str| {
             serde_json::from_value::<Vec<Feature>>(report[key].clone()).unwrap_or_default()
         };
@@ -184,6 +229,7 @@ impl Engine {
         solver: Solver,
         version: Option<Version>,
         opt_ins: &OptIn,
+        wanted: &dyn Fn() -> bool,
     ) -> Result<Assessment, String> {
         let choice = Choice {
             solver,
@@ -191,7 +237,7 @@ impl Engine {
             opt_in: description.grants(solver, opt_ins),
             follow_ras: false,
         };
-        self.assess(input, &choice)
+        self.assess(input, &choice, wanted)
     }
 }
 
@@ -910,22 +956,19 @@ fn name_results(folder: &Path, partial: &Path, output: &Path) -> std::io::Result
 
 const PARTIAL: &str = "results.partial";
 
-/// Carries out one run in a new folder of its own, and saves its record and log there. Whatever goes
-/// wrong is in the record.
-pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 'static) -> Record {
-    let started = Instant::now();
-    let unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let mut record = Record {
+/// The record of a run that starts now.
+fn begun(req: &Request) -> Record {
+    Record {
         schema: SCHEMA.into(),
         status: Status::Failed,
         plan: req.plan.clone(),
         engine: req.engine.exe.clone(),
         input: req.input.clone(),
-        input_written_ms: written_ms(&req.input),
+        input_written_ms: None,
         arguments: req.choice.arguments(),
-        started_unix: unix,
+        started_unix: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
         wall_seconds: 0.0,
         exit_code: None,
         output: None,
@@ -935,8 +978,16 @@ pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 's
         report: Value::Null,
         folder: PathBuf::new(),
         unsaved: None,
-    };
-    record.folder = match new_folder(req, unix) {
+    }
+}
+
+/// Carries out one run in a new folder of its own, and saves its record and log there. Whatever goes
+/// wrong is in the record.
+pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 'static) -> Record {
+    let started = Instant::now();
+    let mut record = begun(req);
+    record.input_written_ms = written_ms(&req.input);
+    record.folder = match new_folder(req, record.started_unix) {
         Ok(folder) => folder,
         Err(e) => {
             record.message = Some(e);
@@ -1114,6 +1165,7 @@ pub struct Running {
     thread: Option<JoinHandle<()>>,
     events: Receiver<Event>,
     done: Receiver<Record>,
+    begun: Record,
     pub plan: String,
     pub solver: Solver,
     pub threads: usize,
@@ -1126,6 +1178,7 @@ impl Running {
         let cancel = Arc::new(AtomicBool::new(false));
         let (event_tx, events) = channel();
         let (done_tx, done) = channel();
+        let begun = begun(&req);
         let plan = req.plan.clone();
         let solver = req.choice.solver;
         let threads = req.threads.max(1);
@@ -1144,6 +1197,7 @@ impl Running {
             thread: Some(thread),
             events,
             done,
+            begun,
             plan,
             solver,
             threads,
@@ -1156,11 +1210,24 @@ impl Running {
     }
 
     pub fn finished(&self) -> Option<Record> {
-        self.done.try_recv().ok()
+        match self.done.try_recv() {
+            Ok(record) => Some(record),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Record {
+                wall_seconds: self.started.elapsed().as_secs_f64(),
+                message: Some("The run stopped unexpectedly. Try again.".into()),
+                ..self.begun.clone()
+            }),
+        }
     }
 
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether nothing of it goes on any more.
+    pub fn is_done(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
 }
 

@@ -217,7 +217,7 @@ impl App {
             self.start_waiting(ctx);
         }
         for job in self.compared.values_mut() {
-            job.poll();
+            job.poll_doing("Comparing the results with HEC-RAS");
         }
         let mut working = self
             .compared

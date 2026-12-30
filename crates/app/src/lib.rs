@@ -98,6 +98,8 @@ enum Pick {
 enum Job<T> {
     Working(Receiver<T>),
     Ready(T),
+    /// It ended without answering.
+    Gone,
 }
 
 impl<T: Send + 'static> Job<T> {
@@ -105,17 +107,22 @@ impl<T: Send + 'static> Job<T> {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(work());
+            // Also after a panic the window is to look, and finds that nobody answers.
+            if let Ok(v) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+                let _ = tx.send(v);
+            }
             ctx.request_repaint();
         });
         Self::Working(rx)
     }
 
     fn poll(&mut self) {
-        if let Self::Working(rx) = self
-            && let Ok(v) = rx.try_recv()
-        {
-            *self = Self::Ready(v);
+        if let Self::Working(rx) = self {
+            match rx.try_recv() {
+                Ok(v) => *self = Self::Ready(v),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => *self = Self::Gone,
+            }
         }
     }
 
@@ -128,25 +135,22 @@ impl<T: Send + 'static> Job<T> {
 
     /// Polls, and says whether the worker ended without answering.
     fn poll_gone(&mut self) -> bool {
-        if let Self::Working(rx) = self {
-            match rx.try_recv() {
-                Ok(v) => {
-                    *self = Self::Ready(v);
-                    false
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => false,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => true,
-            }
-        } else {
-            false
-        }
+        self.poll();
+        matches!(self, Self::Gone)
     }
 
     fn ready(&self) -> Option<&T> {
         match self {
             Self::Ready(v) => Some(v),
-            Self::Working(_) => None,
+            Self::Working(_) | Self::Gone => None,
         }
+    }
+}
+
+impl<T: Send + 'static> Job<Result<T, String>> {
+    /// Polls `what` is being done. A worker that ended without answering has failed.
+    fn poll_doing(&mut self, what: &str) {
+        self.poll_or(|| Err(format!("{what} stopped unexpectedly. Try again.")));
     }
 }
 
@@ -238,6 +242,36 @@ pub struct App {
     map_error: Option<String>,
     confirm_close: bool,
     offer: Option<offer::Offer>,
+    /// What was told to stop and has not ended yet.
+    stopping: Vec<Stopping>,
+    /// The window closes as soon as nothing is left in `stopping`.
+    closing: bool,
+}
+
+/// Something that was told to stop. It is kept until it has ended, so that no frame waits for that and
+/// nothing it started is left behind.
+enum Stopping {
+    Run(Box<engine::Running>),
+    Work(ras_gui_core::native::Work),
+    Server(ras_gui_core::mcp::Server),
+}
+
+impl Stopping {
+    fn what(&self) -> String {
+        match self {
+            Self::Run(r) => format!("The run of plan {}", r.plan),
+            Self::Work(_) => "HEC-RAS, and clearing away its copy of the project".into(),
+            Self::Server(_) => "Agent access".into(),
+        }
+    }
+
+    fn is_done(&self) -> bool {
+        match self {
+            Self::Run(r) => r.is_done(),
+            Self::Work(w) => w.is_done(),
+            Self::Server(s) => s.is_done(),
+        }
+    }
 }
 
 impl App {
@@ -294,6 +328,8 @@ impl App {
             map_error: None,
             confirm_close: false,
             offer: None,
+            stopping: Vec::new(),
+            closing: false,
         }
     }
 
@@ -424,11 +460,54 @@ impl App {
         }
     }
 
+    fn stop_server(&mut self, server: ras_gui_core::mcp::Server) {
+        server.stop();
+        self.stopping.push(Stopping::Server(server));
+    }
+
+    fn poll_stopping(&mut self, ctx: &egui::Context) {
+        self.stopping.retain(|s| !s.is_done());
+        if !self.stopping.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    /// Stops everything, and then closes the window.
+    fn stop_and_close(&mut self) {
+        self.closing = true;
+        self.stop_all();
+        self.make.stop();
+        let runs = std::mem::take(&mut self.running).into_iter();
+        self.stopping
+            .extend(runs.map(|a| Stopping::Run(Box::new(a.run))));
+        let work = self.make.work.take();
+        self.stopping.extend(work.map(Stopping::Work));
+        if let Some(server) = self.agent.server.take() {
+            self.stop_server(server);
+        }
+        // A look that nobody waits for any more ends its engine.
+        self.checks.clear();
+        self.looks.clear();
+        self.before = None;
+        self.forget_early();
+    }
+
+    /// Closes the window once everything has ended, or at the second click on its close button. What is
+    /// still to be cleared away then is, without a window.
+    fn close_when_stopped(&mut self, ctx: &egui::Context) {
+        self.poll_stopping(ctx);
+        if self.stopping.is_empty() || ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
     fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_stopping(ctx);
         self.poll_projection(ctx);
         self.poll_pick(ctx);
         if let Some((_, job)) = &mut self.opening {
-            job.poll();
+            job.poll_doing("Opening the project");
         }
         if let Some((path, Job::Ready(result))) =
             self.opening.take_if(|(_, j)| matches!(j, Job::Ready(_)))
@@ -437,7 +516,7 @@ impl App {
         }
         if let Some(job) = &mut self.about {
             let waited = job.ready().is_none();
-            job.poll();
+            job.poll_doing("Asking the engine what it can do");
             if waited && job.ready().is_some() {
                 if let Some(solver) = self.description().and_then(Description::default_solver) {
                     self.solver = solver;
@@ -462,13 +541,13 @@ impl App {
             look.job.poll_or(|| Solver::ALL.map(stopped).into());
         }
         if let Some(v) = &mut self.viewed {
-            v.summary.poll();
+            v.summary.poll_doing("Reading the results");
             if let Some(j) = &mut v.comparison {
-                j.poll();
+                j.poll_doing("Comparing the results");
             }
         }
         if let Some((_, job)) = &mut self.map_job {
-            job.poll();
+            job.poll_doing("Reading the file for the map");
         }
         if let Some((path, Job::Ready(result))) =
             self.map_job.take_if(|(_, j)| matches!(j, Job::Ready(_)))
@@ -496,6 +575,9 @@ impl App {
     }
 
     pub fn logic(&mut self, ctx: &egui::Context, render: Option<RenderState>) {
+        if self.closing {
+            return self.close_when_stopped(ctx);
+        }
         self.dropped(ctx);
         self.map.logic(ctx, render);
         self.poll(ctx);
@@ -557,7 +639,9 @@ impl App {
                 });
         }
         egui::CentralPanel::default().show(ui, |ui| self.map_view(ui, &ctx));
-        if self.confirm_close {
+        if self.closing {
+            self.stopping_notice(&ctx);
+        } else if self.confirm_close {
             self.close_question(&ctx);
         } else if self.agent.ask.is_some() {
             self.approval(&ctx);
@@ -611,7 +695,7 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.agent.ask.is_some() || self.confirm_close || self.offer_is_shown() {
+        if self.agent.ask.is_some() || self.confirm_close || self.closing || self.offer_is_shown() {
             return;
         }
         let pressed = |key| {
@@ -646,13 +730,26 @@ impl App {
                     self.confirm_close = false;
                 }
                 if ui.button("Stop them and close").clicked() {
-                    self.stop_all();
-                    self.running.clear();
-                    self.make = make::Make::default();
                     self.confirm_close = false;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.stop_and_close();
                 }
             });
+        });
+    }
+
+    /// Says what the window waits for before it closes.
+    fn stopping_notice(&self, ctx: &egui::Context) {
+        egui::Modal::new(egui::Id::unique("stopping")).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.strong("Stopping…");
+            });
+            for s in &self.stopping {
+                ui.label(s.what());
+            }
+            ui.small(
+                "The window closes by itself when this has ended. Closing it again doesn't wait.",
+            );
         });
     }
 

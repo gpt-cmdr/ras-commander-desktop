@@ -160,7 +160,8 @@ impl App {
                     .ok_or("nobody waits for this")?;
                 let stage = stage.get_or_init(|| Stage::new(&input, &companions, &dir));
                 let input = stage.as_ref().map_err(Clone::clone)?.input();
-                engine.assess_solver(input, &about, solver, version, &allowed)
+                let wanted = || waiting.strong_count() > 0;
+                engine.assess_solver(input, &about, solver, version, &allowed, &wanted)
             });
             drop(stage);
             if new {

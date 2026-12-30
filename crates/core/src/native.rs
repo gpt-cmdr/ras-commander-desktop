@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -535,7 +535,7 @@ fn declined(report: &str) -> Option<String> {
 }
 
 /// Reads all a program says on a thread of its own, so the program never waits for a reader.
-fn read_to_end(from: Option<impl Read + Send + 'static>) -> JoinHandle<String> {
+pub(crate) fn read_to_end(from: Option<impl Read + Send + 'static>) -> JoinHandle<String> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(mut from) = from {
@@ -807,6 +807,9 @@ fn copy_project(
     let mut files = Vec::new();
     let mut folders = vec![(from.to_owned(), to.to_owned())];
     while let Some((dir, new)) = folders.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(STOPPED.into());
+        }
         for entry in std::fs::read_dir(&dir).map_err(|e| failed(&dir, e))? {
             if cancel.load(Ordering::Relaxed) {
                 return Err(STOPPED.into());
@@ -836,6 +839,9 @@ fn copy_project(
     let mut buffer = vec![0; 4 << 20];
     let mut told: Option<Instant> = None;
     for (path, new, about) in files {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(STOPPED.into());
+        }
         // Use the very text we checked, even if someone has since saved the plan again.
         let text = texts.remove(&path);
         let data = text.is_none()
@@ -946,12 +952,26 @@ impl Work {
 
     /// The end, with what went wrong. Being stopped is not an error.
     pub fn finished(&self) -> Option<Result<(), String>> {
-        let result = self.done.try_recv().ok()?;
+        let result = match self.done.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(match self.task {
+                Task::Prepare => "Preparing the plans stopped unexpectedly. Try again.".into(),
+                Task::Compute => {
+                    "Computing the plans in HEC-RAS stopped unexpectedly. Try again.".into()
+                }
+            }),
+        };
         Some(result.or_else(|e| if e == STOPPED { Ok(()) } else { Err(e) }))
     }
 
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether nothing of it goes on any more, also no clearing up.
+    pub fn is_done(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
 }
 

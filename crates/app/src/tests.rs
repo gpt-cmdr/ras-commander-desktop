@@ -414,10 +414,8 @@ fn a_second_chooser_cannot_open_and_a_late_answer_changes_nothing_while_busy() {
     app.start_pick(Pick::Python, &ctx);
     assert!(matches!(app.pick, Some((Pick::Engine, _))));
     // While another project is being opened, a finished pick changes nothing.
-    app.opening = Some((
-        PathBuf::from("other.prj"),
-        Job::Working(std::sync::mpsc::channel().1),
-    ));
+    let (_opening, opening) = std::sync::mpsc::channel();
+    app.opening = Some((PathBuf::from("other.prj"), Job::Working(opening)));
     app.engine_files = true;
     app.pick = Some((Pick::Engine, Job::Ready(Some(PathBuf::from("late.exe")))));
     app.poll(&ctx);
@@ -434,10 +432,8 @@ fn a_second_chooser_cannot_open_and_a_late_answer_changes_nothing_while_busy() {
     app.poll(&ctx);
     assert_eq!(app.settings.engine, Some(PathBuf::from("late.exe")));
     // A project pick that finishes while another project is being opened changes nothing.
-    app.opening = Some((
-        PathBuf::from("other.prj"),
-        Job::Working(std::sync::mpsc::channel().1),
-    ));
+    let (_opening, opening) = std::sync::mpsc::channel();
+    app.opening = Some((PathBuf::from("other.prj"), Job::Working(opening)));
     app.pick = Some((Pick::Project, Job::Ready(Some(PathBuf::from("late.prj")))));
     app.poll(&ctx);
     let opening = app.opening.as_ref().map(|(p, _)| p.clone());
@@ -1149,6 +1145,78 @@ fn closing_while_plans_run_asks_and_then_stops_them() {
     press(&mut h, "Stop them and close");
     assert!(!h.state().busy(), "a plan still runs or waits");
     assert!(closes(&mut h), "the window stayed open");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_background_check_that_dies_is_a_failure_the_user_can_try_again() {
+    let mut app = App::new(Settings::default());
+    let ctx = egui::Context::default();
+    app.about = Some(Job::start(&ctx, || -> Result<Description, String> {
+        panic!("the stand-in dies")
+    }));
+    // As in the window, it is polled frame after frame until it answers or is gone.
+    let start = Instant::now();
+    while app.about.as_ref().and_then(Job::ready).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20), "it never ended");
+        std::thread::sleep(Duration::from_millis(10));
+        app.poll(&ctx);
+    }
+    let answer = app.about.as_ref().and_then(Job::ready);
+    assert!(
+        matches!(answer, Some(Err(e)) if e.contains("stopped unexpectedly")),
+        "a dead check stays working for ever: {answer:?}"
+    );
+    // Trying again is possible: a new answer is taken as usual.
+    app.about = Some(Job::Ready(Ok(Description::default())));
+    app.poll(&ctx);
+    assert!(app.description().is_some());
+}
+
+#[test]
+fn stopping_to_close_draws_stopping_and_then_closes_without_a_child() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("close-stop");
+    let mut h = harness(app);
+    let ctx = egui::Context::default();
+    h.state_mut().select(5, &ctx);
+    h.run_steps(3);
+    super::early_tests::looked(&mut h);
+    press(&mut h, "Create them");
+    wait(&mut h, "HEC-RAS on plan 06", |a| {
+        a.make.stage("p06") == Some(true) && copies()
+    });
+    assert!(!closes(&mut h), "closed without asking");
+    h.run_steps(2);
+    let stop = h.get_all_by_label("Stop them and close").next().unwrap();
+    stop.click();
+    h.step();
+    // That frame did not wait for HEC-RAS. Its copy is cleared away while the window goes on drawing.
+    assert_eq!(h.state().stopping.len(), 1);
+    let closed = |h: &Harness<'static, App>| {
+        let window = &h.output().viewport_output[&egui::ViewportId::ROOT];
+        window.commands.contains(&egui::ViewportCommand::Close)
+    };
+    assert!(!closed(&h), "it closed and left HEC-RAS behind");
+    let (start, mut said) = (Instant::now(), false);
+    while !closed(&h) {
+        assert!(start.elapsed() < Duration::from_secs(60), "it stays open");
+        if !said && h.query_by_label("Stopping…").is_some() {
+            said = true;
+            picture(&mut h, "stopping");
+        }
+        h.step();
+    }
+    assert!(said, "nothing said what the window waits for");
+    assert!(
+        !copies(),
+        "the temporary copy of the project is still there"
+    );
+    assert!(
+        !h.state().busy() && !h.state().make.working(),
+        "work is still shown as going after the window closed"
+    );
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }

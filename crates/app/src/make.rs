@@ -80,7 +80,8 @@ impl App {
         let tools = &mut self.make.tools;
         let job = tools
             .get_or_insert_with(|| Job::start(ctx, move || Tools::find_with(chosen.as_deref())));
-        job.poll();
+        // A search that broke down found nothing. Every place that says so offers another one.
+        job.poll_or(Tools::default);
         job.ready()
     }
 
@@ -267,7 +268,7 @@ impl App {
             self.make.refresh = Some(Job::start(ctx, move || Project::open(&path)));
         }
         if let Some(job) = &mut self.make.refresh {
-            job.poll();
+            job.poll_doing("Reading the project again");
         }
         let done = self.make.refresh.take_if(|j| matches!(j, Job::Ready(_)));
         match done {

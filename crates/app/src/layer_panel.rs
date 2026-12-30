@@ -89,7 +89,10 @@ impl App {
         };
         #[cfg(test)]
         if self.hold_maps {
-            self.map_job = Some((path, Job::Working(std::sync::mpsc::channel().1)));
+            // Held, not ended: its sender is kept, so it never answers and never closes.
+            let (send, receive) = std::sync::mpsc::channel();
+            std::mem::forget(send);
+            self.map_job = Some((path, Job::Working(receive)));
             return;
         }
         self.map_job = Some((path, Job::start(ctx, read)));

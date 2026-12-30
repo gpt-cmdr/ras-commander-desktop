@@ -25,7 +25,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
         if let Some(job) = &mut self.offer {
-            job.poll();
+            job.poll_doing("Looking for a project in what was dropped");
         }
         if let Some(Job::Ready(Err(e))) = self.offer.take_if(|j| matches!(j, Job::Ready(Err(_)))) {
             self.error = Some(e);
