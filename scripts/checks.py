@@ -58,9 +58,12 @@ SEVERITIES = {"blocker", "major", "minor"}
 OUTCOMES = {"fixed", "withdrawn", "later"}
 MOST_ROUNDS = 3
 
-# Texts for people, which no build and no Rust test looks at. A name Windows can't store is not among
-# them: only a build finds out.
-TEXTS = re.compile(rb"(changelog\.d|docs|reviews)/(?!(?i:con|prn|aux|nul|com\d|lpt\d)\.)[\w-]+\.(md|json)")
+# Texts for people, which no build and no Rust test looks at. Only plain files with short, simple
+# names: whether Windows can store any other name is for a build to find out.
+TEXTS = re.compile(
+    rb"100644 blob \w+\t(changelog\.d|docs|reviews)/"
+    rb"(?!(?i:con|prn|aux|nul|com\d|lpt\d)\.)[\w-]{1,60}\.(md|json)"
+)
 
 
 def git(*args, stdin=None, text=True):
@@ -355,7 +358,7 @@ def check_review():
 def code(commit="HEAD"):
     """A fingerprint of everything the builds and tests look at, whatever commits led there."""
     files = git("ls-tree", "-r", "-z", "--full-tree", commit, text=False).split(b"\0")
-    seen = [f for f in files if not TEXTS.fullmatch(f.partition(b"\t")[2])]
+    seen = [f for f in files if not TEXTS.fullmatch(f)]
     return hashlib.sha256(b"\0".join(seen)).hexdigest()
 
 

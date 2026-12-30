@@ -456,15 +456,17 @@ class Repository(unittest.TestCase):
         """The checkout on Windows fails with these names. Linux can put them into a repository."""
         content = checks.git("rev-parse", "HEAD:crates/a/src/lib.rs").strip()
 
-        def with_text(folder, name):
-            tree = checks.git("mktree", "-z", stdin=f"100644 blob {content}\t{name}\0".encode()).strip()
+        def with_text(folder, name, mode="100644"):
+            tree = checks.git("mktree", "-z", stdin=f"{mode} blob {content}\t{name}\0".encode()).strip()
             whole = checks.git("ls-tree", "-z", "HEAD", text=False) + f"040000 tree {tree}\t{folder}\0".encode()
             return checks.code(checks.git("mktree", "-z", stdin=whole).strip())
 
-        self.assertEqual(with_text("docs", "a-b_1.md"), checks.code())
-        for name in ["CON.md", "aux.json", "Lpt1.md", 'a"b.md', "a\nb.md", "a:b.md", "a .", "a.md ", "a.md\n"]:
+        for name in ["a-b_1.md", "a" * 60 + ".json"]:
+            self.assertEqual(with_text("docs", name), checks.code(), name)
+        for name in ["CON.md", "aux.json", "Lpt1.md", 'a"b.md', "a\nb.md", "a:b.md", "a .", "a.md ", "a.md\n", "a" * 61 + ".md"]:
             self.assertNotEqual(with_text("docs", name), checks.code(), name)
         self.assertNotEqual(with_text("Docs", "a.md"), checks.code())
+        self.assertNotEqual(with_text("docs", "a.md", "120000"), checks.code(), "a link")
 
     def test_whatever_a_build_can_see_is_built_again(self):
         seen = {checks.code()}
