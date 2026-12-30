@@ -377,7 +377,7 @@ impl App {
                     "solver": a.run.solver.flag(),
                     "seconds": a.run.started.elapsed().as_secs(),
                     "progress": a.progress.map(|p| p.fraction()),
-                    "log": a.log[tail..],
+                    "log": a.log.range(tail..).collect::<Vec<_>>(),
                 })
             });
             // The person can start others while an agent waits for a yes.
@@ -536,22 +536,33 @@ impl App {
             _ if self.map.shown.as_ref() != Some(&file) => {
                 Err("the window went on to show something else; ask for the map again".into())
             }
-            _ => self.map.picture().map(|png| Reply {
-                value: json!({
-                    "shown": file,
-                    "plan": self.what_is(&file).map(|(plan, _)| plan),
-                    "is": self.what_is(&file).map(|(_, what)| what),
-                    "notes": self.map.notes,
-                    "has_real_position": self.map.placed,
-                    "max_depth_classes": self.map.depth_classes().iter().map(|(name, classes)| {
-                        let ranges: Vec<_> = classes.iter().map(|(_, a, b)| [a, b]).collect();
-                        json!({"layer": name, "ranges": ranges})
-                    }).collect::<Vec<_>>(),
-                }),
-                png: Some(png),
-            }),
+            _ => self.map.picture(),
         };
-        let _ = reply.send(answer);
+        let draw = match answer {
+            Ok(draw) => draw,
+            Err(e) => {
+                let _ = reply.send(Err(e));
+                return;
+            }
+        };
+        let value = json!({
+            "shown": file,
+            "plan": self.what_is(&file).map(|(plan, _)| plan),
+            "is": self.what_is(&file).map(|(_, what)| what),
+            "notes": self.map.notes,
+            "has_real_position": self.map.placed,
+            "max_depth_classes": self.map.depth_classes().iter().map(|(name, classes)| {
+                let ranges: Vec<_> = classes.iter().map(|(_, a, b)| [a, b]).collect();
+                json!({"layer": name, "ranges": ranges})
+            }).collect::<Vec<_>>(),
+        });
+        std::thread::spawn(move || {
+            let drawn = draw().map(|png| Reply {
+                value,
+                png: Some(png),
+            });
+            let _ = reply.send(drawn);
+        });
     }
 
     /// Asks the user about a run the agent wants.

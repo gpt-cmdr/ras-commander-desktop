@@ -23,8 +23,7 @@ use eframe::egui::{self, Color32, RichText, Ui};
 use eframe::egui_wgpu::RenderState;
 use map::{Map, Prepared};
 use ras_gui_core::engine::{
-    self, Assessment, Choice, Description, Engine, Event, OptIn, Record, Request, Solver, Status,
-    Version,
+    self, Assessment, Choice, Description, Engine, OptIn, Record, Request, Solver, Status, Version,
 };
 use ras_gui_core::layers;
 use ras_gui_core::project::{Input, InputKind, PlanRow, Project};
@@ -67,9 +66,6 @@ fn primary(label: &str) -> egui::Button<'static> {
         .fill(Color32::from_rgb(22, 93, 151))
         .min_size(egui::vec2(96.0, 28.0))
 }
-
-/// Engine log lines kept in the window; the whole log is in the run's folder.
-const LOG_LINES: usize = 2000;
 
 /// What the user is told when the window cannot be made at all, with what to try.
 pub fn startup_message(error: &str) -> String {

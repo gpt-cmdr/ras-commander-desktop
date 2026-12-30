@@ -9,6 +9,7 @@ use ras_gui_core::layers::Layers;
 use ras_gui_core::mapper::Mapper;
 use ras_gui_core::native::Tools;
 use ras_gui_core::turns;
+use rustgis_engine::geom::Extent;
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -214,16 +215,21 @@ fn an_agent_gets_the_map_it_asked_for_or_none() {
     wait(&mut h, "map", |a| a.map_job.is_none());
     h.state_mut().hold_maps = true;
     let run = r#"{"run":"p01-faer"}"#;
-    let mut done = false;
-    let answer = call_while(&mut h, "view_map", run, |h| {
-        if !done && h.state().map_job.is_some() {
-            done = true;
-            assert_eq!(h.state().plan().unwrap().number, "p01");
-            assert_eq!(reading(h.state()), of_p01);
-            let send = hold_map(h.state_mut());
-            send.send(drawn(h.state())).unwrap();
-        }
-    });
+    let ask = |h: &mut Harness<'static, App>| {
+        let mut done = false;
+        let answer = call_while(h, "view_map", run, |h| {
+            if !done && h.state().map_job.is_some() {
+                done = true;
+                assert_eq!(h.state().plan().unwrap().number, "p01");
+                assert_eq!(reading(h.state()), of_p01);
+                let send = hold_map(h.state_mut());
+                send.send(drawn(h.state())).unwrap();
+            }
+        });
+        assert!(done);
+        answer
+    };
+    let answer = ask(&mut h);
     let (text, error) = said(&answer);
     let shown: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert!(!error, "{text}");
@@ -231,6 +237,25 @@ fn an_agent_gets_the_map_it_asked_for_or_none() {
         (&shown["plan"], &shown["is"]),
         (&json!("p01"), &json!("p01-faer"))
     );
+    // Its picture shows the whole model, wherever the user is on the map, and they stay there.
+    let whole = answer["content"][1]["data"].clone();
+    assert!(whole.as_str().unwrap().len() > 1000);
+    h.run_steps(10);
+    let before = h.state().map.camera();
+    let [west, south, east, north] = h.state().map.extent();
+    let near = Extent {
+        min_x: west,
+        min_y: south,
+        max_x: west + (east - west) / 9.0,
+        max_y: south + (north - south) / 9.0,
+    };
+    h.state_mut().map.zoom(near).unwrap();
+    let there = h.state().map.camera();
+    assert_ne!(there, before);
+    let again = ask(&mut h);
+    assert_eq!(again["content"][1]["data"], whole);
+    h.run_steps(10);
+    assert_eq!(h.state().map.camera(), there);
 
     // The user goes to a plan with nothing to draw before the map is there.
     let mut done = false;

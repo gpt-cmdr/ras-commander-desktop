@@ -191,14 +191,17 @@ impl App {
             if !a.log.is_empty() {
                 ui.push_id(&a.run.plan, |ui| {
                     ui.collapsing("Engine log", |ui| {
-                        egui::ScrollArea::vertical()
+                        let height = ui.text_style_height(&egui::TextStyle::Monospace);
+                        let log = egui::ScrollArea::both()
                             .max_height(160.0)
-                            .stick_to_bottom(true)
-                            .show(ui, |ui| {
-                                for l in &a.log {
-                                    ui.label(RichText::new(l).monospace());
-                                }
-                            });
+                            .stick_to_bottom(true);
+                        // Only the lines in view are laid out.
+                        log.show_rows(ui, height, a.log.len(), |ui, rows| {
+                            for l in a.log.range(rows) {
+                                let line = egui::Label::new(RichText::new(l).monospace());
+                                ui.add(line.extend());
+                            }
+                        });
                     });
                 });
             }

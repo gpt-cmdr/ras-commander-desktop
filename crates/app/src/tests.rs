@@ -813,7 +813,7 @@ fn an_agent_runs_a_plan_only_with_approval() {
     println!("map: {text}, {size} characters");
     assert!(size > 20_000, "the picture is empty");
     if let Some(dir) = std::env::var_os("RAS_GUI_TEST_PICTURES") {
-        let png = h.state_mut().map.picture().unwrap();
+        let png = h.state_mut().map.picture().unwrap()().unwrap();
         std::fs::write(PathBuf::from(dir).join("agent-map.png"), png).unwrap();
     }
 }
@@ -1002,9 +1002,9 @@ fn ras_mapper_layers_turn_on_and_off() {
             continue;
         }
         let name = row.name.clone();
-        let drawn = h.state_mut().map.picture().unwrap();
+        let drawn = h.state_mut().map.picture().unwrap()().unwrap();
         h.state_mut().map.turn(i, false);
-        let without = h.state_mut().map.picture().unwrap();
+        let without = h.state_mut().map.picture().unwrap()().unwrap();
         if drawn == without {
             println!("{name}: hidden under other layers");
         }
@@ -1027,9 +1027,9 @@ fn ras_mapper_layers_turn_on_and_off() {
         }
         settle(&mut h);
         picture(&mut h, &format!("raster-{i}"));
-        let drawn = h.state_mut().map.picture().unwrap();
+        let drawn = h.state_mut().map.picture().unwrap()().unwrap();
         h.state_mut().map.turn(i, false);
-        let without = h.state_mut().map.picture().unwrap();
+        let without = h.state_mut().map.picture().unwrap()().unwrap();
         assert_ne!(drawn, without, "{name} changed nothing on the map");
     }
     assert_ne!(extent, [0.0; 4]);
