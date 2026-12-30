@@ -1,0 +1,173 @@
+{
+  "schema": 1,
+  "pull_request": 33,
+  "reviewed_commit": "4dc928f153238c95fb35bde04c42d85fb5e08c68",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "data",
+      "family": "xai",
+      "model": "grok-4.7",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "100 window tests (5 ignored), 72 + 20 tests of the core, 21 of the script",
+        "clippy of the core and the format check",
+        "the record written before the results are moved: the new test fails",
+        "a record whose plan was changed, a damaged one, one of a newer kind",
+        "a plan that breaks down before it starts, one that is stopped, two runs in one second",
+        "a second project in the same folder"
+      ],
+      "tried_to_break": [
+        "one plan worked on in two places at once",
+        "a run listed under the wrong plan or project, lost, or shown as something it is not",
+        "an agent that gets around the yes of the person",
+        "project names with - and .p04"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "data",
+      "severity": "blocker",
+      "summary": "Runs of another project in the same folder were listed as runs of this one.",
+      "at": "crates/core/src/project.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data",
+      "severity": "major",
+      "summary": "A failed run with a damaged record disappeared.",
+      "at": "crates/core/src/native/runs.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data",
+      "severity": "major",
+      "summary": "A run that was stopped, or with which RAS Commander broke down, left no record.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data",
+      "severity": "major",
+      "summary": "Two runs of a plan within a second had the same name for agents.",
+      "at": "crates/core/src/native/runs.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data",
+      "severity": "major",
+      "summary": "A finished run whose results were deleted was listed as failed.",
+      "at": "crates/core/src/native/runs.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data",
+      "severity": "major",
+      "summary": "Two older runs could be compared after an edit of the plan without a warning.",
+      "at": "crates/app/src/results_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data",
+      "severity": "major",
+      "summary": "The record of a good run was written before its results were in place.",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data",
+      "severity": "major",
+      "summary": "A breakdown before the first plan left no record.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data",
+      "severity": "minor",
+      "summary": "The kind of a record was not checked.",
+      "at": "crates/core/src/native/runs.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data",
+      "severity": "minor",
+      "summary": "The instructions for agents did not say that they get the newest 20 runs only.",
+      "at": "skills/ras-commander-desktop/SKILL.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data",
+      "severity": "minor",
+      "summary": "An agent could not ask for another plan while one was running.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data",
+      "severity": "minor",
+      "summary": "The plan of a run was taken from its record instead of its files.",
+      "at": "crates/core/src/native/runs.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data",
+      "severity": "minor",
+      "summary": "A damaged record with results was not described correctly.",
+      "at": "pull request text",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data",
+      "severity": "minor",
+      "summary": "Create the files of N plans did not use the common rule.",
+      "at": "crates/app/src/make.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data",
+      "severity": "minor",
+      "summary": "Earlier runs are no longer listed after the project file was renamed.",
+      "at": "crates/core/src/native/runs.rs",
+      "outcome": "later",
+      "why": "HEC-RAS names its files after the project too. The folders stay.",
+      "issue": 39
+    },
+    {
+      "lane": "data",
+      "severity": "minor",
+      "summary": "The common rule covers only opening and the engine looking at plans when files are made for several plans.",
+      "at": "crates/app/src/make.rs",
+      "outcome": "withdrawn",
+      "why": "Plans that are worked on are left out before, one by one."
+    }
+  ],
+  "files_reviewed": [
+    "README.md",
+    "changelog.d/33.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/layer_panel.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/map_tests.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/app/src/tests.rs",
+    "crates/core/examples/fake_engine.rs",
+    "crates/core/src/commands.rs",
+    "crates/core/src/engine.rs",
+    "crates/core/src/native.rs",
+    "crates/core/src/native/copy_tests.rs",
+    "crates/core/src/native/extras.rs",
+    "crates/core/src/native/runs.rs",
+    "crates/core/src/project.rs",
+    "crates/core/tests/engine.rs",
+    "skills/ras-commander-desktop/SKILL.md"
+  ],
+  "not_checked": "Real HEC-RAS, two windows with the same project, a full disk, a run folder that cannot be read, and a clock that goes backwards."
+}

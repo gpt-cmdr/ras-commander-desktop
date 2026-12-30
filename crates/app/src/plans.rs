@@ -110,7 +110,7 @@ impl App {
     /// Whether what is chosen to run plans, the engine or HEC-RAS, has what it needs for this one.
     pub(super) fn can_tick(&self, p: &PlanRow) -> bool {
         if self.hec_ras {
-            p.error.is_none() && p.flow_kind == "unsteady"
+            can_be_computed(p) && p.missing_files().is_empty()
         } else {
             matches!(p.input, Input::Ready { .. })
         }
@@ -779,7 +779,7 @@ impl App {
                     ui.colored_label(warn(ui), text);
                 }
                 self.plan_status(ui, ctx, &p);
-                if self.can_tick(&p) {
+                if self.can_tick(&p) || self.hec_ras && can_be_computed(&p) {
                     self.run_controls(ui, &p, ctx);
                 }
                 if self.input().is_some() {
@@ -910,18 +910,36 @@ impl App {
         })
     }
 
-    /// The part of `why_not` that is the same with every solver of the engine.
-    fn why_not_now(&mut self, plans: &[&PlanRow], ctx: &egui::Context) -> Option<String> {
+    /// Why nothing can be started for these plans now, neither the engine nor HEC-RAS. A plan is
+    /// worked on in one place at a time: the engine would read what HEC-RAS is about to replace.
+    pub(super) fn not_now(&self, plans: &[&PlanRow]) -> Option<String> {
         if self.opening.is_some() {
             return Some("A project is being opened".into());
         }
         if self.before.is_some() {
             return Some("The engine is looking at the plans".into());
         }
-        if self.hec_ras {
-            if plans.iter().any(|p| self.make.stage(&p.number).is_some()) {
-                return Some("HEC-RAS is already working on it".into());
+        plans.iter().find_map(|p| {
+            let n = &p.number;
+            if self.active(n).is_some() {
+                return Some(format!("The engine is running {n}"));
             }
+            if self.waiting(n) {
+                return Some(format!("{n} already waits to be run"));
+            }
+            self.make.stage(n).map(|now| match now {
+                true => format!("HEC-RAS is working on {n}"),
+                false => format!("{n} already waits for HEC-RAS"),
+            })
+        })
+    }
+
+    /// The part of `why_not` that is the same with every solver of the engine.
+    fn why_not_now(&mut self, plans: &[&PlanRow], ctx: &egui::Context) -> Option<String> {
+        if let Some(why) = self.not_now(plans) {
+            return Some(why);
+        }
+        if self.hec_ras {
             return match self.tools(ctx) {
                 None => Some("Looking for HEC-RAS".into()),
                 Some(tools) => tools.problem(Task::Compute),
@@ -939,19 +957,29 @@ impl App {
     fn run_controls(&mut self, ui: &mut Ui, p: &PlanRow, ctx: &egui::Context) {
         let able = self.able();
         let one = self.one_solver_only();
-        let idle = self.active(&p.number).is_none() && !self.waiting(&p.number);
+        // The user can know better where a file is, or that the plan does without it.
+        let lacks = self.hec_ras && !p.missing_files().is_empty();
         let unfit = self.why_not(&[p], ctx);
         let not_now = self.why_not_now(&[p], ctx);
         ui.horizontal_wrapped(|ui| {
-            let run = ui.add_enabled(idle && unfit.is_none(), primary("Run plan"));
-            let run = run.on_disabled_hover_text(unfit.clone().unwrap_or("It runs already".into()));
+            let run = if lacks {
+                egui::Button::new("Run it anyway")
+            } else {
+                primary("Run plan")
+            };
+            let mut run = ui.add_enabled(unfit.is_none(), run);
+            if let Some(why) = &unfit {
+                run = run.on_disabled_hover_text(why);
+            } else if lacks {
+                run = run.on_hover_text("HEC-RAS needs files that are not there");
+            }
             if run.clicked() {
                 self.run_chosen(&[self.selected], ctx);
             }
             if able.len() > 1 && !one && !self.hec_ras {
                 let text = format!("Run with all {} solvers", able.len());
                 if ui
-                    .add_enabled(idle && not_now.is_none(), egui::Button::new(text))
+                    .add_enabled(not_now.is_none(), egui::Button::new(text))
                     .on_hover_text("One after the other, to compare them")
                     .clicked()
                 {
@@ -1015,6 +1043,11 @@ pub(super) fn steps_note(r: &Record) -> Option<String> {
         ));
     }
     (!notes.is_empty()).then(|| notes.join(" "))
+}
+
+/// Whether it is a plan that HEC-RAS can be asked to compute.
+fn can_be_computed(p: &PlanRow) -> bool {
+    p.error.is_none() && p.flow_kind == "unsteady"
 }
 
 fn problems(p: &PlanRow) -> String {

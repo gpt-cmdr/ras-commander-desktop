@@ -235,12 +235,12 @@ impl App {
         if let Some(work) = &mut self.make.work {
             // Asked first, so nothing said before the end is missed.
             let end = work.finished();
-            let mut made = false;
+            // Something new can be there even if it failed or was stopped, such as the run in the list.
+            let mut made = end.is_some();
             for said in work.news() {
                 match said {
                     Said::Doing(what) => self.make.doing = what,
                     Said::Ended(plan, why) => {
-                        // Something can be there even so.
                         made = true;
                         self.make.failed.extend(why.map(|why| (plan, why)));
                     }
@@ -373,8 +373,7 @@ impl App {
         }
         let useless = self.early_box(ui, p, ctx);
         ui.horizontal_wrapped(|ui| {
-            let idle = self.opening.is_none();
-            let idle = idle && self.make.stage(&p.number).is_none();
+            let not_now = self.not_now(&[p]);
             let button = if useless {
                 egui::Button::new("Prepare it anyway")
             } else if !missing.is_empty() {
@@ -384,8 +383,8 @@ impl App {
             } else {
                 primary("Prepare again")
             };
-            let button = ui.add_enabled(idle && problem.is_none(), button);
-            let button = match &problem {
+            let button = ui.add_enabled(not_now.is_none() && problem.is_none(), button);
+            let button = match problem.as_ref().or(not_now.as_ref()) {
                 Some(why) => button.on_disabled_hover_text(why),
                 None => button,
             };
@@ -483,8 +482,8 @@ impl App {
             n => format!("Create the files of {n} plans"),
         };
         let problem = problem.or(looking.then(|| "The engine is looking at the plans".into()));
-        let idle = self.opening.is_none();
-        let button = ui.add_enabled(idle && problem.is_none(), egui::Button::new(text));
+        let problem = self.not_now(&[]).or(problem);
+        let button = ui.add_enabled(problem.is_none(), egui::Button::new(text));
         let button = button.on_hover_text(
             "Prepares the plans that are not, one after the other. HEC-RAS works on a temporary copy \
              of the project.",

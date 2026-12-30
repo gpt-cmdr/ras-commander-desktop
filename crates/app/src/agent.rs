@@ -9,6 +9,7 @@ use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
+use ras_gui_core::native::NativeRun;
 use ras_gui_core::project::Input;
 use ras_gui_core::refusals;
 use serde_json::{Value, json};
@@ -109,16 +110,19 @@ fn refused(features: &[Feature]) -> Vec<String> {
     features.iter().map(text).collect()
 }
 
-fn run_json(r: &Record) -> Value {
-    let status = match r.status {
+fn status(status: Status) -> &'static str {
+    match status {
         Status::Written => "completed",
         Status::Refused => "refused",
         Status::Failed => "failed",
         Status::Cancelled => "cancelled",
-    };
+    }
+}
+
+fn run_json(r: &Record) -> Value {
     json!({
         "run": r.folder.file_name().unwrap_or_default().to_string_lossy(),
-        "status": status,
+        "status": status(r.status),
         "plan": r.plan,
         "results": r.output,
         "message": r.message,
@@ -133,6 +137,26 @@ fn run_json(r: &Record) -> Value {
         "accuracy_tier": r.accuracy_tier(),
         "unqualified": r.unqualified(),
         "omitted_outputs": r.omitted,
+        "folder": r.folder,
+    })
+}
+
+/// The name of a run of HEC-RAS for agents. No run of the engine has such a name.
+fn hec_ras_name(r: &NativeRun) -> String {
+    format!("hec-ras-{}", r.name())
+}
+
+fn hec_ras_json(r: &NativeRun) -> Value {
+    json!({
+        "run": hec_ras_name(r),
+        "status": status(r.status()),
+        "plan": r.plan,
+        "computed_by_hec_ras": r.hec_ras,
+        "results": r.output,
+        "message": r.why(),
+        "hec_ras_messages": r.messages,
+        "hec_ras_wrote_but_not_kept": r.not_kept,
+        "wall_seconds": r.seconds,
         "folder": r.folder,
     })
 }
@@ -214,8 +238,9 @@ impl App {
             }
             Command::StartRun(run) => self.ask_to_run(&run, ctx),
             Command::RunStatus { run: Some(name) } => {
-                let found = self.run_named(&name)?;
-                Ok(run_json(found).into())
+                let hec_ras = self.hec_ras_run_named(&name).map(hec_ras_json);
+                let run = hec_ras.map_or_else(|| self.run_named(&name).map(run_json), Ok)?;
+                Ok(run.into())
             }
             Command::RunStatus { run: None } => Ok(self.status_json().into()),
             Command::ViewMap { .. } => Err("not here".into()),
@@ -226,6 +251,11 @@ impl App {
         let mut runs = self.runs.iter();
         runs.find(|r| r.folder.file_name().is_some_and(|f| f == name))
             .ok_or_else(|| format!("no run named {name}"))
+    }
+
+    fn hec_ras_run_named(&self, name: &str) -> Option<&NativeRun> {
+        let mut runs = self.project.iter().flat_map(|p| &p.hec_ras_runs);
+        runs.find(|r| hec_ras_name(r) == name)
     }
 
     pub(super) fn plan_index(&self, number: Option<&str>) -> Result<usize, String> {
@@ -260,9 +290,6 @@ impl App {
     }
 
     fn ask_to_run(&mut self, run: &StartRun, ctx: &egui::Context) -> Answer {
-        if self.busy() {
-            return Err("a run is already going".into());
-        }
         if self.agent.ask.is_some() {
             return Err("an earlier run is still waiting for approval".into());
         }
@@ -274,6 +301,9 @@ impl App {
         };
         self.select(self.plan_index(run.plan.as_deref())?, ctx);
         let plan = self.plan().ok_or("this project lists no plans")?;
+        if let Some(why) = self.not_now(&[plan]) {
+            return Err(format!("not now: {why}"));
+        }
         if let Some(why) = self.unfit(solver, [plan]) {
             return Err(format!(
                 "this plan cannot run with {}: {why}",
@@ -351,8 +381,11 @@ impl App {
                     "log": a.log[tail..],
                 })
             });
+            // The person can start others while an agent waits for a yes.
+            let asked = self.agent.ask.is_some();
             return json!({
-                "state": "running",
+                "state": if asked { "awaiting_approval" } else { "running" },
+                "declined": self.agent.declined,
                 "runs": runs.collect::<Vec<_>>(),
                 "finished": self.finished,
                 "waiting": self.queue.len(),
@@ -454,6 +487,10 @@ impl App {
                 "run": r.folder.file_name().unwrap_or_default().to_string_lossy(),
                 "plan": r.plan, "solver": r.solver(), "has_results": r.output.is_some(),
             })).collect::<Vec<_>>(),
+            "hec_ras_runs": project.hec_ras_runs.iter().take(20).map(|r| json!({
+                "run": hec_ras_name(r), "plan": r.plan, "hec_ras": r.hec_ras,
+                "has_results": r.output.is_some(),
+            })).collect::<Vec<_>>(),
         })
     }
 
@@ -467,9 +504,14 @@ impl App {
             self.load_map(file.clone(), ctx);
             return Ok(file);
         };
-        let run = self.run_named(name)?;
-        let plan = run.plan.clone();
-        let file = run.output.clone().ok_or("that run has no results")?;
+        let (plan, output) = match self.hec_ras_run_named(name) {
+            Some(run) => (run.plan.clone(), run.output.clone()),
+            None => {
+                let run = self.run_named(name)?;
+                (run.plan.clone(), run.output.clone())
+            }
+        };
+        let file = output.ok_or("that run has no results")?;
         self.show_run(&plan, file.clone(), ctx);
         Ok(file)
     }
@@ -520,7 +562,9 @@ impl App {
         let mut plans = self.project.iter().flat_map(|p| &p.plans);
         let plan = plans.find(|p| p.number == ask.plan);
         // The engine may not have said what it can do yet when the run was asked for.
-        let unfit = self.unfit(ask.solver, plan).map(Err);
+        // HEC-RAS may have got the plan since.
+        let not_now = plan.and_then(|p| self.not_now(&[p]));
+        let unfit = not_now.or_else(|| self.unfit(ask.solver, plan)).map(Err);
         let answer = unfit.as_ref().or_else(|| self.answer(&ask.key, ask.solver));
         let plan = plan.map(|p| format!("{}  {}", p.number, p.title));
         let plan = plan.unwrap_or_default();

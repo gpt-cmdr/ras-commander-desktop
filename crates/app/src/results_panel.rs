@@ -1,6 +1,7 @@
 //! The runs, their results and how those compare.
 
 use super::*;
+use ras_gui_core::native::NativeRun;
 use ras_gui_core::project::Age;
 use ras_gui_core::refusals;
 
@@ -28,8 +29,20 @@ impl App {
             };
             Some((p.number.clone(), what.to_owned()))
         };
+        let before = self.project.iter().flat_map(|p| &p.hec_ras_runs);
+        let mut before = before.filter(|r| is(r.output.as_ref()));
+        let before = || before.next().map(|r| (r.plan.clone(), hec_ras_run_name(r)));
         let plans = self.project.iter().flat_map(|p| &p.plans);
-        self.plan().into_iter().chain(plans).find_map(what)
+        let now = self.plan().into_iter().chain(plans).find_map(what);
+        now.or_else(before)
+    }
+
+    /// What HEC-RAS computed for a plan besides the results that count as the plan's.
+    pub(super) fn other_hec_ras_results(&self, plan: &PlanRow) -> Vec<(String, PathBuf)> {
+        let runs = self.project.iter().flat_map(|p| &p.hec_ras_runs);
+        let runs = runs.filter(|r| r.plan == plan.number && r.output != plan.native_results);
+        runs.filter_map(|r| Some((hec_ras_run_name(r), r.output.clone()?)))
+            .collect()
     }
 
     /// A file on the map or in the results by its plan and what it is, with the file itself as a
@@ -76,11 +89,28 @@ impl App {
         match self.plan_named(&run.plan)?.age_of(run) {
             Age::Present => None,
             Age::MadeAgain => Some(MADE_AGAIN),
-            Age::Edited => Some(
-                "The plan was edited after this run. Run it again for results of the plan as it is \
-                 now.",
-            ),
+            Age::Edited => Some(EDITED_SINCE),
         }
+    }
+
+    /// Whether a plan was edited since HEC-RAS computed it in this run.
+    fn edited_since(&self, run: &NativeRun) -> bool {
+        let plan = self.plan_named(&run.plan);
+        plan.is_some_and(|p| p.edited_ms > Some(run.read_ms))
+    }
+
+    /// The same for a results file, whoever computed it.
+    fn out_of_date(&self, file: &Path) -> Option<&'static str> {
+        let is = |p: &Option<PathBuf>| p.as_deref() == Some(file);
+        if let Some(run) = self.runs.iter().find(|r| is(&r.output)) {
+            return self.changed_since(run);
+        }
+        let project = self.project.as_ref()?;
+        if let Some(plan) = project.plans.iter().find(|p| is(&p.native_results)) {
+            return (plan.age_of_results() == Age::Edited).then_some(OLD_RESULTS);
+        }
+        let run = project.hec_ras_runs.iter().find(|r| is(&r.output))?;
+        self.edited_since(run).then_some(EDITED_SINCE)
     }
 
     pub(super) fn view_results(&mut self, path: PathBuf, ctx: &egui::Context) {
@@ -117,7 +147,8 @@ impl App {
         let native = native.map(|p| (NATIVE.to_owned(), p.clone()));
         let runs = self.runs.iter().filter(|r| r.plan == plan.number);
         let runs = runs.filter_map(|r| Some((run_name(r), r.output.clone()?)));
-        native.chain(runs).filter(|(_, p)| p != path).collect()
+        let all = native.chain(runs).chain(self.other_hec_ras_results(plan));
+        all.filter(|(_, p)| p != path).collect()
     }
 
     pub(super) fn view_against(
@@ -142,7 +173,9 @@ impl App {
     }
 
     pub(super) fn run_list(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        if self.runs.is_empty() && self.running.is_empty() {
+        let hec_ras = self.project.iter().flat_map(|p| &p.hec_ras_runs);
+        let mut hec_ras = hec_ras.peekable();
+        if self.runs.is_empty() && self.running.is_empty() && hec_ras.peek().is_none() {
             ui.heading("No runs yet");
             ui.label("Tick plans in the list and run them.");
             return;
@@ -174,14 +207,12 @@ impl App {
         let mut show = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for r in &self.runs {
+                while let Some(h) = hec_ras.next_if(|h| h.started_ms / 1000 >= r.started_unix) {
+                    self.hec_ras_run(ui, h, &mut view, &mut show);
+                }
                 ui.group(|ui| {
                     ui.horizontal_wrapped(|ui| {
-                        let (color, word) = match r.status {
-                            Status::Written => (good(ui), "Completed"),
-                            Status::Refused => (warn(ui), "Refused"),
-                            Status::Failed => (bad(ui), "Failed"),
-                            Status::Cancelled => (warn(ui), "Cancelled"),
-                        };
+                        let (color, word) = status(ui, r.status);
                         ui.colored_label(color, word);
                         ui.strong(run_name(r));
                         ui.label(format!("{:.1} s in total", r.wall_seconds));
@@ -235,18 +266,11 @@ impl App {
                             checks::details(ui, &refused.iter().collect::<Vec<_>>());
                         });
                     }
-                    if let Some(out) = &r.output {
-                        ui.horizontal(|ui| {
-                            if ui.button("View results").clicked() {
-                                view = Some((r.plan.clone(), out.clone()));
-                            }
-                            if ui.button("Show on map").clicked() {
-                                show = Some((r.plan.clone(), out.clone()));
-                            }
-                            path_label(ui, out);
-                        });
-                    }
+                    results_buttons(ui, &r.plan, r.output.as_deref(), &mut view, &mut show);
                 });
+            }
+            for h in hec_ras {
+                self.hec_ras_run(ui, h, &mut view, &mut show);
             }
         });
         if let Some((plan, out)) = view {
@@ -259,6 +283,35 @@ impl App {
         if let Some((plan, out)) = show {
             self.show_run(&plan, out, ctx);
         }
+    }
+
+    /// A plan that HEC-RAS computed, in the list of runs.
+    fn hec_ras_run(&self, ui: &mut Ui, r: &NativeRun, view: &mut Pick, show: &mut Pick) {
+        ui.group(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                let (color, word) = status(ui, r.status());
+                ui.colored_label(color, word);
+                ui.strong(hec_ras_run_name(r));
+                if let Some(s) = r.seconds {
+                    ui.label(format!("{s:.1} s in total"));
+                }
+            });
+            if r.output.is_some() && self.edited_since(r) {
+                ui.colored_label(warn(ui), EDITED_SINCE);
+            }
+            if r.status() != Status::Cancelled
+                && let Some(why) = r.why()
+            {
+                ui.label(why);
+            }
+            if let Some(messages) = &r.messages {
+                ui.colored_label(warn(ui), format!("HEC-RAS showed this:\n{messages}"));
+            }
+            if let Some(files) = &r.not_kept {
+                ui.colored_label(warn(ui), format!("Could not be kept:\n{files}"));
+            }
+            results_buttons(ui, &r.plan, r.output.as_deref(), view, show);
+        });
     }
 
     pub(super) fn results(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -288,12 +341,8 @@ impl App {
             self.file_label(ui, &v.path);
         });
         egui::ScrollArea::both().id_salt("results").show(ui, |ui| {
-            let run = self
-                .runs
-                .iter()
-                .find(|r| r.output.as_ref() == Some(&v.path));
-            if let Some(changed) = run.and_then(|r| self.changed_since(r)) {
-                ui.colored_label(warn(ui), changed);
+            if let Some(why) = self.out_of_date(&v.path) {
+                ui.colored_label(warn(ui), why);
             }
             if !references.is_empty() {
                 let name = v.reference.as_ref().map_or("nothing", |(n, _)| n.as_str());
@@ -312,11 +361,14 @@ impl App {
                         });
                 });
             }
-            let native = self.plan().filter(|p| p.age_of_results() == Age::Edited);
-            let native = native.and_then(|p| p.native_results.as_ref());
-            let against = v.reference.as_ref().map(|(_, file)| file);
-            if native.is_some_and(|n| *n == v.path || Some(n) == against) {
-                ui.colored_label(warn(ui), OLD_RESULTS);
+            if let Some((name, file)) = &v.reference
+                && let Some(why) = self.out_of_date(file)
+            {
+                let why = match why {
+                    OLD_RESULTS => why.to_owned(),
+                    _ => format!("{name}: {why}"),
+                };
+                ui.colored_label(warn(ui), why);
             }
             if let Some(job) = &v.comparison {
                 match job.ready() {
@@ -377,6 +429,45 @@ pub(super) fn belongs_to(project: &Project, record: &Record) -> bool {
         expected.push(*suffix);
         input.eq_ignore_ascii_case(&expected)
     })
+}
+
+/// A plan and one of its results files, when a button was pressed for them.
+type Pick = Option<(String, PathBuf)>;
+
+const EDITED_SINCE: &str =
+    "The plan was edited after this run. Run it again for results of the plan as it is now.";
+
+fn results_buttons(
+    ui: &mut Ui,
+    plan: &str,
+    output: Option<&Path>,
+    view: &mut Pick,
+    show: &mut Pick,
+) {
+    let Some(out) = output else { return };
+    ui.horizontal(|ui| {
+        if ui.button("View results").clicked() {
+            *view = Some((plan.to_owned(), out.to_owned()));
+        }
+        if ui.button("Show on map").clicked() {
+            *show = Some((plan.to_owned(), out.to_owned()));
+        }
+        path_label(ui, out);
+    });
+}
+
+fn status(ui: &Ui, status: Status) -> (Color32, &'static str) {
+    match status {
+        Status::Written => (good(ui), "Completed"),
+        Status::Refused => (warn(ui), "Refused"),
+        Status::Failed => (bad(ui), "Failed"),
+        Status::Cancelled => (warn(ui), "Cancelled"),
+    }
+}
+
+fn hec_ras_run_name(r: &NativeRun) -> String {
+    let hec_ras = format!("HEC-RAS {}", r.hec_ras);
+    format!("{} ({})", r.name(), hec_ras.trim_end())
 }
 
 pub(super) fn run_name(r: &Record) -> String {

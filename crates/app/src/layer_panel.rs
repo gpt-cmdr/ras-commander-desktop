@@ -62,6 +62,9 @@ impl App {
                 let output = run.output.iter().cloned();
                 files.results.extend(output.map(|o| (run_name.clone(), o)));
             }
+            for (what, output) in self.other_hec_ras_results(p) {
+                files.results.push((format!("{name} ({what})"), output));
+            }
         }
         files
     }
