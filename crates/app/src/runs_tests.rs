@@ -295,7 +295,7 @@ fn a_run_of_an_earlier_input_is_not_the_answer_for_the_present_one() {
     };
     row(&h, "Small storm", "Edited since run");
     row(&h, "Large storm", "Done");
-    row(&h, "Large storm after", "Ready");
+    row(&h, "Large storm after", "Prepared");
     let edited = "The plan was edited after this run";
     assert_eq!(
         h.query_all_by_label_contains(edited).count(),
