@@ -748,7 +748,8 @@ fn hec_ras_gets_the_ends_of_lines_it_can_read() {
             b"Plan Title=T\r\nGEOM FILE= G01\nFlow File=u01\r\nSediment File=s01\n",
         ),
         ("M.g01", b"Geom Title=G\n\nRiver Reach=A,B\n"),
-        ("M.u01", b"Flow Title=F\r\n"),
+        // Not a text, whatever its name says.
+        ("M.u01", b"Flow Title=F\n\0\n"),
         ("M.s01", xml),
     ];
     let model = Model::new("ras-gui-lines", &texts);
@@ -758,7 +759,7 @@ fn hec_ras_gets_the_ends_of_lines_it_can_read() {
     let plan = b"Plan Title=T\r\nGEOM FILE= G01\r\nFlow File=u01\r\nSediment File=s01\r\n";
     assert_eq!(copy("M.p01"), plan);
     assert_eq!(copy("M.g01"), b"Geom Title=G\r\n\r\nRiver Reach=A,B\r\n");
-    assert_eq!(copy("M.u01"), b"Flow Title=F\r\n");
+    assert_eq!(copy("M.u01"), b"Flow Title=F\n\0\n");
     assert_eq!(copy("M.s01"), xml);
     let plan = model.dir.0.join("model/M.p01");
     assert_eq!(geometry_number(&plan).as_deref(), Some("01"));

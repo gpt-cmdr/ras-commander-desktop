@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 /// Lies beside results when something HEC-RAS wrote with them could not be kept, and says what.
 const NOT_KEPT: &str = "not kept.txt";
 
-/// Lies beside results when HEC-RAS showed messages while it made them.
+/// Lies beside results or prepared files when HEC-RAS showed messages while it made them.
 const MESSAGES: &str = "messages of HEC-RAS.txt";
 
 type State = (u64, Option<SystemTime>);
@@ -129,12 +129,17 @@ impl Extras {
             }
         }
         self.known = now;
-        for (name, text) in [(NOT_KEPT, lost), (MESSAGES, self.messages.join("\n"))] {
-            if !text.is_empty() {
-                fs::write(to.join(name), text)?;
-            }
+        if !lost.is_empty() {
+            fs::write(to.join(NOT_KEPT), lost)?;
         }
-        Ok(())
+        self.keep_messages(to)
+    }
+
+    pub fn keep_messages(&self, to: &Path) -> Result<()> {
+        if self.messages.is_empty() {
+            return Ok(());
+        }
+        fs::write(to.join(MESSAGES), self.messages.join("\n"))
     }
 }
 
@@ -158,7 +163,7 @@ pub(crate) fn not_kept(results: &Path) -> Option<String> {
     note(results, NOT_KEPT)
 }
 
-/// What HEC-RAS showed while it made these results, one message in a line.
+/// What HEC-RAS showed while it made these results or prepared files, one message in a line.
 pub(crate) fn messages(results: &Path) -> Option<String> {
     note(results, MESSAGES)
 }

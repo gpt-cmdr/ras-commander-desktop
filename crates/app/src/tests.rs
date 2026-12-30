@@ -1624,6 +1624,9 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     after.retain(|n| n != "fast-unsteady-runs");
     assert_eq!(after, before, "the project's own files stay as they are");
     assert!(!copies());
+    h.run_steps(3);
+    h.get_by_label_contains("While it made them, HEC-RAS showed this");
+    h.get_by_label_contains("RAS: Warning in p04");
     press(&mut h, "Run plan");
     wait(&mut h, "run", |a| !a.busy());
     assert_eq!(h.state().runs[0].status, Status::Written);

@@ -772,6 +772,12 @@ impl App {
                 if prepared != authored {
                     ui.label(format!("Its files were made by HEC-RAS {prepared}"));
                 }
+                if let Some(messages) = &p.input_messages {
+                    let text = format!(
+                        "While it made them, HEC-RAS showed this, and nobody saw it:\n{messages}"
+                    );
+                    ui.colored_label(warn(ui), text);
+                }
                 self.plan_status(ui, ctx, &p);
                 if self.can_tick(&p) {
                     self.run_controls(ui, &p, ctx);

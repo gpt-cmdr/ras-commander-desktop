@@ -144,16 +144,20 @@ class Watch:
     message boxes, ends it when it found errors in the data and waits, and says when nothing moves."""
 
     def __init__(self, project, plan, quiet=QUIET):
-        # HEC-RAS writes this and ends, or shows an empty window and never ends.
+        # HEC-RAS writes this and goes on, ends, or shows an empty window and never ends.
         self.file = project.with_suffix(f".p{plan}.data_errors.txt")
         self.before = self.state()
-        self.waiting = None
         self.stopped = False
-        self.messages = []
+        # What the message boxes said and how they were answered, with how often.
+        self.answers = {}
         self.open = set()
-        self.quiet = quiet
+        # For each program so far: its seconds of the processor, and its reads and writes.
         self.used = {}
-        # The seconds of the processor and the time when something last moved, and whether that was said.
+        self.last = None
+        # Looks in a row that found nothing done since the one before.
+        self.still = 0
+        self.quiet = quiet
+        # What was done when something last moved, and when that was.
         self.mark = None
         self.told = False
         self.done = threading.Event()
@@ -186,39 +190,57 @@ class Watch:
             return ""
         return self.file.read_text(errors="replace").strip()
 
+    def messages(self):
+        many = lambda n: f"; it came {n} times" if n > 1 else ""
+        return [
+            f"{words} (answered with {button or 'nothing'}{many(n)})"
+            for (words, button), n in self.answers.items()
+        ]
+
+    def count(self, running):
+        """The seconds and the reads and writes of all programs so far, and how many there were."""
+        for p, name in running:
+            try:
+                times, files = p.cpu_times(), p.io_counters()
+            except psutil.NoSuchProcess:
+                continue
+            except psutil.Error:
+                # Not known is not still.
+                self.used[p] = 0, time.monotonic_ns()
+                continue
+            # HEC-RAS that waits does nothing at all, but its drawing program uses 0.14 % of a
+            # processor (measured with version 6.6).
+            seconds = 0 if name.startswith("rasplotdriver") else times.user + times.system
+            self.used[p] = seconds, files.read_count + files.write_count
+        seconds, files = zip(*self.used.values()) if self.used else ((), ())
+        return sum(seconds), sum(files), len(self.used)
+
     def look(self, now):
         running = started()
         window = {p.pid for p, name in running if name.startswith(("ras", "pipeserver"))}
-        still = set()
+        still_open = set()
         for handle, words, buttons in boxes(window):
-            still.add(handle)
+            still_open.add(handle)
             button = answer(words, buttons)
             if handle not in self.open:
-                self.messages.append(f"{words} (answered with {button or 'nothing'})")
-            if button:
+                self.answers[words, button] = self.answers.get((words, button), 0) + 1
+            # One that comes back again and again is left to the user.
+            if button and self.answers.get((words, button), 0) <= 20:
                 click(buttons[button])
-        self.open = still
+        self.open = still_open
+
+        used = self.count(running)
+        self.still = self.still + 1 if used == self.last else 0
+        self.last = used
 
         # These are always there. Anything else is work that goes on.
         always = ("ras.exe", "rasplotdriver", "cmd.exe", "conhost")
-        idle = all(name.startswith(always) for _, name in running)
-        if self.state() in (None, self.before) or not idle:
-            self.waiting = None
-        elif self.waiting is None:
-            self.waiting = now
-        elif now - self.waiting >= 5 and not self.stopped:
+        waits = self.still >= 10 and all(name.startswith(always) for _, name in running)
+        if waits and not self.stopped and self.state() not in (None, self.before):
             self.stopped = True
             end([p for p, name in running if name == "ras.exe"])
 
-        for p, _ in running:
-            try:
-                times = p.cpu_times()
-                self.used[p.pid] = times.user + times.system
-            except psutil.Error:
-                pass
-        used = sum(self.used.values())
-        # HEC-RAS that waits uses a little too: 0.14 % of a processor, measured with version 6.6.
-        if self.mark is None or used - self.mark[0] > 1 + 0.01 * (now - self.mark[1]):
+        if self.mark is None or used[1:] != self.mark[0][1:] or used[0] - self.mark[0][0] > 1:
             self.mark = used, now, time.strftime("%H:%M")
             if self.told:
                 self.told = False
@@ -259,9 +281,11 @@ def work(project, exe, task, plans):
                     error = str(getattr(result, "error", None) or "HEC-RAS did not finish the plan")
             except Exception as e:
                 error = f"{type(e).__name__}: {e}"
-        if (watch.stopped or error) and (wrong := watch.errors()):
-            error = f"HEC-RAS found errors in the model's data:\n{wrong}"
-        say(ended=plan, error=error, messages=watch.messages)
+        # Beside good results these are only notes.
+        if error and (wrong := watch.errors()):
+            about = "HEC-RAS found errors in the model's data and did not go on"
+            error = f"{about if watch.stopped else error}:\n{wrong}"
+        say(ended=plan, error=error, messages=watch.messages())
         # The caller first takes away what this plan wrote. The next one can write into the same files.
         if not sys.stdin.readline():
             break

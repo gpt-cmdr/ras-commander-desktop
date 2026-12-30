@@ -18,10 +18,11 @@ class Gone(Exception):
 
 
 class Made:
-    """A process that has a name and has used some seconds of the processor."""
+    """A process that has a name, has used some seconds of the processor and has read and written."""
 
     def __init__(self, pid, name, seconds=0.0):
         self.pid, self._name, self.seconds, self.ended = pid, name, seconds, False
+        self.files = 0
 
     def name(self):
         if self.ended:
@@ -31,6 +32,9 @@ class Made:
     def cpu_times(self):
         return types.SimpleNamespace(user=self.seconds, system=0.0)
 
+    def io_counters(self):
+        return types.SimpleNamespace(read_count=self.files, write_count=0)
+
     def kill(self):
         self.ended = True
 
@@ -38,7 +42,8 @@ class Made:
 def script(processes):
     """native.py, without the packages it needs."""
     psutil = types.ModuleType("psutil")
-    psutil.Error = Gone
+    psutil.Error = Exception
+    psutil.NoSuchProcess = Gone
     alive = lambda recursive: [p for p in processes if not p.ended]
     psutil.Process = lambda: types.SimpleNamespace(children=alive)
     spec = importlib.util.spec_from_file_location("native", SCRIPT)
@@ -59,60 +64,119 @@ class Watching(unittest.TestCase):
         self.errors = Path(folder.name) / "Big.Creek.p02.data_errors.txt"
         self.ras = Made(10, "Ras.exe")
 
-    def test_errors_in_the_data_end_hec_ras(self):
+    def look(self, watch, looks, meanwhile=lambda: None, every=1):
+        self.now = getattr(self, "now", 0)
+        for _ in range(looks):
+            meanwhile()
+            watch.look(self.now)
+            self.now += every
+
+    def test_errors_in_the_data_end_a_hec_ras_that_waits(self):
         # The project has the errors of last week too.
         self.errors.write_text("old")
-        native = script([self.ras, Made(11, "RasPlotDriver.exe")])
+        plots = Made(11, "RasPlotDriver.exe")
+        native = script([self.ras, plots])
         watch = native.Watch(self.project, "02")
-        for second in range(30):
-            watch.look(second)
+
+        def waits():
+            plots.seconds += 0.0014
+
+        self.look(watch, 30, waits)
         self.assertEqual(watch.errors(), "")
+        self.assertFalse(watch.stopped)
         self.errors.write_text("There are no rivers in the geometry data.\n")
-        watch.look(30)
-        self.assertFalse(self.ras.ended, "it can still be writing")
-        watch.look(40)
-        self.assertTrue(self.ras.ended)
-        self.assertTrue(watch.stopped)
+        self.look(watch, 2, waits)
+        self.assertTrue(self.ras.ended and watch.stopped)
+        self.assertFalse(plots.ended, "RAS Commander ends it")
         self.assertIn("no rivers", watch.errors())
 
-    def test_errors_do_not_end_a_calculation_that_goes_on(self):
+    def test_a_hec_ras_that_works_is_never_ended(self):
+        # Notes about the data, and then one kind of work at a time, each with hardly any of the rest.
+        def computes(ras):
+            ras.seconds += 0.02
+
+        def reads(ras):
+            ras.files += 1
+
+        for work in [computes, reads]:
+            ras = Made(10, "Ras.exe")
+            native = script([ras])
+            watch = native.Watch(self.project, "02")
+            self.errors.write_text(f"only a note {work}")
+            # It pauses up to nine seconds.
+            self.look(watch, 200, lambda: self.now % 9 or work(ras))
+            self.assertFalse(ras.ended or watch.stopped)
+        # Windows doesn't say what it does.
+        ras = Made(10, "Ras.exe")
+        ras.io_counters = mock.Mock(side_effect=PermissionError)
+        native = script([ras])
+        watch = native.Watch(self.project, "02")
+        self.errors.write_text("only a note")
+        self.look(watch, 60)
+        self.assertFalse(ras.ended or watch.stopped)
+        # A program of its own that seems to do nothing is work too.
         solver = Made(12, "RasUnsteady64.exe")
         native = script([self.ras, solver])
         watch = native.Watch(self.project, "02")
         self.errors.write_text("only a warning")
-        for second in range(60):
-            watch.look(second)
+        self.look(watch, 60)
         self.assertFalse(self.ras.ended or watch.stopped)
 
     def test_nothing_moving_is_said_once_and_so_is_its_end(self):
         solver = Made(12, "RasUnsteady.exe", 100.0)
-        processes = [self.ras, solver]
-        native = script(processes)
+        native = script([self.ras, solver])
         watch = native.Watch(self.project, "02", quiet=60)
-        for second in range(0, 50, 10):
-            watch.look(second)
+
+        def computes():
             solver.seconds += 9
+
+        self.look(watch, 5, computes, every=10)
         self.assertEqual(native.told, [])
         # A program that ends takes its seconds with it. That is no standstill, and no progress.
         solver.ended = True
-        for second in range(50, 200, 10):
-            self.ras.seconds += 0.01
-            watch.look(second)
+        self.look(watch, 15, every=10)
         self.assertEqual([list(t) for t in native.told], [["quiet"]])
         self.assertRegex(native.told[0]["quiet"], r"^\d\d:\d\d$")
         self.ras.seconds += 5
-        watch.look(200)
+        self.look(watch, 1)
         self.assertEqual(native.told[1:], [{"moving": True}])
 
-    def test_what_hec_ras_uses_while_it_waits_is_no_progress(self):
-        for share, told in [(0.0014, ["quiet"]), (0.05, [])]:
-            ras = Made(10, "Ras.exe")
-            native = script([ras])
+    def test_slow_work_is_told_from_waiting(self):
+        def plots(p):
+            p.seconds += 0.0014 * 20
+
+        def slow_disk(p):
+            p.seconds += 0.001 * 20
+            p.files += 1
+
+        def few_seconds(p):
+            p.seconds += 0.005 * 20
+
+        for name, work, told in [
+            ("RasPlotDriver.exe", plots, ["quiet"]),
+            ("RasUnsteady.exe", slow_disk, []),
+            ("RasUnsteady.exe", few_seconds, []),
+        ]:
+            helper = Made(12, name)
+            native = script([self.ras, helper])
             watch = native.Watch(self.project, "02")
-            for second in range(0, 4 * 3600, 20):
-                ras.seconds = share * second
-                watch.look(second)
+            self.look(watch, 700, lambda: work(helper), every=20)
             self.assertEqual([k for t in native.told for k in t], told)
+
+    def test_a_number_that_windows_uses_again_is_another_program(self):
+        first = Made(12, "RasGeomPreprocess.exe", 500.0)
+        second = Made(12, "RasUnsteady.exe")
+        processes = [self.ras, first]
+        native = script(processes)
+        watch = native.Watch(self.project, "02", quiet=60)
+        self.look(watch, 1)
+        processes[1] = second
+
+        def computes():
+            second.seconds += 1.5
+
+        self.look(watch, 200, computes)
+        self.assertEqual(native.told, [])
 
     def test_a_message_box_is_answered_and_remembered_once(self):
         native = script([self.ras])
@@ -124,7 +188,15 @@ class Watching(unittest.TestCase):
         watch.look(0)
         watch.look(1)
         self.assertEqual(clicked, [2, 2])
-        self.assertEqual(watch.messages, ["RAS: Overwrite the results? (answered with yes)"])
+        self.assertEqual(watch.messages(), ["RAS: Overwrite the results? (answered with yes)"])
+        # It comes back after each answer, as another window.
+        for window in range(100, 200):
+            box = (window, "RAS: Overwrite the results?", {"no": 1, "yes": 2})
+            watch.look(window)
+        self.assertEqual(len(clicked), 21)
+        self.assertEqual(
+            watch.messages(), ["RAS: Overwrite the results? (answered with yes; it came 101 times)"]
+        )
         for buttons, wanted in [
             ({"ok": 1, "cancel": 2}, "ok"),
             ({"abort": 1, "retry": 2, "ignore": 3}, "abort"),
@@ -170,7 +242,12 @@ class Working(unittest.TestCase):
             return False
 
         for task in ["prepare", "compute"]:
-            self.assertIn("White needs a upstream", self.ended(task, fails)["error"])
+            error = self.ended(task, fails)["error"]
+            self.assertEqual(
+                error,
+                "HEC-RAS did not finish the plan:\n"
+                "River: White needs a upstream boundary condition.",
+            )
         self.assertEqual(
             self.ended("compute", lambda _: False)["error"], "HEC-RAS did not finish the plan"
         )

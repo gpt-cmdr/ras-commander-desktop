@@ -86,6 +86,8 @@ pub struct PlanRow {
     pub not_kept: Option<String>,
     /// What HEC-RAS showed while it made them, one message in a line.
     pub messages: Option<String>,
+    /// The same for the files it only prepared, which the engine reads.
+    pub input_messages: Option<String>,
     /// The geometry HDF, when there is one.
     pub geometry_hdf: Option<PathBuf>,
     /// Why the plan file could not be read.
@@ -241,6 +243,7 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
         also_written: Vec::new(),
         not_kept: None,
         messages: None,
+        input_messages: None,
         geometry_hdf: None,
         error: Some(error),
         two_d: None,
@@ -335,7 +338,13 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
     };
     let results_from = native_results.as_deref().and_then(hdf_version);
     let runs = runs_dir(folder);
-    let own_results = native_results.as_deref().filter(|p| p.starts_with(runs));
+    let own_results = native_results.as_deref().filter(|p| p.starts_with(&runs));
+    let own_input = match &input {
+        Input::Ready { path, .. } => Some(path.as_path()),
+        Input::Missing { .. } => None,
+    };
+    let own_input = own_input.filter(|p| p.starts_with(&runs) && own_results != Some(*p));
+    let input_messages = own_input.and_then(crate::native::messages);
     let authored_in = text_version(&program_version);
     let written_by = written_by.unwrap_or_else(|| authored_in.clone());
     PlanRow {
@@ -381,6 +390,7 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         also_written: own_results.map(crate::native::beside).unwrap_or_default(),
         not_kept: own_results.and_then(crate::native::not_kept),
         messages: own_results.and_then(crate::native::messages),
+        input_messages,
         native_results,
         edited_ms,
         input_ms,

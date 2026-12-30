@@ -376,7 +376,7 @@ impl Outside<'_> {
 fn whole_lines(text: &mut Vec<u8>) {
     let bare = |text: &[u8], n: usize| text[n] == b'\n' && (n == 0 || text[n - 1] != b'\r');
     let count = (0..text.len()).filter(|&n| bare(text, n)).count();
-    if count == 0 {
+    if count == 0 || text.contains(&0) {
         return;
     }
     let mut whole = Vec::with_capacity(text.len() + count);

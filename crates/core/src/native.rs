@@ -722,9 +722,10 @@ fn keep(
     let to = new_name(&order.runs_dir, plan);
     let failed = |e: std::io::Error| format!("could not keep the files in {}: {e}", to.display());
     std::fs::create_dir(&to).map_err(failed)?;
-    let more = match extras {
-        Some((extras, last)) if order.task == Task::Compute => extras.keep(&to, last),
-        _ => Ok(()),
+    let more = match (extras, order.task) {
+        (Some((extras, last)), Task::Compute) => extras.keep(&to, last),
+        (Some((extras, _)), Task::Prepare) => extras.keep_messages(&to),
+        (None, _) => Ok(()),
     };
     // The HDF comes last: once it is there, so is what belongs to it.
     for file in [boundary, execution, hdf] {
