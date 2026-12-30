@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "pull_request": 41,
+  "reviewed_commit": "86ad2b8a8694b3d420baf51c95aef9c15955badd",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "program",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "release builds with and without the change, and the steps of the check on both",
+        "a walk through the tree a screen reader sees: 1 entry before, 13 after",
+        "time and memory for 10 seconds, idle and while being read",
+        "the 47 new entries of Cargo.lock: licences, build scripts, connections, platforms",
+        "74 script tests, the public check, the changelog check, cargo fmt"
+      ],
+      "tried_to_break": [
+        "the check passes without the change",
+        "pressing buttons without mouse or focus, and in a window that is minimised",
+        "switching agent access on from another program",
+        "the program ends while it is being read",
+        "the hard cases P1 to P10"
+      ]
+    }
+  ],
+  "rounds": 1,
+  "findings": [
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "When the check on GitHub fails halfway, the program it started keeps running.",
+      "at": ".github/workflows/checks.yml",
+      "outcome": "later",
+      "why": "GitHub throws that computer away after the job.",
+      "issue": 49
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "The check looks for the words of the button, not for a button.",
+      "at": ".github/workflows/checks.yml",
+      "outcome": "later",
+      "why": "Nothing else on the start page has these words.",
+      "issue": 49
+    }
+  ],
+  "files_reviewed": [
+    ".github/workflows/checks.yml",
+    "Cargo.lock",
+    "changelog.d/41.md",
+    "crates/app/Cargo.toml"
+  ],
+  "not_checked": "Linux. A real screen reader with an open project. Time per frame of a large project while it is being read."
+}
