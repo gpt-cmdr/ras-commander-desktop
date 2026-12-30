@@ -13,7 +13,7 @@ The method is taken from the [FloodProofs knowledge factory](https://floodproofs
 | **Builder** | Makes one change with its tests and opens the pull request | Merges, or widens the change |
 | **Reviewer** | Tries to break the change, in a fresh context | Sees the builder's reasoning, or fixes the code |
 
-The families are the companies that made the models: `anthropic`, `openai`, `google`, `meta`, `xai`, `deepseek` and so on. The same model reached through another subscription is still the same family.
+The families are the companies that made the models, spelled as in the list `FAMILIES` in [checks.py](../scripts/checks.py). A new one is added there first. The same model reached through another subscription is still the same family.
 
 ## From brief to merge
 
@@ -22,8 +22,10 @@ The families are the companies that made the models: `anthropic`, `openai`, `goo
 3. **Pull request.** One change each. It says what was wrong, what changed, what was checked with numbers, and what was **not** checked. As soon as it has a number, the builder adds `changelog.d/<number>.md`: a sentence or two for the person using the program, or "No change for users". The checks start on their own. **review by another provider** stays red until the review is recorded.
 4. **Review.** See below. The coordinator sends findings to the builder; the same reviewer looks again.
 5. **Real models.** The coordinator tries a change to reading, running, comparing or drawing with real HEC-RAS files, on a computer that has HEC-RAS. Only counts and differences go into the pull request, never a model's name.
-6. **Merge**, by the coordinator, when **ready to merge** is green and nobody else's change is being merged. `main` is then built again; if that fails, repairing it comes before everything else.
-7. **Tell the owner**, after each step of the plan: what is new, a picture of it, the numbers, and the list of what was not checked.
+6. **Bring in `main`** when it has moved on, with GitHub's **Update branch** or `git merge origin/main`. GitHub refuses to merge a change that is behind, because two changes that work can fail together. The checks then build and test both together.
+7. **Merge**, by the coordinator, when **ready to merge** is green. `main` is then built again; if that fails, repairing it comes before everything else.
+8. **Try it.** The coordinator starts the program from that build, uses what changed with a real project, and writes what happened as a comment on the pull request.
+9. **Tell the owner**, after each step of the plan: what is new, a picture of it, the numbers, and the list of what was not checked.
 
 Changes that touch the same files are made one after another. Others can be made at the same time, each in its own checkout.
 
@@ -88,18 +90,20 @@ The coordinator records the review in `reviews/<pull request>.json`, as the last
 }
 ```
 
-`outcome` is `fixed`, `withdrawn` (with `why`) or, for a minor one, `later` (with `why` and the issue). Every finding is listed, also the ones that turned out wrong.
+`outcome` is `fixed`, `withdrawn` (with `why`) or, for a minor one, `later` (with `why` and `issue`, its number). Every finding is listed, also the ones that turned out wrong.
 
-The receipt is the last thing added before the merge. `scripts/checks.py review` refuses a change without one, with a reviewer of the builder's family, with an open blocker or major, with a file nobody read, or with **any** difference to the reviewed commit other than this receipt. So the changelog entry comes before the review, and merging `main` into the branch needs another look; do that only when GitHub reports a conflict.
+The receipt is the last thing added before the merge. `scripts/checks.py review` refuses a change without one, with a reviewer of the builder's family, with an open blocker or major, with a file nobody read, or with **any** commit after the reviewed one, except for this receipt and merges of `main` that Git made without help. So the changelog entry comes before the review, and a merge with a conflict, or with anything else in it, needs another look.
 
 The coordinator writes the receipt, so it is a record and not a proof. What it says can be repeated from the commit it names. The checks guard against mistakes, not against somebody who may write here and wants to get around them.
 
 ## What the checks run
 
-On GitHub's own Windows and Linux computers, which are free for a public repository: the rules above, formatting, clippy with warnings as errors, the tests of `core` on both systems, the window tests on Windows without a graphics card, and a release build that has to open its window. Each pull request keeps the **pictures** and the **program** for 30 days.
+On GitHub's own Windows and Linux computers, which are free for a public repository: the rules above, formatting, clippy with warnings as errors, the tests of `core` on both systems, the window tests on Windows without a graphics card, and a release build that has to open its window. Each pull request keeps the **pictures** and the **program** for 30 days. A commit that only adds the receipt doesn't build the same code again; **Re-run all jobs** always does.
+
+`main` is protected: only a pull request with a green **ready to merge** that contains the newest `main` gets in.
 
 What GitHub can't do runs on a computer that has it, and the pull request says so: real HEC-RAS, the graphics card solvers, large models.
 
 ## Done
 
-A change is done when it is merged, `main` was built again, and the program from that build has been started and used with a real project.
+A change is done when it is merged, `main` was built again, and the comment says how the program from that build did with a real project.

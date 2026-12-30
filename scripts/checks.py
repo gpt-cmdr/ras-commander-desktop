@@ -12,6 +12,7 @@ They need Git and Python 3.11, nothing else. BASE is the branch a change is merg
 They guard against mistakes, not against somebody who may write here and wants to get around them.
 """
 
+import ipaddress
 import json
 import os
 import re
@@ -19,15 +20,30 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Names that stand for anybody.
+# Names that stand for anybody. A folder may have spaces in its name, so it goes on to the next
+# separator, quote or end of line; in the middle of a sentence only its first word counts.
 NOBODY = {"public", "default", "name", "you", "someone", "user", "username", "runner", "me"}
-PERSON = re.compile(r"(?i)(?:\b[a-z]:|(?<![\w.])(?:/mnt)?/[a-z]|(?<![\w./]))[\\/]+(?:users|home)[\\/]+([\w.-]+)")
+PERSON = re.compile(
+    r"(?im)(?:\b[a-z]:|(?<![\w.])(?:/mnt)?/[a-z]|(?<![\w./]))[\\/]+(?:users|home)[\\/]+"
+    r"([\w.-]+(?: [\w.-]+){0,3}(?=[\\/\"'`]|$)|[\w.-]+)"
+)
+
+# Addresses inside an office, a home or a private network over the internet.
+ADDRESS = re.compile(
+    r"(?i)(?<![\d.v])(?<!version )\d{1,3}(?:\.\d{1,3}){3}(?!\.?\d)"
+    r"|(?<![\w:.])[0-9a-f]{1,4}(?::[0-9a-f]{0,4}){2,7}(?![\w:])"
+)
+NETWORKS = [
+    ipaddress.ip_network(n)
+    for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7", "fe80::/10")
+]
 
 # What must never be public, by a name for the report, which does not repeat what was found.
+# A network folder is written with two backslashes and then one, or in code with four and then two.
+HOST = r"(?!(?:server|localhost|wsl\.localhost)\\)[A-Za-z0-9][\w.-]+"
 PRIVATE = {
-    "a network folder": r"(?<![\w:.\\])\\{2,4}(?!server\b)[A-Za-z][\w-]{2,}\\{1,2}[\w$]",
-    "an address in a private network": r"(?i)(?<![\d.v])(?<!version )(?:192\.168|10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}(?!\.?\d)",
-    "an e-mail address": r"(?i)(?<![\w.+-])(?!git@|noreply@)[\w.+-]+@(?!example\.|users\.noreply\.)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b",
+    "a network folder": rf"(?<![\w:.\\])(?:\\\\(?:\?\\UNC\\)?{HOST}\\(?!\\)[\w$]|\\{{4}}(?:\?\\\\UNC\\\\)?{HOST}\\\\[\w$])",
+    "an e-mail address": r"(?i)(?<![\w.+-])(?!git@github\.com\b|noreply@(?:anthropic|github)\.com\b)[\w.+-]+@(?!example\.(?:com|org|net)\b|users\.noreply\.github\.com\b|\dx\.)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b",
     "a key or token": r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|pypi-[\w-]{20,}|sk-[\w-]{20,}|AKIA[0-9A-Z]{16})|-----BEGIN [A-Z ]*PRIVATE KEY-----",
 }
 
@@ -62,19 +78,37 @@ def receipt_name():
     return f"reviews/{pr_number()}.json"
 
 
-def changed(first, last):
-    """The files that differ, with their kind before and after. Nothing Git is told to ignore."""
-    raw = git("diff-tree", "-r", "-z", "--raw", "--no-renames", "--ignore-submodules=none", first, last)
+def entries(raw):
+    """(name, kind and content before and after) of Git's list of changes, which ends names with a zero."""
     fields = raw.split("\0")
-    return {name: how.lstrip(":").split() for how, name in zip(fields[::2], fields[1::2])}
+    return [(name, how.lstrip(":").split()) for how, name in zip(fields[::2], fields[1::2])]
+
+
+# Every difference, with full identities. Nothing Git is told to ignore, and no guess at renames.
+DIFF = ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "--ignore-submodules=none"]
+
+
+def changed(first, last):
+    """The files that differ, with their kind and content before and after."""
+    return dict(entries(git(*DIFF, first, last)))
 
 
 # public
 
 
+def is_private_address(text):
+    try:
+        address = ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return any(address in n and address != n.network_address for n in NETWORKS)
+
+
 def private_in(text, words=()):
     """What `text` holds that must not be public, by name."""
     found = [name for name, pattern in PRIVATE.items() if re.search(pattern, text)]
+    if any(is_private_address(m.group()) for m in ADDRESS.finditer(text)):
+        found.append("an address in a private network")
     if any(m.group(1).lower().rstrip(".") not in NOBODY for m in PERSON.finditer(text)):
         found.append("a folder of a person")
     if any(re.search(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])", text.lower()) for w in words):
@@ -91,50 +125,75 @@ def private_words():
     return [w.strip().lower() for w in lines if w.strip() and not w.startswith("#")]
 
 
-def file_problems(number, name, data, words):
-    """What is wrong with one file. A name that is itself private is not repeated."""
-    hidden = private_in(name, words)
-    shown = f"file {number} (its name is private)" if hidden else name
-    out = [f"{shown}: the name holds {what}" for what in hidden]
-    if MODEL_DATA.search(name):
-        if "/tests/data/" not in f"/{name}":
-            out.append(f"{shown}: a model file outside tests/data")
-        elif len(data) > LARGEST_MODEL_FILE:
-            out.append(f"{shown}: model data of {len(data) // 1024} KB")
+def shown(name, words):
+    """A file's name for a report, which is public: only its folder when the name itself is private."""
+    folders = name.split("/")
+    while folders and private_in("/".join(folders), words):
+        folders.pop()
+    known = "/".join(folders)
+    return name if known == name else f"{known}/(a private name)".lstrip("/")
+
+
+def content_problems(data, words):
     # Text in a binary file counts too: an HDF file can hold the folder it was made in, also as UTF-16.
     texts = [data, data.replace(b"\0", b"")] if b"\0" in data else [data]
+    out = []
     for text in texts:
         for line, content in enumerate(text.decode("utf-8", "replace").splitlines(), 1):
-            out += [f"{shown}:{line}: {what}" for what in private_in(content, words)]
+            out += [f"{line}: {what}" for what in private_in(content, words)]
+    return out
+
+
+def file_problems(name, data, words, inside=None):
+    """What is wrong with one file. `inside` is what is wrong with its content, when that is known."""
+    where = shown(name, words)
+    out = [f"{where}: the name holds {what}" for what in private_in(name, words)]
+    if MODEL_DATA.search(name):
+        if "/tests/data/" not in f"/{name}":
+            out.append(f"{where}: a model file outside tests/data")
+        elif len(data) > LARGEST_MODEL_FILE:
+            out.append(f"{where}: model data of {len(data) // 1024} KB")
+    out += [f"{where}:{p}" for p in (content_problems(data, words) if inside is None else inside)]
     return list(dict.fromkeys(out))
 
 
-def files_of_commits(first):
-    """Every file as it was in any commit since `first`, also those a later commit removed."""
-    names = {}
-    for line in git("rev-list", "--objects", f"{first}..HEAD").splitlines():
-        sha, _, name = line.partition(" ")
-        if name:
-            names[sha] = name
-    data = git("cat-file", "--batch", stdin="\n".join(names).encode(), text=False)
+def contents(identities):
+    """The content of each of these files, by its identity in Git."""
+    data = git("cat-file", "--batch", stdin="\n".join(identities).encode(), text=False)
     at = 0
     while at < len(data):
         end = data.index(b"\n", at)
-        sha, kind, size = data[at:end].decode().split()
-        if kind == "blob":
-            yield names[sha], data[end + 1 : end + 1 + int(size)]
+        sha, _, size = data[at:end].decode().split()
+        yield sha, data[end + 1 : end + 1 + int(size)]
         at = end + int(size) + 2
+
+
+def commit_problems(first, words):
+    """What is wrong with any file in any commit since `first`, also with those a later one removed.
+
+    Git lists each content once, under one name, so the names are taken from what each commit changed.
+    """
+    commits = git("rev-list", f"{first}..HEAD")
+    if not commits:
+        return []
+    raw = git(*DIFF, "--stdin", "--root", "-m", "--no-commit-id", stdin=commits.encode())
+    names = {}
+    for name, (_, kind, _, sha, _) in entries(raw):
+        if kind not in ("000000", "160000"):  # removed, or a commit of another repository
+            names.setdefault(sha, {})[name] = None
+    out = []
+    for sha, data in contents(names) if names else ():
+        inside = content_problems(data, words)
+        out += [p for name in names[sha] for p in file_problems(name, data, words, inside)]
+    return out
 
 
 def check_public():
     words, first, problems = private_words(), base(), []
-    here = git("ls-files", "--cached", "--others", "--exclude-standard", "-z").split("\0")
-    for number, name in enumerate(here, 1):
+    for name in git("ls-files", "--cached", "--others", "--exclude-standard", "-z").split("\0"):
         if name and Path(name).is_file():
-            problems += file_problems(number, name, Path(name).read_bytes(), words)
-    for number, (name, data) in enumerate(files_of_commits(first), 1):
-        found = file_problems(number, name, data, words)
-        problems += [f"in a commit: {p}" for p in found if p not in problems]
+            problems += file_problems(name, Path(name).read_bytes(), words)
+    problems += [f"in a commit: {p}" for p in commit_problems(first, words) if p not in problems]
     texts = {
         "a commit message": git("log", "--format=%B", f"{first}..HEAD"),
         "the pull request": os.environ.get("PR_TEXT", ""),
@@ -212,13 +271,45 @@ def receipt_problems(receipt, number, files):
         need(is_text(severity) and severity in SEVERITIES, f"finding {i}: unknown severity")
         need(is_text(outcome) and outcome in OUTCOMES, f"finding {i}: unknown outcome")
         need(outcome == "fixed" or is_text(f.get("why")), f"finding {i}: no reason why it is not fixed")
-        need(outcome != "later" or severity == "minor", f"finding {i}: only a minor one can wait")
+        if outcome == "later":
+            need(severity == "minor", f"finding {i}: only a minor one can wait")
+            issue = f.get("issue")
+            need(type(issue) is int and issue > 0, f"finding {i}: no issue says that it waits")
     need(is_text(receipt.get("not_checked")), "not_checked is empty: say what nobody looked at")
     read = receipt.get("files_reviewed")
     if need(is_texts(read), "files_reviewed is not a list of files"):
-        missing = sorted(set(files) - set(read))
-        need(not missing, "not reviewed: " + ", ".join(missing))
+        missing = set(files) - set(read)
+        need(not missing, "not reviewed: " + listed(missing))
     return out
+
+
+def listed(names):
+    words = private_words()
+    return ", ".join(sorted({shown(n, words) for n in names}))
+
+
+def each_key_once(pairs):
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("a key is there twice")
+    return out
+
+
+def parents_of(commit):
+    return git("rev-list", "--parents", "-n", "1", commit).split()[1:]
+
+
+def by_hand(commit, parents):
+    """The files of a commit that somebody decided about. None in a merge of main that Git did alone."""
+    if len(parents) != 2:
+        return changed(parents[0], commit)
+    main = os.environ.get("BASE") or "origin/main"
+    of_main = subprocess.run(["git", "merge-base", "--is-ancestor", parents[1], main]).returncode == 0
+    alone = subprocess.run(["git", "merge-tree", "--write-tree", "-z", *parents], capture_output=True)
+    if not of_main or alone.returncode not in (0, 1):
+        return changed(parents[0], commit)
+    # With a conflict this is the tree with the conflict's marks in it, which no resolution equals.
+    return changed(alone.stdout.split(b"\0")[0].decode(), commit)
 
 
 def check_review():
@@ -226,22 +317,29 @@ def check_review():
     if not Path(name).is_file():
         return [f"{name} is missing: nobody of another provider has accepted this change yet"]
     try:
-        receipt = json.loads(Path(name).read_text(encoding="utf-8"))
-    except ValueError:
-        return [f"{name} is not JSON"]
+        receipt = json.loads(Path(name).read_text(encoding="utf-8"), object_pairs_hook=each_key_once)
+    except ValueError as e:
+        return [f"{name} can't be read: {e}"]
     first = base()
     problems = receipt_problems(receipt, number, [n for n in changed(first, "HEAD") if n != name])
     commit = receipt.get("reviewed_commit") if isinstance(receipt, dict) else None
     ours = git("rev-list", f"{first}..HEAD").split()
     if commit not in ours:
         return [*problems, "reviewed_commit is not the full SHA of a commit of this change"]
-    # Whole trees are compared, so nothing can hide. Merging main in needs another look as well.
-    later = changed(commit, "HEAD")
-    kind = later.pop(name, None)
-    if kind and kind[1] != "100644":
+    kind = git("ls-tree", "HEAD", "--", name).split()[:1]
+    if kind != ["100644"]:
         problems.append(f"{name} is not an ordinary file")
+    # Every commit since then is looked at, down the line of this change. It may only touch the
+    # receipt, or merge main without anybody's help: the builds and tests then try the two together.
+    at, later = git("rev-parse", "HEAD").strip(), set()
+    while at != commit:
+        if at not in ours:
+            return [*problems, "reviewed_commit is not on the line of this change"]
+        parents = parents_of(at)
+        later |= set(by_hand(at, parents)) - {name}
+        at = parents[0]
     if later:
-        problems.append("changed after the review: " + ", ".join(sorted(later)))
+        problems.append("changed after the review: " + listed(later))
     return problems
 
 
@@ -249,8 +347,8 @@ def last_code():
     """The newest commit that does more than add or change this pull request's receipt."""
     commit, name = git("rev-parse", "HEAD").strip(), receipt_name()
     while True:
-        parents = git("rev-list", "--parents", "-n", "1", commit).split()[1:]
-        if len(parents) != 1 or set(changed(parents[0], commit)) != {name}:
+        parents = parents_of(commit)
+        if len(parents) != 1 or not set(changed(parents[0], commit)) <= {name}:
             return commit
         commit = parents[0]
 

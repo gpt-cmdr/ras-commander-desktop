@@ -28,6 +28,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       build: ${{ steps.plan.outputs.build }}
+      code: ${{ steps.plan.outputs.code }}
     steps:
       # The change itself, not GitHub's trial merge with main.
       - &change
@@ -39,6 +40,7 @@ jobs:
 
       # A commit that only adds the review does not build everything again, when the same code was
       # built with the same main and passed. The last job but one leaves a mark that names both.
+      # "Re-run all jobs" always builds.
       - name: What has to run
         id: plan
         env:
@@ -47,9 +49,13 @@ jobs:
         run: |
           build=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            mark="built-$(python3 scripts/checks.py last-code)-$(git rev-parse origin/main)"
-            marks=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$mark" --jq '[.artifacts[] | select(.expired | not)] | length')
-            [ "$marks" -gt 0 ] && build=false
+            code=$(python3 scripts/checks.py last-code)
+            echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+            if [ "$GITHUB_RUN_ATTEMPT" = 1 ] && [ "$code" != "$(git rev-parse HEAD)" ]; then
+              mark="built-$code-$(git rev-parse origin/main)"
+              marks=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$mark" --jq '[.artifacts[] | select(.expired | not)] | length')
+              if [ "$marks" -gt 0 ]; then build=false; fi
+            fi
           fi
           echo "build=$build" | tee -a "$GITHUB_OUTPUT"
 
@@ -58,7 +64,7 @@ jobs:
 
       - name: Nothing private
         env:
-          PR_TEXT: ${{ github.event.pull_request.title }} ${{ github.event.pull_request.body }}
+          PR_TEXT: ${{ github.head_ref }} ${{ github.event.pull_request.title }} ${{ github.event.pull_request.body }}
         run: python3 scripts/checks.py public
 
       - name: Format
@@ -84,7 +90,7 @@ jobs:
   core:
     name: core (${{ matrix.os }})
     needs: rules
-    if: always() && needs.rules.outputs.build != 'false'
+    if: ${{ !cancelled() && needs.rules.outputs.build != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -101,10 +107,26 @@ jobs:
       - run: cargo clippy --locked -p ras-gui-core --all-targets -- -D warnings
       - run: cargo test --locked -p ras-gui-core
 
+  # Beside the window tests, not before them: each compiles the whole map library in its own way.
+  lint:
+    name: window lint (Windows)
+    needs: rules
+    if: ${{ !cancelled() && needs.rules.outputs.build != 'false' }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - run: cargo clippy --locked -p ras-commander-fast-gui --all-targets -- -D warnings
+
   window:
     name: window (Windows, no graphics card)
     needs: rules
-    if: always() && needs.rules.outputs.build != 'false'
+    if: ${{ !cancelled() && needs.rules.outputs.build != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -116,7 +138,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name != 'pull_request' }}
-      - run: cargo clippy --locked -p ras-commander-fast-gui --all-targets -- -D warnings
       - run: mkdir pictures
       # The window tests run plans with this stand-in for the engine.
       - run: cargo build --locked -p ras-gui-core --example fake_engine
@@ -132,7 +153,7 @@ jobs:
   program:
     name: program (Windows, starts on a clean PC)
     needs: rules
-    if: always() && needs.rules.outputs.build != 'false'
+    if: ${{ !cancelled() && needs.rules.outputs.build != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -168,26 +189,30 @@ jobs:
 
   built:
     name: builds and tests
-    needs: [rules, core, window, program]
-    if: always() && needs.rules.outputs.build != 'false'
+    needs: [rules, core, lint, window, program]
+    if: ${{ !cancelled() && needs.rules.outputs.build != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - env:
           CORE: ${{ needs.core.result }}
+          LINT: ${{ needs.lint.result }}
           WINDOW: ${{ needs.window.result }}
           PROGRAM: ${{ needs.program.result }}
         run: |
-          echo "core: $CORE, window: $WINDOW, program: $PROGRAM"
-          [ "$CORE" = success ] && [ "$WINDOW" = success ] && [ "$PROGRAM" = success ]
-      # GitHub built a trial merge. Its parents are main and the change.
+          echo "core: $CORE, lint: $LINT, window: $WINDOW, program: $PROGRAM"
+          [ "$CORE" = success ] && [ "$LINT" = success ] && [ "$WINDOW" = success ] && [ "$PROGRAM" = success ]
+      # GitHub built a trial merge. Its parents are main and the newest commit of the change.
       - name: Leave a mark
         id: mark
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
+          CODE: ${{ needs.rules.outputs.code }}
+          NEWEST: ${{ github.event.pull_request.head.sha }}
         run: |
-          parents=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '[.parents[].sha] | "\(.[1])-\(.[0])"')
-          echo "name=built-$parents" | tee mark.txt >> "$GITHUB_OUTPUT"
+          read -r main change <<< "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '[.parents[].sha] | join(" ")')"
+          [ -n "$CODE" ] && [ "$change" = "$NEWEST" ]
+          echo "name=built-$CODE-$main" | tee mark.txt >> "$GITHUB_OUTPUT"
       - if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

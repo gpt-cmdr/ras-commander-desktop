@@ -49,14 +49,26 @@ class Private(unittest.TestCase):
             f"C:{slash * 2}{users}{slash * 2}janet{slash * 2}x": "folder of a person",
             f"{home}janet/x": "folder of a person",
             f"in {home}Janet.": "folder of a person",
+            f"C:{slash}{users}{slash}User Name{slash}x": "folder of a person",
+            f'"C:{slash}{users}{slash}User Name"': "folder of a person",
             f"{slash * 2}nas01{slash}projects{slash}model{slash}a.txt": "network folder",
+            f"{slash * 2}fs{slash}team{slash}folder": "network folder",
+            f"{slash * 2}nas.corp.local{slash}jobs{slash}project": "network folder",
+            f"{slash * 2}server-01{slash}jobs": "network folder",
+            f"{slash * 2}?{slash}UNC{slash}nas01{slash}jobs": "network folder",
             f"{slash * 2}nas01{slash}a.txt": "network folder",
             f'"{slash * 4}nas01{slash * 2}a.txt"': "network folder",
             "ssh 192." + "168.1.20": "address",
             "at 192." + "168.1.20.": "address",
             "10." + "0.0.7": "address",
+            "http://172." + "16.4.7:80": "address",
+            "100." + "64.1.7": "address",
+            "fd00" + ":1234::1": "address",
+            "[fe80" + "::1]": "address",
             "janet" + "@firm.com": "e-mail",
             "janet" + "@firm.co.uk": "e-mail",
+            "git" + "@firm.com": "e-mail",
+            "noreply" + "@firm.com": "e-mail",
             "ghp_" + "a1" * 18: "key",
             "glpat-" + "a1" * 10: "key",
             "-----BEGIN RSA " + "PRIVATE KEY-----": "key",
@@ -82,6 +94,13 @@ class Private(unittest.TestCase):
             r"\\?\C:\x",
             r"a\\b\\c",
             r"\\server\share",
+            r'"\\folder\\file"',
+            r'"\\?\\C:\\x"',
+            "::1 and 2001:db8::1 at 12:30:45",
+            "std::fs::read, f32::MAX",
+            "300.168.1.20",
+            "10.0.0.0/8",
+            "icon@2x.png",
             "eframe@0.38",
             "mask-" + "a1" * 15,
         ]:
@@ -95,13 +114,14 @@ class Private(unittest.TestCase):
 
     def test_a_private_file_name_is_not_repeated(self):
         name = "notes " + "janet" + "@firm.com.txt"
-        found = checks.file_problems(3, name, b"ssh 192." + b"168.1.20", [])
+        found = checks.file_problems(name, b"ssh 192." + b"168.1.20", [])
         self.assertEqual(len(found), 2)
         self.assertNotIn("janet", " ".join(found))
+        self.assertIn("docs/", checks.file_problems("docs/" + name, b"", [])[0])
 
     def test_text_of_two_bytes_a_letter_is_read(self):
         data = ("C:/" + "Users/janet").encode("utf-16")
-        self.assertEqual(checks.file_problems(1, "a.bin", data, []), ["a.bin:1: a folder of a person"])
+        self.assertEqual(checks.file_problems("a.bin", data, []), ["a.bin:1: a folder of a person"])
 
     def test_model_files_are_small_and_with_the_tests(self):
         for name, size, message in [
@@ -111,8 +131,8 @@ class Private(unittest.TestCase):
             ("crates/a/tests/data/a.hdf", 70000, "68 KB"),
         ]:
             with self.subTest(name):
-                self.assertIn(message, " ".join(checks.file_problems(1, name, b"0" * size, [])))
-        self.assertEqual(checks.file_problems(1, "crates/a/tests/data/a.hdf", b"0" * 1000, []), [])
+                self.assertIn(message, " ".join(checks.file_problems(name, b"0" * size, [])))
+        self.assertEqual(checks.file_problems("crates/a/tests/data/a.hdf", b"0" * 1000, []), [])
 
 
 class Receipt(unittest.TestCase):
@@ -121,7 +141,7 @@ class Receipt(unittest.TestCase):
 
     def test_a_good_one_passes(self):
         self.assertEqual(self.problems(), [])
-        later = {"severity": "minor", "summary": "a", "outcome": "later", "why": "issue 3"}
+        later = {"severity": "minor", "summary": "a", "outcome": "later", "why": "rare", "issue": 3}
         self.assertEqual(self.problems(findings=[later]), [])
         self.assertEqual(self.problems(findings=[]), [])
 
@@ -162,7 +182,9 @@ class Receipt(unittest.TestCase):
             ({"findings": finding(outcome="open")}, "outcome"),
             ({"findings": finding(outcome="withdrawn")}, "no reason"),
             ({"findings": finding(outcome="withdrawn", why=True)}, "no reason"),
-            ({"findings": finding(outcome="later", why="busy")}, "only a minor one"),
+            ({"findings": finding(outcome="later", why="busy", issue=3)}, "only a minor one"),
+            ({"findings": finding(severity="minor", outcome="later", why="busy")}, "no issue"),
+            ({"findings": finding(severity="minor", outcome="later", why="a", issue=True)}, "no issue"),
             ({"findings": None}, "findings is not"),
             ({"not_checked": ""}, "not_checked"),
             ({"files_reviewed": []}, "files_reviewed is not"),
@@ -213,8 +235,26 @@ class Repository(unittest.TestCase):
         self.receipt(rounds=2)
         self.assertEqual(checks.last_code(), self.reviewed, "two commits with reviews")
 
+    def test_a_key_that_is_there_twice_is_refused(self):
+        good = json.dumps({**GOOD, "reviewed_commit": self.reviewed})
+        for text in [
+            good[:-1] + ', "findings": []}',
+            good.replace('"verdict": "accept"', '"verdict": "revise", "verdict": "accept"'),
+        ]:
+            json.loads(text)
+            self.commit("reviews/7.json", text)
+            self.assertIn("twice", " ".join(checks.check_review()))
+
     def later(self):
         return [p for p in checks.check_review() if p.startswith("changed after the review")]
+
+    def test_a_private_file_name_is_not_repeated_by_the_review(self):
+        self.commit("docs/janet" + "@firm.com.txt", "x")
+        self.receipt()
+        found = " ".join(checks.check_review())
+        self.assertIn("not reviewed: docs/", found)
+        self.assertIn("changed after the review: docs/", found)
+        self.assertNotIn("janet", found)
 
     def test_code_changed_after_the_review_is_found(self):
         self.receipt()
@@ -263,15 +303,67 @@ class Repository(unittest.TestCase):
         self.assertEqual(self.later(), ["changed after the review: m"])
         self.assertEqual(checks.last_code(), checks.git("rev-parse", "HEAD").strip())
 
-    def test_main_merged_in_needs_another_look(self):
-        self.receipt()
+    def main_goes_on(self, name="crates/a/src/lib.rs", line=0):
         checks.git("switch", "-q", "main")
-        self.commit("crates/a/src/lib.rs", "\n".join(["new first line", *[f"line {i}" for i in range(40)]]))
+        lines = [f"line {i}" for i in range(40)]
+        lines[line] = "changed on main"
+        self.commit(name, "\n".join(lines))
         checks.git("switch", "-q", "change")
+
+    def test_main_merged_in_by_git_alone_needs_no_other_look_but_a_build(self):
+        self.receipt()
+        self.main_goes_on()
         checks.git("merge", "-q", "--no-edit", "main")
-        self.assertEqual(self.later(), ["changed after the review: crates/a/src/lib.rs"])
         merge = checks.git("rev-parse", "HEAD").strip()
+        self.assertEqual(checks.check_review(), [])
         self.assertEqual(checks.last_code(), merge, "a merge is code nobody has built yet")
+        self.receipt(rounds=2)
+        self.assertEqual(checks.check_review(), [])
+        self.assertEqual(checks.last_code(), merge)
+
+    def test_a_merge_somebody_finished_by_hand_needs_another_look(self):
+        self.receipt()
+        self.main_goes_on(line=30)
+        merge = ["merge", "-q", "--no-edit", "main"]
+        # The reviewed side wins: the files are the reviewed ones, and what main changed is lost.
+        checks.git(*merge, "-s", "ours")
+        self.assertEqual(self.later(), ["changed after the review: crates/a/src/lib.rs"])
+        checks.git("reset", "-q", "--hard", "HEAD^1")
+        checks.git(*merge, "-X", "theirs", "--no-commit")
+        Path("extra.rs").write_text("x", encoding="utf-8")
+        checks.git("add", "-A")
+        checks.git("commit", "-q", "-m", "x")
+        self.assertEqual(self.later(), ["changed after the review: crates/a/src/lib.rs, extra.rs"])
+
+    def test_something_added_to_a_clean_merge_needs_another_look(self):
+        self.receipt()
+        self.main_goes_on()
+        checks.git("merge", "-q", "--no-commit", "--no-ff", "main")
+        self.commit("extra.rs", "x")
+        self.assertEqual(self.later(), ["changed after the review: extra.rs"])
+
+    def test_a_branch_that_is_not_main_needs_another_look(self):
+        self.receipt()
+        checks.git("switch", "-q", "-c", "other", "main")
+        self.commit("other.rs", "x")
+        checks.git("switch", "-q", "change")
+        checks.git("merge", "-q", "--no-edit", "other")
+        self.assertEqual(self.later(), ["changed after the review: other.rs"])
+
+    def test_a_commit_beside_the_line_of_the_change_is_no_review_of_it(self):
+        checks.git("switch", "-q", "-c", "side")
+        side = self.commit("side.rs", "x")
+        checks.git("switch", "-q", "change")
+        self.commit("x.rs", "x")
+        checks.git("merge", "-q", "--no-edit", "side")
+        self.receipt(reviewed_commit=side)
+        self.assertIn("not on the line", " ".join(checks.check_review()))
+
+    def test_a_change_taken_back_after_the_review_needs_another_look(self):
+        self.receipt()
+        self.commit("x.rs", "x")
+        checks.git("revert", "--no-edit", "HEAD")
+        self.assertEqual(self.later(), ["changed after the review: x.rs"])
 
     def test_a_commit_from_elsewhere_is_no_review_of_this_change(self):
         first = checks.git("rev-parse", "main").strip()
@@ -303,6 +395,31 @@ class Repository(unittest.TestCase):
         Path("key.txt").unlink()
         self.commit("x.txt", "x")
         self.assertEqual(checks.check_public(), ["in a commit: key.txt:1: a folder of a person"])
+
+    def test_a_private_name_in_a_commit_is_found_whatever_the_file_holds(self):
+        same = Path("crates/a/src/lib.rs").read_text(encoding="utf-8")
+        for name, what in [
+            ("janet" + "@firm.com.txt", "an e-mail address"),
+            ("a\u2028janet" + "@firm.com.txt", "an e-mail address"),
+            ("z.p01", "a model file outside tests/data"),
+        ]:
+            with self.subTest(what):
+                self.commit(name, same)
+                Path(name).unlink()
+                self.commit("x.txt", name[-5:])
+                found = checks.check_public()
+                self.assertTrue(any(what in p for p in found), found)
+                self.assertNotIn("janet", " ".join(found))
+                checks.git("reset", "-q", "--hard", self.reviewed)
+
+    def test_a_private_name_only_a_merge_brought_is_found(self):
+        self.main_goes_on("b.txt")
+        checks.git("merge", "-q", "--no-commit", "--no-ff", "main")
+        self.commit("z.p01", "x")
+        Path("z.p01").unlink()
+        self.commit("x.txt", "x")
+        found = checks.check_public()
+        self.assertEqual(found, ["in a commit: z.p01: a model file outside tests/data"])
 
 
 if __name__ == "__main__":
