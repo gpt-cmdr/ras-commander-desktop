@@ -1,9 +1,9 @@
 ---
-name: ras-commander-fast-gui
-description: Drive an open RAS Commander Fast GUI window through its MCP tools - check which solvers can run a HEC-RAS plan, ask for a run, follow it and look at the map. Use when the ras-commander-fast-gui MCP server is connected.
+name: ras-commander-desktop
+description: Drive an open RAS Commander Desktop window through its MCP tools - check which solvers can run a HEC-RAS plan, ask for a run, follow it and look at the map. Use when the ras-commander-desktop MCP server is connected, also under its former name ras-commander-fast-gui.
 ---
 
-# Working in an open RAS Commander Fast GUI window
+# Working in an open RAS Commander Desktop window
 
 A person is watching this window. The tools act on the project they have open; there is no tool to open
 another one.
