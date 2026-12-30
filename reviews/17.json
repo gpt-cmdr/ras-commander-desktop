@@ -1,0 +1,97 @@
+{
+  "schema": 1,
+  "pull_request": 17,
+  "reviewed_commit": "d1f66cb5e6d634bef520f3ba06feff16f1a8cf6e",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "python scripts/test_checks.py: 35 passed",
+        "five of the new tests with one fixed commit date: passed",
+        "each repair taken back by itself: its test fails"
+      ],
+      "tried_to_break": [
+        "two common ancestors, where a clean merge removes a file of main: refused, accepted after a review that lists the file",
+        "a merge of three branches with a file added, dropped or changed: refused; unchanged: accepted",
+        "a receipt that names a commit beside the change with the same files: refused",
+        "blanks, tabs and Windows line ends after the folder of a person: found"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "The log of the checkout shows the name of a branch before the check looks at it",
+      "at": ".github/workflows/text.yml:22",
+      "outcome": "withdrawn",
+      "why": "A pushed branch of a public repository is visible to everybody already. In round 2 the reviewer found nobody who learns the name only from the log"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Two clean merges one after the other can lose a reviewed change",
+      "at": "scripts/checks.py:338",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "An edited description can fail its check while the change can still be merged",
+      "at": ".github/workflows/text.yml:5",
+      "outcome": "withdrawn",
+      "why": "On purpose: a description can be edited after the merge too, so holding up the merge would protect nothing. The guide says so now, and the reviewer agrees with that"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A file that main has moved since makes an honest merge fail",
+      "at": "scripts/checks.py:329",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Windows line ends hide the folder of a person in a description",
+      "at": "scripts/checks.py:201",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "With several common ancestors a clean merge can remove a file that nobody reviewed",
+      "at": "scripts/checks.py:329",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The test of the lost change fails when two commits fall into the same second",
+      "at": "scripts/test_checks.py:363",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Blanks at the end of a line hide the folder of a person",
+      "at": "scripts/checks.py:201",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    ".github/workflows/text.yml",
+    "docs/development.md",
+    "scripts/checks.py",
+    "scripts/test_checks.py"
+  ],
+  "not_checked": "GitHub Actions itself, only its scripts; Rust was not built by the reviewer"
+}
