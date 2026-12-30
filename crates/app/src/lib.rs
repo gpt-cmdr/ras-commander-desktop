@@ -27,7 +27,6 @@ use ras_gui_core::engine::{
     Version,
 };
 use ras_gui_core::layers;
-use ras_gui_core::mapper;
 use ras_gui_core::project::{Input, InputKind, PlanRow, Project};
 use ras_gui_core::results::{self, Comparison, Difference, Summary};
 use ras_gui_core::stage::Stage;
@@ -117,6 +116,13 @@ impl<T: Send + 'static> Job<T> {
             && let Ok(v) = rx.try_recv()
         {
             *self = Self::Ready(v);
+        }
+    }
+
+    /// Polls. A worker that ended without answering has this one.
+    fn poll_or(&mut self, answer: impl FnOnce() -> T) {
+        if self.poll_gone() {
+            *self = Self::Ready(answer());
         }
     }
 
@@ -452,7 +458,8 @@ impl App {
             }
         }
         for look in self.checks.values_mut() {
-            look.job.poll();
+            let stopped = |s| (s, Err(checks::STOPPED.into()));
+            look.job.poll_or(|| Solver::ALL.map(stopped).into());
         }
         if let Some(v) = &mut self.viewed {
             v.summary.poll();
@@ -1109,6 +1116,8 @@ fn path_label(ui: &mut Ui, path: &Path) {
 
 #[cfg(test)]
 mod early_tests;
+#[cfg(test)]
+mod looks_tests;
 #[cfg(test)]
 mod map_tests;
 #[cfg(test)]

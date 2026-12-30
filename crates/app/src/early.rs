@@ -6,14 +6,15 @@ use super::make::lacks_files;
 use super::{App, Job, bad, warn};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Description, Early, Engine, Version};
-use ras_gui_core::project::PlanRow;
+use ras_gui_core::project::{PlanRow, Stamp};
 use ras_gui_core::refusals;
 use ras_gui_core::turns;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// A plan's text file and the HEC-RAS version it is to be run as.
-type Asked = (PathBuf, Option<Version>);
+/// A plan's text file, how its files were when the project was read, and the HEC-RAS version it is to
+/// be run as.
+type Asked = (PathBuf, Stamp, Option<Version>);
 /// An answer that could not be had says nothing against a plan.
 type Found = Vec<(Asked, Option<Early>)>;
 
@@ -22,22 +23,26 @@ fn unprepared(p: &PlanRow) -> bool {
     lacks_files(p) || old_files(p).is_some()
 }
 
+fn asked(p: &PlanRow, version: Option<Version>) -> Asked {
+    (p.path.clone(), p.stamp.clone(), version)
+}
+
 #[derive(Default)]
 pub(super) struct EarlyLooks {
     found: HashMap<Asked, Option<Early>>,
-    going: HashMap<Asked, Look<Found>>,
+    pub(super) going: HashMap<Asked, Look<Found>>,
 }
 
 impl App {
     fn early_key(&self, p: &PlanRow) -> Asked {
-        (p.path.clone(), self.version_for(p))
+        asked(p, self.version_for(p))
     }
 
     /// Takes in what the engine found, and has it look at the plans it has not seen yet, the selected
     /// one first.
     pub(super) fn poll_early(&mut self, ctx: &egui::Context) {
-        for look in self.early.going.values_mut() {
-            look.job.poll();
+        for (key, look) in &mut self.early.going {
+            look.job.poll_or(|| vec![(key.clone(), None)]);
         }
         let ended = |_: &Asked, look: &mut Look<Found>| look.job.ready().is_some();
         for (_, look) in self.early.going.extract_if(ended) {
@@ -80,7 +85,7 @@ impl App {
         let versions = versions.unwrap_or_default();
         let engine = engine.clone();
         Look::start(ctx, 1 + versions.len(), move |waiting| {
-            let (plan, version) = key;
+            let (plan, files, version) = key;
             let look = |v| {
                 let _turn = turns::LOOKS.turn(false, waiting)?;
                 engine.early_check(&plan, v).ok()
@@ -90,9 +95,9 @@ impl App {
             if first.as_ref().is_some_and(|e| !e.refusals.is_empty()) {
                 // Another version may run it.
                 let others = versions.iter().map(|v| Some(*v)).filter(|v| *v != version);
-                found.extend(others.map(|v| ((plan.clone(), v), look(v))));
+                found.extend(others.map(|v| ((plan.clone(), files.clone(), v), look(v))));
             }
-            found.push(((plan, version), first));
+            found.push(((plan, files, version), first));
             found
         })
     }
@@ -131,7 +136,7 @@ impl App {
 
     /// A HEC-RAS version as which nothing was found against a plan.
     pub(super) fn early_other(&self, p: &PlanRow) -> Option<Version> {
-        let found = |v: &Version| self.early.found.get(&(p.path.clone(), Some(*v)));
+        let found = |v: &Version| self.early.found.get(&asked(p, Some(*v)));
         let known = self.description().map(|d: &Description| &d.versions)?;
         let mut free = known.iter().filter(|v| {
             let early = found(v).and_then(Option::as_ref);

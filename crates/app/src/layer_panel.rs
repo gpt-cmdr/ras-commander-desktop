@@ -85,11 +85,7 @@ impl App {
         let read = move || {
             // Nobody sees the answer of one that is given up.
             let _turn = turns::MAPS.turn(false, &wanted).ok_or(layers::GIVEN_UP)?;
-            let mapper = project.map(|p| mapper::read(&p)).unwrap_or_default();
-            let any = !file.as_os_str().is_empty();
-            let wanted = || wanted.strong_count() > 0;
-            let read = any.then(|| layers::read_while(&file, &wanted));
-            map::make(&file, read.transpose()?, mapper, wish)
+            map::read(&file, project, wish, &|| wanted.strong_count() > 0)
         };
         #[cfg(test)]
         if self.hold_maps {

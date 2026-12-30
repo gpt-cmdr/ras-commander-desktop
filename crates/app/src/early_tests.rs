@@ -93,6 +93,23 @@ fn a_plan_no_solver_runs_says_so_before_it_is_prepared() {
 }
 
 #[test]
+fn a_plan_that_was_edited_is_looked_at_again() {
+    let _window = one_window();
+    let (mut h, dir) = unprepared("early-edited", &[]);
+    let early = |h: &Harness<'static, App>| {
+        let plans = &h.state().project.as_ref().unwrap().plans;
+        h.state().early(&plans[3]).is_some()
+    };
+    assert!(!early(&h));
+    tell(&dir, "04", "Fake=never runs");
+    read_again(&mut h);
+    looked(&mut h);
+    assert!(early(&h), "what was found before still counts");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_plan_another_version_may_run_is_offered_that_version() {
     let _window = one_window();
     let (mut h, dir) = unprepared("early-version", &[("04", "Fake=not as 6.6")]);
