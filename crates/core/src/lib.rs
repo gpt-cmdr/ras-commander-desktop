@@ -1,4 +1,4 @@
-//! Project inspection, engine runs and results for `ras-commander-fast-gui`, without a UI.
+//! Project inspection, engine runs and results for `ras-commander-desktop`, without a UI.
 //!
 //! - [`project`]: a HEC-RAS project's plans, and which of them the engine has an input file for.
 //! - [`engine`]: runs the `fast-unsteady` executable as a child process and records each run.

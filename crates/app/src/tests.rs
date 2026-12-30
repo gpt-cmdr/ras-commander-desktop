@@ -6,7 +6,7 @@
 //! `RAS_GUI_TEST_MKL` and `RAS_GUI_TEST_GPU_PLUGIN` when the engine needs them. They write only
 //! under those projects' `fast-unsteady-runs`:
 //!
-//! `cargo test -p ras-commander-fast-gui -- --ignored`
+//! `cargo test -p ras-commander-desktop -- --ignored`
 
 use super::*;
 use egui_kittest::Harness;
