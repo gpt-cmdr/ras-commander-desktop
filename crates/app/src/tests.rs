@@ -1715,12 +1715,13 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     wait(&mut h, "news", |a| a.make.refresh.is_none() && !a.make.more);
     let plan = dir.join("M.p05");
     let text = std::fs::read_to_string(&plan).unwrap();
-    std::fs::write(&plan, format!("Plan Title=Renamed\n{text}")).unwrap();
+    std::fs::write(&plan, text.replace("Plan Title=", "Plan Title=Renamed ")).unwrap();
     h.state_mut().select(4, &ctx);
     h.run_steps(3);
     h.get_all_by_label("Create them").next().unwrap().click();
     wait(&mut h, "news of a plan that failed", |a| {
-        a.project.as_ref().unwrap().plans[4].title == "Renamed"
+        let plans = &a.project.as_ref().unwrap().plans;
+        plans[4].title.starts_with("Renamed ")
     });
     assert!(h.state().make.failed.contains_key("p05"));
     drop(h);
