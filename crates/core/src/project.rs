@@ -79,8 +79,11 @@ pub struct PlanRow {
     pub input: Input,
     /// The HEC-RAS results file, when there is one.
     pub native_results: Option<PathBuf>,
-    /// DSS and restart files HEC-RAS wrote with `native_results`, when it did so for this program.
+    /// DSS, restart and other files HEC-RAS wrote with `native_results`, when it did so for this
+    /// program.
     pub also_written: Vec<PathBuf>,
+    /// What else it wrote with them that could not be kept, one in a line.
+    pub not_kept: Option<String>,
     /// The geometry HDF, when there is one.
     pub geometry_hdf: Option<PathBuf>,
     /// Why the plan file could not be read.
@@ -234,6 +237,7 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
         },
         native_results: None,
         also_written: Vec::new(),
+        not_kept: None,
         geometry_hdf: None,
         error: Some(error),
         two_d: None,
@@ -327,6 +331,8 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         Input::Missing { .. } => None,
     };
     let results_from = native_results.as_deref().and_then(hdf_version);
+    let runs = runs_dir(folder);
+    let own_results = native_results.as_deref().filter(|p| p.starts_with(runs));
     let authored_in = text_version(&program_version);
     let written_by = written_by.unwrap_or_else(|| authored_in.clone());
     PlanRow {
@@ -369,11 +375,8 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
             .collect(),
         input,
         results_ms: native_results.as_deref().and_then(written_ms),
-        also_written: native_results
-            .as_deref()
-            .filter(|p| p.starts_with(runs_dir(folder)))
-            .map(crate::native::beside)
-            .unwrap_or_default(),
+        also_written: own_results.map(crate::native::beside).unwrap_or_default(),
+        not_kept: own_results.and_then(crate::native::not_kept),
         native_results,
         edited_ms,
         input_ms,

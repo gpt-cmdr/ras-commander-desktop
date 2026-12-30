@@ -74,13 +74,24 @@ pub(super) fn include(
     let mut wanted: Vec<_> = order.plans.iter().map(|p| plan_number(p)).collect();
     wanted.push("prj".into());
     let mut texts = HashMap::new();
+    // What `DSS File=dss` means, or a plan that names no other.
+    let own = order.project.with_extension("dss");
+    let own = own.file_name().unwrap_or_default();
     let mut mentioned = String::new();
     while let Some(ext) = wanted.pop() {
         let Some(path) = available.remove(&ext) else {
             continue;
         };
         let mut bytes = fs::read(path).map_err(|e| unreadable(path, &e))?;
+        if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
+            return Err(format!(
+                "{} is saved as UTF-16, and this program can't follow which files it names, so \
+                 HEC-RAS was not started. Save it as UTF-8 and try again.",
+                shown(path)
+            ));
+        }
         let plan = ext.starts_with('p') && ext != "prj";
+        let mut names_dss = false;
         for line in bytes.split(|&b| b == b'\n') {
             if cancel.load(Ordering::Relaxed) {
                 return Err(STOPPED.into());
@@ -89,6 +100,8 @@ pub(super) fn include(
                 continue;
             }
             let text = String::from_utf8_lossy(line).to_ascii_lowercase();
+            names_dss |=
+                plan && text.trim_start().starts_with("dss file") && in_line(line, true).is_some();
             if plan
                 && let Some((key, value)) = text.split_once('=')
                 && key.trim().ends_with(" file")
@@ -110,6 +123,9 @@ pub(super) fn include(
                 mentioned.push('\n');
             }
         }
+        if plan && !names_dss {
+            outside.writes(to.join(own), &own.to_string_lossy());
+        }
         outside.rewrite(&mut bytes, &ext, cancel)?;
         texts.insert(path.clone(), bytes);
     }
@@ -121,7 +137,12 @@ pub(super) fn include(
             .to_ascii_lowercase();
         !is_plan_result(&name) || mentioned.contains(&name)
     });
-    for name in outside.names.into_values().filter(|n| n.read) {
+    for mut name in outside.names.into_values().filter(|n| n.read) {
+        // HEC-DSS adds the ending itself.
+        if name.source.extension().is_none() && !name.source.exists() {
+            name.source.set_extension("dss");
+            name.local.set_extension("dss");
+        }
         match fs::metadata(&name.source) {
             Ok(about) if about.is_file() => files.push((name.source, to.join(name.local), about)),
             Ok(_) => {
@@ -196,7 +217,8 @@ impl Outside<'_> {
         ext: &str,
         cancel: &AtomicBool,
     ) -> Result<(), String> {
-        let xml = bytes.trim_ascii_start().starts_with(b"<");
+        let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        let xml = text.trim_ascii_start().starts_with(b"<");
         let mut changes = Vec::new();
         for (range, kind) in names(bytes, xml, ext, cancel)? {
             let named = self.named(&bytes[range.clone()], xml);
@@ -285,7 +307,7 @@ impl Outside<'_> {
             && !local.components().any(|c| c == Component::ParentDir)
         {
             if kind == Use::Writes {
-                self.written.insert(self.to.join(local), file.into_owned());
+                self.writes(self.to.join(local), &file);
             }
             return Ok((!named.within).then(|| local.to_owned()));
         }
@@ -308,9 +330,26 @@ impl Outside<'_> {
             }
         };
         if kind == Use::Writes {
-            self.written.insert(self.to.join(&local), file.into_owned());
+            self.writes(self.to.join(&local), &file);
         }
         Ok(Some(local))
+    }
+
+    /// Takes note of a file that a plan writes.
+    fn writes(&mut self, path: PathBuf, name: &str) {
+        // Windows can't store every name that a text can hold.
+        let bad = |c: char| c.is_control() || "\"<>|?*:".contains(c);
+        let name = if name.contains(bad) {
+            plain(name)
+        } else {
+            name.to_owned()
+        };
+        // HEC-DSS adds the ending itself.
+        if path.extension().is_none() {
+            self.written
+                .insert(path.with_extension("dss"), format!("{name}.dss"));
+        }
+        self.written.insert(path, name);
     }
 
     /// A folder of the copy that the project doesn't have.
@@ -415,12 +454,12 @@ fn names(
     };
     let mut found = Vec::new();
     let mut offset = 0;
-    for line in text.split_inclusive(|&b| b == b'\n') {
+    for (n, line) in text.split_inclusive(|&b| b == b'\n').enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err(STOPPED.into());
         }
         if let Some((value, mut kind)) = in_line(line, writes) {
-            if off.contains(&*String::from_utf8_lossy(&line[value.clone()])) {
+            if off.contains(&n) {
                 kind = Use::Off;
             }
             found.push((offset + value.start..offset + value.end, kind));

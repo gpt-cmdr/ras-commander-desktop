@@ -560,3 +560,174 @@ fn the_copy_can_be_stopped_and_is_never_half_of_a_changed_file() {
     let stopped = try_it("stopped", &|| cancel.store(true, Ordering::Relaxed));
     assert_eq!(stopped, Err(STOPPED.into()));
 }
+
+/// Each of these texts reads a file that another line of it, or another rule, has switched off.
+#[test]
+fn a_file_that_one_line_switches_off_and_another_reads_is_copied() {
+    let boundary = "Boundary Location=R,A,1, , , , , \nFlow Hydrograph= 0 \n";
+    let off = "DSS File=..\\Shared\\in.dss\nDSS Path=/A/\nUse DSS=False\n";
+    for (reads, text) in [
+        (
+            "Point DSS Filename=",
+            "Precipitation Mode=Enable\nMet BC=Precipitation|Mode=Point\n\
+             Met BC=Precipitation|Point DSS Filename=..\\Shared\\in.dss\n"
+                .to_owned(),
+        ),
+        (
+            "Gate DSS File=",
+            format!(
+                "{boundary}{off}{boundary}Gate Name=1\nGate DSS File=..\\Shared\\in.dss\n\
+                 Gate DSS Path=/B/\nGate Use DSS=True\n"
+            ),
+        ),
+        (
+            "Flow Hydrograph= 0 \nDSS File=",
+            format!(
+                "{boundary}DSS File=..\\Shared\\in.dss\nDSS Path=/A/\nUse DSS=True\n\
+                 Observed Stage and Flow Hydrograph= 0 \nDSS File=..\\Shared\\seen.dss\n\
+                 DSS Path=/O/\nUse DSS=False\n"
+            ),
+        ),
+        (
+            "Use DSS=True\nDSS File=",
+            format!(
+                "{boundary}{off}{boundary}Use DSS=True\nDSS File=\"..\\Shared\\in.dss\"\nDSS Path=/A/\n"
+            ),
+        ),
+    ] {
+        let texts: [(&str, &[u8]); 3] = [
+            ("M.prj", b"Plan File=p01\n"),
+            ("M.p01", b"Flow File=u01\n"),
+            ("M.u01", text.as_bytes()),
+        ];
+        let model = Model::new("ras-gui-on-and-off", &texts);
+        model.shared("in.dss", "read");
+        model.copy(&["M.p01"]).unwrap();
+        let text = fs::read_to_string(model.dir.0.join("copy/M.u01")).unwrap();
+        let text = text.replace('"', "");
+        fs::write(model.dir.0.join("copy/M.u01"), text).unwrap();
+        let named = model.named("M.u01", reads, '\n');
+        let read = fs::read_to_string(&named).unwrap_or_default();
+        assert_eq!(read, "read", "{reads}");
+    }
+}
+
+/// .NET programs begin their files with this mark.
+#[test]
+fn a_mark_at_the_start_of_a_text_hides_nothing() {
+    let xml =
+        b"\xef\xbb\xbf<?xml version=\"1.0\"?><Data><DSS File=\"..\\Shared\\bed.dss\"/></Data>";
+    let texts: [(&str, &[u8]); 3] = [
+        ("M.prj", b"Plan File=p01\n"),
+        ("M.p01", b"Sediment File=s01\n"),
+        ("M.s01", xml),
+    ];
+    let model = Model::new("ras-gui-mark", &texts);
+    model.shared("bed.dss", "bed");
+    model.copy(&["M.p01"]).unwrap();
+    let named = model.named("M.s01", "<DSS File=\"", '"');
+    assert_eq!(fs::read_to_string(named).unwrap(), "bed");
+    // Text of two bytes a letter can't be followed, and is not let through.
+    fs::write(model.dir.0.join("model/M.s01"), b"\xff\xfe<\0D\0/\0>\0").unwrap();
+    fs::remove_dir_all(model.dir.0.join("copy")).unwrap();
+    let error = model.copy(&["M.p01"]).unwrap_err();
+    assert!(
+        error.contains("M.s01") && error.contains("UTF-16"),
+        "{error}"
+    );
+}
+
+/// What HEC-RAS leaves in the copy for plan 02, computed, with a restart file.
+fn computed(copy: &Path) {
+    let write = |name: &str, bytes: &[u8]| fs::write(copy.join(name), bytes).unwrap();
+    write("M.p02.hdf", &crate::made_up::hdf("02", ""));
+    write("M.x04", crate::made_up::execution("02").as_bytes());
+    write("M.b02", crate::made_up::boundary("02").as_bytes());
+    write("M.p02.02JAN2000 0000.rst", b"state");
+}
+
+/// Plan 02 of a project that has a DSS file, its order, and what its copy takes note of.
+fn started(name: &str, dss: &str) -> (Model, Order, Extras) {
+    let plan = format!("Geom File=g04\nFlow File=u01\nDSS File={dss}\n");
+    let texts: [(&str, &[u8]); 3] = [
+        ("M.prj", b"Plan File=p02\n"),
+        ("M.p02", plan.as_bytes()),
+        ("M.dss", b"own"),
+    ];
+    let model = Model::new(name, &texts);
+    let [from, to] = ["model", "copy"].map(|n| model.dir.0.join(n));
+    fs::create_dir(&to).unwrap();
+    let order = Order {
+        project: from.join("M.prj"),
+        runs_dir: from.join("runs"),
+        plans: vec![from.join("M.p02")],
+        task: Task::Compute,
+        hec_ras: Err(String::new()),
+        precompute: None,
+    };
+    fs::create_dir_all(made_dir(&order.runs_dir)).unwrap();
+    let written = copy_project(&order, &from, &to, &AtomicBool::new(false), &|_| {}).unwrap();
+    let extras = Extras::new(&to, written);
+    (model, order, extras)
+}
+
+/// The names of what was kept for the one plan of an order.
+fn kept(order: &Order) -> Vec<String> {
+    let results = made(&order.runs_dir, &order.plans[0]);
+    assert_eq!(results.len(), 1, "the results are there");
+    let files = contents(results[0].parent().unwrap()).into_keys();
+    files.map(|f| f.display().to_string()).collect()
+}
+
+/// A run can take a day. A DSS file that another program holds must not cost its results.
+#[cfg(windows)]
+#[test]
+fn a_file_in_use_does_not_cost_the_results() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    for (others_may, there) in [(1, true), (0, false)] {
+        let (model, order, mut extras) = started("ras-gui-in-use", "..\\Shared\\Out.dss");
+        let copy = model.dir.0.join("copy");
+        computed(&copy);
+        let out = copy.join("outside-1").join("Out.dss");
+        fs::write(&out, "output").unwrap();
+        let mut held = fs::OpenOptions::new();
+        let _held = held.read(true).share_mode(others_may).open(&out).unwrap();
+        keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
+        let kept = kept(&order);
+        assert!(
+            kept.contains(&"M.p02.02JAN2000 0000.rst".to_owned()),
+            "{kept:?}"
+        );
+        assert_eq!(kept.contains(&"Out.dss".to_owned()), there, "{kept:?}");
+        let results = &made(&order.runs_dir, &order.plans[0])[0];
+        let lost = extras::not_kept(results).unwrap_or_default();
+        assert_eq!(lost.contains("Out.dss"), !there, "{lost}");
+        let named = extras::beside(results);
+        assert_eq!(named.len(), 1 + usize::from(there), "{named:?}");
+    }
+}
+
+#[test]
+fn what_hec_ras_wrote_is_told_from_what_it_only_opened() {
+    // The name in the plan, where HEC-RAS puts it, and what is kept of it.
+    for (dss, wrote, name) in [
+        // HEC-DSS adds the ending itself.
+        ("..\\Shared\\Out", "outside-1/Out.dss", "Out.dss"),
+        ("..\\Shared\\ba?d.dss", "outside-1/file.dss", "file.dss"),
+        ("dss", "M.dss", "M.dss"),
+        ("New.dss", "New.dss", "New.dss"),
+    ] {
+        let (model, order, mut extras) = started("ras-gui-wrote", dss);
+        let copy = model.dir.0.join("copy");
+        computed(&copy);
+        // Opened, so its time is new.
+        let own = fs::File::options().write(true).open(copy.join("M.dss"));
+        own.unwrap().set_modified(SystemTime::now()).unwrap();
+        fs::write(copy.join(wrote), "output").unwrap();
+        keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
+        let mut dss = kept(&order);
+        dss.retain(|f| f.ends_with(".dss"));
+        assert_eq!(dss, [name]);
+    }
+}
