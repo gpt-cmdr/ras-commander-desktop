@@ -91,30 +91,22 @@ fn dataset(layer: layers::Layer, crs: Crs) -> Dataset {
     data.held_in = crs;
     data.crs = Some(crs);
     let line = |part: &[[f64; 2]]| part.iter().map(|[x, y]| Coord { x: *x, y: *y }).collect();
-    let rows = layer
-        .shapes
-        .iter()
-        .enumerate()
-        .map(|(i, mut parts)| Feature {
-            id: i as u64 + 1,
-            geometry: match kind {
-                GeometryType::Point => parts
-                    .next()
-                    .and_then(<[_]>::first)
-                    .map(|[x, y]| Geometry::Point(Coord { x: *x, y: *y })),
-                GeometryType::Polyline => Some(Geometry::Line(parts.map(line).collect())),
-                _ => Some(Geometry::Polygon(vec![parts.map(line).collect()])),
-            },
-            attrs: layer
-                .columns
-                .iter()
-                .map(|(_, c)| match c {
-                    Column::Text(v) => value::Value::Text(v[i].clone()),
-                    Column::Number(v) => v[i].map_or(value::Value::Null, value::Value::Float),
-                    Column::Row(v) => value::Value::Int(v[i]),
-                })
-                .collect(),
+    let rows = layer.shapes.iter().enumerate().map(|(i, mut parts)| {
+        let geometry = match kind {
+            GeometryType::Point => parts
+                .next()
+                .and_then(<[_]>::first)
+                .map(|[x, y]| Geometry::Point(Coord { x: *x, y: *y })),
+            GeometryType::Polyline => Some(Geometry::Line(parts.map(line).collect())),
+            _ => Some(Geometry::Polygon(vec![parts.map(line).collect()])),
+        };
+        let values = layer.columns.iter().map(|(_, c)| match c {
+            Column::Text(v) => value::Value::Text(v[i].clone()),
+            Column::Number(v) => v[i].map_or(value::Value::Null, value::Value::Float),
+            Column::Row(v) => value::Value::Int(v[i]),
         });
+        Feature::new(i as u64 + 1, geometry, values.collect())
+    });
     data.features = rows.collect();
     data
 }

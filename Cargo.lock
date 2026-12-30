@@ -1984,9 +1984,9 @@ dependencies = [
 
 [[package]]
 name = "h3o"
-version = "0.11.2"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c886d80afb9ff9dd0cf89444a8121a536a8407c2f3125a4f29d54784d0acc376"
+checksum = "be934f91d65c49f22cb3260f4fa4eb7980f59769f2181c312e929047101e34f2"
 dependencies = [
  "ahash",
  "either",
@@ -2447,6 +2447,46 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
+name = "jiff"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+]
+
+[[package]]
+name = "jiff-core"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.7",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
 name = "jni"
 version = "0.22.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2772,9 +2812,9 @@ dependencies = [
 
 [[package]]
 name = "lzma-rust2"
-version = "0.26.1"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77b1ef24c57b441d91c7f70c72848ba55b1cf17838843d0a4ea75a9115284221"
+checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
 
 [[package]]
 name = "matrixmultiply"
@@ -3872,6 +3912,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quick-xml"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2163a4eb88ec81db00536d33b0a98bc395555c95c6df9da1e5e12b9733b40d7"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4295,8 +4344,8 @@ dependencies = [
 
 [[package]]
 name = "rustgis-analysis"
-version = "0.12.0"
-source = "git+https://github.com/opengeos/RustGIS?tag=v0.12.0#143e916b667f8c49f614f86204360d83e338fac5"
+version = "0.14.0"
+source = "git+https://github.com/opengeos/RustGIS?tag=v0.14.0#d919da9761962398c502a39280d15a7be7a1d1d5"
 dependencies = [
  "a5",
  "foldhash 0.2.0",
@@ -4313,8 +4362,8 @@ dependencies = [
 
 [[package]]
 name = "rustgis-assistant"
-version = "0.12.0"
-source = "git+https://github.com/opengeos/RustGIS?tag=v0.12.0#143e916b667f8c49f614f86204360d83e338fac5"
+version = "0.14.0"
+source = "git+https://github.com/opengeos/RustGIS?tag=v0.14.0#d919da9761962398c502a39280d15a7be7a1d1d5"
 dependencies = [
  "base64 0.23.1",
  "crc32fast",
@@ -4334,8 +4383,8 @@ dependencies = [
 
 [[package]]
 name = "rustgis-data"
-version = "0.12.0"
-source = "git+https://github.com/opengeos/RustGIS?tag=v0.12.0#143e916b667f8c49f614f86204360d83e338fac5"
+version = "0.14.0"
+source = "git+https://github.com/opengeos/RustGIS?tag=v0.14.0#d919da9761962398c502a39280d15a7be7a1d1d5"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -4350,6 +4399,8 @@ dependencies = [
  "geozero",
  "i_overlay 9.2.1",
  "image",
+ "jiff",
+ "jiff-tzdb",
  "laz",
  "lerc-core",
  "lerc-reader",
@@ -4358,7 +4409,7 @@ dependencies = [
  "mysql",
  "parquet",
  "postgres",
- "quick-xml 0.42.0",
+ "quick-xml 0.43.0",
  "roxmltree",
  "rusqlite",
  "rustfft",
@@ -4388,12 +4439,13 @@ dependencies = [
  "url",
  "webpki-roots",
  "weezl 0.2.1",
+ "winapi-util",
 ]
 
 [[package]]
 name = "rustgis-engine"
-version = "0.12.0"
-source = "git+https://github.com/opengeos/RustGIS?tag=v0.12.0#143e916b667f8c49f614f86204360d83e338fac5"
+version = "0.14.0"
+source = "git+https://github.com/opengeos/RustGIS?tag=v0.14.0#d919da9761962398c502a39280d15a7be7a1d1d5"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",
@@ -4417,8 +4469,8 @@ dependencies = [
 
 [[package]]
 name = "rustgis-geom"
-version = "0.12.0"
-source = "git+https://github.com/opengeos/RustGIS?tag=v0.12.0#143e916b667f8c49f614f86204360d83e338fac5"
+version = "0.14.0"
+source = "git+https://github.com/opengeos/RustGIS?tag=v0.14.0#d919da9761962398c502a39280d15a7be7a1d1d5"
 dependencies = [
  "geographiclib-rs",
  "serde",
@@ -4426,8 +4478,8 @@ dependencies = [
 
 [[package]]
 name = "rustgis-map"
-version = "0.12.0"
-source = "git+https://github.com/opengeos/RustGIS?tag=v0.12.0#143e916b667f8c49f614f86204360d83e338fac5"
+version = "0.14.0"
+source = "git+https://github.com/opengeos/RustGIS?tag=v0.14.0#d919da9761962398c502a39280d15a7be7a1d1d5"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -4443,13 +4495,14 @@ dependencies = [
 
 [[package]]
 name = "rustgis-plugins"
-version = "0.12.0"
-source = "git+https://github.com/opengeos/RustGIS?tag=v0.12.0#143e916b667f8c49f614f86204360d83e338fac5"
+version = "0.14.0"
+source = "git+https://github.com/opengeos/RustGIS?tag=v0.14.0#d919da9761962398c502a39280d15a7be7a1d1d5"
 dependencies = [
  "base64 0.23.1",
  "log",
  "rustgis-analysis",
  "rustgis-data",
+ "rustgis-geom",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -4462,8 +4515,8 @@ dependencies = [
 
 [[package]]
 name = "rustgis-render"
-version = "0.12.0"
-source = "git+https://github.com/opengeos/RustGIS?tag=v0.12.0#143e916b667f8c49f614f86204360d83e338fac5"
+version = "0.14.0"
+source = "git+https://github.com/opengeos/RustGIS?tag=v0.14.0#d919da9761962398c502a39280d15a7be7a1d1d5"
 dependencies = [
  "ab_glyph",
  "base64 0.23.1",
@@ -4491,8 +4544,8 @@ dependencies = [
 
 [[package]]
 name = "rustgis-tiles"
-version = "0.12.0"
-source = "git+https://github.com/opengeos/RustGIS?tag=v0.12.0#143e916b667f8c49f614f86204360d83e338fac5"
+version = "0.14.0"
+source = "git+https://github.com/opengeos/RustGIS?tag=v0.14.0#d919da9761962398c502a39280d15a7be7a1d1d5"
 dependencies = [
  "base64 0.23.1",
  "brotli-decompressor",
@@ -4515,8 +4568,8 @@ dependencies = [
 
 [[package]]
 name = "rustgis-ui-egui"
-version = "0.12.0"
-source = "git+https://github.com/opengeos/RustGIS?tag=v0.12.0#143e916b667f8c49f614f86204360d83e338fac5"
+version = "0.14.0"
+source = "git+https://github.com/opengeos/RustGIS?tag=v0.14.0#d919da9761962398c502a39280d15a7be7a1d1d5"
 dependencies = [
  "base64 0.23.1",
  "bytemuck",
@@ -4828,9 +4881,9 @@ dependencies = [
 
 [[package]]
 name = "sevenz-rust2"
-version = "0.28.0"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ab5b2612d7dfdab380507d98c3264f332cd4a4a125de4d853f258c455acdbd0"
+checksum = "efc3f083f72b3e6eb599b32659a3fad0297d5b0eb36ba219c56c7143c3fc768d"
 dependencies = [
  "crc32fast",
  "js-sys",
@@ -5255,8 +5308,8 @@ dependencies = [
 
 [[package]]
 name = "terrio-crs"
-version = "0.4.0"
-source = "git+https://github.com/opengeos/terrio?rev=a9ff7e1e00a3f169000a730d3adcfb74ceefdd2a#a9ff7e1e00a3f169000a730d3adcfb74ceefdd2a"
+version = "0.5.0"
+source = "git+https://github.com/opengeos/terrio?rev=b8928481333b707a0b72bd3701fb1b9d9c00ad52#b8928481333b707a0b72bd3701fb1b9d9c00ad52"
 dependencies = [
  "geographiclib-rs",
  "libc",
