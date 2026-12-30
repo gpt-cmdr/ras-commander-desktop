@@ -233,6 +233,8 @@ impl Drop for App {
 enum Notice {
     Settings,
     General,
+    /// A project that could not be opened.
+    Opening,
     Project,
     Map,
 }
@@ -473,6 +475,7 @@ impl App {
                 self.before = None;
                 self.viewed = None;
                 self.forget_map_error();
+                self.notices.retain(|(kind, _)| *kind != Notice::Opening);
                 if !same {
                     self.notices.retain(|(kind, _)| *kind != Notice::Project);
                     self.crs.clear();
@@ -489,7 +492,7 @@ impl App {
                 self.map_selected(ctx);
             }
             Err(e) => self.report(
-                Notice::General,
+                Notice::Opening,
                 format!("Could not open {}: {e}", path.display()),
             ),
         }

@@ -482,3 +482,23 @@ fn changing_projects_removes_only_the_old_projects_messages() {
     h.get_by_label("No projects found.");
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn a_project_that_opens_takes_away_that_another_one_could_not() {
+    let _window = one_window();
+    let mut h = window("could-not-open");
+    let (file, _) = small_project("could-open");
+    let text = "Could not open Gone.prj: It is not there.";
+    // The second time it is the project that is open already.
+    for _ in 0..2 {
+        let gone = PathBuf::from("Gone.prj");
+        h.state_mut().opening = Some((gone, Job::Ready(Err("It is not there.".into()))));
+        h.run_steps(3);
+        h.get_by_label(text);
+        let project = Project::open(&file).unwrap();
+        h.state_mut().opening = Some((file.clone(), Job::Ready(Ok((project, Vec::new())))));
+        h.run_steps(3);
+        assert!(h.query_by_label(text).is_none());
+    }
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
