@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "pull_request": 48,
+  "reviewed_commit": "e97fe86e9c8586f66390a2e66f2b0690b5e302cd",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "program",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "two trials of its own on GitHub, one of them with a test that fails",
+        "the public check",
+        "the source of the pinned cache action, and which caches the trials found and left",
+        "branch protection, rights and secrets of the repository"
+      ],
+      "tried_to_break": [
+        "a green trial of the same commit counting for \"ready to merge\"",
+        "a newer trial while one is running",
+        "a failing window test: the other tests still run and the pictures are kept",
+        "a trial writing into the caches of main",
+        "deleting the branch after its run"
+      ]
+    }
+  ],
+  "rounds": 2,
+  "findings": [
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "The comment said that the name of a job decides which stored libraries it finds. It is the key of the job, with the system and the CARGO_ settings.",
+      "at": ".github/workflows/trial.yml",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "The guide left out that a trial runs on Windows only, how long pictures are kept, what an older branch needs, and that the check for private names does not read the name of the branch.",
+      "at": "docs/development.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "The pictures were kept for a trial that a newer one had cancelled.",
+      "at": ".github/workflows/trial.yml",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    ".github/workflows/trial.yml",
+    "docs/development.md"
+  ],
+  "not_checked": "A trial with other libraries than main. A pull request from a branch named trial/. The pictures themselves."
+}
