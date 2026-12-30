@@ -295,7 +295,8 @@ impl App {
         let unfit = self.unfit(self.solver, self.plan()).map(Err);
         let answer = unfit.or_else(|| self.answer(&key, self.solver).cloned());
         self.answer_detail(ui, &key, answer.as_ref(), ctx);
-        let mut solver = self.solver;
+        // None is marked while HEC-RAS is what runs plans.
+        let mut solver = (!self.hec_ras).then_some(self.solver);
         let compact = ui.available_width() < 780.0;
         ui.collapsing("Solvers", |ui| {
             egui::Grid::new("solvers")
@@ -313,7 +314,7 @@ impl App {
                         let label = if compact { s.flag() } else { name.as_str() };
                         let unfit = self.unfit(s, self.plan());
                         ui.add_enabled_ui(unfit.is_none(), |ui| {
-                            ui.radio_value(&mut solver, s, label)
+                            ui.radio_value(&mut solver, Some(s), label)
                                 .on_hover_text(&name)
                                 .on_disabled_hover_text(unfit.as_deref().unwrap_or_default());
                         });
@@ -356,7 +357,10 @@ impl App {
                     }
                 });
         });
-        self.solver = solver;
+        if let Some(solver) = solver {
+            self.solver = solver;
+            self.hec_ras = false;
+        }
     }
 
     /// Why the chosen solver can or cannot run the plan, and what can be done about it.

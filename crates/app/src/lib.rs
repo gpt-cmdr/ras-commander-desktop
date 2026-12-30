@@ -229,6 +229,8 @@ impl App {
             Ok((project, runs))
         });
         self.opening = Some((path.to_path_buf(), job));
+        // Runs that were asked for belong to the project that is replaced.
+        self.before = None;
     }
 
     fn opened(&mut self, path: &Path, result: Opened, ctx: &egui::Context) {
@@ -245,8 +247,7 @@ impl App {
                 let shown = self.plan().filter(|_| same).map(|r| r.number.clone());
                 let shown = shown.and_then(|n| p.plans.iter().position(|r| r.number == n));
                 self.selected = shown.or(current).or_else(first).unwrap_or(0);
-                let ready = |r: &&PlanRow| matches!(r.input, Input::Ready { .. });
-                let runnable = p.plans.iter().filter(ready);
+                let runnable = p.plans.iter().filter(|r| self.can_tick(r));
                 self.ticked = if same {
                     // Reloading keeps what was ticked.
                     runnable
