@@ -140,11 +140,7 @@ impl App {
             // The list says it from now on, whatever becomes of the run.
             let look = Look::done(answer.run.clone(), look.asked);
             self.keep(row.key.clone(), row.solver, look);
-            let refusal = self.refusal(&row.key, row.solver).cloned();
-            row.answer = Some(Answer {
-                run: refusal.unwrap_or(answer.run),
-                ..answer
-            });
+            row.answer = Some(answer);
         }
         if before.rows.iter().any(|r| r.done().is_none()) {
             self.before = Some(before);
@@ -201,7 +197,7 @@ impl App {
             let mut plans = app.project.iter().flat_map(|p| &p.plans);
             plans.position(|p| p.number == plan)
         };
-        let mut requests: Vec<(Key, Request)> = Vec::new();
+        let mut requests: Vec<Request> = Vec::new();
         let mut natives = Vec::new();
         for row in &rows {
             let Some(i) = index(self, &row.plan) else {

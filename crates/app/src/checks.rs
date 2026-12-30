@@ -72,7 +72,6 @@ impl App {
         self.read += 1;
         self.checks.clear();
         self.looks.clear();
-        self.refused.clear();
         self.forget_early();
     }
 
@@ -183,12 +182,8 @@ impl App {
             .collect()
     }
 
-    /// What holds for a plan and a solver: that a run was refused, or else the look that was asked for
-    /// last.
+    /// What the engine said of a plan and a solver when it was asked last.
     pub(super) fn answer(&self, key: &Key, solver: Solver) -> Option<&Result<Assessment, String>> {
-        if let Some(refusal) = self.refusal(key, solver) {
-            return Some(refusal);
-        }
         let all = self.checks.get(key).and_then(|look| {
             let mut answers = look.job.ready()?.iter();
             Some((look.asked, &answers.find(|(s, _)| *s == solver)?.1))
@@ -197,16 +192,6 @@ impl App {
         let one = one.and_then(|look| Some((look.asked, look.job.ready()?)));
         let latest = all.into_iter().chain(one).max_by_key(|(asked, _)| *asked);
         latest.map(|(_, answer)| answer)
-    }
-
-    /// The refusal of a run just like the one that would start now. A run looks deeper than a check,
-    /// so no check takes it back.
-    pub(super) fn refusal(&self, key: &Key, solver: Solver) -> Option<&Result<Assessment, String>> {
-        if self.refused.is_empty() {
-            return None;
-        }
-        let follows = self.follow_ras && self.plan_of(key).is_some_and(|p| self.can_follow(p));
-        self.refused.get(&(key.clone(), solver, follows))
     }
 
     /// Keeps what the engine said of a plan and a solver, unless it was asked again since.
@@ -340,7 +325,7 @@ impl App {
         threads: usize,
         follow_ras: bool,
         key: &Key,
-    ) -> Option<(Key, Request)> {
+    ) -> Option<Request> {
         let project = self.project.as_ref()?;
         let row = project.plans.get(plan)?;
         let Input::Ready {
@@ -353,7 +338,7 @@ impl App {
             return None;
         }
         let about = self.description()?;
-        let request = Request {
+        Some(Request {
             engine: self.engine.clone()?,
             input: path.clone(),
             companions: companions.clone(),
@@ -367,8 +352,7 @@ impl App {
             },
             threads,
             progress: about.progress,
-        };
-        Some((key.clone(), request))
+        })
     }
 
     /// What the engine says about this plan: for the chosen solver, then for each of them.

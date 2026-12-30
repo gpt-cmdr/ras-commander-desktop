@@ -1,7 +1,7 @@
 //! The plan list beside the map, the details of the selected plan, and the runs that are going.
 
 use super::results_panel::{MADE_AGAIN, OLD_RESULTS, run_name};
-use super::{App, Input, InputKind, Job, Key, bad, good, path_label, primary, warn};
+use super::{App, Input, InputKind, Job, bad, good, path_label, primary, warn};
 use eframe::egui::{self, Atom, AtomExt as _, Color32, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
 use ras_gui_core::engine::{
@@ -31,8 +31,6 @@ const ROW: f32 = 27.0;
 /// A run in progress, with what it has said so far.
 pub(super) struct Active {
     pub run: Running,
-    /// What it was started for: the plan, the solver, and whether to follow HEC-RAS.
-    asked: (Key, Solver, bool),
     pub progress: Option<Progress>,
     pub log: Vec<String>,
 }
@@ -104,7 +102,7 @@ impl App {
     }
 
     fn waiting(&self, plan: &str) -> bool {
-        self.queue.iter().any(|(_, r)| r.plan == plan)
+        self.queue.iter().any(|r| r.plan == plan)
     }
 
     fn latest(&self, plan: &str) -> Option<&Record> {
@@ -139,7 +137,7 @@ impl App {
 
     pub(super) fn enqueue(
         &mut self,
-        requests: impl IntoIterator<Item = (Key, Request)>,
+        requests: impl IntoIterator<Item = Request>,
         ctx: &egui::Context,
     ) {
         if !self.busy() {
@@ -158,14 +156,14 @@ impl App {
             if self.running.len() >= self.at_once {
                 return;
             }
-            let ready = |(_, r): &(Key, Request)| {
+            let ready = |r: &Request| {
                 let mut others = self.running.iter().map(|a| &a.run);
                 // Two solvers of one plan are run to be compared, so neither slows the other.
                 (self.running.is_empty() || r.threads <= free)
                     && !others
                         .any(|o| o.plan == r.plan || (on_gpu(o.solver) && on_gpu(r.choice.solver)))
             };
-            let Some((key, request)) = self
+            let Some(request) = self
                 .queue
                 .iter()
                 .position(ready)
@@ -176,7 +174,6 @@ impl App {
             self.make.failed.remove(&request.plan);
             let wake = ctx.clone();
             self.running.push(Active {
-                asked: (key, request.choice.solver, request.choice.follow_ras),
                 run: Running::start(request, move || wake.request_repaint()),
                 progress: None,
                 log: Vec::new(),
@@ -205,17 +202,14 @@ impl App {
             let extra = a.log.len().saturating_sub(super::LOG_LINES);
             a.log.drain(..extra);
             let going = result.is_none();
-            ended.extend(result.map(|r| (a.asked.clone(), r)));
+            ended.extend(result);
             going
         });
         if !ended.is_empty() {
-            for (asked, record) in ended {
+            for record in ended {
                 self.finished += 1;
                 if let Some(why) = &record.unsaved {
                     self.error = Some(format!("{}: {why}", run_name(&record)));
-                }
-                if let Some(refusal) = record.refusal() {
-                    self.refused.insert(asked, Ok(refusal));
                 }
                 self.compare_with_native(&record);
                 self.runs.insert(0, record);
@@ -348,15 +342,10 @@ impl App {
             return state("Failed", bad(ui), why.clone());
         }
         let latest = self.latest(&p.number);
-        let can = self.can_run(p);
-        // Why an earlier input was refused or failed does not hold for the present one. Nor does a
-        // refusal once the engine has looked again: it, or the solver, may be another by now.
-        let holds = |r: &&Record| match r.status {
-            Status::Written => true,
-            Status::Refused => p.age_of(r) == Age::Present && matches!(can, Can::Unknown),
-            _ => p.age_of(r) == Age::Present,
-        };
-        if let Some(r) = latest.filter(holds) {
+        // Why an earlier input was refused or failed does not hold for the present one.
+        if let Some(r) =
+            latest.filter(|r| r.status == Status::Written || p.age_of(r) == Age::Present)
+        {
             let message = || r.message.clone().unwrap_or_default();
             let comparison_notes = || {
                 let notes = r
@@ -419,16 +408,13 @@ impl App {
         match &p.input {
             Input::Ready { .. } => {
                 let mut hint = match latest {
-                    Some(r) if p.age_of(r) == Age::Present => {
-                        "Its last run was refused.".to_owned()
-                    }
                     Some(_) => "Not run since its files were made again.".to_owned(),
                     None => "Not run with this engine yet.".to_owned(),
                 };
                 if p.native_results.is_some() {
                     hint = format!("It has results from HEC-RAS {}. {hint}", p.results_from);
                 }
-                let ready = match can {
+                let ready = match self.can_run(p) {
                     Can::No(word, why) => return state(&word, warn(ui), format!("{why} {hint}")),
                     Can::Yes => "Ready",
                     Can::Unknown => {
@@ -952,7 +938,7 @@ impl App {
             }
         });
         if stop {
-            self.queue.retain(|(_, r)| r.plan != p.number);
+            self.queue.retain(|r| r.plan != p.number);
             if let Some(a) = self.active(&p.number) {
                 a.run.cancel();
             }

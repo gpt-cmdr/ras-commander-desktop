@@ -86,14 +86,12 @@ fn nothing_the_engine_said_outlives_another_reading_of_the_project() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The engine looks deeper when it runs a plan than when it is only asked about it.
 #[test]
-fn a_run_that_is_refused_is_the_last_word() {
+fn a_plan_whose_run_was_refused_is_not_called_ready() {
     let _window = one_window();
     let (prj, engine) = small_project("refused-run");
     let dir = prj.parent().unwrap().to_owned();
-    // Only a run of a 2D area can follow HEC-RAS.
-    let area = "Geom Title=Before\nStorage Area=Area ,1,1\nStorage Area Is2D=-1\n";
-    std::fs::write(dir.join("M.g01"), area).unwrap();
     does(&dir, "01", "refuse when run");
     let mut h = window(&prj, engine);
     choose(&mut h, 0);
@@ -103,28 +101,11 @@ fn a_run_that_is_refused_is_the_last_word() {
     wait(&mut h, "run", |a| a.before.is_none() && !a.busy());
     assert_eq!(h.state().runs[0].status, Status::Refused);
     h.run_steps(3);
-    h.get_by_label("Small storm Not with faer");
-    h.get_by_label("This solver cannot run this plan:");
-    assert!(!h.state().able().contains(&Solver::Faer));
-
-    // The engine would say again that it can. It is not run a second time for nothing.
-    ask_runs(&mut h, &[0]);
-    wait(&mut h, "question", |a| a.question().is_some());
-    press(&mut h, "Cancel");
-    assert_eq!(h.state().runs.len(), 1);
-    h.run_steps(3);
-    h.get_by_label("Small storm Not with faer");
-
-    // A run that follows HEC-RAS is another one, and so is one of files that were read again.
-    h.state_mut().follow_ras = !h.state().follow_ras;
-    h.run_steps(3);
-    h.get_by_label("Small storm Ready");
-    h.state_mut().follow_ras = !h.state().follow_ras;
-    does(&dir, "01", "ok");
+    h.get_by_label("Small storm Can't run");
     read_again(&mut h);
     wait(&mut h, "assessment", checked);
     h.run_steps(3);
-    h.get_by_label("Small storm Ready");
+    h.get_by_label("Small storm Can't run");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -179,22 +160,6 @@ fn the_latest_answer_counts() {
     assert!(h.state().able().contains(&Solver::Faer));
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// The engine or the solver may be another one by now.
-#[test]
-fn an_earlier_refusal_gives_way_to_a_new_look() {
-    let _window = one_window();
-    let (prj, engine) = small_project("earlier-refusal");
-    earlier(&prj, "p01", "p01-faer", "refused", input_of(&prj, "p01"));
-    let mut h = window(&prj, engine);
-    h.run_steps(3);
-    h.get_by_label("Small storm Can't run");
-    choose(&mut h, 0);
-    wait(&mut h, "assessment", checked);
-    h.get_by_label("Small storm Ready");
-    drop(h);
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }
 
 #[test]
