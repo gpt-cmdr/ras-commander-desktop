@@ -1,0 +1,180 @@
+//! What the engine said of a plan: for which files it holds, and what becomes of a look that ends badly.
+
+use super::checks::STOPPED;
+use super::runs_tests::*;
+use super::tests::*;
+use super::*;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
+use ras_gui_core::turns;
+use std::sync::Arc;
+
+fn window(prj: &Path, engine: Engine) -> Harness<'static, App> {
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, prj);
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    h
+}
+
+fn key(h: &Harness<'static, App>, plan: usize) -> Key {
+    let app = h.state();
+    let plans = &app.project.as_ref().unwrap().plans;
+    app.key_of(&plans[plan]).unwrap()
+}
+
+fn ask_runs(h: &mut Harness<'static, App>, plans: &[usize]) {
+    let ctx = h.ctx.clone();
+    h.state_mut().ask_runs(plans, &[Solver::Faer], &ctx);
+}
+
+#[test]
+fn an_answer_holds_only_for_the_files_it_is_about() {
+    let _window = one_window();
+    let (prj, engine) = small_project("other-files");
+    let dir = prj.parent().unwrap().to_owned();
+    let mut h = window(&prj, engine);
+    h.state_mut().ticked.insert("p01".into());
+    wait(&mut h, "look", |a| {
+        a.looks.values().any(|l| l.job.ready().is_some())
+    });
+    h.get_by_label("Small storm Ready");
+
+    // The same files, read again: nothing is asked twice.
+    let before = key(&h, 0);
+    read_again(&mut h);
+    assert!(h.state().answer(&before, Solver::Faer).is_some());
+
+    // HEC-RAS has made others at the same place.
+    does(&dir, "01", "refuse");
+    read_again(&mut h);
+    h.step();
+    assert_eq!(h.query_all_by_label("Small storm Ready").count(), 0);
+    ask_runs(&mut h, &[0]);
+    wait(&mut h, "question", |a| a.question().is_some());
+    assert!(h.state().running.is_empty() && h.state().runs.is_empty());
+    press(&mut h, "Cancel");
+    h.run_steps(3);
+    h.get_by_label("Small storm Can't run");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_latest_answer_counts() {
+    let _window = one_window();
+    let (prj, engine) = small_project("latest-answer");
+    let dir = prj.parent().unwrap().to_owned();
+    does(&dir, "01", "refuse");
+    does(&dir, "03", "refuse");
+    let mut h = window(&prj, engine);
+    choose(&mut h, 0);
+    wait(&mut h, "assessment", checked);
+    h.get_by_label("Small storm Can't run");
+    // Nobody has noticed yet that there are other files.
+    does(&dir, "01", "ok");
+    ask_runs(&mut h, &[0, 2]);
+    wait(&mut h, "question", |a| a.question().is_some());
+    press(&mut h, "Cancel");
+    h.run_steps(3);
+    h.get_by_label("Small storm Ready");
+    assert!(h.state().able().contains(&Solver::Faer));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The engine or the solver may be another one by now.
+#[test]
+fn an_earlier_refusal_gives_way_to_a_new_look() {
+    let _window = one_window();
+    let (prj, engine) = small_project("earlier-refusal");
+    earlier(&prj, "p01", "p01-faer", "refused", input_of(&prj, "p01"));
+    let mut h = window(&prj, engine);
+    h.run_steps(3);
+    h.get_by_label("Small storm Can't run");
+    choose(&mut h, 0);
+    wait(&mut h, "assessment", checked);
+    h.get_by_label("Small storm Ready");
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_look_that_breaks_down_is_over() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("broken-look");
+    let prj = dir.join("M.prj");
+    let engine = app.engine.take().unwrap();
+    let mut h = window(&prj, engine);
+    super::early_tests::looked(&mut h);
+    fn broken<T>() -> Job<T> {
+        Job::Working(channel().1)
+    }
+    let stopped = |h: &Harness<'static, App>, plan| {
+        let answer = h.state().answer(&key(h, plan), Solver::Faer);
+        answer.is_some_and(|a| a.as_ref().is_err_and(|e| e == STOPPED))
+    };
+
+    let (selected, ticked) = (key(&h, 1), key(&h, 0));
+    h.state_mut().checks.get_mut(&selected).unwrap().job = broken();
+    h.step();
+    assert!(stopped(&h, 1), "the selected plan");
+
+    h.state_mut().ticked.insert("p01".into());
+    let mut look = Look::done(Err(String::new()));
+    look.job = broken();
+    h.state_mut().looks.insert((ticked, Solver::Faer), look);
+    h.step();
+    assert!(stopped(&h, 0), "a ticked plan");
+    h.state_mut().ticked.clear();
+
+    let count = Arc::new(AtomicUsize::new(turns::LOOKS.at_once));
+    let held = (0..turns::LOOKS.at_once)
+        .map(|_| turns::LOOKS.turn(false, &Arc::downgrade(&count)).unwrap());
+    let held: Vec<_> = held.collect();
+    ask_runs(&mut h, &[2]);
+    for job in h.state_mut().looks_before() {
+        *job = broken();
+    }
+    h.run_steps(2);
+    assert!(h.state().question().is_some(), "a plan that is to be run");
+    assert!(stopped(&h, 2));
+    press(&mut h, "Cancel");
+
+    // One that is not prepared.
+    h.state_mut().forget_early();
+    h.step();
+    let going = &mut h.state_mut().early.going;
+    assert!(!going.is_empty());
+    going.values_mut().for_each(|look| look.job = broken());
+    h.step();
+    assert_eq!(h.state().early_going(), 0);
+    drop(held);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn many_plans_to_be_run_wait_without_a_thread_each() {
+    let _window = one_window();
+    let (prj, engine, more) = many_plans("many-runs");
+    let mut h = window(&prj, engine);
+    let line = &turns::LOOKS;
+    let count = Arc::new(AtomicUsize::new(line.at_once));
+    let held = (0..line.at_once).map(|_| line.turn(false, &Arc::downgrade(&count)).unwrap());
+    let held: Vec<_> = held.collect();
+    // The last ones are refused, so that none is started.
+    let dir = prj.parent().unwrap().to_owned();
+    does(&dir, "11", "refuse");
+    let plans: Vec<usize> = (4..4 + more).collect();
+    ask_runs(&mut h, &plans);
+    h.run_steps(3);
+    assert_eq!(h.state_mut().looks_before().len(), line.at_once);
+    drop(held);
+    wait(&mut h, "question", |a| a.question().is_some());
+    assert_eq!(h.state().looks.len(), more, "some were not looked at");
+    press(&mut h, "Cancel");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -342,10 +342,15 @@ impl App {
             return state("Failed", bad(ui), why.clone());
         }
         let latest = self.latest(&p.number);
-        // Why an earlier input was refused or failed does not hold for the present one.
-        if let Some(r) =
-            latest.filter(|r| r.status == Status::Written || p.age_of(r) == Age::Present)
-        {
+        let can = self.can_run(p);
+        // Why an earlier input was refused or failed does not hold for the present one. Nor does a
+        // refusal once the engine has looked again: it, or the solver, may be another by now.
+        let holds = |r: &&Record| match r.status {
+            Status::Written => true,
+            Status::Refused => p.age_of(r) == Age::Present && matches!(can, Can::Unknown),
+            _ => p.age_of(r) == Age::Present,
+        };
+        if let Some(r) = latest.filter(holds) {
             let message = || r.message.clone().unwrap_or_default();
             let comparison_notes = || {
                 let notes = r
@@ -408,13 +413,16 @@ impl App {
         match &p.input {
             Input::Ready { .. } => {
                 let mut hint = match latest {
+                    Some(r) if p.age_of(r) == Age::Present => {
+                        "Its last run was refused.".to_owned()
+                    }
                     Some(_) => "Not run since its files were made again.".to_owned(),
                     None => "Not run with this engine yet.".to_owned(),
                 };
                 if p.native_results.is_some() {
                     hint = format!("It has results from HEC-RAS {}. {hint}", p.results_from);
                 }
-                let ready = match self.can_run(p) {
+                let ready = match can {
                     Can::No(word, why) => return state(&word, warn(ui), format!("{why} {hint}")),
                     Can::Yes => "Ready",
                     Can::Unknown => {

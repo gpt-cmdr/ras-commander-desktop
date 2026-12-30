@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "pull_request": 36,
+  "reviewed_commit": "f3659f80d628e782a31c438e831f2cd2c7a5867f",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "words",
+      "family": "xai",
+      "model": "grok-4.7",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "a script that compares every row and cell with the version two referees had accepted",
+        "the public check",
+        "read against README.md, docs, native.py, native.rs, outside.rs, engine.rs, stage.rs and stage_project of RAS Commander"
+      ],
+      "tried_to_break": [
+        "rules lost or weakened on the way into the repository",
+        "numbers and names that lead nowhere",
+        "rules that say something else than the program does since #19 and #32",
+        "tests that pass although their rule is broken"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "words",
+      "severity": "major",
+      "summary": "The text of the pull request said more about #19 than it did.",
+      "at": "pull request text",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "words",
+      "severity": "major",
+      "summary": "Rule 1.10 described message boxes in another way than the program answers them.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "words",
+      "severity": "major",
+      "summary": "The test of rule 1.10 left out Yes and No, terms of use, boxes that stay and a locked screen.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "words",
+      "severity": "minor",
+      "summary": "Rules 1.5 and 1.7 were named and are not there.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "words",
+      "severity": "minor",
+      "summary": "A command and two functions were named without saying where they live.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "words",
+      "severity": "minor",
+      "summary": "It was not said that the rules are a goal, and what the program still does differently.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "words",
+      "severity": "minor",
+      "summary": "Tests of 1.1, 1.2, 1.13b and 1.16 did not cover their whole rule.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "words",
+      "severity": "minor",
+      "summary": "Rule 1.10 does not name a box that keeps coming back in its test, nor the question about the example projects.",
+      "at": "docs/rules.md",
+      "outcome": "later",
+      "why": "The tests of the script hold both cases. Only the words are missing.",
+      "issue": 38
+    }
+  ],
+  "files_reviewed": [
+    "docs/rules.md"
+  ],
+  "not_checked": "The rules were compared and read, not carried out: no HEC-RAS, no RAS Mapper, and the sizes and times in them were not measured again."
+}

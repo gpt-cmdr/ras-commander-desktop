@@ -3,7 +3,7 @@
 use super::*;
 use ras_gui_core::engine::Feature;
 use ras_gui_core::native::Task;
-use ras_gui_core::project::Companions;
+use ras_gui_core::project::{Companions, Stamp};
 use ras_gui_core::refusals;
 use ras_gui_core::turns;
 use std::sync::{Arc, OnceLock, Weak};
@@ -24,6 +24,7 @@ impl App {
         };
         Some(Key {
             input: path.clone(),
+            files: plan.stamp.clone(),
             allowed: self.allowed.get(&plan.number).cloned().unwrap_or_default(),
             version: self.version_for(plan),
         })
@@ -70,14 +71,10 @@ impl App {
     /// for whoever waits for an answer.
     pub(super) fn look_at_new_files(&mut self, ctx: &egui::Context) {
         let plans = self.project.iter().flat_map(|p| &p.plans);
-        let inputs: Vec<&Path> = plans
-            .filter_map(|p| match &p.input {
-                Input::Ready { path, .. } => Some(path.as_path()),
-                Input::Missing { .. } => None,
-            })
-            .collect();
-        self.checks.retain(|k, _| inputs.contains(&&*k.input));
-        self.looks.retain(|(k, _), _| inputs.contains(&&*k.input));
+        let now: Vec<Key> = plans.filter_map(|p| self.key_of(p)).collect();
+        let there = |k: &Key| now.iter().any(|n| n.same_files(k));
+        self.checks.retain(|k, _| there(k));
+        self.looks.retain(|(k, _), _| there(k));
         self.look_again_for_agent(ctx);
         self.look_again_before(ctx);
         self.check_selected(ctx);
@@ -108,7 +105,7 @@ impl App {
                 let ask = &ask;
                 let asked = fit.into_iter().map(|s| (s, scope.spawn(move || ask(s))));
                 let asked: Vec<_> = asked.collect();
-                let failed = |_| Err("the check stopped unexpectedly".into());
+                let failed = |_| Err(STOPPED.into());
                 let answers = asked.into_iter();
                 let answers = answers.map(|(s, t)| (s, t.join().unwrap_or_else(failed)));
                 answers.collect()
@@ -149,6 +146,7 @@ impl App {
             input,
             allowed,
             version,
+            ..
         } = key.clone();
         Some(Look::start(ctx, most, move |waiting| {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -183,11 +181,21 @@ impl App {
         all.or_else(|| self.looks.get(&(key.clone(), solver))?.job.ready())
     }
 
+    /// Keeps the latest the engine said of a plan and a solver, in place of what it said before.
+    pub(super) fn keep(&mut self, key: Key, solver: Solver, answer: Result<Assessment, String>) {
+        if let Some(Job::Ready(all)) = self.checks.get_mut(&key).map(|look| &mut look.job) {
+            for (_, a) in all.iter_mut().filter(|(s, _)| *s == solver) {
+                a.clone_from(&answer);
+            }
+        }
+        self.looks.insert((key, solver), Look::done(answer));
+    }
+
     /// Has the engine look at the ticked plans with the chosen solver, so that the list says which of
     /// them it can run. Runs that were asked for have looks of their own, which go first.
     pub(super) fn look_at_ticked(&mut self, ctx: &egui::Context) {
         for look in self.looks.values_mut() {
-            look.job.poll();
+            look.job.poll_or(|| Err(STOPPED.into()));
         }
         let solver = self.solver;
         let mut wanted: Vec<Key> = Vec::new();
@@ -609,11 +617,22 @@ impl<T: Send + 'static> Look<T> {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct Key {
     pub(super) input: PathBuf,
+    /// How they were when the project was read. Others at the same place are asked about anew.
+    pub(super) files: Stamp,
     /// The unqualified features allowed for it.
     pub(super) allowed: OptIn,
     /// The HEC-RAS version to run it as.
     pub(super) version: Option<Version>,
 }
+
+impl Key {
+    pub(super) fn same_files(&self, other: &Self) -> bool {
+        (&self.input, &self.files) == (&other.input, &other.files)
+    }
+}
+
+/// What is said when a look at a plan broke down.
+pub(super) const STOPPED: &str = "the check stopped unexpectedly";
 
 /// Each solver's answer about an input.
 pub(super) type Answers = Vec<(Solver, Result<Assessment, String>)>;

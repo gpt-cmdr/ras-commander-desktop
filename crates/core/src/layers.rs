@@ -502,18 +502,24 @@ fn points(name: &str, columns: Vec<(String, Column)>, xy: &[f64]) -> Layer {
 }
 
 /// Every other family of lines, regions and points in the geometry.
-fn families(s: &ReadOnlyHdfSession, out: &mut Layers) -> Result<(), String> {
+fn families(
+    s: &ReadOnlyHdfSession,
+    out: &mut Layers,
+    go_on: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
     let groups = s.group_members("Geometry").map_err(|e| e.to_string())?;
     for group in groups.groups {
         let Some(label) = family(&group) else {
             continue;
         };
+        go_on()?;
         match group_layer(s, &group, label) {
             Ok(Some(layer)) => out.layers.push(layer),
             Ok(None) => {}
             Err(e) => out.notes.push(format!("{label}: {e}")),
         }
     }
+    go_on()?;
     let cells = "Geometry/2D Flow Areas/Cell Points";
     if let Ok(a) = s.read_numeric_bounded(cells, None, VALUE_BYTES) {
         let xy = floats(&a)?;
@@ -559,8 +565,10 @@ pub fn read_while(path: &Path, wanted: &dyn Fn() -> bool) -> Result<Layers, Stri
     out.results = cells.results;
     out.layers.push(cells.layer());
     go_on()?;
-    if let Err(e) = families(&s, &mut out) {
-        out.notes.push(format!("geometry: {e}"));
+    match families(&s, &mut out, &go_on) {
+        Err(e) if e == GIVEN_UP => return Err(e),
+        Err(e) => out.notes.push(format!("geometry: {e}")),
+        Ok(()) => {}
     }
     if let Ok(attributes) = s.typed_group_attributes("Geometry") {
         for a in attributes {
@@ -569,9 +577,11 @@ pub fn read_while(path: &Path, wanted: &dyn Fn() -> bool) -> Result<Layers, Stri
             }
         }
     }
+    go_on()?;
     if let Err(e) = one_d(&s, &mut out) {
         out.notes.push(format!("1D geometry: {e}"));
     }
+    go_on()?;
     if let Err(e) = boundaries(&s, &mut out) {
         out.notes.push(format!("boundary condition lines: {e}"));
     }
@@ -604,8 +614,13 @@ mod tests {
         let asked = std::cell::Cell::new(0);
         let count = || asked.set(asked.get() + 1);
         read_while(&file, &|| (count(), true).1).unwrap();
+        // At the start, for the area, after it, before its lines, for each other family and the
+        // points, and before the 1D geometry and the boundaries.
         let all = asked.replace(0);
-        assert!(all > 2, "asked {all} times");
+        assert_eq!(
+            all, 8,
+            "a part is read without asking, or there is a new one"
+        );
         for most in 0..all {
             let read = read_while(&file, &|| (count(), asked.get() <= most).1);
             assert_eq!(read.err().as_deref(), Some(GIVEN_UP));

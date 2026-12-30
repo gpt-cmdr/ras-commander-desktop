@@ -6,7 +6,7 @@ use crate::legend::Legend;
 use crate::tree::Files;
 use egui_kittest::{Harness, kittest::Queryable};
 use ras_gui_core::layers::Layers;
-use ras_gui_core::mapper::Mapper;
+use ras_gui_core::mapper::{self, Mapper};
 use rustgis_engine::data::raster::{self, ColorHint, Crs, GeoTransform, geotiff};
 use std::time::Instant;
 
@@ -134,6 +134,27 @@ fn showing(map: &Map) -> Vec<&str> {
     let rows = map.rows.iter().zip(tree::showing(&map.rows));
     let rows = rows.filter(|(r, on)| *on && r.draws());
     rows.map(|(r, _)| r.name.as_str()).collect()
+}
+
+#[test]
+fn what_nobody_waits_for_is_not_made_ready_for_the_map() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/data");
+    let file = data.join("mesh-2d-no-xs.hdf");
+    let asked = std::cell::Cell::new(0);
+    let most = std::cell::Cell::new(usize::MAX);
+    let read = || {
+        asked.set(0);
+        let wanted = || (asked.set(asked.get() + 1), asked.get() <= most.get()).1;
+        map::read(&file, None, wish("", "ft"), &wanted).err()
+    };
+    assert_eq!(read(), None);
+    let all = asked.get();
+    assert!(all > 2, "the file was read without asking");
+    for n in [0, 1, all - 1] {
+        most.set(n);
+        assert_eq!(read().as_deref(), Some(layers::GIVEN_UP));
+        assert_eq!(asked.get(), n + 1);
+    }
 }
 
 #[test]

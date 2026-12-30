@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 /// Writes an earlier run of a plan, whose input was written at `read`, and returns its results.
-fn earlier(prj: &Path, plan: &str, name: &str, status: &str, read: u64) -> PathBuf {
+pub(super) fn earlier(prj: &Path, plan: &str, name: &str, status: &str, read: u64) -> PathBuf {
     let dir = prj.parent().unwrap();
     let folder = dir.join("fast-unsteady-runs").join(name);
     std::fs::create_dir_all(&folder).unwrap();
@@ -32,7 +32,7 @@ fn earlier(prj: &Path, plan: &str, name: &str, status: &str, read: u64) -> PathB
 }
 
 /// When a plan's input was written.
-fn input_of(prj: &Path, plan: &str) -> u64 {
+pub(super) fn input_of(prj: &Path, plan: &str) -> u64 {
     engine::written_ms(&prj.with_file_name(format!("M.{plan}.tmp.hdf"))).unwrap()
 }
 
@@ -58,7 +58,7 @@ fn reading(app: &App) -> &Path {
     &app.map_job.as_ref().unwrap().0
 }
 
-fn choose(h: &mut Harness<'static, App>, plan: usize) {
+pub(super) fn choose(h: &mut Harness<'static, App>, plan: usize) {
     let ctx = h.ctx.clone();
     h.state_mut().select(plan, &ctx);
 }
@@ -432,23 +432,28 @@ fn the_list_says_what_the_engine_said_and_nothing_before_that() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-#[test]
-fn of_many_ticked_plans_a_few_are_looked_at_at_once() {
-    let _window = one_window();
-    let (prj, engine) = small_project("many-looks");
+/// The small project with more prepared plans than may be looked at at once, and how many more.
+pub(super) fn many_plans(name: &str) -> (PathBuf, Engine, usize) {
+    let (prj, engine) = small_project(name);
     let dir = prj.parent().unwrap().to_owned();
     let mut listed = std::fs::read_to_string(&prj).unwrap();
     let plan = std::fs::read_to_string(dir.join("M.p02")).unwrap();
-    let more: Vec<String> = (11..15 + turns::LOOKS.at_once)
-        .map(|n| n.to_string())
-        .collect();
-    for n in &more {
+    let more = 4 + turns::LOOKS.at_once;
+    for n in (11..11 + more).map(|n| n.to_string()) {
         listed += &format!("Plan File=p{n}\n");
         std::fs::write(dir.join(format!("M.p{n}")), &plan).unwrap();
-        std::fs::write(dir.join(format!("M.b{n}")), prepared::boundary(n)).unwrap();
-        does(&dir, n, "ok");
+        std::fs::write(dir.join(format!("M.b{n}")), prepared::boundary(&n)).unwrap();
+        does(&dir, &n, "ok");
     }
     std::fs::write(&prj, listed).unwrap();
+    (prj, engine, more)
+}
+
+#[test]
+fn of_many_ticked_plans_a_few_are_looked_at_at_once() {
+    let _window = one_window();
+    let (prj, engine, more) = many_plans("many-looks");
+    let dir = prj.parent().unwrap().to_owned();
     let line = &turns::LOOKS;
     let count = Arc::new(AtomicUsize::new(line.at_once));
     let held = (0..line.at_once).map(|_| line.turn(false, &Arc::downgrade(&count)).unwrap());
@@ -468,7 +473,7 @@ fn of_many_ticked_plans_a_few_are_looked_at_at_once() {
     drop(held);
     // One after the other all get their turn. The selected plan has a look of its own.
     let known = |a: &App| a.looks.values().filter(|l| l.job.ready().is_some()).count();
-    wait(&mut h, "all looks", |a| known(a) == 2 + more.len());
+    wait(&mut h, "all looks", |a| known(a) == 2 + more);
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
