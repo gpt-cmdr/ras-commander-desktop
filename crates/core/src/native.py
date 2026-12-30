@@ -83,3 +83,6 @@ for plan in plans:
     except Exception as e:
         error = f"{type(e).__name__}: {e}"
     say(ended=plan, error=error)
+    # The caller first takes away what this plan wrote. The next one can write into the same files.
+    if not sys.stdin.readline():
+        break

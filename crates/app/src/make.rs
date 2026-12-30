@@ -24,7 +24,7 @@ pub(super) struct Make {
     pub release: Option<String>,
     pub refresh: Option<Job<Result<Project, String>>>,
     /// Whether more was made since the project began to be read again.
-    more: bool,
+    pub more: bool,
     /// Whether to prepare plans too that no solver of the engine can run.
     pub all_the_same: bool,
 }
@@ -386,9 +386,9 @@ impl App {
                 None => button,
             };
             let button = button.on_hover_text(
-                "HEC-RAS works on a temporary copy beside the project's folder. What it makes is \
-                 kept with this program's runs. The project's own files and the results in them are \
-                 not changed.",
+                "HEC-RAS works on a temporary copy beside the project's folder. The results, and \
+                 the DSS and restart files it writes with them, are kept with this program's runs. \
+                 The project's own files and the results in them are not changed.",
             );
             const RUST: &str = "with the Rust pre-compute program";
             match (&tools.precompute, &hec_ras) {
