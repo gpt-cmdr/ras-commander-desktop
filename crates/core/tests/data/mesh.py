@@ -33,3 +33,27 @@ with h5py.File(sys.argv[1], "w", libver="earliest") as h:
     highest.attrs["Units"] = np.array([b"ft", b"days"], "S16")
     highest.attrs["Location"] = text("Cells")
     h[f"{SUMMARY}/Cross Sections/Maximum Water Surface"] = np.array([[8, 7.5], [1, 1]], "f4")
+
+# Variants for 2D-only results and damaged cross-section geometry.
+from pathlib import Path
+import shutil
+
+source = Path(sys.argv[1])
+for name in ("mesh-2d-placeholder.hdf", "mesh-2d-no-xs.hdf", "mesh-broken-xs.hdf", "mesh-mismatched-xs.hdf"):
+    target = source.with_name(name)
+    shutil.copyfile(source, target)
+    with h5py.File(target, "r+") as h:
+        h.create_group("Results/Unsteady/Summary")
+        if name != "mesh-mismatched-xs.hdf":
+            del h["Geometry/Cross Sections"]
+        else:
+            del h[f"{SUMMARY}/Cross Sections/Maximum Water Surface"]
+            h[f"{SUMMARY}/Cross Sections/Maximum Water Surface"] = np.array([[8], [1]], "f4")
+        if name == "mesh-2d-placeholder.hdf":
+            del h[f"{SUMMARY}/Cross Sections/Maximum Water Surface"]
+            result = h.create_dataset(f"{SUMMARY}/Cross Sections/Maximum Water Surface", data=np.array([[1.5523725, 1.5423752], [100, 100], [1, 1]], "f4"))
+            result.attrs["Variables"] = np.array([[b"Max WSEL", b"Feet"], [b"Flow at Max WSEL", b"cfs"], [b"Time at Max WSEL", b"Days"]], "S32")
+        if name == "mesh-2d-no-xs.hdf":
+            del h[f"{SUMMARY}/Cross Sections"]
+        elif name == "mesh-broken-xs.hdf":
+            h.create_group("Geometry/Cross Sections")

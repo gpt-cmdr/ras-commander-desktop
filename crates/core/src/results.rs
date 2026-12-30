@@ -111,15 +111,32 @@ pub(crate) fn cell_max_wse(s: &ReadOnlyHdfSession, area: &str) -> Result<Vec<f64
 /// (river reach station, maximum water surface) of every cross section, in stored order; empty
 /// without 1D results.
 pub(crate) fn xs_max_wse(s: &ReadOnlyHdfSession) -> Result<Vec<(String, f64)>, String> {
+    Ok(xs_max_wse_with_omitted(s)?.0)
+}
+
+fn xs_max_wse_with_omitted(s: &ReadOnlyHdfSession) -> Result<(Vec<(String, f64)>, usize), String> {
     let inventory = s
         .one_d_summary_inventory(META_BYTES)
         .map_err(|e| e.to_string())?;
-    if !inventory
+    let Some(variable) = inventory
         .variables
         .iter()
-        .any(|v| v.family == XS && v.name == MAX_WSE)
+        .find(|v| v.family == XS && v.name == MAX_WSE)
+    else {
+        return Ok((Vec::new(), 0));
+    };
+    let geometry = s.group_members("Geometry").map_err(|e| e.to_string())?;
+    if !geometry
+        .groups
+        .iter()
+        .chain(&geometry.datasets)
+        .any(|name| name == XS)
     {
-        return Ok(Vec::new());
+        let count = *variable
+            .shape
+            .last()
+            .ok_or("cross section results have no dimensions")? as usize;
+        return Ok((Vec::new(), count));
     }
     let sections = s.cross_sections(META_BYTES).map_err(|e| e.to_string())?;
     let values = s
@@ -133,12 +150,15 @@ pub(crate) fn xs_max_wse(s: &ReadOnlyHdfSession) -> Result<Vec<(String, f64)>, S
             values.len()
         ));
     }
-    Ok(sections
-        .sections
-        .iter()
-        .zip(values)
-        .map(|(x, v)| (format!("{} {} {}", x.river, x.reach, x.station), v))
-        .collect())
+    Ok((
+        sections
+            .sections
+            .iter()
+            .zip(values)
+            .map(|(x, v)| (format!("{} {} {}", x.river, x.reach, x.station), v))
+            .collect(),
+        0,
+    ))
 }
 
 fn peak(name: &str, values: impl Iterator<Item = (String, f64)>) -> Peak {
@@ -199,9 +219,15 @@ pub fn summary(path: &Path) -> Result<Summary, String> {
             Err(e) => out.notes.push(format!("2D flow area {area}: {e}")),
         }
     }
-    match xs_max_wse(&s) {
-        Ok(v) if v.is_empty() => {}
-        Ok(v) => out.peaks.push(peak(XS, v.into_iter())),
+    match xs_max_wse_with_omitted(&s) {
+        Ok((v, omitted)) => {
+            if omitted > 0 {
+                out.notes.push(format!("{omitted} cross sections have results but are missing from the geometry and are left out"));
+            }
+            if !v.is_empty() {
+                out.peaks.push(peak(XS, v.into_iter()));
+            }
+        }
         Err(e) => out.notes.push(format!("cross sections: {e}")),
     }
     Ok(out)
@@ -383,6 +409,39 @@ mod tests {
         let named = against(b"1000\0", b"1100\0").unwrap_err();
         assert!(named.contains("cross sections"), "{named}");
         std::fs::remove_file(&other).unwrap();
+    }
+
+    #[test]
+    fn two_dimensional_results_ignore_placeholder_cross_sections() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let placeholder = data.join("mesh-2d-placeholder.hdf");
+        let no_xs = data.join("mesh-2d-no-xs.hdf");
+        for other in [&placeholder, &no_xs] {
+            let rows = compare(&placeholder, other).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].name, "Area");
+        }
+        let result = summary(&placeholder).unwrap();
+        assert_eq!(result.peaks.len(), 1);
+        assert_eq!(
+            result.notes,
+            ["2 cross sections have results but are missing from the geometry and are left out"]
+        );
+        let broken = data.join("mesh-broken-xs.hdf");
+        assert!(compare(&broken, &broken).is_err());
+        assert!(
+            summary(&broken)
+                .unwrap()
+                .notes
+                .iter()
+                .any(|n| n.contains("cross sections:"))
+        );
+        let mismatch = data.join("mesh-mismatched-xs.hdf");
+        assert!(
+            compare(&mismatch, &mismatch)
+                .unwrap_err()
+                .contains("2 cross sections but 1")
+        );
     }
 
     #[test]
