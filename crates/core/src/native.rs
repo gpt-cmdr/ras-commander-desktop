@@ -82,31 +82,17 @@ impl Tools {
         let releases = installed(roots.map(|p| PathBuf::from(p).join("HEC").join("HEC-RAS")));
         // Known without waiting for any Python to answer.
         let precompute = precompute();
-        // Every check runs at once, so one that hangs holds nothing else up.
-        let candidates = python_candidates();
-        let (python, chosen_python_problem) = std::thread::scope(|scope| {
-            let chosen_check = chosen.map(|p| {
-                let p = p.to_owned();
-                scope.spawn(move || check_python_within(&p, limit))
-            });
-            let checks: Vec<_> = candidates
-                .iter()
-                .map(|p| {
-                    let p = p.clone();
-                    scope.spawn(move || check_python_within(&p, limit))
-                })
-                .collect();
-            let chosen = chosen_check.map(|h| {
-                let verdict = h.join().unwrap_or(PythonCheck::NoAnswer);
-                (chosen.unwrap(), verdict)
-            });
-            let candidates: Vec<_> = candidates
-                .into_iter()
-                .zip(checks)
-                .map(|(p, h)| (p, h.join().unwrap_or(PythonCheck::NoAnswer)))
-                .collect();
-            resolve_from(chosen, candidates)
-        });
+        // Every check runs at once and ends by itself, so one that hangs holds up only those after it.
+        let check = |p: PathBuf| {
+            let same = p.clone();
+            let asked = std::thread::spawn(move || check_python_within(&same, limit));
+            (p, move || asked.join().unwrap_or(PythonCheck::NoAnswer))
+        };
+        let chosen = chosen.map(|p| check(p.to_owned()));
+        let candidates: Vec<_> = python_candidates().into_iter().map(check).collect();
+        let chosen = chosen.map(|(p, answer)| (p, answer()));
+        let candidates = candidates.into_iter().map(|(p, answer)| (p, answer()));
+        let (python, chosen_python_problem) = resolve_from(chosen, candidates);
         Self {
             releases,
             python,
@@ -198,6 +184,7 @@ enum PythonCheck {
     Has,
     NoRas,
     NotPython,
+    NotThere,
     NoAnswer,
 }
 
@@ -219,6 +206,10 @@ fn is_python_program(p: &Path) -> bool {
 fn check_python_within(p: &Path, limit: Duration) -> PythonCheck {
     if !is_python_program(p) {
         return PythonCheck::NotPython;
+    }
+    // Without a folder it is one that Windows looks for itself.
+    if p.has_root() && !p.is_file() {
+        return PythonCheck::NotThere;
     }
     let mut c = quiet(p);
     // Without a Python, the `python` of the Python install manager would install one now.
@@ -275,22 +266,22 @@ fn wait_and_judge(child: &mut Child, limit: Duration) -> PythonCheck {
 /// The Python to use: a chosen one first, then the search. A chosen one that cannot be used
 /// falls back to the search and says why in one sentence.
 fn resolve_from(
-    chosen: Option<(&Path, PythonCheck)>,
-    candidates: Vec<(PathBuf, PythonCheck)>,
+    chosen: Option<(PathBuf, PythonCheck)>,
+    candidates: impl IntoIterator<Item = (PathBuf, PythonCheck)>,
 ) -> (Option<PathBuf>, Option<String>) {
     let auto = |skip: Option<&Path>| {
-        candidates
-            .iter()
-            .find(|(p, v)| *v == PythonCheck::Has && Some(p.as_path()) != skip)
-            .map(|(p, _)| p.clone())
+        let mut candidates = candidates.into_iter();
+        let found = candidates.find(|(p, v)| *v == PythonCheck::Has && Some(p.as_path()) != skip);
+        found.map(|(p, _)| p)
     };
     match chosen {
         None => (auto(None), None),
-        Some((path, PythonCheck::Has)) => (Some(path.to_owned()), None),
+        Some((path, PythonCheck::Has)) => (Some(path), None),
         Some((path, verdict)) => {
-            let found = auto(Some(path));
+            let found = auto(Some(&path));
             let why = match verdict {
                 PythonCheck::NotPython => "is not a Python program",
+                PythonCheck::NotThere => "is not there",
                 PythonCheck::NoAnswer => "did not answer",
                 _ => "has no RAS Commander",
             };
@@ -973,31 +964,31 @@ mod tests {
         let other = dir.0.join("python-other.exe");
         let candidates = vec![(other.clone(), NoRas), (good.clone(), Has)];
         // The chosen one wins, even though the search would find another.
-        let (found, problem) = resolve_from(Some((&chosen, Has)), candidates.clone());
+        let (found, problem) = resolve_from(Some((chosen.clone(), Has)), candidates.clone());
         assert_eq!(found, Some(chosen.clone()));
         assert_eq!(problem, None);
         // One without RAS Commander falls back, and says so in one sentence.
-        let (found, problem) = resolve_from(Some((&chosen, NoRas)), candidates.clone());
+        let (found, problem) = resolve_from(Some((chosen.clone(), NoRas)), candidates.clone());
         assert_eq!(found, Some(good.clone()));
         let problem = problem.expect("a problem");
         assert!(problem.contains("has no RAS Commander"), "{problem}");
         assert!(problem.contains("automatically"), "{problem}");
         assert_eq!(problem.matches('.').count(), 1, "{problem}");
         // One that did not answer is never said to lack RAS Commander.
-        let (found, problem) = resolve_from(Some((&chosen, NoAnswer)), candidates.clone());
+        let (found, problem) = resolve_from(Some((chosen.clone(), NoAnswer)), candidates.clone());
         assert_eq!(found, Some(good.clone()));
         let problem = problem.expect("a problem");
         assert!(problem.contains("did not answer"), "{problem}");
         assert!(!problem.contains("has no RAS Commander"), "{problem}");
         // A file that is not a Python program says that instead.
         let ras = dir.0.join("Ras.exe");
-        let (found, problem) = resolve_from(Some((&ras, NotPython)), candidates.clone());
+        let (found, problem) = resolve_from(Some((ras.clone(), NotPython)), candidates.clone());
         assert_eq!(found, Some(good.clone()));
         let problem = problem.expect("a problem");
         assert!(problem.contains("not a Python program"), "{problem}");
         // No other one found: the sentence says so.
         let none = vec![(other.clone(), NoRas)];
-        let (found, problem) = resolve_from(Some((&chosen, NoAnswer)), none);
+        let (found, problem) = resolve_from(Some((chosen.clone(), NoAnswer)), none);
         assert_eq!(found, None);
         let problem = problem.expect("a problem");
         assert!(problem.contains("no other"), "{problem}");
@@ -1014,6 +1005,10 @@ mod tests {
         assert_eq!(
             check_python_within(&dir.0.join("Ras.exe"), Duration::from_secs(5)),
             PythonCheck::NotPython
+        );
+        assert_eq!(
+            check_python_within(&dir.0.join("python.exe"), Duration::from_secs(5)),
+            PythonCheck::NotThere
         );
         assert!(is_python_program(&dir.0.join("Python.EXE")));
         assert!(is_python_program(&dir.0.join("python3.12")));
