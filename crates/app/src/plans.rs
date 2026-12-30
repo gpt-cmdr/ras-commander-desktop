@@ -780,6 +780,15 @@ impl App {
                     self.made(ui, &p);
                 }
                 missing_inputs(ui, &p);
+                if let Input::Ready {
+                    passed_over: Some(why),
+                    path,
+                    ..
+                } = &p.input
+                {
+                    let used = path.file_name().unwrap_or_default().to_string_lossy();
+                    ui.colored_label(warn(ui), format!("{why}. {used} is used instead."));
+                }
                 if let Input::Ready { newer_sources, .. } = &p.input
                     && !newer_sources.is_empty()
                 {

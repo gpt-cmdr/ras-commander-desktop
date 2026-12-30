@@ -378,13 +378,19 @@ impl App {
             .plans
             .iter()
             .map(|p| {
-                let (input, missing) = match &p.input {
-                    Input::Ready { path, .. } => (Some(path), None),
-                    Input::Missing { reason, .. } => (None, Some(reason)),
+                let (input, missing, passed_over, edited) = match &p.input {
+                    Input::Ready {
+                        path,
+                        passed_over,
+                        newer_sources,
+                        ..
+                    } => (Some(path), None, passed_over.as_ref(), &newer_sources[..]),
+                    Input::Missing { reason, .. } => (None, Some(reason), None, &[][..]),
                 };
                 json!({"plan": p.number, "title": p.title, "flow": p.flow_kind,
                        "current": p.current, "window": p.window, "authored_in_hec_ras": p.authored_in, "input": input,
-                       "no_input_because": missing, "hec_ras_results": p.native_results,
+                       "no_input_because": missing, "newer_input_not_used_because": passed_over,
+                       "edited_since_input": edited, "hec_ras_results": p.native_results,
                        "hec_ras_also_wrote": p.also_written,
                        "hec_ras_wrote_but_not_kept": p.not_kept,
                        "cannot_run_even_if_prepared": self.early(p).map(|e| json!({
