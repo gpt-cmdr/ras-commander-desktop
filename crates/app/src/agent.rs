@@ -7,7 +7,7 @@ use super::checks::refusal_list;
 use super::{App, Key, bad, good, warn};
 use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
-use ras_gui_core::engine::{Assessment, OptIn, Record, Solver, Status, Version};
+use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
 use ras_gui_core::project::Input;
 use ras_gui_core::refusals;
@@ -30,6 +30,7 @@ pub(super) struct Ask {
     pub plan: String,
     pub solver: Solver,
     pub threads: usize,
+    pub follow_ras: bool,
     pub key: Key,
 }
 
@@ -103,11 +104,9 @@ fn permission(names: &[String]) -> OptIn {
     }
 }
 
-fn refused(a: &Assessment) -> Vec<String> {
-    a.blocking
-        .iter()
-        .map(|f| format!("{}: {}", f.key, f.detail))
-        .collect()
+fn refused(features: &[Feature]) -> Vec<String> {
+    let text = |f: &Feature| format!("{}: {}", f.key, f.detail);
+    features.iter().map(text).collect()
 }
 
 fn run_json(r: &Record) -> Value {
@@ -126,6 +125,9 @@ fn run_json(r: &Record) -> Value {
         "solver_that_ran": r.solver(),
         "solver_asked_for": r.asked(),
         "solved_as_hec_ras": r.solved_as().map(Version::release),
+        "followed_hec_ras_exactly": r.follows_ras(),
+        "steps_taken_again": r.steps_redone(),
+        "steps_kept_unconverged": r.steps_not_converged(),
         "compute_seconds": r.compute_seconds(),
         "wall_seconds": r.wall_seconds,
         "accuracy_tier": r.accuracy_tier(),
@@ -199,7 +201,7 @@ impl App {
         }
     }
 
-    fn perform(&mut self, command: Command, ctx: &egui::Context) -> Answer {
+    pub(super) fn perform(&mut self, command: Command, ctx: &egui::Context) -> Answer {
         if self.project.is_none() || self.opening.is_some() {
             return Err("no project is open in the window".into());
         }
@@ -278,8 +280,22 @@ impl App {
                 solver.flag()
             ));
         }
+        if run.follow_hec_ras_exactly == Some(true) && !self.can_follow(plan) {
+            return Err(
+                "follow_hec_ras_exactly is for plans with 2D areas, on an engine from 0.7".into(),
+            );
+        }
+        let follow_ras = run.follow_hec_ras_exactly.unwrap_or(self.follow_ras);
+        let follow_ras = follow_ras && self.can_follow(plan);
+        let useless = self.early(plan).map(|e| refused(&e.refusals).join("; "));
         let plan = plan.number.clone();
-        let input = self.input().ok_or("this plan has no input file")?;
+        let input = self.input().ok_or_else(|| match useless {
+            Some(why) => format!(
+                "this plan is not prepared, and no solver of the engine could run it if it were: \
+                 {why}. HEC-RAS can."
+            ),
+            None => "this plan has no input file".into(),
+        })?;
         let key = Key {
             input,
             allowed: permission(&run.allow_unqualified),
@@ -295,7 +311,7 @@ impl App {
                 } else {
                     format!(" It would run with allow_unqualified {needs:?}.")
                 };
-                let why = refused(a).join("; ");
+                let why = refused(&a.blocking).join("; ");
                 return Err(format!("the engine refuses this plan: {why}.{hint}"));
             }
         }
@@ -304,6 +320,7 @@ impl App {
             plan,
             solver,
             threads: run.threads.unwrap_or(self.threads),
+            follow_ras,
             key,
         });
         Ok(json!({"state": "awaiting_approval", "solver": solver.flag()}).into())
@@ -354,7 +371,8 @@ impl App {
                 };
                 json!({"plan": p.number, "title": p.title, "flow": p.flow_kind,
                        "current": p.current, "window": p.window, "authored_in_hec_ras": p.authored_in, "input": input,
-                       "no_input_because": missing, "hec_ras_results": p.native_results})
+                       "no_input_because": missing, "hec_ras_results": p.native_results,
+                       "cannot_run_even_if_prepared": self.early(p).map(|e| refused(&e.refusals))})
             })
             .collect();
         let key = self.key();
@@ -366,7 +384,7 @@ impl App {
                 Ok(a) => json!({
                     "solver": solver.flag(),
                     "can_run": a.supported,
-                    "refuses": refused(a),
+                    "refuses": refused(&a.blocking),
                     "cleared_by_same_permission":
                         a.cleared_too.iter().map(|f| &f.key).collect::<Vec<_>>(),
                     "needs": a.opt_in.as_ref().map(permission_names),
@@ -401,6 +419,7 @@ impl App {
             "allowed_unqualified": key.as_ref().map(|k| permission_names(&k.allowed)),
             "solvers": solvers,
             "selected_solver": self.solver.flag(),
+            "follow_hec_ras_exactly": self.follow_ras,
             "solved_as_hec_ras": key.as_ref().and_then(|k| k.version).map(Version::release),
             "runs": self.runs.iter().take(20).map(|r| json!({
                 "run": r.folder.file_name().unwrap_or_default().to_string_lossy(),
@@ -491,6 +510,10 @@ impl App {
             if let Some(version) = ask.key.version {
                 ui.label(format!("Solved as HEC-RAS {}", version.release()));
             }
+            if ask.follow_ras {
+                ui.label(super::plans::FOLLOW)
+                    .on_hover_text(super::plans::FOLLOW_HINT);
+            }
             if !ask.key.allowed.is_empty() {
                 let what = refusals::in_words(&ask.key.allowed.keys);
                 ui.colored_label(
@@ -535,7 +558,8 @@ impl App {
             self.agent.record("run".into(), &no);
         } else if allow && let Some(ask) = self.agent.ask.take() {
             let request = self.plan_index(Some(&ask.plan)).ok();
-            let request = request.and_then(|i| self.request(i, ask.solver, ask.threads, &ask.key));
+            let request = request
+                .and_then(|i| self.request(i, ask.solver, ask.threads, ask.follow_ras, &ask.key));
             let started = match request {
                 Some(request) => {
                     self.enqueue([request], ctx);

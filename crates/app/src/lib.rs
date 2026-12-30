@@ -4,6 +4,7 @@
 mod agent;
 mod before;
 mod checks;
+mod early;
 mod layer_panel;
 mod legend;
 pub mod make;
@@ -135,6 +136,8 @@ pub struct App {
     layer_panel: bool,
     below: Option<Tab>,
     checks: HashMap<Key, Look<Answers>>,
+    /// What stops plans that are not prepared.
+    early: early::EarlyLooks,
     /// Unqualified features the user has allowed, by plan number, until the project is reopened.
     allowed: HashMap<String, OptIn>,
     solver: Solver,
@@ -144,6 +147,8 @@ pub struct App {
     before: Option<before::Before>,
     /// The HEC-RAS version to run plans as. `None` is each plan's own, or the nearest to it.
     version: Option<Version>,
+    /// Whether runs keep time steps that do not converge, as HEC-RAS does.
+    follow_ras: bool,
     threads: usize,
     /// How many plans may run at the same time.
     at_once: usize,
@@ -195,11 +200,13 @@ impl App {
             layer_panel: true,
             below: None,
             checks: HashMap::new(),
+            early: early::EarlyLooks::default(),
             allowed: HashMap::new(),
             solver: Solver::default(),
             hec_ras: false,
             before: None,
             version: None,
+            follow_ras: false,
             threads: 1,
             at_once: plans::default_at_once(),
             ticked: HashSet::new(),
@@ -278,6 +285,7 @@ impl App {
                 self.project = Some(p);
                 self.fit_solver();
                 self.checks.clear();
+                self.forget_early();
                 self.allowed.clear();
                 self.agent.ask = None;
                 self.before = None;
@@ -405,6 +413,7 @@ impl App {
         }
         self.answer_agent(ctx);
         self.answer_map();
+        self.poll_early(ctx);
         self.poll_before(ctx);
         self.poll_runs(ctx);
         self.poll_make(ctx);
@@ -732,6 +741,7 @@ impl App {
             self.about = None;
             self.before = None;
             self.checks.clear();
+            self.forget_early();
             self.check_selected(ctx);
         }
     }
@@ -826,6 +836,8 @@ fn path_label(ui: &mut Ui, path: &Path) {
         .on_hover_text(path.display().to_string());
 }
 
+#[cfg(test)]
+mod early_tests;
 #[cfg(test)]
 mod map_tests;
 #[cfg(test)]

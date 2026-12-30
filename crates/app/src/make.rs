@@ -25,6 +25,8 @@ pub(super) struct Make {
     pub refresh: Option<Job<Result<Project, String>>>,
     /// Whether more was made since the project began to be read again.
     more: bool,
+    /// Whether to prepare plans too that no solver of the engine can run.
+    all_the_same: bool,
 }
 
 impl Make {
@@ -365,10 +367,13 @@ impl App {
             );
             ui.colored_label(warn(ui), text);
         }
+        let useless = self.early_box(ui, p, ctx);
         ui.horizontal_wrapped(|ui| {
             let idle = self.opening.is_none();
             let idle = idle && self.make.stage(&p.number).is_none();
-            let button = if !missing.is_empty() {
+            let button = if useless {
+                egui::Button::new("Prepare it anyway")
+            } else if !missing.is_empty() {
                 egui::Button::new("Try it anyway")
             } else if lacks_files(p) {
                 primary("Create them")
@@ -439,10 +444,41 @@ impl App {
         if lacking.len() < 2 {
             return;
         }
+        let looking = lacking.iter().any(|p| self.early_waits(p));
+        let (useless, mut lacking): (Vec<&PlanRow>, Vec<&PlanRow>) =
+            lacking.iter().partition(|p| self.early(p).is_some());
+        if !useless.is_empty() {
+            let numbers: Vec<&str> = useless.iter().map(|p| p.number.as_str()).collect();
+            let text = match numbers.as_slice() {
+                [one] => format!("No solver of the engine can run {one}. Select it to see why."),
+                _ => format!(
+                    "No solver of the engine can run {} of the plans that are not prepared. Select \
+                     one to see why.",
+                    numbers.len()
+                ),
+            };
+            ui.colored_label(warn(ui), text)
+                .on_hover_text(numbers.join(", "));
+            let text = match useless.len() {
+                1 => "Prepare it all the same".into(),
+                n => format!("Prepare those {n} all the same"),
+            };
+            ui.checkbox(&mut self.make.all_the_same, text);
+            if self.make.all_the_same {
+                lacking.extend(useless);
+            }
+        }
+        if lacking.is_empty() {
+            return;
+        }
         let Some(problem) = self.tools(ctx).map(|t| t.problem(Task::Prepare)) else {
             return;
         };
-        let text = format!("Create the files of {} plans", lacking.len());
+        let text = match lacking.len() {
+            1 => "Create the files of 1 plan".into(),
+            n => format!("Create the files of {n} plans"),
+        };
+        let problem = problem.or(looking.then(|| "The engine is looking at the plans".into()));
         let idle = self.opening.is_none();
         let button = ui.add_enabled(idle && problem.is_none(), egui::Button::new(text));
         let button = button.on_hover_text(

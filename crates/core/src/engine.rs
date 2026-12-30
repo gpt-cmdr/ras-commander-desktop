@@ -110,6 +110,23 @@ impl Engine {
         Err(failure_text(&report, &stderr, code))
     }
 
+    /// What no solver runs of a plan that is not prepared yet, from its text file and geometry. Takes a
+    /// moment where the preparation can take hours. Writes nothing.
+    pub fn early_check(&self, plan: &Path, version: Option<Version>) -> Result<Early, String> {
+        let mut args = vec!["early-check".to_owned(), plan.display().to_string()];
+        if let Some(version) = version {
+            args.extend(["--ruleset".to_owned(), version.flag().to_owned()]);
+        }
+        let (code, report, stderr) = self.ask(&args)?;
+        if !matches!(code, Some(0 | 3)) || report["schema"] != "fast-unsteady-early-check/v1" {
+            return Err(failure_text(&report, &stderr, code));
+        }
+        Ok(Early {
+            refusals: refused(&report),
+            geometry_edited_since: report["geometry_edited_since"] == true,
+        })
+    }
+
     /// Asks which of the plan's features the engine supports with these choices. Writes nothing.
     pub fn assess(&self, input: &Path, choice: &Choice) -> Result<Assessment, String> {
         let mut args = vec!["capabilities".to_owned(), input.display().to_string()];
@@ -172,6 +189,7 @@ impl Engine {
             solver,
             version,
             opt_in: description.grants(solver, opt_ins),
+            follow_ras: false,
         };
         self.assess(input, &choice)
     }
@@ -234,6 +252,18 @@ pub struct Description {
     pub progress: bool,
     /// The HEC-RAS versions any plan can be run as. Empty for an engine without `--ruleset`.
     pub versions: Vec<Version>,
+    /// Whether a plan can be looked at before it is prepared ([`Engine::early_check`]).
+    pub early_check: bool,
+    /// Whether `solve` takes `--follow-ras-exactly`. Without it such an engine departs from HEC-RAS
+    /// where a step does not converge.
+    pub follow_ras: bool,
+}
+
+/// Whether an engine is of release 0.7 or later. `describe` does not list the flags of `solve`.
+fn from_0_7(version: &str) -> bool {
+    let mut parts = version.split('.').map(|n| n.parse::<u32>().ok());
+    let release = parts.next().flatten().zip(parts.next().flatten());
+    release.is_some_and(|r| r >= (0, 7))
 }
 
 impl Description {
@@ -265,9 +295,16 @@ impl Description {
             })
             .collect();
         let plugin = &report["gpu_plugin"];
+        let version = report["version"].as_str().unwrap_or_default();
+        let commands = report["commands"].as_array();
         Self {
-            version: report["version"].as_str().unwrap_or_default().into(),
+            version: version.into(),
             solvers,
+            early_check: {
+                let mut commands = commands.into_iter().flatten();
+                commands.any(|c| c["name"] == "early-check")
+            },
+            follow_ras: from_0_7(version),
             gpu_plugin_problem: (plugin["loads"] == false).then(|| {
                 let detail = plugin["detail"].as_str();
                 detail.unwrap_or("the CUDA plugin does not load").into()
@@ -408,7 +445,12 @@ pub struct Choice {
     /// `None` leaves it to the engine, which then runs only plans of the versions it knows.
     pub version: Option<Version>,
     pub opt_in: OptIn,
+    /// Accept a time step that does not converge, as HEC-RAS does. It matters to a run only, not to
+    /// whether the plan can run.
+    pub follow_ras: bool,
 }
+
+const FOLLOW_RAS: &str = "--follow-ras-exactly";
 
 impl Choice {
     fn arguments(&self) -> Vec<String> {
@@ -423,8 +465,21 @@ impl Choice {
         if self.opt_in.ruleset || self.version.is_some() {
             args.push("--allow-unqualified-ruleset".into());
         }
+        if self.follow_ras {
+            args.push(FOLLOW_RAS.into());
+        }
         args
     }
+}
+
+/// What can be said against a plan before HEC-RAS has prepared it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Early {
+    /// What no solver runs, whatever is permitted. That there is nothing does not say that the plan
+    /// can run.
+    pub refusals: Vec<Feature>,
+    /// The geometry was edited after the file that was looked at was written.
+    pub geometry_edited_since: bool,
 }
 
 /// The engine's answer to "can you run this plan?".
@@ -671,6 +726,27 @@ impl Record {
         let at = self.arguments.iter().position(|a| a == "--ruleset")?;
         let name = self.arguments.get(at + 1)?;
         Version::ALL.into_iter().find(|v| v.flag() == name)
+    }
+
+    /// Whether the run was asked to keep the steps that do not converge, as HEC-RAS does.
+    pub fn follows_ras(&self) -> bool {
+        self.arguments.iter().any(|a| a == FOLLOW_RAS)
+    }
+
+    /// How many time steps did not converge and were taken again in smaller pieces. HEC-RAS does not
+    /// do that.
+    pub fn steps_redone(&self) -> u64 {
+        self.steps("steps_redone")
+    }
+
+    /// How many time steps, or pieces of them, were kept although they did not converge.
+    pub fn steps_not_converged(&self) -> u64 {
+        self.steps("steps_not_converged")
+    }
+
+    fn steps(&self, what: &str) -> u64 {
+        let steps = &self.report["engine_report"]["converged_steps"];
+        steps[what].as_u64().unwrap_or(0)
     }
 
     /// Seconds spent computing.

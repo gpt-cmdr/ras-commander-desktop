@@ -41,6 +41,13 @@ pub const COMMANDS: [Spec; 5] = [
                 "solver": {"type": "string", "enum": crate::engine::Solver::ALL.map(|s| s.flag()),
                            "description": "Omit for the one selected in the window."},
                 "threads": {"type": "integer", "minimum": 1, "maximum": MAX_THREADS},
+                "follow_hec_ras_exactly": {
+                    "type": "boolean",
+                    "description": "true to compare with HEC-RAS results: a 2D time step that does \
+                                    not converge is kept, as HEC-RAS keeps it. false takes such a \
+                                    step again in smaller pieces, which HEC-RAS does not do. Omit \
+                                    for what is set in the window."
+                },
                 "allow_unqualified": {
                     "type": "array", "items": {"type": "string"},
                     "description": "Keys project_state lists under needs. They admit features not \
@@ -90,6 +97,7 @@ pub struct StartRun {
     pub plan: Option<String>,
     pub solver: Option<String>,
     pub threads: Option<usize>,
+    pub follow_hec_ras_exactly: Option<bool>,
     pub allow_unqualified: Vec<String>,
 }
 
@@ -170,6 +178,7 @@ mod tests {
             for (key, schema) in (spec.properties)().as_object().unwrap() {
                 let value = match schema["type"].as_str().unwrap() {
                     "integer" => json!(2),
+                    "boolean" => json!(true),
                     "array" => json!(["plan.breach"]),
                     _ => json!("faer"),
                 };

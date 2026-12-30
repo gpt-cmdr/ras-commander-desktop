@@ -12,6 +12,9 @@ another one.
    `can_run`, or `refuses` with what blocks the plan and, when a permission would admit it, `needs`.
    Without `needs`, no permission makes that solver run the plan.
    While `checking` is true, ask again after a second.
+   A plan with `cannot_run_even_if_prepared` is not prepared, and no solver of the engine could run it if
+   it were. Say so and why; do not suggest preparing it for the engine. HEC-RAS can run it. When the field
+   is null, nothing was found against the plan; it can still be refused once it is prepared.
 2. `select_plan` to look at another plan, then `project_state` again.
 3. `start_run` asks the person for approval. It returns at once. Follow `run_status` every few seconds:
    `awaiting_approval`, `declined`, `running`, then `finished`. While `running`, `runs` lists every plan
@@ -23,6 +26,11 @@ another one.
 Choosing a solver: `mkl` and `faer` run 1D and 2D plans. `amg`, `gpu-amg` and `gpu-amg-vram` are
 experimental and run 2D diffusion-wave plans; the last two need an NVIDIA GPU and the CUDA plugin.
 
+`follow_hec_ras_exactly` decides about 2D time steps that do not converge. Pass true when the run is to be
+compared with HEC-RAS: such steps are kept, as HEC-RAS keeps them. Pass false for the engine's own answer:
+they are taken again in smaller pieces. Without it, the switch in the window decides. It is refused for
+plans without 2D areas and for engines before 0.7.
+
 Name the solver from `solver_that_ran`, not the one asked for. 1D finite-difference plans always use the
 engine's own solver, and `gpu-amg` solves small systems on the CPU.
 
@@ -33,5 +41,8 @@ Report honestly:
 - Pass `allow_unqualified` only when the person wants it, and say so with the results: features under
   `unqualified` have not been qualified against HEC-RAS.
 - Name anything under `omitted_outputs`.
+- When `steps_taken_again` is not 0, the results differ from HEC-RAS at those steps by design. Say so before
+  calling a difference an error, and offer a run with `follow_hec_ras_exactly`.
+- When `steps_kept_unconverged` is not 0, say how many: results can be off there.
 
 For many plans, scripting or batch work, use the `fast-unsteady` command line or RAS Commander instead.

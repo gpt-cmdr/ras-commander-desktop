@@ -1082,7 +1082,7 @@ fn a_plan_the_6_6_rules_do_not_cover_is_solved_as_7_0_2() {
     let mut key = app.key_of(&plans[0]).unwrap();
     assert_eq!(key.version, Some(Version::V66));
     key.version = Some(Version::V70);
-    let run = app.request(0, Solver::Faer, 1, &key).unwrap();
+    let run = app.request(0, Solver::Faer, 1, false, &key).unwrap();
     assert_eq!(run.choice.version, Some(Version::V70));
 
     // An engine without the nearest rules uses those it has, but not for a plan they do not cover.
@@ -1400,6 +1400,7 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     let ctx = egui::Context::default();
     h.state_mut().select(4, &ctx);
     h.run_steps(3);
+    super::early_tests::looked(&mut h);
     press(&mut h, "Create the files of 3 plans");
     wait(&mut h, "failure", |a| a.make.failed.contains_key("p05"));
     let why = &h.state().make.failed["p05"];
@@ -1600,6 +1601,7 @@ fn a_run_an_agent_waits_for_is_looked_at_again_when_the_plan_has_new_files() {
         plan: number,
         solver: Solver::Faer,
         threads: 1,
+        follow_ras: false,
         key: h.state().key().unwrap(),
     });
     h.run_steps(2);

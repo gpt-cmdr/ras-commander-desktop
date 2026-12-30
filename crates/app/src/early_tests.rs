@@ -1,0 +1,230 @@
+//! Plans that no solver runs, before they are prepared, and runs that follow HEC-RAS exactly.
+
+use super::tests::*;
+use super::*;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
+use ras_gui_core::commands::{Command, StartRun};
+
+/// Adds a line to the text of a plan, which tells the stand-in engine what to find in it.
+fn tell(dir: &Path, plan: &str, line: &str) {
+    let file = dir.join(format!("M.p{plan}"));
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(file, format!("{text}{line}\n")).unwrap();
+}
+
+/// The window on a project whose plans 04, 05 and 06 are not prepared, with a line for some of them.
+fn unprepared(name: &str, lines: &[(&str, &str)]) -> (Harness<'static, App>, PathBuf) {
+    let (mut app, dir) = with_hec_ras(name);
+    for (plan, line) in lines {
+        tell(&dir, plan, line);
+    }
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    looked(&mut h);
+    (h, dir)
+}
+
+/// Waits until the engine has looked at every plan that is not prepared.
+pub(super) fn looked(h: &mut Harness<'static, App>) {
+    wait(h, "early check", |a| {
+        let plans = &a.project.as_ref().unwrap().plans;
+        a.description().is_some() && !plans.iter().any(|p| a.early_waits(p))
+    });
+}
+
+/// A plan that is not prepared has its offers beside it and on the empty map.
+fn shows(h: &Harness<'static, App>, text: &str) {
+    let found = h.query_all_by_label_contains(text).count();
+    assert!(found > 0, "{text:?} is not shown");
+}
+
+fn select(h: &mut Harness<'static, App>, plan: usize) {
+    let ctx = h.ctx.clone();
+    h.state_mut().select(plan, &ctx);
+    h.run_steps(3);
+}
+
+fn ask(h: &mut Harness<'static, App>, run: StartRun) -> Result<serde_json::Value, String> {
+    let ctx = h.ctx.clone();
+    let answer = h.state_mut().perform(Command::StartRun(run), &ctx);
+    answer.map(|reply| reply.value)
+}
+
+#[test]
+fn a_plan_no_solver_runs_says_so_before_it_is_prepared() {
+    let _window = one_window();
+    let (mut h, dir) = unprepared("early", &[("04", "Fake=never runs")]);
+    select(&mut h, 3);
+    picture(&mut h, "early");
+    shows(&h, "Preparing this plan would not help");
+    shows(&h, "An SA/2D connection has a weir, gate or culvert setup");
+    shows(&h, "The geometry was edited after RAS Mapper");
+    shows(&h, "Prepare it anyway");
+    assert!(h.query_by_label_contains("Run as").is_none());
+    let app = h.state();
+    let plans = app.project.as_ref().unwrap().plans.clone();
+    assert!(app.early(&plans[3]).is_some() && app.early(&plans[4]).is_none());
+
+    // An agent is told why, for the plan and when it asks for a run.
+    let ctx = h.ctx.clone();
+    let state = h.state_mut().perform(Command::ProjectState, &ctx).unwrap();
+    let why = |i: usize| state.value["plans"][i]["cannot_run_even_if_prepared"].clone();
+    assert_eq!(
+        why(3),
+        serde_json::json!(["geometry.same_mesh_connection: Dam: radial gate"])
+    );
+    assert!(why(4).is_null());
+    let refusal = ask(&mut h, StartRun::default()).unwrap_err();
+    assert!(refusal.contains("Dam: radial gate"), "{refusal}");
+
+    // HEC-RAS is offered, and then runs the plan.
+    press(&mut h, "Use HEC-RAS");
+    assert!(h.state().hec_ras);
+    h.run_steps(3);
+    // One nothing was found against is offered as before.
+    select(&mut h, 4);
+    shows(&h, "Create them");
+    assert!(h.query_by_label("Prepare it anyway").is_none());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_plan_another_version_may_run_is_offered_that_version() {
+    let _window = one_window();
+    let (mut h, dir) = unprepared("early-version", &[("04", "Fake=not as 6.6")]);
+    select(&mut h, 3);
+    shows(&h, "No solver of the engine can run this plan as 6.6:");
+    shows(&h, "Nothing was found against running it as 7.0.2.");
+    press(&mut h, "Run as 7.0.2");
+    looked(&mut h);
+    assert_eq!(h.state().version, Some(Version::V70));
+    shows(&h, "Create them");
+    assert!(
+        h.query_by_label_contains("No solver of the engine")
+            .is_none()
+    );
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn plans_no_solver_runs_are_left_out_when_all_are_prepared() {
+    let _window = one_window();
+    let never = "Fake=never runs";
+    let (mut h, dir) = unprepared("early-all", &[("04", never), ("06", never)]);
+    shows(&h, "No solver of the engine can run 2 of the plans");
+    shows(&h, "Create the files of 1 plan");
+    press(&mut h, "Prepare those 2 all the same");
+    shows(&h, "Create the files of 3 plans");
+    press(&mut h, "Prepare those 2 all the same");
+    press(&mut h, "Create the files of 1 plan");
+    wait(&mut h, "files", |a| !a.make.working());
+    // Plan 05 is the one the stand-in for HEC-RAS cannot do. The others were not tried.
+    let failed: Vec<_> = h.state().make.failed.keys().cloned().collect();
+    assert_eq!(failed, ["p05"]);
+    let missing = |n: usize| {
+        let plans = &h.state().project.as_ref().unwrap().plans;
+        matches!(plans[n].input, Input::Missing { .. })
+    };
+    assert!(missing(3) && missing(5));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_engine_without_the_early_check_is_not_asked() {
+    let _window = one_window();
+    let (mut h, dir) = unprepared("early-none", &[("04", "Fake=never runs")]);
+    let Some(Job::Ready(Ok(about))) = &mut h.state_mut().about else {
+        panic!("no description")
+    };
+    (about.early_check, about.follow_ras) = (false, false);
+    h.state_mut().forget_early();
+    select(&mut h, 3);
+    let plan = h.state().plan().unwrap().clone();
+    assert!(!h.state().early_waits(&plan) && h.state().early(&plan).is_none());
+    shows(&h, "Create them");
+    assert!(!h.state().can_follow(&plan));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_run_can_follow_hec_ras_where_steps_do_not_converge() {
+    let _window = one_window();
+    let (prj, engine) = small_project("follow");
+    let dir = prj.parent().unwrap().to_owned();
+    // The first geometry has a 2D area, the second has none.
+    let area = "Geom Title=Before\nStorage Area=Area ,1,1\nStorage Area Is2D=-1\n";
+    std::fs::write(dir.join("M.g01"), area).unwrap();
+    does(&dir, "02", "steps");
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    let run = |h: &mut Harness<'static, App>| {
+        press(h, "Run plan");
+        wait(h, "start", |a| a.before.is_none());
+        wait(h, "run", |a| !a.busy());
+        h.state_mut().error = None;
+        h.state_mut().below = Some(Tab::Runs);
+        h.run_steps(3);
+        h.state().runs[0].clone()
+    };
+    let first = run(&mut h);
+    assert!(!first.follows_ras());
+    assert_eq!((first.steps_redone(), first.steps_not_converged()), (3, 0));
+    shows(&h, "3 time steps did not converge and were taken again");
+
+    press(&mut h, plans::FOLLOW);
+    let second = run(&mut h);
+    assert!(second.follows_ras());
+    assert_eq!(
+        (second.steps_redone(), second.steps_not_converged()),
+        (0, 3)
+    );
+    picture(&mut h, "follow");
+    shows(&h, "3 time steps did not converge and were kept");
+    let named = results_panel::run_name(&second);
+    assert!(named.ends_with(", as HEC-RAS steps)"), "{named}");
+
+    // An agent can set it for its own run, and is told how a run went.
+    let without = StartRun {
+        follow_hec_ras_exactly: Some(false),
+        ..StartRun::default()
+    };
+    ask(&mut h, without).unwrap();
+    assert!(!h.state().agent.ask.as_ref().unwrap().follow_ras);
+    h.state_mut().agent.ask = None;
+    ask(&mut h, StartRun::default()).unwrap();
+    assert!(
+        h.state().agent.ask.as_ref().unwrap().follow_ras,
+        "as the window"
+    );
+    h.run_steps(3);
+    assert_eq!(h.get_all_by_label(plans::FOLLOW).count(), 2, "it is shown");
+    h.state_mut().agent.ask = None;
+    let ctx = h.ctx.clone();
+    let status = Command::RunStatus { run: None };
+    let status = h.state_mut().perform(status, &ctx).unwrap().value;
+    assert_eq!(status["latest"]["followed_hec_ras_exactly"], true);
+    assert_eq!(status["latest"]["steps_kept_unconverged"], 3);
+
+    // The third plan has no 2D area.
+    h.state_mut().ticked.clear();
+    select(&mut h, 2);
+    wait(&mut h, "assessment", checked);
+    assert!(h.query_by_label(plans::FOLLOW).is_none());
+    let third = run(&mut h);
+    assert!(!third.follows_ras());
+    let with = StartRun {
+        follow_hec_ras_exactly: Some(true),
+        ..StartRun::default()
+    };
+    assert!(ask(&mut h, with).unwrap_err().contains("2D areas"));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

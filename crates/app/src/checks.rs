@@ -236,6 +236,12 @@ impl App {
         }
     }
 
+    /// Whether a run of the plan can depart from HEC-RAS where a step does not converge, and be told
+    /// not to. Only the steps of 2D areas are taken again.
+    pub(super) fn can_follow(&self, p: &PlanRow) -> bool {
+        self.description().is_some_and(|d| d.follow_ras) && p.two_d != Some(false)
+    }
+
     pub(super) fn one_solver_only(&self) -> bool {
         let answers = self.key().and_then(|k| self.answers(&k));
         let mut answers = answers.into_iter().flatten();
@@ -249,6 +255,7 @@ impl App {
         plan: usize,
         solver: Solver,
         threads: usize,
+        follow_ras: bool,
         key: &Key,
     ) -> Option<Request> {
         let project = self.project.as_ref()?;
@@ -273,6 +280,7 @@ impl App {
                 solver,
                 version: key.version,
                 opt_in: about.grants(solver, &key.allowed),
+                follow_ras: follow_ras && self.can_follow(row),
             },
             threads,
             progress: about.progress,
@@ -464,7 +472,7 @@ impl App {
     }
 
     /// Offers what can run the selected plan when the chosen solver cannot.
-    fn other_ways(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    pub(super) fn other_ways(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let able = self.able().first().copied();
         let hec_ras = self.tools(ctx).map(|t| t.problem(Task::Compute));
         ui.horizontal_wrapped(|ui| match (able, hec_ras) {
