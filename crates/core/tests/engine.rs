@@ -265,7 +265,9 @@ fn an_engine_without_describe_still_works() {
     let old = req
         .input
         .with_file_name(format!("old{}", std::env::consts::EXE_SUFFIX));
-    std::fs::copy(fake(), &old).unwrap();
+    // Not a copy: a program that another test starts while it is written holds it open for a
+    // moment, and Linux starts no program that is open for writing.
+    std::fs::hard_link(fake(), &old).unwrap();
     req.engine = Engine::new(old);
     let d = req.engine.describe().unwrap();
     assert!(d.version.is_empty() && !d.progress);
