@@ -1,0 +1,209 @@
+{
+  "schema": 1,
+  "pull_request": 19,
+  "reviewed_commit": "a34f741b31b4e3e4bc1c0fd079c7992a714a51e3",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra; both repairs by claude-opus-5-6 (anthropic)"
+  },
+  "reviewers": [
+    {
+      "lane": "data and copies",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "cargo test -p ras-gui-core: 62 and 18 passed",
+        "throw-away tests for each finding, before and after its repair"
+      ],
+      "tried_to_break": [
+        "locks of three kinds on files being kept: results always there",
+        "lines counted alike in both readers, with mixed line ends, blank lines and bytes that are no text",
+        "a plan that fails, one that is stopped and a last one, in three orders"
+      ]
+    },
+    {
+      "lane": "whole change and first use",
+      "family": "meta",
+      "model": "muse-wonder-1.0",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "cargo test -p ras-gui-core: 62 and 18 passed",
+        "a probe with a locked DSS file: the results were lost in round 2 and are kept now"
+      ],
+      "tried_to_break": [
+        "each sentence in the window, the changelog and the pull request against the code"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "whole change and first use",
+      "severity": "blocker",
+      "summary": "DSS and restart files a plan writes are lost with the copy, without a word",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data and copies",
+      "severity": "blocker",
+      "summary": "Sediment and water quality files are not followed",
+      "at": "crates/core/src/native/outside.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data and copies",
+      "severity": "blocker",
+      "summary": "A name that is good text in Windows-1252 and in UTF-8 can lead to the wrong file",
+      "at": "crates/core/src/native/outside.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change and first use",
+      "severity": "major",
+      "summary": "A file that is not there keeps its name outside, so HEC-RAS can make it there",
+      "at": "crates/core/src/native/outside.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change and first use",
+      "severity": "major",
+      "summary": "Files the plan has switched off are copied, and can stop the run",
+      "at": "crates/core/src/sources.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data and copies",
+      "severity": "major",
+      "summary": "Rain from picture files is not copied",
+      "at": "crates/core/src/native/outside.rs",
+      "outcome": "withdrawn",
+      "why": "Pictures can have files beside them that belong to them, so a copy could change what HEC-RAS reads. They are read in place, tried before the start, and the pull request says so. The reviewer agreed."
+    },
+    {
+      "lane": "data and copies",
+      "severity": "major",
+      "summary": "C:name without a folder is taken from the wrong folder",
+      "at": "crates/core/src/native/outside.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data and copies",
+      "severity": "minor",
+      "summary": "A torn copy of a file that another program writes meanwhile",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data and copies",
+      "severity": "minor",
+      "summary": "Quotes, and folders not there yet in capital letters",
+      "at": "crates/core/src/native/outside.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change and first use",
+      "severity": "minor",
+      "summary": "No test for stopping during the copy; messages with \\\\?\\; changelog said more than is done",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change and first use",
+      "severity": "minor",
+      "summary": "Bytes of the progress count a file twice in rare cases",
+      "at": "crates/core/src/native.rs",
+      "outcome": "withdrawn",
+      "why": "Only the look of the last step. The reviewer agreed."
+    },
+    {
+      "lane": "data and copies",
+      "severity": "blocker",
+      "summary": "A side file that is in use, or has a name Windows cannot store, costs the whole result",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data and copies",
+      "severity": "blocker",
+      "summary": "Point rain, gates with a DSS file of their own and files that another line reads count as switched off",
+      "at": "crates/core/src/sources.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data and copies",
+      "severity": "blocker",
+      "summary": "XML with a byte order mark is not followed",
+      "at": "crates/core/src/native/outside.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data and copies",
+      "severity": "major",
+      "summary": "What a failed plan wrote is given to the next; DSS names without their ending are missed; a DSS file that was only opened counts as written",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change and first use",
+      "severity": "major",
+      "summary": "The message about a file in use names neither the file nor what to do",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change and first use",
+      "severity": "minor",
+      "summary": "\"HEC-RAS also wrote\" does not say with which results, and leaves out files that are neither DSS nor restart files",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data and copies",
+      "severity": "minor",
+      "summary": "Observed data after a boundary that is switched off is not copied when it has no switch of its own",
+      "at": "crates/core/src/sources.rs",
+      "outcome": "later",
+      "why": "It is only for plots.",
+      "issue": 25
+    },
+    {
+      "lane": "data and copies",
+      "severity": "minor",
+      "summary": "The plan shows as failed until a reload when the note about files not kept cannot be written",
+      "at": "crates/core/src/native.rs",
+      "outcome": "later",
+      "why": "The results are kept, and the message says where.",
+      "issue": 25
+    },
+    {
+      "lane": "whole change and first use",
+      "severity": "minor",
+      "summary": "A forced end while copying leaves a .part file; the text of Windows in the note",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "later",
+      "why": "No result is wrong or lost.",
+      "issue": 25
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/19.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/tests.rs",
+    "crates/core/examples/fake_engine.rs",
+    "crates/core/src/native.py",
+    "crates/core/src/native.rs",
+    "crates/core/src/native/copy_tests.rs",
+    "crates/core/src/native/extras.rs",
+    "crates/core/src/native/outside.rs",
+    "crates/core/src/project.rs",
+    "crates/core/src/sources.rs",
+    "crates/core/tests/engine.rs"
+  ],
+  "not_checked": "Sediment, quasi-steady and water quality plans in the real HEC-RAS; network folders that disappear during the copy; a full disk while files are kept"
+}
