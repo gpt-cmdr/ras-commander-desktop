@@ -109,7 +109,7 @@ impl Tools {
             python: self.python.clone().ok_or_else(|| {
                 format!(
                     "HEC-RAS is here, but the Python with RAS Commander that runs it is not. Install \
-                     Python and run \"pip install ras-commander\". If it is in a place of its own, \
+                     Python and run {INSTALL}. If it is in a place of its own, \
                      set {PYTHON_ENV} to its python.exe and start this program again"
                 )
             })?,
@@ -188,6 +188,8 @@ enum PythonCheck {
     NoAnswer,
 }
 
+/// RAS Commander needs psutil to run HEC-RAS, and newer versions bring it only with this part.
+const INSTALL: &str = "pip install \"ras-commander[compute]\"";
 const PYTHON_HAS: &str = "RAS_COMMANDER_FOUND";
 const PYTHON_LACKS: &str = "RAS_COMMANDER_MISSING";
 
@@ -218,7 +220,7 @@ fn check_python_within(p: &Path, limit: Duration) -> PythonCheck {
         "-c",
         concat!(
             "import importlib.util as u; ",
-            "print('RAS_COMMANDER_FOUND' if u.find_spec('ras_commander') is not None ",
+            "print('RAS_COMMANDER_FOUND' if u.find_spec('ras_commander') and u.find_spec('psutil') ",
             "else 'RAS_COMMANDER_MISSING')"
         ),
     ]);
@@ -283,7 +285,7 @@ fn resolve_from(
                 PythonCheck::NotPython => "is not a Python program",
                 PythonCheck::NotThere => "is not there",
                 PythonCheck::NoAnswer => "did not answer",
-                _ => "has no RAS Commander",
+                _ => "has no RAS Commander, or not its part for running HEC-RAS",
             };
             let problem = match &found {
                 Some(_) => format!(
@@ -580,6 +582,12 @@ fn follow(
                  nobody sees. If you stop it, your project stays as it is."
             )));
         }
+        if let Some(what) = said["asks"].as_str() {
+            say(Said::Doing(format!(
+                "{now}, but it shows a message that this program can't answer: {what}. Answer it in \
+                 its window, or stop it. Your project stays as it is."
+            )));
+        }
         if said["moving"] == true {
             say(Said::Doing(now.clone()));
         }
@@ -592,16 +600,17 @@ fn follow(
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect();
+            let shown = extras.messages.iter().map(|m| format!("\nIt showed: {m}"));
+            let shown: String = shown.collect();
             let kept = match (said["error"].as_str(), plan) {
                 (Some(e), Some(plan)) => {
-                    let shown = extras.messages.iter().map(|m| format!("\nIt showed: {m}"));
-                    let e = e.to_owned() + &shown.collect::<String>();
-                    Err(with_messages(&e, &extras.copy, plan))
+                    Err(with_messages(&format!("{e}{shown}"), &extras.copy, plan))
                 }
                 (None, Some(plan)) => {
                     let copy = extras.copy.clone();
                     let last = ended == plans.len();
-                    keep(&copy, plan, order, Some((&mut extras, last)))
+                    let kept = keep(&copy, plan, order, Some((&mut extras, last)));
+                    kept.map_err(|e| e + &shown)
                 }
                 (_, None) => Ok(()),
             };
@@ -742,7 +751,7 @@ fn keep(
 
 /// `04` from the plan's `Geom File=g04`.
 fn geometry_number(plan: &Path) -> Option<String> {
-    let bytes = std::fs::read(plan).ok()?;
+    let bytes = outside::whole_lines(std::fs::read(plan).ok()?);
     let text = String::from_utf8_lossy(&bytes);
     let mut lines = text.lines().filter_map(|l| l.split_once('='));
     let (_, name) = lines.find(|(key, _)| key.trim().eq_ignore_ascii_case("geom file"))?;

@@ -394,6 +394,7 @@ impl App {
                        "hec_ras_also_wrote": p.also_written,
                        "hec_ras_wrote_but_not_kept": p.not_kept, "hec_ras_messages": p.messages,
                        "hec_ras_messages_when_prepared": p.input_messages,
+                       "hec_ras_failed_because": self.make.failed.get(&p.number),
                        "cannot_run_even_if_prepared": self.early(p).map(|e| json!({
                            "as_hec_ras": self.version_for(p).map(Version::release),
                            "because": refused(&e.refusals),

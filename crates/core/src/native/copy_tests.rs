@@ -721,17 +721,24 @@ fn what_hec_ras_wrote_is_told_from_what_it_only_opened() {
         ("..\\Shared\\ba?d.dss", "outside-1/file.dss", "file.dss"),
         ("dss", "M.dss", "M.dss"),
         ("New.dss", "New.dss", "New.dss"),
+        // The name of a note that is kept beside the results too.
+        (
+            "Messages of HEC-RAS.txt",
+            "Messages of HEC-RAS.txt",
+            "2-Messages of HEC-RAS.txt",
+        ),
     ] {
         let (model, order, mut extras) = started("ras-gui-wrote", dss);
         let copy = model.dir.0.join("copy");
         computed(&copy);
+        extras.messages = vec!["RAS: x".into()];
         // Opened, so its time is new.
         let own = fs::File::options().write(true).open(copy.join("M.dss"));
         own.unwrap().set_modified(SystemTime::now()).unwrap();
         fs::write(copy.join(wrote), "output").unwrap();
         keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
         let mut dss = kept(&order);
-        dss.retain(|f| f.ends_with(".dss"));
+        dss.retain(|f| f.ends_with(".dss") || f.starts_with("2-"));
         assert_eq!(dss, [name]);
     }
 }
@@ -741,26 +748,32 @@ fn what_hec_ras_wrote_is_told_from_what_it_only_opened() {
 #[test]
 fn hec_ras_gets_the_ends_of_lines_it_can_read() {
     let xml = b"<?xml version=\"1.0\"?>\n<Data/>\n";
-    let texts: [(&str, &[u8]); 5] = [
-        ("M.prj", b"Proj Title=T\nPlan File=p01\n"),
+    let texts: [(&str, &[u8]); 6] = [
+        ("M.prj", b"Proj Title=T\nPlan File=p01\nPlan File=p02\n"),
         (
             "M.p01",
             b"Plan Title=T\r\nGEOM FILE= G01\nFlow File=u01\r\nSediment File=s01\n",
         ),
-        ("M.g01", b"Geom Title=G\n\nRiver Reach=A,B\n"),
+        ("M.g01", b"Geom Title=G\r\r\n\nRiver Reach=A,B\n"),
+        ("M.p02", b"Plan Title=T\rGeom File=g03\r\rFlow File=u01\r"),
         // Not a text, whatever its name says.
         ("M.u01", b"Flow Title=F\n\0\n"),
         ("M.s01", xml),
     ];
     let model = Model::new("ras-gui-lines", &texts);
-    model.copy(&["M.p01"]).unwrap();
+    model.copy(&["M.p01", "M.p02"]).unwrap();
     let copy = |name: &str| fs::read(model.dir.0.join("copy").join(name)).unwrap();
-    assert_eq!(copy("M.prj"), b"Proj Title=T\r\nPlan File=p01\r\n");
+    let project = b"Proj Title=T\r\nPlan File=p01\r\nPlan File=p02\r\n";
+    assert_eq!(copy("M.prj"), project);
     let plan = b"Plan Title=T\r\nGEOM FILE= G01\r\nFlow File=u01\r\nSediment File=s01\r\n";
     assert_eq!(copy("M.p01"), plan);
     assert_eq!(copy("M.g01"), b"Geom Title=G\r\n\r\nRiver Reach=A,B\r\n");
     assert_eq!(copy("M.u01"), b"Flow Title=F\n\0\n");
     assert_eq!(copy("M.s01"), xml);
-    let plan = model.dir.0.join("model/M.p01");
-    assert_eq!(geometry_number(&plan).as_deref(), Some("01"));
+    let plan = b"Plan Title=T\r\nGeom File=g03\r\n\r\nFlow File=u01\r\n";
+    assert_eq!(copy("M.p02"), plan);
+    for (plan, geometry) in [("M.p01", "01"), ("M.p02", "03")] {
+        let plan = model.dir.0.join("model").join(plan);
+        assert_eq!(geometry_number(&plan).as_deref(), Some(geometry));
+    }
 }
