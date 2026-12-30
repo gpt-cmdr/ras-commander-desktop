@@ -115,6 +115,24 @@ mod tests {
     }
 
     #[test]
+    fn earlier_settings_that_cannot_be_read_are_left_as_they_are() {
+        let cut = &OLD[..20];
+        for (text, engine) in [
+            ("", None),
+            (cut, None),
+            (r#"{"engine":"a.exe","later":1}"#, Some("a.exe")),
+        ] {
+            let base = folder("cut", &[("ras-commander-fast-gui", text)]);
+            let s = load_from(Some(base.clone()));
+            assert_eq!(s.engine, engine.map(Into::into), "{text}");
+            s.save().unwrap();
+            let old = base.join("ras-commander-fast-gui").join("settings.json");
+            assert_eq!(std::fs::read_to_string(old).unwrap(), text);
+            std::fs::remove_dir_all(base).unwrap();
+        }
+    }
+
+    #[test]
     fn without_a_settings_folder_the_defaults_are_kept_in_memory() {
         let s = load_from(None);
         assert_eq!((s.engine.clone(), s.file.clone()), (None, None));

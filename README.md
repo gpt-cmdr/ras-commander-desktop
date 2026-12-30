@@ -3,7 +3,7 @@
 By [CLB Engineering](https://clbengineering.com/). Open a HEC-RAS project, inspect its plans, run them
 with HEC-RAS or the [ras-commander-fast-unsteady](https://github.com/gpt-cmdr/ras-commander-fast-unsteady)
 Rust engine, and look at the results on a map. Until December 2026 this was RAS Commander Fast GUI; its
-settings and earlier runs are taken over.
+settings and earlier runs are taken over, and [agent connections](#agents) are set up once more.
 
 > **Experimental. Not for regulatory use.** The engine is not HEC-RAS and is not produced, reviewed
 > or endorsed by the U.S. Army Corps of Engineers Hydrologic Engineering Center. Validate each model
@@ -89,6 +89,11 @@ the program starts. It has five tools: `project_state`, `select_plan`, `start_ru
 - No tool opens another project, changes a file or runs code.
 
 [The skill](skills/ras-commander-desktop/SKILL.md) tells an agent how to use them.
+
+**If you used it as RAS Commander Fast GUI:** the program is now `ras-commander-desktop.exe`, so change
+shortcuts and scripts that start it. In Claude Code, remove the old connection with
+`claude mcp remove ras-commander-fast-gui` and add the new one with **Copy Claude Code command**. An agent
+that has a copy of the skill needs the one from `skills/ras-commander-desktop`. The tools are the same.
 
 HEC-RAS files are never changed. Each run gets a new folder,
 `<project>/fast-unsteady-runs/<plan>-<UTC time>/`, with the results HDF, `run.json` (the request and

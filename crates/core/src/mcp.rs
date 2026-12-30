@@ -277,6 +277,12 @@ mod tests {
         let hello = ask("initialize", json!({"protocolVersion": "2025-06-18"}));
         assert_eq!(hello["id"], 7);
         assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(
+            hello["result"]["serverInfo"]["name"],
+            "ras-commander-desktop"
+        );
+        let instructions = hello["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains("RAS Commander Desktop"));
         let newer = ask("initialize", json!({"protocolVersion": "2999-01-01"}));
         assert_eq!(newer["result"]["protocolVersion"], VERSIONS[0]);
         let tools = ask("tools/list", json!({}));

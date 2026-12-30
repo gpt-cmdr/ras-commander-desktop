@@ -1,6 +1,6 @@
 ---
 name: ras-commander-desktop
-description: Drive an open RAS Commander Desktop window through its MCP tools - check which solvers can run a HEC-RAS plan, ask for a run, follow it and look at the map. Use when the ras-commander-desktop MCP server is connected.
+description: Drive an open RAS Commander Desktop window through its MCP tools - check which solvers can run a HEC-RAS plan, ask for a run, follow it and look at the map. Use when the ras-commander-desktop MCP server is connected, also under its former name ras-commander-fast-gui.
 ---
 
 # Working in an open RAS Commander Desktop window
