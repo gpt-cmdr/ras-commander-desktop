@@ -53,6 +53,8 @@ pub struct Tools {
     pub releases: Vec<Release>,
     /// The Python that has RAS Commander.
     pub python: Option<PathBuf>,
+    /// Why the chosen Python is not the one used, in one sentence.
+    pub chosen_python_problem: Option<String>,
     /// The Rust pre-compute program beside this one.
     pub precompute: Option<PathBuf>,
 }
@@ -66,15 +68,36 @@ pub struct HecRas {
 
 impl Tools {
     pub fn find() -> Self {
+        Self::find_with(None)
+    }
+
+    /// Finds HEC-RAS and the Python that runs it. A chosen Python is tried first.
+    pub fn find_with(chosen: Option<&Path>) -> Self {
+        Self::find_within(chosen, Duration::from_secs(20))
+    }
+
+    fn find_within(chosen: Option<&Path>, limit: Duration) -> Self {
         let roots = ["ProgramFiles(x86)", "ProgramFiles"];
         let roots = roots.iter().filter_map(std::env::var_os);
         let releases = installed(roots.map(|p| PathBuf::from(p).join("HEC").join("HEC-RAS")));
-        // Without HEC-RAS there is nothing for it to run.
-        let python = (!releases.is_empty()).then(python).flatten();
+        // Known without waiting for any Python to answer.
+        let precompute = precompute();
+        // Every check runs at once and ends by itself, so one that hangs holds up only those after it.
+        let check = |p: PathBuf| {
+            let same = p.clone();
+            let asked = std::thread::spawn(move || check_python_within(&same, limit));
+            (p, move || asked.join().unwrap_or(PythonCheck::NoAnswer))
+        };
+        let chosen = chosen.map(|p| check(p.to_owned()));
+        let candidates: Vec<_> = python_candidates().into_iter().map(check).collect();
+        let chosen = chosen.map(|(p, answer)| (p, answer()));
+        let candidates = candidates.into_iter().map(|(p, answer)| (p, answer()));
+        let (python, chosen_python_problem) = resolve_from(chosen, candidates);
         Self {
             releases,
             python,
-            precompute: precompute(),
+            chosen_python_problem,
+            precompute,
         }
     }
 
@@ -134,7 +157,8 @@ fn installed(roots: impl IntoIterator<Item = PathBuf>) -> Vec<Release> {
     all
 }
 
-fn python() -> Option<PathBuf> {
+/// Every Python the automatic search tries, in order.
+fn python_candidates() -> Vec<PathBuf> {
     let named = std::env::var_os(PYTHON_ENV).map(PathBuf::from);
     let usual = ["python", "python3"].map(PathBuf::from);
     // The PATH this program was started with does not know a Python installed since.
@@ -146,19 +170,133 @@ fn python() -> Option<PathBuf> {
     let places = places
         .into_iter()
         .filter_map(|(root, folder)| Some(PathBuf::from(std::env::var_os(root)?).join(folder)));
-    let all = named.into_iter().chain(usual).chain(pythons(places));
-    all.into_iter().find(|p| {
-        let mut c = quiet(p);
-        // Without a Python, the `python` of the Python install manager would install one now.
-        c.env("PYTHON_MANAGER_AUTOMATIC_INSTALL", "false");
-        c.args([
-            "-c",
-            "import importlib.util as u, sys; sys.exit(u.find_spec('ras_commander') is None)",
-        ]);
-        c.current_dir(std::env::temp_dir());
-        c.stdout(Stdio::null()).stderr(Stdio::null());
-        c.status().is_ok_and(|s| s.success())
-    })
+    named
+        .into_iter()
+        .chain(usual)
+        .chain(pythons(places))
+        .collect()
+}
+
+/// What a program said when asked whether it has RAS Commander. Only its printed word is
+/// believed; ending well alone proves nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PythonCheck {
+    Has,
+    NoRas,
+    NotPython,
+    NotThere,
+    NoAnswer,
+}
+
+const PYTHON_HAS: &str = "RAS_COMMANDER_FOUND";
+const PYTHON_LACKS: &str = "RAS_COMMANDER_MISSING";
+
+/// Whether this file is one this program may start as Python: its name begins with `python`,
+/// however it is capitalised, with or without `.exe`.
+fn is_python_program(p: &Path) -> bool {
+    let name = p
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    let stem = name.strip_suffix(".exe").unwrap_or(&name);
+    stem.starts_with("python")
+}
+
+fn check_python_within(p: &Path, limit: Duration) -> PythonCheck {
+    if !is_python_program(p) {
+        return PythonCheck::NotPython;
+    }
+    // Without a folder it is one that Windows looks for itself.
+    if p.has_root() && !p.is_file() {
+        return PythonCheck::NotThere;
+    }
+    let mut c = quiet(p);
+    // Without a Python, the `python` of the Python install manager would install one now.
+    c.env("PYTHON_MANAGER_AUTOMATIC_INSTALL", "false");
+    c.args([
+        "-c",
+        concat!(
+            "import importlib.util as u; ",
+            "print('RAS_COMMANDER_FOUND' if u.find_spec('ras_commander') is not None ",
+            "else 'RAS_COMMANDER_MISSING')"
+        ),
+    ]);
+    c.current_dir(std::env::temp_dir());
+    c.stdout(Stdio::piped()).stderr(Stdio::null());
+    let Ok(mut child) = c.spawn() else {
+        return PythonCheck::NoAnswer;
+    };
+    wait_and_judge(&mut child, limit)
+}
+
+/// Waits for the printed word, and no longer than `limit`: a program that hangs is stopped.
+fn wait_and_judge(child: &mut Child, limit: Duration) -> PythonCheck {
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed() < limit => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return PythonCheck::NoAnswer;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.by_ref().take(4096).read_to_end(&mut out);
+    }
+    let text = String::from_utf8_lossy(&out);
+    let mut verdict = PythonCheck::NoAnswer;
+    for line in text.lines().map(str::trim) {
+        if line == PYTHON_HAS {
+            return PythonCheck::Has;
+        }
+        if line == PYTHON_LACKS {
+            verdict = PythonCheck::NoRas;
+        }
+    }
+    verdict
+}
+
+/// The Python to use: a chosen one first, then the search. A chosen one that cannot be used
+/// falls back to the search and says why in one sentence.
+fn resolve_from(
+    chosen: Option<(PathBuf, PythonCheck)>,
+    candidates: impl IntoIterator<Item = (PathBuf, PythonCheck)>,
+) -> (Option<PathBuf>, Option<String>) {
+    let auto = |skip: Option<&Path>| {
+        let mut candidates = candidates.into_iter();
+        let found = candidates.find(|(p, v)| *v == PythonCheck::Has && Some(p.as_path()) != skip);
+        found.map(|(p, _)| p)
+    };
+    match chosen {
+        None => (auto(None), None),
+        Some((path, PythonCheck::Has)) => (Some(path), None),
+        Some((path, verdict)) => {
+            let found = auto(Some(&path));
+            let why = match verdict {
+                PythonCheck::NotPython => "is not a Python program",
+                PythonCheck::NotThere => "is not there",
+                PythonCheck::NoAnswer => "did not answer",
+                _ => "has no RAS Commander",
+            };
+            let problem = match &found {
+                Some(_) => format!(
+                    "The Python you chose {why}, so the one found automatically is being used."
+                ),
+                None => format!(
+                    "The Python you chose {why}, and no other Python with RAS Commander was \
+                     found."
+                ),
+            };
+            (found, Some(problem))
+        }
+    }
 }
 
 /// Every `python.exe` one folder below these.
@@ -817,6 +955,120 @@ mod tests {
         std::fs::write(&exe, "").unwrap();
         let places = [dir.0.join("absent"), dir.0.clone()];
         assert_eq!(pythons(places.into_iter()).collect::<Vec<_>>(), [exe]);
+    }
+
+    #[test]
+    fn a_chosen_python_is_tried_first_and_a_bad_one_falls_back() {
+        use PythonCheck::{Has, NoAnswer, NoRas, NotPython, NotThere};
+        let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-choice").unwrap();
+        let chosen = dir.0.join("python.exe");
+        let good = dir.0.join("python3.exe");
+        let other = dir.0.join("python-other.exe");
+        let candidates = vec![(other.clone(), NoRas), (good.clone(), Has)];
+        // The chosen one wins, even though the search would find another.
+        let (found, problem) = resolve_from(Some((chosen.clone(), Has)), candidates.clone());
+        assert_eq!(found, Some(chosen.clone()));
+        assert_eq!(problem, None);
+        // One without RAS Commander falls back, and says so in one sentence.
+        let (found, problem) = resolve_from(Some((chosen.clone(), NoRas)), candidates.clone());
+        assert_eq!(found, Some(good.clone()));
+        let problem = problem.expect("a problem");
+        assert!(problem.contains("has no RAS Commander"), "{problem}");
+        assert!(problem.contains("automatically"), "{problem}");
+        assert_eq!(problem.matches('.').count(), 1, "{problem}");
+        // One that did not answer is never said to lack RAS Commander.
+        let (found, problem) = resolve_from(Some((chosen.clone(), NoAnswer)), candidates.clone());
+        assert_eq!(found, Some(good.clone()));
+        let problem = problem.expect("a problem");
+        assert!(problem.contains("did not answer"), "{problem}");
+        assert!(!problem.contains("has no RAS Commander"), "{problem}");
+        // A file that is not a Python program says that instead.
+        let ras = dir.0.join("Ras.exe");
+        let (found, problem) = resolve_from(Some((ras.clone(), NotPython)), candidates.clone());
+        assert_eq!(found, Some(good.clone()));
+        let problem = problem.expect("a problem");
+        assert!(problem.contains("not a Python program"), "{problem}");
+        // One that is gone is called that, until the search finds it again.
+        let (_, problem) = resolve_from(Some((chosen.clone(), NotThere)), candidates.clone());
+        let problem = problem.expect("a problem");
+        assert!(problem.contains("you chose is not there"), "{problem}");
+        // No other one found: the sentence says so.
+        let none = vec![(other.clone(), NoRas)];
+        let (found, problem) = resolve_from(Some((chosen.clone(), NoAnswer)), none);
+        assert_eq!(found, None);
+        let problem = problem.expect("a problem");
+        assert!(problem.contains("no other"), "{problem}");
+        // No choice: the first of the search that has it.
+        let (found, problem) = resolve_from(None, candidates);
+        assert_eq!(found, Some(good));
+        assert_eq!(problem, None);
+    }
+
+    #[test]
+    fn only_a_python_name_is_started_and_only_its_word_is_believed() {
+        let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-check").unwrap();
+        // A name that is not Python is never started, whatever it would say.
+        assert_eq!(
+            check_python_within(&dir.0.join("Ras.exe"), Duration::from_secs(5)),
+            PythonCheck::NotPython
+        );
+        assert_eq!(
+            check_python_within(&dir.0.join("python.exe"), Duration::from_secs(5)),
+            PythonCheck::NotThere
+        );
+        assert!(is_python_program(&dir.0.join("Python.EXE")));
+        assert!(is_python_program(&dir.0.join("python3.12")));
+        assert!(!is_python_program(&dir.0.join("Ras.exe")));
+        assert!(!is_python_program(&dir.0.join("mypython.exe")));
+        // A program that only ends well, without the word, is not believed.
+        let source = if cfg!(windows) {
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                .join("System32")
+                .join("cmd.exe")
+        } else {
+            PathBuf::from("/usr/bin/true")
+        };
+        let fake = dir.0.join(if cfg!(windows) {
+            "python.exe"
+        } else {
+            "python"
+        });
+        std::fs::copy(&source, &fake).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(
+            check_python_within(&fake, Duration::from_secs(10)),
+            PythonCheck::NoAnswer
+        );
+    }
+
+    #[test]
+    fn a_python_that_hangs_is_stopped_after_the_limit() {
+        let mut child = if cfg!(windows) {
+            quiet(Path::new("ping"))
+                .args(["-n", "30", "127.0.0.1"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        } else {
+            quiet(Path::new("sleep"))
+                .arg("30")
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let start = Instant::now();
+        assert_eq!(
+            wait_and_judge(&mut child, Duration::from_millis(300)),
+            PythonCheck::NoAnswer
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "it was not stopped"
+        );
     }
 
     #[test]

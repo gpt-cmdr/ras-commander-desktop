@@ -47,8 +47,14 @@ impl Make {
         })
     }
 
-    /// Has HEC-RAS and Python looked for again when something was missing.
+    /// Has the engine, HEC-RAS and Python looked for again, also when nothing was missing.
     pub fn look_again(&mut self) {
+        self.tools = None;
+    }
+
+    /// Has HEC-RAS and Python looked for again when something was missing, as when a project
+    /// is opened.
+    pub fn look_again_if_missing(&mut self) {
         let lacks = |t: &Tools| t.problem(Task::Compute).is_some();
         self.tools.take_if(|t| t.ready().is_some_and(lacks));
     }
@@ -68,8 +74,10 @@ pub(super) fn lacks_files(p: &PlanRow) -> bool {
 
 impl App {
     pub(super) fn tools(&mut self, ctx: &egui::Context) -> Option<&Tools> {
+        let chosen = self.settings.python.clone();
         let tools = &mut self.make.tools;
-        let job = tools.get_or_insert_with(|| Job::start(ctx, Tools::find));
+        let job = tools
+            .get_or_insert_with(|| Job::start(ctx, move || Tools::find_with(chosen.as_deref())));
         job.poll();
         job.ready()
     }

@@ -71,6 +71,29 @@ fn primary(label: &str) -> egui::Button<'static> {
 /// Engine log lines kept in the window; the whole log is in the run's folder.
 const LOG_LINES: usize = 2000;
 
+/// What the user is told when the window cannot be made at all, with what to try.
+pub fn startup_message(error: &str) -> String {
+    format!(
+        "The window could not be opened, so the program cannot start.\n\n\
+         Try these:\n\
+         - Update the graphics driver.\n\
+         - If you are connected by Remote Desktop, go to the computer itself and start the \
+         program there.\n\
+         - Set WGPU_BACKEND=gl and start the program again.\n\n\
+         Details: {error}"
+    )
+}
+
+/// A file chooser that is open beside the window, and what it chooses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    Project,
+    Engine,
+    MklDir,
+    GpuPlugin,
+    Python,
+}
+
 /// Work on its own thread, whose answer is taken by the frame after it is ready.
 enum Job<T> {
     Working(Receiver<T>),
@@ -93,6 +116,22 @@ impl<T: Send + 'static> Job<T> {
             && let Ok(v) = rx.try_recv()
         {
             *self = Self::Ready(v);
+        }
+    }
+
+    /// Polls, and says whether the worker ended without answering.
+    fn poll_gone(&mut self) -> bool {
+        if let Self::Working(rx) = self {
+            match rx.try_recv() {
+                Ok(v) => {
+                    *self = Self::Ready(v);
+                    false
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => true,
+            }
+        } else {
+            false
         }
     }
 
@@ -175,6 +214,14 @@ pub struct App {
     crs: String,
     /// The projection file the user is choosing.
     projection: Option<Job<Option<Result<String, String>>>>,
+    /// What the projection choice was asked for: the file being read and the text then typed.
+    projection_stamp: Option<(Option<PathBuf>, String)>,
+    /// A file the user is choosing, beside the window.
+    pick: Option<(Pick, Job<Option<PathBuf>>)>,
+    /// Whether Engine files was shown last frame, so closing it can drop its choice.
+    engine_files_shown: bool,
+    /// Why the saved choices could not be read, shown once.
+    settings_notice: Option<String>,
     error: Option<String>,
     /// The part of `error` that a map which loads clears.
     map_error: Option<String>,
@@ -184,6 +231,7 @@ pub struct App {
 
 impl App {
     pub fn new(settings: Settings) -> Self {
+        let settings_notice = settings.notice.clone();
         let mut map = Map::default();
         map.streets = !settings.no_street_map;
         let log = settings.file.as_ref();
@@ -225,6 +273,10 @@ impl App {
             hold_maps: false,
             crs: String::new(),
             projection: None,
+            projection_stamp: None,
+            pick: None,
+            engine_files_shown: false,
+            settings_notice,
             error: None,
             map_error: None,
             confirm_close: false,
@@ -234,6 +286,10 @@ impl App {
 
     /// Reads a project in the background: on a network folder that can take seconds.
     pub fn open_project(&mut self, path: &Path, ctx: &egui::Context) {
+        // Opening a project another way drops a project choice that is still open.
+        if matches!(self.pick, Some((Pick::Project, _))) {
+            self.pick = None;
+        }
         let file = path.to_path_buf();
         let job = Job::start(ctx, move || {
             let project = Project::open(&file)?;
@@ -281,7 +337,7 @@ impl App {
                     self.make.release = None;
                     self.make.all_the_same = false;
                 }
-                self.make.look_again();
+                self.make.look_again_if_missing();
                 self.settings.last_project = Some(p.path.clone());
                 self.project = Some(p);
                 self.fit_solver();
@@ -296,6 +352,7 @@ impl App {
                 if !same {
                     self.crs.clear();
                     self.projection = None;
+                    self.projection_stamp = None;
                     let unit = self.project.as_ref().map(Project::length_unit);
                     self.error = self.map.forget(unit == Some("m")).err();
                 }
@@ -354,6 +411,8 @@ impl App {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_projection(ctx);
+        self.poll_pick(ctx);
         if let Some((_, job)) = &mut self.opening {
             job.poll();
         }
@@ -559,23 +618,6 @@ impl App {
         }
     }
 
-    /// Whether a file the engine needs is missing or does not load. They come with the program,
-    /// so otherwise there is nothing to set.
-    fn engine_problem(&self) -> bool {
-        let answers = self.key().and_then(|k| self.answers(&k));
-        // A build without GPU solvers needs no plugin.
-        let plugin = self.description().is_some_and(|d| {
-            d.gpu_plugin_problem.is_some() && d.solver(Solver::GpuAmg).in_build == Some(true)
-        });
-        self.engine.is_none()
-            || plugin
-            || matches!(self.about.as_ref().and_then(Job::ready), Some(Err(_)))
-            || answers.is_some_and(|a| {
-                a.iter()
-                    .any(|(_, r)| r.as_ref().is_err_and(|e| e.contains("mkl_rt")))
-            })
-    }
-
     fn close_question(&mut self, ctx: &egui::Context) {
         egui::Modal::new(egui::Id::unique("close")).show(ctx, |ui| {
             ui.label(if self.make.working() {
@@ -598,13 +640,146 @@ impl App {
         });
     }
 
-    fn pick_project(&mut self, ctx: &egui::Context) {
-        let mut dialog = rfd::FileDialog::new().add_filter("HEC-RAS project", &["prj"]);
-        if let Some(dir) = self.settings.last_project.as_ref().and_then(|p| p.parent()) {
-            dialog = dialog.set_directory(dir);
+    /// Takes the answer of the projection chooser, every frame wherever the user is. It
+    /// counts only for the results and the typed text it was asked with.
+    fn poll_projection(&mut self, ctx: &egui::Context) {
+        if let Some(job) = &mut self.projection
+            && job.poll_gone()
+        {
+            self.projection = None;
+            self.projection_stamp = None;
+            self.error = Some("The file window could not be opened, so nothing was chosen.".into());
+            return;
         }
-        if let Some(path) = dialog.pick_file() {
-            self.open_project(&path, ctx);
+        let Some(Job::Ready(answer)) = self.projection.take_if(|j| matches!(j, Job::Ready(_)))
+        else {
+            return;
+        };
+        let stamp = self.projection_stamp.take();
+        let Some(answer) = answer else { return };
+        let current = self
+            .map_job
+            .as_ref()
+            .map(|(path, _)| path)
+            .or(self.map.shown.as_ref())
+            .cloned();
+        let still = match &stamp {
+            None => true,
+            Some((file, text)) => *file == current && *text == self.crs,
+        };
+        if !still {
+            return;
+        }
+        match answer {
+            Ok(text) => {
+                self.crs = text;
+                self.load_map(current.unwrap_or_default(), ctx);
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Opens a file chooser beside the window, so the window keeps being drawn. Only one
+    /// chooser of the program is open at a time.
+    fn start_pick(&mut self, what: Pick, ctx: &egui::Context) {
+        if self.pick.is_some() || self.projection.is_some() {
+            return;
+        }
+        let last_dir = self
+            .settings
+            .last_project
+            .as_ref()
+            .and_then(|p| p.parent().map(Path::to_owned));
+        let job = Job::start(ctx, move || {
+            let mut dialog = rfd::FileDialog::new();
+            match what {
+                Pick::Project => {
+                    dialog = dialog.add_filter("HEC-RAS project", &["prj"]);
+                    if let Some(dir) = &last_dir {
+                        dialog = dialog.set_directory(dir);
+                    }
+                }
+                Pick::Python => {
+                    // Endings only: `python*.exe` would show no file at all.
+                    dialog = dialog.add_filter("Programs", &["exe"]);
+                }
+                _ => {}
+            }
+            match what {
+                Pick::MklDir => dialog.pick_folder(),
+                _ => dialog.pick_file(),
+            }
+        });
+        self.pick = Some((what, job));
+    }
+
+    /// Takes the answer of a finished chooser. It changes only what it was asked for, and
+    /// only what its button could change now.
+    fn poll_pick(&mut self, ctx: &egui::Context) {
+        if let Some((_, job)) = &mut self.pick
+            && job.poll_gone()
+        {
+            self.pick = None;
+            self.error = Some("The file window could not be opened, so nothing was chosen.".into());
+            return;
+        }
+        let Some((what, Job::Ready(path))) = self.pick.take_if(|(_, j)| matches!(j, Job::Ready(_)))
+        else {
+            return;
+        };
+        let Some(path) = path else { return };
+        // A question on screen, or work that has started, keeps its say.
+        let working = self.busy() || self.opening.is_some() || self.make.working();
+        let blocked = working
+            || self.offer_is_shown()
+            || self.agent.ask.is_some()
+            || self.confirm_close
+            || self.before.is_some();
+        let tell = || {
+            Some(
+                "That file was not taken, because other work is going. Choose it again \
+                 when the work has finished."
+                    .to_string(),
+            )
+        };
+        match what {
+            Pick::Project => {
+                if blocked {
+                    if working {
+                        self.error = tell();
+                    }
+                    return;
+                }
+                self.open_project(&path, ctx);
+            }
+            Pick::Engine | Pick::MklDir | Pick::GpuPlugin | Pick::Python => {
+                // The window it was asked from is gone: its choice goes with it.
+                if !self.engine_files {
+                    return;
+                }
+                if blocked {
+                    if working {
+                        self.error = tell();
+                    }
+                    return;
+                }
+                match what {
+                    Pick::Engine => self.settings.engine = Some(path),
+                    Pick::MklDir => self.settings.mkl_dir = Some(path),
+                    Pick::GpuPlugin => self.settings.gpu_plugin = Some(path),
+                    _ => self.settings.python = Some(path),
+                }
+                if what == Pick::Python {
+                    self.make.look_again();
+                }
+                self.engine = find_engine(&self.settings);
+                self.save_settings();
+                self.about = None;
+                self.before = None;
+                self.checks.clear();
+                self.forget_early();
+                self.check_selected(ctx);
+            }
         }
     }
 
@@ -613,10 +788,13 @@ impl App {
             // A run belongs to the open project.
             let idle = !self.busy() && !self.make.working() && self.opening.is_none();
             if ui
-                .add_enabled(idle, egui::Button::new("Open project…"))
+                .add_enabled(
+                    idle && self.pick.is_none() && self.projection.is_none(),
+                    egui::Button::new("Open project…"),
+                )
                 .clicked()
             {
-                self.pick_project(ctx);
+                self.start_pick(Pick::Project, ctx);
             }
             let open = self.project.as_ref().map(|p| p.path.clone());
             if let Some(path) = open
@@ -640,7 +818,7 @@ impl App {
                     ui.colored_label(bad(ui), "fast-unsteady engine not found");
                 }
             }
-            if self.engine_problem() && ui.button("Engine files…").clicked() {
+            if ui.button("Engine files…").clicked() {
                 self.engine_files = !self.engine_files;
             }
             ui.separator();
@@ -668,6 +846,16 @@ impl App {
                 path_label(ui, path);
             });
         }
+        let mut notice_dismissed = false;
+        if let Some(notice) = self.settings_notice.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(warn(ui), &notice);
+                notice_dismissed = ui.small_button("Dismiss").clicked();
+            });
+        }
+        if notice_dismissed {
+            self.settings_notice = None;
+        }
         let mut dismissed = false;
         if let Some(e) = &self.error {
             ui.horizontal_wrapped(|ui| {
@@ -683,34 +871,70 @@ impl App {
     fn engine_window(&mut self, ctx: &egui::Context) {
         let mut open = self.engine_files;
         let mut changed = false;
+        let mut python_changed = false;
+        let mut pick_wanted: Option<Pick> = None;
+        let mut look_again = false;
+        // What the search found for Python, before the window borrows the settings.
+        let tools = if open { self.tools(ctx).cloned() } else { None };
+        let python_found = tools.as_ref().and_then(|t| t.python.clone());
+        let python_problem = tools.as_ref().and_then(|t| t.chosen_python_problem.clone());
         egui::Window::new("Engine files")
             .open(&mut open)
             .default_width(640.0)
             .show(ctx, |ui| {
                 // A run in progress keeps the files it started with.
-                let idle = !self.busy() && self.opening.is_none();
+                let idle = !self.busy() && !self.make.working() && self.opening.is_none();
+                let can_pick = idle && self.pick.is_none() && self.projection.is_none();
                 let found = self.engine.as_ref().map(|e| e.exe.clone());
                 let set = &mut self.settings;
-                changed |= file_row(
-                    ui,
-                    idle,
-                    "Engine",
-                    &mut set.engine,
-                    found.as_deref(),
-                    || rfd::FileDialog::new().pick_file(),
-                );
+                let (row_changed, row_pick) =
+                    file_row(ui, can_pick, "Engine", &mut set.engine, found.as_deref());
+                changed |= row_changed;
+                if row_pick {
+                    pick_wanted = Some(Pick::Engine);
+                }
                 ui.small("The fast-unsteady program.");
-                changed |= file_row(ui, idle, "oneMKL folder", &mut set.mkl_dir, None, || {
-                    rfd::FileDialog::new().pick_folder()
-                });
+                let (row_changed, row_pick) =
+                    file_row(ui, can_pick, "oneMKL folder", &mut set.mkl_dir, None);
+                changed |= row_changed;
+                if row_pick {
+                    pick_wanted = Some(Pick::MklDir);
+                }
                 ui.small("Holds mkl_rt.3.dll. Needed by a oneMKL build unless PATH has it.");
-                changed |= file_row(ui, idle, "CUDA plugin", &mut set.gpu_plugin, None, || {
-                    rfd::FileDialog::new().pick_file()
-                });
+                let (row_changed, row_pick) =
+                    file_row(ui, can_pick, "CUDA plugin", &mut set.gpu_plugin, None);
+                changed |= row_changed;
+                if row_pick {
+                    pick_wanted = Some(Pick::GpuPlugin);
+                }
                 ui.small(
                     "fast_unsteady_gpu_agmg, for the GPU solvers. Needed unless it is beside the \
                      engine.",
                 );
+                let (row_changed, row_pick) = file_row(
+                    ui,
+                    can_pick,
+                    "Python",
+                    &mut set.python,
+                    python_found.as_deref(),
+                );
+                changed |= row_changed;
+                python_changed |= row_changed;
+                if row_pick {
+                    pick_wanted = Some(Pick::Python);
+                }
+                ui.small("The Python with RAS Commander that runs HEC-RAS.");
+                if let Some(problem) = &python_problem {
+                    ui.colored_label(warn(ui), problem);
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(can_pick, egui::Button::new("Look again"))
+                    .clicked()
+                {
+                    look_again = true;
+                }
+                ui.small("Searches for the engine, HEC-RAS and Python again.");
                 ui.separator();
                 match self.about.as_ref().and_then(Job::ready) {
                     None => {}
@@ -736,7 +960,36 @@ impl App {
                 }
             });
         self.engine_files = open;
+        // Closing this window drops a choice that was asked from it.
+        if self.engine_files_shown
+            && !open
+            && matches!(
+                self.pick,
+                Some((
+                    Pick::Engine | Pick::MklDir | Pick::GpuPlugin | Pick::Python,
+                    _
+                ))
+            )
+        {
+            self.pick = None;
+        }
+        self.engine_files_shown = open;
+        if let Some(what) = pick_wanted {
+            self.start_pick(what, ctx);
+        }
+        if look_again {
+            self.engine = find_engine(&self.settings);
+            self.make.look_again();
+            self.about = None;
+            self.before = None;
+            self.checks.clear();
+            self.forget_early();
+            self.check_selected(ctx);
+        }
         if changed {
+            if python_changed {
+                self.make.look_again();
+            }
             self.engine = find_engine(&self.settings);
             self.save_settings();
             self.about = None;
@@ -753,8 +1006,14 @@ impl App {
             ui.heading(RichText::new("Open a HEC-RAS project").size(24.0));
             ui.label("Inspect its plans and run them with the fast-unsteady engine.");
             ui.add_space(12.0);
-            if ui.add(primary("Choose a .prj file…")).clicked() {
-                self.pick_project(ctx);
+            if ui
+                .add_enabled(
+                    self.pick.is_none() && self.projection.is_none() && self.opening.is_none(),
+                    primary("Choose a .prj file…"),
+                )
+                .clicked()
+            {
+                self.start_pick(Pick::Project, ctx);
             }
             ui.label("or drop its folder or .prj file here");
             let last = self.settings.last_project.clone();
@@ -778,24 +1037,23 @@ fn find_engine(settings: &Settings) -> Option<Engine> {
 }
 
 /// One file the engine needs: where it is, and buttons to choose it or go back to searching.
-/// Returns whether it changed.
+/// Returns whether it changed here, and whether a chooser is wanted beside the window.
 fn file_row(
     ui: &mut Ui,
     enabled: bool,
     name: &str,
     value: &mut Option<PathBuf>,
     found: Option<&Path>,
-    pick: impl FnOnce() -> Option<PathBuf>,
-) -> bool {
+) -> (bool, bool) {
     let before = value.clone();
+    let mut pick = false;
     ui.horizontal(|ui| {
         ui.strong(name);
         if ui
             .add_enabled(enabled, egui::Button::new("Choose…"))
             .clicked()
-            && let Some(path) = pick()
         {
-            *value = Some(path);
+            pick = true;
         }
         if value.is_some()
             && ui
@@ -816,7 +1074,7 @@ fn file_row(
             }
         }
     });
-    *value != before
+    (*value != before, pick)
 }
 
 /// Identify a result by run folder as well as file name. Hover for the full path.

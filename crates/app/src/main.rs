@@ -34,7 +34,7 @@ fn main() -> eframe::Result {
     {
         setup.instance_descriptor.backends = Backends::DX12 | Backends::GL;
     }
-    eframe::run_native(
+    let started = eframe::run_native(
         "ras-commander-desktop",
         options,
         Box::new(move |cc| {
@@ -49,5 +49,15 @@ fn main() -> eframe::Result {
             }
             Ok(Box::new(Window(app)))
         }),
-    )
+    );
+    if let Err(e) = &started {
+        // There is no window and no console to say this in, so Windows shows it.
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("RAS Commander Desktop")
+            .set_description(ras_commander_desktop::startup_message(&e.to_string()))
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+    }
+    started
 }
