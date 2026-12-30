@@ -20,8 +20,8 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # The name of a job and its compiler flags choose the libraries it finds built already, so both
-  # are the same as in checks.yml. A trial leaves none of its own there.
+  # `core:` and `window:` themselves, the system and the CARGO_ settings above choose the libraries a
+  # job finds built already, so they are the same as in checks.yml. A trial leaves none of its own.
   core:
     name: core
     runs-on: windows-latest
@@ -52,7 +52,7 @@ jobs:
       - run: cargo build --locked -p ras-gui-core --example fake_engine
       - run: cargo test --locked --no-fail-fast -p ras-commander-desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: ${{ !cancelled() }}
         with:
           name: pictures
           path: pictures
