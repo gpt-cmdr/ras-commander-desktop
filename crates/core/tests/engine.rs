@@ -380,7 +380,8 @@ fn only_a_run_is_told_to_follow_hec_ras() {
     assert_eq!((r.steps_redone(), r.steps_not_converged()), (0, 3));
 }
 
-/// Both plans name a DSS file outside the project for their output, and the second goes on with it.
+/// The plans name a DSS file outside the project for their output, and each goes on with it. The one
+/// between fails after it wrote, and what it leaves is not given to the next.
 #[test]
 fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
     let req = request("extras", "ok");
@@ -394,11 +395,11 @@ fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
     let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
     write(
         "M.prj",
-        "Proj Title=T\nGeom File=g02\nPlan File=p03\nPlan File=p04\n",
+        "Proj Title=T\nGeom File=g02\nPlan File=p03\nPlan File=p05\nPlan File=p04\n",
     );
     write("M.g02", "Geom Title=G\n");
     write("M.dss", "not touched");
-    let plans = ["03", "04"].map(|n| {
+    let plans = ["03", "05", "04"].map(|n| {
         let name = format!("M.p{n}");
         let dss = "DSS File=..\\Shared\\Results.dss";
         write(
@@ -439,7 +440,11 @@ fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
     let project = Project::open(&folder.join("M.prj")).unwrap();
     for (plan, row, (n, text)) in [
         (&plans[0], &project.plans[0], ("03", "plan 03\n")),
-        (&plans[1], &project.plans[1], ("04", "plan 03\nplan 04\n")),
+        (
+            &plans[2],
+            &project.plans[2],
+            ("04", "plan 03\nplan 05\nplan 04\n"),
+        ),
     ] {
         let kept = &made(&runs_dir, plan)[0];
         let files = ["Results.dss".into(), format!("M.p{n}.02JAN2000 0000.rst")];
