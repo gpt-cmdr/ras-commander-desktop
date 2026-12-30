@@ -32,7 +32,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TITLE: Newer versions and known holes
         run: |
-          issue=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --author app/github-actions --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
+          issue=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --author "github-actions[bot]" --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
           if [ -s updates.md ] && [ -n "$issue" ]; then
             gh issue edit "$issue" -R "$GITHUB_REPOSITORY" --body-file updates.md
           elif [ -s updates.md ]; then
