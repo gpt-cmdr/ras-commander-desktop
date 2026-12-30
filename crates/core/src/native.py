@@ -12,6 +12,7 @@ import psutil
 
 # Without any progress for this long, the window says so. Some models take hours, but they move.
 QUIET = 20 * 60
+NO_TEXT = "a message without a text"
 
 
 def say(**what):
@@ -145,10 +146,14 @@ def read(box):
     return ": ".join(w for w in words if w), buttons
 
 
+def belongs(window, process):
+    """Whether a window still is one of this program: Windows uses numbers again."""
+    return process.is_running() and owner(window) == process.pid
+
+
 def click(button, process):
-    """Presses a button, if it still is one of this program: Windows uses numbers again."""
-    ours = process.is_running() and owner(button) == process.pid
-    return ours and bool(user32().PostMessageW(button, 0x00F5, None, None))
+    pressed = belongs(button, process) and user32().PostMessageW(button, 0x00F5, None, None)
+    return bool(pressed)
 
 
 def answer(words, buttons):
@@ -160,6 +165,13 @@ def answer(words, buttons):
     return next((b for b in wanted if b in buttons), None)
 
 
+class Box:
+    """A message box from when it was first seen until it is gone."""
+
+    def __init__(self):
+        self.words, self.pressed, self.looks = "", "nothing", 0
+
+
 class Watch:
     """Looks after HEC-RAS while it works on a plan, because nobody sees its windows: answers its
     message boxes, ends it when it found errors in the data and waits, and says when nothing moves."""
@@ -169,12 +181,10 @@ class Watch:
         self.file = project.with_suffix(f".p{plan}.data_errors.txt")
         self.before = self.state()
         self.stopped = False
-        # What the message boxes said and which button is for that, with how often they came, how often
-        # the button was tried, and whether it could be pressed.
-        self.answers = {}
+        self.boxes = []
+        # Those that are there now, by window, and how often each answer was tried.
+        self.open = {}
         self.tried = {}
-        self.pressed = set()
-        self.open = set()
         # For each program so far: its seconds of the processor, and its reads and writes.
         self.used = {}
         self.last = None
@@ -219,10 +229,11 @@ class Watch:
 
     def messages(self):
         many = lambda n: f"; it came {n} times" if n > 1 else ""
-        pressed = lambda box: box[1] if box in self.pressed else "nothing"
-        return [
-            f"{box[0]} (answered with {pressed(box)}{many(n)})" for box, n in self.answers.items()
-        ]
+        came = {}
+        for box in self.boxes:
+            what = f"{box.words or NO_TEXT} (answered with {box.pressed}"
+            came[what] = came.get(what, 0) + 1
+        return [f"{what}{many(n)})" for what, n in came.items()]
 
     def count(self, running):
         """The seconds and the reads and writes of all programs so far, and how many there were."""
@@ -243,36 +254,44 @@ class Watch:
         return sum(seconds), sum(files), len(self.used)
 
     def answer_boxes(self, running):
-        """Answers what HEC-RAS asks. Returns what is left to the user, and whether HEC-RAS shows a
-        window besides its main one."""
+        """Answers what HEC-RAS asks. Returns what is left to the user, and whether HEC-RAS shows its
+        main window and nothing else."""
         ours = {p.pid: (p, name) for p, name in running if name.startswith(("ras", "pipeserver"))}
-        still_open, left, more = set(), None, False
+        still_open, left, main, more = {}, None, False, False
         for window, sort, pid in windows(ours):
             process, name = ours[pid]
+            if not belongs(window, process):
+                continue
             if sort != "#32770":
-                if name == "ras.exe" and not sort.endswith("Main"):
+                if name == "ras.exe" and sort.endswith("Main"):
+                    main = True
+                elif name == "ras.exe":
                     more = True
                     # Each version shows these once. Only a person can accept them.
                     title = text(window)
                     left = title if title.startswith("Terms and Conditions") else left
                 continue
+            more = True
+            box = still_open[window] = self.open.get(window) or Box()
+            if box.looks == 0:
+                self.boxes.append(box)
+            box.looks += 1
             words, buttons = read(window)
-            box = words, answer(words, buttons)
-            still_open.add(window)
-            if window not in self.open:
-                self.answers[box] = self.answers.get(box, 0) + 1
-            self.tried[box] = self.tried.get(box, 0) + 1
-            # One that stays, or comes back again and again, is left to the user.
-            if box[1] is None or self.tried[box] > 20:
-                left = words
-            elif not self.done.is_set() and click(buttons[box[1]], process):
-                self.pressed.add(box)
+            # The first time, the program may still be busy and say nothing.
+            box.words = box.words or words
+            button = answer(words, buttons)
+            self.tried[words, button] = self.tried.get((words, button), 0) + 1
+            if button is None and box.looks > 3 or max(box.looks, self.tried[words, button]) > 20:
+                # It stays, or comes back again and again.
+                left = box.words or NO_TEXT
+            elif button and not self.done.is_set() and click(buttons[button], process):
+                box.pressed = button
         self.open = still_open
-        return left, more
+        return left, main and not more
 
     def look(self, now):
         running = started()
-        asks, computing = self.answer_boxes(running)
+        asks, idle = self.answer_boxes(running)
         used, errors = self.count(running), self.state()
 
         # HEC-RAS that found errors and waits shows its main window only, has only these beside it, and
@@ -281,7 +300,7 @@ class Watch:
         always = ("ras.exe", "rasplotdriver", "cmd.exe", "conhost")
         names = [name for _, name in running]
         waits = "ras.exe" in names and all(n.startswith(always) for n in names)
-        waits = waits and not (computing or asks) and errors not in (None, self.before) and errors[0] > 0
+        waits = waits and idle and errors not in (None, self.before) and errors[0] > 0
         same = (used, errors) == self.last
         self.last = used, errors
         self.still = self.still + 1 if waits and same else 0

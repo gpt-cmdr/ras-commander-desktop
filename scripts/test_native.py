@@ -60,6 +60,7 @@ def script(processes):
     module.shown = [(1, "ThunderRT6Main", 10)]
     module.windows = lambda pids: [w for w in module.shown if w[2] in pids]
     module.text = lambda window: "HEC-RAS Computations"
+    module.owner = lambda window: {w: pid for w, _, pid in module.shown}.get(window)
     module.told = []
     module.really_say = module.say
     module.say = lambda **what: module.told.append(what)
@@ -222,7 +223,11 @@ class Watching(unittest.TestCase):
             watch.look(window)
         self.assertEqual(len(clicked), 20)
         self.assertEqual(
-            watch.messages(), ["RAS: Overwrite the results? (answered with yes; it came 101 times)"]
+            watch.messages(),
+            [
+                "RAS: Overwrite the results? (answered with yes; it came 19 times)",
+                "RAS: Overwrite the results? (answered with nothing; it came 82 times)",
+            ],
         )
         self.assertEqual(native.told, [{"asks": "RAS: Overwrite the results?"}])
         native.shown = []
@@ -245,19 +250,46 @@ class Watching(unittest.TestCase):
         self.assertEqual(native.answer(examples, {"yes": 1, "no": 2}), "no")
 
     def test_a_box_that_stays_is_left_to_the_user(self):
-        for buttons, pressed in [({"ok": 1}, 20), ({"what": 1}, 0)]:
+        countdown = (f"RAS: {n} seconds left" for n in range(1000))
+        for buttons, pressed, read, asks in [
+            ({"ok": 1}, 20, lambda: "RAS: x", "RAS: x"),
+            ({"what": 1}, 0, lambda: "RAS: x", "RAS: x"),
+            ({"ok": 1}, 20, lambda: next(countdown), "RAS: 0 seconds left"),
+            ({"ok": 1}, 20, lambda: "", "a message without a text"),
+        ]:
             native = script([self.ras])
-            native.shown = [(77, "#32770", 10)]
-            native.read = lambda box: ("RAS: x", buttons)
+            native.shown.append((77, "#32770", 10))
+            native.read = lambda box: (read(), buttons)
             tries = []
             native.click = lambda button, process: bool(tries.append(button))
             watch = native.Watch(self.project, "02")
-            self.errors.write_text(f"errors {pressed}")
+            self.errors.write_text(f"errors {asks} {pressed}")
             self.look(watch, 100)
             self.assertEqual(len(tries), pressed)
-            self.assertEqual(native.told, [{"asks": "RAS: x"}])
-            self.assertEqual(watch.messages(), ["RAS: x (answered with nothing)"])
+            self.assertEqual(native.told, [{"asks": asks}])
+            self.assertEqual(watch.messages(), [f"{asks} (answered with nothing)"])
             self.assertFalse(watch.stopped, "it waits for an answer")
+
+    def test_an_answer_starts_the_wait_anew(self):
+        native = script([self.ras])
+        native.click = lambda *_: True
+        # At first it is too busy to say what it asks.
+        said = iter([("", {})])
+        native.read = lambda box: next(said, ("RAS: Go on?", {"yes": 1}))
+        watch = native.Watch(self.project, "02")
+        self.errors.write_text("only a warning")
+        self.look(watch, 28)
+        native.shown.append((77, "#32770", 10))
+        self.look(watch, 2)
+        del native.shown[1]
+        self.look(watch, 25)
+        self.assertFalse(watch.stopped)
+        self.assertEqual(watch.messages(), ["RAS: Go on? (answered with yes)"])
+        self.assertEqual(native.told, [])
+        # Windows does not say which windows there are.
+        native.shown = []
+        self.look(watch, 60)
+        self.assertFalse(watch.stopped)
 
     def test_terms_of_use_are_for_a_person_to_accept(self):
         native = script([self.ras])
@@ -267,6 +299,16 @@ class Watching(unittest.TestCase):
         watch = native.Watch(self.project, "02")
         self.look(watch, 40)
         self.assertEqual(native.told, [{"asks": "Terms and Conditions for Use (TCU)"}])
+
+    def test_no_window_of_another_program_is_read(self):
+        # The program ended while the windows were listed, and another one has its number now.
+        native = script([self.ras])
+        native.shown.append((77, "#32770", 10))
+        native.text = native.read = lambda window: self.fail("read")
+        self.ras.is_running = lambda: False
+        watch = native.Watch(self.project, "02")
+        watch.look(0)
+        self.assertEqual(watch.messages(), [])
 
     def test_only_a_button_of_a_running_program_of_ours_is_pressed(self):
         native = script([self.ras])

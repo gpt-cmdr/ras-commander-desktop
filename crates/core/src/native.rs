@@ -685,9 +685,12 @@ fn with_messages(error: &str, copy: &Path, plan: &Path) -> String {
     }
 }
 
-/// The plan's `.b##` and `.x##` in a folder.
+/// The plan's `.b##` and `.x##` in a folder. The folder's own copy of the plan says which geometry
+/// they belong to: the project's may have been changed or deleted while HEC-RAS was running.
 fn companions(folder: &Path, plan: &Path) -> Result<Companions, String> {
-    let geometry = geometry_number(plan).ok_or("the plan names no geometry")?;
+    let its_own = folder.join(plan.file_name().unwrap_or_default());
+    let geometry = geometry_number(if its_own.is_file() { &its_own } else { plan })
+        .ok_or("the plan names no geometry")?;
     let file = |extension: String| {
         let name = plan.with_extension(extension);
         folder.join(name.file_name().unwrap_or_default())
