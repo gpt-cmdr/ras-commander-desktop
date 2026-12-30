@@ -197,7 +197,8 @@ def pull_request_text():
     path = os.environ.get("GITHUB_EVENT_PATH")
     event = json.loads(Path(path).read_text(encoding="utf-8")) if path else {}
     about = event.get("pull_request") or {"title": "", "body": "", "head": {"ref": ""}}
-    return "\n".join([about["title"], about["body"] or "", about["head"]["ref"]])
+    text = "\n".join([about["title"], about["body"] or "", about["head"]["ref"]])
+    return "\n".join(text.splitlines())
 
 
 def check_public():
@@ -307,23 +308,10 @@ def each_key_once(pairs):
     return out
 
 
-def parents_of(commit):
-    return git("rev-list", "--parents", "-n", "1", commit).split()[1:]
-
-
-def git_alone(commit, parents):
-    """Whether this merge of main is what Git makes of its parents without anybody's help.
-
-    A conflict never is: Git can leave one side's file as it was, without a mark in it.
-    """
-    if len(parents) != 2:
-        return False
-    ancestor = ["git", "merge-base", "--is-ancestor", parents[1], main_branch()]
-    if subprocess.run(ancestor, capture_output=True).returncode != 0:
-        return False
-    made = subprocess.run(["git", "merge-tree", "--write-tree", *parents], capture_output=True)
-    tree = git("rev-parse", f"{commit}^{{tree}}").strip()
-    return made.returncode == 0 and made.stdout.decode().split() == [tree]
+def put_together(commit, main):
+    """The files Git makes of a commit and main by itself, or None if the two are in conflict."""
+    made = subprocess.run(["git", "merge-tree", "--write-tree", main, commit], capture_output=True)
+    return made.stdout.decode().strip() if made.returncode == 0 else None
 
 
 def check_review():
@@ -334,30 +322,33 @@ def check_review():
         receipt = json.loads(Path(name).read_text(encoding="utf-8"), object_pairs_hook=each_key_once)
     except ValueError as e:
         return [f"{name} can't be read: {e}"]
-    first = base()
-    problems = receipt_problems(receipt, number, [n for n in changed(first, "HEAD") if n != name])
+    main = base()
     commit = receipt.get("reviewed_commit") if isinstance(receipt, dict) else None
-    ours = git("rev-list", f"{first}..HEAD").split()
-    if commit not in ours:
+    known = commit in git("rev-list", f"{main}..HEAD").split()
+    seen = commit if known else "HEAD"
+    files = changed(git("merge-base", main_branch(), seen).strip(), seen)
+    problems = receipt_problems(receipt, number, [n for n in files if n != name])
+    if not known:
         return [*problems, "reviewed_commit is not the full SHA of a commit of this change"]
     kind = git("ls-tree", "HEAD", "--", name).split()[:1]
     if kind != ["100644"]:
         problems.append(f"{name} is not an ordinary file")
-    # Every commit counts, also one whose changes a later one takes back. Only main merged by Git alone
-    # doesn't: the builds and tests try the two together, and GitHub's own merge is no different.
-    if last_code(git_alone) != commit:
-        later = listed(set(changed(commit, "HEAD")) - {name})
-        problems.append(f"changed after the review: {later or 'there are newer commits'}")
+    # What is about to be merged has to be the reviewed code and today's main, put together by Git alone.
+    # That GitHub's own merge would do as well, and the builds and tests try the two together.
+    code = put_together(commit, main)
+    if code is None:
+        problems.append("the reviewed code and main are in conflict: the merge needs its own review")
+    elif later := set(changed(code, "HEAD")) - {name}:
+        problems.append(f"changed after the review: {listed(later)}")
     return problems
 
 
-def last_code(passed_over=lambda commit, parents: False):
+def last_code():
     """The newest commit that does more than add or change this pull request's receipt."""
     commit, name = git("rev-parse", "HEAD").strip(), receipt_name()
     while True:
-        parents = parents_of(commit)
-        only_receipt = len(parents) == 1 and set(changed(parents[0], commit)) == {name}
-        if not only_receipt and not passed_over(commit, parents):
+        parents = git("rev-list", "--parents", "-n", "1", commit).split()[1:]
+        if len(parents) != 1 or set(changed(parents[0], commit)) != {name}:
             return commit
         commit = parents[0]
 

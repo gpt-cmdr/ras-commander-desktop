@@ -92,7 +92,9 @@ The coordinator records the review in `reviews/<pull request>.json`, as the last
 
 `outcome` is `fixed`, `withdrawn` (with `why`) or, for a minor one, `later` (with `why` and `issue`, its number). Every finding is listed, also the ones that turned out wrong.
 
-The receipt is the last thing added before the merge. `scripts/checks.py review` refuses a change without one, with a reviewer of the builder's family, with an open blocker or major, with a file nobody read, or with **any** commit after the reviewed one that does more than write this receipt. So the changelog entry comes before the review. One thing is allowed: a merge of `main` that Git made without help, because it changes nothing GitHub's own merge wouldn't. After a conflict, or with anything else in the merge, the reviewer looks again.
+The receipt is the last thing added before the merge. `scripts/checks.py review` refuses a change without one, with a reviewer of the builder's family, with an open blocker or major, or with a file nobody read. What is about to be merged must be **exactly** the reviewed code and today's `main`, put together by Git without help; only the receipt may be added. So the changelog entry comes before the review. After a conflict, or when anything else differs, the reviewer looks again.
+
+The title and the description of a pull request can be edited at any time, also after the merge. A check of its own looks at each edit and turns red if something private is in it; **ready to merge** doesn't wait for it.
 
 The coordinator writes the receipt, so it is a record and not a proof. What it says can be repeated from the commit it names. The checks guard against mistakes, not against somebody who may write here and wants to get around them.
 

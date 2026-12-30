@@ -252,8 +252,10 @@ class Repository(unittest.TestCase):
         self.commit("docs/janet" + "@firm.com.txt", "x")
         self.receipt()
         found = " ".join(checks.check_review())
-        self.assertIn("not reviewed: docs/", found)
         self.assertIn("changed after the review: docs/", found)
+        self.receipt(reviewed_commit=checks.git("rev-parse", "HEAD").strip())
+        found += " ".join(checks.check_review())
+        self.assertIn("not reviewed: docs/", found)
         self.assertNotIn("janet", found)
 
     def test_code_changed_after_the_review_is_found(self):
@@ -349,7 +351,35 @@ class Repository(unittest.TestCase):
                 Path("a.bin").write_bytes(ours)
                 checks.git("add", "-A")
                 checks.git("commit", "-q", "-m", "x")
-                self.assertEqual(len(self.later()), 1)
+                self.assertIn("in conflict", " ".join(checks.check_review()))
+                self.reviewed = checks.git("rev-parse", "HEAD").strip()
+                self.receipt(files_reviewed=["crates/a/src/lib.rs", "a.bin"])
+                self.assertEqual(checks.check_review(), [])
+
+    def test_a_reviewed_change_that_clean_merges_lost_needs_another_look(self):
+        """Main makes the same change and takes it back: each merge is clean, and the change is gone."""
+        self.receipt()
+        checks.git("switch", "-q", "main")
+        self.commit("crates/a/src/lib.rs", "\n".join(self.lines))
+        checks.git("switch", "-q", "change")
+        checks.git("merge", "-q", "--no-edit", "main")
+        self.assertEqual(checks.check_review(), [])
+        checks.git("switch", "-q", "main")
+        checks.git("revert", "--no-edit", "HEAD")
+        checks.git("switch", "-q", "change")
+        checks.git("merge", "-q", "--no-edit", "main")
+        self.assertNotIn("changed", Path("crates/a/src/lib.rs").read_text(encoding="utf-8"))
+        self.assertEqual(self.later(), ["changed after the review: crates/a/src/lib.rs"])
+
+    def test_a_reviewed_file_main_moved_was_still_reviewed(self):
+        self.receipt()
+        checks.git("switch", "-q", "main")
+        checks.git("mv", "crates/a/src/lib.rs", "crates/a/src/other.rs")
+        checks.git("commit", "-q", "-m", "x")
+        checks.git("switch", "-q", "change")
+        checks.git("merge", "-q", "--no-edit", "main")
+        self.assertIn("changed", Path("crates/a/src/other.rs").read_text(encoding="utf-8"))
+        self.assertEqual(checks.check_review(), [])
 
     def test_something_added_to_a_clean_merge_needs_another_look(self):
         self.receipt()
@@ -370,13 +400,13 @@ class Repository(unittest.TestCase):
         self.receipt()
         self.main_goes_on(line=30)
         checks.git("merge", "-q", "--no-edit", "main", "-s", "ours")
-        self.assertEqual(self.later(), ["changed after the review: there are newer commits"])
+        self.assertIn("in conflict", " ".join(checks.check_review()))
 
     def test_an_empty_commit_asks_for_another_build(self):
         self.receipt()
         checks.git("commit", "-q", "--allow-empty", "-m", "again")
         self.assertEqual(checks.last_code(), checks.git("rev-parse", "HEAD").strip())
-        self.assertEqual(self.later(), ["changed after the review: there are newer commits"])
+        self.assertEqual(checks.check_review(), [])
 
     def test_a_commit_beside_the_line_of_the_change_is_no_review_of_it(self):
         checks.git("switch", "-q", "-c", "side")
@@ -387,11 +417,12 @@ class Repository(unittest.TestCase):
         self.receipt(reviewed_commit=side)
         self.assertEqual(self.later(), ["changed after the review: x.rs"])
 
-    def test_a_change_taken_back_after_the_review_needs_another_look(self):
+    def test_what_is_merged_counts_not_the_way_there(self):
         self.receipt()
         self.commit("x.rs", "x")
+        self.assertEqual(self.later(), ["changed after the review: x.rs"])
         checks.git("revert", "--no-edit", "HEAD")
-        self.assertEqual(self.later(), ["changed after the review: there are newer commits"])
+        self.assertEqual(checks.check_review(), [])
 
     def test_a_commit_from_elsewhere_is_no_review_of_this_change(self):
         first = checks.git("rev-parse", "main").strip()
@@ -410,6 +441,7 @@ class Repository(unittest.TestCase):
         for change in (
             {"title": private, "body": None, "head": {"ref": "a"}},
             {"title": "a", "body": private, "head": {"ref": "a"}},
+            {"title": "a", "body": "C:/" + "Users/User One\r\nnext", "head": {"ref": "a"}},
             {"title": "a", "body": "", "head": {"ref": "janet" + "@firm.com"}},
         ):
             event = Path(".git/event.json")
