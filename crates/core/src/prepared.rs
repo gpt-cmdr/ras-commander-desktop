@@ -6,7 +6,7 @@
 
 use crate::project::Companions;
 use crate::refusals;
-use crate::results::{open, text};
+use crate::results::{AREAS, areas, open, text};
 use crate::stage::{PLAN_NAMES, line_after};
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
@@ -14,6 +14,15 @@ use std::path::Path;
 
 /// As much of the start of a file as holds the lines that name the plan.
 const HEAD: u64 = 1 << 20;
+
+/// What HEC-RAS computes for the faces and cells of a 2D area. When it is stopped before that, it may
+/// have called the geometry complete all the same.
+const TABLES: [&str; 4] = [
+    "Faces Area Elevation Info",
+    "Faces Area Elevation Values",
+    "Cells Volume Elevation Info",
+    "Cells Volume Elevation Values",
+];
 
 /// What is wrong with a plan's files, in a sentence without its full stop.
 pub fn problem(hdf: &Path, companions: &Companions) -> Option<String> {
@@ -31,8 +40,13 @@ fn check(hdf: &Path, companions: &Companions) -> Result<(), String> {
     let yes = |group, name| attribute(group, name).is_some_and(|v| v.eq_ignore_ascii_case("true"));
     let geometry = session.group_members("Geometry");
     let tables = geometry.is_ok_and(|g| g.groups.iter().any(|n| n == "GeomPreprocess"));
+    let tables_2d = |area: &String| {
+        let area = session.group_members(&format!("{AREAS}/{area}"));
+        area.is_ok_and(|a| TABLES.iter().all(|t| a.datasets.iter().any(|d| d == t)))
+    };
     let version = attribute("/", "File Version").unwrap_or_default();
     if !tables
+        || !areas(&session)?.iter().all(tables_2d)
         || !yes("Geometry", "Complete Geometry")
         || !yes("Event Conditions", "Completed Successfully")
     {
@@ -221,6 +235,21 @@ mod tests {
             said(0, &swap("Completed Succ", "completed Succ")),
             unfinished
         );
+        // One of two 2D areas lacks a table. These files are of plan 00.
+        let good_2d = include_bytes!("../tests/data/prepared-2d.hdf");
+        for table in TABLES {
+            let mut hdf_2d = good_2d.to_vec();
+            std::fs::write(&companions.boundary, made_up::boundary("00")).unwrap();
+            std::fs::write(&hdf, &hdf_2d).unwrap();
+            assert_eq!(problem(&hdf, &companions), None);
+            let at = hdf_2d
+                .windows(table.len())
+                .position(|w| w == table.as_bytes());
+            hdf_2d[at.expect(table) + table.len() - 1] = b'_';
+            std::fs::write(&hdf, &hdf_2d).unwrap();
+            let found = problem(&hdf, &companions);
+            assert_eq!(found.as_deref(), Some(unfinished), "without {table}");
+        }
         assert!(said(1, &|b| b.truncate(b.len() - 1)).contains("M.b02 is cut off"));
         assert!(said(2, &|b| b.clear()).contains("M.x01 is cut off"));
         let strange =
