@@ -6,7 +6,7 @@
 //! `RAS_GUI_TEST_MKL` and `RAS_GUI_TEST_GPU_PLUGIN` when the engine needs them. They write only
 //! under those projects' `fast-unsteady-runs`:
 //!
-//! `cargo test -p ras-commander-fast-gui -- --ignored`
+//! `cargo test -p ras-commander-desktop -- --ignored`
 
 use super::*;
 use egui_kittest::Harness;
@@ -369,7 +369,7 @@ fn a_plan_is_opened_run_compared_and_mapped() {
         wait(&mut h, "comparison", read);
         let viewed = h.state().viewed.as_ref().unwrap();
         let rows = viewed.comparison.as_ref().unwrap().ready().unwrap();
-        for d in rows.as_ref().unwrap() {
+        for d in &rows.as_ref().unwrap().rows {
             println!(
                 "{name}: {} {} of {} identical, largest {}",
                 d.name, d.identical, d.elements, d.largest

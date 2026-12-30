@@ -1,9 +1,10 @@
-"""The checks that need no Rust. `python scripts/checks.py public|changelog|review|last-code`
+"""The checks that need no Rust. `python scripts/checks.py public|changelog|review|code [commit]`
 
-public      nothing private and no model data is in the repository or in any commit of a change
+public      nothing private and no model data is in the repository, in any commit of a change or in
+            the title, text and branch name of its pull request
 changelog   a change to the program says what it means for the people who use it
 review      an agent of another provider has accepted exactly the code that is about to be merged
-last-code   prints the newest commit that is more than this change's review receipt
+code        prints a fingerprint of all the builds look at: the same one needs no second build
 
 They need Git and Python 3.11, nothing else. BASE is the branch a change is merged into
 (`origin/main` by default) and PR_NUMBER the number of its pull request.
@@ -11,6 +12,7 @@ They need Git and Python 3.11, nothing else. BASE is the branch a change is merg
 They guard against mistakes, not against somebody who may write here and wants to get around them.
 """
 
+import hashlib
 import ipaddress
 import json
 import os
@@ -56,14 +58,25 @@ SEVERITIES = {"blocker", "major", "minor"}
 OUTCOMES = {"fixed", "withdrawn", "later"}
 MOST_ROUNDS = 3
 
+# Texts for people, which no build and no Rust test looks at. Only plain files with short, simple
+# names: whether Windows can store any other name is for a build to find out.
+TEXTS = re.compile(
+    rb"100644 blob \w+\t(changelog\.d|docs|reviews)/"
+    rb"(?!(?i:con|prn|aux|nul|com\d|lpt\d)\.)[\w-]{1,60}\.(md|json)"
+)
+
 
 def git(*args, stdin=None, text=True):
     out = subprocess.run(["git", *args], check=True, capture_output=True, input=stdin).stdout
     return out.decode("utf-8", "replace") if text else out
 
 
+def main_branch():
+    return os.environ.get("BASE") or "origin/main"
+
+
 def base():
-    return git("merge-base", os.environ.get("BASE") or "origin/main", "HEAD").strip()
+    return git("merge-base", main_branch(), "HEAD").strip()
 
 
 def pr_number():
@@ -187,14 +200,27 @@ def commit_problems(first, words):
     return out
 
 
+def pull_request_text():
+    """What people wrote on GitHub. It comes from GitHub's own file: a variable would show in the log."""
+    path = os.environ.get("GITHUB_EVENT_PATH")
+    event = json.loads(Path(path).read_text(encoding="utf-8")) if path else {}
+    about = event.get("pull_request") or {"title": "", "body": "", "head": {"ref": ""}}
+    text = "\n".join([about["title"], about["body"] or "", about["head"]["ref"]])
+    return "\n".join(line.rstrip() for line in text.splitlines())
+
+
 def check_public():
     words, first, problems = private_words(), base(), []
     for name in git("ls-files", "--cached", "--others", "--exclude-standard", "-z").split("\0"):
         if name and Path(name).is_file():
             problems += file_problems(name, Path(name).read_bytes(), words)
     problems += [f"in a commit: {p}" for p in commit_problems(first, words) if p not in problems]
-    messages = private_in(git("log", "--format=%B", f"{first}..HEAD"), words)
-    problems += [f"a commit message: {what}" for what in messages]
+    texts = {
+        "a commit message": git("log", "--format=%B", f"{first}..HEAD"),
+        "the pull request": pull_request_text(),
+    }
+    for where, text in texts.items():
+        problems += [f"{where}: {what}" for what in private_in(text, words)]
     return problems
 
 
@@ -290,8 +316,10 @@ def each_key_once(pairs):
     return out
 
 
-def parents_of(commit):
-    return git("rev-list", "--parents", "-n", "1", commit).split()[1:]
+def put_together(commit, main):
+    """The files Git makes of a commit and main by itself, or None if the two are in conflict."""
+    made = subprocess.run(["git", "merge-tree", "--write-tree", main, commit], capture_output=True)
+    return made.stdout.decode().strip() if made.returncode == 0 else None
 
 
 def check_review():
@@ -302,37 +330,43 @@ def check_review():
         receipt = json.loads(Path(name).read_text(encoding="utf-8"), object_pairs_hook=each_key_once)
     except ValueError as e:
         return [f"{name} can't be read: {e}"]
-    first = base()
-    problems = receipt_problems(receipt, number, [n for n in changed(first, "HEAD") if n != name])
+    main = base()
     commit = receipt.get("reviewed_commit") if isinstance(receipt, dict) else None
-    ours = git("rev-list", f"{first}..HEAD").split()
-    if commit not in ours:
+    known = commit in git("rev-list", f"{main}..HEAD").split()
+    seen = commit if known else "HEAD"
+    files = changed(git("merge-base", main_branch(), seen).strip(), seen)
+    problems = receipt_problems(receipt, number, [n for n in files if n != name])
+    if not known:
         return [*problems, "reviewed_commit is not the full SHA of a commit of this change"]
     kind = git("ls-tree", "HEAD", "--", name).split()[:1]
     if kind != ["100644"]:
         problems.append(f"{name} is not an ordinary file")
-    # Every commit counts, also one that merges main, or whose changes a later one takes back.
-    if last_code() != commit:
-        later = listed(set(changed(commit, "HEAD")) - {name})
-        problems.append(f"changed after the review: {later or 'commits that cancel each other out'}")
+    # What is about to be merged has to be the reviewed code and today's main, put together by Git alone.
+    # That GitHub's own merge would do as well, and the builds and tests try the two together.
+    # With more than one common ancestor Git also takes in what the reviewer had no reason to look at.
+    code = put_together(commit, main)
+    if len(git("merge-base", "--all", main, commit).split()) > 1:
+        why = "the reviewed code and main have several common ancestors"
+        problems.append(f"{why}: the merge needs its own review")
+    elif code is None:
+        problems.append("the reviewed code and main are in conflict: the merge needs its own review")
+    elif later := set(changed(code, "HEAD")) - {name}:
+        problems.append(f"changed after the review: {listed(later)}")
     return problems
 
 
-def last_code():
-    """The newest commit that does more than add or change this pull request's receipt."""
-    commit, name = git("rev-parse", "HEAD").strip(), receipt_name()
-    while True:
-        parents = parents_of(commit)
-        if len(parents) != 1 or set(changed(parents[0], commit)) != {name}:
-            return commit
-        commit = parents[0]
+def code(commit="HEAD"):
+    """A fingerprint of everything the builds and tests look at, whatever commits led there."""
+    files = git("ls-tree", "-r", "-z", "--full-tree", commit, text=False).split(b"\0")
+    seen = [f for f in files if not TEXTS.fullmatch(f)]
+    return hashlib.sha256(b"\0".join(seen)).hexdigest()
 
 
 def main():
-    what = sys.argv[1] if len(sys.argv) == 2 else ""
-    if what == "last-code":
-        print(last_code())
+    if sys.argv[1:2] == ["code"]:
+        print(code(*sys.argv[2:]))
         return
+    what = sys.argv[1] if len(sys.argv) == 2 else ""
     checks = {"public": check_public, "changelog": check_changelog, "review": check_review}
     if what not in checks:
         sys.exit(__doc__)

@@ -627,7 +627,7 @@ impl App {
             ui.horizontal(|ui| {
                 if ui.button("Copy Claude Code command").clicked() {
                     ui.ctx().copy_text(format!(
-                        "claude mcp add --transport http ras-commander-fast-gui {} --header \
+                        "claude mcp add --transport http ras-commander-desktop {} --header \
                          \"Authorization: Bearer {}\"",
                         server.url(),
                         server.token()

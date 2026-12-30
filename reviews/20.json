@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "pull_request": 20,
+  "reviewed_commit": "93175c2a176b69a89e127cc42a93a5758a2718d5",
+  "builder": { "family": "anthropic", "model": "claude-opus-5-6" },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "python scripts/test_checks.py on Linux: 39 passed",
+        "names of 60 and 61 characters on Windows and Linux: the first is a text, the second counts as contents"
+      ],
+      "tried_to_break": [
+        "a text with a name Windows can't check out: changes the fingerprint, so the builds run",
+        "a program, a symbolic link and a submodule named docs/a.md: each changes the fingerprint",
+        "a main that moved on: the marks are looked up for what GitHub merges on trial"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The finished builds were looked up for the change alone, not for the change and main put together",
+      "at": ".github/workflows/checks.yml",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A text with a name Windows can't store was left out of the fingerprint, though it breaks the checkout",
+      "at": "scripts/checks.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "So was a text whose name is too long for Windows",
+      "at": "scripts/checks.py",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    ".github/workflows/checks.yml",
+    "docs/development.md",
+    "scripts/checks.py",
+    "scripts/test_checks.py"
+  ],
+  "not_checked": "The reviewer ran no builds on GitHub. That finished builds are found there is shown by the checks of the commit that adds this receipt"
+}

@@ -1,6 +1,6 @@
 # RAS Commander Desktop: for agents who work on the code
 
-A Windows program that opens HEC-RAS projects, runs plans with HEC-RAS or the Rust engines, shows results on a map and compares the engines with HEC-RAS. Engineers have to be able to trust what it shows. To *use* the program with a person, read [the skill](skills/ras-commander-fast-gui/SKILL.md) instead.
+A Windows program that opens HEC-RAS projects, runs plans with HEC-RAS or the Rust engines, shows results on a map and compares the engines with HEC-RAS. Engineers have to be able to trust what it shows. To *use* the program with a person, read [the skill](skills/ras-commander-desktop/SKILL.md) instead.
 
 How a change gets in, from brief to merge: [docs/development.md](docs/development.md). What must be true and how it is tested: [docs/rules.md](docs/rules.md). The cases every review goes through: [docs/hard-cases.md](docs/hard-cases.md).
 

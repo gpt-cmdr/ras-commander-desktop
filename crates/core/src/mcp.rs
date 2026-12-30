@@ -26,7 +26,7 @@ const MAX_AT_ONCE: usize = 8;
 const WINDOW_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How to use the commands together; clients give it to the agent.
-const INSTRUCTIONS: &str = include_str!("../../../skills/ras-commander-fast-gui/SKILL.md");
+const INSTRUCTIONS: &str = include_str!("../../../skills/ras-commander-desktop/SKILL.md");
 
 /// What a command gives back.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -74,7 +74,7 @@ fn respond(body: &[u8], call: impl Fn(&str, &Value) -> Result<Reply, String>) ->
             json!({
                 "protocolVersion": version.unwrap_or(VERSIONS[0]),
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "ras-commander-fast-gui", "version": env!("CARGO_PKG_VERSION")},
+                "serverInfo": {"name": "ras-commander-desktop", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": INSTRUCTIONS,
             })
         }
@@ -277,6 +277,12 @@ mod tests {
         let hello = ask("initialize", json!({"protocolVersion": "2025-06-18"}));
         assert_eq!(hello["id"], 7);
         assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(
+            hello["result"]["serverInfo"]["name"],
+            "ras-commander-desktop"
+        );
+        let instructions = hello["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains("RAS Commander Desktop"));
         let newer = ask("initialize", json!({"protocolVersion": "2999-01-01"}));
         assert_eq!(newer["result"]["protocolVersion"], VERSIONS[0]);
         let tools = ask("tools/list", json!({}));
