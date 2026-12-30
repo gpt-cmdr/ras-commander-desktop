@@ -569,6 +569,39 @@ fn complete(mut input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
     }
 }
 
+/// Why an HDF and the text files beside it are of two preparations, as after one that was stopped. They
+/// can still name the same plan and time window.
+///
+/// HEC-RAS writes the `.b##` first and goes on writing the HDF, for a computed plan until its end. The
+/// `.x##` belongs to the geometry: HEC-RAS writes it again for each plan that has it.
+fn mixed(hdf: &Path, companions: &Companions, geometry: Option<&Path>) -> Option<String> {
+    let name = |p: &Path| {
+        let name = p.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    };
+    let written = modified(hdf)? + SAME_TIME;
+    let Companions {
+        boundary,
+        execution,
+    } = companions;
+    if modified(boundary).is_some_and(|t| t > written) {
+        return Some(format!(
+            "{} is newer than {}, so HEC-RAS began to prepare the plan again and did not finish",
+            name(boundary),
+            name(hdf)
+        ));
+    }
+    let again = modified(execution)?;
+    let edited = modified(geometry?)?;
+    (again > written && edited > written && edited <= again + SAME_TIME).then(|| {
+        format!(
+            "{} is newer than {} and was made after the geometry was edited",
+            name(execution),
+            name(hdf)
+        )
+    })
+}
+
 /// The newest files of a plan that are whole and of one preparation, and the text files edited since.
 /// When there are none, why the newest cannot be used.
 fn find_input(
@@ -588,41 +621,47 @@ fn find_input(
         .filter_map(|(p, kind)| Some((modified(&p)?, p, kind)))
         .collect();
     found.sort_by_key(|(written, ..)| std::cmp::Reverse(*written));
-    let mut newest = None;
+    let (mut why, mut newest) = (Vec::new(), None);
     for (written, path, kind) in found {
-        // Beside the plan, a preparation that was stopped can have replaced the text files already.
-        // They still name the same plan and time window.
-        let own_folder = path.parent() != plan.parent();
-        let of_one = |companions: &Companions| {
-            let files = [&companions.boundary, &companions.execution];
-            let late = |p: &&PathBuf| modified(p).is_some_and(|t| t > written + SAME_TIME);
-            own_folder || !files.iter().any(late)
-        };
+        let hdf = path.clone();
         let input = Input::Ready {
             newer_sources: sources
                 .iter()
                 .filter(|s| modified(s).is_some_and(|t| t > written))
                 .filter_map(|s| Some(s.file_name()?.to_string_lossy().into_owned()))
                 .collect(),
-            passed_over: newest.as_ref().map(|(why, _): &(String, _)| why.clone()),
+            passed_over: (!why.is_empty()).then(|| why.join("; ")),
             companions: Companions::default(),
             path,
             kind,
         };
-        match complete(input, plan, geometry) {
-            Input::Ready { companions, .. } if newest.is_some() && !of_one(&companions) => {}
-            Input::Missing { reason, hdf } => {
-                newest.get_or_insert((reason, hdf));
+        // Each folder of this program holds one set.
+        let beside = hdf.parent() == plan.parent();
+        let reason = match complete(input, plan, geometry) {
+            Input::Missing { reason, .. } => reason,
+            ready => {
+                let Input::Ready { companions, .. } = &ready else {
+                    unreachable!()
+                };
+                match mixed(&hdf, companions, geometry).filter(|_| beside) {
+                    Some(reason) => reason,
+                    None => return ready,
+                }
             }
-            ready => return ready,
-        }
+        };
+        why.push(reason);
+        newest.get_or_insert(hdf);
     }
-    let (reason, hdf) = newest.unwrap_or_else(|| {
-        let none = "there is no plan HDF, which holds the geometry tables and boundary conditions the \
-                    engine reads";
-        (none.into(), None)
-    });
-    Input::Missing { reason, hdf }
+    let reason = if why.is_empty() {
+        "there is no plan HDF, which holds the geometry tables and boundary conditions the engine reads"
+            .into()
+    } else {
+        why.join("; ")
+    };
+    Input::Missing {
+        reason,
+        hdf: newest,
+    }
 }
 
 #[cfg(test)]
@@ -789,26 +828,55 @@ mod tests {
 
     /// The plan, version and time window can be the same in both, while a roughness is not.
     #[test]
-    fn an_older_file_is_not_put_together_with_newer_ones_of_a_stopped_preparation() {
-        for name in ["a.b01", "a.x01"] {
-            let (dir, write) = stopped(&format!("mixed-{}", &name[2..]));
-            write(name, &std::fs::read(dir.join(name)).unwrap(), 199);
-            let Input::Missing { reason, hdf } = only_input(&dir) else {
-                panic!("a.p01.hdf was put together with {name} of another preparation");
-            };
-            assert_eq!(reason, "a.p01.tmp.hdf is cut off or still being written");
-            assert_eq!(hdf, Some(dir.join("a.p01.tmp.hdf")));
-            // This program keeps each set in a folder of its own, so that one is never mixed.
-            let own = |name: &str| format!("fast-unsteady-runs/hec-ras/a.p01-1/{name}");
-            write(&own("a.p01.tmp.hdf"), &made_up::hdf("01", ""), 50);
-            write(&own("a.b01"), made_up::boundary("01").as_bytes(), 60);
-            write(&own("a.x01"), made_up::execution("01").as_bytes(), 60);
-            let Input::Ready { path, .. } = only_input(&dir) else {
-                panic!("{:?}", only_input(&dir));
-            };
-            assert!(path.starts_with(dir.join("fast-unsteady-runs")), "{path:?}");
-            std::fs::remove_dir_all(&dir).unwrap();
+    fn an_hdf_is_not_put_together_with_files_of_another_preparation() {
+        // Also when no newer HDF tells of the other preparation.
+        for newest in [true, false] {
+            for name in ["a.b01", "a.x01"] {
+                let (dir, write) = stopped(&format!("mixed-{newest}-{}", &name[2..]));
+                if !newest {
+                    std::fs::remove_file(dir.join("a.p01.tmp.hdf")).unwrap();
+                }
+                // The geometry was edited, and HEC-RAS began again.
+                write("a.g01", b"Geom Title=G\n", 150);
+                write(name, &std::fs::read(dir.join(name)).unwrap(), 199);
+                let Input::Missing { reason, hdf } = only_input(&dir) else {
+                    panic!("a.p01.hdf was put together with {name} of another preparation");
+                };
+                let mixed = format!("{name} is newer than a.p01.hdf");
+                assert!(reason.contains(&mixed), "{reason}");
+                let cut = "a.p01.tmp.hdf is cut off or still being written";
+                assert_eq!(reason.contains(cut), newest, "{reason}");
+                assert!(hdf.is_some());
+                // This program keeps each set in a folder of its own, so that one is never mixed.
+                let own = |name: &str| format!("fast-unsteady-runs/hec-ras/a.p01-1/{name}");
+                write(&own("a.p01.tmp.hdf"), &made_up::hdf("01", ""), 50);
+                write(&own("a.b01"), made_up::boundary("01").as_bytes(), 60);
+                write(&own("a.x01"), made_up::execution("01").as_bytes(), 60);
+                let Input::Ready { path, .. } = only_input(&dir) else {
+                    panic!("{:?}", only_input(&dir));
+                };
+                assert!(path.starts_with(dir.join("fast-unsteady-runs")), "{path:?}");
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
         }
+    }
+
+    /// Plans share the file of their geometry, and HEC-RAS writes it again for each.
+    #[test]
+    fn a_plan_stays_prepared_when_another_of_the_same_geometry_is_computed() {
+        let (dir, write) = stopped("shared");
+        write("a.x01", made_up::execution("02").as_bytes(), 500);
+        let Input::Ready { path, .. } = only_input(&dir) else {
+            panic!("{:?}", only_input(&dir));
+        };
+        assert_eq!(path, dir.join("a.p01.hdf"));
+        // A computed plan's HDF is finished long after the other two.
+        write("a.p01.tmp.hdf", &made_up::hdf("01", ""), 90_000);
+        let Input::Ready { path, .. } = only_input(&dir) else {
+            panic!("{:?}", only_input(&dir));
+        };
+        assert_eq!(path, dir.join("a.p01.tmp.hdf"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

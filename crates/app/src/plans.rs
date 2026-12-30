@@ -787,10 +787,7 @@ impl App {
                 } = &p.input
                 {
                     let used = path.file_name().unwrap_or_default().to_string_lossy();
-                    ui.colored_label(
-                        warn(ui),
-                        format!("{why}. The older {used} is used instead."),
-                    );
+                    ui.colored_label(warn(ui), format!("{why}. {used} is used instead."));
                 }
                 if let Input::Ready { newer_sources, .. } = &p.input
                     && !newer_sources.is_empty()
