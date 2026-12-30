@@ -208,7 +208,7 @@ impl App {
                 }
                 continue;
             }
-            requests.extend(self.request(i, solver, self.threads, &key));
+            requests.extend(self.request(i, solver, self.threads, self.follow_ras, &key));
         }
         self.run_in_hec_ras(&natives, ctx);
         self.enqueue(requests, ctx);

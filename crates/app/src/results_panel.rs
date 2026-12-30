@@ -214,6 +214,9 @@ impl App {
                         ui.colored_label(warn(ui), text)
                             .on_hover_text(unqualified.join("\n"));
                     }
+                    if let Some(note) = plans::steps_note(r) {
+                        ui.colored_label(warn(ui), note);
+                    }
                     for o in &r.omitted {
                         ui.colored_label(warn(ui), format!("Left out: {o}"));
                     }
@@ -376,8 +379,13 @@ pub(super) fn belongs_to(project: &Project, record: &Record) -> bool {
 pub(super) fn run_name(r: &Record) -> String {
     let folder = r.folder.file_name().unwrap_or_default().to_string_lossy();
     let version = r.solved_as().map(|v| format!(", as {}", v.release()));
+    let follows = if r.follows_ras() {
+        ", as HEC-RAS steps"
+    } else {
+        ""
+    };
     match r.solver_text() {
-        Some(s) => format!("{folder} ({s}{})", version.unwrap_or_default()),
+        Some(s) => format!("{folder} ({s}{}{follows})", version.unwrap_or_default()),
         None => folder.into_owned(),
     }
 }

@@ -29,11 +29,19 @@ HEC-RAS project, inspect its plans, run them with the Rust engine, and look at t
 - **HEC-RAS version**: the list beside the solver picks the version to solve as, 6.6 or 7.0.2, whatever
   version wrote the plan. Until one is picked, each plan is solved as its own version or the nearest to
   it. Plans with cross sections and 2D areas, and finite-volume 1D plans, are solved as 7.0.2 only.
+- **Follow HEC-RAS exactly**: when a time step of a 2D area does not converge, HEC-RAS keeps it and goes
+  on. The engine takes it again in smaller pieces, so its results differ from HEC-RAS there. Turn this on
+  to compare the two. A run says how many steps were taken again or kept without converging. It is there
+  for plans with 2D areas, on an engine from 0.7.
 - **HEC-RAS as the solver**: HEC-RAS is the last entry in the list of solvers. The list beside it then
   has the installed versions, with the one the plans were authored in, or the nearest to it, picked. It
   also runs plans the engine has no input for.
 - **Create them**: makes the files the engine reads for a plan that lacks them, with the Rust pre-compute
   program or HEC-RAS. It first says which files the plan names are not there.
+- **Early check**: HEC-RAS can take hours to prepare a large plan. Before that, the engine looks at each
+  plan that is not prepared. One that no solver could run even then is marked **Can't run**, with the
+  reason, and is left out of **Create the files of N plans** unless you ask for it. When another HEC-RAS
+  version would run it, that is offered. It needs an engine that has the `early-check` command.
 - **Runs**: every run so far with the solver that actually ran, its time and its log. **Run with all
   solvers** runs one plan with each solver that accepts it, one after another.
 - **Results**: highest maximum water surface per 2D flow area and for the cross sections, the run
@@ -109,6 +117,8 @@ answer there.
   files beside it, whole and from the same preparation. **Create them** makes them. This program does not
   edit plans.
 - Which plans run is up to the engine; its `docs/known-gaps.md` lists what it refuses.
+- The early check finds what is certain to be refused. A plan it says nothing about can still be refused
+  once it is prepared.
 - The engine often cannot read files that HEC-RAS 6.3 and earlier wrote. When it cannot, the program
   offers to have a newer HEC-RAS prepare the plan again. The old files, with their results, stay.
 - Geometry tables are those of the HEC-RAS version that prepared the plan. Solving as another version does

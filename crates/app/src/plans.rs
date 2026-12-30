@@ -7,6 +7,7 @@ use ras_gui_core::commands::MAX_THREADS;
 use ras_gui_core::engine::{Progress, Record, Request, Running, Solver, Status, Version};
 use ras_gui_core::native::Task;
 use ras_gui_core::project::{Age, PlanRow};
+use ras_gui_core::refusals;
 use ras_gui_core::results::{self, Difference};
 use std::path::{Path, PathBuf};
 
@@ -15,6 +16,12 @@ const COMPARISONS: usize = 4;
 
 /// Among the solvers, HEC-RAS itself.
 const HEC_RAS: &str = "HEC-RAS";
+
+/// The switch that has runs keep the steps which do not converge.
+pub(super) const FOLLOW: &str = "Follow HEC-RAS exactly";
+pub(super) const FOLLOW_HINT: &str = "When a time step of a 2D area does not converge, HEC-RAS keeps it and \
+     goes on. The engine takes it again in smaller pieces, so its results differ from HEC-RAS there. Turn \
+     this on to compare the two. It changes nothing for a plan whose steps all converge.";
 
 /// The height of a plan in the list, in points.
 const ROW: f32 = 27.0;
@@ -399,6 +406,11 @@ impl App {
             }
             Input::Missing { reason, .. } if p.flow_kind == "unsteady" => {
                 let missing = format!("Missing: {reason}.");
+                if let Some(early) = self.early(p) {
+                    let why = refusals::reasons(&early.refusals).join(" ");
+                    let hint = format!("No solver of the engine can run it. {why}");
+                    return state("Can't run", warn(ui), hint);
+                }
                 if p.native_results.is_none() {
                     return state("Not prepared", warn(ui), missing);
                 }
@@ -671,6 +683,10 @@ impl App {
                 .on_hover_text("One is the engine's recommended setting.");
             ui.add(egui::DragValue::new(&mut self.threads).range(1..=MAX_THREADS))
                 .labelled_by(label.id);
+            if plans.iter().any(|p| self.can_follow(p)) {
+                ui.checkbox(&mut self.follow_ras, FOLLOW)
+                    .on_hover_text(FOLLOW_HINT);
+            }
         });
     }
 
@@ -904,6 +920,9 @@ fn caveats(p: &PlanRow, r: &Record) -> String {
     {
         text += &format!(" This run was solved as {v} and the HEC-RAS results are from {from}.");
     }
+    if let Some(note) = steps_note(r) {
+        text += &format!(" {note}");
+    }
     if p.age_of(r) == Age::MadeAgain {
         text = format!("{text} {MADE_AGAIN}");
     }
@@ -911,6 +930,38 @@ fn caveats(p: &PlanRow, r: &Record) -> String {
         text = format!("{text} {OLD_RESULTS}");
     }
     text
+}
+
+/// What came of the time steps that did not converge, when there were any.
+pub(super) fn steps_note(r: &Record) -> Option<String> {
+    let steps = |n: u64| match n {
+        1 => "1 time step".to_owned(),
+        _ => format!("{n} time steps"),
+    };
+    let was = |n: u64| if n == 1 { "was" } else { "were" };
+    let (redone, kept) = (r.steps_redone(), r.steps_not_converged());
+    let mut notes = Vec::new();
+    if redone > 0 {
+        notes.push(format!(
+            "{} did not converge and {} taken again in smaller pieces, which HEC-RAS does not do. \
+             To compare with HEC-RAS, run it with \"{FOLLOW}\".",
+            steps(redone),
+            was(redone)
+        ));
+    }
+    if kept > 0 {
+        let how = if redone > 0 {
+            "even in the smallest pieces"
+        } else {
+            "as HEC-RAS does"
+        };
+        notes.push(format!(
+            "{} did not converge and {} kept, {how}. Results can be off there.",
+            steps(kept),
+            was(kept)
+        ));
+    }
+    (!notes.is_empty()).then(|| notes.join(" "))
 }
 
 fn problems(p: &PlanRow) -> String {

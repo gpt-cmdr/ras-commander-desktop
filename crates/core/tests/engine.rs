@@ -1,7 +1,7 @@
 //! Engine runs against `examples/fake_engine.rs`, which `cargo test` builds.
 
 use ras_gui_core::engine::{
-    Assessment, Choice, Description, Engine, Event, OptIn, Record, Request, Running, Solver,
+    Assessment, Choice, Description, Early, Engine, Event, OptIn, Record, Request, Running, Solver,
     Status, Version, history, run,
 };
 use ras_gui_core::native::{Order, Task, Work, made};
@@ -33,6 +33,7 @@ fn request(test: &str, mode: &str) -> Request {
             solver: Solver::Faer,
             version: None,
             opt_in: OptIn::default(),
+            follow_ras: false,
         },
         threads: 1,
         progress: false,
@@ -344,4 +345,37 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
     };
     assert_eq!(end, Ok(()));
     assert!(!half_made() && made(&req.runs_dir, &plan).is_empty());
+}
+
+#[test]
+fn a_plan_that_is_not_prepared_is_looked_at_for_a_version() {
+    let req = request("early", "ok");
+    let d = req.engine.describe().unwrap();
+    assert!(d.early_check && d.follow_ras);
+    let plan = req.input.with_file_name("M.p04");
+    let look = |text: &str, version| {
+        std::fs::write(&plan, text).unwrap();
+        req.engine.early_check(&plan, version).unwrap()
+    };
+    assert_eq!(look("Plan Title=A\n", None), Early::default());
+    let never = look("Fake=never runs\n", Some(Version::V70));
+    assert_eq!(never.refusals[0].key, "geometry.same_mesh_connection");
+    assert!(never.geometry_edited_since);
+    let as_66 = |v| !look("Fake=not as 6.6\n", v).refusals.is_empty();
+    assert!(as_66(Some(Version::V66)) && !as_66(Some(Version::V70)));
+    let none = Engine::new("no-such-engine".into());
+    assert!(none.early_check(&plan, None).is_err());
+}
+
+#[test]
+fn only_a_run_is_told_to_follow_hec_ras() {
+    let mut req = request("follow", "steps");
+    let go = |req: &Request| run(req, &AtomicBool::new(false), |_| {});
+    let r = go(&req);
+    assert!(!r.follows_ras());
+    assert_eq!((r.steps_redone(), r.steps_not_converged()), (3, 0));
+    req.choice.follow_ras = true;
+    let r = go(&req);
+    assert!(r.follows_ras());
+    assert_eq!((r.steps_redone(), r.steps_not_converged()), (0, 3));
 }

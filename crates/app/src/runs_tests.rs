@@ -247,9 +247,15 @@ fn a_run_reads_the_input_that_was_looked_at() {
     wait(&mut h, "assessment", checked);
     let app = h.state_mut();
     let mut key = app.key().unwrap();
-    assert!(app.request(app.selected, app.solver, 1, &key).is_some());
+    assert!(
+        app.request(app.selected, app.solver, 1, false, &key)
+            .is_some()
+    );
     key.input = prj.with_file_name("M.p02.earlier.hdf");
-    assert!(app.request(app.selected, app.solver, 1, &key).is_none());
+    assert!(
+        app.request(app.selected, app.solver, 1, false, &key)
+            .is_none()
+    );
     drop(h);
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }
@@ -426,6 +432,7 @@ fn files_a_plan_names_and_lacks_are_said_before_anything_is_copied() {
     assert!(h.query_all_by_label("Try it anyway").count() > 0);
     h.get_by_label("p05 names files that are not there. Select it to see them.");
     picture(&mut h, "files that are not there");
+    super::early_tests::looked(&mut h);
     press(&mut h, "Create the files of 2 plans");
     wait(&mut h, "the first", |a| a.make.stage("p06") == Some(true));
     assert_eq!(h.state().make.stage("p05"), None);

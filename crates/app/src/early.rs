@@ -1,0 +1,166 @@
+//! Looks at plans that are not prepared. HEC-RAS can take hours to prepare a large one, and a plan that
+//! no solver of the engine runs is better known before.
+
+use super::checks::{details, old_files};
+use super::make::lacks_files;
+use super::{App, Job, bad, warn};
+use eframe::egui::{self, Ui};
+use ras_gui_core::engine::{Description, Early, Version};
+use ras_gui_core::project::PlanRow;
+use ras_gui_core::refusals;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+/// A plan's text file and the HEC-RAS version it is to be run as.
+type Asked = (PathBuf, Option<Version>);
+/// An answer that could not be had says nothing against a plan.
+type Found = Vec<(Asked, Option<Early>)>;
+
+/// Whether HEC-RAS is still to write the files the engine reads for a plan, or to write them again.
+fn unprepared(p: &PlanRow) -> bool {
+    lacks_files(p) || old_files(p).is_some()
+}
+
+#[derive(Default)]
+pub(super) struct EarlyLooks {
+    found: HashMap<Asked, Option<Early>>,
+    job: Option<Job<Found>>,
+}
+
+impl App {
+    fn early_key(&self, p: &PlanRow) -> Asked {
+        (p.path.clone(), self.version_for(p))
+    }
+
+    /// Takes in what the engine found, and has it look at the plans it has not seen yet, the selected
+    /// one first.
+    pub(super) fn poll_early(&mut self, ctx: &egui::Context) {
+        if let Some(job) = &mut self.early.job {
+            job.poll();
+        }
+        match self.early.job.take_if(|j| j.ready().is_some()) {
+            Some(Job::Ready(found)) => self.early.found.extend(found),
+            _ if self.early.job.is_some() => return,
+            _ => {}
+        }
+        let mut plans = self.project.iter().flat_map(|p| &p.plans);
+        if !plans.any(unprepared) {
+            return;
+        }
+        // No plan of the project may have files, and then nothing else has asked yet.
+        self.ask_about(ctx);
+        let can = self.description().is_some_and(|d| d.early_check);
+        let (true, Some(engine)) = (can, self.engine.clone()) else {
+            return;
+        };
+        let plans = self.project.iter().flat_map(|p| &p.plans);
+        let plans = self.plan().into_iter().chain(plans);
+        let plans = plans.filter(|p| unprepared(p));
+        let mut new: Vec<Asked> = Vec::new();
+        for key in plans.map(|p| self.early_key(p)) {
+            if !self.early.found.contains_key(&key) && !new.contains(&key) {
+                new.push(key);
+            }
+        }
+        if new.is_empty() {
+            return;
+        }
+        let versions = self.description().map(|d| d.versions.clone());
+        let versions = versions.unwrap_or_default();
+        self.early.job = Some(Job::start(ctx, move || {
+            let mut found = Found::new();
+            for (plan, version) in new {
+                let look = |v| engine.early_check(&plan, v).ok();
+                let first = look(version);
+                if first.as_ref().is_some_and(|e| !e.refusals.is_empty()) {
+                    // Another version may run it.
+                    let others = versions.iter().map(|v| Some(*v)).filter(|v| *v != version);
+                    found.extend(others.map(|v| ((plan.clone(), v), look(v))));
+                }
+                found.push(((plan, version), first));
+            }
+            found
+        }));
+    }
+
+    /// Forgets what was found: the files or the engine are others now.
+    pub(super) fn forget_early(&mut self) {
+        self.early = EarlyLooks::default();
+    }
+
+    /// Whether the engine has yet to look at a plan that is not prepared, or to say that it cannot.
+    pub(super) fn early_waits(&self, p: &PlanRow) -> bool {
+        if self.engine.is_none() || !unprepared(p) {
+            return false;
+        }
+        match self.about.as_ref().and_then(Job::ready) {
+            None => true,
+            Some(Err(_)) => false,
+            Some(Ok(d)) => d.early_check && !self.early.found.contains_key(&self.early_key(p)),
+        }
+    }
+
+    /// Why no solver runs a plan that is not prepared, when that is known.
+    pub(super) fn early(&self, p: &PlanRow) -> Option<&Early> {
+        // Once a plan is prepared, the full check has the say.
+        if !unprepared(p) {
+            return None;
+        }
+        let found = self.early.found.get(&self.early_key(p))?.as_ref();
+        found.filter(|e| !e.refusals.is_empty())
+    }
+
+    /// A HEC-RAS version as which nothing was found against a plan.
+    pub(super) fn early_other(&self, p: &PlanRow) -> Option<Version> {
+        let found = |v: &Version| self.early.found.get(&(p.path.clone(), Some(*v)));
+        let known = self.description().map(|d: &Description| &d.versions)?;
+        let mut free = known.iter().filter(|v| {
+            let early = found(v).and_then(Option::as_ref);
+            early.is_some_and(|e| e.refusals.is_empty()) && self.not_as(**v, [p]).is_none()
+        });
+        free.next().copied()
+    }
+
+    /// Why it is of no use to have a plan prepared, and what to do instead. Whether that is so.
+    pub(super) fn early_box(&mut self, ui: &mut Ui, p: &PlanRow, ctx: &egui::Context) -> bool {
+        let Some(early) = self.early(p).cloned() else {
+            return false;
+        };
+        let run_as = self.version_for(p).map(Version::release);
+        let other = self.early_other(p);
+        let text = match (run_as, other) {
+            (Some(v), Some(_)) => format!("No solver of the engine can run this plan as {v}:"),
+            _ => "Preparing this plan would not help. No solver of the engine can run it:".into(),
+        };
+        ui.colored_label(bad(ui), text);
+        for reason in refusals::reasons(&early.refusals) {
+            ui.label(format!("• {reason}"));
+        }
+        ui.push_id("early", |ui| {
+            details(ui, &early.refusals.iter().collect::<Vec<_>>());
+        });
+        if early.geometry_edited_since {
+            ui.colored_label(
+                warn(ui),
+                "The geometry was edited after RAS Mapper last wrote its HDF file, which is what was \
+                 looked at. Open the geometry in RAS Mapper and press Reload to have it looked at as \
+                 it is now.",
+            );
+        }
+        if let Some(other) = other {
+            ui.horizontal_wrapped(|ui| {
+                let name = other.release();
+                ui.label(format!("Nothing was found against running it as {name}."));
+                let button = ui.button(format!("Run as {name}"));
+                let hint = "The engine then solves every plan by the rules of that HEC-RAS version";
+                if button.on_hover_text(hint).clicked() {
+                    self.version = Some(other);
+                    self.check_selected(ctx);
+                }
+            });
+        } else {
+            self.other_ways(ui, ctx);
+        }
+        true
+    }
+}

@@ -1,4 +1,5 @@
 //! A stand-in for `fast-unsteady` that the tests run. The last line of the input file picks what it does.
+//! For a plan that is not prepared, a line of its text file does: `Fake=never runs` or `Fake=not as 6.6`.
 //! A copy named `old…` behaves like an engine from before `describe`. One named `noting…` writes down
 //! each look it takes at a plan, in `looks.txt` beside it.
 
@@ -10,6 +11,7 @@ mod prepared;
 const DESCRIBE: &str = r#"{"schema":"fast-unsteady-describe/v1","version":"9.9.9",
 "progress_schema":"fast-unsteady-progress/v1","gpu_plugin":{"loads":false,"detail":"no plugin"},
 "rulesets":[{"name":"7.0"},{"name":"6.6"}],
+"commands":[{"name":"early-check"},{"name":"solve"}],
 "solvers":[
 {"name":"mkl","in_build":false},
 {"name":"faer","in_build":true,"default":true},
@@ -96,6 +98,16 @@ fn main() {
     let input = std::fs::read(&args[1]).unwrap_or_default();
     let input = String::from_utf8_lossy(&input);
     let mode = input.lines().last().unwrap_or_default().trim();
+    if args[0] == "early-check" {
+        let no_66 = input.contains("Fake=not as 6.6") && args.last().unwrap() == "6.6";
+        let refused = input.contains("Fake=never runs") || no_66;
+        let refusal = r#"{"key":"geometry.same_mesh_connection","detail":"Dam: radial gate","support":"refused"}"#;
+        println!(
+            r#"{{"schema":"fast-unsteady-early-check/v1","refusals":[{}],"geometry_edited_since":{refused}}}"#,
+            if refused { refusal } else { "" }
+        );
+        std::process::exit(if refused { 3 } else { 0 });
+    }
     let refused = mode == "refuse" || (mode == "breach" && !has("plan.breach"));
     if args[0] == "capabilities" {
         if name.starts_with("noting") {
@@ -153,6 +165,19 @@ fn main() {
                 std::fs::create_dir(std::path::Path::new(out).with_file_name("run.json")).unwrap();
             }
             println!(r#"{{"verdict":"written","engine_report":{{"solver":"faer"}}}}"#);
+        }
+        // Three steps do not converge.
+        "steps" | "steps left" => {
+            std::fs::write(out, "results").unwrap();
+            let (follow, redone) = match has("--follow-ras-exactly") {
+                true => (true, 0),
+                false => (false, if mode == "steps" { 3 } else { 2 }),
+            };
+            println!(
+                r#"{{"verdict":"written","engine_report":{{"solver":"faer","converged_steps":{{"follow_ras_exactly":{follow},"steps_redone":{redone},"pieces":{},"steps_not_converged":{}}}}}}}"#,
+                2 * redone,
+                3 - redone
+            );
         }
         "omit" | "breach" => {
             std::fs::write(out, "results").unwrap();
