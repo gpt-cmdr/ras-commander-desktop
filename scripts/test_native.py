@@ -104,6 +104,16 @@ class Watching(unittest.TestCase):
         watch.look(200)
         self.assertEqual(native.told[1:], [{"moving": True}])
 
+    def test_what_hec_ras_uses_while_it_waits_is_no_progress(self):
+        for share, told in [(0.0014, ["quiet"]), (0.05, [])]:
+            ras = Made(10, "Ras.exe")
+            native = script([ras])
+            watch = native.Watch(self.project, "02")
+            for second in range(0, 4 * 3600, 20):
+                ras.seconds = share * second
+                watch.look(second)
+            self.assertEqual([k for t in native.told for k in t], told)
+
     def test_a_message_box_is_answered_and_remembered_once(self):
         native = script([self.ras])
         clicked = []

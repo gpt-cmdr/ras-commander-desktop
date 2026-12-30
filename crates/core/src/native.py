@@ -217,8 +217,8 @@ class Watch:
             except psutil.Error:
                 pass
         used = sum(self.used.values())
-        # HEC-RAS that waits uses a little too.
-        if self.mark is None or used - self.mark[0] > 1:
+        # HEC-RAS that waits uses a little too: 0.14 % of a processor, measured with version 6.6.
+        if self.mark is None or used - self.mark[0] > 1 + 0.01 * (now - self.mark[1]):
             self.mark = used, now, time.strftime("%H:%M")
             if self.told:
                 self.told = False
