@@ -1,8 +1,9 @@
-# ras-commander-fast-gui
+# RAS Commander Desktop
 
-A desktop companion to
-[ras-commander-fast-unsteady](https://github.com/gpt-cmdr/ras-commander-fast-unsteady): open a
-HEC-RAS project, inspect its plans, run them with the Rust engine, and look at the results on a map.
+By [CLB Engineering](https://clbengineering.com/). Open a HEC-RAS project, inspect its plans, run them
+with HEC-RAS or the [ras-commander-fast-unsteady](https://github.com/gpt-cmdr/ras-commander-fast-unsteady)
+Rust engine, and look at the results on a map. Until December 2026 this was RAS Commander Fast GUI; its
+settings and earlier runs are taken over.
 
 > **Experimental. Not for regulatory use.** The engine is not HEC-RAS and is not produced, reviewed
 > or endorsed by the U.S. Army Corps of Engineers Hydrologic Engineering Center. Validate each model
@@ -87,7 +88,7 @@ the program starts. It has five tools: `project_state`, `select_plan`, `start_ru
 - The window shows that access is on. Each call is written to `agent-log.jsonl` in the settings folder.
 - No tool opens another project, changes a file or runs code.
 
-[The skill](skills/ras-commander-fast-gui/SKILL.md) tells an agent how to use them.
+[The skill](skills/ras-commander-desktop/SKILL.md) tells an agent how to use them.
 
 HEC-RAS files are never changed. Each run gets a new folder,
 `<project>/fast-unsteady-runs/<plan>-<UTC time>/`, with the results HDF, `run.json` (the request and
@@ -141,7 +142,7 @@ answer there.
 Rust 1.95 or later and a C compiler. The first build compiles RustGIS and is long.
 
 ```sh
-cargo run --release -p ras-commander-fast-gui -- path/to/Project.prj
+cargo run --release -p ras-commander-desktop -- path/to/Project.prj
 ```
 
 A project can also be opened by dropping its folder or its `.prj` file on the window. The program
@@ -168,6 +169,9 @@ cargo test
 
 Five window tests need HEC-RAS files and an engine, and are ignored by default; `crates/app/src/tests.rs` says how to
 run them.
+
+Agents and people who change the code start with [AGENTS.md](AGENTS.md) and
+[how a change gets in](docs/development.md).
 
 ## Design notes
 

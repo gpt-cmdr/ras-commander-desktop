@@ -7,7 +7,7 @@ version = "0.1.0-exp"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
-repository = "https://github.com/gpt-cmdr/ras-commander-fast-gui"
+repository = "https://github.com/gpt-cmdr/ras-commander-desktop"
 publish = false
 
 [workspace.dependencies]

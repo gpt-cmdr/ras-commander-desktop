@@ -119,7 +119,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name != 'pull_request' }}
-      - run: cargo clippy --locked -p ras-commander-fast-gui --all-targets -- -D warnings
+      - run: cargo clippy --locked -p ras-commander-desktop --all-targets -- -D warnings
 
   window:
     name: window (Windows, no graphics card)
@@ -139,7 +139,7 @@ jobs:
       - run: mkdir pictures
       # The window tests run plans with this stand-in for the engine.
       - run: cargo build --locked -p ras-gui-core --example fake_engine
-      - run: cargo test --locked -p ras-commander-fast-gui
+      - run: cargo test --locked -p ras-commander-desktop
       # What the window looks like with this change, for whoever reviews it.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -161,11 +161,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name != 'pull_request' }}
-      - run: cargo build --locked --release -p ras-commander-fast-gui
+      - run: cargo build --locked --release -p ras-commander-desktop
       - name: It opens a window and keeps it open
         shell: pwsh
         run: |
-          $program = Start-Process target\release\ras-commander-fast-gui.exe -PassThru
+          $program = Start-Process target\release\ras-commander-desktop.exe -PassThru
           $title = ''
           foreach ($second in 1..60) {
             Start-Sleep 1
@@ -182,7 +182,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: program-without-engines
-          path: target/release/ras-commander-fast-gui.exe
+          path: target/release/ras-commander-desktop.exe
           retention-days: 30
 
   built:

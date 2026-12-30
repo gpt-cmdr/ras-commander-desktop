@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "UI-free project, engine-run and results logic behind ras-commander-fast-gui"
+description = "UI-free project, engine-run and results logic behind ras-commander-desktop"
 
 [lints.rust]
 unsafe_code = "forbid"
