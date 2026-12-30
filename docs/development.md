@@ -22,7 +22,7 @@ The families are the companies that made the models, spelled as in the list `FAM
 3. **Pull request.** One change each. It says what was wrong, what changed, what was checked with numbers, and what was **not** checked. As soon as it has a number, the builder adds `changelog.d/<number>.md`: a sentence or two for the person using the program. A change that touches neither the program nor the agent instructions needs none. The checks start on their own. **review by another provider** stays red until the review is recorded.
 4. **Review.** See below. The coordinator sends findings to the builder; the same reviewer looks again.
 5. **Real models.** The coordinator tries a change to reading, running, comparing or drawing with real HEC-RAS files, on a computer that has HEC-RAS. Only counts and differences go into the pull request, never a model's name.
-6. **Bring in `main`** when it has moved on, with GitHub's **Update branch** or `git merge origin/main`. GitHub refuses to merge a change that is behind, because two changes that work can fail together. The checks then build and test both together. If there is a conflict, the builder resolves it and the reviewer looks at the merge.
+6. **Bring in `main`** when it has moved on, with GitHub's **Update branch** or `git merge origin/main`. GitHub refuses to merge a change that is behind, because two changes that work can fail together. The checks then build and test both together. A change that waits for another one can bring that one in early, so that both are built meanwhile; its review check stays red until the other is merged. If there is a conflict, the builder resolves it and the reviewer looks at the merge.
 7. **Merge**, by the coordinator, when **ready to merge** is green. `main` is then built again; if that fails, repairing it comes before everything else.
 8. **Try it.** The coordinator starts the program from that build, uses what changed with a real project, and writes what happened as a comment on the pull request.
 9. **Tell the owner**, after each step of the plan: what is new, a picture of it, the numbers, and the list of what was not checked.
@@ -100,7 +100,7 @@ The coordinator writes the receipt, so it is a record and not a proof. What it s
 
 ## What the checks run
 
-On GitHub's own Windows and Linux computers, which are free for a public repository: the rules above, formatting, clippy with warnings as errors, the tests of `core` on both systems, the window tests on Windows without a graphics card, and a release build that has to open its window. Each pull request keeps the **pictures** and the **program** for 30 days. A commit that only adds the receipt doesn't build the same code again; **Re-run all jobs** always does.
+On GitHub's own Windows and Linux computers, which are free for a public repository: the rules above, formatting, clippy with warnings as errors, the tests of `core` on both systems, the window tests on Windows without a graphics card, and a release build that has to open its window. Each pull request keeps the **pictures** and the **program** for 30 days. The same contents are built only once in 30 days, whatever commits led there, and `docs`, `changelog.d` and `reviews` don't count as contents. So a receipt, a text or a `main` that was tried with this change before has nothing to wait for. `main` itself and **Re-run all jobs** always build.
 
 `main` is protected: only a pull request with a green **ready to merge** that contains the newest `main` gets in.
 
