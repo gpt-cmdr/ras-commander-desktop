@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "pull_request": 15,
+  "reviewed_commit": "884b3853f4f02a592c97d551b3d3aca10af6d13e",
+  "builder": { "family": "anthropic", "model": "claude-opus-5-6" },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "python -m unittest discover -s scripts: 28 passed",
+        "the new tests with the checker of #13: five fail as expected",
+        "checks.py public and changelog: pass; review: fails, because this receipt was missing",
+        "625 combinations of build results and 768 of the last job: only the right ones pass"
+      ],
+      "tried_to_break": [
+        "conflicts of a binary file and of a removed file, resolved by keeping the reviewed one: refused",
+        "clean merges of main, merges with extra changes, a merge with the strategy 'ours': refused",
+        "an empty commit after the review: refused and built again",
+        "missing, expired and wrong marks of earlier builds: built again",
+        "private names in files, in removed files and in commit messages: found and not repeated"
+      ]
+    }
+  ],
+  "rounds": 1,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The reason given for an empty commit or a merge that keeps the reviewed files is wrong; the refusal is right",
+      "at": "scripts/checks.py:315",
+      "outcome": "later",
+      "why": "Repaired in the next change to the checks",
+      "issue": 16
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The guide asks for a changelog entry in every pull request, the check only when the program changes",
+      "at": "docs/development.md:22",
+      "outcome": "later",
+      "why": "Repaired in the next change to the checks",
+      "issue": 16
+    }
+  ],
+  "files_reviewed": [
+    ".github/pull_request_template.md",
+    ".github/workflows/checks.yml",
+    ".gitignore",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "docs/development.md",
+    "docs/hard-cases.md",
+    "docs/rules.md",
+    "rust-toolchain.toml",
+    "scripts/checks.py",
+    "scripts/test_checks.py"
+  ],
+  "earlier": "The larger version, #13, went through three rounds with the same reviewer: 12, 8 and 3 findings. All blockers and majors are repaired or their part was taken out",
+  "not_checked": "Rust was not built by the reviewer; that is left to the builds of this pull request. Reruns, artifacts and forks on GitHub itself were only simulated. Nothing looks at the title and text of a pull request yet"
+}
