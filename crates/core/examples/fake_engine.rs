@@ -1,7 +1,7 @@
 //! A stand-in for `fast-unsteady` that the tests run. The last line of the input file picks what it does.
 //! For a plan that is not prepared, a line of its text file does: `Fake=never runs` or `Fake=not as 6.6`.
 //! A copy named `old…` behaves like an engine from before `describe`. One named `noting…` writes down
-//! each look it takes at a plan, in `looks.txt` beside it.
+//! each look it takes at a plan, in `looks.txt` beside it, also at one that is not prepared.
 
 use std::io::Write as _;
 
@@ -142,7 +142,18 @@ fn main() {
     let input = std::fs::read(&args[1]).unwrap_or_default();
     let input = String::from_utf8_lossy(&input);
     let mode = input.lines().last().unwrap_or_default().trim();
+    let note = |what: &str| {
+        if name.starts_with("noting") {
+            let input = std::path::Path::new(&args[1]).file_name().unwrap();
+            let look = format!("{} {what}\n", input.to_string_lossy());
+            let mut file = std::fs::OpenOptions::new();
+            let file = file.append(true).create(true);
+            let mut file = file.open(exe.with_file_name("looks.txt")).unwrap();
+            file.write_all(look.as_bytes()).unwrap();
+        }
+    };
     if args[0] == "early-check" {
+        note("early");
         let no_66 = input.contains("Fake=not as 6.6") && args.last().unwrap() == "6.6";
         let refused = input.contains("Fake=never runs") || no_66;
         let refusal = r#"{"key":"geometry.same_mesh_connection","detail":"Dam: radial gate","support":"refused"}"#;
@@ -154,14 +165,7 @@ fn main() {
     }
     let refused = mode == "refuse" || (mode == "breach" && !has("plan.breach"));
     if args[0] == "capabilities" {
-        if name.starts_with("noting") {
-            let input = std::path::Path::new(&args[1]).file_name().unwrap();
-            let look = format!("{} {}\n", input.to_string_lossy(), args[3]);
-            let mut file = std::fs::OpenOptions::new();
-            let file = file.append(true).create(true);
-            let mut file = file.open(exe.with_file_name("looks.txt")).unwrap();
-            file.write_all(look.as_bytes()).unwrap();
-        }
+        note(&args[3]);
         let own_key = if mode == "route, first key" {
             "solver.gpu_dw_vram"
         } else {
@@ -197,7 +201,8 @@ fn main() {
             r#"{{"schema":"fast-unsteady-progress/v1","sim_hours":3,"total_hours":4,"steps":1}}"#
         );
     }
-    if refused {
+    // A run looks deeper than the check before it.
+    if refused || mode == "refuse when run" {
         println!(r#"{{"verdict":"refused","refusals":[{{"key":"plan.breach","detail":"b"}}]}}"#);
         std::process::exit(3);
     }

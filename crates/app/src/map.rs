@@ -193,6 +193,22 @@ pub struct Prepared {
     notes: Vec<String>,
 }
 
+/// Reads what the map is to show of a file, as long as somebody wants it.
+pub fn read(
+    file: &Path,
+    project: Option<PathBuf>,
+    wish: Wish,
+    wanted: &dyn Fn() -> bool,
+) -> Result<Prepared, String> {
+    let mapper = project.map(|p| mapper::read(&p)).unwrap_or_default();
+    let any = !file.as_os_str().is_empty();
+    let read = any.then(|| layers::read_while(file, wanted)).transpose()?;
+    if !wanted() {
+        return Err(layers::GIVEN_UP.into());
+    }
+    make(file, read, mapper, wish)
+}
+
 /// Makes the list of layers, and the layers of the file that is to be shown. This can take seconds
 /// for a large model, so it runs away from the window's thread. The wish's coordinate system is
 /// used when the file states none, then the projection file the project names for RAS Mapper, then

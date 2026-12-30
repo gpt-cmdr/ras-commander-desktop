@@ -27,7 +27,6 @@ use ras_gui_core::engine::{
     Version,
 };
 use ras_gui_core::layers;
-use ras_gui_core::mapper;
 use ras_gui_core::project::{Input, InputKind, PlanRow, Project};
 use ras_gui_core::results::{self, Comparison, Difference, Summary};
 use ras_gui_core::stage::Stage;
@@ -35,6 +34,7 @@ use results_panel::belongs_to;
 use settings::Settings;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
@@ -119,6 +119,13 @@ impl<T: Send + 'static> Job<T> {
         }
     }
 
+    /// Polls. A worker that ended without answering has this one.
+    fn poll_or(&mut self, answer: impl FnOnce() -> T) {
+        if self.poll_gone() {
+            *self = Self::Ready(answer());
+        }
+    }
+
     /// Polls, and says whether the worker ended without answering.
     fn poll_gone(&mut self) -> bool {
         if let Self::Working(rx) = self {
@@ -175,6 +182,10 @@ pub struct App {
     layer_panel: bool,
     below: Option<Tab>,
     checks: HashMap<Key, Look<Answers>>,
+    /// What one solver said of a plan that was ticked or was to be run.
+    looks: HashMap<(Key, Solver), Look<Result<Assessment, String>>>,
+    /// How often what the engine said was forgotten ([`Key::read`]).
+    read: u64,
     /// What stops plans that are not prepared.
     early: early::EarlyLooks,
     /// Unqualified features the user has allowed, by plan number, until the project is reopened.
@@ -207,6 +218,8 @@ pub struct App {
     viewed: Option<Viewed>,
     map: Map,
     map_job: Option<(PathBuf, Job<Result<Prepared, String>>)>,
+    /// Gone when the map is to show something else: its reading is given up then.
+    map_wanted: Arc<AtomicUsize>,
     /// A test answers in place of the reading of files, however fast that is.
     #[cfg(test)]
     hold_maps: bool,
@@ -248,6 +261,8 @@ impl App {
             layer_panel: true,
             below: None,
             checks: HashMap::new(),
+            looks: HashMap::new(),
+            read: 0,
             early: early::EarlyLooks::default(),
             allowed: HashMap::new(),
             solver: Solver::default(),
@@ -269,6 +284,7 @@ impl App {
             viewed: None,
             map,
             map_job: None,
+            map_wanted: Arc::default(),
             #[cfg(test)]
             hold_maps: false,
             crs: String::new(),
@@ -341,8 +357,7 @@ impl App {
                 self.settings.last_project = Some(p.path.clone());
                 self.project = Some(p);
                 self.fit_solver();
-                self.checks.clear();
-                self.forget_early();
+                self.forget_answers();
                 self.allowed.clear();
                 self.agent.ask = None;
                 self.before = None;
@@ -444,7 +459,8 @@ impl App {
             }
         }
         for look in self.checks.values_mut() {
-            look.job.poll();
+            let stopped = |s| (s, Err(checks::STOPPED.into()));
+            look.job.poll_or(|| Solver::ALL.map(stopped).into());
         }
         if let Some(v) = &mut self.viewed {
             v.summary.poll();
@@ -475,6 +491,7 @@ impl App {
         self.answer_map();
         self.poll_early(ctx);
         self.poll_before(ctx);
+        self.look_at_ticked(ctx);
         self.poll_runs(ctx);
         self.poll_make(ctx);
     }
@@ -776,8 +793,7 @@ impl App {
                 self.save_settings();
                 self.about = None;
                 self.before = None;
-                self.checks.clear();
-                self.forget_early();
+                self.forget_answers();
                 self.check_selected(ctx);
             }
         }
@@ -982,8 +998,7 @@ impl App {
             self.make.look_again();
             self.about = None;
             self.before = None;
-            self.checks.clear();
-            self.forget_early();
+            self.forget_answers();
             self.check_selected(ctx);
         }
         if changed {
@@ -994,8 +1009,7 @@ impl App {
             self.save_settings();
             self.about = None;
             self.before = None;
-            self.checks.clear();
-            self.forget_early();
+            self.forget_answers();
             self.check_selected(ctx);
         }
     }
@@ -1097,6 +1111,8 @@ fn path_label(ui: &mut Ui, path: &Path) {
 
 #[cfg(test)]
 mod early_tests;
+#[cfg(test)]
+mod looks_tests;
 #[cfg(test)]
 mod map_tests;
 #[cfg(test)]

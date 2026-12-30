@@ -5,6 +5,7 @@ use super::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use ras_gui_core::commands::{Command, StartRun};
+use ras_gui_core::turns;
 
 /// Adds a line to the text of a plan, which tells the stand-in engine what to find in it.
 fn tell(dir: &Path, plan: &str, line: &str) {
@@ -87,6 +88,23 @@ fn a_plan_no_solver_runs_says_so_before_it_is_prepared() {
     select(&mut h, 4);
     shows(&h, "Create them");
     assert!(h.query_by_label("Prepare it anyway").is_none());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_plan_that_was_edited_is_looked_at_again() {
+    let _window = one_window();
+    let (mut h, dir) = unprepared("early-edited", &[]);
+    let early = |h: &Harness<'static, App>| {
+        let plans = &h.state().project.as_ref().unwrap().plans;
+        h.state().early(&plans[3]).is_some()
+    };
+    assert!(!early(&h));
+    tell(&dir, "04", "Fake=never runs");
+    read_again(&mut h);
+    looked(&mut h);
+    assert!(early(&h), "what was found before still counts");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -304,6 +322,60 @@ fn a_run_can_follow_hec_ras_where_steps_do_not_converge() {
         ..StartRun::default()
     };
     assert!(ask(&mut h, with).unwrap_err().contains("2D areas"));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A project can have hundreds of plans that are not prepared. HEC-RAS and the solvers need the
+/// computer too.
+#[test]
+fn plans_are_looked_at_a_few_at_a_time_and_only_while_somebody_wants_to_know() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("early-many");
+    let (text, plan) = (dir.join("M.prj"), dir.join("M.p04"));
+    let (mut text, plan) = [text, plan]
+        .map(|f| std::fs::read_to_string(f).unwrap())
+        .into();
+    for n in 10..20 {
+        std::fs::write(
+            dir.join(format!("M.p{n}")),
+            plan.replace("04", &n.to_string()),
+        )
+        .unwrap();
+        text += &format!("Plan File=p{n}\n");
+    }
+    std::fs::write(dir.join("M.prj"), text).unwrap();
+    let noting = dir.join(format!("noting{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(&app.engine.as_ref().unwrap().exe, &noting).unwrap();
+    app.engine = Some(Engine::new(noting.clone()));
+    let looks = || std::fs::read_to_string(dir.join("looks.txt")).unwrap_or_default();
+    let early = || looks().lines().filter(|l| l.ends_with(" early")).count();
+
+    // Others look at plans, as many as may.
+    let line = &turns::LOOKS;
+    let count = Arc::new(AtomicUsize::new(line.at_once));
+    let held = (0..line.at_once).map(|_| line.turn(false, &Arc::downgrade(&count)).unwrap());
+    let held: Vec<_> = held.collect();
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    wait(&mut h, "engine", |a| a.description().is_some());
+    h.run_steps(5);
+    assert_eq!(h.state().early_going(), line.at_once);
+    // Without an engine nobody can be asked again.
+    h.state_mut().engine = None;
+    h.state_mut().forget_early();
+    drop(held);
+    std::thread::sleep(Duration::from_millis(300));
+    h.run_steps(2);
+    assert_eq!(
+        early(),
+        0,
+        "a plan nobody wants to know about was looked at"
+    );
+
+    h.state_mut().engine = Some(Engine::new(noting));
+    looked(&mut h);
+    assert_eq!(early(), 13, "each of them once");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }

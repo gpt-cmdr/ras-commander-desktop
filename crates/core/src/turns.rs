@@ -1,59 +1,81 @@
-//! Lets a few looks at plans go at the same time.
+//! Lets a few of the same kind of work go at the same time.
 //!
-//! For each solver the engine reads a plan's whole HDF in a process of its own. A click on every
-//! plan of a list would start dozens of them, which slows them all and whatever else runs.
+//! For each solver the engine reads a plan's whole HDF in a process of its own, and the map reads
+//! whole meshes. A click on every plan of a list would start dozens of them, which slows them all and
+//! whatever else runs.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, PoisonError, Weak};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, Weak};
 
-/// Engine processes that look at plans at the same time.
-pub const AT_ONCE: usize = 4;
+/// Engine processes that look at plans.
+pub static LOOKS: Line = Line::new(4);
 
-struct Line {
+/// Files that are read for the map. The second one is there so that a plan does not have to wait for
+/// the one the user has just gone past.
+pub static MAPS: Line = Line::new(2);
+
+struct State {
     going: usize,
     /// How many wait that go before the others.
     first: usize,
 }
 
-static LINE: Mutex<Line> = Mutex::new(Line { going: 0, first: 0 });
-static MOVED: Condvar = Condvar::new();
-
-/// One of those that may go. The next one goes when this is dropped.
-#[derive(Debug)]
-pub struct Turn(());
-
-/// Waits for a turn, `first` before the others. `waiting` belongs to whoever asked and counts what it
-/// still has to wait for: this takes one off, or gives `None` once that count is gone.
-pub fn turn(first: bool, waiting: &Weak<AtomicUsize>) -> Option<Turn> {
-    let mut line = LINE.lock().unwrap_or_else(PoisonError::into_inner);
-    line.first += usize::from(first);
-    let turn = loop {
-        let Some(waiting) = waiting.upgrade() else {
-            break None;
-        };
-        if line.going < AT_ONCE && (first || line.first == 0) {
-            line.going += 1;
-            waiting.fetch_sub(1, Ordering::Relaxed);
-            break Some(Turn(()));
-        }
-        drop(waiting);
-        line = MOVED.wait(line).unwrap_or_else(PoisonError::into_inner);
-    };
-    line.first -= usize::from(first);
-    // One that went before the others, or gave up, lets them look again.
-    MOVED.notify_all();
-    turn
+pub struct Line {
+    pub at_once: usize,
+    state: Mutex<State>,
+    moved: Condvar,
 }
 
-/// How many wait for a turn before the others.
-pub fn first_in_line() -> usize {
-    LINE.lock().unwrap_or_else(PoisonError::into_inner).first
+/// One of those that may go. The next one goes when this is dropped.
+pub struct Turn(&'static Line);
+
+impl Line {
+    const fn new(at_once: usize) -> Self {
+        Self {
+            at_once,
+            state: Mutex::new(State { going: 0, first: 0 }),
+            moved: Condvar::new(),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits for a turn, `first` before the others. `waiting` belongs to whoever asked and counts what
+    /// it still has to wait for: this takes one off, or gives `None` once that count is gone.
+    pub fn turn(&'static self, first: bool, waiting: &Weak<AtomicUsize>) -> Option<Turn> {
+        let mut state = self.state();
+        state.first += usize::from(first);
+        let turn = loop {
+            let Some(waiting) = waiting.upgrade() else {
+                break None;
+            };
+            if state.going < self.at_once && (first || state.first == 0) {
+                state.going += 1;
+                waiting.fetch_sub(1, Ordering::Relaxed);
+                break Some(Turn(self));
+            }
+            drop(waiting);
+            let moved = self.moved.wait(state);
+            state = moved.unwrap_or_else(PoisonError::into_inner);
+        };
+        state.first -= usize::from(first);
+        // One that went before the others, or gave up, lets them look again.
+        self.moved.notify_all();
+        turn
+    }
+
+    /// How many wait for a turn before the others.
+    pub fn first(&self) -> usize {
+        self.state().first
+    }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        LINE.lock().unwrap_or_else(PoisonError::into_inner).going -= 1;
-        MOVED.notify_all();
+        self.0.state().going -= 1;
+        self.0.moved.notify_all();
     }
 }
 
@@ -66,9 +88,10 @@ mod tests {
 
     #[test]
     fn a_few_go_at_once_the_first_ones_first_and_those_given_up_never() {
-        let count = Arc::new(AtomicUsize::new(AT_ONCE));
-        let mut held: Vec<Turn> = (0..AT_ONCE)
-            .map(|_| turn(false, &Arc::downgrade(&count)).unwrap())
+        static LINE: Line = Line::new(3);
+        let count = Arc::new(AtomicUsize::new(LINE.at_once));
+        let mut held: Vec<Turn> = (0..LINE.at_once)
+            .map(|_| LINE.turn(false, &Arc::downgrade(&count)).unwrap())
             .collect();
         assert_eq!(count.load(Ordering::Relaxed), 0);
 
@@ -77,7 +100,7 @@ mod tests {
             let wanted = Arc::new(AtomicUsize::new(1));
             let (waiting, send) = (Arc::downgrade(&wanted), send.clone());
             std::thread::spawn(move || {
-                let turn = turn(first, &waiting);
+                let turn = LINE.turn(first, &waiting);
                 send.send((name, turn.is_some())).unwrap();
                 // Kept until the test has seen it.
                 std::thread::sleep(Duration::from_millis(50));
@@ -88,7 +111,7 @@ mod tests {
         let given_up = ask("given up", false);
         std::thread::sleep(Duration::from_millis(50));
         let _first = ask("first", true);
-        while first_in_line() == 0 {
+        while LINE.first() == 0 {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(went.try_recv().is_err(), "more go than may");
