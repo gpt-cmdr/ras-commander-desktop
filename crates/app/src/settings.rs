@@ -1,7 +1,9 @@
 //! The few things remembered between launches.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -12,12 +14,23 @@ pub struct Settings {
     pub mkl_dir: Option<PathBuf>,
     /// The CUDA plugin of the GPU solvers, when it is not beside the engine.
     pub gpu_plugin: Option<PathBuf>,
+    /// The Python with RAS Commander the user chose; otherwise it is searched for.
+    pub python: Option<PathBuf>,
     pub last_project: Option<PathBuf>,
     /// The user has turned the street map off, whose tiles are downloaded for the area on screen.
     pub no_street_map: bool,
+    /// Fields from a newer version of the program, kept as they are.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
     /// Where these are kept; `None` keeps them in memory only.
     #[serde(skip)]
     pub file: Option<PathBuf>,
+    /// Why the saved choices could not be read, in words for the window.
+    #[serde(skip)]
+    pub notice: Option<String>,
+    /// The damaged file could not be kept, so nothing is saved this time.
+    #[serde(skip)]
+    pub save_blocked: bool,
 }
 
 const NAME: &str = "ras-commander-desktop";
@@ -43,26 +56,167 @@ pub fn load() -> Settings {
 fn load_from(base: Option<PathBuf>) -> Settings {
     let of = |name| base.as_ref().map(|b| b.join(name).join("settings.json"));
     let file = of(NAME);
-    let own = file.as_ref().is_some_and(|p| p.exists());
-    let saved: Option<Settings> = if own { file.clone() } else { of(FORMER_NAME) }
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| serde_json::from_str(&t).ok());
-    Settings {
-        file,
-        ..saved.unwrap_or_default()
+    let Some(own_file) = file.clone() else {
+        return Settings {
+            file,
+            ..Settings::default()
+        };
+    };
+    let former = of(FORMER_NAME);
+    // Own settings win, even damaged ones. The earlier program's file is only a fallback.
+    let (source, is_former) = if own_file.exists() {
+        (own_file.clone(), false)
+    } else if let Some(former_file) = former.filter(|p| p.exists()) {
+        (former_file, true)
+    } else {
+        return Settings {
+            file,
+            ..Settings::default()
+        };
+    };
+    let bytes = std::fs::read(&source);
+    let parsed = bytes
+        .as_ref()
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_slice::<Settings>(b).map_err(|e| e.to_string()));
+    match parsed {
+        Ok(mut saved) => {
+            saved.file = file;
+            saved.notice = None;
+            saved.save_blocked = false;
+            saved
+        }
+        Err(_) => damaged(file, &source, is_former, bytes.ok().as_deref()),
     }
+}
+
+/// The defaults after a file that could not be read. Its bytes are kept beside it first, so that
+/// no later save can write over the only copy. The earlier program's file is left as it is.
+fn damaged(
+    file: Option<PathBuf>,
+    source: &Path,
+    is_former: bool,
+    bytes: Option<&[u8]>,
+) -> Settings {
+    if is_former {
+        return Settings {
+            file,
+            notice: Some(format!(
+                "The choices saved at {} could not be read, so the usual choices are being \
+                 used. That file was left as it is.",
+                source.display()
+            )),
+            ..Settings::default()
+        };
+    }
+    match keep_damaged(source, bytes) {
+        Some(kept) => Settings {
+            file,
+            notice: Some(format!(
+                "The choices saved at {} could not be read, so the usual choices are being \
+                 used. The file was kept as {}.",
+                source.display(),
+                kept.display()
+            )),
+            ..Settings::default()
+        },
+        None => Settings {
+            file,
+            notice: Some(format!(
+                "The choices saved at {} could not be read, so the usual choices are being \
+                 used. The file could not be kept, so your choices will not be saved this \
+                 time.",
+                source.display()
+            )),
+            save_blocked: true,
+            ..Settings::default()
+        },
+    }
+}
+
+fn damaged_name(dir: &Path, n: usize) -> PathBuf {
+    if n == 1 {
+        dir.join("settings damaged.json")
+    } else {
+        dir.join(format!("settings damaged {n}.json"))
+    }
+}
+
+/// Keeps the damaged bytes beside the settings file, under the first free kept name.
+fn keep_damaged(source: &Path, bytes: Option<&[u8]>) -> Option<PathBuf> {
+    let dir = source.parent()?;
+    for n in 1.. {
+        let kept = damaged_name(dir, n);
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&kept)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        };
+        let kept_ok = match bytes {
+            Some(bytes) => file.write_all(bytes).and_then(|()| file.sync_all()),
+            None => {
+                drop(file);
+                std::fs::copy(source, &kept).map(|_| ())
+            }
+        };
+        if kept_ok.is_err() {
+            let _ = std::fs::remove_file(&kept);
+            return None;
+        }
+        return Some(kept);
+    }
+    None
 }
 
 impl Settings {
     pub fn save(&self) -> Result<(), String> {
+        if self.save_blocked {
+            return Err(
+                "Your choices are not being saved this time, because the file that could \
+                 not be read could not be kept."
+                    .into(),
+            );
+        }
         let Some(path) = &self.file else {
             return Ok(());
         };
+        let failed = |e: std::io::Error| format!("settings were not saved: {e}");
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        path.parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(path, text))
-            .map_err(|e| format!("settings were not saved: {e}"))
+        let dir = path.parent().unwrap_or(Path::new("."));
+        if !dir.as_os_str().is_empty() {
+            std::fs::create_dir_all(dir).map_err(failed)?;
+        }
+        // Written beside the old file first, and put in its place only when whole, so a
+        // stopped write and two windows saving at once can never leave a mixed file.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let (mut tmp, tmp_path) = loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let candidate = dir.join(format!(".settings-{}-{n}.tmp", std::process::id()));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(f) => break (f, candidate),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(failed(e)),
+            }
+        };
+        let written = tmp.write_all(text.as_bytes()).and_then(|()| tmp.sync_all());
+        drop(tmp);
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(failed(e));
+        }
+        if let Err(e) = std::fs::rename(&tmp_path, path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(failed(e));
+        }
+        Ok(())
     }
 }
 
@@ -130,6 +284,213 @@ mod tests {
             assert_eq!(std::fs::read_to_string(old).unwrap(), text);
             std::fs::remove_dir_all(base).unwrap();
         }
+    }
+
+    #[test]
+    fn damaged_own_settings_are_kept_beside_them_before_anything_is_written() {
+        let damaged = r#"{"engine":"a.exe","last_project":"#;
+        let base = folder("damaged", &[("ras-commander-desktop", damaged)]);
+        let dir = base.join("ras-commander-desktop");
+        let s = load_from(Some(base.clone()));
+        assert_eq!(s.engine, None);
+        // Nothing has been written over the damaged file yet.
+        assert_eq!(
+            std::fs::read_to_string(dir.join("settings.json")).unwrap(),
+            damaged
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("settings damaged.json")).unwrap(),
+            damaged
+        );
+        // Saving afterwards is fine, and the kept copy stays.
+        let mut s = s;
+        s.engine = Some("new.exe".into());
+        s.save().unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved["engine"], "new.exe");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("settings damaged.json")).unwrap(),
+            damaged
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn an_earlier_kept_damaged_file_is_not_overwritten() {
+        let damaged = "not JSON at all";
+        let base = folder("numbered", &[("ras-commander-desktop", damaged)]);
+        let dir = base.join("ras-commander-desktop");
+        std::fs::write(dir.join("settings damaged.json"), "earlier damage").unwrap();
+        let _ = load_from(Some(base.clone()));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("settings damaged.json")).unwrap(),
+            "earlier damage"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("settings damaged 2.json")).unwrap(),
+            damaged
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn one_wrong_field_counts_as_damaged() {
+        let base = folder(
+            "wrongfield",
+            &[("ras-commander-desktop", r#"{"engine":5}"#)],
+        );
+        let dir = base.join("ras-commander-desktop");
+        let s = load_from(Some(base.clone()));
+        assert_eq!(s.engine, None);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("settings damaged.json")).unwrap(),
+            r#"{"engine":5}"#
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_field_from_a_newer_version_is_kept_after_saving() {
+        let text = r#"{"engine":"a.exe","future_thing":{"x":1}}"#;
+        let base = folder("future", &[("ras-commander-desktop", text)]);
+        let dir = base.join("ras-commander-desktop");
+        let s = load_from(Some(base.clone()));
+        assert_eq!(s.engine, Some("a.exe".into()));
+        assert!(!dir.join("settings damaged.json").exists());
+        s.save().unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved["engine"], "a.exe");
+        assert_eq!(saved["future_thing"], serde_json::json!({"x": 1}));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn saves_at_the_same_time_leave_one_whole_file() {
+        let base = folder("race", &[("ras-commander-desktop", "{}")]);
+        let dir = base.join("ras-commander-desktop");
+        let one = load_from(Some(base.clone()));
+        let mut two = one.clone();
+        let mut first = one;
+        // A long value makes an in-place write take long enough to be seen half done.
+        first.last_project = Some("a".repeat(300_000).into());
+        two.last_project = Some("b".repeat(300_000).into());
+        let (a, b) = (first, two);
+        let (ta, tb) = (a.clone(), b.clone());
+        let writer = std::thread::spawn(move || {
+            for _ in 0..15 {
+                let _ = ta.save();
+                let _ = tb.save();
+            }
+        });
+        let mut halves = 0;
+        while !writer.is_finished() {
+            if let Ok(text) = std::fs::read_to_string(dir.join("settings.json"))
+                && serde_json::from_str::<serde_json::Value>(&text).is_err()
+            {
+                halves += 1;
+            }
+        }
+        writer.join().unwrap();
+        assert_eq!(halves, 0, "a reader saw a half-written settings file");
+        let text = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let project = saved["last_project"].as_str().unwrap();
+        assert!(
+            project == a.last_project.unwrap().to_string_lossy()
+                || project == b.last_project.unwrap().to_string_lossy()
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn the_notice_names_the_damaged_file_and_its_kept_copy() {
+        let base = folder("notice", &[("ras-commander-desktop", "junk")]);
+        let s = load_from(Some(base.clone()));
+        let notice = s.notice.clone().expect("a notice");
+        assert!(notice.contains("settings.json"), "{notice}");
+        assert!(notice.contains("settings damaged.json"), "{notice}");
+        assert!(!s.save_blocked, "{notice}");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_that_cannot_be_kept_turns_saving_off() {
+        let base = folder("blocked", &[("ras-commander-desktop", "{}")]);
+        let file = base.join("ras-commander-desktop").join("settings.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let s = load_from(Some(base.clone()));
+        assert!(s.save_blocked);
+        let notice = s.notice.clone().expect("a notice");
+        assert!(notice.contains("will not be saved"), "{notice}");
+        assert!(s.save().is_err());
+        assert!(file.is_dir(), "the damaged place is untouched");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn damaged_earlier_settings_say_so_and_stay_writable_for_own_ones() {
+        let base = folder(
+            "formerbad",
+            &[("ras-commander-fast-gui", "junk from before")],
+        );
+        let s = load_from(Some(base.clone()));
+        assert!(s.notice.is_some());
+        assert!(!s.save_blocked);
+        let old = base.join("ras-commander-fast-gui").join("settings.json");
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "junk from before");
+        assert!(
+            !base
+                .join("ras-commander-fast-gui")
+                .join("settings damaged.json")
+                .exists()
+        );
+        s.save().unwrap();
+        assert_eq!(std::fs::read_to_string(old).unwrap(), "junk from before");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_chosen_python_is_remembered() {
+        let text = r#"{"python":"chosen-python.exe"}"#;
+        let base = folder("python", &[("ras-commander-desktop", text)]);
+        let s = load_from(Some(base.clone()));
+        assert_eq!(s.python, Some("chosen-python.exe".into()));
+        s.save().unwrap();
+        let saved: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(base.join("ras-commander-desktop").join("settings.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["python"], "chosen-python.exe");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_written_stays_as_it_is() {
+        let base = folder("nowrite", &[("ras-commander-desktop", "{}")]);
+        let file = base.join("ras-commander-desktop").join("settings.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let s = Settings {
+            engine: Some("new.exe".into()),
+            file: Some(file.clone()),
+            ..Settings::default()
+        };
+        let why = s.save().unwrap_err();
+        assert!(why.contains("not saved"), "{why}");
+        assert!(file.is_dir(), "what was there stays whole");
+        let left: Vec<String> = std::fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, ["settings.json"], "no half-written file is left");
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

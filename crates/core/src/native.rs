@@ -53,6 +53,8 @@ pub struct Tools {
     pub releases: Vec<Release>,
     /// The Python that has RAS Commander.
     pub python: Option<PathBuf>,
+    /// Why the chosen Python is not the one used, in one sentence.
+    pub chosen_python_problem: Option<String>,
     /// The Rust pre-compute program beside this one.
     pub precompute: Option<PathBuf>,
 }
@@ -66,14 +68,22 @@ pub struct HecRas {
 
 impl Tools {
     pub fn find() -> Self {
+        Self::find_with(None)
+    }
+
+    /// Finds HEC-RAS and the Python that runs it. A chosen Python is tried first.
+    pub fn find_with(chosen: Option<&Path>) -> Self {
         let roots = ["ProgramFiles(x86)", "ProgramFiles"];
         let roots = roots.iter().filter_map(std::env::var_os);
         let releases = installed(roots.map(|p| PathBuf::from(p).join("HEC").join("HEC-RAS")));
-        // Without HEC-RAS there is nothing for it to run.
-        let python = (!releases.is_empty()).then(python).flatten();
+        // A chosen Python is named even without HEC-RAS, so the window can say why it
+        // cannot be used.
+        let (python, chosen_python_problem) =
+            resolve_python(chosen, python_candidates(), has_ras_commander);
         Self {
             releases,
             python,
+            chosen_python_problem,
             precompute: precompute(),
         }
     }
@@ -134,7 +144,8 @@ fn installed(roots: impl IntoIterator<Item = PathBuf>) -> Vec<Release> {
     all
 }
 
-fn python() -> Option<PathBuf> {
+/// Every Python the automatic search tries, in order.
+fn python_candidates() -> Vec<PathBuf> {
     let named = std::env::var_os(PYTHON_ENV).map(PathBuf::from);
     let usual = ["python", "python3"].map(PathBuf::from);
     // The PATH this program was started with does not know a Python installed since.
@@ -146,19 +157,58 @@ fn python() -> Option<PathBuf> {
     let places = places
         .into_iter()
         .filter_map(|(root, folder)| Some(PathBuf::from(std::env::var_os(root)?).join(folder)));
-    let all = named.into_iter().chain(usual).chain(pythons(places));
-    all.into_iter().find(|p| {
-        let mut c = quiet(p);
-        // Without a Python, the `python` of the Python install manager would install one now.
-        c.env("PYTHON_MANAGER_AUTOMATIC_INSTALL", "false");
-        c.args([
-            "-c",
-            "import importlib.util as u, sys; sys.exit(u.find_spec('ras_commander') is None)",
-        ]);
-        c.current_dir(std::env::temp_dir());
-        c.stdout(Stdio::null()).stderr(Stdio::null());
-        c.status().is_ok_and(|s| s.success())
-    })
+    named
+        .into_iter()
+        .chain(usual)
+        .chain(pythons(places))
+        .collect()
+}
+
+/// Whether this Python has RAS Commander.
+fn has_ras_commander(p: &Path) -> bool {
+    let mut c = quiet(p);
+    // Without a Python, the `python` of the Python install manager would install one now.
+    c.env("PYTHON_MANAGER_AUTOMATIC_INSTALL", "false");
+    c.args([
+        "-c",
+        "import importlib.util as u, sys; sys.exit(u.find_spec('ras_commander') is None)",
+    ]);
+    c.current_dir(std::env::temp_dir());
+    c.stdout(Stdio::null()).stderr(Stdio::null());
+    c.status().is_ok_and(|s| s.success())
+}
+
+/// The Python to use: a chosen one first, then the search. A chosen one that cannot be used
+/// falls back to the search and says so in one sentence, without its path (which has dots).
+fn resolve_python(
+    chosen: Option<&Path>,
+    candidates: Vec<PathBuf>,
+    has: impl Fn(&Path) -> bool,
+) -> (Option<PathBuf>, Option<String>) {
+    let Some(chosen) = chosen else {
+        return (candidates.into_iter().find(|p| has(p)), None);
+    };
+    if has(chosen) {
+        return (Some(chosen.to_owned()), None);
+    }
+    let found = candidates
+        .into_iter()
+        .filter(|p| p != chosen)
+        .find(|p| has(p));
+    let why = if chosen.is_file() {
+        "has no RAS Commander"
+    } else {
+        "is not there"
+    };
+    let problem = match &found {
+        Some(_) => {
+            format!("The Python you chose {why}, so the one found automatically is being used.")
+        }
+        None => {
+            format!("The Python you chose {why}, and no other Python with RAS Commander was found.")
+        }
+    };
+    (found, Some(problem))
 }
 
 /// Every `python.exe` one folder below these.
@@ -815,6 +865,40 @@ mod tests {
         std::fs::write(&exe, "").unwrap();
         let places = [dir.0.join("absent"), dir.0.clone()];
         assert_eq!(pythons(places.into_iter()).collect::<Vec<_>>(), [exe]);
+    }
+
+    #[test]
+    fn a_chosen_python_is_tried_first_and_a_bad_one_falls_back() {
+        let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-choice").unwrap();
+        let chosen = dir.0.join("chosen.exe");
+        let good = dir.0.join("good.exe");
+        let other = dir.0.join("other.exe");
+        std::fs::write(&chosen, "").unwrap();
+        std::fs::write(&good, "").unwrap();
+        std::fs::write(&other, "").unwrap();
+        let auto = vec![other.clone(), good.clone()];
+        // The chosen one wins, even though the search would find another.
+        let (found, problem) =
+            resolve_python(Some(&chosen), auto.clone(), |p| p == chosen || p == good);
+        assert_eq!(found, Some(chosen.clone()));
+        assert_eq!(problem, None);
+        // One without RAS Commander falls back, and says so in one sentence.
+        let (found, problem) = resolve_python(Some(&chosen), auto.clone(), |p| p == good);
+        assert_eq!(found, Some(good.clone()));
+        let problem = problem.expect("a problem");
+        assert!(problem.contains("automatically"), "{problem}");
+        assert_eq!(problem.matches('.').count(), 1, "{problem}");
+        // One that is not there says that, also when nothing else is found.
+        let missing = dir.0.join("missing.exe");
+        let (found, problem) = resolve_python(Some(&missing), auto, |_| false);
+        assert_eq!(found, None);
+        let problem = problem.expect("a problem");
+        assert!(problem.contains("not there"), "{problem}");
+        assert!(problem.contains("no other"), "{problem}");
+        // No choice: the first of the search that has it.
+        let (found, problem) = resolve_python(None, vec![other, good.clone()], |p| p == good);
+        assert_eq!(found, Some(good));
+        assert_eq!(problem, None);
     }
 
     #[test]

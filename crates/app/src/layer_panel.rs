@@ -178,7 +178,10 @@ impl App {
         let mut apply = ui.add_enabled(idle, egui::Button::new("Apply")).clicked();
         apply |= idle && entered;
         let choose = egui::Button::new("Choose a .prj file…");
-        if ui.add_enabled(self.projection.is_none(), choose).clicked() {
+        if ui
+            .add_enabled(self.projection.is_none() && self.pick.is_none(), choose)
+            .clicked()
+        {
             let file = || {
                 let dialog = rfd::FileDialog::new().add_filter("Projection file", &["prj"]);
                 Some(map::projection(&dialog.pick_file()?))

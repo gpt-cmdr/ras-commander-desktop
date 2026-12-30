@@ -219,12 +219,181 @@ fn without_a_project_the_window_offers_to_open_one() {
     picture(&mut h, "error");
     press(&mut h, "Dismiss");
     assert!(h.state().error.is_none());
-    // The engine's files are only the user's concern when one is missing.
+    // The engine's files can be looked at, here with none found.
     h.state_mut().engine = None;
     h.run_steps(2);
     press(&mut h, "Engine files…");
     h.run_steps(5);
     picture(&mut h, "engine");
+}
+
+#[test]
+fn engine_files_can_be_opened_with_a_working_engine() {
+    let _window = one_window();
+    let mut app = App::new(Settings::default());
+    app.engine = Some(ras_gui_core::engine::Engine::new(PathBuf::from(
+        "engine.exe",
+    )));
+    let mut h = harness(app);
+    h.run_steps(4);
+    press(&mut h, "Engine files…");
+    h.run_steps(4);
+    h.get_by_label("Engine");
+}
+
+#[test]
+fn the_engine_files_window_names_a_python_and_looking_again() {
+    let _window = one_window();
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    let mut h = harness(app);
+    h.run_steps(4);
+    press(&mut h, "Engine files…");
+    h.run_steps(4);
+    h.get_by_label("Python");
+    h.get_by_label("Look again");
+}
+
+#[test]
+fn looking_again_searches_even_when_nothing_is_missing() {
+    let mut app = App::new(Settings::default());
+    app.make.tools = Some(Job::Ready(Tools {
+        releases: vec![Release {
+            name: "6.6".into(),
+            exe: PathBuf::new(),
+        }],
+        python: Some(PathBuf::from("python.exe")),
+        ..Tools::default()
+    }));
+    assert!(app.make.tools.as_ref().and_then(Job::ready).is_some());
+    app.make.look_again();
+    assert!(app.make.tools.is_none(), "the search starts again");
+}
+
+#[test]
+fn damaged_settings_are_shown_in_the_window() {
+    let _window = one_window();
+    let notice = "The choices saved at some place could not be read.".to_owned();
+    let settings = Settings {
+        notice: Some(notice.clone()),
+        ..Settings::default()
+    };
+    let mut h = harness(App::new(settings));
+    h.run_steps(4);
+    h.get_by_label(&notice);
+    press(&mut h, "Dismiss");
+    assert!(h.state().settings_notice.is_none());
+}
+
+#[test]
+fn look_again_in_the_window_searches_again() {
+    let _window = one_window();
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    app.make.tools = Some(Job::Ready(Tools {
+        precompute: Some(PathBuf::from("old-marker.exe")),
+        ..Tools::default()
+    }));
+    let mut h = harness(app);
+    h.run_steps(4);
+    press(&mut h, "Engine files…");
+    h.run_steps(4);
+    press(&mut h, "Look again");
+    h.run_steps(4);
+    let ready = h
+        .state()
+        .make
+        .tools
+        .as_ref()
+        .and_then(Job::ready)
+        .map(|t| t.precompute.clone());
+    assert_ne!(
+        ready,
+        Some(Some(PathBuf::from("old-marker.exe"))),
+        "the old search is not kept"
+    );
+}
+
+#[test]
+fn a_bad_chosen_python_is_said_in_the_engine_files_window() {
+    let _window = one_window();
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    app.settings.python = Some(PathBuf::from("chosen-python.exe"));
+    app.make.tools = Some(Job::Ready(Tools {
+        python: Some(PathBuf::from("found-python.exe")),
+        chosen_python_problem: Some(
+            "The Python you chose has no RAS Commander, so the one found automatically is \
+             being used."
+                .into(),
+        ),
+        ..Tools::default()
+    }));
+    let mut h = harness(app);
+    h.run_steps(4);
+    press(&mut h, "Engine files…");
+    h.run_steps(4);
+    h.get_by_label("Python");
+    h.get_by_label(
+        "The Python you chose has no RAS Commander, so the one found automatically is \
+         being used.",
+    );
+}
+
+#[test]
+fn the_window_is_drawn_while_a_chooser_is_open() {
+    let _window = one_window();
+    let mut app = App::new(Settings::default());
+    app.pick = Some((Pick::Engine, Job::Working(std::sync::mpsc::channel().1)));
+    let mut h = harness(app);
+    h.run_steps(6);
+    h.get_by_label("Open a HEC-RAS project");
+    assert!(matches!(
+        h.state().pick,
+        Some((Pick::Engine, Job::Working(_)))
+    ));
+}
+
+#[test]
+fn a_second_chooser_cannot_open_and_a_late_answer_changes_nothing_while_busy() {
+    let mut app = App::new(Settings::default());
+    let ctx = egui::Context::default();
+    app.pick = Some((Pick::Engine, Job::Working(std::sync::mpsc::channel().1)));
+    app.start_pick(Pick::Python, &ctx);
+    assert!(matches!(app.pick, Some((Pick::Engine, _))));
+    // While another project is being opened, a finished pick changes nothing.
+    app.opening = Some((
+        PathBuf::from("other.prj"),
+        Job::Working(std::sync::mpsc::channel().1),
+    ));
+    app.pick = Some((Pick::Engine, Job::Ready(Some(PathBuf::from("late.exe")))));
+    app.poll(&ctx);
+    assert_eq!(app.settings.engine, None);
+    assert!(app.pick.is_none());
+    // Idle again, the same answer is taken.
+    app.opening = None;
+    app.pick = Some((Pick::Engine, Job::Ready(Some(PathBuf::from("late.exe")))));
+    app.poll(&ctx);
+    assert_eq!(app.settings.engine, Some(PathBuf::from("late.exe")));
+    // A project pick that finishes while another project is being opened changes nothing.
+    app.opening = Some((
+        PathBuf::from("other.prj"),
+        Job::Working(std::sync::mpsc::channel().1),
+    ));
+    app.pick = Some((Pick::Project, Job::Ready(Some(PathBuf::from("late.prj")))));
+    app.poll(&ctx);
+    let opening = app.opening.as_ref().map(|(p, _)| p.clone());
+    assert_eq!(opening, Some(PathBuf::from("other.prj")));
+}
+
+#[test]
+fn the_start_message_says_what_to_try() {
+    let text = startup_message("boom in the driver");
+    assert!(text.contains("could not be opened"), "{text}");
+    assert!(text.contains("graphics driver"), "{text}");
+    assert!(text.contains("Remote Desktop"), "{text}");
+    assert!(text.contains("WGPU_BACKEND=gl"), "{text}");
+    assert!(text.contains("boom in the driver"), "{text}");
 }
 
 #[test]
@@ -1309,6 +1478,7 @@ pub(super) fn with_hec_ras(name: &str) -> (App, PathBuf) {
     app.make.tools = Some(Job::Ready(Tools {
         releases: releases.into(),
         python: Some(engine.exe.clone()),
+        chosen_python_problem: None,
         precompute: None,
     }));
     app.engine = Some(engine);
