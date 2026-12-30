@@ -545,6 +545,8 @@ impl App {
                 self.agent.ask = None;
                 self.before = None;
                 self.viewed = None;
+                self.properties = None;
+                self.folder_job = None;
                 self.forget_map_error();
                 if !same {
                     self.notices.retain(|(kind, _)| *kind != Notice::Project);
@@ -730,6 +732,7 @@ impl App {
         if let Some((path, Job::Ready(result))) =
             self.map_job.take_if(|(_, j)| matches!(j, Job::Ready(_)))
         {
+            self.properties = None;
             let shown = result.and_then(|made| self.map.show(path.clone(), made));
             self.forget_map_error();
             if let Err(e) = &shown {
@@ -932,9 +935,14 @@ impl App {
         if self.offer_is_shown() {
             return;
         }
-        if (self.engine_files || self.agent.shown) && escape() {
+        if (self.properties.is_some() || self.engine_files || self.agent.shown) && escape() {
             let top = ctx.top_layer_id().map(|layer| layer.id);
-            if self.agent.shown
+            if self.properties.is_some()
+                && (top == Some(egui::Id::unique("Properties"))
+                    || (!self.engine_files && !self.agent.shown))
+            {
+                self.properties = None;
+            } else if self.agent.shown
                 && (!self.engine_files || top == Some(egui::Id::unique("Agent access")))
             {
                 self.agent.shown = false;

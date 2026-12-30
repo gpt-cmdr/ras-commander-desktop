@@ -249,7 +249,7 @@ pub fn make(
     ground(&mut rows, &sources, shown.is_some());
     let known = |crs: &String| Crs::parse(crs).is_ok();
     let typed = Some(wish.crs).filter(|c| !c.is_empty());
-    let mut crs = read.crs.take().filter(known).or(typed);
+    let mut crs = read.crs.clone().filter(known).or(typed);
     if crs.is_none() {
         match named {
             Ok(text) => crs = text.filter(known),
@@ -304,6 +304,8 @@ pub fn make(
         };
         let drawn = shapes::rows(read, &parts, row, &out.place)?;
         row.extent = drawn.extent;
+        row.native = drawn.native;
+        row.crs = drawn.crs;
         out.model = drawn.extent;
         out.wse = drawn.wse;
         out.notes.extend(drawn.notes);
@@ -342,7 +344,9 @@ pub fn projection(path: &Path) -> Result<String, String> {
 /// that is the first one ticked in RAS Mapper, or else the first, with a note that says so.
 fn ground(rows: &mut [Row], sources: &[String], geometry: bool) {
     let is = |r: &Row| matches!(r.what, Some(What::Terrain(..) | What::Classes(_)));
-    let rasters: Vec<usize> = (0..rows.len()).filter(|&i| is(&rows[i])).collect();
+    let rasters: Vec<usize> = (0..rows.len())
+        .filter(|&i| is(&rows[i]) && rows[i].path.is_some())
+        .collect();
     let paths = rasters.iter().filter_map(|&i| rows[i].path.as_deref());
     let paths: Vec<&Path> = paths.collect();
     let used = sources.iter().flat_map(|s| named(s, &paths));
@@ -610,6 +614,8 @@ impl Map {
         row.color = drawn.color;
         row.legend = drawn.legend;
         row.extent = drawn.extent;
+        row.native = drawn.native;
+        row.crs = drawn.crs;
         if self.model.is_empty() {
             // There was nothing to zoom to.
             self.model = drawn.extent;

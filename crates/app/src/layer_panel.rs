@@ -382,14 +382,27 @@ impl App {
                 let read = !self.map.extent_of(i).is_empty();
                 let zoom = ui.add_enabled(read, egui::Button::new("Zoom to Layer"));
                 if zoom
-                    .on_disabled_hover_text("Turn the layer on first.")
+                    .on_disabled_hover_text(
+                        row.problem
+                            .as_deref()
+                            .unwrap_or("No extent is available yet."),
+                    )
                     .clicked()
                 {
                     change = Some(Change::Zoom);
                     ui.close();
                 }
                 let reason = crate::layer_properties::folder_reason(row);
-                let open = ui.add_enabled(reason.is_none(), egui::Button::new("Open Folder"));
+                let host = row
+                    .path
+                    .as_deref()
+                    .and_then(crate::layer_properties::computer);
+                let label = |action: &str| match &host {
+                    Some(host) => format!(r"{action} on \\{host}"),
+                    None => action.to_owned(),
+                };
+                let open =
+                    ui.add_enabled(reason.is_none(), egui::Button::new(label("Open Folder")));
                 let open = match &reason {
                     Some(reason) => open.on_disabled_hover_text(reason.as_str()),
                     None => open,
@@ -420,7 +433,7 @@ impl App {
                     }
                 }
                 ui.separator();
-                if ui.button("Properties…").clicked() {
+                if ui.button(label("Properties…")).clicked() {
                     change = Some(Change::Properties);
                     ui.close();
                 }

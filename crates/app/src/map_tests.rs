@@ -330,8 +330,8 @@ fn the_folder_order_selects_the_file_without_starting_it() {
         r"C:\My Models, 100% & Co\Terrain & Übung.hdf",
         r"\\server\share\My Model\file.hdf",
     ] {
-        let command = folder_command(Path::new(file));
-        assert_eq!(command.get_program().to_string_lossy(), "explorer");
+        let command = folder_command(Path::new(file)).unwrap();
+        assert!(format!("{command:?}").ends_with(&format!(" /select,\"{file}\"")));
         let args: Vec<String> = command
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -340,14 +340,251 @@ fn the_folder_order_selects_the_file_without_starting_it() {
     }
     #[cfg(not(windows))]
     {
-        let command = folder_command(Path::new("/home/user/My Model/file.hdf"));
+        let command = folder_command(Path::new("/home/user/My Model/file.hdf")).unwrap();
         assert_eq!(command.get_program().to_string_lossy(), "xdg-open");
         let args: Vec<String> = command
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert_eq!(args, ["/home/user/My Model"]);
+        assert_eq!(
+            folder_command(Path::new("file.hdf"))
+                .unwrap()
+                .get_args()
+                .next()
+                .unwrap(),
+            "."
+        );
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn explorer_gets_an_absolute_windows_path() {
+    let file = Path::new("./Terrain/a b.hdf");
+    let command = layer_properties::folder_command(file).unwrap();
+    let path = std::env::current_dir().unwrap().join(r"Terrain\a b.hdf");
+    assert!(format!("{command:?}").ends_with(&format!(" /select,\"{}\"", path.display())));
+    assert_eq!(
+        Path::new(command.get_program()),
+        PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("explorer.exe")
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn explorer_rejects_unsafe_file_names() {
+    for file in ["a\"b", "a\nb", "a\rb", "a\0b"] {
+        assert!(layer_properties::folder_command(Path::new(file)).is_err());
+    }
+}
+
+fn layer_window(name: &str) -> (PathBuf, Harness<'static, App>) {
+    let dir = mapped(name);
+    let mut app = App::new(Settings {
+        no_street_map: true,
+        ..Settings::default()
+    });
+    let (prj, _) = small_project(&format!("window-{name}"));
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    show_now(&mut h.state_mut().map, &dir, "a.p01.hdf", [1., 2., 3.]);
+    wait(&mut h, "terrain", |a| !a.map.busy());
+    (dir, h)
+}
+
+fn properties(h: &mut Harness<'static, App>, name: &str) {
+    let ctx = h.ctx.clone();
+    let i = h.state().map.row(name);
+    h.state_mut().open_properties(i, &ctx);
+    wait(h, "properties", |a| {
+        a.properties.as_ref().is_some_and(|p| p.ready())
+    });
+}
+
+fn check_extent(unit: &str, crs: &str, name: &str) {
+    let _window = one_window();
+    let (dir, mut h) = layer_window(name);
+    let file = dir.join("a.p01.hdf");
+    let mut layers = results([1., 2., 3.]);
+    layers.crs = (!crs.is_empty()).then(|| crs.into());
+    let made = map::make(&file, Some(layers), Mapper::default(), wish("", unit)).unwrap();
+    h.state_mut().map.show(file, made).unwrap();
+    h.state_mut().map.land();
+    h.set_size(egui::vec2(900., 560.));
+    properties(&mut h, "Depth (Max)");
+    picture(&mut h, name);
+    let label = if unit.is_empty() {
+        "unit unknown"
+    } else {
+        unit
+    };
+    h.get_by_label(&format!(
+        "West 405950 to east 406100, south 1800000 to north 1800050 ({label})"
+    ));
+    if !crs.is_empty() {
+        h.get_by_label(crs);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn placed_feet_in_properties() {
+    check_extent("ft", "EPSG:2965", "placed-feet");
+}
+#[test]
+fn unplaced_feet_in_properties() {
+    check_extent("ft", "", "unplaced-feet");
+}
+#[test]
+fn metres_in_properties() {
+    check_extent("m", "", "metres");
+}
+#[test]
+fn unknown_units_in_properties() {
+    check_extent("", "", "unknown-units");
+}
+
+#[test]
+fn terrain_properties_use_the_files_system() {
+    let _window = one_window();
+    let (dir, mut h) = layer_window("own-system");
+    std::fs::write(
+        dir.join("ground.vrt"),
+        "<VRTDataset><SRS>EPSG:2278</SRS></VRTDataset>",
+    )
+    .unwrap();
+    show_now(&mut h.state_mut().map, &dir, "a.p01.hdf", [1., 2., 3.]);
+    read_all(&mut h.state_mut().map);
+    properties(&mut h, "Ground");
+    picture(&mut h, "terrain-properties");
+    h.get_by_label("EPSG:2278");
+    h.get_by_label("West 405900 to east 406200, south 1799900 to north 1800200 (ft)");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn escape_closes_the_menu_before_properties() {
+    let _window = one_window();
+    let (dir, mut h) = layer_window("escape-menu");
+    properties(&mut h, "Land cover");
+    h.get_by_role_and_label(egui::Role::CheckBox, "Depth (Max)")
+        .click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Open Folder");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Open Folder").is_none());
+    assert!(h.state().properties.is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn escape_closes_only_the_front_window() {
+    let _window = one_window();
+    let (dir, mut h) = layer_window("front");
+    h.state_mut().engine_files = true;
+    h.run_steps(3);
+    properties(&mut h, "Land cover");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().properties.is_none());
+    assert!(h.state().engine_files);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn reading_the_project_again_closes_properties() {
+    let _window = one_window();
+    let (dir, mut h) = layer_window("refresh-properties");
+    properties(&mut h, "Land cover");
+    read_again(&mut h);
+    assert!(h.state().properties.is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_folder_has_one_file_heading() {
+    let _window = one_window();
+    let (dir, mut h) = layer_window("file-heading");
+    std::fs::create_dir(dir.join("a.g09.hdf")).unwrap();
+    properties(&mut h, "Gone");
+    h.get_by_label("It is a folder, not a file.");
+    assert_eq!(h.get_all_by_label("File").count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn restored_files_have_one_answer() {
+    let _window = one_window();
+    let (dir, mut h) = layer_window("restored");
+    std::fs::write(dir.join("a.g09.hdf"), "restored").unwrap();
+    properties(&mut h, "Gone");
+    h.get_by_label("Yes");
+    assert_eq!(h.get_all_by_label("a.g09.hdf is missing").count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn missing_layers_have_no_extent() {
+    let _window = one_window();
+    let (dir, mut h) = layer_window("no-extent");
+    properties(&mut h, "Gone");
+    assert!(h.query_by_label("Extent").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_menu_names_the_network_computer() {
+    let _window = one_window();
+    let (dir, mut h) = layer_window("remote-menu");
+    let i = h.state().map.row("Land cover");
+    for file in [
+        r"\\server\share\a.hdf",
+        r"\\?\UNC\server\share\a.hdf",
+        "//server/share/a.hdf",
+    ] {
+        h.state_mut().map.rows[i].path = Some(file.into());
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Land cover")
+            .click_secondary();
+        h.run_steps(3);
+        if file.starts_with("//") {
+            picture(&mut h, "layer-menu-network");
+        }
+        h.get_by_label(r"Open Folder on \\server");
+        h.get_by_label(r"Properties… on \\server");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn listed(name: &str, attributes: &str) -> tree::Row {
+    let dir = folder(name);
+    std::fs::write(dir.join("cover.hdf"), "cover").unwrap();
+    let xml = format!(
+        r#"<RASMapper><MapLayers><Layer Name="Test" {attributes} /></MapLayers></RASMapper>"#
+    );
+    std::fs::write(dir.join("a.rasmap"), xml).unwrap();
+    let (rows, _) = tree::list(mapper::read(&dir.join("a.prj")), &Files::default(), None);
+    let row = rows.into_iter().find(|r| r.name == "Test").unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    row
+}
+
+#[test]
+fn old_land_cover_points_to_the_existing_file() {
+    let row = listed("old-cover", r#"Type="LandCover" Filename="cover.tif""#);
+    assert!(layer_properties::folder_reason(&row).is_none());
+    assert!(row.path.unwrap().ends_with("cover.hdf"));
+}
+
+#[test]
+fn no_filename_means_no_file() {
+    let row = listed("no-file", r#"Type="WMSLayer""#);
+    assert!(row.path.is_none());
 }
 
 #[test]
@@ -391,7 +628,7 @@ fn the_layer_menu_opens_a_folder_and_shows_properties() {
     let cover = h.get_by_role_and_label(egui::Role::CheckBox, "Land cover");
     cover.click_secondary();
     h.run_steps(3);
-    picture(&mut h, "layer-menu");
+    picture(&mut h, "layer-menu-cover");
     let open = h.get_by_label("Open Folder");
     assert!(!open.accesskit_node().is_disabled(), "the file is there");
     press(&mut h, "Properties…");
@@ -401,7 +638,7 @@ fn the_layer_menu_opens_a_folder_and_shows_properties() {
     h.run_steps(3);
     picture(&mut h, "layer-properties");
     h.get_by_label("Kind");
-    h.get_by_label("EPSG:2965");
+    h.get_by_label("EPSG:2965 (of the project)");
     h.get_by_label(&dir.join("cover.hdf").display().to_string());
     h.get_by_label("Yes");
     // Escape closes it.
@@ -531,6 +768,7 @@ fn reloading_keeps_what_was_chosen_for_the_map_and_another_project_does_not() {
         (shown, cover.on, cover.transparency, row("Geometry").open)
     };
     open(&mut app, "a.prj");
+    app.open_properties(app.map.row("Depth (Max)"), &ctx);
     let first = state(&app);
     let names = ["Cross Sections", "Cell Faces", "Depth (Max)", "WSE (Max)"];
     assert_eq!(first, (names.map(String::from).into(), false, 0, true));
@@ -543,9 +781,12 @@ fn reloading_keeps_what_was_chosen_for_the_map_and_another_project_does_not() {
     open(&mut app, "a.prj");
     let names = ["WSE (Max)", "Cell Faces", "Depth (Max)"];
     let kept = (names.map(String::from).into(), true, 40, false);
+    assert!(app.properties.is_none());
+    app.open_properties(app.map.row("Depth (Max)"), &ctx);
     assert_eq!(state(&app), kept);
     assert_eq!(app.crs, "EPSG:2965");
     app.opened(Path::new("b.prj"), Ok((project("b.prj"), vec![])), &ctx);
+    assert!(app.properties.is_none());
     assert!(app.map.empty(), "another project's map is still there");
     open(&mut app, "b.prj");
     assert_eq!(state(&app), first);

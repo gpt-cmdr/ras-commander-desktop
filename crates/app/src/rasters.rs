@@ -8,6 +8,7 @@ use crate::tree::Drawn;
 use eframe::egui::Color32;
 use ras_gui_core::mapper::{self, Class, Color, Pixels};
 use rustgis_engine::cmd::raster::add_raster;
+use rustgis_engine::geom::Extent;
 use rustgis_engine::map::color::{CustomRamp, RampKind};
 use rustgis_engine::map::raster::RasterLayer;
 use rustgis_engine::map::{RasterRenderer, Rgba};
@@ -47,7 +48,7 @@ pub fn terrain(
     for id in ids {
         shade(&mut s, id, name, &stops, place)?;
     }
-    Ok(drawn(s, notes, Legend::Ramp(stops)))
+    Ok(drawn(s, raster.crs, notes, Legend::Ramp(stops)))
 }
 
 /// Reads a land cover, soils or infiltration layer.
@@ -66,12 +67,42 @@ pub fn classes(
     for id in ids {
         list = class_colors(&mut s, id, &raster.classes)?;
     }
-    Ok(drawn(s, notes, Legend::Classes(list)))
+    Ok(drawn(s, raster.crs, notes, Legend::Classes(list)))
 }
 
-fn drawn(mut s: Session, notes: Vec<String>, legend: Legend) -> Drawn {
+fn drawn(mut s: Session, mut crs: Option<String>, notes: Vec<String>, legend: Legend) -> Drawn {
     let map = s.project.map_mut();
+    // A mosaic may have tiles in different systems. Never combine their raw coordinates.
+    let mut native = Extent::EMPTY;
+    let mut system = None;
+    let mut declared = true;
+    for layer in &map.layers {
+        let Some(r) = layer.raster.as_ref().and_then(|l| l.data.as_ref()) else {
+            native = Extent::EMPTY;
+            system = None;
+            break;
+        };
+        let r = r.preview_ok("the grid's outside edges");
+        declared &= !r.crs_assumed && !r.crs_given;
+        if !r.georeferenced || r.overview.is_some() || system.is_some_and(|c| c != r.crs) {
+            native = Extent::EMPTY;
+            system = None;
+            break;
+        }
+        system = Some(r.crs);
+        let t = r.transform;
+        native.expand(t.to_world(0., 0.));
+        native.expand(t.to_world(f64::from(r.width), f64::from(r.height)));
+    }
+    if crs.is_none()
+        && let Some(system) = system
+        && declared
+    {
+        crs = Some(system.code());
+    }
     Drawn {
+        crs,
+        native,
         extent: map.full_extent(),
         layers: std::mem::take(&mut map.layers),
         notes,

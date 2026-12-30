@@ -9,7 +9,7 @@ use ras_gui_core::layers::{self, Column, LayerKind, Layers};
 use ras_gui_core::mapper::{Part, Pen};
 use rustgis_engine::data::raster::Crs;
 use rustgis_engine::data::{Dataset, Feature, Field, FieldType, Geometry, GeometryType, value};
-use rustgis_engine::geom::Coord;
+use rustgis_engine::geom::{Coord, Extent};
 use rustgis_engine::map::{Layer, Marker, Renderer, Rgba, Symbol};
 use rustgis_engine::{Project, Session};
 use serde_json::json;
@@ -147,9 +147,21 @@ fn projected(mut layer: Layer) -> Layer {
 /// that results were computed with below those results.
 pub fn rows(mut read: Layers, parts: &[Part], file: &Row, place: &Place) -> Result<Drawn, String> {
     // On a map with places on the ground, a file that states its own system is drawn with that.
-    let own = read.crs.take().filter(|_| place.placed);
-    let own = own.and_then(|crs| Crs::parse(&crs).ok());
+    let crs = read.crs.take();
+    let own = crs.as_deref().filter(|_| place.placed);
+    let own = own.and_then(|crs| Crs::parse(crs).ok());
     let system = own.map_or_else(|| place.system(), Ok)?;
+    let bounds: Vec<_> = read
+        .layers
+        .iter()
+        .map(|layer| {
+            let mut bounds = Extent::EMPTY;
+            for &[x, y] in layer.shapes.iter().flatten().flatten() {
+                bounds.expand(Coord::new(x, y));
+            }
+            bounds
+        })
+        .collect();
     if !place.placed && place.unit == "ft" {
         // RustGIS takes a drawing's own coordinates as metres.
         read.scale(METRES_PER_FOOT);
@@ -164,12 +176,14 @@ pub fn rows(mut read: Layers, parts: &[Part], file: &Row, place: &Place) -> Resu
         level,
         key: format!("{}|{name}", file.key),
         kind: file.kind,
+        crs: crs.clone(),
         name: name.into(),
         on: part(name).is_none_or(|p| p.on),
         open: true,
         ..Row::default()
     };
     let mut out = Drawn {
+        crs: crs.clone(),
         notes: std::mem::take(&mut read.notes),
         ..Drawn::default()
     };
@@ -180,7 +194,8 @@ pub fn rows(mut read: Layers, parts: &[Part], file: &Row, place: &Place) -> Resu
     }
     let mut maps = Vec::new();
     let mut size = None;
-    for layer in read.layers {
+    for (layer, native) in read.layers.into_iter().zip(bounds) {
+        out.native = out.native.union(&native);
         let name = layer.name.clone();
         let under = usize::from(layers::of_2d_area(&name));
         if under == 1 && !out.rows.iter().any(|r| r.name == AREAS) {
@@ -216,6 +231,7 @@ pub fn rows(mut read: Layers, parts: &[Part], file: &Row, place: &Place) -> Resu
                 on: part(title).is_some_and(|p| p.on),
                 map: Some(map),
                 extent,
+                native,
                 layers: vec![copy],
                 ..row(file.level + 1, title)
             });
@@ -230,6 +246,7 @@ pub fn rows(mut read: Layers, parts: &[Part], file: &Row, place: &Place) -> Resu
         out.rows.push(Row {
             color: Some(color),
             extent,
+            native,
             layers: vec![drawn],
             ..row(level + under, &name)
         });
@@ -257,7 +274,12 @@ pub fn file(path: &Path, name: &str, pen: Option<Pen>, place: &Place) -> Result<
     let source = json!({"path": path, "name": name, "crs": place.crs, "zoom": false});
     s.run("layer.addData", &source)?;
     let mut layers = std::mem::take(&mut s.project.map_mut().layers);
-    let mut out = Drawn::default();
+    let mut out = Drawn {
+        crs: std::fs::read_to_string(path.with_extension("prj"))
+            .ok()
+            .filter(|s| !s.trim().is_empty()),
+        ..Drawn::default()
+    };
     for layer in &mut layers {
         out.color = Some(paint(layer, name, pen));
         out.extent = out.extent.union(&layer.extent());

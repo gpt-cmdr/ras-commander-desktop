@@ -49,6 +49,9 @@ pub struct Row {
     /// Whether the geometry on the map was made with it.
     pub used: bool,
     pub extent: Extent,
+    /// In the source coordinates, before scaling or projection.
+    pub native: Extent,
+    pub crs: Option<String>,
     /// Read, and not on the map yet. The one on top is first.
     pub layers: Vec<Layer>,
     /// RustGIS's layers on the map.
@@ -72,6 +75,9 @@ pub struct Drawn {
     pub color: Option<Color32>,
     pub legend: Option<Legend>,
     pub extent: Extent,
+    /// In the source coordinates, before scaling or projection.
+    pub native: Extent,
+    pub crs: Option<String>,
     /// The lowest and highest water surface.
     pub wse: Option<(f64, f64)>,
 }
@@ -188,12 +194,17 @@ fn item(name: String, path: &Path, what: What) -> Item {
 
 fn row(group: &str, item: Item, shown: bool) -> Row {
     let ours = matches!(item.what, What::Geometry(_) | What::Results(_));
-    let there = item.path.is_file() || {
-        // HEC-RAS 5 names a land cover's picture.
-        matches!(item.what, What::Classes(_)) && item.path.with_extension("hdf").is_file()
-    };
+    let mut path = item.path.clone();
+    let mut there = path.is_file();
+    // HEC-RAS 5 may name only the picture of a land cover.
+    if !there && matches!(item.what, What::Classes(_)) && path.with_extension("hdf").is_file() {
+        path.set_extension("hdf");
+        there = true;
+    }
+    let named = !path.as_os_str().is_empty();
     let problem = match &item.what {
         What::Other(why) => Some((*why).to_owned()),
+        _ if !named => Some("No file of its own.".into()),
         _ if !there && !shown => Some(format!("{} is missing", file_name(&item.path))),
         _ => None,
     };
@@ -211,11 +222,11 @@ fn row(group: &str, item: Item, shown: bool) -> Row {
         kind,
         there,
         // A long name is cut off in the list.
-        hint: format!("{}\n{}", item.name, item.path.display()),
+        hint: format!("{}\n{}", item.name, path.display()),
         name: item.name,
         on: item.on && !ours,
         open: item.open,
-        path: Some(item.path),
+        path: named.then_some(path),
         dead: problem.is_some(),
         problem,
         transparency: match &item.what {

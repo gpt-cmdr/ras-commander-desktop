@@ -11,34 +11,90 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The order that would be given to the file window for `path`, without giving it. On Windows
 /// Explorer shows the file in its folder, selected; elsewhere the folder itself is opened.
-pub fn folder_command(path: &Path) -> Command {
-    let mut command = folder_command_inner(path);
+pub fn folder_command(path: &Path) -> Result<Command, String> {
+    let mut command = folder_command_inner(path)?;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    command
+    Ok(command)
+}
+
+fn ordinary_path(text: &str) -> String {
+    let mut path = text.replace('/', r"\");
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        path = match rest.split_once('\\') {
+            Some((prefix, tail)) if prefix.eq_ignore_ascii_case("UNC") => format!(r"\\{tail}"),
+            _ => rest.to_owned(),
+        };
+    }
+    path
+}
+
+pub(super) fn computer(path: &Path) -> Option<String> {
+    let path = ordinary_path(&path.to_string_lossy());
+    let name = path.strip_prefix(r"\\")?.split('\\').next()?;
+    (!name.is_empty() && name != ".").then(|| name.to_owned())
 }
 
 #[cfg(windows)]
-fn folder_command_inner(path: &Path) -> Command {
+fn folder_command_inner(path: &Path) -> Result<Command, String> {
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut command = Command::new("explorer");
-    // Explorer wants /select, then the file in quotes as one word. The usual quoting would
-    // escape those quotes, so the word is given as it is to be passed on.
-    command.raw_arg(format!("/select,\"{}\"", path.to_string_lossy()));
+    let windows = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or("Could not find the Windows folder.")?;
+    let mut command = Command::new(windows.join("explorer.exe"));
     command.creation_flags(CREATE_NO_WINDOW);
-    command
+    select_file(&mut command, path)?;
+    Ok(command)
+}
+
+#[cfg(windows)]
+fn select_file(command: &mut Command, path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt as _;
+    let invalid = "Explorer cannot select this file name.";
+    let checked = |p: &Path| {
+        p.to_str()
+            .filter(|s| !s.is_empty() && !s.contains('"') && !s.chars().any(char::is_control))
+            .map(ordinary_path)
+            .ok_or(invalid)
+    };
+    let path = std::path::absolute(checked(path)?).map_err(|e| e.to_string())?;
+    let file = checked(&path)?;
+    // Explorer takes the quotes literally. Command::arg would escape them.
+    command.raw_arg(format!("/select,\"{file}\""));
+    Ok(())
 }
 
 #[cfg(not(windows))]
-fn folder_command_inner(path: &Path) -> Command {
+fn folder_command_inner(path: &Path) -> Result<Command, String> {
     let mut command = Command::new("xdg-open");
-    if let Some(folder) = path.parent() {
-        command.arg(folder);
-    }
-    command
+    command.arg(
+        path.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+    );
+    Ok(command)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_receives_the_literal_selection() {
+    use std::os::windows::process::CommandExt as _;
+    // Read the actual Windows command line in a child, with the selection inside a comment.
+    let windows = PathBuf::from(std::env::var_os("WINDIR").unwrap());
+    let mut probe = Command::new(windows.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
+    probe.raw_arg("-NoProfile -NonInteractive -Command [Environment]::CommandLine; #");
+    let file = r"C:\Terrain files\ground.hdf";
+    select_file(&mut probe, Path::new(file)).unwrap();
+    let output = probe.output().unwrap();
+    let line = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success() && line.trim_end().ends_with(&format!(" /select,\"{file}\"")),
+        "{line}"
+    );
 }
 
 /// Shows `path` in its folder. It is not waited for.
@@ -46,7 +102,7 @@ pub fn open_in_folder(path: &Path) -> Result<(), String> {
     if !path.is_file() {
         return Err(format!("{} is missing", tree::file_name(path)));
     }
-    folder_command(path).spawn().map(|_| ()).map_err(|e| {
+    folder_command(path)?.spawn().map(|_| ()).map_err(|e| {
         format!(
             "Could not open the folder of {}: {e}",
             tree::file_name(path)
@@ -106,27 +162,76 @@ pub(crate) fn date_text(time: SystemTime) -> String {
 }
 
 /// The coordinate system in plain words if it is known. A projection text holds its name first.
-fn plain_system(place: &Place) -> String {
-    if !place.placed {
-        return "Not known".into();
+fn plain_system(text: &str) -> &str {
+    let text = text.trim();
+    if let Some((head, rest)) = text.split_once(['[', '('])
+        && matches!(
+            head.trim().to_ascii_uppercase().as_str(),
+            "PROJCS"
+                | "GEOGCS"
+                | "PROJCRS"
+                | "GEOGCRS"
+                | "GEODCRS"
+                | "COMPOUNDCRS"
+                | "COMPD_CS"
+                | "LOCAL_CS"
+                | "ENGCRS"
+        )
+        && let Some((name, _)) = rest
+            .trim_start()
+            .strip_prefix('"')
+            .and_then(|s| s.split_once('"'))
+        && !name.is_empty()
+    {
+        return name;
     }
-    let text = place.crs.trim();
-    for head in ["PROJCS[\"", "GEOGCS[\""] {
-        if let Some(rest) = text.strip_prefix(head)
-            && let Some(name) = rest.split('"').next().filter(|n| !n.is_empty())
-        {
-            return name.into();
-        }
+    text
+}
+
+fn coordinate_unit<'a>(own: Option<&str>, place: &'a Place) -> &'a str {
+    use rustgis_engine::data::raster::Crs;
+    let Some(text) = own.or(place.placed.then_some(place.crs.as_str())) else {
+        return &place.unit;
+    };
+    let Ok(crs) = Crs::parse(text) else {
+        return "";
+    };
+    if crs.is_geographic() {
+        return if (crs.degrees_per_unit() - 1.).abs() < 1e-9 {
+            "degrees"
+        } else {
+            ""
+        };
     }
-    text.into()
+    let metres = crs.metres_per_unit();
+    if (metres - 1.).abs() < 1e-9 {
+        "m"
+    } else if (metres - 0.3048).abs() < 1e-6 {
+        "ft"
+    } else {
+        ""
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn modern_coordinate_system_names() {
+    for head in ["PROJCRS", "GEOGCRS", "COMPOUNDCRS", "COMPD_CS"] {
+        let text = format!("{head} [ \"Survey\", OTHER[1]]");
+        assert_eq!(plain_system(&text), "Survey");
+    }
 }
 
 fn extent_text(extent: Extent, unit: &str) -> String {
-    if extent.is_empty() {
-        return "Not read yet".into();
-    }
-    let unit = if unit.is_empty() { "model units" } else { unit };
+    let unit = if unit.is_empty() {
+        "unit unknown"
+    } else {
+        unit
+    };
     let number = |v: f64| {
+        if unit == "degrees" {
+            return format!("{v:.5}");
+        }
         if v == v.trunc() {
             format!("{v:.0}")
         } else {
@@ -140,6 +245,25 @@ fn extent_text(extent: Extent, unit: &str) -> String {
         number(extent.min_y),
         number(extent.max_y)
     )
+}
+
+#[cfg(test)]
+#[test]
+fn degrees_keep_five_decimals() {
+    assert_eq!(
+        coordinate_unit(Some("EPSG:4326"), &Place::default()),
+        "degrees"
+    );
+    let extent = Extent {
+        min_x: -85.39123,
+        max_x: -85.39001,
+        min_y: 40.19,
+        max_y: 40.19012,
+    };
+    assert_eq!(
+        extent_text(extent, "degrees"),
+        "West -85.39123 to east -85.39001, south 40.19000 to north 40.19012 (degrees)"
+    );
 }
 
 fn kind_of(row: &Row) -> String {
@@ -157,7 +281,7 @@ pub struct Properties {
     kind: String,
     file: Option<PathBuf>,
     system: String,
-    extent: String,
+    extent: Option<String>,
     notes: Vec<String>,
     problem: Option<String>,
     info: Option<Job<FileInfo>>,
@@ -171,22 +295,24 @@ impl Properties {
     }
 
     fn show(&self, ui: &mut Ui) {
-        ui.strong(&self.name);
+        ui.add(egui::Label::new(RichText::new(&self.name).strong()).wrap());
         let info = self.info.as_ref().and_then(Job::ready);
+        let width = (ui.available_width() - 155.).max(120.);
         egui::Grid::new("layer-properties")
+            .max_col_width(width)
             .num_columns(2)
             .striped(true)
             .show(ui, |ui| {
                 let mut row = |key: &str, value: &str| {
                     ui.strong(key);
-                    ui.label(value);
+                    ui.add(egui::Label::new(value).wrap());
                     ui.end_row();
                 };
                 row("Kind", &self.kind);
                 match (&self.file, info) {
                     (None, _) => row("File", "No file of its own."),
                     (Some(_), None) => row("File is there", "Reading…"),
-                    (Some(_), Some(Err(e))) => row("File", e),
+                    (Some(_), Some(Err(e))) => row("File is there", e),
                     (Some(_), Some(Ok(None))) => row("File is there", "No"),
                     (Some(_), Some(Ok(Some((size, changed))))) => {
                         row("File is there", "Yes");
@@ -197,7 +323,9 @@ impl Properties {
                     }
                 }
                 row("Coordinate system", &self.system);
-                row("Extent", &self.extent);
+                if let Some(extent) = &self.extent {
+                    row("Extent", extent);
+                }
             });
         if let Some(file) = &self.file {
             ui.strong("File");
@@ -207,7 +335,9 @@ impl Properties {
                     .wrap(),
             );
         }
-        if let Some(problem) = &self.problem {
+        if let Some(problem) = &self.problem
+            && !(matches!(info, Some(Ok(Some(_)))) && problem.ends_with(" is missing"))
+        {
             ui.colored_label(warn(ui), problem);
         }
         for note in &self.notes {
@@ -228,19 +358,25 @@ impl App {
 
     /// Opens the Properties window for a layer, and starts reading its file's size and date.
     pub(super) fn open_properties(&mut self, i: usize, ctx: &egui::Context) {
-        let row = self.map.rows[i].clone();
-        let extent = self.map.extent_of(i);
-        let place = self.map.place().clone();
+        let row = &self.map.rows[i];
+        let place = self.map.place();
+        let own = row.crs.as_deref().filter(|s| !s.trim().is_empty());
+        let system = match own {
+            Some(text) => plain_system(text).to_owned(),
+            None if place.placed => format!("{} (of the project)", plain_system(&place.crs)),
+            None => "Not known".into(),
+        };
         let info = row
             .path
             .clone()
             .map(|path| Job::start(ctx, move || file_info(&path)));
         self.properties = Some(Properties {
             name: row.name.clone(),
-            kind: kind_of(&row),
+            kind: kind_of(row),
             file: row.path.clone(),
-            system: plain_system(&place),
-            extent: extent_text(extent, &place.unit),
+            system,
+            extent: (!row.native.is_empty())
+                .then(|| extent_text(row.native, coordinate_unit(own, place))),
             notes: row.notes.clone(),
             problem: row.problem.clone(),
             info,
@@ -257,15 +393,15 @@ impl App {
         {
             job.poll_doing("Looking at the file");
         }
-        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut open = true;
         if let Some(properties) = &self.properties {
             egui::Window::new("Properties")
                 .open(&mut open)
                 .default_width(520.0)
+                .vscroll(true)
                 .show(ctx, |ui| properties.show(ui));
         }
-        if !open || escape {
+        if !open {
             self.properties = None;
         }
     }

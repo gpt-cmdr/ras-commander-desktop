@@ -254,7 +254,11 @@ fn item(dir: &Path, layer: Node) -> Option<Item> {
         name: layer.attribute("Name").unwrap_or(file).to_owned(),
         on: is(layer, "Checked"),
         open: is(layer, "Expanded"),
-        path: resolve(dir, file),
+        path: if file.trim().is_empty() {
+            PathBuf::new()
+        } else {
+            resolve(dir, file)
+        },
         what,
     })
 }
@@ -385,10 +389,9 @@ fn colors(layer: Node, element: &str) -> (Colors, Option<u8>) {
         })
         .collect();
     let values: Option<Vec<f64>> = list("Values").map(|v| v.parse().ok()).collect();
-    let alpha = node
-        .attribute("Alpha")
-        .or_else(|| node.attribute("AlphaTag"))
-        .and_then(|a| a.trim().parse().ok());
+    let alpha = ["Alpha", "AlphaTag"]
+        .into_iter()
+        .find_map(|key| node.attribute(key)?.trim().parse().ok());
     match (values, colors) {
         (Some(v), Some(c)) if v.len() == c.len() => (v.into_iter().zip(c).collect(), alpha),
         _ => (Vec::new(), alpha),
@@ -657,6 +660,13 @@ fn combined(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_alpha_leaves_the_tag_in_charge() {
+        let xml = r#"<Layer><SurfaceFill Alpha="" AlphaTag="128" /></Layer>"#;
+        let d = Document::parse(xml).unwrap();
+        assert_eq!(colors(d.root_element(), "SurfaceFill").1, Some(128));
+    }
 
     #[test]
     fn colours_are_read_as_ras_mapper_stores_them() {
