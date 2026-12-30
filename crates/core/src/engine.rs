@@ -869,7 +869,7 @@ fn new_folder(req: &Request, unix: u64) -> Result<PathBuf, String> {
 }
 
 /// `20261225T143005Z`, by Howard Hinnant's days-to-civil algorithm.
-pub(crate) fn stamp(unix: u64) -> String {
+pub fn stamp(unix: u64) -> String {
     let (days, s) = (unix / 86_400, unix % 86_400);
     let z = days + 719_468;
     let era = z / 146_097;

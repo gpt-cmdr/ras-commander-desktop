@@ -6,6 +6,7 @@ mod before;
 mod checks;
 mod early;
 mod layer_panel;
+mod layer_properties;
 mod legend;
 pub mod make;
 mod map;
@@ -328,6 +329,10 @@ pub struct App {
     notices: Vec<(Notice, String)>,
     /// The map still needs to explain a blank view after Dismiss.
     map_error: Option<String>,
+    /// The layer whose Properties window is open, if any.
+    properties: Option<layer_properties::Properties>,
+    /// The file window being opened for a layer, and how that went.
+    folder_job: Option<Job<Result<(), String>>>,
     confirm_close: bool,
     offer: Option<offer::Offer>,
     /// What was told to stop and has not ended yet.
@@ -421,6 +426,8 @@ impl App {
             engine_files_shown: false,
             notices,
             map_error: None,
+            properties: None,
+            folder_job: None,
             confirm_close: false,
             offer: None,
             stopping: Vec::new(),
@@ -621,6 +628,14 @@ impl App {
         while let Some(e) = Writes::error(&mut self.saving) {
             self.report(Notice::General, e);
         }
+        if let Some(job) = &mut self.folder_job {
+            job.poll_doing("Opening the folder");
+        }
+        if let Some(Job::Ready(result)) = self.folder_job.take_if(|j| matches!(j, Job::Ready(_)))
+            && let Err(e) = result
+        {
+            self.report(Notice::General, e);
+        }
         self.poll_projection(ctx);
         self.poll_pick(ctx);
         if let Some((_, job)) = &mut self.opening {
@@ -716,6 +731,7 @@ impl App {
         egui::Panel::top("top").show(ui, |ui| self.top(ui, &ctx));
         self.agent_window(&ctx);
         self.engine_window(&ctx);
+        self.properties_window(&ctx);
         egui::Panel::bottom("notice").show(ui, |ui| {
             ui.label(
                 "Experimental. The fast-unsteady engine is not HEC-RAS and its results are not \

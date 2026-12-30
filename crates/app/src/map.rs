@@ -315,9 +315,9 @@ pub fn make(
 /// The coordinate system that a terrain or a land cover states in its own file, with that layer's
 /// name. One the geometry was made with comes first, then a terrain, then one that is ticked.
 fn borrowed(rows: &[Row]) -> Option<(&str, String)> {
-    let raster = |r: &&Row| matches!(r.what, Some(What::Terrain(_) | What::Classes(_)));
+    let raster = |r: &&Row| matches!(r.what, Some(What::Terrain(..) | What::Classes(_)));
     let mut rasters: Vec<&Row> = rows.iter().filter(raster).filter(|r| !r.dead).collect();
-    let terrain = |r: &Row| matches!(r.what, Some(What::Terrain(_)));
+    let terrain = |r: &Row| matches!(r.what, Some(What::Terrain(..)));
     rasters.sort_by_key(|r| (!r.used, !terrain(r), !r.on));
     rasters.into_iter().find_map(|r| {
         let crs = mapper::system(r.path.as_deref()?)?;
@@ -341,7 +341,7 @@ pub fn projection(path: &Path) -> Result<String, String> {
 /// Ticks one terrain: the one the geometry was made with. When it names none that the project has,
 /// that is the first one ticked in RAS Mapper, or else the first, with a note that says so.
 fn ground(rows: &mut [Row], sources: &[String], geometry: bool) {
-    let is = |r: &Row| matches!(r.what, Some(What::Terrain(_) | What::Classes(_)));
+    let is = |r: &Row| matches!(r.what, Some(What::Terrain(..) | What::Classes(_)));
     let rasters: Vec<usize> = (0..rows.len()).filter(|&i| is(&rows[i])).collect();
     let paths = rasters.iter().filter_map(|&i| rows[i].path.as_deref());
     let paths: Vec<&Path> = paths.collect();
@@ -353,7 +353,7 @@ fn ground(rows: &mut [Row], sources: &[String], geometry: bool) {
             .hint
             .push_str("\nThe geometry on the map was made with this layer.");
     }
-    let terrain = |i: &usize| matches!(rows[*i].what, Some(What::Terrain(_)));
+    let terrain = |i: &usize| matches!(rows[*i].what, Some(What::Terrain(..)));
     let terrains: Vec<usize> = rasters.into_iter().filter(terrain).collect();
     let first = |of: fn(&Row) -> bool| terrains.iter().copied().find(|&i| of(&rows[i]));
     let known = first(|r| r.used);
@@ -425,6 +425,11 @@ impl Map {
         let rows = self.rows.iter().zip(tree::showing(&self.rows));
         let wanted = |(r, on): (&Row, bool)| on && r.what.is_some() && r.problem.is_none();
         rows.map(wanted).position(|w| w)
+    }
+
+    /// Where the layers are, and what they are measured in.
+    pub fn place(&self) -> &Place {
+        &self.place
     }
 
     /// The name of the layer that is being read.

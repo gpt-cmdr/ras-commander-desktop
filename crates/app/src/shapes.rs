@@ -163,6 +163,7 @@ pub fn rows(mut read: Layers, parts: &[Part], file: &Row, place: &Place) -> Resu
     let row = |level: usize, name: &str| Row {
         level,
         key: format!("{}|{name}", file.key),
+        kind: file.kind,
         name: name.into(),
         on: part(name).is_none_or(|p| p.on),
         open: true,

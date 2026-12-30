@@ -237,6 +237,216 @@ fn the_list_is_ras_mappers_and_says_what_cannot_be_shown() {
 }
 
 #[test]
+fn terrain_transparency_comes_from_ras_mapper_unless_it_is_the_default() {
+    let dir = folder("alpha");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    std::fs::copy(data.join("ground.hdf"), dir.join("ground.hdf")).unwrap();
+    let layer = |name: &str, alpha: Option<&str>| {
+        let tag = alpha
+            .map(|a| format!(" AlphaTag=\"{a}\""))
+            .unwrap_or_default();
+        format!(
+            "<Layer Name=\"{name}\" Type=\"TerrainLayer\" Filename=\".\\ground.hdf\">\
+             <Symbology><SurfaceFill Colors=\"\" Values=\"\"{tag} /></Symbology></Layer>"
+        )
+    };
+    let xml = format!(
+        "<RASMapper><Terrains Checked=\"True\" Expanded=\"True\">{}{}{}{}{}{}</Terrains></RASMapper>",
+        layer("Half", Some("128")),
+        layer("Full", Some("255")),
+        layer("Unset", None),
+        layer("Text", Some("nonsense")),
+        layer("Low", Some("-3")),
+        layer("High", Some("999")),
+    );
+    std::fs::write(dir.join("a.rasmap"), xml).unwrap();
+    let (rows, _) = tree::list(mapper::read(&dir.join("a.prj")), &Files::default(), None);
+    let got: Vec<u8> = rows
+        .iter()
+        .filter(|r| r.level == 1)
+        .map(|r| r.transparency)
+        .collect();
+    assert_eq!(got, [50, 35, 35, 35, 35, 35]);
+    let kinds: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.level == 1)
+        .map(|r| r.kind)
+        .collect();
+    assert_eq!(kinds, ["Terrain"; 6]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_chosen_terrain_transparency_wins_over_ras_mappers() {
+    let dir = folder("alpha-wins");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    std::fs::copy(data.join("ground.hdf"), dir.join("ground.hdf")).unwrap();
+    std::fs::write(dir.join("a.prj"), "EPSG:2965").unwrap();
+    std::fs::write(
+        dir.join("a.rasmap"),
+        r#"<RASMapper><RASProjectionFilename Filename=".\a.prj" />
+          <Terrains Checked="True" Expanded="True">
+            <Layer Name="Ground" Type="TerrainLayer" Filename=".\ground.hdf">
+              <Symbology><SurfaceFill Colors="" Values="" AlphaTag="128" /></Symbology>
+            </Layer></Terrains></RASMapper>"#,
+    )
+    .unwrap();
+    let mut map = Map::default();
+    map.streets = false;
+    show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
+    assert_eq!(map.rows[map.row("Ground")].transparency, 50);
+    map.see_through(map.row("Ground"), 10);
+    show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
+    assert_eq!(
+        map.rows[map.row("Ground")].transparency,
+        10,
+        "the user's wins"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_folder_order_selects_the_file_without_starting_it() {
+    use crate::layer_properties::{folder_command, folder_reason};
+    let row = |path: Option<PathBuf>, there: bool| tree::Row {
+        path,
+        there,
+        ..tree::Row::default()
+    };
+    assert_eq!(
+        folder_reason(&row(None, false)).as_deref(),
+        Some("This layer has no file of its own.")
+    );
+    assert_eq!(
+        folder_reason(&row(Some(PathBuf::from("gone.hdf")), false)).as_deref(),
+        Some("gone.hdf is missing")
+    );
+    assert_eq!(
+        folder_reason(&row(Some(PathBuf::from("here.hdf")), true)),
+        None
+    );
+    #[cfg(windows)]
+    for file in [
+        r"C:\My Models, 100% & Co\Terrain & Übung.hdf",
+        r"\\server\share\My Model\file.hdf",
+    ] {
+        let command = folder_command(Path::new(file));
+        assert_eq!(command.get_program().to_string_lossy(), "explorer");
+        let args: Vec<String> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, [format!("/select,\"{file}\"")], "{file}");
+    }
+    #[cfg(not(windows))]
+    {
+        let command = folder_command(Path::new("/home/user/My Model/file.hdf"));
+        assert_eq!(command.get_program().to_string_lossy(), "xdg-open");
+        let args: Vec<String> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["/home/user/My Model"]);
+    }
+}
+
+#[test]
+fn a_file_says_its_size_and_date() {
+    use crate::layer_properties::{date_text, size_text};
+    let at = |s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
+    assert_eq!(date_text(at(951_782_399)), "2000-02-28 23:59 UTC");
+    assert_eq!(date_text(at(951_782_400)), "2000-02-29 00:00 UTC");
+    let sizes = [0, 1, 1023, 1536, 5 << 20, 3 << 30].map(size_text);
+    let texts = [
+        "0 bytes",
+        "1 byte",
+        "1023 bytes",
+        "1.5 KB",
+        "5.0 MB",
+        "3.0 GB",
+    ];
+    assert_eq!(sizes, texts);
+}
+
+/// The menu of a layer in the window: a folder that can be opened, the Properties of a layer
+/// that is there, and of one whose file is missing. Open Folder is never pressed here, so no
+/// Explorer is started.
+#[test]
+fn the_layer_menu_opens_a_folder_and_shows_properties() {
+    use egui_kittest::kittest::NodeT as _;
+    let _window = one_window();
+    let dir = mapped("layermenu");
+    let mut app = App::new(Settings {
+        no_street_map: true,
+        ..Settings::default()
+    });
+    let (prj, _) = small_project("menuapp");
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    show(&mut h.state_mut().map, &dir, "a.p01.hdf", [1.0, 2.0, 9.0]);
+    wait(&mut h, "terrain", |a| !a.map.busy());
+    settle(&mut h);
+    // A layer with a file that is there.
+    let cover = h.get_by_role_and_label(egui::Role::CheckBox, "Land cover");
+    cover.click_secondary();
+    h.run_steps(3);
+    picture(&mut h, "layer-menu");
+    let open = h.get_by_label("Open Folder");
+    assert!(!open.accesskit_node().is_disabled(), "the file is there");
+    press(&mut h, "Properties…");
+    wait(&mut h, "properties", |a| {
+        a.properties.as_ref().is_some_and(|p| p.ready())
+    });
+    h.run_steps(3);
+    picture(&mut h, "layer-properties");
+    h.get_by_label("Kind");
+    h.get_by_label("EPSG:2965");
+    h.get_by_label(&dir.join("cover.hdf").display().to_string());
+    h.get_by_label("Yes");
+    // Escape closes it.
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+    assert!(h.state().properties.is_none(), "Escape did not close it");
+    // A layer without a file of its own.
+    let depth = h.get_by_role_and_label(egui::Role::CheckBox, "Depth (Max)");
+    depth.click_secondary();
+    h.run_steps(3);
+    let open = h.get_by_label("Open Folder");
+    assert!(open.accesskit_node().is_disabled(), "it has no file");
+    press(&mut h, "Properties…");
+    wait(&mut h, "properties", |a| {
+        a.properties.as_ref().is_some_and(|p| p.ready())
+    });
+    h.get_by_label("No file of its own.");
+    h.state_mut().properties = None;
+    h.run_steps(2);
+    // A layer whose file is missing.
+    let gone = h.get_by_role_and_label(egui::Role::CheckBox, "Gone");
+    gone.click_secondary();
+    h.run_steps(3);
+    picture(&mut h, "layer-menu-missing");
+    let open = h.get_by_label("Open Folder");
+    assert!(open.accesskit_node().is_disabled(), "the file is missing");
+    press(&mut h, "Properties…");
+    wait(&mut h, "properties", |a| {
+        a.properties.as_ref().is_some_and(|p| p.ready())
+    });
+    h.run_steps(3);
+    picture(&mut h, "layer-properties-missing");
+    // Once beside the row in the list, and once in its Properties.
+    assert_eq!(h.get_all_by_label("a.g09.hdf is missing").count(), 2);
+    h.get_by_label("No");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_box_turns_everything_below_it_off_and_everything_above_it_on() {
     let dir = mapped("boxes");
     let mut map = Map::default();

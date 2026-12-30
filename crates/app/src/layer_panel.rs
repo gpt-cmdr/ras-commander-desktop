@@ -16,6 +16,8 @@ enum Change {
     Zoom,
     SeeThrough(u8),
     Shift(Move),
+    OpenFolder,
+    Properties,
 }
 
 impl App {
@@ -279,12 +281,15 @@ impl App {
             }
         }
         let mut result = Ok(());
+        let ctx = ui.ctx().clone();
         match change {
             Some((i, Change::Turn(on))) => self.map.turn(i, on),
             Some((i, Change::Fold(open))) => self.map.fold(i, open),
             Some((i, Change::Zoom)) => result = self.map.zoom(self.map.extent_of(i)),
             Some((i, Change::SeeThrough(percent))) => self.map.see_through(i, percent),
             Some((i, Change::Shift(to))) => self.map.shift(i, to),
+            Some((i, Change::OpenFolder)) => self.open_layer_folder(i, &ctx),
+            Some((i, Change::Properties)) => self.open_properties(i, &ctx),
             None => {}
         }
         if self.map.placed {
@@ -345,7 +350,14 @@ impl App {
             } else if on && self.map.too_small(i) {
                 ui.weak("zoom in to see");
             }
-            if let Some(c) = self.layer_menu(&label, i, row) {
+            // A row that cannot be drawn has a turned-off box, which takes no clicks: sense
+            // them on it anyway, so its menu can say why and show its Properties.
+            let menu = if row.dead {
+                ui.interact(label.rect, label.id.with("menu"), egui::Sense::click())
+            } else {
+                label
+            };
+            if let Some(c) = self.layer_menu(&menu, i, row) {
                 change = Some(c);
             }
         });
@@ -381,6 +393,16 @@ impl App {
                     change = Some(Change::Zoom);
                     ui.close();
                 }
+                let reason = crate::layer_properties::folder_reason(row);
+                let open = ui.add_enabled(reason.is_none(), egui::Button::new("Open Folder"));
+                let open = match &reason {
+                    Some(reason) => open.on_disabled_hover_text(reason.as_str()),
+                    None => open,
+                };
+                if open.clicked() {
+                    change = Some(Change::OpenFolder);
+                    ui.close();
+                }
                 if row.draws() {
                     let mut percent = row.transparency;
                     let slider = egui::Slider::new(&mut percent, 0..=100).suffix("%");
@@ -388,20 +410,24 @@ impl App {
                         change = Some(Change::SeeThrough(percent));
                     }
                 }
-                let Some((at, n)) = self.map.place_of(i).filter(|(_, n)| *n > 1) else {
-                    return;
-                };
-                ui.separator();
-                for (text, to, can) in [
-                    ("Move to the Top", Move::Top, at > 0),
-                    ("Move Up", Move::Up, at > 0),
-                    ("Move Down", Move::Down, at + 1 < n),
-                    ("Move to the Bottom", Move::Bottom, at + 1 < n),
-                ] {
-                    if ui.add_enabled(can, egui::Button::new(text)).clicked() {
-                        change = Some(Change::Shift(to));
-                        ui.close();
+                if let Some((at, n)) = self.map.place_of(i).filter(|(_, n)| *n > 1) {
+                    ui.separator();
+                    for (text, to, can) in [
+                        ("Move to the Top", Move::Top, at > 0),
+                        ("Move Up", Move::Up, at > 0),
+                        ("Move Down", Move::Down, at + 1 < n),
+                        ("Move to the Bottom", Move::Bottom, at + 1 < n),
+                    ] {
+                        if ui.add_enabled(can, egui::Button::new(text)).clicked() {
+                            change = Some(Change::Shift(to));
+                            ui.close();
+                        }
                     }
+                }
+                ui.separator();
+                if ui.button("Properties…").clicked() {
+                    change = Some(Change::Properties);
+                    ui.close();
                 }
             });
         change
