@@ -286,9 +286,10 @@ fn f5_reads_the_open_project_again() {
     let mut app = App::new(Settings::default());
     app.engine = None;
     app.hold_maps = true;
-    app.project = Some(Arc::new(Project::open(&file).unwrap()));
+    let mut project = Project::open(&file).unwrap();
+    project.title.clear();
+    app.project = Some(Arc::new(project));
     let mut h = harness(app);
-    h.state_mut().project.as_mut().unwrap().title.clear();
     h.key_press(K::F5);
     h.step();
     wait(&mut h, "reload", |a| a.opening.is_none());
