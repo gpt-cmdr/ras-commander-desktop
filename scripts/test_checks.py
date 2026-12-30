@@ -232,8 +232,6 @@ class Repository(unittest.TestCase):
         self.assertIn("is missing", checks.check_review()[0])
         self.receipt()
         self.assertEqual(checks.check_review(), [])
-        self.receipt(rounds=2)
-        self.assertEqual(checks.last_code(), self.reviewed, "two commits with reviews")
 
     def test_a_key_that_is_there_twice_is_refused(self):
         good = json.dumps({**GOOD, "reviewed_commit": self.reviewed})
@@ -260,9 +258,8 @@ class Repository(unittest.TestCase):
 
     def test_code_changed_after_the_review_is_found(self):
         self.receipt()
-        last = self.commit("crates/a/src/lib.rs", "\n".join([*self.lines, "one more"]))
+        self.commit("crates/a/src/lib.rs", "\n".join([*self.lines, "one more"]))
         self.assertEqual(self.later(), ["changed after the review: crates/a/src/lib.rs"])
-        self.assertEqual(checks.last_code(), last)
 
     def test_a_change_moved_between_equal_lines_is_found(self):
         same = ["{", "    a", "}"] * 9
@@ -275,9 +272,8 @@ class Repository(unittest.TestCase):
 
     def test_another_file_in_the_folder_of_reviews_is_code(self):
         self.receipt()
-        last = self.commit("reviews/8.json", "{}")
+        self.commit("reviews/8.json", "{}")
         self.assertEqual(self.later(), ["changed after the review: reviews/8.json"])
-        self.assertEqual(checks.last_code(), last)
 
     def test_a_binary_file_changed_after_the_review_is_found(self):
         Path("a.png").write_bytes(b"\0\1\2")
@@ -303,7 +299,6 @@ class Repository(unittest.TestCase):
         checks.git(*link, f"160000,{'1' * 40},m")
         checks.git("commit", "-q", "-m", "x")
         self.assertEqual(self.later(), ["changed after the review: m"])
-        self.assertEqual(checks.last_code(), checks.git("rev-parse", "HEAD").strip())
 
     def main_goes_on(self, name="crates/a/src/lib.rs", line=0):
         checks.git("switch", "-q", "main")
@@ -312,17 +307,14 @@ class Repository(unittest.TestCase):
         self.commit(name, "\n".join(lines))
         checks.git("switch", "-q", "change")
 
-    def test_main_merged_in_by_git_alone_needs_no_other_look_but_a_build(self):
+    def test_main_merged_in_by_git_alone_needs_no_other_look(self):
         self.receipt()
         for line in (0, 15):
             self.main_goes_on(line=line)
             checks.git("merge", "-q", "--no-edit", "main")
             self.assertEqual(checks.check_review(), [])
-        merge = checks.git("rev-parse", "HEAD").strip()
-        self.assertEqual(checks.last_code(), merge, "a merge is code nobody has built yet")
         self.receipt(rounds=2)
         self.assertEqual(checks.check_review(), [])
-        self.assertEqual(checks.last_code(), merge)
 
     def test_a_conflict_needs_another_look_whatever_came_of_it(self):
         """Git leaves some conflicts without marks: of binary files, and of files one side removed."""
@@ -434,11 +426,65 @@ class Repository(unittest.TestCase):
         checks.git("merge", "-q", "--no-edit", "main", "-s", "ours")
         self.assertIn("in conflict", " ".join(checks.check_review()))
 
-    def test_an_empty_commit_asks_for_another_build(self):
+    def test_an_empty_commit_needs_no_other_look(self):
         self.receipt()
         checks.git("commit", "-q", "--allow-empty", "-m", "again")
-        self.assertEqual(checks.last_code(), checks.git("rev-parse", "HEAD").strip())
         self.assertEqual(checks.check_review(), [])
+
+    def test_the_same_code_is_built_once_whatever_way_led_there(self):
+        built = checks.code()
+        self.receipt()
+        self.commit("changelog.d/7.md", "x")
+        self.commit("docs/rules.md", "x")
+        self.assertEqual(checks.code(), built, "texts no build looks at")
+        checks.git("switch", "-q", "main")
+        self.assertNotEqual(checks.code(), built, "another content of one file")
+        checks.git("merge", "-q", "--no-ff", "--no-edit", "change")
+        self.assertEqual(checks.code(), built, "main after the merge")
+
+    def test_what_was_built_is_the_change_put_together_with_main(self):
+        self.main_goes_on(name="b.rs")
+        checks.git("switch", "-q", "--detach", "change")
+        checks.git("merge", "-q", "--no-edit", "main")
+        trial = checks.git("rev-parse", "HEAD").strip()
+        checks.git("switch", "-q", "change")
+        self.assertNotEqual(checks.code(trial), checks.code())
+        checks.git("merge", "-q", "--no-edit", "main")
+        self.assertEqual(checks.code(trial), checks.code())
+
+    def test_a_text_windows_cannot_store_is_built_there(self):
+        """The checkout on Windows fails with these names. Linux can put them into a repository."""
+        content = checks.git("rev-parse", "HEAD:crates/a/src/lib.rs").strip()
+
+        def with_text(folder, name, mode="100644"):
+            tree = checks.git("mktree", "-z", stdin=f"{mode} blob {content}\t{name}\0".encode()).strip()
+            whole = checks.git("ls-tree", "-z", "HEAD", text=False) + f"040000 tree {tree}\t{folder}\0".encode()
+            return checks.code(checks.git("mktree", "-z", stdin=whole).strip())
+
+        for name in ["a-b_1.md", "a" * 60 + ".json"]:
+            self.assertEqual(with_text("docs", name), checks.code(), name)
+        for name in ["CON.md", "aux.json", "Lpt1.md", 'a"b.md', "a\nb.md", "a:b.md", "a .", "a.md ", "a.md\n", "a" * 61 + ".md"]:
+            self.assertNotEqual(with_text("docs", name), checks.code(), name)
+        self.assertNotEqual(with_text("Docs", "a.md"), checks.code())
+        self.assertNotEqual(with_text("docs", "a.md", "120000"), checks.code(), "a link")
+
+    def test_whatever_a_build_can_see_is_built_again(self):
+        seen = {checks.code()}
+        names = ["a.rs", "crates/a/docs/a.md", "docs.rs", "skills/a/SKILL.md", ".github/a.yml", "scripts/a.py"]
+        for name in [*names, "docs/a.rs", "docs/a/b.md"]:
+            self.commit(name, "x")
+            self.assertNotIn(checks.code(), seen, name)
+            seen.add(checks.code())
+        for change in [
+            ["mv", "a.rs", "b.rs"],
+            ["update-index", "--chmod=+x", "b.rs"],
+            ["update-index", "--add", "--cacheinfo", f"160000,{self.reviewed},m"],
+            ["update-index", "--cacheinfo", f"160000,{'1' * 40},m"],
+        ]:
+            checks.git(*change)
+            checks.git("commit", "-q", "-m", "x")
+            self.assertNotIn(checks.code(), seen, change)
+            seen.add(checks.code())
 
     def test_a_commit_beside_the_line_of_the_change_is_no_review_of_it(self):
         checks.git("switch", "-q", "-c", "side")

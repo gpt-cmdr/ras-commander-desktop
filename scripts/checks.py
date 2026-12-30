@@ -1,10 +1,10 @@
-"""The checks that need no Rust. `python scripts/checks.py public|changelog|review|last-code`
+"""The checks that need no Rust. `python scripts/checks.py public|changelog|review|code [commit]`
 
 public      nothing private and no model data is in the repository, in any commit of a change or in
             the title, text and branch name of its pull request
 changelog   a change to the program says what it means for the people who use it
 review      an agent of another provider has accepted exactly the code that is about to be merged
-last-code   prints the newest commit that is more than this change's review receipt
+code        prints a fingerprint of all the builds look at: the same one needs no second build
 
 They need Git and Python 3.11, nothing else. BASE is the branch a change is merged into
 (`origin/main` by default) and PR_NUMBER the number of its pull request.
@@ -12,6 +12,7 @@ They need Git and Python 3.11, nothing else. BASE is the branch a change is merg
 They guard against mistakes, not against somebody who may write here and wants to get around them.
 """
 
+import hashlib
 import ipaddress
 import json
 import os
@@ -56,6 +57,13 @@ FAMILIES = {"alibaba", "anthropic", "deepseek", "google", "meta", "mistral", "mo
 SEVERITIES = {"blocker", "major", "minor"}
 OUTCOMES = {"fixed", "withdrawn", "later"}
 MOST_ROUNDS = 3
+
+# Texts for people, which no build and no Rust test looks at. Only plain files with short, simple
+# names: whether Windows can store any other name is for a build to find out.
+TEXTS = re.compile(
+    rb"100644 blob \w+\t(changelog\.d|docs|reviews)/"
+    rb"(?!(?i:con|prn|aux|nul|com\d|lpt\d)\.)[\w-]{1,60}\.(md|json)"
+)
 
 
 def git(*args, stdin=None, text=True):
@@ -347,21 +355,18 @@ def check_review():
     return problems
 
 
-def last_code():
-    """The newest commit that does more than add or change this pull request's receipt."""
-    commit, name = git("rev-parse", "HEAD").strip(), receipt_name()
-    while True:
-        parents = git("rev-list", "--parents", "-n", "1", commit).split()[1:]
-        if len(parents) != 1 or set(changed(parents[0], commit)) != {name}:
-            return commit
-        commit = parents[0]
+def code(commit="HEAD"):
+    """A fingerprint of everything the builds and tests look at, whatever commits led there."""
+    files = git("ls-tree", "-r", "-z", "--full-tree", commit, text=False).split(b"\0")
+    seen = [f for f in files if not TEXTS.fullmatch(f)]
+    return hashlib.sha256(b"\0".join(seen)).hexdigest()
 
 
 def main():
-    what = sys.argv[1] if len(sys.argv) == 2 else ""
-    if what == "last-code":
-        print(last_code())
+    if sys.argv[1:2] == ["code"]:
+        print(code(*sys.argv[2:]))
         return
+    what = sys.argv[1] if len(sys.argv) == 2 else ""
     checks = {"public": check_public, "changelog": check_changelog, "review": check_review}
     if what not in checks:
         sys.exit(__doc__)
