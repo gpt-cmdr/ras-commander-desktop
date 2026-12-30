@@ -86,7 +86,7 @@ fn check_comparison_note(in_results: bool) {
     assert!(!app.runs.is_empty(), "no runs: {:?}", app.error);
     assert!(matches!(
         app.verdict(&app.runs[0].output.clone().unwrap()),
-        plans::Verdict::Matches(_)
+        plans::Verdict::Matches(..)
     ));
     let mut h = harness(app);
     h.run_steps(5);
@@ -100,6 +100,37 @@ fn check_comparison_note(in_results: bool) {
         h.get_by_label_contains(note);
     }
     drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+/// The project's text says feet. What its result files say counts: 0.005 ft is a match, 0.005 m not.
+#[test]
+fn a_difference_is_judged_in_the_unit_of_the_files() {
+    let (prj, _) = small_project("other-unit");
+    let output = earlier(&prj, "p01", "p01-faer", "written", input_of(&prj, "p01"));
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    open(&mut app, &prj);
+    assert_eq!(app.project.as_ref().unwrap().length_unit(), "ft");
+    let row = results::Difference {
+        name: "Area".into(),
+        elements: 3,
+        identical: 2,
+        largest: 0.005,
+        at: "cell 1".into(),
+    };
+    for (unit, matches) in [("ft", true), ("m", false)] {
+        let comparison = results::Comparison {
+            unit,
+            rows: vec![row.clone()],
+            notes: Vec::new(),
+        };
+        app.compared
+            .insert(output.clone(), Job::Ready(Ok(comparison)));
+        let verdict = app.verdict(&output);
+        assert_eq!(matches!(verdict, plans::Verdict::Matches(..)), matches);
+        assert_eq!(matches!(verdict, plans::Verdict::Differs(..)), !matches);
+    }
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }
 
