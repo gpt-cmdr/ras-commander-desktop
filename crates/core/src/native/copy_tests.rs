@@ -712,6 +712,25 @@ fn a_file_in_use_does_not_cost_the_results() {
     }
 }
 
+/// The user can go on working in the project while HEC-RAS computes its copy.
+#[test]
+fn a_plan_that_was_changed_or_deleted_meanwhile_does_not_cost_its_results() {
+    for now in [None, Some("Geom File=g05\n"), Some("Plan Title=T\n")] {
+        let (model, order, mut extras) = started("ras-gui-changed-meanwhile", "dss");
+        let copy = model.dir.0.join("copy");
+        computed(&copy);
+        match now {
+            Some(text) => fs::write(&order.plans[0], text).unwrap(),
+            None => fs::remove_file(&order.plans[0]).unwrap(),
+        }
+        keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
+        let kept = kept(&order);
+        for file in ["M.p02.hdf", "M.x04", "M.b02"] {
+            assert!(kept.contains(&file.to_owned()), "{now:?}: {kept:?}");
+        }
+    }
+}
+
 #[test]
 fn what_hec_ras_wrote_is_told_from_what_it_only_opened() {
     // The name in the plan, where HEC-RAS puts it, and what is kept of it.

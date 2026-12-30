@@ -104,6 +104,8 @@ On GitHub's own Windows and Linux computers, which are free for a public reposit
 
 `main` is protected: only a pull request with a green **ready to merge** that contains the newest `main` gets in.
 
+Every Monday, **weekly look** writes one issue with the known security holes in our libraries and with newer versions of them, of the engine and of RAS Commander. `python scripts/updates.py` gives the same answer at any time.
+
 What GitHub can't do runs on a computer that has it, and the pull request says so: real HEC-RAS, the graphics card solvers, large models.
 
 ## Done
