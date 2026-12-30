@@ -78,6 +78,7 @@ fn the_map_and_the_results_say_whose_they_are() {
     assert_eq!(h.state().plan().unwrap().number, "p02");
 
     // The run is of another plan than the selected one, which is selected with it.
+    h.state_mut().hold_maps = true;
     press(&mut h, "Show on map");
     assert_eq!(h.state().plan().unwrap().number, "p01");
     assert_eq!(reading(h.state()), of_p01);
@@ -128,6 +129,7 @@ fn an_agent_gets_the_map_it_asked_for_or_none() {
     app.set_agent_access(true, &egui::Context::default());
     let mut h = harness(app);
     wait(&mut h, "map", |a| a.map_job.is_none());
+    h.state_mut().hold_maps = true;
     let run = r#"{"run":"p01-faer"}"#;
     let mut done = false;
     let answer = call_while(&mut h, "view_map", run, |h| {
@@ -152,6 +154,7 @@ fn an_agent_gets_the_map_it_asked_for_or_none() {
     let answer = call_while(&mut h, "view_map", run, |h| {
         if !done && h.state().map_job.is_some() {
             done = true;
+            h.state_mut().hold_maps = false;
             choose(h, 3);
         }
     });

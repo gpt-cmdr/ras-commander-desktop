@@ -1624,7 +1624,7 @@ fn a_run_an_agent_waits_for_is_looked_at_again_when_the_plan_has_new_files() {
         a.answer(&ask.key, ask.solver).is_some()
     });
     h.run_steps(2);
-    h.get_by_label("The engine refuses this plan:");
+    h.get_by_label("The engine cannot run this plan:");
     press(&mut h, "Allow this run");
     assert!(!h.state().busy() && h.state().agent.ask.is_some());
     drop(h);
@@ -1647,7 +1647,10 @@ fn a_hec_ras_failure_shows_until_the_engine_runs_the_plan() {
     assert_eq!((h.state().running.len(), h.state().queue.len()), (1, 1));
     press(&mut h, "Stop");
     wait(&mut h, "stop", |a| !a.busy());
-    let shown = |h: &Harness<'static, App>| h.query_all_by_label_contains("HEC-RAS failed").count();
+    let shown = |h: &Harness<'static, App>| {
+        h.query_all_by_label_contains("It could not be done")
+            .count()
+    };
     assert!(shown(&h) > 0);
     h.state_mut().ticked = ["p02".to_owned()].into();
     h.run_steps(2);

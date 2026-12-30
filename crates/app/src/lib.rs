@@ -163,6 +163,9 @@ pub struct App {
     viewed: Option<Viewed>,
     map: Map,
     map_job: Option<(PathBuf, Job<Result<Prepared, String>>)>,
+    /// A test answers in place of the reading of files, however fast that is.
+    #[cfg(test)]
+    hold_maps: bool,
     /// The coordinate system the user has entered: an EPSG code or the text of a projection file.
     crs: String,
     /// The projection file the user is choosing.
@@ -211,6 +214,8 @@ impl App {
             viewed: None,
             map,
             map_job: None,
+            #[cfg(test)]
+            hold_maps: false,
             crs: String::new(),
             projection: None,
             error: None,

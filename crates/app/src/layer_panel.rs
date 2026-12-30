@@ -81,6 +81,11 @@ impl App {
             let read = any.then(|| layers::read(&file)).transpose()?;
             map::make(&file, read, mapper, wish)
         };
+        #[cfg(test)]
+        if self.hold_maps {
+            self.map_job = Some((path, Job::Working(std::sync::mpsc::channel().1)));
+            return;
+        }
         self.map_job = Some((path, Job::start(ctx, read)));
     }
 
