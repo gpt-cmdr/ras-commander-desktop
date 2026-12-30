@@ -1,0 +1,143 @@
+{
+  "schema": 1,
+  "pull_request": 32,
+  "reviewed_commit": "66eb732cd51cfe0ab6d2980c8dab3f317c2d61d9",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "robustness",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "21 tests of the script, 71 + 19 tests of core, format, clippy and the public check, on a copy of the commit",
+        "real Windows message boxes of eight kinds, among them hidden and grey buttons, a box that ignores clicks and one that hangs with 20 controls",
+        "1000 lines from two threads beside a third that prints half lines, over a real pipe",
+        "35 changes to the script and 9 to core, one at a time, and 14 to the repairs"
+      ],
+      "tried_to_break": [
+        "a line of the watcher that runs into the line that ends a plan",
+        "a box that stays, comes back, or belongs to another program",
+        "a program number that Windows uses again, a changed clock, a computer that slept",
+        "waiting for ever at the end of a plan",
+        "ending a HEC-RAS or a solver that still works"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "robustness",
+      "severity": "blocker",
+      "summary": "The watcher went on after its plan: two lines could run into each other and lose the end of a plan, a message could be missing, and the next plan could be blamed or ended.",
+      "at": "crates/core/src/native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "robustness",
+      "severity": "blocker",
+      "summary": "A box that stayed after 20 answers was written down as answered, and the test of it could not fail.",
+      "at": "crates/core/src/native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "robustness",
+      "severity": "major",
+      "summary": "Hidden and grey buttons were pressed.",
+      "at": "crates/core/src/native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "robustness",
+      "severity": "minor",
+      "summary": "Check boxes and radio buttons are not told from buttons by their style.",
+      "at": "crates/core/src/native.py",
+      "outcome": "withdrawn",
+      "why": "Only the names ok, yes, close, continue, abort, cancel and no are pressed. The reviewer agrees that no check box of HEC-RAS is called that."
+    },
+    {
+      "lane": "robustness",
+      "severity": "major",
+      "summary": "No test told slow reading and writing from waiting, or held when a box without a known button is left to the user.",
+      "at": "scripts/test_native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "robustness",
+      "severity": "major",
+      "summary": "A note that could not be written hid the files that were made, and took the messages with it.",
+      "at": "crates/app/src/make.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "robustness",
+      "severity": "minor",
+      "summary": "The callback for windows had a result of one byte instead of four.",
+      "at": "crates/core/src/native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "robustness",
+      "severity": "minor",
+      "summary": "A list of windows that broke off was taken for the whole list.",
+      "at": "crates/core/src/native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "robustness",
+      "severity": "minor",
+      "summary": "Terms of use in a message box would have been accepted.",
+      "at": "crates/core/src/native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "robustness",
+      "severity": "minor",
+      "summary": "The time a computer sleeps counted as time without progress.",
+      "at": "crates/core/src/native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "robustness",
+      "severity": "minor",
+      "summary": "A HEC-RAS that RAS Commander lost track of was taken for that of the next plan.",
+      "at": "crates/core/src/native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "robustness",
+      "severity": "minor",
+      "summary": "\"While it made them\" did not say what was made.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "robustness",
+      "severity": "major",
+      "summary": "Clippy refused a line of the repair.",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    "README.md",
+    "changelog.d/32.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/tests.rs",
+    "crates/core/examples/fake_engine.rs",
+    "crates/core/src/native.py",
+    "crates/core/src/native.rs",
+    "crates/core/src/native/copy_tests.rs",
+    "crates/core/src/native/extras.rs",
+    "crates/core/src/project.rs",
+    "crates/core/tests/engine.rs",
+    "scripts/test_native.py"
+  ],
+  "not_checked": "The reviewer did not run the window tests, look at the pictures or start HEC-RAS. The builder did: all window tests, and HEC-RAS 6.6 with a plan that breaks, one that is computed and one that is prepared. Nobody saw a message box of HEC-RAS itself."
+}
