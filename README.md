@@ -109,7 +109,7 @@ under `prepared`. The project's own file is not touched.
 When `fast-precompute` is beside this program, **Create them** tries it first. It needs neither HEC-RAS
 nor Python, and takes only the plans it is qualified for. Other plans, and running plans in HEC-RAS, need
 Windows, HEC-RAS and Python with [RAS Commander](https://github.com/gpt-cmdr/ras-commander)
-(`pip install ras-commander`; set `RAS_COMMANDER_PYTHON` when `python` is not the one that has it).
+(`pip install "ras-commander[compute]"`; set `RAS_COMMANDER_PYTHON` when `python` is not the one that has it).
 HEC-RAS works on a temporary copy beside the project's folder, so that relative paths still hold; the
 copy leaves out earlier results and is removed at the end. What either makes is kept in
 `fast-unsteady-runs/hec-ras/`. Each time HEC-RAS computes a plan it gets a folder of its own there, with a
@@ -121,8 +121,8 @@ them, the buttons that would start it again say so.
 
 Nobody sees the windows of HEC-RAS while it works, so the program looks after them. It answers message
 boxes and shows under the results what they said. When HEC-RAS finds errors in the model's data and only
-waits, it is ended, and the plan fails with those errors. When nothing has moved for 20 minutes, the
-window says since when; whether to stop it is up to you.
+waits, it is ended, and the plan fails with those errors. When nothing has moved for 20 minutes, or a box
+can't be answered, the window says so; whether to stop it is up to you.
 
 ## Limits
 

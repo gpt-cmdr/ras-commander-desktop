@@ -1,8 +1,9 @@
 //! What HEC-RAS computed for this program, as a list of runs.
 
-use super::{extras, made_dir, plan_number};
-use crate::engine::stamp;
+use super::{STOPPED, extras, made_dir, new_name, plan_number};
+use crate::engine::{Status, stamp};
 use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -17,12 +18,13 @@ pub struct NativeRun {
     pub plan: String,
     /// The version. Empty for results from before this was kept.
     pub hec_ras: String,
-    pub started_unix: u64,
+    /// Milliseconds since 1970.
+    pub started_ms: u64,
     /// When the project was copied for it: milliseconds since 1970. Later edits are not in it.
     pub read_ms: u64,
     pub seconds: Option<f64>,
-    /// Why there are no results.
-    pub error: Option<String>,
+    /// Why it made no results.
+    error: Option<String>,
     #[serde(skip)]
     pub output: Option<PathBuf>,
     /// What HEC-RAS showed meanwhile, one message in a line.
@@ -43,6 +45,7 @@ pub(super) fn now_ms() -> u64 {
 /// A run that is going on.
 pub(super) struct Going {
     run: NativeRun,
+    plan: PathBuf,
     since: Instant,
 }
 
@@ -53,7 +56,7 @@ impl Going {
                 schema: SCHEMA.into(),
                 plan: plan_number(plan),
                 hec_ras: hec_ras.into(),
-                started_unix: now_ms() / 1000,
+                started_ms: now_ms(),
                 read_ms,
                 seconds: None,
                 error: None,
@@ -62,7 +65,16 @@ impl Going {
                 not_kept: None,
                 folder: PathBuf::new(),
             },
+            plan: plan.to_owned(),
             since: Instant::now(),
+        }
+    }
+
+    /// Keeps a run that made no results, with the reason.
+    pub fn failed(&self, runs_dir: &Path, why: &str) {
+        let folder = new_name(runs_dir, &self.plan);
+        if std::fs::create_dir(&folder).is_ok() {
+            self.note(&folder, Some(why));
         }
     }
 
@@ -73,36 +85,66 @@ impl Going {
             error: error.map(Into::into),
             ..self.run.clone()
         };
-        if let Ok(text) = serde_json::to_string_pretty(&run) {
-            let _ = std::fs::write(folder.join(FILE), text);
+        // Under another name first, so that there is never half a record.
+        let part = folder.join("run.json.part");
+        if let Ok(text) = serde_json::to_string_pretty(&run)
+            && std::fs::write(&part, text).is_ok()
+        {
+            let _ = std::fs::rename(&part, folder.join(FILE));
         }
     }
 }
 
 impl NativeRun {
-    /// The name an agent asks for it by.
+    /// `p04-20261230T172912.867Z`. A plan is computed once at a time, so no two have the same.
     pub fn name(&self) -> String {
-        format!("{}-{}", self.plan, stamp(self.started_unix))
+        let (second, ms) = (self.started_ms / 1000, self.started_ms % 1000);
+        let second = stamp(second);
+        format!("{}-{}.{ms:03}Z", self.plan, second.trim_end_matches('Z'))
     }
 
-    fn read(folder: PathBuf) -> Option<Self> {
+    pub fn status(&self) -> Status {
+        match &self.error {
+            None => Status::Written,
+            Some(e) if e == STOPPED => Status::Cancelled,
+            Some(_) => Status::Failed,
+        }
+    }
+
+    /// Why there are no results to look at.
+    pub fn why(&self) -> Option<&str> {
+        let gone = "Its results file is not there any more.";
+        let gone = self.output.is_none().then_some(gone);
+        self.error.as_deref().or(gone)
+    }
+
+    /// The run in a folder, when it is of the project with the file name `stem`: several can be in one
+    /// folder, and their runs too.
+    fn read(folder: PathBuf, stem: &OsStr) -> Option<Self> {
         let name = folder.file_name()?.to_str()?.to_owned();
         // `M.p04-1798649210867`
         let (plan, ms) = name.rsplit_once('-')?;
+        let of = Path::new(plan).file_stem()?;
+        if !of.eq_ignore_ascii_case(stem) {
+            return None;
+        }
         let output = Some(folder.join(format!("{plan}.hdf"))).filter(|p| p.is_file());
-        let text = std::fs::read_to_string(folder.join(FILE)).ok();
-        let kept = text.and_then(|t| serde_json::from_str(&t).ok());
-        let mut run: Self = match kept {
+        let record = folder.join(FILE);
+        let text = std::fs::read_to_string(&record).ok();
+        let kept = text.and_then(|t| serde_json::from_str::<Self>(&t).ok());
+        let mut run = match kept.filter(|r| r.schema == SCHEMA) {
             Some(run) => run,
-            // Results from before this was kept.
-            None => {
+            // Results from before this was kept, or a record that can't be read. Prepared files are no run.
+            None if output.is_some() || record.exists() => {
                 let ms = ms.parse().ok()?;
-                output.as_ref()?;
+                let unknown = "Its run.json can't be read, so nobody knows how it ended.";
                 Self {
-                    started_unix: ms / 1000,
+                    started_ms: ms,
+                    error: output.is_none().then(|| unknown.into()),
                     ..Going::new(Path::new(plan), "", ms).run
                 }
             }
+            None => return None,
         };
         if let Some(results) = &output {
             run.messages = extras::messages(results);
@@ -115,11 +157,12 @@ impl NativeRun {
 }
 
 /// What HEC-RAS computed for a project through this program, newest first.
-pub(crate) fn runs(runs_dir: &Path) -> Vec<NativeRun> {
+pub(crate) fn runs(runs_dir: &Path, project: &Path) -> Vec<NativeRun> {
+    let stem = project.file_stem().unwrap_or_default();
     let folders = std::fs::read_dir(made_dir(runs_dir)).into_iter().flatten();
     let folders = folders.flatten().map(|e| e.path());
-    let mut runs: Vec<NativeRun> = folders.filter_map(NativeRun::read).collect();
+    let mut runs: Vec<NativeRun> = folders.filter_map(|f| NativeRun::read(f, stem)).collect();
     runs.sort_by(|a, b| b.folder.cmp(&a.folder));
-    runs.sort_by_key(|r| std::cmp::Reverse(r.started_unix));
+    runs.sort_by_key(|r| std::cmp::Reverse(r.started_ms));
     runs
 }

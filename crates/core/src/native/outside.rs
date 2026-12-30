@@ -90,6 +90,9 @@ pub(super) fn include(
                 shown(path)
             ));
         }
+        if !is_xml(&bytes) {
+            bytes = whole_lines(bytes);
+        }
         let plan = ext.starts_with('p') && ext != "prj";
         let mut names_dss = false;
         for line in bytes.split(|&b| b == b'\n') {
@@ -217,8 +220,7 @@ impl Outside<'_> {
         ext: &str,
         cancel: &AtomicBool,
     ) -> Result<(), String> {
-        let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-        let xml = text.trim_ascii_start().starts_with(b"<");
+        let xml = is_xml(bytes);
         let mut changes = Vec::new();
         for (range, kind) in names(bytes, xml, ext, cancel)? {
             let named = self.named(&bytes[range.clone()], xml);
@@ -255,9 +257,6 @@ impl Outside<'_> {
         }
         for (range, name) in changes.into_iter().rev() {
             bytes.splice(range, name);
-        }
-        if !xml {
-            whole_lines(bytes);
         }
         Ok(())
     }
@@ -372,21 +371,34 @@ impl Outside<'_> {
     }
 }
 
-/// Ends lines the way HEC-RAS reads them. In a text with other ends it finds nothing and waits.
-fn whole_lines(text: &mut Vec<u8>) {
-    let bare = |text: &[u8], n: usize| text[n] == b'\n' && (n == 0 || text[n - 1] != b'\r');
-    let count = (0..text.len()).filter(|&n| bare(text, n)).count();
-    if count == 0 || text.contains(&0) {
-        return;
+/// Whether a text is XML, which the programs that read it take with any ends of lines.
+fn is_xml(bytes: &[u8]) -> bool {
+    let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    text.trim_ascii_start().starts_with(b"<")
+}
+
+/// Ends lines the way HEC-RAS reads them. In a text of `\n` it finds nothing and waits, and `\r\r\n`
+/// are two lines for it, so that it misses values (tried with version 6.6).
+pub(super) fn whole_lines(text: Vec<u8>) -> Vec<u8> {
+    if text.contains(&0) {
+        return text;
     }
-    let mut whole = Vec::with_capacity(text.len() + count);
-    for n in 0..text.len() {
-        if bare(text, n) {
-            whole.push(b'\r');
+    let mut whole = Vec::with_capacity(text.len() + text.len() / 16);
+    let mut n = 0;
+    while n < text.len() {
+        let returns = text[n..].iter().take_while(|&&c| c == b'\r').count();
+        n += returns;
+        if text.get(n) == Some(&b'\n') {
+            whole.extend(b"\r\n");
+            n += 1;
+        } else if returns > 0 {
+            whole.extend(b"\r\n".repeat(returns));
+        } else {
+            whole.push(text[n]);
+            n += 1;
         }
-        whole.push(text[n]);
     }
-    *text = whole;
+    whole
 }
 
 /// A file a text names.

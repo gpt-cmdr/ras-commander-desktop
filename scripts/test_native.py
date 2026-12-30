@@ -1,6 +1,9 @@
 """The part of native.py that looks after HEC-RAS, with made-up processes and a made-up clock."""
 
+import contextlib
 import importlib.util
+import io
+import json
 import sys
 import tempfile
 import types
@@ -32,6 +35,9 @@ class Made:
     def cpu_times(self):
         return types.SimpleNamespace(user=self.seconds, system=0.0)
 
+    def is_running(self):
+        return not self.ended
+
     def io_counters(self):
         return types.SimpleNamespace(read_count=self.files, write_count=0)
 
@@ -50,8 +56,13 @@ def script(processes):
     module = importlib.util.module_from_spec(spec)
     with mock.patch.dict(sys.modules, {"psutil": psutil}):
         spec.loader.exec_module(module)
-    module.boxes = lambda pids: []
+    # As HEC-RAS shows itself while it waits. Those with words are message boxes.
+    module.shown = [(1, "ThunderRT6Main", 10)]
+    module.windows = lambda pids: [w for w in module.shown if w[2] in pids]
+    module.text = lambda window: "HEC-RAS Computations"
+    module.owner = lambda window: {w: pid for w, _, pid in module.shown}.get(window)
     module.told = []
+    module.really_say = module.say
     module.say = lambda **what: module.told.append(what)
     return module
 
@@ -81,11 +92,14 @@ class Watching(unittest.TestCase):
         def waits():
             plots.seconds += 0.0014
 
-        self.look(watch, 30, waits)
+        self.look(watch, 60, waits)
         self.assertEqual(watch.errors(), "")
-        self.assertFalse(watch.stopped)
+        self.errors.write_text("")
+        self.look(watch, 60, waits)
         self.errors.write_text("There are no rivers in the geometry data.\n")
-        self.look(watch, 2, waits)
+        self.look(watch, 30, waits)
+        self.assertFalse(watch.stopped, "the time before the errors counted")
+        self.look(watch, 1, waits)
         self.assertTrue(self.ras.ended and watch.stopped)
         self.assertFalse(plots.ended, "RAS Commander ends it")
         self.assertIn("no rivers", watch.errors())
@@ -103,8 +117,8 @@ class Watching(unittest.TestCase):
             native = script([ras])
             watch = native.Watch(self.project, "02")
             self.errors.write_text(f"only a note {work}")
-            # It pauses up to nine seconds.
-            self.look(watch, 200, lambda: self.now % 9 or work(ras))
+            # It pauses up to 29 seconds.
+            self.look(watch, 200, lambda: self.now % 29 or work(ras))
             self.assertFalse(ras.ended or watch.stopped)
         # Windows doesn't say what it does.
         ras = Made(10, "Ras.exe")
@@ -120,7 +134,20 @@ class Watching(unittest.TestCase):
         watch = native.Watch(self.project, "02")
         self.errors.write_text("only a warning")
         self.look(watch, 60)
+        # When it ends, HEC-RAS goes on with what it left.
+        solver.ended = True
+        self.look(watch, 20)
         self.assertFalse(self.ras.ended or watch.stopped)
+        # So is one that Windows says nothing about, and a window of the computations.
+        nameless = Made(13, "")
+        nameless.name = mock.Mock(side_effect=PermissionError)
+        for processes, window in [([self.ras, nameless], []), ([self.ras], ["ThunderRT6FormDC"])]:
+            native = script(processes)
+            native.shown += [(2, kind, 10) for kind in window]
+            watch = native.Watch(self.project, "02")
+            self.errors.write_text(f"only a warning, {window}")
+            self.look(watch, 60)
+            self.assertFalse(self.ras.ended or watch.stopped)
 
     def test_nothing_moving_is_said_once_and_so_is_its_end(self):
         solver = Made(12, "RasUnsteady.exe", 100.0)
@@ -181,9 +208,10 @@ class Watching(unittest.TestCase):
     def test_a_message_box_is_answered_and_remembered_once(self):
         native = script([self.ras])
         clicked = []
-        native.click = clicked.append
-        box = (77, "RAS: Overwrite the results?", {"no": 1, "yes": 2})
-        native.boxes = lambda pids: [box] if pids == {10} else []
+        native.click = lambda button, process: process is self.ras and not clicked.append(button)
+        native.read = lambda box: ("RAS: Overwrite the results?", {"no": 1, "yes": 2})
+        # That of another program that is shown at the same time is none of ours.
+        native.shown = [(77, "#32770", 10), (78, "#32770", 99)]
         watch = native.Watch(self.project, "02")
         watch.look(0)
         watch.look(1)
@@ -191,12 +219,26 @@ class Watching(unittest.TestCase):
         self.assertEqual(watch.messages(), ["RAS: Overwrite the results? (answered with yes)"])
         # It comes back after each answer, as another window.
         for window in range(100, 200):
-            box = (window, "RAS: Overwrite the results?", {"no": 1, "yes": 2})
+            native.shown = [(window, "#32770", 10)]
             watch.look(window)
-        self.assertEqual(len(clicked), 21)
+        self.assertEqual(len(clicked), 20)
         self.assertEqual(
-            watch.messages(), ["RAS: Overwrite the results? (answered with yes; it came 101 times)"]
+            watch.messages(),
+            [
+                "RAS: Overwrite the results? (answered with yes; it came 19 times)",
+                "RAS: Overwrite the results? (answered with nothing; it came 82 times)",
+            ],
         )
+        self.assertEqual(native.told, [{"asks": "RAS: Overwrite the results?"}])
+        native.shown = []
+        watch.look(200)
+        self.assertEqual(native.told[1:], [{"moving": True}])
+        # What a box says after the plan has ended belongs to the next one.
+        watch = native.Watch(self.project, "02")
+        native.shown = [(300, "#32770", 10)]
+        watch.done.set()
+        watch.look(300)
+        self.assertEqual(len(clicked), 20)
         for buttons, wanted in [
             ({"ok": 1, "cancel": 2}, "ok"),
             ({"abort": 1, "retry": 2, "ignore": 3}, "abort"),
@@ -206,6 +248,92 @@ class Watching(unittest.TestCase):
             self.assertEqual(native.answer("RAS: x", buttons), wanted)
         examples = "Do you want to install the example projects for HEC-RAS?"
         self.assertEqual(native.answer(examples, {"yes": 1, "no": 2}), "no")
+
+    def test_a_box_that_stays_is_left_to_the_user(self):
+        countdown = (f"RAS: {n} seconds left" for n in range(1000))
+        for buttons, pressed, read, asks in [
+            ({"ok": 1}, 20, lambda: "RAS: x", "RAS: x"),
+            ({"what": 1}, 0, lambda: "RAS: x", "RAS: x"),
+            ({"ok": 1}, 20, lambda: next(countdown), "RAS: 0 seconds left"),
+            ({"ok": 1}, 20, lambda: "", "a message without a text"),
+        ]:
+            native = script([self.ras])
+            native.shown.append((77, "#32770", 10))
+            native.read = lambda box: (read(), buttons)
+            tries = []
+            native.click = lambda button, process: bool(tries.append(button))
+            watch = native.Watch(self.project, "02")
+            self.errors.write_text(f"errors {asks} {pressed}")
+            self.look(watch, 100)
+            self.assertEqual(len(tries), pressed)
+            self.assertEqual(native.told, [{"asks": asks}])
+            self.assertEqual(watch.messages(), [f"{asks} (answered with nothing)"])
+            self.assertFalse(watch.stopped, "it waits for an answer")
+
+    def test_an_answer_starts_the_wait_anew(self):
+        native = script([self.ras])
+        native.click = lambda *_: True
+        # At first it is too busy to say what it asks.
+        said = iter([("", {})])
+        native.read = lambda box: next(said, ("RAS: Go on?", {"yes": 1}))
+        watch = native.Watch(self.project, "02")
+        self.errors.write_text("only a warning")
+        self.look(watch, 28)
+        native.shown.append((77, "#32770", 10))
+        self.look(watch, 2)
+        del native.shown[1]
+        self.look(watch, 25)
+        self.assertFalse(watch.stopped)
+        self.assertEqual(watch.messages(), ["RAS: Go on? (answered with yes)"])
+        self.assertEqual(native.told, [])
+        # Windows does not say which windows there are.
+        native.shown = []
+        self.look(watch, 60)
+        self.assertFalse(watch.stopped)
+
+    def test_terms_of_use_are_for_a_person_to_accept(self):
+        native = script([self.ras])
+        native.shown.append((2, "ThunderRT6FormDC", 10))
+        native.text = lambda window: "Terms and Conditions for Use (TCU)"
+        native.click = lambda *_: self.fail("accepted")
+        watch = native.Watch(self.project, "02")
+        self.look(watch, 40)
+        self.assertEqual(native.told, [{"asks": "Terms and Conditions for Use (TCU)"}])
+
+    def test_no_window_of_another_program_is_read(self):
+        # The program ended while the windows were listed, and another one has its number now.
+        native = script([self.ras])
+        native.shown.append((77, "#32770", 10))
+        native.text = native.read = lambda window: self.fail("read")
+        self.ras.is_running = lambda: False
+        watch = native.Watch(self.project, "02")
+        watch.look(0)
+        self.assertEqual(watch.messages(), [])
+
+    def test_only_a_button_of_a_running_program_of_ours_is_pressed(self):
+        native = script([self.ras])
+        pressed = []
+        user = types.SimpleNamespace(PostMessageW=lambda *what: not pressed.append(what[0]))
+        native.user32 = lambda: user
+        for of, ended, wanted in [(10, False, True), (99, False, False), (10, True, False)]:
+            native.owner = lambda button: of
+            self.ras.ended = ended
+            self.assertEqual(native.click(5, self.ras), wanted)
+        self.assertEqual(pressed, [5])
+
+    def test_what_is_said_can_be_read(self):
+        native = script([])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            native.really_say(messages=["Größe \ud83d"], error=None)
+        line = out.getvalue().removeprefix("RAS-GUI ")
+        self.assertEqual(json.loads(line), {"messages": ["Größe ?"], "error": None})
+
+    def test_errors_that_cannot_be_read_do_not_stop_the_rest(self):
+        watch = script([]).Watch(self.project, "02")
+        self.errors.write_text("x")
+        with mock.patch.object(Path, "read_text", side_effect=PermissionError(13, "in use")):
+            self.assertIn("Big.Creek.p02.data_errors.txt, which could not be read", watch.errors())
 
     def test_the_geometry_is_found_whatever_the_letters(self):
         plan = self.project.with_name("Big.Creek.p02")
@@ -227,7 +355,11 @@ class Working(unittest.TestCase):
         ras = types.ModuleType("ras_commander")
         ras.RasPrj = object
         ras.init_ras_project = lambda *_, **__: None
-        run = lambda *_, **__: computes(project.with_suffix(".p02.data_errors.txt"))
+
+        def run(*_, dialog_watchdog=True, **__):
+            self.assertFalse(dialog_watchdog, "two would answer the message boxes")
+            return computes(project.with_suffix(".p02.data_errors.txt"))
+
         ras.RasCmdr = types.SimpleNamespace(compute_plan=run)
         ras.RasPreprocess = types.SimpleNamespace(preprocess_plan=run)
         native = script([])

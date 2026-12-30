@@ -110,16 +110,19 @@ fn refused(features: &[Feature]) -> Vec<String> {
     features.iter().map(text).collect()
 }
 
-fn run_json(r: &Record) -> Value {
-    let status = match r.status {
+fn status(status: Status) -> &'static str {
+    match status {
         Status::Written => "completed",
         Status::Refused => "refused",
         Status::Failed => "failed",
         Status::Cancelled => "cancelled",
-    };
+    }
+}
+
+fn run_json(r: &Record) -> Value {
     json!({
         "run": r.folder.file_name().unwrap_or_default().to_string_lossy(),
-        "status": status,
+        "status": status(r.status),
         "plan": r.plan,
         "results": r.output,
         "message": r.message,
@@ -146,11 +149,11 @@ fn hec_ras_name(r: &NativeRun) -> String {
 fn hec_ras_json(r: &NativeRun) -> Value {
     json!({
         "run": hec_ras_name(r),
-        "status": if r.output.is_some() { "completed" } else { "failed" },
+        "status": status(r.status()),
         "plan": r.plan,
         "computed_by_hec_ras": r.hec_ras,
         "results": r.output,
-        "message": r.error,
+        "message": r.why(),
         "hec_ras_messages": r.messages,
         "hec_ras_wrote_but_not_kept": r.not_kept,
         "wall_seconds": r.seconds,
@@ -287,9 +290,6 @@ impl App {
     }
 
     fn ask_to_run(&mut self, run: &StartRun, ctx: &egui::Context) -> Answer {
-        if self.busy() {
-            return Err("a run is already going".into());
-        }
         if self.agent.ask.is_some() {
             return Err("an earlier run is still waiting for approval".into());
         }
@@ -381,8 +381,11 @@ impl App {
                     "log": a.log[tail..],
                 })
             });
+            // The person can start others while an agent waits for a yes.
+            let asked = self.agent.ask.is_some();
             return json!({
-                "state": "running",
+                "state": if asked { "awaiting_approval" } else { "running" },
+                "declined": self.agent.declined,
                 "runs": runs.collect::<Vec<_>>(),
                 "finished": self.finished,
                 "waiting": self.queue.len(),
@@ -424,6 +427,7 @@ impl App {
                        "hec_ras_also_wrote": p.also_written,
                        "hec_ras_wrote_but_not_kept": p.not_kept, "hec_ras_messages": p.messages,
                        "hec_ras_messages_when_prepared": p.input_messages,
+                       "hec_ras_failed_because": self.make.failed.get(&p.number),
                        "cannot_run_even_if_prepared": self.early(p).map(|e| json!({
                            "as_hec_ras": self.version_for(p).map(Version::release),
                            "because": refused(&e.refusals),

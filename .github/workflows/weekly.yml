@@ -1,0 +1,42 @@
+# Once a week: known security holes in the libraries, and newer versions of them, of the engine and of
+# RAS Commander. The answer is one issue, written anew each time and closed when nothing is left. Not a
+# pull request: GitHub runs no checks on one that a workflow has opened.
+name: weekly look
+
+on:
+  schedule:
+    - cron: "23 11 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: weekly-look
+
+jobs:
+  look:
+    name: holes and newer versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+      - run: python3 scripts/updates.py | tee updates.md
+        shell: bash
+      - name: One issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: Newer versions and known holes
+        run: |
+          issue=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --author "github-actions[bot]" --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
+          if [ -s updates.md ] && [ -n "$issue" ]; then
+            gh issue edit "$issue" -R "$GITHUB_REPOSITORY" --body-file updates.md
+          elif [ -s updates.md ]; then
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$TITLE" --body-file updates.md
+          elif [ -n "$issue" ]; then
+            gh issue close "$issue" -R "$GITHUB_REPOSITORY" --comment "Nothing is left."
+          fi

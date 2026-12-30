@@ -631,6 +631,7 @@ fn hec_ras_does_not_compute_a_plan_that_lacks_files_unless_asked_to() {
 fn a_plan_is_worked_on_in_one_place_at_a_time() {
     let _window = one_window();
     let (app, dir) = with_hec_ras("one-place");
+    does(&dir, "02", "never ends");
     let mut h = harness(app);
     let ctx = egui::Context::default();
     wait(&mut h, "assessment", checked);
@@ -675,6 +676,26 @@ fn a_plan_is_worked_on_in_one_place_at_a_time() {
     wait(&mut h, "stop again", |a| !a.make.working());
     h.run_steps(3);
     assert!(enabled(&h, "Allow this run"));
+
+    // An agent can ask while another plan runs, as a person can start one.
+    press(&mut h, "Decline");
+    choose(&mut h, 1);
+    wait(&mut h, "assessment", checked);
+    press(&mut h, "Run plan");
+    wait(&mut h, "p02", |a| !a.running.is_empty());
+    let status = |h: &mut Harness<'static, App>| {
+        let command = Command::RunStatus { run: None };
+        let status = h.state_mut().perform(command, &ctx).unwrap().value;
+        assert_eq!(status["runs"][0]["plan"], "p02");
+        (status["state"].clone(), status["declined"].clone())
+    };
+    h.state_mut().perform(ask(), &ctx).unwrap();
+    assert_eq!(status(&mut h), (json!("awaiting_approval"), json!(false)));
+    h.run_steps(3);
+    press(&mut h, "Decline");
+    assert_eq!(status(&mut h), (json!("running"), json!(true)));
+    h.state().running[0].run.cancel();
+    wait(&mut h, "cancel", |a| a.running.is_empty());
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }

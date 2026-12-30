@@ -157,7 +157,7 @@ impl Project {
                 .iter()
                 .map(|d| format!("{d:?}"))
                 .collect(),
-            hec_ras_runs: crate::native::runs(&runs_dir(folder)),
+            hec_ras_runs: crate::native::runs(&runs_dir(folder), &catalog.source.path),
         })
     }
 

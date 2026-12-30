@@ -113,7 +113,7 @@ impl Tools {
             python: self.python.clone().ok_or_else(|| {
                 format!(
                     "HEC-RAS is here, but the Python with RAS Commander that runs it is not. Install \
-                     Python and run \"pip install ras-commander\". If it is in a place of its own, \
+                     Python and run {INSTALL}. If it is in a place of its own, \
                      set {PYTHON_ENV} to its python.exe and start this program again"
                 )
             })?,
@@ -192,6 +192,8 @@ enum PythonCheck {
     NoAnswer,
 }
 
+/// RAS Commander needs psutil to run HEC-RAS, and newer versions bring it only with this part.
+const INSTALL: &str = "pip install \"ras-commander[compute]\"";
 const PYTHON_HAS: &str = "RAS_COMMANDER_FOUND";
 const PYTHON_LACKS: &str = "RAS_COMMANDER_MISSING";
 
@@ -222,7 +224,7 @@ fn check_python_within(p: &Path, limit: Duration) -> PythonCheck {
         "-c",
         concat!(
             "import importlib.util as u; ",
-            "print('RAS_COMMANDER_FOUND' if u.find_spec('ras_commander') is not None ",
+            "print('RAS_COMMANDER_FOUND' if u.find_spec('ras_commander') and u.find_spec('psutil') ",
             "else 'RAS_COMMANDER_MISSING')"
         ),
     ]);
@@ -287,7 +289,7 @@ fn resolve_from(
                 PythonCheck::NotPython => "is not a Python program",
                 PythonCheck::NotThere => "is not there",
                 PythonCheck::NoAnswer => "did not answer",
-                _ => "has no RAS Commander",
+                _ => "has no RAS Commander, or not its part for running HEC-RAS",
             };
             let problem = match &found {
                 Some(_) => format!(
@@ -451,7 +453,7 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
     let copy = Temporary::new(beside, &format!(".hec-ras-copy-of-{stem}"))?;
     let read_ms = now_ms();
     let written = copy_project(order, folder, &copy.0, cancel, say)?;
-    let extras = Extras::new(&copy.0, written);
+    let mut extras = Extras::new(&copy.0, written);
 
     let script = Temporary::new(&std::env::temp_dir(), "ras-gui-native")?;
     let run_py = script.0.join("run.py");
@@ -475,7 +477,11 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
         .spawn()
         .map_err(|e| format!("could not start {}: {e}", python.display()))?;
     let from = (release.name.as_str(), read_ms);
-    follow(child, &left, extras, order, from, cancel, say)
+    let end = follow(child, &left, &mut extras, order, from, cancel, say);
+    if let (Err(why), Some(run)) = (&end, &extras.run) {
+        run.failed(&order.runs_dir, why);
+    }
+    end
 }
 
 /// Has the Rust pre-compute program make the plan's files, and says why it did not. Being stopped is
@@ -552,7 +558,7 @@ fn new_name(runs_dir: &Path, plan: &Path) -> PathBuf {
 fn follow(
     mut child: Child,
     plans: &[&PathBuf],
-    mut extras: Extras,
+    extras: &mut Extras,
     order: &Order,
     (release, read_ms): (&str, u64),
     cancel: &AtomicBool,
@@ -591,6 +597,12 @@ fn follow(
                  nobody sees. If you stop it, your project stays as it is."
             )));
         }
+        if let Some(what) = said["asks"].as_str() {
+            say(Said::Doing(format!(
+                "{now}, but it shows a message that this program can't answer: {what}. Answer it in \
+                 its window, or stop it. Your project stays as it is."
+            )));
+        }
         if said["moving"] == true {
             say(Said::Doing(now.clone()));
         }
@@ -603,28 +615,27 @@ fn follow(
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect();
+            let shown = extras.messages.iter().map(|m| format!("\nIt showed: {m}"));
+            let shown: String = shown.collect();
             let kept = match (said["error"].as_str(), plan) {
                 (Some(e), Some(plan)) => {
-                    let shown = extras.messages.iter().map(|m| format!("\nIt showed: {m}"));
-                    let e = e.to_owned() + &shown.collect::<String>();
-                    Err(with_messages(&e, &extras.copy, plan))
+                    Err(with_messages(&format!("{e}{shown}"), &extras.copy, plan))
                 }
                 (None, Some(plan)) => {
                     let copy = extras.copy.clone();
                     let last = ended == plans.len();
-                    keep(&copy, plan, order, Some((&mut extras, last)))
+                    let kept = keep(&copy, plan, order, Some((extras, last)));
+                    kept.map_err(|e| e + &shown)
                 }
                 (_, None) => Ok(None),
             };
             if let Err(why) = &kept {
                 extras.skip();
-                if let (Some(run), Some(plan)) = (&extras.run, plan) {
-                    let folder = new_name(&order.runs_dir, plan);
-                    if std::fs::create_dir(&folder).is_ok() {
-                        run.note(&folder, Some(why));
-                    }
+                if let Some(run) = &extras.run {
+                    run.failed(&order.runs_dir, why);
                 }
             }
+            extras.run = None;
             // The script waits for this with the next plan, which can write into the same files.
             if let Some(script) = &mut go_on {
                 let _ = script.write_all(b"\n");
@@ -693,9 +704,12 @@ fn with_messages(error: &str, copy: &Path, plan: &Path) -> String {
     }
 }
 
-/// The plan's `.b##` and `.x##` in a folder.
+/// The plan's `.b##` and `.x##` in a folder. The folder's own copy of the plan says which geometry
+/// they belong to: the project's may have been changed or deleted while HEC-RAS was running.
 fn companions(folder: &Path, plan: &Path) -> Result<Companions, String> {
-    let geometry = geometry_number(plan).ok_or("the plan names no geometry")?;
+    let its_own = folder.join(plan.file_name().unwrap_or_default());
+    let geometry = geometry_number(if its_own.is_file() { &its_own } else { plan })
+        .ok_or("the plan names no geometry")?;
     let file = |extension: String| {
         let name = plan.with_extension(extension);
         folder.join(name.file_name().unwrap_or_default())
@@ -759,7 +773,7 @@ fn keep(
 
 /// `04` from the plan's `Geom File=g04`.
 fn geometry_number(plan: &Path) -> Option<String> {
-    let bytes = std::fs::read(plan).ok()?;
+    let bytes = outside::whole_lines(std::fs::read(plan).ok()?);
     let text = String::from_utf8_lossy(&bytes);
     let mut lines = text.lines().filter_map(|l| l.split_once('='));
     let (_, name) = lines.find(|(key, _)| key.trim().eq_ignore_ascii_case("geom file"))?;
