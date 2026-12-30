@@ -433,6 +433,47 @@ fn the_list_says_what_the_engine_said_and_nothing_before_that() {
 }
 
 #[test]
+fn of_many_ticked_plans_a_few_are_looked_at_at_once() {
+    let _window = one_window();
+    let (prj, engine) = small_project("many-looks");
+    let dir = prj.parent().unwrap().to_owned();
+    let mut listed = std::fs::read_to_string(&prj).unwrap();
+    let plan = std::fs::read_to_string(dir.join("M.p02")).unwrap();
+    let more: Vec<String> = (11..15 + turns::LOOKS.at_once)
+        .map(|n| n.to_string())
+        .collect();
+    for n in &more {
+        listed += &format!("Plan File=p{n}\n");
+        std::fs::write(dir.join(format!("M.p{n}")), &plan).unwrap();
+        std::fs::write(dir.join(format!("M.b{n}")), prepared::boundary(n)).unwrap();
+        does(&dir, n, "ok");
+    }
+    std::fs::write(&prj, listed).unwrap();
+    let line = &turns::LOOKS;
+    let count = Arc::new(AtomicUsize::new(line.at_once));
+    let held = (0..line.at_once).map(|_| line.turn(false, &Arc::downgrade(&count)).unwrap());
+    let held: Vec<_> = held.collect();
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "engine", |a| a.description().is_some());
+    press(&mut h, "All");
+    h.run_steps(5);
+    assert_eq!(
+        h.state().looks.len(),
+        line.at_once,
+        "threads that only wait"
+    );
+    drop(held);
+    // One after the other all get their turn. The selected plan has a look of its own.
+    let known = |a: &App| a.looks.values().filter(|l| l.job.ready().is_some()).count();
+    wait(&mut h, "all looks", |a| known(a) == 2 + more.len());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_map_nobody_waits_for_any_more_is_not_read() {
     let _window = one_window();
     let (prj, _) = small_project("maps");
