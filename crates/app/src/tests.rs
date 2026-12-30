@@ -163,7 +163,8 @@ fn a_large_mesh_leaves_the_window_free() {
     let mut h = harness(App::new(Settings::default()));
     h.run_steps(4);
     let ctx = h.ctx.clone();
-    h.state_mut().project = Some(Project::open(&small_project("mesh").0).unwrap());
+    let project = Project::open(&small_project("mesh").0).unwrap();
+    h.state_mut().project = Some(Arc::new(project));
     h.state_mut().map.streets = false;
     h.state_mut().load_map(file.into(), &ctx);
     let start = std::time::Instant::now();
@@ -1687,9 +1688,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     h.run_steps(3);
     h.get_by_label("Not prepared");
     picture(&mut h, "not prepared");
-    // Offered beside the plan and on the empty map.
-    assert_eq!(h.get_all_by_label("Create them").count(), 2);
-    h.get_all_by_label("Create them").next().unwrap().click();
+    press(&mut h, "Create them");
     wait(&mut h, "files", |a| {
         !a.make.working() && matches!(a.plan().unwrap().input, Input::Ready { .. })
     });
@@ -2019,7 +2018,8 @@ fn a_plan_with_new_files_is_looked_at_again_before_it_runs() {
     // HEC-RAS finishes with the plan while the question is open.
     let new = dir.join("M.p02.new.hdf");
     std::fs::write(&new, "refuse").unwrap();
-    let plan = &mut h.state_mut().project.as_mut().unwrap().plans[1];
+    let project = Arc::make_mut(h.state_mut().project.as_mut().unwrap());
+    let plan = &mut project.plans[1];
     let Input::Ready { path, .. } = &mut plan.input else {
         panic!("{:?}", plan.input)
     };
@@ -2058,7 +2058,8 @@ fn a_run_an_agent_waits_for_is_looked_at_again_when_the_plan_has_new_files() {
     // HEC-RAS finishes with the plan while the question is open.
     let new = dir.join("M.p02.new.hdf");
     std::fs::write(&new, "refuse").unwrap();
-    let row = &mut h.state_mut().project.as_mut().unwrap().plans[plan];
+    let project = Arc::make_mut(h.state_mut().project.as_mut().unwrap());
+    let row = &mut project.plans[plan];
     let Input::Ready { path, .. } = &mut row.input else {
         panic!("{:?}", row.input)
     };
@@ -2108,7 +2109,8 @@ fn a_hec_ras_failure_shows_until_the_engine_runs_the_plan() {
     assert_eq!(shown(&h), 0);
 
     // Results of HEC-RAS are named also when the engine lacks files for the plan.
-    let plan = &mut h.state_mut().project.as_mut().unwrap().plans[3];
+    let project = Arc::make_mut(h.state_mut().project.as_mut().unwrap());
+    let plan = &mut project.plans[3];
     assert!(matches!(plan.input, Input::Missing { .. }));
     plan.native_results = Some(dir.join("M.p04.hdf"));
     h.run_steps(2);

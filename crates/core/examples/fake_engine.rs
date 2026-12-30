@@ -22,6 +22,9 @@ const DESCRIBE: &str = r#"{"schema":"fast-unsteady-describe/v1","version":"9.9.9
 
 const OMITTED: &str =
     r#""omitted_outputs":{"entries":[{"output":"dss_file","reason":"no DSS file"}]}"#;
+/// The same for a plan that asks for a restart file too.
+const NO_RESTART: &str = r#""omitted_outputs":{"entries":[{"output":"dss_file","reason":"no DSS file"},
+{"output":"restart_file_at_sim_end","reason":"no restart file"}]}"#;
 
 /// Writes what HEC-RAS leaves for a plan, prepared or computed.
 fn made(folder: &std::path::Path, n: &str, prepared: bool) {
@@ -167,6 +170,11 @@ fn main() {
         );
         std::process::exit(if refused { 3 } else { 0 });
     }
+    let omitted = if mode == "restart" {
+        NO_RESTART
+    } else {
+        OMITTED
+    };
     let refused = mode == "refuse" || (mode == "breach" && !has("plan.breach"));
     if args[0] == "capabilities" {
         note(&args[3]);
@@ -194,7 +202,7 @@ fn main() {
             ""
         };
         println!(
-            r#"{{{hint}{OMITTED},"features":[{{"key":"plan.breach","detail":"breach","support":"{support}"}}]}}"#
+            r#"{{{hint}{omitted},"features":[{{"key":"plan.breach","detail":"breach","support":"{support}"}}]}}"#
         );
         std::process::exit(if refused { 3 } else { 4 });
     }
@@ -231,11 +239,11 @@ fn main() {
                 3 - redone
             );
         }
-        "omit" | "breach" => {
+        "omit" | "breach" | "restart" => {
             std::fs::write(out, "results").unwrap();
             std::fs::write(format!("{out}.omitted_outputs.json"), "{}").unwrap();
             println!(
-                r#"{{"verdict":"written",{OMITTED},"unqualified_features_used":["plan.breach"]}}"#
+                r#"{{"verdict":"written",{omitted},"unqualified_features_used":["plan.breach"]}}"#
             );
             std::process::exit(4);
         }

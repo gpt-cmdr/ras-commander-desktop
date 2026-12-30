@@ -71,6 +71,28 @@ fn primary(label: &str) -> egui::Button<'static> {
 const SAVED_WITHIN: Duration = Duration::from_secs(2);
 const OPENING: &str = "A project is already opening.";
 
+/// The smallest heights of the map and of the panel below it, in points.
+const MAP: f32 = 160.0;
+const BELOW: f32 = 110.0;
+/// The width between the panels at the sides in which the coordinate system takes two rows.
+const BETWEEN: f32 = 330.0;
+
+/// The height there is for other things than the map.
+fn beside_map(ui: &Ui) -> f32 {
+    let margin = egui::Frame::central_panel(ui.style()).total_margin();
+    ui.available_height() - margin.sum().y - MAP
+}
+
+/// A text above the map: one line of it in a small window, two in others. All of it shows when it
+/// is pointed at, and a screen reader has all of it.
+fn short(ui: &mut Ui, text: &str, color: Color32) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::simple(text.into(), font, color, 0.0);
+    let small = ui.ctx().content_rect().height() < 760.0;
+    job.wrap.max_rows = if small { 1 } else { 2 };
+    ui.add(egui::Label::new(job).wrap());
+}
+
 /// What the user is told when the window cannot be made at all, with what to try.
 pub fn startup_message(error: &str) -> String {
     format!(
@@ -241,7 +263,8 @@ pub struct App {
     /// What the engine build can do.
     about: Option<Job<Result<Description, String>>>,
     engine_files: bool,
-    project: Option<Project>,
+    /// Shared, so that what draws it can change the rest of the window.
+    project: Option<Arc<Project>>,
     opening: Option<(PathBuf, Job<Opened>)>,
     /// When each wait started, including ones hidden behind a longer wait.
     waits: [Option<f64>; 6],
@@ -460,7 +483,7 @@ impl App {
                 }
                 self.make.look_again_if_missing();
                 self.settings.last_project = Some(p.path.clone());
-                self.project = Some(p);
+                self.project = Some(Arc::new(p));
                 self.fit_solver();
                 self.checks.clear();
                 self.looks.clear();
@@ -475,7 +498,7 @@ impl App {
                     self.crs.clear();
                     self.projection = None;
                     self.projection_stamp = None;
-                    let unit = self.project.as_ref().map(Project::length_unit);
+                    let unit = self.project.as_ref().map(|p| p.length_unit());
                     if let Err(e) = self.map.forget(unit == Some("m")) {
                         self.report(Notice::Project, e);
                     }
@@ -711,26 +734,36 @@ impl App {
             .resizable(true)
             .default_size((width * 0.26).clamp(240.0, 350.0))
             .min_size(200.0)
-            .max_size((width * 0.5).max(200.0))
+            .max_size((width * 0.5).min(width - 200.0 - BETWEEN).max(200.0))
             .show(ui, |ui| self.plan_list(ui, &ctx));
         if self.plan_panel || self.layer_panel {
             egui::Panel::right("plan")
                 .resizable(true)
                 .default_size((width * 0.23).clamp(230.0, 320.0))
                 .min_size(200.0)
-                .max_size((width * 0.45).max(200.0))
+                .max_size(
+                    (width * 0.45)
+                        .min(ui.available_width() - BETWEEN)
+                        .max(200.0),
+                )
                 .show(ui, |ui| self.right_side(ui, height, &ctx));
         }
+        let below = if self.below.is_some() { BELOW } else { 0.0 };
+        let room = beside_map(ui) - below;
+        egui::Panel::top("above the map")
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                // With everything at once in the smallest window, the last row is scrolled to.
+                let margin = egui::Frame::side_top_panel(ui.style()).total_margin();
+                let most = room - margin.sum().y;
+                // Without the least height it would stay as low as the panel was before.
+                egui::ScrollArea::vertical()
+                    .min_scrolled_height(most)
+                    .max_height(most)
+                    .show(ui, |ui| self.above_map(ui, &ctx));
+            });
         if let Some(tab) = self.below {
-            egui::Panel::bottom("below")
-                .resizable(true)
-                .default_size(height * 0.28)
-                .min_size(110.0)
-                .max_size((height * 0.7).max(110.0))
-                .show(ui, |ui| match tab {
-                    Tab::Runs => self.run_list(ui, &ctx),
-                    Tab::Results => self.results(ui, &ctx),
-                });
+            self.below_map(ui, tab, height, &ctx);
         }
         egui::CentralPanel::default().show(ui, |ui| self.map_view(ui, &ctx));
         if self.closing {
@@ -747,6 +780,33 @@ impl App {
         offer::hint(&ctx);
     }
 
+    /// The panel below the map, which leaves the map its height.
+    fn below_map(&mut self, ui: &mut Ui, tab: Tab, height: f32, ctx: &egui::Context) {
+        let most = beside_map(ui).min(height * 0.7).floor().max(BELOW);
+        let id = ui.scope_id().with("below");
+        let chosen = egui::PanelState::load(ctx, id);
+        let panel = egui::Panel::bottom("below")
+            .resizable(true)
+            .default_size(height * 0.28)
+            .min_size(BELOW)
+            .max_size(most)
+            .show(ui, |ui| {
+                // Or the panel would shrink to what is in it, and forget the height the user chose.
+                ui.take_available_height();
+                match tab {
+                    Tab::Runs => self.run_list(ui, ctx),
+                    Tab::Results => self.results(ui, ctx),
+                }
+            });
+        // A height there is no room for now is kept until there is.
+        if let Some(chosen) = chosen
+            && chosen.size().y > most
+            && panel.response.rect.height() >= most - 1.0
+        {
+            ctx.data_mut(|d| d.insert_persisted(id, chosen));
+        }
+    }
+
     /// The selected plan, and the map's layers below it.
     fn right_side(&mut self, ui: &mut Ui, height: f32, ctx: &egui::Context) {
         if !self.plan_panel {
@@ -758,7 +818,8 @@ impl App {
                 .resizable(true)
                 .default_size(height * 0.45)
                 .min_size(90.0)
-                .max_size((height - 150.0).max(90.0))
+                // The plan's state and the button for it stay in view.
+                .max_size((height - 260.0).max(90.0))
                 .show(ui, |ui| self.layer_list(ui));
         }
         self.plan_details(ui, ctx);
@@ -1458,6 +1519,8 @@ mod looks_tests;
 mod map_tests;
 #[cfg(test)]
 mod runs_tests;
+#[cfg(test)]
+mod small_window_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
