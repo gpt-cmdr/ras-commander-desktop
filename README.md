@@ -114,8 +114,10 @@ HEC-RAS works on a temporary copy beside the project's folder, so that relative 
 copy leaves out earlier results and is removed at the end. What either makes is kept in
 `fast-unsteady-runs/hec-ras/`.
 
-HEC-RAS can stop at a message box of its own, for example about an old option in a plan. It waits for an
-answer there.
+Nobody sees the windows of HEC-RAS while it works, so the program looks after them. It answers message
+boxes and shows under the results what they said. When HEC-RAS finds errors in the model's data and only
+waits, it is ended, and the plan fails with those errors. When nothing has moved for 20 minutes, the
+window says since when; whether to stop it is up to you.
 
 ## Limits
 
