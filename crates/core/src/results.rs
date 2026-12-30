@@ -311,9 +311,23 @@ fn other_mesh(
     }))
 }
 
+fn length_unit(s: &ReadOnlyHdfSession) -> Result<&'static str, String> {
+    let stated = s.unit_system_evidence("/").map_err(|e| e.to_string())?;
+    match stated.value.value().map_or("", |s| s.trim()) {
+        "US Customary" => Ok("ft"),
+        "SI Units" | "SI Metric" => Ok("m"),
+        _ => Err(format!(
+            "{} doesn't say whether it is in feet or in metres",
+            s.path().display()
+        )),
+    }
+}
+
 /// A comparison and any results left out of it.
 #[derive(Debug, Clone)]
 pub struct Comparison {
+    /// `ft` or `m`, as both files say.
+    pub unit: &'static str,
     pub rows: Vec<Difference>,
     pub notes: Vec<String>,
 }
@@ -322,6 +336,10 @@ pub struct Comparison {
 /// results without geometry in a 2D model are left out and noted.
 pub fn compare(a: &Path, b: &Path) -> Result<Comparison, String> {
     let (a, b) = (open(a)?, open(b)?);
+    let unit = length_unit(&a)?;
+    if unit != length_unit(&b)? {
+        return Err("one is in feet and the other in metres".into());
+    }
     let names = areas(&a)?;
     if names != areas(&b)? {
         return Err("they have different 2D flow areas".into());
@@ -352,7 +370,11 @@ pub fn compare(a: &Path, b: &Path) -> Result<Comparison, String> {
     } else {
         Vec::new()
     };
-    Ok(Comparison { rows: out, notes })
+    Ok(Comparison {
+        unit,
+        rows: out,
+        notes,
+    })
 }
 
 /// The most two maximum water surfaces may differ, in `unit`, and still be called a match.
@@ -432,6 +454,24 @@ mod tests {
         assert!(fewer.contains("3 cells in one and 2"), "{fewer}");
         let named = against(b"1000\0", b"1100\0").unwrap_err();
         assert!(named.contains("cross sections"), "{named}");
+        assert_eq!(against(b"", b"").unwrap().unit, "ft");
+        for (stated, why) in [
+            (
+                b"SI Units\0\0\0\0",
+                "one is in feet and the other in metres",
+            ),
+            (
+                b"Fathoms\0\0\0\0\0",
+                "doesn't say whether it is in feet or in metres",
+            ),
+        ] {
+            let units = against(b"US Customary", stated).unwrap_err();
+            assert!(units.contains(why), "{units}");
+        }
+        for stated in [b"SI Units\0\0\0\0", b"SI Units  \0\0"] {
+            against(b"US Customary", stated).unwrap_err();
+            assert_eq!(compare(&other, &other).unwrap().unit, "m");
+        }
         std::fs::remove_file(&other).unwrap();
     }
 

@@ -57,8 +57,9 @@ impl Active {
 /// How a run's peaks compare with those of HEC-RAS.
 pub(super) enum Verdict {
     Working,
-    Matches(Difference),
-    Differs(Difference),
+    /// The largest difference and its unit.
+    Matches(Difference, &'static str),
+    Differs(Difference, &'static str),
     /// HEC-RAS has results for the plan, but they could not be compared.
     Not(String),
     /// HEC-RAS has no results for the plan.
@@ -282,23 +283,16 @@ impl App {
                 None => Verdict::Not(
                     "The HEC-RAS results hold no maximum water surface to compare with.".into(),
                 ),
-                Some(d) if d.largest <= results::tolerance(self.unit()) => {
-                    Verdict::Matches(d.clone())
+                Some(d) if d.largest <= results::tolerance(comparison.unit) => {
+                    Verdict::Matches(d.clone(), comparison.unit)
                 }
-                Some(d) => Verdict::Differs(d.clone()),
+                Some(d) => Verdict::Differs(d.clone(), comparison.unit),
             },
         }
     }
 
-    fn unit(&self) -> &'static str {
-        self.project
-            .as_ref()
-            .map_or("model units", |p| p.length_unit())
-    }
-
     /// The comparison in a sentence. It covers peaks only, and says so.
-    fn verdict_text(&self, d: &Difference) -> String {
-        let unit = self.unit();
+    fn verdict_text(d: &Difference, unit: &str) -> String {
         if d.at.is_empty() {
             return "Maximum water surfaces are the same as in HEC-RAS. Flows and hydrographs are \
                     not compared here."
@@ -379,13 +373,19 @@ impl App {
                 ),
                 Status::Written => match r.output.as_deref().map(|o| self.verdict(o)) {
                     Some(Verdict::Working) => state("Comparing", quiet, String::new()),
-                    Some(Verdict::Matches(d)) => {
-                        let text = self.verdict_text(&d) + &comparison_notes() + &caveats(p, r);
+                    Some(Verdict::Matches(d, unit)) => {
+                        let text =
+                            Self::verdict_text(&d, unit) + &comparison_notes() + &caveats(p, r);
                         state("Matches", good(ui), text)
                     }
-                    Some(Verdict::Differs(d)) => {
-                        let word = format!("Differs {:.2} {}", d.largest, self.unit());
-                        let text = self.verdict_text(&d) + &comparison_notes() + &caveats(p, r);
+                    Some(Verdict::Differs(d, unit)) => {
+                        let word = {
+                            // As fine as what counts as a match.
+                            let places = if unit == "m" { 3 } else { 2 };
+                            format!("Differs {:.places$} {unit}", d.largest)
+                        };
+                        let text =
+                            Self::verdict_text(&d, unit) + &comparison_notes() + &caveats(p, r);
                         state(&word, warn(ui), text)
                     }
                     Some(Verdict::Not(why)) => {
