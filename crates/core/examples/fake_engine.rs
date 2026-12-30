@@ -45,7 +45,8 @@ fn write_more(folder: &std::path::Path, n: &str) {
 }
 
 /// Stands in for Python with RAS Commander and HEC-RAS: writes what they write for a plan, except for
-/// plan 05, which fails, plan 06, which never ends, and plan 09, with which it breaks down. Goes on when the caller says so.
+/// plan 05, which fails, plan 06, which never ends, plan 08, which asks something and ends without
+/// results, and plan 09, with which it breaks down. Goes on when the caller says so.
 fn hec_ras(args: &[String]) {
     let [project, _exe, task, plans @ ..] = args else {
         panic!("{args:?}")
@@ -65,6 +66,13 @@ fn hec_ras(args: &[String]) {
                 let messages = folder.join(format!("M.p{n}.computeMsgs.txt"));
                 std::fs::write(messages, "No boundary at A\n").unwrap();
                 if ended(n, r#""no files""#) {
+                    continue;
+                }
+                return;
+            }
+            "08" => {
+                println!(r#"RAS-GUI {{"asks": "RAS: Which one?"}}"#);
+                if ended(n, "null") {
                     continue;
                 }
                 return;

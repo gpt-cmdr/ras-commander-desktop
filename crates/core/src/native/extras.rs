@@ -125,13 +125,18 @@ impl Extras {
             let real = path
                 .canonicalize()
                 .map_or_else(|_| name(path), |p| name(&p));
-            let name = self.written.get(path).unwrap_or(&real);
-            let mut names = std::iter::once(name.clone())
-                .chain((2..).map(|n| format!("{n}-{name}")))
+            let wanted = self.written.get(path).unwrap_or(&real);
+            let mut names = std::iter::once(wanted.clone())
+                .chain((2..).map(|n| format!("{n}-{wanted}")))
                 .map(|n| to.join(n));
-            let new = names.find(|p| !p.exists()).unwrap_or_default();
+            // These are written last.
+            let taken = |p: &Path| {
+                let same = |own: &str| name(p).eq_ignore_ascii_case(own);
+                p.exists() || same(NOT_KEPT) || same(MESSAGES) || same(RUN)
+            };
+            let new = names.find(|p| !taken(p)).unwrap_or_default();
             if let Err(e) = take(path, &new, !last) {
-                lost.push_str(&format!("{name} ({e})\n"));
+                lost.push_str(&format!("{wanted} ({e})\n"));
             }
         }
         self.known = now;

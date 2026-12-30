@@ -498,8 +498,9 @@ fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
     assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 1);
 }
 
-/// Has the stand-in for HEC-RAS compute one plan. It is stopped once it said it is at it, if asked to.
-fn computed(name: &str, plan: &str, stop: bool) -> (Result<(), String>, Vec<NativeRun>) {
+/// Has the stand-in for HEC-RAS compute one plan, and returns the end, the news and the list of runs. It
+/// is stopped once it said it is at it, if asked to.
+fn computed(name: &str, plan: &str, stop: bool) -> (Result<(), String>, Vec<Said>, Vec<NativeRun>) {
     let folder = std::env::temp_dir().join(format!("ras-gui-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     let folder = folder.join("Model");
@@ -527,12 +528,14 @@ fn computed(name: &str, plan: &str, stop: bool) -> (Result<(), String>, Vec<Nati
     };
     let mut work = Work::start(order, || ());
     let start = Instant::now();
+    let mut news = Vec::new();
     let end = loop {
         if let Some(end) = work.finished() {
             break end;
         }
+        news.extend(work.news());
         let at_it = |n: &Said| matches!(n, Said::Doing(what) if what.contains("computing"));
-        if stop && work.news().iter().any(at_it) {
+        if stop && news.iter().any(at_it) {
             work.cancel();
         }
         assert!(start.elapsed() < Duration::from_secs(40), "it did not end");
@@ -540,12 +543,13 @@ fn computed(name: &str, plan: &str, stop: bool) -> (Result<(), String>, Vec<Nati
     };
     let runs = Project::open(&project).unwrap().hec_ras_runs;
     std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
-    (end, runs)
+    news.extend(work.news());
+    (end, news, runs)
 }
 
 #[test]
 fn a_run_of_hec_ras_that_was_stopped_or_broke_down_stays_in_the_list() {
-    let (end, runs) = computed("stopped", "p06", true);
+    let (end, _, runs) = computed("stopped", "p06", true);
     assert_eq!(end, Ok(()));
     let [run] = &runs[..] else { panic!("{runs:?}") };
     assert_eq!(
@@ -554,9 +558,22 @@ fn a_run_of_hec_ras_that_was_stopped_or_broke_down_stays_in_the_list() {
     );
     assert!(run.name().starts_with("p06-2") && run.name().ends_with('Z'));
 
-    let (end, runs) = computed("broke-down", "p09", false);
+    let (end, _, runs) = computed("broke-down", "p09", false);
     assert!(end.unwrap_err().contains("out of memory"));
     let [run] = &runs[..] else { panic!("{runs:?}") };
     assert_eq!(run.status(), Status::Failed);
     assert!(run.why().unwrap().contains("out of memory"), "{run:?}");
+}
+
+#[test]
+fn what_hec_ras_asks_is_said_at_once_and_with_the_failure() {
+    let (end, news, _) = computed("asks", "p08", false);
+    assert_eq!(end, Ok(()));
+    let asks = |n: &Said| matches!(n, Said::Doing(w) if w.contains("answer: RAS: Which one?"));
+    assert!(news.iter().any(asks), "{news:?}");
+    let Some(Said::Ended(_, Some(why))) = news.last() else {
+        panic!("{news:?}")
+    };
+    assert!(why.contains("No plan HDF"), "{why}");
+    assert!(why.contains("It showed: RAS: Warning in p08"), "{why}");
 }
