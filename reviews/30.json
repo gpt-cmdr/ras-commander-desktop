@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "pull_request": 30,
+  "reviewed_commit": "9f77d6a1f5bdd16b80f2dccce1ba1d782db77b03",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "xai",
+      "model": "grok-4.7",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "all tests of core in a copy: 70 + 18 pass",
+        "both new tests with the change taken back: both fail",
+        "every mix of line ends, a byte-order mark, Latin-1, NUL and an empty file",
+        "a geometry of 100 MB: 10 s without optimisation",
+        "a project with a shapefile, DSS, HDF, XML and files outside the folder"
+      ],
+      "tried_to_break": [
+        "originals, linked and binary files changed by the conversion",
+        "bytes lost, added or moved",
+        "a wrong or old geometry chosen after a run while the project's plan was edited or deleted"
+      ]
+    }
+  ],
+  "rounds": 1,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "When the plan in the copy is missing, the project's plan is read",
+      "at": "crates/core/src/native.rs:664",
+      "outcome": "withdrawn",
+      "why": "The copy always holds the plan HEC-RAS computed. Only the folder of the Rust pre-compute program has none, and it needs this."
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A byte-order mark right before Geom File hides that line",
+      "at": "crates/core/src/native.rs:727",
+      "outcome": "withdrawn",
+      "why": "HEC-RAS writes no such mark, and the first line of its plans is the title."
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Of two lines Geom File the first one counts, in any case of letters",
+      "at": "crates/core/src/native.rs:731",
+      "outcome": "withdrawn",
+      "why": "A plan has one. The reading of outside files takes the key in any case too, so both now agree."
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A text that starts with < is taken for XML",
+      "at": "crates/core/src/native/outside.rs:375",
+      "outcome": "withdrawn",
+      "why": "No text of HEC-RAS that needs the conversion starts that way."
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Only a NUL byte marks a binary file",
+      "at": "crates/core/src/native/outside.rs:383",
+      "outcome": "withdrawn",
+      "why": "Only the plan's own texts come here, never shapefiles, DSS or HDF files."
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The text of the pull request counts five adapted tests as tests of the change",
+      "at": "pull request text",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/30.md",
+    "crates/core/src/native.rs",
+    "crates/core/src/native/copy_tests.rs",
+    "crates/core/src/native/outside.rs"
+  ],
+  "not_checked": "The reviewer ran no HEC-RAS. The builder did, with version 6.6 only: a whole project with Unix line ends, one plan computed. No symbolic link to a file could be made here."
+}
