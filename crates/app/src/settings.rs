@@ -208,12 +208,10 @@ fn keep_damaged(source: &Path, bytes: &[u8]) -> Kept {
         return Kept::Already;
     }
     let kept = damaged_name(dir, n);
-    let mut file = match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&kept)
-    {
+    let mut file = match std::fs::File::create_new(&kept) {
         Ok(f) => f,
+        // Another window that starts at this moment was quicker, and keeps the same bytes.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Kept::Already,
         Err(_) => return Kept::Failed,
     };
     if file

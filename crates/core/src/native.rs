@@ -959,7 +959,7 @@ mod tests {
 
     #[test]
     fn a_chosen_python_is_tried_first_and_a_bad_one_falls_back() {
-        use PythonCheck::{Has, NoAnswer, NoRas, NotPython};
+        use PythonCheck::{Has, NoAnswer, NoRas, NotPython, NotThere};
         let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-choice").unwrap();
         let chosen = dir.0.join("python.exe");
         let good = dir.0.join("python3.exe");
@@ -988,6 +988,10 @@ mod tests {
         assert_eq!(found, Some(good.clone()));
         let problem = problem.expect("a problem");
         assert!(problem.contains("not a Python program"), "{problem}");
+        // One that is gone is called that, until the search finds it again.
+        let (_, problem) = resolve_from(Some((chosen.clone(), NotThere)), candidates.clone());
+        let problem = problem.expect("a problem");
+        assert!(problem.contains("you chose is not there"), "{problem}");
         // No other one found: the sentence says so.
         let none = vec![(other.clone(), NoRas)];
         let (found, problem) = resolve_from(Some((chosen.clone(), NoAnswer)), none);

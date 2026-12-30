@@ -218,9 +218,6 @@ pub struct App {
     projection_stamp: Option<(Option<PathBuf>, String)>,
     /// A file the user is choosing, beside the window.
     pick: Option<(Pick, Job<Option<PathBuf>>)>,
-    /// Whether the chosen Python is not there, looked on a worker for this choice.
-    python_missing: Option<Job<bool>>,
-    python_missing_for: Option<PathBuf>,
     /// Whether Engine files was shown last frame, so closing it can drop its choice.
     engine_files_shown: bool,
     /// Why the saved choices could not be read, shown once.
@@ -278,8 +275,6 @@ impl App {
             projection: None,
             projection_stamp: None,
             pick: None,
-            python_missing: None,
-            python_missing_for: None,
             engine_files_shown: false,
             settings_notice,
             error: None,
@@ -653,8 +648,7 @@ impl App {
         {
             self.projection = None;
             self.projection_stamp = None;
-            self.settings_notice =
-                Some("The file window could not be opened, so nothing was chosen.".into());
+            self.error = Some("The file window could not be opened, so nothing was chosen.".into());
             return;
         }
         let Some(Job::Ready(answer)) = self.projection.take_if(|j| matches!(j, Job::Ready(_)))
@@ -706,9 +700,8 @@ impl App {
                     }
                 }
                 Pick::Python => {
-                    dialog = dialog
-                        .add_filter("Python programs", &["python*.exe"])
-                        .add_filter("Programs", &["exe"]);
+                    // Endings only: `python*.exe` would show no file at all.
+                    dialog = dialog.add_filter("Programs", &["exe"]);
                 }
                 _ => {}
             }
@@ -727,8 +720,7 @@ impl App {
             && job.poll_gone()
         {
             self.pick = None;
-            self.settings_notice =
-                Some("The file window could not be opened, so nothing was chosen.".into());
+            self.error = Some("The file window could not be opened, so nothing was chosen.".into());
             return;
         }
         let Some((what, Job::Ready(path))) = self.pick.take_if(|(_, j)| matches!(j, Job::Ready(_)))
@@ -886,29 +878,12 @@ impl App {
         let tools = if open { self.tools(ctx).cloned() } else { None };
         let python_found = tools.as_ref().and_then(|t| t.python.clone());
         let python_problem = tools.as_ref().and_then(|t| t.chosen_python_problem.clone());
-        // Looked once for this choice, on a worker, never each frame on this thread.
-        if open && self.python_missing_for != self.settings.python {
-            let chosen = self.settings.python.clone();
-            self.python_missing_for = chosen.clone();
-            self.python_missing = Some(Job::start(ctx, move || {
-                chosen.as_ref().is_some_and(|p| !p.is_file())
-            }));
-        }
-        if let Some(job) = &mut self.python_missing {
-            job.poll();
-        }
-        let chosen_missing = self
-            .python_missing
-            .as_ref()
-            .and_then(Job::ready)
-            .copied()
-            .unwrap_or(false);
         egui::Window::new("Engine files")
             .open(&mut open)
             .default_width(640.0)
             .show(ctx, |ui| {
                 // A run in progress keeps the files it started with.
-                let idle = !self.busy() && self.opening.is_none();
+                let idle = !self.busy() && !self.make.working() && self.opening.is_none();
                 let can_pick = idle && self.pick.is_none() && self.projection.is_none();
                 let found = self.engine.as_ref().map(|e| e.exe.clone());
                 let set = &mut self.settings;
@@ -951,8 +926,6 @@ impl App {
                 ui.small("The Python with RAS Commander that runs HEC-RAS.");
                 if let Some(problem) = &python_problem {
                     ui.colored_label(warn(ui), problem);
-                } else if chosen_missing {
-                    ui.colored_label(warn(ui), "The Python you chose is not there.");
                 }
                 ui.separator();
                 if ui

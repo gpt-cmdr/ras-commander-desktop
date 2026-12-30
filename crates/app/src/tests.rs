@@ -367,7 +367,7 @@ fn a_chooser_that_died_is_freed_and_said() {
     app.pick = Some((Pick::Engine, Job::Working(std::sync::mpsc::channel().1)));
     app.poll(&ctx);
     assert!(app.pick.is_none());
-    let notice = app.settings_notice.clone().expect("a notice");
+    let notice = app.error.clone().expect("a word about it");
     assert!(
         notice.contains("file window could not be opened"),
         "{notice}"
