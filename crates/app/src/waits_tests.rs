@@ -11,7 +11,7 @@ fn window(name: &str) -> Harness<'static, App> {
     let mut app = App::new(Settings::default());
     app.engine = None;
     app.make.tools = Some(Job::Ready(Tools::default()));
-    app.project = Some(Project::open(&file).unwrap());
+    app.project = Some(Arc::new(Project::open(&file).unwrap()));
     app.hold_maps = true;
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     harness(app)
@@ -286,7 +286,7 @@ fn f5_reads_the_open_project_again() {
     let mut app = App::new(Settings::default());
     app.engine = None;
     app.hold_maps = true;
-    app.project = Some(Project::open(&file).unwrap());
+    app.project = Some(Arc::new(Project::open(&file).unwrap()));
     let mut h = harness(app);
     h.state_mut().project.as_mut().unwrap().title.clear();
     h.key_press(K::F5);
