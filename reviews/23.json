@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "pull_request": 23,
+  "reviewed_commit": "6d5a33cb5b8e24a278047ac5664a5ade8d0c964c",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "data",
+      "family": "meta",
+      "model": "muse-wonder-1.0",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "cargo test -p ras-gui-core: 65 and 18 passed",
+        "the new tests on the code before: both rules fail there"
+      ],
+      "tried_to_break": [
+        "85 sets in 25 real project folders, by their dates: none refused, 7 with a newer .x## rightly accepted",
+        "a set beside the plan that is the only one, with a newer .b##: refused",
+        "a finished computation, hours after its companions: used",
+        "two cut off sets and then a whole one: used, with both reasons"
+      ]
+    }
+  ],
+  "rounds": 2,
+  "findings": [
+    {
+      "lane": "data",
+      "severity": "blocker",
+      "summary": "A mixed set is used without a word when it is the only or the newest one",
+      "at": "crates/core/src/project.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data",
+      "severity": "major",
+      "summary": "A whole older set is refused when its companions were written after its HDF",
+      "at": "crates/core/src/project.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data",
+      "severity": "minor",
+      "summary": "\"The older\" also when the times are equal; only the first reason is said; the text about another plan of the same geometry is wrong",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "data",
+      "severity": "minor",
+      "summary": "Within two seconds the reason for a newer .x## can point the wrong way",
+      "at": "crates/core/src/project.rs",
+      "outcome": "later",
+      "why": "Only the sentence, not the choice.",
+      "issue": 26
+    },
+    {
+      "lane": "data",
+      "severity": "minor",
+      "summary": "Two HDFs older than one .b## give the same reason twice",
+      "at": "crates/core/src/project.rs",
+      "outcome": "later",
+      "why": "Only the look of a rare list.",
+      "issue": 26
+    },
+    {
+      "lane": "data",
+      "severity": "minor",
+      "summary": "A project copied without its times can be refused",
+      "at": "crates/core/src/project.rs",
+      "outcome": "withdrawn",
+      "why": "Times are all there is to tell such sets apart. The pull request says so, and records with hashes will replace this."
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/23.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/core/src/project.rs"
+  ],
+  "not_checked": "The window test was read, not run, by the reviewer; the order in which HEC-RAS writes was measured by the builder with 6.6 only"
+}
