@@ -15,7 +15,7 @@ unsafe_code = "forbid"
 ras-gui-core = { workspace = true }
 rustgis-engine = { workspace = true }
 rustgis-ui-egui = { workspace = true }
-eframe = { workspace = true, features = ["default_fonts", "wgpu", "clipboard", "links", "wayland", "x11"] }
+eframe = { workspace = true, features = ["accesskit", "default_fonts", "wgpu", "clipboard", "links", "wayland", "x11"] }
 rfd = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
