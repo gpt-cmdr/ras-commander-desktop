@@ -188,6 +188,8 @@ pub struct App {
     checks: HashMap<Key, Look<Answers>>,
     /// What one solver said of a plan that was ticked or was to be run.
     looks: HashMap<(Key, Solver), Look<Result<Assessment, String>>>,
+    /// How often what the engine said was forgotten ([`Key::read`]).
+    read: u64,
     /// What stops plans that are not prepared.
     early: early::EarlyLooks,
     /// Unqualified features the user has allowed, by plan number, until the project is reopened.
@@ -294,6 +296,7 @@ impl App {
             below: None,
             checks: HashMap::new(),
             looks: HashMap::new(),
+            read: 0,
             early: early::EarlyLooks::default(),
             allowed: HashMap::new(),
             solver: Solver::default(),
@@ -390,9 +393,7 @@ impl App {
                 self.settings.last_project = Some(p.path.clone());
                 self.project = Some(p);
                 self.fit_solver();
-                self.checks.clear();
-                self.looks.clear();
-                self.forget_early();
+                self.forget_answers();
                 self.allowed.clear();
                 self.agent.ask = None;
                 self.before = None;
@@ -889,9 +890,7 @@ impl App {
                 self.save_settings();
                 self.about = None;
                 self.before = None;
-                self.checks.clear();
-                self.looks.clear();
-                self.forget_early();
+                self.forget_answers();
                 self.check_selected(ctx);
             }
         }
@@ -1096,9 +1095,7 @@ impl App {
             self.make.look_again();
             self.about = None;
             self.before = None;
-            self.checks.clear();
-            self.looks.clear();
-            self.forget_early();
+            self.forget_answers();
             self.check_selected(ctx);
         }
         if changed {
@@ -1109,9 +1106,7 @@ impl App {
             self.save_settings();
             self.about = None;
             self.before = None;
-            self.checks.clear();
-            self.looks.clear();
-            self.forget_early();
+            self.forget_answers();
             self.check_selected(ctx);
         }
     }
