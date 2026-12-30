@@ -10,7 +10,8 @@ from pathlib import Path
 
 import psutil
 
-# Without any progress for this long, the window says so. Some models take hours, but they move.
+# After so many looks without any progress, about one a second, the window says so. Some models take
+# hours, but they move.
 QUIET = 20 * 60
 NO_TEXT = "a message without a text"
 
@@ -18,7 +19,9 @@ NO_TEXT = "a message without a text"
 def say(**what):
     # A text that was cut can end with half a character, which nobody could read.
     line = json.dumps(what, ensure_ascii=False).encode("utf-8", "replace").decode()
-    print("RAS-GUI " + line, flush=True)
+    # In one piece and on a line of its own, whatever else is printed at the same time.
+    sys.stdout.write(f"\nRAS-GUI {line}\n")
+    sys.stdout.flush()
 
 
 def started():
@@ -85,10 +88,11 @@ def end_at_solver(done, files):
 def user32():
     user = ctypes.windll.user32
     handle, word = ctypes.c_void_p, ctypes.c_uint
-    user.each = ctypes.WINFUNCTYPE(ctypes.c_bool, handle, handle)
+    user.each = ctypes.WINFUNCTYPE(ctypes.c_int, handle, handle)
     user.EnumWindows.argtypes = [user.each, handle]
     user.EnumChildWindows.argtypes = [handle, user.each, handle]
     user.IsWindowVisible.argtypes = [handle]
+    user.IsWindowEnabled.argtypes = [handle]
     user.GetClassNameW.argtypes = [handle, ctypes.c_wchar_p, ctypes.c_int]
     user.GetWindowThreadProcessId.argtypes = [handle, handle]
     user.SendMessageTimeoutW.argtypes = [handle, word, handle, ctypes.c_wchar_p, word, word, handle]
@@ -126,18 +130,19 @@ def windows(pids):
             found.append((window, kind(window), pid))
         return True
 
-    user.EnumWindows(top, None)
-    return found
+    # Some of them would look like all of them.
+    return found if user.EnumWindows(top, None) else []
 
 
 def read(box):
-    """What a message box says, and its buttons by name."""
+    """What a message box says, and by name the buttons that a person could press."""
     user, words, buttons = user32(), [text(box)], {}
 
     @user.each
     def inside(child, _):
         if kind(child) == "Button":
-            buttons[text(child).replace("&", "").lower()] = child
+            if user.IsWindowVisible(child) and user.IsWindowEnabled(child):
+                buttons[text(child).replace("&", "").lower()] = child
         else:
             words.append(text(child))
         return True
@@ -158,7 +163,9 @@ def click(button, process):
 
 def answer(words, buttons):
     """The button that lets HEC-RAS go on, by its name. It works on a copy, so a yes can't harm the
-    project."""
+    project. Terms of use are for a person to accept."""
+    if "terms and conditions" in words.lower():
+        return None
     wanted = ["ok", "yes", "close", "continue", "abort", "cancel", "no"]
     if "install the example projects" in words.lower():
         wanted = ["no", "cancel"]
@@ -191,22 +198,25 @@ class Watch:
         # Looks in a row that found nothing done since the one before.
         self.still = 0
         self.quiet = quiet
-        # What was done when something last moved, and when that was.
-        self.mark = None
+        # What was done when something last moved, when that was, and how many looks ago.
+        self.mark, self.since, self.calm = None, "", 0
         self.told = {"moving": True}
         self.done = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
 
     def __enter__(self):
-        threading.Thread(target=self.run, daemon=True).start()
+        self.thread.start()
         return self
 
     def __exit__(self, *_):
         self.done.set()
+        # What it still says or ends would be taken for the next plan's.
+        self.thread.join()
 
     def run(self):
         while not self.done.wait(1):
             try:
-                self.look(time.monotonic())
+                self.look()
             except Exception as e:
                 # Not looked after is still better than not computed.
                 print(f"native.py: {type(e).__name__}: {e}", file=sys.stderr)
@@ -236,7 +246,7 @@ class Watch:
         return [f"{what}{many(n)})" for what, n in came.items()]
 
     def count(self, running):
-        """The seconds and the reads and writes of all programs so far, and how many there were."""
+        """The seconds and the reads and writes of all programs so far."""
         for p, name in running:
             try:
                 times, files = p.cpu_times(), p.io_counters()
@@ -251,12 +261,12 @@ class Watch:
             seconds = 0 if name.startswith("rasplotdriver") else times.user + times.system
             self.used[p] = seconds, files.read_count + files.write_count
         seconds, files = zip(*self.used.values()) if self.used else ((), ())
-        return sum(seconds), sum(files), len(self.used)
+        return sum(seconds), sum(files)
 
     def answer_boxes(self, running):
         """Answers what HEC-RAS asks. Returns what is left to the user, and whether HEC-RAS shows its
         main window and nothing else."""
-        ours = {p.pid: (p, name) for p, name in running if name.startswith(("ras", "pipeserver"))}
+        ours = {p.pid: (p, name) for p, name in running}
         still_open, left, main, more = {}, None, False, False
         for window, sort, pid in windows(ours):
             process, name = ours[pid]
@@ -283,15 +293,17 @@ class Watch:
             self.tried[words, button] = self.tried.get((words, button), 0) + 1
             if button is None and box.looks > 3 or max(box.looks, self.tried[words, button]) > 20:
                 # It stays, or comes back again and again.
-                left = box.words or NO_TEXT
+                left, box.pressed = box.words or NO_TEXT, "nothing"
             elif button and not self.done.is_set() and click(buttons[button], process):
                 box.pressed = button
         self.open = still_open
         return left, main and not more
 
-    def look(self, now):
+    def look(self):
         running = started()
         asks, idle = self.answer_boxes(running)
+        if self.done.is_set():
+            return
         used, errors = self.count(running), self.state()
 
         # HEC-RAS that found errors and waits shows its main window only, has only these beside it, and
@@ -308,11 +320,12 @@ class Watch:
             self.stopped = True
             end([p for p, name in running if name == "ras.exe"])
 
-        before = self.mark and self.mark[0]
-        if before is None or used[1:] != before[1:] or abs(used[0] - before[0]) > 1:
-            self.mark = used, now, time.strftime("%H:%M")
-        quiet = now - self.mark[1] >= self.quiet
-        tell = {"asks": asks} if asks else {"quiet": self.mark[2]} if quiet else {"moving": True}
+        # Looks are counted, not time: nothing moves while the computer sleeps.
+        self.calm += 1
+        if not self.mark or used[1] != self.mark[1] or abs(used[0] - self.mark[0]) > 1:
+            self.mark, self.since, self.calm = used, time.strftime("%H:%M"), 0
+        quiet = self.calm >= self.quiet
+        tell = {"asks": asks} if asks else {"quiet": self.since} if quiet else {"moving": True}
         if tell != self.told:
             self.told = tell
             say(**tell)
@@ -336,7 +349,8 @@ def work(project, exe, task, plans):
                 if task == "prepare":
                     done = threading.Event()
                     files = solver_files(Path(project), plan)
-                    threading.Thread(target=end_at_solver, args=(done, files), daemon=True).start()
+                    ender = threading.Thread(target=end_at_solver, args=(done, files), daemon=True)
+                    ender.start()
                     try:
                         # Waiting is for the caller to end.
                         prepare = RasPreprocess.preprocess_plan
@@ -349,6 +363,7 @@ def work(project, exe, task, plans):
                         )
                     finally:
                         done.set()
+                        ender.join()
                 else:
                     compute = RasCmdr.compute_plan
                     result = compute(
@@ -358,6 +373,8 @@ def work(project, exe, task, plans):
                     error = str(getattr(result, "error", None) or "HEC-RAS did not finish the plan")
             except Exception as e:
                 error = f"{type(e).__name__}: {e}"
+                # One that still runs would be taken for the next plan's.
+                end([p for p, name in started() if name.startswith("ras")])
         # Beside good results these are only notes.
         if error and (wrong := watch.errors()):
             about = "HEC-RAS found errors in the model's data and did not go on"

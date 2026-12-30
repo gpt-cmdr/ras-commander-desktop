@@ -1625,7 +1625,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     assert_eq!(after, before, "the project's own files stay as they are");
     assert!(!copies());
     h.run_steps(3);
-    h.get_by_label_contains("While it made them, HEC-RAS showed this");
+    h.get_by_label_contains("While HEC-RAS made the plan's files, it showed this");
     h.get_by_label_contains("RAS: Warning in p04");
     press(&mut h, "Run plan");
     wait(&mut h, "run", |a| !a.busy());
@@ -1710,6 +1710,19 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     let plans = &app.project.as_ref().unwrap().plans;
     assert!(matches!(plans[3].input, Input::Ready { .. }));
     assert!(matches!(plans[5].input, Input::Missing { .. }));
+
+    // Files can be there although something went wrong, so the project is read again even then.
+    wait(&mut h, "news", |a| a.make.refresh.is_none() && !a.make.more);
+    let plan = dir.join("M.p05");
+    let text = std::fs::read_to_string(&plan).unwrap();
+    std::fs::write(&plan, format!("Plan Title=Renamed\n{text}")).unwrap();
+    h.state_mut().select(4, &ctx);
+    h.run_steps(3);
+    h.get_all_by_label("Create them").next().unwrap().click();
+    wait(&mut h, "news of a plan that failed", |a| {
+        a.project.as_ref().unwrap().plans[4].title == "Renamed"
+    });
+    assert!(h.state().make.failed.contains_key("p05"));
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }

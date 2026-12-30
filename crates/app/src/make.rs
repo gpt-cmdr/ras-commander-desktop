@@ -239,9 +239,10 @@ impl App {
             for said in work.news() {
                 match said {
                     Said::Doing(what) => self.make.doing = what,
-                    Said::Ended(_, None) => made = true,
-                    Said::Ended(plan, Some(why)) => {
-                        self.make.failed.insert(plan, why);
+                    Said::Ended(plan, why) => {
+                        // Something can be there even so.
+                        made = true;
+                        self.make.failed.extend(why.map(|why| (plan, why)));
                     }
                 }
             }
