@@ -22,7 +22,7 @@ mod extras;
 mod outside;
 
 use extras::Extras;
-pub(crate) use extras::{beside, not_kept};
+pub(crate) use extras::{beside, messages, not_kept};
 
 const SCRIPT: &str = include_str!("native.py");
 const MARK: &str = "RAS-GUI ";
@@ -560,7 +560,7 @@ fn follow(
     }
     let log = read_to_end(child.stderr.take());
     let mut go_on = child.stdin.take();
-    let mut ended = 0;
+    let (mut ended, mut now) = (0, String::new());
     let mut hear = |line: String| {
         let said = line.strip_prefix(MARK);
         let Some(said) = said.and_then(|l| serde_json::from_str::<Value>(l).ok()) else {
@@ -571,14 +571,33 @@ fn follow(
                 Task::Prepare => "preparing",
                 Task::Compute => "computing",
             };
-            say(Said::Doing(format!("HEC-RAS {release} is {doing} p{n}")));
+            now = format!("HEC-RAS {release} is {doing} p{n}");
+            say(Said::Doing(now.clone()));
+        }
+        if let Some(since) = said["quiet"].as_str() {
+            say(Said::Doing(format!(
+                "{now}, but nothing has moved since {since}. It may be waiting for something that \
+                 nobody sees. If you stop it, your project stays as it is."
+            )));
+        }
+        if said["moving"] == true {
+            say(Said::Doing(now.clone()));
         }
         if let Some(n) = said["ended"].as_str() {
             ended += 1;
             let number = format!("p{n}");
             let plan = plans.iter().find(|p| plan_number(p) == number);
+            let messages = said["messages"].as_array().into_iter().flatten();
+            extras.messages = messages
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
             let kept = match (said["error"].as_str(), plan) {
-                (Some(e), Some(plan)) => Err(with_messages(e, &extras.copy, plan)),
+                (Some(e), Some(plan)) => {
+                    let shown = extras.messages.iter().map(|m| format!("\nIt showed: {m}"));
+                    let e = e.to_owned() + &shown.collect::<String>();
+                    Err(with_messages(&e, &extras.copy, plan))
+                }
                 (None, Some(plan)) => {
                     let copy = extras.copy.clone();
                     let last = ended == plans.len();
@@ -724,8 +743,8 @@ fn keep(
 fn geometry_number(plan: &Path) -> Option<String> {
     let bytes = std::fs::read(plan).ok()?;
     let text = String::from_utf8_lossy(&bytes);
-    let mut lines = text.lines();
-    let name = lines.find_map(|l| l.strip_prefix("Geom File="))?;
+    let mut lines = text.lines().filter_map(|l| l.split_once('='));
+    let (_, name) = lines.find(|(key, _)| key.trim().eq_ignore_ascii_case("geom file"))?;
     let number = name.trim().strip_prefix(['g', 'G'])?;
     Some(number.to_owned())
 }

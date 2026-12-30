@@ -84,6 +84,8 @@ pub struct PlanRow {
     pub also_written: Vec<PathBuf>,
     /// What else it wrote with them that could not be kept, one in a line.
     pub not_kept: Option<String>,
+    /// What HEC-RAS showed while it made them, one message in a line.
+    pub messages: Option<String>,
     /// The geometry HDF, when there is one.
     pub geometry_hdf: Option<PathBuf>,
     /// Why the plan file could not be read.
@@ -238,6 +240,7 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
         native_results: None,
         also_written: Vec::new(),
         not_kept: None,
+        messages: None,
         geometry_hdf: None,
         error: Some(error),
         two_d: None,
@@ -377,6 +380,7 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         results_ms: native_results.as_deref().and_then(written_ms),
         also_written: own_results.map(crate::native::beside).unwrap_or_default(),
         not_kept: own_results.and_then(crate::native::not_kept),
+        messages: own_results.and_then(crate::native::messages),
         native_results,
         edited_ms,
         input_ms,

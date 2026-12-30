@@ -7,9 +7,6 @@ use ras_gui_core::project::{PlanRow, Project};
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-/// How long HEC-RAS works before the window says what it may be waiting for.
-const LONG: Duration = Duration::from_secs(30);
-
 /// What is asked to be made, and how that went.
 #[derive(Default)]
 pub(super) struct Make {
@@ -30,6 +27,11 @@ pub(super) struct Make {
 }
 
 impl Make {
+    /// What HEC-RAS or the pre-compute program is doing, while one of them works.
+    pub fn now(&self) -> Option<&str> {
+        self.work.as_ref().map(|_| self.doing.as_str())
+    }
+
     pub fn working(&self) -> bool {
         self.work.is_some() || self.refresh.is_some() || self.more
     }
@@ -336,13 +338,6 @@ impl App {
                 "Waiting for another plan to be finished"
             });
         });
-        let long = |w: &Work| w.started.elapsed() > LONG;
-        if now && self.make.work.as_ref().is_some_and(long) {
-            ui.small(
-                "If this does not end, look for a HEC-RAS message box, which may be behind this \
-                 window. It waits for your answer.",
-            );
-        }
         true
     }
 

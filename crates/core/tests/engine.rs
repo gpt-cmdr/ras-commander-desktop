@@ -452,6 +452,8 @@ fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
         assert_eq!(std::fs::read_to_string(&files[0]).unwrap(), text);
         files.sort();
         assert_eq!(row.also_written, files);
+        let said = format!("RAS: Warning in p{n}");
+        assert_eq!(row.messages.as_deref(), Some(said.as_str()));
     }
     let old = std::fs::read_to_string(shared.join("Results.dss")).unwrap();
     assert_eq!(old, "last year\n");

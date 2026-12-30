@@ -52,7 +52,9 @@ fn hec_ras(args: &[String]) {
     };
     let folder = std::path::Path::new(project).parent().unwrap();
     let ended = |n: &str, error: &str| {
-        println!(r#"RAS-GUI {{"ended": "{n}", "error": {error}}}"#);
+        println!(
+            r#"RAS-GUI {{"ended": "{n}", "error": {error}, "messages": ["RAS: Warning in p{n}"]}}"#
+        );
         std::io::stdin().read_line(&mut String::new()).unwrap() > 0
     };
     for n in plans {
@@ -67,7 +69,10 @@ fn hec_ras(args: &[String]) {
                 }
                 return;
             }
-            "06" => std::thread::sleep(std::time::Duration::from_secs(60)),
+            "06" => {
+                println!(r#"RAS-GUI {{"quiet": "14:32"}}"#);
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
             _ => {}
         }
         made(folder, n, task == "prepare");

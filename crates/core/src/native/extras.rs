@@ -10,6 +10,9 @@ use std::time::{Duration, SystemTime};
 /// Lies beside results when something HEC-RAS wrote with them could not be kept, and says what.
 const NOT_KEPT: &str = "not kept.txt";
 
+/// Lies beside results when HEC-RAS showed messages while it made them.
+const MESSAGES: &str = "messages of HEC-RAS.txt";
+
 type State = (u64, Option<SystemTime>);
 
 pub(super) struct Extras {
@@ -17,6 +20,8 @@ pub(super) struct Extras {
     /// The files the plans say they write: where in the copy, and the names they have in the project.
     written: HashMap<PathBuf, String>,
     known: HashMap<PathBuf, State>,
+    /// What HEC-RAS showed while it worked on the plan that just ended.
+    pub messages: Vec<String>,
 }
 
 fn is(path: &Path, extension: &str) -> bool {
@@ -68,6 +73,7 @@ impl Extras {
             copy: copy.to_owned(),
             written: written.map(|(p, name)| (one_case(&p), name)).collect(),
             known: HashMap::new(),
+            messages: Vec::new(),
         };
         extras.known = extras.now();
         extras
@@ -123,10 +129,12 @@ impl Extras {
             }
         }
         self.known = now;
-        if lost.is_empty() {
-            return Ok(());
+        for (name, text) in [(NOT_KEPT, lost), (MESSAGES, self.messages.join("\n"))] {
+            if !text.is_empty() {
+                fs::write(to.join(name), text)?;
+            }
         }
-        fs::write(to.join(NOT_KEPT), lost)
+        Ok(())
     }
 }
 
@@ -138,7 +146,7 @@ pub(crate) fn beside(results: &Path) -> Vec<PathBuf> {
         let extension = p.extension().unwrap_or_default().to_string_lossy();
         let numbered = matches!(extension.as_bytes(), [b'b' | b'B' | b'x' | b'X', n @ ..]
             if n.len() == 2 && n.iter().all(u8::is_ascii_digit));
-        numbered || p == results || name(p) == NOT_KEPT
+        numbered || p == results || [NOT_KEPT, MESSAGES].contains(&name(p).as_str())
     };
     let mut files: Vec<_> = files.filter(|p| !ours(p)).collect();
     files.sort();
@@ -147,6 +155,15 @@ pub(crate) fn beside(results: &Path) -> Vec<PathBuf> {
 
 /// What HEC-RAS wrote with results and could not be kept, with the reason, one in a line.
 pub(crate) fn not_kept(results: &Path) -> Option<String> {
-    let text = fs::read_to_string(results.with_file_name(NOT_KEPT)).ok()?;
+    note(results, NOT_KEPT)
+}
+
+/// What HEC-RAS showed while it made these results, one message in a line.
+pub(crate) fn messages(results: &Path) -> Option<String> {
+    note(results, MESSAGES)
+}
+
+fn note(results: &Path, name: &str) -> Option<String> {
+    let text = fs::read_to_string(results.with_file_name(name)).ok()?;
     Some(text.trim_end().to_owned())
 }

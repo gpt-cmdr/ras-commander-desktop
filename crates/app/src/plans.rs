@@ -862,6 +862,12 @@ impl App {
                 ));
                 ui.small(folder.display().to_string());
             }
+            if let Some(messages) = &p.messages {
+                let text = format!(
+                    "While it made these results, HEC-RAS showed this, and nobody saw it:\n{messages}"
+                );
+                ui.colored_label(warn(ui), text);
+            }
             if let Some(files) = &p.not_kept {
                 let text = format!(
                     "HEC-RAS also wrote these files, but they could not be kept. Another program \

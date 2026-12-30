@@ -69,7 +69,8 @@ fn both_plans_read_and_write_only_in_the_copy() {
         ),
         (
             "M.p02",
-            "Flow File=f02\nGeom File=g01\nDSS Export Filename=..\\Shared\\one\\a.dss\n".into(),
+            "Flow File=f02\r\nGeom File=g01\r\nDSS Export Filename=..\\Shared\\one\\a.dss\r\n"
+                .into(),
         ),
         (
             "M.u01",
@@ -83,7 +84,7 @@ fn both_plans_read_and_write_only_in_the_copy() {
         (
             "M.f02",
             format!(
-                "Other dSs FiLenaMe={}\nDSS File={}\nPrior WS Filename=..\\Shared\\prior.hdf",
+                "Other dSs FiLenaMe={}\r\nDSS File={}\r\nPrior WS Filename=..\\Shared\\prior.hdf",
                 absolute(alias),
                 from.join("in.dss").display()
             ),
@@ -178,8 +179,8 @@ fn local_paths_need_no_change() {
     let to = dir.0.join("copy");
     fs::create_dir(&from).unwrap();
     fs::write(from.join("M.prj"), "DSS File=dss\r\n").unwrap();
-    fs::write(from.join("M.p01"), "Flow File=q01\nDSS File=out.dss\n").unwrap();
-    fs::write(from.join("M.q01"), "DSS File=.\\in.dss  \n").unwrap();
+    fs::write(from.join("M.p01"), "Flow File=q01\r\nDSS File=out.dss\r\n").unwrap();
+    fs::write(from.join("M.q01"), "DSS File=.\\in.dss  \r\n").unwrap();
     fs::write(from.join("in.dss"), "data").unwrap();
     copy(&from, &to, &["M.p01"]).unwrap();
     assert_eq!(contents(&from), contents(&to));
@@ -312,9 +313,11 @@ impl Model {
     }
 
     /// What a text of the copy says after `before`, up to `after`, as a file in the copy.
+    /// Lines end with `\n` here, whatever the text has.
     fn named(&self, text: &str, before: &str, after: char) -> PathBuf {
         let bytes = fs::read(self.dir.0.join("copy").join(text)).unwrap();
         let text = String::from_utf8(bytes).expect("a name that every program reads alike");
+        let text = text.replace("\r\n", "\n");
         let (_, rest) = text.split_once(before).unwrap();
         let name = rest.split(after).next().unwrap().trim();
         assert!(name.starts_with(".\\"), "{name} is outside the copy");
@@ -507,7 +510,8 @@ fn rain_from_pictures_is_read_in_place_and_tried_first() {
     let model = Model::new("ras-gui-raster", &texts);
     let rain = model.shared("rain.nc", "rain");
     model.copy(&["M.p01"]).unwrap();
-    assert_eq!(fs::read(model.dir.0.join("copy/M.u01")).unwrap(), flow);
+    let text = fs::read_to_string(model.dir.0.join("copy/M.u01")).unwrap();
+    assert_eq!(text.replace("\r\n", "\n").as_bytes(), flow);
     assert!(!model.has("rain"));
     fs::remove_dir_all(model.dir.0.join("copy")).unwrap();
     let _in_use = fs::OpenOptions::new().read(true).share_mode(0).open(&rain);
@@ -730,4 +734,32 @@ fn what_hec_ras_wrote_is_told_from_what_it_only_opened() {
         dss.retain(|f| f.ends_with(".dss"));
         assert_eq!(dss, [name]);
     }
+}
+
+/// Git and other programs save texts with other ends of lines. HEC-RAS then finds nothing in them and
+/// waits forever.
+#[test]
+fn hec_ras_gets_the_ends_of_lines_it_can_read() {
+    let xml = b"<?xml version=\"1.0\"?>\n<Data/>\n";
+    let texts: [(&str, &[u8]); 5] = [
+        ("M.prj", b"Proj Title=T\nPlan File=p01\n"),
+        (
+            "M.p01",
+            b"Plan Title=T\r\nGEOM FILE= G01\nFlow File=u01\r\nSediment File=s01\n",
+        ),
+        ("M.g01", b"Geom Title=G\n\nRiver Reach=A,B\n"),
+        ("M.u01", b"Flow Title=F\r\n"),
+        ("M.s01", xml),
+    ];
+    let model = Model::new("ras-gui-lines", &texts);
+    model.copy(&["M.p01"]).unwrap();
+    let copy = |name: &str| fs::read(model.dir.0.join("copy").join(name)).unwrap();
+    assert_eq!(copy("M.prj"), b"Proj Title=T\r\nPlan File=p01\r\n");
+    let plan = b"Plan Title=T\r\nGEOM FILE= G01\r\nFlow File=u01\r\nSediment File=s01\r\n";
+    assert_eq!(copy("M.p01"), plan);
+    assert_eq!(copy("M.g01"), b"Geom Title=G\r\n\r\nRiver Reach=A,B\r\n");
+    assert_eq!(copy("M.u01"), b"Flow Title=F\r\n");
+    assert_eq!(copy("M.s01"), xml);
+    let plan = model.dir.0.join("model/M.p01");
+    assert_eq!(geometry_number(&plan).as_deref(), Some("01"));
 }

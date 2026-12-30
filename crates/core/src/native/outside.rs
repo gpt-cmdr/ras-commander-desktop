@@ -256,6 +256,9 @@ impl Outside<'_> {
         for (range, name) in changes.into_iter().rev() {
             bytes.splice(range, name);
         }
+        if !xml {
+            whole_lines(bytes);
+        }
         Ok(())
     }
 
@@ -367,6 +370,23 @@ impl Outside<'_> {
         }
         unreachable!()
     }
+}
+
+/// Ends lines the way HEC-RAS reads them. In a text with other ends it finds nothing and waits.
+fn whole_lines(text: &mut Vec<u8>) {
+    let bare = |text: &[u8], n: usize| text[n] == b'\n' && (n == 0 || text[n - 1] != b'\r');
+    let count = (0..text.len()).filter(|&n| bare(text, n)).count();
+    if count == 0 {
+        return;
+    }
+    let mut whole = Vec::with_capacity(text.len() + count);
+    for n in 0..text.len() {
+        if bare(text, n) {
+            whole.push(b'\r');
+        }
+        whole.push(text[n]);
+    }
+    *text = whole;
 }
 
 /// A file a text names.

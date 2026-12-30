@@ -1642,6 +1642,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     });
     h.run_steps(5);
     h.get_by_label_contains("HEC-RAS also wrote M.p04.02JAN2000 0000.rst and Out.dss.");
+    h.get_by_label_contains("RAS: Warning in p04");
     assert!(!dir.with_file_name("Out.dss").exists());
     picture(&mut h, "made");
 
@@ -1688,7 +1689,12 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     assert_eq!(h.state().make.stage("p06"), Some(true));
     assert!(copies());
     h.state_mut().select(5, &ctx);
+    wait(&mut h, "news", |a| {
+        a.make.now().unwrap().contains("nothing")
+    });
     h.run_steps(3);
+    let quiet = "preparing p06, but nothing has moved since 14:32";
+    assert!(h.query_all_by_label_contains(quiet).next().is_some());
     picture(&mut h, "in HEC-RAS");
     h.get_all_by_label("Stop preparing").next().unwrap().click();
     wait(&mut h, "stop", |a| !a.make.working());
@@ -1772,8 +1778,11 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     h.state_mut().hec_ras = true;
     h.run_steps(2);
     press(&mut h, "Solvers");
-    let faer = By::new().role(egui::accesskit::Role::RadioButton);
-    h.get(faer.label_contains("faer")).click();
+    let radio = By::new().role(egui::accesskit::Role::RadioButton);
+    let faer = radio.label_contains("faer");
+    h.get(faer.clone()).scroll_to_me();
+    h.run_steps(5);
+    h.get(faer).click();
     h.run_steps(2);
     assert!(!h.state().hec_ras && h.state().solver == Solver::Faer);
     drop(h);

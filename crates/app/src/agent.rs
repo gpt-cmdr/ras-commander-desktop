@@ -392,7 +392,7 @@ impl App {
                        "no_input_because": missing, "newer_input_not_used_because": passed_over,
                        "edited_since_input": edited, "hec_ras_results": p.native_results,
                        "hec_ras_also_wrote": p.also_written,
-                       "hec_ras_wrote_but_not_kept": p.not_kept,
+                       "hec_ras_wrote_but_not_kept": p.not_kept, "hec_ras_messages": p.messages,
                        "cannot_run_even_if_prepared": self.early(p).map(|e| json!({
                            "as_hec_ras": self.version_for(p).map(Version::release),
                            "because": refused(&e.refusals),
@@ -447,6 +447,7 @@ impl App {
             "selected_solver": self.solver.flag(),
             "follow_hec_ras_exactly": self.follow_ras,
             "solved_as_hec_ras": key.as_ref().and_then(|k| k.version).map(Version::release),
+            "hec_ras_now": self.make.now(),
             "runs": self.runs.iter().take(20).map(|r| json!({
                 "run": r.folder.file_name().unwrap_or_default().to_string_lossy(),
                 "plan": r.plan, "solver": r.solver(), "has_results": r.output.is_some(),
