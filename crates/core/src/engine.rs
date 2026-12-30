@@ -483,7 +483,7 @@ pub struct Early {
 }
 
 /// The engine's answer to "can you run this plan?".
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Assessment {
     pub supported: bool,
     pub features: Vec<Feature>,
@@ -699,6 +699,15 @@ pub struct Record {
 }
 
 impl Record {
+    /// What stopped a run that the engine refused.
+    pub fn refusal(&self) -> Option<Assessment> {
+        (self.status == Status::Refused).then(|| Assessment {
+            features: refused(&self.report),
+            blocking: refused(&self.report),
+            ..Assessment::default()
+        })
+    }
+
     /// The solver that ran, by the engine's own account.
     pub fn solver(&self) -> Option<&str> {
         self.report["engine_report"]["solver"].as_str()

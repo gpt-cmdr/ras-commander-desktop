@@ -3,7 +3,7 @@
 use super::*;
 use ras_gui_core::engine::Feature;
 use ras_gui_core::native::Task;
-use ras_gui_core::project::{Companions, Stamp};
+use ras_gui_core::project::Companions;
 use ras_gui_core::refusals;
 use ras_gui_core::turns;
 use std::sync::{Arc, OnceLock, Weak};
@@ -24,7 +24,7 @@ impl App {
         };
         Some(Key {
             input: path.clone(),
-            files: plan.stamp.clone(),
+            read: self.read,
             allowed: self.allowed.get(&plan.number).cloned().unwrap_or_default(),
             version: self.version_for(plan),
         })
@@ -67,14 +67,19 @@ impl App {
         }
     }
 
-    /// Forgets what the engine said of files no plan has any more, and asks about those there are now
-    /// for whoever waits for an answer.
+    /// Forgets what the engine said. The project was read again, or the engine is another one.
+    pub(super) fn forget_answers(&mut self) {
+        self.read += 1;
+        self.checks.clear();
+        self.looks.clear();
+        self.refused.clear();
+        self.forget_early();
+    }
+
+    /// Asks anew for whoever waits for an answer. Whether files are others than before cannot be told
+    /// from their size and time.
     pub(super) fn look_at_new_files(&mut self, ctx: &egui::Context) {
-        let plans = self.project.iter().flat_map(|p| &p.plans);
-        let now: Vec<Key> = plans.filter_map(|p| self.key_of(p)).collect();
-        let there = |k: &Key| now.iter().any(|n| n.same_files(k));
-        self.checks.retain(|k, _| there(k));
-        self.looks.retain(|(k, _), _| there(k));
+        self.forget_answers();
         self.look_again_for_agent(ctx);
         self.look_again_before(ctx);
         self.check_selected(ctx);
@@ -171,24 +176,51 @@ impl App {
         }))
     }
 
-    pub(super) fn answers(&self, key: &Key) -> Option<&Answers> {
-        self.checks.get(key)?.job.ready()
+    /// What holds for each solver, once the engine has looked at a plan with all of them.
+    pub(super) fn answers(&self, key: &Key) -> Option<Vec<(Solver, &Result<Assessment, String>)>> {
+        let all = self.checks.get(key)?.job.ready()?.iter();
+        all.map(|(s, _)| Some((*s, self.answer(key, *s)?)))
+            .collect()
     }
 
+    /// What holds for a plan and a solver: that a run was refused, or else the look that was asked for
+    /// last.
     pub(super) fn answer(&self, key: &Key, solver: Solver) -> Option<&Result<Assessment, String>> {
-        let mut answers = self.answers(key).into_iter().flatten();
-        let all = answers.find(|(s, _)| *s == solver).map(|(_, a)| a);
-        all.or_else(|| self.looks.get(&(key.clone(), solver))?.job.ready())
+        if let Some(refusal) = self.refusal(key, solver) {
+            return Some(refusal);
+        }
+        let all = self.checks.get(key).and_then(|look| {
+            let mut answers = look.job.ready()?.iter();
+            Some((look.asked, &answers.find(|(s, _)| *s == solver)?.1))
+        });
+        let one = self.looks.get(&(key.clone(), solver));
+        let one = one.and_then(|look| Some((look.asked, look.job.ready()?)));
+        let latest = all.into_iter().chain(one).max_by_key(|(asked, _)| *asked);
+        latest.map(|(_, answer)| answer)
     }
 
-    /// Keeps the latest the engine said of a plan and a solver, in place of what it said before.
-    pub(super) fn keep(&mut self, key: Key, solver: Solver, answer: Result<Assessment, String>) {
-        if let Some(Job::Ready(all)) = self.checks.get_mut(&key).map(|look| &mut look.job) {
-            for (_, a) in all.iter_mut().filter(|(s, _)| *s == solver) {
-                a.clone_from(&answer);
-            }
+    /// The refusal of a run just like the one that would start now. A run looks deeper than a check,
+    /// so no check takes it back.
+    pub(super) fn refusal(&self, key: &Key, solver: Solver) -> Option<&Result<Assessment, String>> {
+        if self.refused.is_empty() {
+            return None;
         }
-        self.looks.insert((key, solver), Look::done(answer));
+        let follows = self.follow_ras && self.plan_of(key).is_some_and(|p| self.can_follow(p));
+        self.refused.get(&(key.clone(), solver, follows))
+    }
+
+    /// Keeps what the engine said of a plan and a solver, unless it was asked again since.
+    pub(super) fn keep(
+        &mut self,
+        key: Key,
+        solver: Solver,
+        look: Look<Result<Assessment, String>>,
+    ) {
+        let place = (key, solver);
+        let known = self.looks.get(&place);
+        if known.is_none_or(|known| known.asked < look.asked) {
+            self.looks.insert(place, look);
+        }
     }
 
     /// Has the engine look at the ticked plans with the chosen solver, so that the list says which of
@@ -232,11 +264,13 @@ impl App {
         if self.opening.is_some() {
             return Vec::new();
         }
-        let answers = self.key().and_then(|k| self.answers(&k));
-        let able = answers.into_iter().flatten();
+        let Some(key) = self.key() else {
+            return Vec::new();
+        };
+        let able = self.answers(&key).into_iter().flatten();
         able.filter(|(s, _)| self.unfit(*s, self.plan()).is_none())
             .filter(|(_, a)| a.as_ref().is_ok_and(|a| a.supported))
-            .map(|(s, _)| *s)
+            .map(|(s, _)| s)
             .collect()
     }
 
@@ -292,8 +326,8 @@ impl App {
     }
 
     pub(super) fn one_solver_only(&self) -> bool {
-        let answers = self.key().and_then(|k| self.answers(&k));
-        let mut answers = answers.into_iter().flatten();
+        let Some(key) = self.key() else { return false };
+        let mut answers = self.answers(&key).into_iter().flatten();
         answers.any(|(_, a)| a.as_ref().is_ok_and(Assessment::one_solver_only))
     }
 
@@ -306,7 +340,7 @@ impl App {
         threads: usize,
         follow_ras: bool,
         key: &Key,
-    ) -> Option<Request> {
+    ) -> Option<(Key, Request)> {
         let project = self.project.as_ref()?;
         let row = project.plans.get(plan)?;
         let Input::Ready {
@@ -319,7 +353,7 @@ impl App {
             return None;
         }
         let about = self.description()?;
-        Some(Request {
+        let request = Request {
             engine: self.engine.clone()?,
             input: path.clone(),
             companions: companions.clone(),
@@ -333,7 +367,8 @@ impl App {
             },
             threads,
             progress: about.progress,
-        })
+        };
+        Some((key.clone(), request))
     }
 
     /// What the engine says about this plan: for the chosen solver, then for each of them.
@@ -585,6 +620,8 @@ pub(super) fn details(ui: &mut Ui, said: &[&Feature]) {
 pub(super) struct Look<T> {
     pub(super) job: Job<T>,
     wanted: Arc<AtomicUsize>,
+    /// Which of all looks it is. Of two answers the one that was asked for later holds.
+    pub(super) asked: usize,
 }
 
 impl<T: Send + 'static> Look<T> {
@@ -594,17 +631,20 @@ impl<T: Send + 'static> Look<T> {
         most: usize,
         ask: impl FnOnce(&Weak<AtomicUsize>) -> T + Send + 'static,
     ) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let asked = NEXT.fetch_add(1, Ordering::Relaxed);
         let wanted = Arc::new(AtomicUsize::new(most));
         let waiting = Arc::downgrade(&wanted);
         let job = Job::start(ctx, move || ask(&waiting));
-        Self { job, wanted }
+        Self { job, wanted, asked }
     }
 
     /// One that is over.
-    pub(super) fn done(answer: T) -> Self {
+    pub(super) fn done(answer: T, asked: usize) -> Self {
         Self {
             job: Job::Ready(answer),
             wanted: Arc::default(),
+            asked,
         }
     }
 
@@ -617,8 +657,9 @@ impl<T: Send + 'static> Look<T> {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct Key {
     pub(super) input: PathBuf,
-    /// How they were when the project was read. Others at the same place are asked about anew.
-    pub(super) files: Stamp,
+    /// Which reading of the project it is about. After another one there can be other files at the
+    /// same place.
+    pub(super) read: u64,
     /// The unqualified features allowed for it.
     pub(super) allowed: OptIn,
     /// The HEC-RAS version to run it as.
@@ -627,7 +668,7 @@ pub(super) struct Key {
 
 impl Key {
     pub(super) fn same_files(&self, other: &Self) -> bool {
-        (&self.input, &self.files) == (&other.input, &other.files)
+        (&self.input, self.read) == (&other.input, other.read)
     }
 }
 

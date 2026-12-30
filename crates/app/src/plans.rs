@@ -1,7 +1,7 @@
 //! The plan list beside the map, the details of the selected plan, and the runs that are going.
 
 use super::results_panel::{MADE_AGAIN, OLD_RESULTS, run_name};
-use super::{App, Input, InputKind, Job, bad, good, path_label, primary, warn};
+use super::{App, Input, InputKind, Job, Key, bad, good, path_label, primary, warn};
 use eframe::egui::{self, Atom, AtomExt as _, Color32, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
 use ras_gui_core::engine::{
@@ -31,6 +31,8 @@ const ROW: f32 = 27.0;
 /// A run in progress, with what it has said so far.
 pub(super) struct Active {
     pub run: Running,
+    /// What it was started for: the plan, the solver, and whether to follow HEC-RAS.
+    asked: (Key, Solver, bool),
     pub progress: Option<Progress>,
     pub log: Vec<String>,
 }
@@ -102,7 +104,7 @@ impl App {
     }
 
     fn waiting(&self, plan: &str) -> bool {
-        self.queue.iter().any(|r| r.plan == plan)
+        self.queue.iter().any(|(_, r)| r.plan == plan)
     }
 
     fn latest(&self, plan: &str) -> Option<&Record> {
@@ -137,7 +139,7 @@ impl App {
 
     pub(super) fn enqueue(
         &mut self,
-        requests: impl IntoIterator<Item = Request>,
+        requests: impl IntoIterator<Item = (Key, Request)>,
         ctx: &egui::Context,
     ) {
         if !self.busy() {
@@ -156,14 +158,14 @@ impl App {
             if self.running.len() >= self.at_once {
                 return;
             }
-            let ready = |r: &Request| {
+            let ready = |(_, r): &(Key, Request)| {
                 let mut others = self.running.iter().map(|a| &a.run);
                 // Two solvers of one plan are run to be compared, so neither slows the other.
                 (self.running.is_empty() || r.threads <= free)
                     && !others
                         .any(|o| o.plan == r.plan || (on_gpu(o.solver) && on_gpu(r.choice.solver)))
             };
-            let Some(request) = self
+            let Some((key, request)) = self
                 .queue
                 .iter()
                 .position(ready)
@@ -174,6 +176,7 @@ impl App {
             self.make.failed.remove(&request.plan);
             let wake = ctx.clone();
             self.running.push(Active {
+                asked: (key, request.choice.solver, request.choice.follow_ras),
                 run: Running::start(request, move || wake.request_repaint()),
                 progress: None,
                 log: Vec::new(),
@@ -202,14 +205,17 @@ impl App {
             let extra = a.log.len().saturating_sub(super::LOG_LINES);
             a.log.drain(..extra);
             let going = result.is_none();
-            ended.extend(result);
+            ended.extend(result.map(|r| (a.asked.clone(), r)));
             going
         });
         if !ended.is_empty() {
-            for record in ended {
+            for (asked, record) in ended {
                 self.finished += 1;
                 if let Some(why) = &record.unsaved {
                     self.error = Some(format!("{}: {why}", run_name(&record)));
+                }
+                if let Some(refusal) = record.refusal() {
+                    self.refused.insert(asked, Ok(refusal));
                 }
                 self.compare_with_native(&record);
                 self.runs.insert(0, record);
@@ -491,10 +497,13 @@ impl App {
             let what = "It runs only with your permission.";
             return Can::No("Needs permission".into(), format!("{what} {why}"));
         }
-        let runs = |(s, a): &&(Solver, Result<Assessment, String>)| {
+        let runs = |(s, a): &(Solver, &Result<Assessment, String>)| {
             a.as_ref().is_ok_and(|a| a.supported) && self.unfit(*s, [p]).is_none()
         };
-        match self.answers(&key).and_then(|all| all.iter().find(runs)) {
+        match self
+            .answers(&key)
+            .and_then(|all| all.into_iter().find(runs))
+        {
             Some((other, _)) => Can::No(not_with(), format!("{} can run it. {why}", other.flag())),
             None => Can::No("Can't run".into(), why),
         }
@@ -943,7 +952,7 @@ impl App {
             }
         });
         if stop {
-            self.queue.retain(|r| r.plan != p.number);
+            self.queue.retain(|(_, r)| r.plan != p.number);
             if let Some(a) = self.active(&p.number) {
                 a.run.cancel();
             }

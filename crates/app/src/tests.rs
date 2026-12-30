@@ -1353,7 +1353,7 @@ fn a_plan_the_6_6_rules_do_not_cover_is_solved_as_7_0_2() {
     let mut key = app.key_of(&plans[0]).unwrap();
     assert_eq!(key.version, Some(Version::V66));
     key.version = Some(Version::V70);
-    let run = app.request(0, Solver::Faer, 1, false, &key).unwrap();
+    let (_, run) = app.request(0, Solver::Faer, 1, false, &key).unwrap();
     assert_eq!(run.choice.version, Some(Version::V70));
 
     // An engine without the nearest rules uses those it has, but not for a plan they do not cover.

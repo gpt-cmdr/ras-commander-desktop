@@ -133,12 +133,18 @@ impl App {
                 run: Err(STOPPED.into()),
                 instead: None,
             });
-            row.answer = look.job.ready().cloned();
-            match &row.answer {
-                None => going += 1,
-                // The list says it from now on, whatever becomes of the run.
-                Some(answer) => self.keep(row.key.clone(), row.solver, answer.run.clone()),
-            }
+            let Some(answer) = look.job.ready().cloned() else {
+                going += 1;
+                continue;
+            };
+            // The list says it from now on, whatever becomes of the run.
+            let look = Look::done(answer.run.clone(), look.asked);
+            self.keep(row.key.clone(), row.solver, look);
+            let refusal = self.refusal(&row.key, row.solver).cloned();
+            row.answer = Some(Answer {
+                run: refusal.unwrap_or(answer.run),
+                ..answer
+            });
         }
         if before.rows.iter().any(|r| r.done().is_none()) {
             self.before = Some(before);
@@ -179,7 +185,7 @@ impl App {
                 return false;
             };
             if !now.same_files(&row.key) || companions(p) != row.companions {
-                (row.key.input, row.key.files) = (now.input, now.files);
+                (row.key.input, row.key.read) = (now.input, now.read);
                 row.companions = companions(p);
                 (row.look, row.answer) = (None, None);
                 again = true;
@@ -195,7 +201,7 @@ impl App {
             let mut plans = app.project.iter().flat_map(|p| &p.plans);
             plans.position(|p| p.number == plan)
         };
-        let mut requests: Vec<Request> = Vec::new();
+        let mut requests: Vec<(Key, Request)> = Vec::new();
         let mut natives = Vec::new();
         for row in &rows {
             let Some(i) = index(self, &row.plan) else {

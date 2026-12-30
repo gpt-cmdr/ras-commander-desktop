@@ -201,7 +201,8 @@ fn main() {
             r#"{{"schema":"fast-unsteady-progress/v1","sim_hours":3,"total_hours":4,"steps":1}}"#
         );
     }
-    if refused {
+    // A run looks deeper than the check before it.
+    if refused || mode == "refuse when run" {
         println!(r#"{{"verdict":"refused","refusals":[{{"key":"plan.breach","detail":"b"}}]}}"#);
         std::process::exit(3);
     }

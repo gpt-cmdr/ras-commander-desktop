@@ -149,7 +149,11 @@ fn what_nobody_waits_for_is_not_made_ready_for_the_map() {
     };
     assert_eq!(read(), None);
     let all = asked.get();
-    assert!(all > 2, "the file was read without asking");
+    asked.set(0);
+    let read_only = || (asked.set(asked.get() + 1), true).1;
+    layers::read_while(&file, &read_only).unwrap();
+    assert!(asked.get() > 1, "the file was read without asking");
+    assert_eq!(all, asked.get() + 1, "its layers are made without asking");
     for n in [0, 1, all - 1] {
         most.set(n);
         assert_eq!(read().as_deref(), Some(layers::GIVEN_UP));
@@ -542,15 +546,23 @@ fn small_cells_have_the_colours_of_the_legend() {
     h.state_mut().map.show(file.into(), made).unwrap();
     settle(&mut h);
     picture(&mut h, "small-cells");
-    let image = h.render().unwrap();
-    let mut colors: Vec<_> = (0..60)
-        .map(|i| image.get_pixel(560 + i * 4, 470).0)
-        .collect();
-    colors.sort();
     // The class from 7.5 to 7.75 ft.
     let expected = [0, 125, 196];
     let far = |c: &[u8; 4]| (0..3).any(|k| c[k].abs_diff(expected[k]) > 8);
-    assert!(!colors.iter().any(far), "{colors:?}");
+    // On a busy computer the map takes longer to get its last picture.
+    let start = Instant::now();
+    loop {
+        let image = h.render().unwrap();
+        let mut colors: Vec<_> = (0..60)
+            .map(|i| image.get_pixel(560 + i * 4, 470).0)
+            .collect();
+        colors.sort();
+        if !colors.iter().any(far) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "{colors:?}");
+        h.run_steps(2);
+    }
 }
 
 /// The list and the legend as a user sees and uses them.
