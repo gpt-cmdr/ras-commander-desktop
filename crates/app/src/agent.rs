@@ -287,15 +287,28 @@ impl App {
         }
         let follow_ras = run.follow_hec_ras_exactly.unwrap_or(self.follow_ras);
         let follow_ras = follow_ras && self.can_follow(plan);
-        let useless = self.early(plan).map(|e| refused(&e.refusals).join("; "));
+        let useless = self.early(plan).map(|e| {
+            let why = refused(&e.refusals).join("; ");
+            let run_as = self.version_for(plan).map(Version::release);
+            let run_as = run_as.map(|v| format!(" as HEC-RAS {v}"));
+            let hint = match self.early_other(plan) {
+                Some(v) => format!(
+                    "Nothing was found against running it as {}, which the person can choose in the \
+                     window",
+                    v.release()
+                ),
+                None => "HEC-RAS can run it".into(),
+            };
+            format!(
+                "this plan is not prepared, and no solver of the engine could run it{} if it were: \
+                 {why}. {hint}.",
+                run_as.unwrap_or_default()
+            )
+        });
         let plan = plan.number.clone();
-        let input = self.input().ok_or_else(|| match useless {
-            Some(why) => format!(
-                "this plan is not prepared, and no solver of the engine could run it if it were: \
-                 {why}. HEC-RAS can."
-            ),
-            None => "this plan has no input file".into(),
-        })?;
+        let input = self
+            .input()
+            .ok_or_else(|| useless.unwrap_or_else(|| "this plan has no input file".into()))?;
         let key = Key {
             input,
             allowed: permission(&run.allow_unqualified),
@@ -372,7 +385,11 @@ impl App {
                 json!({"plan": p.number, "title": p.title, "flow": p.flow_kind,
                        "current": p.current, "window": p.window, "authored_in_hec_ras": p.authored_in, "input": input,
                        "no_input_because": missing, "hec_ras_results": p.native_results,
-                       "cannot_run_even_if_prepared": self.early(p).map(|e| refused(&e.refusals))})
+                       "cannot_run_even_if_prepared": self.early(p).map(|e| json!({
+                           "as_hec_ras": self.version_for(p).map(Version::release),
+                           "because": refused(&e.refusals),
+                           "nothing_found_as_hec_ras": self.early_other(p).map(Version::release),
+                       }))})
             })
             .collect();
         let key = self.key();
@@ -415,7 +432,8 @@ impl App {
             },
             "selected": self.plan().map(|p| &p.number),
             "plans": plans,
-            "checking": self.engine.is_some() && key.is_some() && answers.is_none(),
+            "checking": (self.engine.is_some() && key.is_some() && answers.is_none())
+                || project.plans.iter().any(|p| self.early_waits(p)),
             "allowed_unqualified": key.as_ref().map(|k| permission_names(&k.allowed)),
             "solvers": solvers,
             "selected_solver": self.solver.flag(),

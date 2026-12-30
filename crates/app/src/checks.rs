@@ -52,6 +52,13 @@ impl App {
             .flatten()
     }
 
+    /// Asks the engine what it can do, once.
+    pub(super) fn ask_about(&mut self, ctx: &egui::Context) {
+        if let (None, Some(engine)) = (&self.about, self.engine.clone()) {
+            self.about = Some(Job::start(ctx, move || engine.describe()));
+        }
+    }
+
     /// Asks the engine what it can do, then about the selected plan. Each is asked once.
     pub(super) fn check_selected(&mut self, ctx: &egui::Context) {
         if let Some(key) = self.key() {
@@ -76,12 +83,10 @@ impl App {
     }
 
     pub(super) fn check(&mut self, key: Key, ctx: &egui::Context) {
-        let Some(engine) = self.engine.clone() else {
+        if self.engine.is_none() {
             return;
-        };
-        if self.about.is_none() {
-            self.about = Some(Job::start(ctx, move || engine.describe()));
         }
+        self.ask_about(ctx);
         // What still waits its turn for a plan the user has gone past is not asked any more.
         let selected = self.key();
         let asked = self.agent.ask.as_ref().map(|a| &a.key);

@@ -70,11 +70,12 @@ fn a_plan_no_solver_runs_says_so_before_it_is_prepared() {
     let ctx = h.ctx.clone();
     let state = h.state_mut().perform(Command::ProjectState, &ctx).unwrap();
     let why = |i: usize| state.value["plans"][i]["cannot_run_even_if_prepared"].clone();
-    assert_eq!(
-        why(3),
-        serde_json::json!(["geometry.same_mesh_connection: Dam: radial gate"])
-    );
+    let reasons = ["geometry.same_mesh_connection: Dam: radial gate"];
+    assert_eq!(why(3)["because"], serde_json::json!(reasons));
+    assert_eq!(why(3)["as_hec_ras"], "6.6");
+    assert!(why(3)["nothing_found_as_hec_ras"].is_null());
     assert!(why(4).is_null());
+    assert_eq!(state.value["checking"], false);
     let refusal = ask(&mut h, StartRun::default()).unwrap_err();
     assert!(refusal.contains("Dam: radial gate"), "{refusal}");
 
@@ -97,6 +98,17 @@ fn a_plan_another_version_may_run_is_offered_that_version() {
     select(&mut h, 3);
     shows(&h, "No solver of the engine can run this plan as 6.6:");
     shows(&h, "Nothing was found against running it as 7.0.2.");
+    // An agent is told of the other version too.
+    let ctx = h.ctx.clone();
+    let state = h.state_mut().perform(Command::ProjectState, &ctx).unwrap();
+    let found = &state.value["plans"][3]["cannot_run_even_if_prepared"];
+    assert_eq!(found["as_hec_ras"], "6.6");
+    assert_eq!(found["nothing_found_as_hec_ras"], "7.0.2");
+    let refusal = ask(&mut h, StartRun::default()).unwrap_err();
+    assert!(
+        refusal.contains("could run it as HEC-RAS 6.6") && refusal.contains("running it as 7.0.2"),
+        "{refusal}"
+    );
     press(&mut h, "Run as 7.0.2");
     looked(&mut h);
     assert_eq!(h.state().version, Some(Version::V70));
@@ -107,6 +119,64 @@ fn a_plan_another_version_may_run_is_offered_that_version() {
     );
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Nothing else asks the engine what it can do when there is no plan to check in full.
+#[test]
+fn a_project_without_a_prepared_plan_is_looked_at_too() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("early-only");
+    for n in ["01", "02", "03"] {
+        std::fs::remove_file(dir.join(format!("M.p{n}"))).unwrap();
+    }
+    let project = std::fs::read_to_string(dir.join("M.prj")).unwrap();
+    let lines = project.lines().filter(|l| {
+        let gone = ["p01", "p02", "p03"];
+        !gone.iter().any(|n| l.ends_with(n))
+    });
+    let lines: Vec<&str> = lines.collect();
+    std::fs::write(dir.join("M.prj"), lines.join("\n")).unwrap();
+    tell(&dir, "05", "Fake=never runs");
+    app.about = None;
+    open(&mut app, &dir.join("M.prj"));
+    let plans = app.project.as_ref().unwrap().plans.clone();
+    assert_eq!(plans.len(), 3);
+    assert!(plans.iter().all(|p| p.number != "p01"));
+    assert!(plans.iter().all(|p| app.early_waits(p)), "not known yet");
+    let mut h = harness(app);
+    looked(&mut h);
+    let app = h.state();
+    let found = plans.iter().filter(|p| app.early(p).is_some());
+    let found: Vec<&str> = found.map(|p| p.number.as_str()).collect();
+    assert_eq!(found, ["p05"]);
+    shows(&h, "Create the files of 2 plans");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What was found before is not said of a plan that has its files now.
+#[test]
+fn a_plan_prepared_all_the_same_is_left_to_the_full_check() {
+    let _window = one_window();
+    let (mut h, dir) = unprepared("early-anyway", &[("04", "Fake=never runs")]);
+    select(&mut h, 3);
+    h.get_all_by_label("Prepare it anyway")
+        .next()
+        .unwrap()
+        .click();
+    wait(&mut h, "files", |a| {
+        !a.make.working() && matches!(a.plan().unwrap().input, Input::Ready { .. })
+    });
+    let plan = h.state().plan().unwrap().clone();
+    assert!(h.state().early(&plan).is_none() && !h.state().early_waits(&plan));
+    // The choice to prepare such plans is not carried to another project.
+    h.state_mut().make.all_the_same = true;
+    let (_, other) = with_hec_ras("early-another");
+    open(h.state_mut(), &other.join("M.prj"));
+    assert!(!h.state().make.all_the_same);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&other).unwrap();
 }
 
 #[test]
@@ -212,6 +282,15 @@ fn a_run_can_follow_hec_ras_where_steps_do_not_converge() {
     let status = h.state_mut().perform(status, &ctx).unwrap().value;
     assert_eq!(status["latest"]["followed_hec_ras_exactly"], true);
     assert_eq!(status["latest"]["steps_kept_unconverged"], 3);
+
+    // Steps can be left that do not converge in the smallest pieces either.
+    does(&dir, "02", "steps left");
+    press(&mut h, plans::FOLLOW);
+    let left = run(&mut h);
+    press(&mut h, plans::FOLLOW);
+    assert_eq!((left.steps_redone(), left.steps_not_converged()), (2, 1));
+    shows(&h, "2 time steps did not converge and were taken again");
+    shows(&h, "1 time step did not converge and was kept, even in the");
 
     // The third plan has no 2D area.
     h.state_mut().ticked.clear();

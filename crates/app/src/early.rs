@@ -16,6 +16,11 @@ type Asked = (PathBuf, Option<Version>);
 /// An answer that could not be had says nothing against a plan.
 type Found = Vec<(Asked, Option<Early>)>;
 
+/// Whether HEC-RAS is still to write the files the engine reads for a plan, or to write them again.
+fn unprepared(p: &PlanRow) -> bool {
+    lacks_files(p) || old_files(p).is_some()
+}
+
 #[derive(Default)]
 pub(super) struct EarlyLooks {
     found: HashMap<Asked, Option<Early>>,
@@ -38,13 +43,19 @@ impl App {
             _ if self.early.job.is_some() => return,
             _ => {}
         }
+        let mut plans = self.project.iter().flat_map(|p| &p.plans);
+        if !plans.any(unprepared) {
+            return;
+        }
+        // No plan of the project may have files, and then nothing else has asked yet.
+        self.ask_about(ctx);
         let can = self.description().is_some_and(|d| d.early_check);
         let (true, Some(engine)) = (can, self.engine.clone()) else {
             return;
         };
-        let unprepared = |p: &&PlanRow| lacks_files(p) || old_files(p).is_some();
         let plans = self.project.iter().flat_map(|p| &p.plans);
-        let plans = self.plan().into_iter().chain(plans).filter(unprepared);
+        let plans = self.plan().into_iter().chain(plans);
+        let plans = plans.filter(|p| unprepared(p));
         let mut new: Vec<Asked> = Vec::new();
         for key in plans.map(|p| self.early_key(p)) {
             if !self.early.found.contains_key(&key) && !new.contains(&key) {
@@ -77,19 +88,30 @@ impl App {
         self.early = EarlyLooks::default();
     }
 
-    /// Whether the engine still looks at a plan.
+    /// Whether the engine has yet to look at a plan that is not prepared, or to say that it cannot.
     pub(super) fn early_waits(&self, p: &PlanRow) -> bool {
-        self.early.job.is_some() && !self.early.found.contains_key(&self.early_key(p))
+        if self.engine.is_none() || !unprepared(p) {
+            return false;
+        }
+        match self.about.as_ref().and_then(Job::ready) {
+            None => true,
+            Some(Err(_)) => false,
+            Some(Ok(d)) => d.early_check && !self.early.found.contains_key(&self.early_key(p)),
+        }
     }
 
     /// Why no solver runs a plan that is not prepared, when that is known.
     pub(super) fn early(&self, p: &PlanRow) -> Option<&Early> {
+        // Once a plan is prepared, the full check has the say.
+        if !unprepared(p) {
+            return None;
+        }
         let found = self.early.found.get(&self.early_key(p))?.as_ref();
         found.filter(|e| !e.refusals.is_empty())
     }
 
     /// A HEC-RAS version as which nothing was found against a plan.
-    fn early_other(&self, p: &PlanRow) -> Option<Version> {
+    pub(super) fn early_other(&self, p: &PlanRow) -> Option<Version> {
         let found = |v: &Version| self.early.found.get(&(p.path.clone(), Some(*v)));
         let known = self.description().map(|d: &Description| &d.versions)?;
         let mut free = known.iter().filter(|v| {
@@ -133,6 +155,7 @@ impl App {
                 let hint = "The engine then solves every plan by the rules of that HEC-RAS version";
                 if button.on_hover_text(hint).clicked() {
                     self.version = Some(other);
+                    self.check_selected(ctx);
                 }
             });
         } else {

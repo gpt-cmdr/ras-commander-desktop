@@ -167,11 +167,11 @@ fn main() {
             println!(r#"{{"verdict":"written","engine_report":{{"solver":"faer"}}}}"#);
         }
         // Three steps do not converge.
-        "steps" => {
+        "steps" | "steps left" => {
             std::fs::write(out, "results").unwrap();
             let (follow, redone) = match has("--follow-ras-exactly") {
                 true => (true, 0),
-                false => (false, 3),
+                false => (false, if mode == "steps" { 3 } else { 2 }),
             };
             println!(
                 r#"{{"verdict":"written","engine_report":{{"solver":"faer","converged_steps":{{"follow_ras_exactly":{follow},"steps_redone":{redone},"pieces":{},"steps_not_converged":{}}}}}}}"#,

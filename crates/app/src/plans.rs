@@ -938,22 +938,30 @@ pub(super) fn steps_note(r: &Record) -> Option<String> {
         1 => "1 time step".to_owned(),
         _ => format!("{n} time steps"),
     };
+    let was = |n: u64| if n == 1 { "was" } else { "were" };
     let (redone, kept) = (r.steps_redone(), r.steps_not_converged());
+    let mut notes = Vec::new();
     if redone > 0 {
-        let was = if redone == 1 { "was" } else { "were" };
-        return Some(format!(
-            "{} did not converge and {was} taken again in smaller pieces, which HEC-RAS does not do. \
+        notes.push(format!(
+            "{} did not converge and {} taken again in smaller pieces, which HEC-RAS does not do. \
              To compare with HEC-RAS, run it with \"{FOLLOW}\".",
-            steps(redone)
+            steps(redone),
+            was(redone)
         ));
     }
-    (kept > 0).then(|| {
-        let was = if kept == 1 { "was" } else { "were" };
-        let kept = steps(kept);
-        format!(
-            "{kept} did not converge and {was} kept, as HEC-RAS does. Results can be off there."
-        )
-    })
+    if kept > 0 {
+        let how = if redone > 0 {
+            "even in the smallest pieces"
+        } else {
+            "as HEC-RAS does"
+        };
+        notes.push(format!(
+            "{} did not converge and {} kept, {how}. Results can be off there.",
+            steps(kept),
+            was(kept)
+        ));
+    }
+    (!notes.is_empty()).then(|| notes.join(" "))
 }
 
 fn problems(p: &PlanRow) -> String {

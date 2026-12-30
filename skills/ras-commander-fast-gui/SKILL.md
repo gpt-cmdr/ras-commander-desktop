@@ -12,9 +12,12 @@ another one.
    `can_run`, or `refuses` with what blocks the plan and, when a permission would admit it, `needs`.
    Without `needs`, no permission makes that solver run the plan.
    While `checking` is true, ask again after a second.
-   A plan with `cannot_run_even_if_prepared` is not prepared, and no solver of the engine could run it if
-   it were. Say so and why; do not suggest preparing it for the engine. HEC-RAS can run it. When the field
-   is null, nothing was found against the plan; it can still be refused once it is prepared.
+   A plan with `cannot_run_even_if_prepared` is not prepared for the engine, and no solver of the engine
+   could run it as the HEC-RAS version in `as_hec_ras` if it were. Say so and give the reasons under
+   `because`. When `nothing_found_as_hec_ras` names another version, tell the person they can choose that
+   one in the window. When it is null, do not suggest preparing the plan for the engine; HEC-RAS can run
+   it. When the whole field is null once `checking` is false, nothing was found, or the engine is too old
+   to look: the plan can still be refused once it is prepared.
 2. `select_plan` to look at another plan, then `project_state` again.
 3. `start_run` asks the person for approval. It returns at once. Follow `run_status` every few seconds:
    `awaiting_approval`, `declined`, `running`, then `finished`. While `running`, `runs` lists every plan

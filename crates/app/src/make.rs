@@ -26,7 +26,7 @@ pub(super) struct Make {
     /// Whether more was made since the project began to be read again.
     more: bool,
     /// Whether to prepare plans too that no solver of the engine can run.
-    all_the_same: bool,
+    pub all_the_same: bool,
 }
 
 impl Make {
