@@ -83,14 +83,60 @@ fn beside_map(ui: &Ui) -> f32 {
     ui.available_height() - margin.sum().y - MAP
 }
 
-/// A text above the map: one line of it in a small window, two in others. All of it shows when it
-/// is pointed at, and a screen reader has all of it.
-fn short(ui: &mut Ui, text: &str, color: Color32) {
+/// The notes above the map: one line of them in a small window, two in others. A screen reader has
+/// all of it. Where that is not all, a button opens the whole list.
+fn short(ui: &mut Ui, notes: &[String], color: Color32) {
+    if notes.is_empty() {
+        return;
+    }
+    let text = notes.join("\n");
+    let text = match notes.len() {
+        1 => text,
+        n => format!("{n} notes: {text}"),
+    };
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let mut job = egui::text::LayoutJob::simple(text.into(), font, color, 0.0);
+    let mut job = egui::text::LayoutJob::simple(text, font, color, ui.available_width());
     let small = ui.ctx().content_rect().height() < 760.0;
     job.wrap.max_rows = if small { 1 } else { 2 };
-    ui.add(egui::Label::new(job).wrap());
+    let label = egui::Label::new(job.clone()).wrap();
+    if !ui.painter().layout_job(job).elided {
+        ui.add(label);
+        return;
+    }
+    ui.horizontal_top(|ui| {
+        let button = ui.small_button("Show all");
+        egui::Popup::menu(&button)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(460.0);
+                all_of(ui, notes, color);
+            });
+        ui.add(label);
+    });
+}
+
+/// A list that can be longer than the window. Page Up, Page Down, Home and End go through it too.
+fn all_of(ui: &mut Ui, notes: &[String], color: Color32) {
+    let height = ui.ctx().content_rect().height() * 0.6;
+    egui::ScrollArea::vertical()
+        .max_height(height)
+        .show(ui, |ui| {
+            let step = ui.input(|i| {
+                let by = |key, step| if i.key_pressed(key) { step } else { 0.0 };
+                by(egui::Key::PageUp, 0.8 * height) - by(egui::Key::PageDown, 0.8 * height)
+                    + by(egui::Key::Home, 1.0e6)
+                    - by(egui::Key::End, 1.0e6)
+            });
+            if step != 0.0 {
+                ui.scroll_with_delta_animation(
+                    egui::vec2(0.0, step),
+                    egui::style::ScrollAnimation::none(),
+                );
+            }
+            for note in notes {
+                ui.add(egui::Label::new(RichText::new(note).color(color)).wrap());
+            }
+        });
 }
 
 /// What the user is told when the window cannot be made at all, with what to try.

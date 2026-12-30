@@ -122,7 +122,7 @@ impl App {
         if let Some(e) = &self.map_error {
             return vec![format!("This plan could not be drawn: {e}")];
         }
-        let mut lines = vec!["This plan has no HDF to draw yet.".to_owned()];
+        let mut lines = vec!["There is no map for this plan yet.".to_owned()];
         if let Some(p) = self.plan().filter(|p| make::lacks_files(p)) {
             let files = "The files that hold its geometry and inputs are";
             lines.push(if self.make.stage(&p.number).is_some() {
@@ -174,12 +174,7 @@ impl App {
             warn(ui)
         };
         notes.extend(self.map.notes.iter().cloned());
-        let text = notes.join("\n");
-        match notes.len() {
-            0 => {}
-            1 => short(ui, &text, color),
-            n => short(ui, &format!("{n} notes: {text}"), color),
-        }
+        short(ui, &notes, color);
         // Also after a system was entered, so that a wrong one can be corrected.
         if self.map.waits_for_a_place() || !nothing && !self.map.placed || !self.crs.is_empty() {
             ui.horizontal_wrapped(|ui| self.coordinate_system(ui, ctx));
