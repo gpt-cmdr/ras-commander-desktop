@@ -936,17 +936,25 @@ impl App {
             return;
         }
         if (self.properties.is_some() || self.engine_files || self.agent.shown) && escape() {
-            let top = ctx.top_layer_id().map(|layer| layer.id);
-            if self.properties.is_some()
-                && (top == Some(egui::Id::unique("Properties"))
-                    || (!self.engine_files && !self.agent.shown))
-            {
+            // The map legend is another area at the same level as the windows.
+            let properties = egui::Id::unique("Properties");
+            let agent = egui::Id::unique("Agent access");
+            let engine = egui::Id::unique("Engine files");
+            let top = ctx.memory(|m| {
+                m.layer_ids()
+                    .map(|layer| layer.id)
+                    .filter(|&id| {
+                        (self.properties.is_some() && id == properties)
+                            || (self.agent.shown && id == agent)
+                            || (self.engine_files && id == engine)
+                    })
+                    .last()
+            });
+            if top == Some(properties) {
                 self.properties = None;
-            } else if self.agent.shown
-                && (!self.engine_files || top == Some(egui::Id::unique("Agent access")))
-            {
+            } else if top == Some(agent) {
                 self.agent.shown = false;
-            } else {
+            } else if top == Some(engine) {
                 self.engine_files = false;
             }
             return;
@@ -1364,6 +1372,7 @@ impl App {
         let python_found = tools.as_ref().and_then(|t| t.python.clone());
         let python_problem = tools.as_ref().and_then(|t| t.chosen_python_problem.clone());
         egui::Window::new("Engine files")
+            .id(egui::Id::unique("Engine files"))
             .open(&mut open)
             .default_width(640.0)
             .show(ctx, |ui| {

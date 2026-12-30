@@ -483,7 +483,7 @@ fn escape_closes_the_menu_before_properties() {
 #[test]
 fn escape_closes_only_the_front_window() {
     let _window = one_window();
-    let (dir, mut h) = layer_window("front");
+    let (dir, mut h) = layer_window("properties-front");
     h.state_mut().engine_files = true;
     h.run_steps(3);
     properties(&mut h, "Land cover");
@@ -491,6 +491,15 @@ fn escape_closes_only_the_front_window() {
     h.run_steps(3);
     assert!(h.state().properties.is_none());
     assert!(h.state().engine_files);
+    properties(&mut h, "Land cover");
+    h.ctx.move_to_top(egui::LayerId::new(
+        egui::Order::Middle,
+        egui::Id::unique("Engine files"),
+    ));
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().engine_files && h.state().properties.is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

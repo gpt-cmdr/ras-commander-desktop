@@ -370,6 +370,10 @@ impl App {
             .path
             .clone()
             .map(|path| Job::start(ctx, move || file_info(&path)));
+        ctx.move_to_top(egui::LayerId::new(
+            egui::Order::Middle,
+            egui::Id::unique("Properties"),
+        ));
         self.properties = Some(Properties {
             name: row.name.clone(),
             kind: kind_of(row),
@@ -396,6 +400,8 @@ impl App {
         let mut open = true;
         if let Some(properties) = &self.properties {
             egui::Window::new("Properties")
+                .id(egui::Id::unique("Properties"))
+                .default_height(310.)
                 .open(&mut open)
                 .default_width(520.0)
                 .vscroll(true)
