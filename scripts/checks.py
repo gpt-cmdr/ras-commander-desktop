@@ -198,7 +198,7 @@ def pull_request_text():
     event = json.loads(Path(path).read_text(encoding="utf-8")) if path else {}
     about = event.get("pull_request") or {"title": "", "body": "", "head": {"ref": ""}}
     text = "\n".join([about["title"], about["body"] or "", about["head"]["ref"]])
-    return "\n".join(text.splitlines())
+    return "\n".join(line.rstrip() for line in text.splitlines())
 
 
 def check_public():
@@ -335,8 +335,12 @@ def check_review():
         problems.append(f"{name} is not an ordinary file")
     # What is about to be merged has to be the reviewed code and today's main, put together by Git alone.
     # That GitHub's own merge would do as well, and the builds and tests try the two together.
+    # With more than one common ancestor Git also takes in what the reviewer had no reason to look at.
     code = put_together(commit, main)
-    if code is None:
+    if len(git("merge-base", "--all", main, commit).split()) > 1:
+        why = "the reviewed code and main have several common ancestors"
+        problems.append(f"{why}: the merge needs its own review")
+    elif code is None:
         problems.append("the reviewed code and main are in conflict: the merge needs its own review")
     elif later := set(changed(code, "HEAD")) - {name}:
         problems.append(f"changed after the review: {listed(later)}")

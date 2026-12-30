@@ -360,7 +360,8 @@ class Repository(unittest.TestCase):
         """Main makes the same change and takes it back: each merge is clean, and the change is gone."""
         self.receipt()
         checks.git("switch", "-q", "main")
-        self.commit("crates/a/src/lib.rs", "\n".join(self.lines))
+        # In the same second, a commit with the same message would be the very same one.
+        self.commit("crates/a/src/lib.rs", "\n".join(self.lines), message="the same on main")
         checks.git("switch", "-q", "change")
         checks.git("merge", "-q", "--no-edit", "main")
         self.assertEqual(checks.check_review(), [])
@@ -370,6 +371,37 @@ class Repository(unittest.TestCase):
         checks.git("merge", "-q", "--no-edit", "main")
         self.assertNotIn("changed", Path("crates/a/src/lib.rs").read_text(encoding="utf-8"))
         self.assertEqual(self.later(), ["changed after the review: crates/a/src/lib.rs"])
+
+    def test_a_merge_with_several_common_ancestors_needs_another_look(self):
+        """The change took in a topic and took it out again; then main takes the topic in."""
+        checks.git("switch", "-q", "-c", "topic", "main")
+        topic = self.commit("crates/a/src/guard.rs", "guard")
+        checks.git("switch", "-q", "main")
+        self.commit("new.md", "x")
+        checks.git("switch", "-q", "change")
+        checks.git("merge", "-q", "--no-edit", "topic")
+        checks.git("revert", "--no-edit", topic)
+        checks.git("merge", "-q", "--no-edit", "main")
+        self.reviewed = checks.git("rev-parse", "HEAD").strip()
+        self.receipt()
+        self.assertEqual(checks.check_review(), [])
+        checks.git("switch", "-q", "main")
+        checks.git("merge", "-q", "--no-edit", "topic")
+        checks.git("switch", "-q", "change")
+        checks.git("merge", "-q", "--no-edit", "main")
+        self.assertFalse(Path("crates/a/src/guard.rs").exists(), "a file of main is gone")
+        self.assertIn("several common ancestors", " ".join(checks.check_review()))
+        self.reviewed = checks.git("rev-parse", "HEAD").strip()
+        self.receipt(files_reviewed=["crates/a/src/lib.rs"])
+        self.assertIn("not reviewed: crates/a/src/guard.rs", checks.check_review())
+        self.receipt(files_reviewed=["crates/a/src/lib.rs", "crates/a/src/guard.rs"])
+        self.assertEqual(checks.check_review(), [])
+
+    def test_a_receipt_is_an_ordinary_file(self):
+        self.receipt()
+        checks.git("update-index", "--chmod=+x", "reviews/7.json")
+        checks.git("commit", "-q", "-m", "x")
+        self.assertEqual(checks.check_review(), ["reviews/7.json is not an ordinary file"])
 
     def test_a_reviewed_file_main_moved_was_still_reviewed(self):
         self.receipt()
@@ -441,7 +473,7 @@ class Repository(unittest.TestCase):
         for change in (
             {"title": private, "body": None, "head": {"ref": "a"}},
             {"title": "a", "body": private, "head": {"ref": "a"}},
-            {"title": "a", "body": "C:/" + "Users/User One\r\nnext", "head": {"ref": "a"}},
+            {"title": "a", "body": "C:/" + "Users/User One  \r\nnext", "head": {"ref": "a"}},
             {"title": "a", "body": "", "head": {"ref": "janet" + "@firm.com"}},
         ):
             event = Path(".git/event.json")
