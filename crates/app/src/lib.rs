@@ -119,6 +119,22 @@ impl<T: Send + 'static> Job<T> {
         }
     }
 
+    /// Polls, and says whether the worker ended without answering.
+    fn poll_gone(&mut self) -> bool {
+        if let Self::Working(rx) = self {
+            match rx.try_recv() {
+                Ok(v) => {
+                    *self = Self::Ready(v);
+                    false
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => true,
+            }
+        } else {
+            false
+        }
+    }
+
     fn ready(&self) -> Option<&T> {
         match self {
             Self::Ready(v) => Some(v),
@@ -198,8 +214,15 @@ pub struct App {
     crs: String,
     /// The projection file the user is choosing.
     projection: Option<Job<Option<Result<String, String>>>>,
+    /// What the projection choice was asked for: the file being read and the text then typed.
+    projection_stamp: Option<(Option<PathBuf>, String)>,
     /// A file the user is choosing, beside the window.
     pick: Option<(Pick, Job<Option<PathBuf>>)>,
+    /// Whether the chosen Python is not there, looked on a worker for this choice.
+    python_missing: Option<Job<bool>>,
+    python_missing_for: Option<PathBuf>,
+    /// Whether Engine files was shown last frame, so closing it can drop its choice.
+    engine_files_shown: bool,
     /// Why the saved choices could not be read, shown once.
     settings_notice: Option<String>,
     error: Option<String>,
@@ -253,7 +276,11 @@ impl App {
             hold_maps: false,
             crs: String::new(),
             projection: None,
+            projection_stamp: None,
             pick: None,
+            python_missing: None,
+            python_missing_for: None,
+            engine_files_shown: false,
             settings_notice,
             error: None,
             map_error: None,
@@ -264,6 +291,10 @@ impl App {
 
     /// Reads a project in the background: on a network folder that can take seconds.
     pub fn open_project(&mut self, path: &Path, ctx: &egui::Context) {
+        // Opening a project another way drops a project choice that is still open.
+        if matches!(self.pick, Some((Pick::Project, _))) {
+            self.pick = None;
+        }
         let file = path.to_path_buf();
         let job = Job::start(ctx, move || {
             let project = Project::open(&file)?;
@@ -326,6 +357,7 @@ impl App {
                 if !same {
                     self.crs.clear();
                     self.projection = None;
+                    self.projection_stamp = None;
                     let unit = self.project.as_ref().map(Project::length_unit);
                     self.error = self.map.forget(unit == Some("m")).err();
                 }
@@ -384,6 +416,7 @@ impl App {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_projection(ctx);
         self.poll_pick(ctx);
         if let Some((_, job)) = &mut self.opening {
             job.poll();
@@ -612,6 +645,46 @@ impl App {
         });
     }
 
+    /// Takes the answer of the projection chooser, every frame wherever the user is. It
+    /// counts only for the results and the typed text it was asked with.
+    fn poll_projection(&mut self, ctx: &egui::Context) {
+        if let Some(job) = &mut self.projection
+            && job.poll_gone()
+        {
+            self.projection = None;
+            self.projection_stamp = None;
+            self.settings_notice =
+                Some("The file window could not be opened, so nothing was chosen.".into());
+            return;
+        }
+        let Some(Job::Ready(answer)) = self.projection.take_if(|j| matches!(j, Job::Ready(_)))
+        else {
+            return;
+        };
+        let stamp = self.projection_stamp.take();
+        let Some(answer) = answer else { return };
+        let current = self
+            .map_job
+            .as_ref()
+            .map(|(path, _)| path)
+            .or(self.map.shown.as_ref())
+            .cloned();
+        let still = match &stamp {
+            None => true,
+            Some((file, text)) => *file == current && *text == self.crs,
+        };
+        if !still {
+            return;
+        }
+        match answer {
+            Ok(text) => {
+                self.crs = text;
+                self.load_map(current.unwrap_or_default(), ctx);
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
     /// Opens a file chooser beside the window, so the window keeps being drawn. Only one
     /// chooser of the program is open at a time.
     fn start_pick(&mut self, what: Pick, ctx: &egui::Context) {
@@ -625,11 +698,19 @@ impl App {
             .and_then(|p| p.parent().map(Path::to_owned));
         let job = Job::start(ctx, move || {
             let mut dialog = rfd::FileDialog::new();
-            if what == Pick::Project {
-                dialog = dialog.add_filter("HEC-RAS project", &["prj"]);
-                if let Some(dir) = &last_dir {
-                    dialog = dialog.set_directory(dir);
+            match what {
+                Pick::Project => {
+                    dialog = dialog.add_filter("HEC-RAS project", &["prj"]);
+                    if let Some(dir) = &last_dir {
+                        dialog = dialog.set_directory(dir);
+                    }
                 }
+                Pick::Python => {
+                    dialog = dialog
+                        .add_filter("Python programs", &["python*.exe"])
+                        .add_filter("Programs", &["exe"]);
+                }
+                _ => {}
             }
             match what {
                 Pick::MklDir => dialog.pick_folder(),
@@ -639,11 +720,16 @@ impl App {
         self.pick = Some((what, job));
     }
 
-    /// Takes the answer of a finished chooser. It changes only what its button could change
-    /// now: a project that is being opened, or work that has started, leaves it out.
+    /// Takes the answer of a finished chooser. It changes only what it was asked for, and
+    /// only what its button could change now.
     fn poll_pick(&mut self, ctx: &egui::Context) {
-        if let Some((_, job)) = &mut self.pick {
-            job.poll();
+        if let Some((_, job)) = &mut self.pick
+            && job.poll_gone()
+        {
+            self.pick = None;
+            self.settings_notice =
+                Some("The file window could not be opened, so nothing was chosen.".into());
+            return;
         }
         let Some((what, Job::Ready(path))) = self.pick.take_if(|(_, j)| matches!(j, Job::Ready(_)))
         else {
@@ -651,20 +737,38 @@ impl App {
         };
         let Some(path) = path else { return };
         // A question on screen, or work that has started, keeps its say.
-        let blocked = self.busy()
-            || self.opening.is_some()
+        let working = self.busy() || self.opening.is_some() || self.make.working();
+        let blocked = working
             || self.offer_is_shown()
             || self.agent.ask.is_some()
             || self.confirm_close
             || self.before.is_some();
+        let tell = || {
+            Some(
+                "That file was not taken, because other work is going. Choose it again \
+                 when the work has finished."
+                    .to_string(),
+            )
+        };
         match what {
             Pick::Project => {
-                if !blocked && !self.make.working() {
-                    self.open_project(&path, ctx);
+                if blocked {
+                    if working {
+                        self.error = tell();
+                    }
+                    return;
                 }
+                self.open_project(&path, ctx);
             }
             Pick::Engine | Pick::MklDir | Pick::GpuPlugin | Pick::Python => {
+                // The window it was asked from is gone: its choice goes with it.
+                if !self.engine_files {
+                    return;
+                }
                 if blocked {
+                    if working {
+                        self.error = tell();
+                    }
                     return;
                 }
                 match what {
@@ -693,7 +797,7 @@ impl App {
             let idle = !self.busy() && !self.make.working() && self.opening.is_none();
             if ui
                 .add_enabled(
-                    idle && self.pick.is_none(),
+                    idle && self.pick.is_none() && self.projection.is_none(),
                     egui::Button::new("Open project…"),
                 )
                 .clicked()
@@ -782,7 +886,23 @@ impl App {
         let tools = if open { self.tools(ctx).cloned() } else { None };
         let python_found = tools.as_ref().and_then(|t| t.python.clone());
         let python_problem = tools.as_ref().and_then(|t| t.chosen_python_problem.clone());
-        let chosen_missing = self.settings.python.as_ref().is_some_and(|p| !p.is_file());
+        // Looked once for this choice, on a worker, never each frame on this thread.
+        if open && self.python_missing_for != self.settings.python {
+            let chosen = self.settings.python.clone();
+            self.python_missing_for = chosen.clone();
+            self.python_missing = Some(Job::start(ctx, move || {
+                chosen.as_ref().is_some_and(|p| !p.is_file())
+            }));
+        }
+        if let Some(job) = &mut self.python_missing {
+            job.poll();
+        }
+        let chosen_missing = self
+            .python_missing
+            .as_ref()
+            .and_then(Job::ready)
+            .copied()
+            .unwrap_or(false);
         egui::Window::new("Engine files")
             .open(&mut open)
             .default_width(640.0)
@@ -835,7 +955,10 @@ impl App {
                     ui.colored_label(warn(ui), "The Python you chose is not there.");
                 }
                 ui.separator();
-                if ui.button("Look again").clicked() {
+                if ui
+                    .add_enabled(can_pick, egui::Button::new("Look again"))
+                    .clicked()
+                {
                     look_again = true;
                 }
                 ui.small("Searches for the engine, HEC-RAS and Python again.");
@@ -864,6 +987,20 @@ impl App {
                 }
             });
         self.engine_files = open;
+        // Closing this window drops a choice that was asked from it.
+        if self.engine_files_shown
+            && !open
+            && matches!(
+                self.pick,
+                Some((
+                    Pick::Engine | Pick::MklDir | Pick::GpuPlugin | Pick::Python,
+                    _
+                ))
+            )
+        {
+            self.pick = None;
+        }
+        self.engine_files_shown = open;
         if let Some(what) = pick_wanted {
             self.start_pick(what, ctx);
         }
@@ -897,7 +1034,10 @@ impl App {
             ui.label("Inspect its plans and run them with the fast-unsteady engine.");
             ui.add_space(12.0);
             if ui
-                .add_enabled(self.pick.is_none(), primary("Choose a .prj file…"))
+                .add_enabled(
+                    self.pick.is_none() && self.projection.is_none() && self.opening.is_none(),
+                    primary("Choose a .prj file…"),
+                )
                 .clicked()
             {
                 self.start_pick(Pick::Project, ctx);

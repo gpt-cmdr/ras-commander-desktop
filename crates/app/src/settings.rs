@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -74,30 +75,67 @@ fn load_from(base: Option<PathBuf>) -> Settings {
             ..Settings::default()
         };
     };
-    let bytes = std::fs::read(&source);
-    let parsed = bytes
-        .as_ref()
-        .map_err(|e| e.to_string())
-        .and_then(|b| serde_json::from_slice::<Settings>(b).map_err(|e| e.to_string()));
-    match parsed {
+    // A file that cannot be read for a moment is not damaged: try again for a second.
+    let bytes = read_again(&source);
+    let Ok(bytes) = bytes else {
+        return unreadable(file, &source, is_former);
+    };
+    match serde_json::from_slice::<Settings>(&bytes) {
         Ok(mut saved) => {
             saved.file = file;
             saved.notice = None;
             saved.save_blocked = false;
             saved
         }
-        Err(_) => damaged(file, &source, is_former, bytes.ok().as_deref()),
+        Err(_) => damaged(file, &source, is_former, &bytes),
     }
 }
 
-/// The defaults after a file that could not be read. Its bytes are kept beside it first, so that
-/// no later save can write over the only copy. The earlier program's file is left as it is.
-fn damaged(
-    file: Option<PathBuf>,
-    source: &Path,
-    is_former: bool,
-    bytes: Option<&[u8]>,
-) -> Settings {
+fn read_again(path: &Path) -> std::io::Result<Vec<u8>> {
+    let start = std::time::Instant::now();
+    loop {
+        match std::fs::read(path) {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) if start.elapsed() < Duration::from_secs(1) => {
+                drop(e);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The defaults when the file could not be read at all. Nothing is kept and nothing is
+/// written over it.
+fn unreadable(file: Option<PathBuf>, source: &Path, is_former: bool) -> Settings {
+    if is_former {
+        return Settings {
+            file,
+            notice: Some(format!(
+                "The choices saved at {} could not be read, so the usual choices are being \
+                 used. That file was left as it is.",
+                source.display()
+            )),
+            ..Settings::default()
+        };
+    }
+    Settings {
+        file,
+        notice: Some(format!(
+            "The choices saved at {} could not be read, so the usual choices are being \
+             used. Your choices will not be saved this time, so that file is not written \
+             over.",
+            source.display()
+        )),
+        save_blocked: true,
+        ..Settings::default()
+    }
+}
+
+/// The defaults after a file that was read and could not be understood. Its bytes are kept
+/// beside it first, so that no later save can write over the only copy — once: damage that
+/// is already kept is not kept or said again. The earlier program's file is left as it is.
+fn damaged(file: Option<PathBuf>, source: &Path, is_former: bool, bytes: &[u8]) -> Settings {
     if is_former {
         return Settings {
             file,
@@ -110,7 +148,7 @@ fn damaged(
         };
     }
     match keep_damaged(source, bytes) {
-        Some(kept) => Settings {
+        Kept::New(kept) => Settings {
             file,
             notice: Some(format!(
                 "The choices saved at {} could not be read, so the usual choices are being \
@@ -120,7 +158,11 @@ fn damaged(
             )),
             ..Settings::default()
         },
-        None => Settings {
+        Kept::Already => Settings {
+            file,
+            ..Settings::default()
+        },
+        Kept::Failed => Settings {
             file,
             notice: Some(format!(
                 "The choices saved at {} could not be read, so the usual choices are being \
@@ -134,6 +176,12 @@ fn damaged(
     }
 }
 
+enum Kept {
+    New(PathBuf),
+    Already,
+    Failed,
+}
+
 fn damaged_name(dir: &Path, n: usize) -> PathBuf {
     if n == 1 {
         dir.join("settings damaged.json")
@@ -143,41 +191,49 @@ fn damaged_name(dir: &Path, n: usize) -> PathBuf {
 }
 
 /// Keeps the damaged bytes beside the settings file, under the first free kept name.
-fn keep_damaged(source: &Path, bytes: Option<&[u8]>) -> Option<PathBuf> {
-    let dir = source.parent()?;
-    for n in 1.. {
-        let kept = damaged_name(dir, n);
-        let mut file = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&kept)
-        {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return None,
-        };
-        let kept_ok = match bytes {
-            Some(bytes) => file.write_all(bytes).and_then(|()| file.sync_all()),
-            None => {
-                drop(file);
-                std::fs::copy(source, &kept).map(|_| ())
-            }
-        };
-        if kept_ok.is_err() {
-            let _ = std::fs::remove_file(&kept);
-            return None;
-        }
-        return Some(kept);
+fn keep_damaged(source: &Path, bytes: &[u8]) -> Kept {
+    let Some(dir) = source.parent() else {
+        return Kept::Failed;
+    };
+    // Already kept once, under the newest kept name: no other copy, and no word again.
+    let mut n = 1;
+    let mut newest = None;
+    while damaged_name(dir, n).exists() {
+        newest = Some(damaged_name(dir, n));
+        n += 1;
     }
-    None
+    if let Some(newest) = newest
+        && std::fs::read(&newest).is_ok_and(|kept| kept == bytes)
+    {
+        return Kept::Already;
+    }
+    let kept = damaged_name(dir, n);
+    let mut file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&kept)
+    {
+        Ok(f) => f,
+        Err(_) => return Kept::Failed,
+    };
+    if file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .is_err()
+    {
+        drop(file);
+        let _ = std::fs::remove_file(&kept);
+        return Kept::Failed;
+    }
+    Kept::New(kept)
 }
 
 impl Settings {
     pub fn save(&self) -> Result<(), String> {
         if self.save_blocked {
             return Err(
-                "Your choices are not being saved this time, because the file that could \
-                 not be read could not be kept."
+                "Your choices will not be saved this time, because the saved choices could \
+                 not be read and were not written over."
                     .into(),
             );
         }
@@ -379,22 +435,27 @@ mod tests {
         first.last_project = Some("a".repeat(300_000).into());
         two.last_project = Some("b".repeat(300_000).into());
         let (a, b) = (first, two);
+        // Two windows at once, each with its own settings, and no save may fail.
         let (ta, tb) = (a.clone(), b.clone());
-        let writer = std::thread::spawn(move || {
-            for _ in 0..15 {
-                let _ = ta.save();
-                let _ = tb.save();
-            }
-        });
+        let save_all = |s: Settings| {
+            std::thread::spawn(move || {
+                for _ in 0..15 {
+                    s.save()?;
+                }
+                Ok::<(), String>(())
+            })
+        };
+        let (one, two) = (save_all(ta), save_all(tb));
         let mut halves = 0;
-        while !writer.is_finished() {
+        while !one.is_finished() || !two.is_finished() {
             if let Ok(text) = std::fs::read_to_string(dir.join("settings.json"))
                 && serde_json::from_str::<serde_json::Value>(&text).is_err()
             {
                 halves += 1;
             }
         }
-        writer.join().unwrap();
+        one.join().unwrap().unwrap();
+        two.join().unwrap().unwrap();
         assert_eq!(halves, 0, "a reader saw a half-written settings file");
         let text = std::fs::read_to_string(dir.join("settings.json")).unwrap();
         let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -467,6 +528,67 @@ mod tests {
         )
         .unwrap();
         assert_eq!(saved["python"], "chosen-python.exe");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_can_be_read_again_a_moment_later_is_read() {
+        let base = folder("again", &[("ras-commander-desktop", "{}")]);
+        let file = base.join("ras-commander-desktop").join("settings.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let back = file.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            std::fs::remove_dir(&back).unwrap();
+            std::fs::write(&back, r#"{"engine":"back.exe"}"#).unwrap();
+        });
+        let s = load_from(Some(base.clone()));
+        writer.join().unwrap();
+        assert_eq!(s.engine, Some("back.exe".into()));
+        assert!(s.notice.is_none(), "{:?}", s.notice);
+        assert!(!s.save_blocked);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_stays_unreadable_is_no_damage_and_nothing_is_kept() {
+        let base = folder("unreadable", &[("ras-commander-desktop", "{}")]);
+        let dir = base.join("ras-commander-desktop");
+        let file = dir.join("settings.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let s = load_from(Some(base.clone()));
+        assert!(s.save_blocked);
+        let notice = s.notice.clone().expect("a notice");
+        assert!(notice.contains("will not be saved"), "{notice}");
+        assert!(s.save().is_err());
+        assert!(file.is_dir(), "the file is not written over");
+        assert!(
+            !dir.join("settings damaged.json").exists(),
+            "no damaged copy is made of a file that could not be read"
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn damage_already_kept_is_not_kept_again_or_said_again() {
+        let damaged = "junk, kept before";
+        let base = folder("keptbefore", &[("ras-commander-desktop", damaged)]);
+        let dir = base.join("ras-commander-desktop");
+        std::fs::write(dir.join("settings damaged.json"), damaged).unwrap();
+        let s = load_from(Some(base.clone()));
+        assert_eq!(s.engine, None);
+        assert!(s.notice.is_none(), "it was said last time: {:?}", s.notice);
+        assert!(!s.save_blocked);
+        let kept: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains("damaged"))
+            .collect();
+        assert_eq!(kept, ["settings damaged.json"]);
+        s.save().unwrap();
         std::fs::remove_dir_all(base).unwrap();
     }
 

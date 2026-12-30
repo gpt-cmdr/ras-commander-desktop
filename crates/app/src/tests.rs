@@ -342,9 +342,11 @@ fn a_bad_chosen_python_is_said_in_the_engine_files_window() {
 
 #[test]
 fn the_window_is_drawn_while_a_chooser_is_open() {
+    use egui_kittest::kittest::NodeT as _;
     let _window = one_window();
     let mut app = App::new(Settings::default());
-    app.pick = Some((Pick::Engine, Job::Working(std::sync::mpsc::channel().1)));
+    let (_keep, rx) = std::sync::mpsc::channel();
+    app.pick = Some((Pick::Engine, Job::Working(rx)));
     let mut h = harness(app);
     h.run_steps(6);
     h.get_by_label("Open a HEC-RAS project");
@@ -352,13 +354,55 @@ fn the_window_is_drawn_while_a_chooser_is_open() {
         h.state().pick,
         Some((Pick::Engine, Job::Working(_)))
     ));
+    // Opening another one is not offered while this one is open.
+    let choose = h.get_all_by_label("Choose a .prj file…").next().unwrap();
+    assert!(choose.accesskit_node().is_disabled(), "a second chooser");
+}
+
+#[test]
+fn a_chooser_that_died_is_freed_and_said() {
+    let mut app = App::new(Settings::default());
+    let ctx = egui::Context::default();
+    // The sender is gone at once: the worker died without answering.
+    app.pick = Some((Pick::Engine, Job::Working(std::sync::mpsc::channel().1)));
+    app.poll(&ctx);
+    assert!(app.pick.is_none());
+    let notice = app.settings_notice.clone().expect("a notice");
+    assert!(
+        notice.contains("file window could not be opened"),
+        "{notice}"
+    );
+    app.projection = Some(Job::Working(std::sync::mpsc::channel().1));
+    app.poll(&ctx);
+    assert!(app.projection.is_none());
+}
+
+#[test]
+fn opening_another_project_drops_an_open_project_choice() {
+    let mut app = App::new(Settings::default());
+    let ctx = egui::Context::default();
+    let (_keep, rx) = std::sync::mpsc::channel();
+    app.pick = Some((Pick::Project, Job::Working(rx)));
+    app.open_project(Path::new("other.prj"), &ctx);
+    assert!(app.pick.is_none());
+}
+
+#[test]
+fn an_engine_answer_after_the_window_closed_changes_nothing() {
+    let mut app = App::new(Settings::default());
+    let ctx = egui::Context::default();
+    assert!(!app.engine_files);
+    app.pick = Some((Pick::Engine, Job::Ready(Some(PathBuf::from("late.exe")))));
+    app.poll(&ctx);
+    assert_eq!(app.settings.engine, None);
 }
 
 #[test]
 fn a_second_chooser_cannot_open_and_a_late_answer_changes_nothing_while_busy() {
     let mut app = App::new(Settings::default());
     let ctx = egui::Context::default();
-    app.pick = Some((Pick::Engine, Job::Working(std::sync::mpsc::channel().1)));
+    let (_keep, rx) = std::sync::mpsc::channel();
+    app.pick = Some((Pick::Engine, Job::Working(rx)));
     app.start_pick(Pick::Python, &ctx);
     assert!(matches!(app.pick, Some((Pick::Engine, _))));
     // While another project is being opened, a finished pick changes nothing.
@@ -366,10 +410,16 @@ fn a_second_chooser_cannot_open_and_a_late_answer_changes_nothing_while_busy() {
         PathBuf::from("other.prj"),
         Job::Working(std::sync::mpsc::channel().1),
     ));
+    app.engine_files = true;
     app.pick = Some((Pick::Engine, Job::Ready(Some(PathBuf::from("late.exe")))));
     app.poll(&ctx);
     assert_eq!(app.settings.engine, None);
     assert!(app.pick.is_none());
+    // And the user is told that it was not taken.
+    let error = app.error.clone().expect("told");
+    assert!(error.contains("not taken"), "{error}");
+    app.error = None;
+    app.engine_files = true;
     // Idle again, the same answer is taken.
     app.opening = None;
     app.pick = Some((Pick::Engine, Job::Ready(Some(PathBuf::from("late.exe")))));
@@ -384,6 +434,48 @@ fn a_second_chooser_cannot_open_and_a_late_answer_changes_nothing_while_busy() {
     app.poll(&ctx);
     let opening = app.opening.as_ref().map(|(p, _)| p.clone());
     assert_eq!(opening, Some(PathBuf::from("other.prj")));
+}
+
+#[test]
+fn a_projection_answer_counts_only_for_what_it_was_asked_for() {
+    let ctx = egui::Context::default();
+    let file = PathBuf::from("a.p01.hdf");
+    let mut app = App::new(Settings::default());
+    let (_keep, rx) = std::sync::mpsc::channel();
+    app.map_job = Some((file.clone(), Job::Working(rx)));
+    // Asked for this file with nothing typed; the same answer is used.
+    app.projection_stamp = Some((Some(file.clone()), String::new()));
+    app.projection = Some(Job::Ready(Some(Ok("EPSG:2278".into()))));
+    app.poll(&ctx);
+    assert_eq!(app.crs, "EPSG:2278");
+    // Asked again, then a system is typed and applied: the typed one wins.
+    app.projection_stamp = Some((Some(file.clone()), String::new()));
+    app.projection = Some(Job::Ready(Some(Ok("EPSG:2278".into()))));
+    app.crs = "EPSG:2965".into();
+    app.poll(&ctx);
+    assert_eq!(app.crs, "EPSG:2965", "what was typed meanwhile wins");
+    // Asked for another file than the one being read: not used.
+    app.projection_stamp = Some((Some(PathBuf::from("other.hdf")), "EPSG:2965".into()));
+    app.projection = Some(Job::Ready(Some(Ok("EPSG:2278".into()))));
+    app.poll(&ctx);
+    assert_eq!(app.crs, "EPSG:2965", "it was asked for other results");
+}
+
+#[test]
+fn look_again_is_not_offered_while_a_chooser_is_open() {
+    use egui_kittest::kittest::NodeT as _;
+    let _window = one_window();
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    let mut h = harness(app);
+    h.run_steps(4);
+    press(&mut h, "Engine files…");
+    h.run_steps(4);
+    let (_keep, rx) = std::sync::mpsc::channel();
+    h.state_mut().pick = Some((Pick::Engine, Job::Working(rx)));
+    h.run_steps(3);
+    let again = h.get_all_by_label("Look again").next().unwrap();
+    assert!(again.accesskit_node().is_disabled());
 }
 
 #[test]
