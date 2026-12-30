@@ -410,8 +410,11 @@ impl PlanRow {
         let started = run.started_unix * 1000 + 999;
         let read = run.input_written_ms.unwrap_or(started);
         let present = match run.input_written_ms {
-            // Zip files and some network drives keep times to two seconds.
-            Some(_) => self.input_ms.is_some_and(|t| t.abs_diff(read) < 2_000),
+            // Zip files and some network drives keep times to one or two whole seconds.
+            Some(_) => self.input_ms.is_some_and(|t| {
+                let whole = t.is_multiple_of(1_000) || read.is_multiple_of(1_000);
+                t == read || whole && t.abs_diff(read) < 2_000
+            }),
             None => self.input_ms.is_some_and(|t| t <= started),
         };
         self.age(present, read)
@@ -653,6 +656,11 @@ mod tests {
         // An edit that nothing was made from yet is not in the plan's input either.
         plan.edited_ms = Some(6_000);
         assert_eq!(plan.age_of(&run(Some(5_000), 9)), Age::Present);
+        // Times are rounded in a copy of a folder, and otherwise tell two inputs apart.
+        assert_eq!(plan.age_of(&run(Some(4_321), 9)), Age::Present);
+        plan.input_ms = Some(6_321);
+        assert_eq!(plan.age_of(&run(Some(5_123), 9)), Age::Edited);
+        plan.input_ms = Some(5_000);
         // A run from before that was recorded.
         assert_eq!(plan.age_of(&run(None, 9)), Age::Present);
         assert_eq!(plan.age_of(&run(None, 3)), Age::Edited);

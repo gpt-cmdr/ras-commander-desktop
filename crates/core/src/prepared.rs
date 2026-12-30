@@ -6,7 +6,7 @@
 
 use crate::project::Companions;
 use crate::refusals;
-use crate::results::{AREAS, areas, open, text};
+use crate::results::{AREAS, open, text};
 use crate::stage::{PLAN_NAMES, line_after};
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
@@ -38,15 +38,27 @@ fn check(hdf: &Path, companions: &Companions) -> Result<(), String> {
         Some(text(&found.value).trim().to_owned())
     };
     let yes = |group, name| attribute(group, name).is_some_and(|v| v.eq_ignore_ascii_case("true"));
-    let geometry = session.group_members("Geometry");
-    let tables = geometry.is_ok_and(|g| g.groups.iter().any(|n| n == "GeomPreprocess"));
-    let tables_2d = |area: &String| {
+    let groups = |of: &str| session.group_members(of).map(|g| g.groups);
+    let geometry = groups("Geometry").unwrap_or_default();
+    let tables = geometry.iter().any(|n| n == "GeomPreprocess");
+    let whole_2d = |area: &String| {
         let area = session.group_members(&format!("{AREAS}/{area}"));
-        area.is_ok_and(|a| TABLES.iter().all(|t| a.datasets.iter().any(|d| d == t)))
+        area.is_ok_and(|a| {
+            let has = |name: &str| a.datasets.iter().any(|d| d == name);
+            // An area has a perimeter before it has cells.
+            let mesh = has("Cells Face and Orientation Info");
+            let area = mesh || has("Perimeter");
+            !area || mesh && TABLES.iter().all(|t| has(t))
+        })
+    };
+    let areas = if geometry.iter().any(|n| n == "2D Flow Areas") {
+        groups(AREAS).map_err(|e| e.to_string())?
+    } else {
+        Vec::new()
     };
     let version = attribute("/", "File Version").unwrap_or_default();
     if !tables
-        || !areas(&session)?.iter().all(tables_2d)
+        || !areas.iter().all(whole_2d)
         || !yes("Geometry", "Complete Geometry")
         || !yes("Event Conditions", "Completed Successfully")
     {
@@ -85,6 +97,13 @@ fn check(hdf: &Path, companions: &Companions) -> Result<(), String> {
         let line = &boundary[line_after(&boundary, title, n)?];
         Some(String::from_utf8_lossy(line).trim().to_owned())
     };
+    // HEC-RAS writes both parts in every such file.
+    if line(PLAN_NAMES, 3).is_none() || line("Computational Time Window", 2).is_none() {
+        return Err(cut_off(&companions.boundary));
+    }
+    if !execution.trim_ascii_end().contains(&b'\n') {
+        return Err(cut_off(&companions.execution));
+    }
     let id = attribute(plan, "Plan ShortID");
     let window = |n, name| {
         let line = line("Computational Time Window", n)?;
@@ -103,6 +122,10 @@ fn check(hdf: &Path, companions: &Companions) -> Result<(), String> {
 fn name(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
+}
+
+fn cut_off(path: &Path) -> String {
+    format!("{} is cut off", name(path))
 }
 
 /// Whether an HDF file is as long as it says it is.
@@ -144,7 +167,7 @@ fn ends(path: &Path) -> Result<Vec<u8>, String> {
         || file.read_exact(&mut last).is_err()
         || last != *b"\n"
     {
-        return Err(format!("{} is cut off", name(path)));
+        return Err(cut_off(path));
     }
     Ok(head)
 }
@@ -250,8 +273,30 @@ mod tests {
             let found = problem(&hdf, &companions);
             assert_eq!(found.as_deref(), Some(unfinished), "without {table}");
         }
+        // One of the areas has its perimeter, but no mesh.
+        let mut hdf_2d = good_2d.to_vec();
+        for (old, new) in [
+            (
+                "Cells Face and Orientation Info",
+                "Cells Face and Orientation Inf_",
+            ),
+            ("Cells Volume Elevation Info", "Perimeter\0"),
+        ] {
+            let at = hdf_2d.windows(old.len()).position(|w| w == old.as_bytes());
+            let at = at.expect(old);
+            hdf_2d[at..at + new.len()].copy_from_slice(new.as_bytes());
+        }
+        std::fs::write(&hdf, &hdf_2d).unwrap();
+        assert_eq!(problem(&hdf, &companions).as_deref(), Some(unfinished));
         assert!(said(1, &|b| b.truncate(b.len() - 1)).contains("M.b02 is cut off"));
         assert!(said(2, &|b| b.clear()).contains("M.x01 is cut off"));
+        // Cut at the end of a line.
+        let first_line = |b: &mut Vec<u8>| {
+            let end = b.iter().position(|c| *c == b'\n').unwrap();
+            b.truncate(end + 1);
+        };
+        assert!(said(1, &first_line).contains("M.b02 is cut off"));
+        assert!(said(2, &first_line).contains("M.x01 is cut off"));
         let strange =
             |file: &str| format!("M.p02.tmp.hdf and {file} are not from the same preparation");
         assert_eq!(said(1, &swap("id 02", "id 03")), strange("M.b02"));

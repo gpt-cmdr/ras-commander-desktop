@@ -283,8 +283,7 @@ fn a_few_looks_go_at_once_and_none_for_plans_gone_past() {
     press(&mut h, "Run 1 ticked plan");
     assert!(h.state().before.is_some(), "the run was not asked for");
     // The look for the run gets in line on a thread of its own, late on a busy computer.
-    std::thread::sleep(Duration::from_secs(1));
-    h.run_steps(2);
+    wait(&mut h, "the look in line", |_| turns::first_in_line() > 0);
     assert_eq!(looks(), "", "more looks go than may");
     held.pop();
     wait(&mut h, "looks and the run", |a| {

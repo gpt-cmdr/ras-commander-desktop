@@ -20,6 +20,7 @@ const STREETS: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const LOCAL: &str = "ENGINEERING";
 pub(crate) const METRES_PER_FOOT: f64 = 0.3048;
 const STREETS_NAME: &str = "OpenStreetMap";
+const UNPLACED: &str = "enter the model's coordinate system first";
 
 /// Colour, lower bound and upper bound.
 pub type DepthClass = (egui::Color32, f64, f64);
@@ -135,6 +136,11 @@ impl Default for Map {
             old: Vec::new(),
         }
     }
+}
+
+/// The part of a row's key that its like in another file has too.
+fn like(key: &str) -> &str {
+    key.rsplit('|').next().unwrap_or_default()
 }
 
 /// Which of the project's rasters a geometry names, by its path as HEC-RAS writes it. A project that
@@ -254,7 +260,7 @@ pub fn make(
             let ours = matches!(row.what, None | Some(What::Geometry(_) | What::Results(_)));
             if !ours && !row.dead {
                 row.dead = true;
-                row.problem = Some("enter the model's coordinate system first".into());
+                row.problem = Some(UNPLACED.into());
             }
         }
     }
@@ -423,8 +429,10 @@ impl Map {
             let group = made.main.and_then(|i| tree::parent(&self.rows, i));
             let group = group.map(|i| self.rows[i].key.clone());
             for key in before.iter().chain(&self.main).chain(&group) {
-                if let Some(choice) = self.kept.get_mut(key) {
-                    choice.on = None;
+                for key in [like(key), key] {
+                    if let Some(choice) = self.kept.get_mut(key) {
+                        choice.on = None;
+                    }
                 }
             }
         }
@@ -453,8 +461,7 @@ impl Map {
     fn keep(&self, rows: &mut [Row]) {
         for row in rows {
             // The layer's own choice first, then the one for its like in another file.
-            let like = row.key.rsplit('|').next().unwrap_or_default();
-            for key in [like, &row.key] {
+            for key in [like(&row.key), &row.key] {
                 if let Some(c) = self.kept.get(key) {
                     row.on = c.on.unwrap_or(row.on);
                     row.open = c.open.unwrap_or(row.open);
@@ -466,8 +473,7 @@ impl Map {
 
     fn choose(&mut self, i: usize, set: impl Fn(&mut Choice)) {
         let key = self.rows[i].key.clone();
-        let like = key.rsplit('|').next().unwrap_or_default().to_owned();
-        for key in [like, key] {
+        for key in [like(&key).to_owned(), key] {
             set(self.kept.entry(key).or_default());
         }
     }
@@ -730,6 +736,12 @@ impl Map {
     }
 
     /// Whether anything can be seen on the map.
+    /// Whether a layer can be drawn only once the model's coordinate system is known.
+    pub fn waits_for_a_place(&self) -> bool {
+        let mut problems = self.rows.iter().filter_map(|r| r.problem.as_deref());
+        problems.any(|p| p == UNPLACED)
+    }
+
     pub fn empty(&self) -> bool {
         !self.rows.iter().any(Row::draws)
     }

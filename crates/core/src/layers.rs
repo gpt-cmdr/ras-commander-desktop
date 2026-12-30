@@ -246,7 +246,8 @@ impl Cells {
 fn cell_max_velocity(s: &ReadOnlyHdfSession, area: &str, mesh: &Topology) -> Option<Vec<f64>> {
     let name = "Maximum Face Velocity";
     let faces = s.read_mesh_summary_values(area, name, None, META_BYTES, VALUE_BYTES);
-    // The highest value of every face comes first, then its time.
+    // The value of every face furthest from zero comes first, with the sign of its direction, then
+    // its time. A flow that turned is in it: HEC-RAS writes -5 for a face that had -5 and +1.
     let faces = floats(&faces.ok()?).ok()?;
     let cells = mesh.cell_info.rows().into_iter().map(|cell| {
         let own = (cell[0]..cell[0] + cell[1]).filter_map(|i| mesh.cell_faces.get([i as usize, 0]));

@@ -45,6 +45,11 @@ pub fn turn(first: bool, waiting: &Weak<AtomicUsize>) -> Option<Turn> {
     turn
 }
 
+/// How many wait for a turn before the others.
+pub fn first_in_line() -> usize {
+    LINE.lock().unwrap_or_else(PoisonError::into_inner).first
+}
+
 impl Drop for Turn {
     fn drop(&mut self) {
         LINE.lock().unwrap_or_else(PoisonError::into_inner).going -= 1;
@@ -83,7 +88,7 @@ mod tests {
         let given_up = ask("given up", false);
         std::thread::sleep(Duration::from_millis(50));
         let _first = ask("first", true);
-        while LINE.lock().unwrap().first == 0 {
+        while first_in_line() == 0 {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(went.try_recv().is_err(), "more go than may");

@@ -747,10 +747,7 @@ fn ras_mapper_layers_turn_on_and_off() {
         wait(&mut h, "raster", |a| !a.map.busy());
         let row = &h.state().map.rows[i];
         println!("  ready in {:?}, notes {:?}", start.elapsed(), row.notes);
-        if let Some(why) = &row.problem {
-            println!("  not drawn: {why}");
-            continue;
-        }
+        assert_eq!(row.problem, None, "{name} was not drawn");
         assert!(row.on);
         if let Some(legend::Legend::Classes(classes)) = &row.legend {
             assert!(!classes.is_empty(), "{name}");

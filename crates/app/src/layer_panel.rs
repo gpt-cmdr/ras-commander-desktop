@@ -147,12 +147,13 @@ impl App {
             }
         }
         // The project's terrain can be looked at without a plan.
-        if self.map.shown.is_none() && self.map.empty() {
-            return;
-        }
+        let nothing = self.map.shown.is_none() && self.map.empty();
         // Also after a system was entered, so that a wrong one can be corrected.
-        if !self.map.placed || !self.crs.is_empty() {
+        if self.map.waits_for_a_place() || !nothing && !self.map.placed || !self.crs.is_empty() {
             ui.horizontal(|ui| self.coordinate_system(ui, ctx));
+        }
+        if nothing {
+            return;
         }
         let rect = ui.available_rect_before_wrap();
         self.map.view(ui);
@@ -196,7 +197,10 @@ impl App {
             _ => {}
         }
         if apply {
-            self.load_map(self.map.shown.clone().unwrap_or_default(), ctx);
+            // A file that is being read is the one that will be on the map.
+            let next = self.map_job.as_ref().map(|(path, _)| path);
+            let file = next.or(self.map.shown.as_ref()).cloned();
+            self.load_map(file.unwrap_or_default(), ctx);
         }
     }
 

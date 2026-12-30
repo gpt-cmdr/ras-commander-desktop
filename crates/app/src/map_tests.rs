@@ -322,6 +322,111 @@ fn reloading_keeps_what_was_chosen_for_the_map_and_another_project_does_not() {
 }
 
 #[test]
+fn the_selected_plan_shows_however_its_box_was_left() {
+    let dir = mapped("selected");
+    let mut map = Map::default();
+    map.streets = false;
+    let plans = ["a.p01.hdf", "a.p02.hdf"];
+    show_now(&mut map, &dir, plans[0], [1.0, 2.0, 3.0]);
+    let all = showing(&map).len();
+    assert!(all > 0);
+    let own = |map: &Map| {
+        let mut rows = map.rows.iter();
+        rows.position(|r| r.path.is_some() && r.path == map.shown)
+            .unwrap()
+    };
+    let i = own(&map);
+    map.turn(i, false);
+    assert!(showing(&map).is_empty());
+    // It stays off when the same plan is read again, and not when it is selected again.
+    show_now(&mut map, &dir, plans[0], [1.0, 2.0, 3.0]);
+    assert!(!map.rows[own(&map)].on);
+    for plan in [plans[1], plans[0]] {
+        show_now(&mut map, &dir, plan, [1.0, 2.0, 3.0]);
+        assert!(map.rows[own(&map)].on, "{plan}");
+        assert_eq!(showing(&map).len(), all, "{plan}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_file_is_drawn_with_the_coordinate_system_it_states() {
+    let place = |crs: &str| map::Place {
+        placed: !crs.is_empty(),
+        crs: crs.into(),
+        unit: "ft".into(),
+    };
+    let left = |stated: Option<&str>, place: &map::Place| {
+        let read = Layers {
+            crs: stated.map(String::from),
+            ..results([1.0; 3])
+        };
+        let drawn = shapes::rows(read, &[], &tree::Row::default(), place).unwrap();
+        let extents = drawn.rows.iter().filter(|r| r.draws());
+        extents.map(|r| r.extent.min_x).fold(f64::MAX, f64::min)
+    };
+    let (indiana, texas) = ("EPSG:2965", "EPSG:2278");
+    let here = left(None, &place(indiana));
+    let there = left(None, &place(texas));
+    assert!((here - there).abs() > 10.0, "{here}, {there}");
+    // On the map of a model in Indiana.
+    assert_eq!(left(Some(texas), &place(indiana)), there);
+    assert_eq!(left(Some("nonsense"), &place(indiana)), here);
+    // A drawing without a place has none to give to this file.
+    assert_eq!(left(Some(texas), &place("")), left(None, &place("")));
+}
+
+#[test]
+fn the_coordinate_system_can_be_entered_where_only_a_terrain_waits_for_it() {
+    let _window = one_window();
+    let dir = mapped("terrain-only");
+    std::fs::remove_file(dir.join("a.prj")).unwrap();
+    let project = |plans| Project {
+        path: dir.join("a.prj"),
+        title: "a".into(),
+        units: "US customary",
+        plans,
+        notes: vec![],
+    };
+    let mut app = App::new(Settings {
+        no_street_map: true,
+        ..Settings::default()
+    });
+    let path = dir.join("a.prj");
+    app.opened(
+        &path,
+        Ok((project(vec![]), vec![])),
+        &egui::Context::default(),
+    );
+    let mut h = harness(app);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.run_steps(3);
+    assert!(h.state().map.shown.is_none() && h.state().map.empty());
+    h.get_by_label("Coordinate system");
+    h.state_mut().crs = "EPSG:2965".into();
+    h.run_steps(2);
+    press(&mut h, "Apply");
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.run_steps(3);
+    let map = &h.state().map;
+    assert!(map.placed && !map.rows[map.row("Ground")].dead);
+    // Entered while another file is being read, it is for that one.
+    let other = dir.join("a.p02.hdf");
+    let (_hold, reading) = std::sync::mpsc::channel();
+    h.state_mut().map_job = Some((other.clone(), Job::Working(reading)));
+    let (send, chosen) = std::sync::mpsc::channel();
+    send.send(Some(Ok("EPSG:2278".to_owned()))).unwrap();
+    h.state_mut().projection = Some(Job::Working(chosen));
+    h.state_mut().hold_maps = true;
+    h.run_steps(2);
+    let state = h.state();
+    assert_eq!(state.crs, "EPSG:2278");
+    assert_eq!(state.map_job.as_ref().map(|j| &j.0), Some(&other));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn without_a_projection_file_the_terrains_coordinate_system_is_used() {
     let dir = mapped("projection");
     std::fs::remove_file(dir.join("a.prj")).unwrap();

@@ -154,7 +154,10 @@ fn projected(mut layer: Layer) -> Layer {
 /// A file's layers as rows below `file`, which is the file's own. RAS Mapper has the geometry
 /// that results were computed with below those results.
 pub fn rows(mut read: Layers, parts: &[Part], file: &Row, place: &Place) -> Result<Drawn, String> {
-    let system = place.system()?;
+    // On a map with places on the ground, a file that states its own system is drawn with that.
+    let own = read.crs.take().filter(|_| place.placed);
+    let own = own.and_then(|crs| Crs::parse(&crs).ok());
+    let system = own.map_or_else(|| place.system(), Ok)?;
     if !place.placed && place.unit == "ft" {
         // RustGIS takes a drawing's own coordinates as metres.
         read.scale(METRES_PER_FOOT);
