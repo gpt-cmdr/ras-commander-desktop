@@ -78,7 +78,9 @@ fn all_notes(app: &mut App) {
     // This takes a second row in the smallest window.
     app.engine = Some(Engine::new("fast-unsteady.exe".into()));
     app.about = Some(Job::Ready(Err("It is not there.".into())));
-    let (_, never) = channel();
+    let (sender, never) = channel();
+    // A job without a sender has ended.
+    std::mem::forget(sender);
     app.opening = Some((PathBuf::from("Another project.prj"), Job::Working(never)));
 }
 
