@@ -379,7 +379,11 @@ impl App {
                         state("Matches", good(ui), text)
                     }
                     Some(Verdict::Differs(d, unit)) => {
-                        let word = format!("Differs {:.2} {unit}", d.largest);
+                        let word = {
+                            // As fine as what counts as a match.
+                            let places = if unit == "m" { 3 } else { 2 };
+                            format!("Differs {:.places$} {unit}", d.largest)
+                        };
                         let text =
                             Self::verdict_text(&d, unit) + &comparison_notes() + &caveats(p, r);
                         state(&word, warn(ui), text)

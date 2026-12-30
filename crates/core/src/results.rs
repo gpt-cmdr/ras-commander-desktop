@@ -3,7 +3,6 @@
 use crate::{META_BYTES, VALUE_BYTES};
 use ras_commander_fast_hdf::hdf::mesh_geometry::MeshGeometryField;
 use ras_commander_fast_hdf::hdf::metadata::MetadataValue;
-use ras_commander_fast_hdf::hdf::units::UnitSystemKind;
 use ras_commander_fast_hdf::hdf::{NumericArray, NumericValues, ReadOnlyHdfSession};
 use std::path::Path;
 
@@ -314,15 +313,13 @@ fn other_mesh(
 
 fn length_unit(s: &ReadOnlyHdfSession) -> Result<&'static str, String> {
     let stated = s.unit_system_evidence("/").map_err(|e| e.to_string())?;
-    match stated.kind {
-        Some(UnitSystemKind::UsCustomary) => Ok("ft"),
-        Some(UnitSystemKind::SiMetric) => Ok("m"),
-        _ => {
-            let name = s.path().file_name().unwrap_or_default().to_string_lossy();
-            Err(format!(
-                "{name} doesn't say whether it is in feet or in metres"
-            ))
-        }
+    match stated.value.value().map_or("", |s| s.trim()) {
+        "US Customary" => Ok("ft"),
+        "SI Units" | "SI Metric" => Ok("m"),
+        _ => Err(format!(
+            "{} doesn't say whether it is in feet or in metres",
+            s.path().display()
+        )),
     }
 }
 
@@ -459,7 +456,10 @@ mod tests {
         assert!(named.contains("cross sections"), "{named}");
         assert_eq!(against(b"", b"").unwrap().unit, "ft");
         for (stated, why) in [
-            (b"SI Metric\0\0\0", "one is in feet and the other in metres"),
+            (
+                b"SI Units\0\0\0\0",
+                "one is in feet and the other in metres",
+            ),
             (
                 b"Fathoms\0\0\0\0\0",
                 "doesn't say whether it is in feet or in metres",
@@ -468,8 +468,10 @@ mod tests {
             let units = against(b"US Customary", stated).unwrap_err();
             assert!(units.contains(why), "{units}");
         }
-        let _ = against(b"US Customary", b"SI Metric\0\0\0");
-        assert_eq!(compare(&other, &other).unwrap().unit, "m");
+        for stated in [b"SI Units\0\0\0\0", b"SI Units  \0\0"] {
+            against(b"US Customary", stated).unwrap_err();
+            assert_eq!(compare(&other, &other).unwrap().unit, "m");
+        }
         std::fs::remove_file(&other).unwrap();
     }
 
