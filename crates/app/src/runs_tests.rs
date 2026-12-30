@@ -4,6 +4,7 @@ use super::tests::*;
 use super::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use ras_gui_core::commands::Command;
 use ras_gui_core::layers::Layers;
 use ras_gui_core::mapper::Mapper;
 use ras_gui_core::native::Tools;
@@ -644,4 +645,30 @@ fn what_was_about_the_old_files_is_refreshed_and_permissions_stay() {
     assert_ne!(ran.input, dir.join("M.p03.tmp.hdf"));
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_older_whole_input_is_used_and_said_to_be_older() {
+    let _window = one_window();
+    let (prj, engine) = small_project("older-input");
+    let newest = prj.with_file_name("M.p01.tmp.hdf");
+    let whole = std::fs::read(&newest).unwrap();
+    std::fs::write(prj.with_file_name("M.p01.hdf"), &whole).unwrap();
+    std::fs::write(&newest, &whole[..1000]).unwrap();
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    let state = app.perform(Command::ProjectState, &egui::Context::default());
+    let plan = &state.unwrap().value["plans"][0];
+    let used = plan["input"].as_str().unwrap();
+    assert!(used.ends_with("M.p01.hdf"), "{used}");
+    let why = "M.p01.tmp.hdf is cut off or still being written";
+    assert_eq!(plan["newer_input_not_used_because"], why);
+    assert_eq!(plan["edited_since_input"], json!([]));
+    let mut h = harness(app);
+    choose(&mut h, 0);
+    h.run_steps(5);
+    h.get_by_label(&format!("{why}. The older M.p01.hdf is used instead."));
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }
