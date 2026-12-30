@@ -29,7 +29,7 @@ use ras_gui_core::engine::{
 use ras_gui_core::layers;
 use ras_gui_core::mapper;
 use ras_gui_core::project::{Input, InputKind, PlanRow, Project};
-use ras_gui_core::results::{self, Difference, Summary};
+use ras_gui_core::results::{self, Comparison, Difference, Summary};
 use ras_gui_core::stage::Stage;
 use results_panel::belongs_to;
 use settings::Settings;
@@ -119,7 +119,7 @@ struct Viewed {
     summary: Job<Result<Summary, String>>,
     /// What it is compared with: a name and the file.
     reference: Option<(String, PathBuf)>,
-    comparison: Option<Job<Result<Vec<Difference>, String>>>,
+    comparison: Option<Job<Result<Comparison, String>>>,
 }
 
 pub struct App {
@@ -160,7 +160,7 @@ pub struct App {
     /// Runs that ended since the first of those now going was started.
     finished: usize,
     /// Each run's results against those of HEC-RAS, by the run's file.
-    compared: HashMap<PathBuf, Job<Result<Vec<Difference>, String>>>,
+    compared: HashMap<PathBuf, Job<Result<Comparison, String>>>,
     to_compare: VecDeque<plans::Pair>,
     agent: agent::Agent,
     make: make::Make,
