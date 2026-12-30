@@ -1281,8 +1281,8 @@ fn every_plan_of_a_project_runs_and_is_compared() {
     assert_eq!((app.runs.len(), &app.error), (n, &None));
     for r in &app.runs {
         let verdict = match r.output.as_deref().map(|o| app.verdict(o)) {
-            Some(plans::Verdict::Matches(d)) => format!("matches, {:.5}", d.largest),
-            Some(plans::Verdict::Differs(d)) => format!("differs, {:.5} at {}", d.largest, d.at),
+            Some(plans::Verdict::Matches(d, _)) => format!("matches, {:.5}", d.largest),
+            Some(plans::Verdict::Differs(d, _)) => format!("differs, {:.5} at {}", d.largest, d.at),
             Some(plans::Verdict::Not(why)) => why,
             Some(plans::Verdict::Working | plans::Verdict::None) | None => "no results".into(),
         };

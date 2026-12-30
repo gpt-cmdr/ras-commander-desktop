@@ -327,7 +327,7 @@ impl App {
                         ui.colored_label(warn(ui), format!("Not compared: {e}"));
                     }
                     Some(Ok(comparison)) => {
-                        differences(ui, &comparison.rows, unit);
+                        differences(ui, &comparison.rows, comparison.unit);
                         for note in &comparison.notes {
                             ui.label(note);
                         }
@@ -419,10 +419,9 @@ pub(super) fn differences(ui: &mut Ui, rows: &[Difference], unit: &str) {
                 ui.end_row();
             }
         });
-    ui.small(
-        "Maximum water surface only, in the model's length units. This is a quick check, not an \
-         equivalence test.",
-    );
+    ui.small(format!(
+        "Maximum water surface only, in {unit}. This is a quick check, not an equivalence test."
+    ));
 }
 
 pub(super) fn summary(ui: &mut Ui, s: &Summary, unit: &str) {
