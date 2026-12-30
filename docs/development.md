@@ -1,0 +1,105 @@
+# How a change gets in
+
+The aim is a program that works in the hands of an engineer, not one whose tests are green. So every change is built by one agent, attacked by another one from a different provider, and checked by a computer that knows neither of them. GitHub lets a change into `main` only when all three agree.
+
+The method is taken from the [FloodProofs knowledge factory](https://floodproofs.com): the tests are fixed before the work starts, the reviewer never belongs to the builder's family, a result counts only when somebody else has reproduced it, and what was not checked is written down.
+
+## Who does what
+
+| Role | Does | Never |
+|---|---|---|
+| **Owner** | Decides what the program is. Sees a picture and the numbers after each step | |
+| **Coordinator** | Cuts the work into changes, writes the brief, chooses the builder and the reviewers, records the review, merges, sends the pictures | Reviews its own code, or softens a finding |
+| **Builder** | Makes one change with its tests and opens the pull request | Merges, or widens the change |
+| **Reviewer** | Tries to break the change, in a fresh context | Sees the builder's reasoning, or fixes the code |
+
+The families are the companies that made the models: `anthropic`, `openai`, `google`, `meta`, `xai`, `deepseek` and so on. The same model reached through another subscription is still the same family.
+
+## From brief to merge
+
+1. **Brief.** What is wrong or missing, what must be true afterwards, and how each of these will be tested, including one way it could look right and be wrong. The coordinator writes it before anybody builds. If it can't be tested, it isn't ready. The builder may show that a rule is wrong, but doesn't quietly change it.
+2. **Failing test first.** The builder writes the test, sees it fail for the reason in the brief, and keeps that output. Then the change. Then the same test passes.
+3. **Pull request.** One change each. It says what was wrong, what changed, what was checked with numbers, and what was **not** checked. As soon as it has a number, the builder adds `changelog.d/<number>.md`: a sentence or two for the person using the program, or "No change for users". The checks start on their own. **review by another provider** stays red until the review is recorded.
+4. **Review.** See below. The coordinator sends findings to the builder; the same reviewer looks again.
+5. **Real models.** The coordinator tries a change to reading, running, comparing or drawing with real HEC-RAS files, on a computer that has HEC-RAS. Only counts and differences go into the pull request, never a model's name.
+6. **Merge**, by the coordinator, when **ready to merge** is green and nobody else's change is being merged. `main` is then built again; if that fails, repairing it comes before everything else.
+7. **Tell the owner**, after each step of the plan: what is new, a picture of it, the numbers, and the list of what was not checked.
+
+Changes that touch the same files are made one after another. Others can be made at the same time, each in its own checkout.
+
+## The review
+
+The reviewer gets the pull request number, the brief with its tests, [the rules](rules.md) and [the hard cases](hard-cases.md). It does **not** get the builder's messages. It works in its own checkout and:
+
+- reads **every** changed file, and the code that calls it;
+- runs the tests itself, and checks that the new test fails on the code from before;
+- works out at least one result by its own route, for example by reading a file with h5py;
+- goes through the hard cases and says for each **holds**, **fails** or **doesn't apply**; at least one that applies is really tried, plus one attack of its own;
+- looks at the pictures if a person will see the change;
+- compares what the pull request says with what is true.
+
+| Severity | Meaning | What happens |
+|---|---|---|
+| **Blocker** | Wrong number, lost or changed data, something private made public, a run nobody agreed to, a test that can't fail, a changed file nobody reviewed | Fixed before merging |
+| **Major** | Wrong or missing in a case that will happen; words that will mislead an engineer | Fixed before merging |
+| **Minor** | Everything else | Fixed, or an issue with a link |
+
+A finding needs a place in the code and a way to see it happen. A reviewer that finds nothing says what it tried.
+
+**More than one reviewer.** A change that can alter a model's files, a number, a verdict or what an agent may do gets several, blind to each other, each looking for one kind of failure:
+
+| Lane | Looks for |
+|---|---|
+| Data | Can a model's file be changed, lost or left half written? What about a crash, a full disk, a colleague at the same time? |
+| Numbers | Is each number the right one: element, unit, time, sign, missing values? Can two different things look equal? |
+| Words and first use | Would an engineer who has never seen this understand it and draw the right conclusion? |
+| Agents and consent | Can something start, leave the computer or be approved without the person's yes? |
+| Size and speed | A million cells, a hundred plans, ten thousand runs: does the window still answer? |
+
+**Three rounds at most.** If a blocker or major is still open then, the change is not patched a fourth time. It is cut smaller, or the owner decides, with one page on what is known, what is open and what was not checked.
+
+## The receipt
+
+The coordinator records the review in `reviews/<pull request>.json`, as the last commit:
+
+```json
+{
+  "schema": 1,
+  "pull_request": 14,
+  "reviewed_commit": "the full SHA the reviewers accepted",
+  "builder": { "family": "openai", "model": "gpt-…" },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "google",
+      "model": "gemini-…",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": ["cargo test -p ras-gui-core: 61 passed", "the new test on main: fails as described"],
+      "tried_to_break": ["a group that exists but can't be read: still an error"]
+    }
+  ],
+  "rounds": 2,
+  "findings": [
+    { "lane": "whole change", "severity": "major", "summary": "…", "at": "crates/core/src/results.rs:117", "outcome": "fixed" }
+  ],
+  "files_reviewed": ["changelog.d/14.md", "crates/core/src/results.rs"],
+  "not_checked": "Results of HEC-RAS 6.0 to 6.2"
+}
+```
+
+`outcome` is `fixed`, `withdrawn` (with `why`) or, for a minor one, `later` (with `why` and the issue). Every finding is listed, also the ones that turned out wrong.
+
+The receipt is the last thing added before the merge. `scripts/checks.py review` refuses a change without one, with a reviewer of the builder's family, with an open blocker or major, with a file nobody read, or with **any** difference to the reviewed commit other than this receipt. So the changelog entry comes before the review, and merging `main` into the branch needs another look; do that only when GitHub reports a conflict.
+
+The coordinator writes the receipt, so it is a record and not a proof. What it says can be repeated from the commit it names. The checks guard against mistakes, not against somebody who may write here and wants to get around them.
+
+## What the checks run
+
+On GitHub's own Windows and Linux computers, which are free for a public repository: the rules above, formatting, clippy with warnings as errors, the tests of `core` on both systems, the window tests on Windows without a graphics card, and a release build that has to open its window. Each pull request keeps the **pictures** and the **program** for 30 days.
+
+What GitHub can't do runs on a computer that has it, and the pull request says so: real HEC-RAS, the graphics card solvers, large models.
+
+## Done
+
+A change is done when it is merged, `main` was built again, and the program from that build has been started and used with a real project.

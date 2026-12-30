@@ -1,0 +1,215 @@
+# Every change has to pass "ready to merge", which only a pull request can get. It runs on GitHub's
+# own computers, clean Windows and Linux PCs without HEC-RAS: a good stand-in for somebody who has
+# just downloaded this. `main` is built again after each merge.
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  rules:
+    name: rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      # The change itself, not GitHub's trial merge with main.
+      - &change
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A commit that only adds the review does not build everything again, when the same code was
+      # built with the same main and passed. The last job but one leaves a mark that names both.
+      - name: What has to run
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          build=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            mark="built-$(python3 scripts/checks.py last-code)-$(git rev-parse origin/main)"
+            marks=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$mark" --jq '[.artifacts[] | select(.expired | not)] | length')
+            [ "$marks" -gt 0 ] && build=false
+          fi
+          echo "build=$build" | tee -a "$GITHUB_OUTPUT"
+
+      - name: The rules can fail
+        run: python3 -m unittest discover -s scripts
+
+      - name: Nothing private
+        env:
+          PR_TEXT: ${{ github.event.pull_request.title }} ${{ github.event.pull_request.body }}
+        run: python3 scripts/checks.py public
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Changelog
+        if: github.event_name == 'pull_request'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 scripts/checks.py changelog
+
+  review:
+    name: review by another provider
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *change
+      - env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 scripts/checks.py review
+
+  core:
+    name: core (${{ matrix.os }})
+    needs: rules
+    if: always() && needs.rules.outputs.build != 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - run: cargo clippy --locked -p ras-gui-core --all-targets -- -D warnings
+      - run: cargo test --locked -p ras-gui-core
+
+  window:
+    name: window (Windows, no graphics card)
+    needs: rules
+    if: always() && needs.rules.outputs.build != 'false'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      RAS_GUI_TEST_PICTURES: ${{ github.workspace }}\pictures
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - run: cargo clippy --locked -p ras-commander-fast-gui --all-targets -- -D warnings
+      - run: mkdir pictures
+      # The window tests run plans with this stand-in for the engine.
+      - run: cargo build --locked -p ras-gui-core --example fake_engine
+      - run: cargo test --locked -p ras-commander-fast-gui
+      # What the window looks like with this change, for whoever reviews it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pictures
+          path: pictures
+          retention-days: 30
+
+  program:
+    name: program (Windows, starts on a clean PC)
+    needs: rules
+    if: always() && needs.rules.outputs.build != 'false'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - run: cargo build --locked --release -p ras-commander-fast-gui
+      - name: It opens a window and keeps it open
+        shell: pwsh
+        run: |
+          $program = Start-Process target\release\ras-commander-fast-gui.exe -PassThru
+          $title = ''
+          foreach ($second in 1..60) {
+            Start-Sleep 1
+            $program.Refresh()
+            if ($program.HasExited) { throw "it ended after $second s with code $($program.ExitCode)" }
+            if ($program.MainWindowTitle) { $title = $program.MainWindowTitle; break }
+          }
+          if (-not $title) { throw 'no window within a minute' }
+          Start-Sleep 5
+          $program.Refresh()
+          if ($program.HasExited) { throw "it closed again with code $($program.ExitCode)" }
+          "'$title' was there after $second s"
+          Stop-Process $program
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program-without-engines
+          path: target/release/ras-commander-fast-gui.exe
+          retention-days: 30
+
+  built:
+    name: builds and tests
+    needs: [rules, core, window, program]
+    if: always() && needs.rules.outputs.build != 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          CORE: ${{ needs.core.result }}
+          WINDOW: ${{ needs.window.result }}
+          PROGRAM: ${{ needs.program.result }}
+        run: |
+          echo "core: $CORE, window: $WINDOW, program: $PROGRAM"
+          [ "$CORE" = success ] && [ "$WINDOW" = success ] && [ "$PROGRAM" = success ]
+      # GitHub built a trial merge. Its parents are main and the change.
+      - name: Leave a mark
+        id: mark
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          parents=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '[.parents[].sha] | "\(.[1])-\(.[0])"')
+          echo "name=built-$parents" | tee mark.txt >> "$GITHUB_OUTPUT"
+      - if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.mark.outputs.name }}
+          path: mark.txt
+          overwrite: true
+
+  # The one check GitHub asks for before a merge. Other events get another name, so that none of them
+  # can stand in for a reviewed pull request.
+  ready:
+    name: ${{ github.event_name == 'pull_request' && 'ready to merge' || 'main works' }}
+    needs: [rules, review, built]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RULES: ${{ needs.rules.result }}
+          REVIEW: ${{ needs.review.result }}
+          BUILD: ${{ needs.rules.outputs.build }}
+          BUILT: ${{ needs.built.result }}
+        run: |
+          echo "event: $GITHUB_EVENT_NAME, rules: $RULES, review: $REVIEW, build needed: $BUILD, built: $BUILT"
+          [ "$RULES" = success ] || exit 1
+          [ "$REVIEW" = success ] || [ "$GITHUB_EVENT_NAME" != pull_request ] || exit 1
+          [ "$BUILT" = success ] || { [ "$BUILD" = false ] && [ "$BUILT" = skipped ]; }
