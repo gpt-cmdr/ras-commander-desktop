@@ -442,9 +442,34 @@ class Repository(unittest.TestCase):
         checks.git("merge", "-q", "--no-ff", "--no-edit", "change")
         self.assertEqual(checks.code(), built, "main after the merge")
 
+    def test_what_was_built_is_the_change_put_together_with_main(self):
+        self.main_goes_on(name="b.rs")
+        checks.git("switch", "-q", "--detach", "change")
+        checks.git("merge", "-q", "--no-edit", "main")
+        trial = checks.git("rev-parse", "HEAD").strip()
+        checks.git("switch", "-q", "change")
+        self.assertNotEqual(checks.code(trial), checks.code())
+        checks.git("merge", "-q", "--no-edit", "main")
+        self.assertEqual(checks.code(trial), checks.code())
+
+    def test_a_text_windows_cannot_store_is_built_there(self):
+        """The checkout on Windows fails with these names. Linux can put them into a repository."""
+        content = checks.git("rev-parse", "HEAD:crates/a/src/lib.rs").strip()
+
+        def with_text(folder, name):
+            tree = checks.git("mktree", "-z", stdin=f"100644 blob {content}\t{name}\0".encode()).strip()
+            whole = checks.git("ls-tree", "-z", "HEAD", text=False) + f"040000 tree {tree}\t{folder}\0".encode()
+            return checks.code(checks.git("mktree", "-z", stdin=whole).strip())
+
+        self.assertEqual(with_text("docs", "a-b_1.md"), checks.code())
+        for name in ["CON.md", "aux.json", "Lpt1.md", 'a"b.md', "a\nb.md", "a:b.md", "a .", "a.md ", "a.md\n"]:
+            self.assertNotEqual(with_text("docs", name), checks.code(), name)
+        self.assertNotEqual(with_text("Docs", "a.md"), checks.code())
+
     def test_whatever_a_build_can_see_is_built_again(self):
         seen = {checks.code()}
-        for name in ["a.rs", "crates/a/docs/a.md", "docs.rs", "skills/a/SKILL.md", ".github/a.yml", "scripts/a.py"]:
+        names = ["a.rs", "crates/a/docs/a.md", "docs.rs", "skills/a/SKILL.md", ".github/a.yml", "scripts/a.py"]
+        for name in [*names, "docs/a.rs", "docs/a/b.md"]:
             self.commit(name, "x")
             self.assertNotIn(checks.code(), seen, name)
             seen.add(checks.code())

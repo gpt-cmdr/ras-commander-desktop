@@ -100,7 +100,7 @@ The coordinator writes the receipt, so it is a record and not a proof. What it s
 
 ## What the checks run
 
-On GitHub's own Windows and Linux computers, which are free for a public repository: the rules above, formatting, clippy with warnings as errors, the tests of `core` on both systems, the window tests on Windows without a graphics card, and a release build that has to open its window. Each pull request keeps the **pictures** and the **program** for 30 days. The same contents are built only once in 30 days, whatever commits led there, and `docs`, `changelog.d` and `reviews` don't count as contents. So a receipt, a text or a `main` that was tried with this change before has nothing to wait for. `main` itself and **Re-run all jobs** always build.
+On GitHub's own Windows and Linux computers, which are free for a public repository: the rules above, formatting, clippy with warnings as errors, the tests of `core` on both systems, the window tests on Windows without a graphics card, and a release build that has to open its window. Each pull request keeps the **pictures** and the **program** for 30 days. The same contents are built only once in 30 days, whatever commits led there, and the texts in `docs`, `changelog.d` and `reviews` don't count as contents. So a receipt, a text or a `main` that was tried with this change before has nothing to wait for. `main` itself and **Re-run all jobs** always build.
 
 `main` is protected: only a pull request with a green **ready to merge** that contains the newest `main` gets in.
 

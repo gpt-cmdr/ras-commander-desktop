@@ -47,7 +47,9 @@ jobs:
         run: |
           build=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
-            code=$(python3 scripts/checks.py code)
+            # What would be built is GitHub's trial merge, which differs while main is ahead.
+            git fetch -q origin "$GITHUB_SHA"
+            code=$(python3 scripts/checks.py code "$GITHUB_SHA")
             mark="built-$code"
             marks=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$mark" --jq '[.artifacts[] | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)] | length')
             echo "$mark: $marks"
@@ -195,7 +197,7 @@ jobs:
         run: |
           echo "core: $CORE, lint: $LINT, window: $WINDOW, program: $PROGRAM"
           [ "$CORE" = success ] && [ "$LINT" = success ] && [ "$WINDOW" = success ] && [ "$PROGRAM" = success ]
-      # What was built: for a pull request GitHub's trial merge with main, not the change itself.
+      # The same commit the builds had: for a pull request GitHub's trial merge with main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

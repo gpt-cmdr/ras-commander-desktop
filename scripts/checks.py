@@ -1,4 +1,4 @@
-"""The checks that need no Rust. `python scripts/checks.py public|changelog|review|code`
+"""The checks that need no Rust. `python scripts/checks.py public|changelog|review|code [commit]`
 
 public      nothing private and no model data is in the repository, in any commit of a change or in
             the title, text and branch name of its pull request
@@ -58,8 +58,9 @@ SEVERITIES = {"blocker", "major", "minor"}
 OUTCOMES = {"fixed", "withdrawn", "later"}
 MOST_ROUNDS = 3
 
-# Folders no build and no Rust test looks at.
-TEXTS = (b"changelog.d/", b"docs/", b"reviews/")
+# Texts for people, which no build and no Rust test looks at. A name Windows can't store is not among
+# them: only a build finds out.
+TEXTS = re.compile(rb"(changelog\.d|docs|reviews)/(?!(?i:con|prn|aux|nul|com\d|lpt\d)\.)[\w-]+\.(md|json)")
 
 
 def git(*args, stdin=None, text=True):
@@ -351,18 +352,18 @@ def check_review():
     return problems
 
 
-def code():
+def code(commit="HEAD"):
     """A fingerprint of everything the builds and tests look at, whatever commits led there."""
-    files = git("ls-tree", "-r", "-z", "--full-tree", "HEAD", text=False).split(b"\0")
-    seen = [f for f in files if not f.partition(b"\t")[2].startswith(TEXTS)]
+    files = git("ls-tree", "-r", "-z", "--full-tree", commit, text=False).split(b"\0")
+    seen = [f for f in files if not TEXTS.fullmatch(f.partition(b"\t")[2])]
     return hashlib.sha256(b"\0".join(seen)).hexdigest()
 
 
 def main():
-    what = sys.argv[1] if len(sys.argv) == 2 else ""
-    if what == "code":
-        print(code())
+    if sys.argv[1:2] == ["code"]:
+        print(code(*sys.argv[2:]))
         return
+    what = sys.argv[1] if len(sys.argv) == 2 else ""
     checks = {"public": check_public, "changelog": check_changelog, "review": check_review}
     if what not in checks:
         sys.exit(__doc__)
