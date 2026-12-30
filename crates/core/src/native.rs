@@ -657,9 +657,12 @@ fn with_messages(error: &str, copy: &Path, plan: &Path) -> String {
     }
 }
 
-/// The plan's `.b##` and `.x##` in a folder.
+/// The plan's `.b##` and `.x##` in a folder. The folder's own copy of the plan says which geometry
+/// they belong to: the project's may have been changed or deleted while HEC-RAS was running.
 fn companions(folder: &Path, plan: &Path) -> Result<Companions, String> {
-    let geometry = geometry_number(plan).ok_or("the plan names no geometry")?;
+    let its_own = folder.join(plan.file_name().unwrap_or_default());
+    let geometry = geometry_number(if its_own.is_file() { &its_own } else { plan })
+        .ok_or("the plan names no geometry")?;
     let file = |extension: String| {
         let name = plan.with_extension(extension);
         folder.join(name.file_name().unwrap_or_default())
@@ -722,10 +725,10 @@ fn keep(
 
 /// `04` from the plan's `Geom File=g04`.
 fn geometry_number(plan: &Path) -> Option<String> {
-    let bytes = std::fs::read(plan).ok()?;
+    let bytes = outside::whole_lines(std::fs::read(plan).ok()?);
     let text = String::from_utf8_lossy(&bytes);
-    let mut lines = text.lines();
-    let name = lines.find_map(|l| l.strip_prefix("Geom File="))?;
+    let mut lines = text.lines().filter_map(|l| l.split_once('='));
+    let (_, name) = lines.find(|(key, _)| key.trim().eq_ignore_ascii_case("geom file"))?;
     let number = name.trim().strip_prefix(['g', 'G'])?;
     Some(number.to_owned())
 }
