@@ -483,6 +483,10 @@ fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
     std::fs::remove_file(runs[1].output.as_ref().unwrap()).unwrap();
     let record = runs[2].folder.join("run.json");
     let later = std::fs::read_to_string(&record).unwrap();
+    // The files are those of p05, whatever the record says.
+    std::fs::write(&record, later.replace("\"p05\"", "\"p04\"")).unwrap();
+    let wrong = Project::open(&folder.join("M.prj")).unwrap().hec_ras_runs;
+    assert_eq!(wrong.iter().filter(|r| r.plan == "p05").count(), 1);
     let mut again = Vec::new();
     for text in ["{", &later.replace("-run/v1", "-run/v2")] {
         assert_ne!(text, later);
@@ -580,11 +584,19 @@ fn a_run_of_hec_ras_that_was_stopped_or_broke_down_stays_in_the_list() {
     assert_eq!(run.status(), Status::Failed);
     assert!(run.why().unwrap().contains("out of memory"), "{run:?}");
 
-    // Between two plans: the first one has its results, and the second one never ran.
-    let (end, _, runs) = computed("broke-down-between", &["p04", "p10"], false);
-    assert!(end.unwrap_err().contains("out of memory"));
-    let [run] = &runs[..] else { panic!("{runs:?}") };
-    assert_eq!((run.plan.as_str(), run.why()), ("p04", None));
+    // Before it began with a plan: that one was asked for and has no results. The one before has them.
+    for plans in [&["p10"][..], &["p04", "p10", "p11"]] {
+        let (end, _, runs) = computed("broke-down-before", plans, false);
+        assert!(end.unwrap_err().contains("out of memory"));
+        let of = |plan: &str| runs.iter().filter(|r| r.plan == plan).collect::<Vec<_>>();
+        let [run] = &of("p10")[..] else {
+            panic!("{runs:?}")
+        };
+        assert_eq!(run.status(), Status::Failed);
+        assert!(run.why().unwrap().contains("out of memory"), "{run:?}");
+        assert_eq!(runs.len(), plans.len().min(2), "{runs:?}");
+        assert!(of("p04").iter().all(|r| r.why().is_none()));
+    }
 }
 
 #[test]

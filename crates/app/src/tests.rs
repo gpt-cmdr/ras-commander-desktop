@@ -1627,7 +1627,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     assert_eq!(after, before, "the project's own files stay as they are");
     assert!(!copies());
     h.run_steps(3);
-    h.get_by_label_contains("While it made them, HEC-RAS showed this");
+    h.get_by_label_contains("While HEC-RAS made the plan's files, it showed this");
     h.get_by_label_contains("RAS: Warning in p04");
     press(&mut h, "Run plan");
     wait(&mut h, "run", |a| !a.busy());
@@ -1712,6 +1712,20 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     let plans = &app.project.as_ref().unwrap().plans;
     assert!(matches!(plans[3].input, Input::Ready { .. }));
     assert!(matches!(plans[5].input, Input::Missing { .. }));
+
+    // Files can be there although something went wrong, so the project is read again even then.
+    wait(&mut h, "news", |a| a.make.refresh.is_none() && !a.make.more);
+    let plan = dir.join("M.p05");
+    let text = std::fs::read_to_string(&plan).unwrap();
+    std::fs::write(&plan, text.replace("Plan Title=", "Plan Title=Renamed ")).unwrap();
+    h.state_mut().select(4, &ctx);
+    h.run_steps(3);
+    h.get_all_by_label("Create them").next().unwrap().click();
+    wait(&mut h, "news of a plan that failed", |a| {
+        let plans = &a.project.as_ref().unwrap().plans;
+        plans[4].title.starts_with("Renamed ")
+    });
+    assert!(h.state().make.failed.contains_key("p05"));
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -1831,6 +1845,30 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     assert_eq!(h.query_all_by_label_contains(old).count(), 2);
     h.get_by_label_contains(&format!("{reference}: {old}"));
     picture(&mut h, "two old HEC-RAS runs");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_run_of_hec_ras_that_was_stopped_is_in_the_list_at_once() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("stopped-run");
+    let mut h = harness(app);
+    h.state_mut().hec_ras = true;
+    // The one that never ends.
+    h.state_mut().select(5, &egui::Context::default());
+    h.run_steps(3);
+    press(&mut h, "Run plan");
+    wait(&mut h, "HEC-RAS", |a| {
+        a.make.now().is_some_and(|now| now.contains("nothing"))
+    });
+    h.run_steps(3);
+    h.get_all_by_label("Stop HEC-RAS").next().unwrap().click();
+    wait(&mut h, "the stopped run", |a| {
+        !a.project.as_ref().unwrap().hec_ras_runs.is_empty()
+    });
+    let run = &h.state().project.as_ref().unwrap().hec_ras_runs[0];
+    assert_eq!((run.plan.as_str(), run.why()), ("p06", Some("stopped")));
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }

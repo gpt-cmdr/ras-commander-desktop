@@ -150,6 +150,8 @@ impl NativeRun {
             run.messages = extras::messages(results);
             run.not_kept = extras::not_kept(results);
         }
+        // What the files are named after counts, whatever the record says.
+        run.plan = plan_number(Path::new(plan));
         run.output = output;
         run.folder = folder;
         Some(run)

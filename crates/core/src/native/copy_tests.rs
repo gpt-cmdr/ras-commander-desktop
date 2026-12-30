@@ -712,6 +712,54 @@ fn a_file_in_use_does_not_cost_the_results() {
     }
 }
 
+/// A run whose results could not be moved out of the copy must not stand in the list as a good one.
+#[cfg(windows)]
+#[test]
+fn results_that_cannot_be_kept_are_no_good_run() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let (model, order, mut extras) = started("ras-gui-not-moved", "dss");
+    let copy = model.dir.0.join("copy");
+    computed(&copy);
+    extras.run = Some(Going::new(&order.plans[0], "6.6", 0));
+    let mut held = fs::OpenOptions::new();
+    let held = held.read(true).share_mode(0).open(copy.join("M.x04"));
+    let kept = keep(&copy, &order.plans[0], &order, Some((&mut extras, true)));
+    assert!(kept.unwrap_err().contains("could not keep the files"));
+    assert_eq!(runs(&order.runs_dir, &order.project), []);
+    drop(held.unwrap());
+    computed(&copy);
+    keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
+    let listed = runs(&order.runs_dir, &order.project);
+    let [run] = &listed[..] else {
+        panic!("{listed:?}")
+    };
+    assert_eq!((run.hec_ras.as_str(), run.why()), ("6.6", None));
+}
+
+/// Both notes are tried: one that can't be written does not take the other with it.
+#[cfg(windows)]
+#[test]
+fn a_note_that_cannot_be_written_does_not_take_the_messages_with_it() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let (model, _, mut extras) = started("ras-gui-no-note", "..\\Shared\\Out.dss");
+    let copy = model.dir.0.join("copy");
+    computed(&copy);
+    let out = copy.join("outside-1").join("Out.dss");
+    fs::write(&out, "output").unwrap();
+    let mut held = fs::OpenOptions::new();
+    let _held = held.read(true).share_mode(0).open(&out).unwrap();
+    extras.messages = vec!["RAS: x".into()];
+    let to = model.dir.0.join("to");
+    fs::create_dir_all(to.join("not kept.txt")).unwrap();
+    extras.keep(&to, true).unwrap_err();
+    assert_eq!(
+        extras::messages(&to.join("M.p02.hdf")).as_deref(),
+        Some("RAS: x")
+    );
+}
+
 /// The user can go on working in the project while HEC-RAS computes its copy.
 #[test]
 fn a_plan_that_was_changed_or_deleted_meanwhile_does_not_cost_its_results() {

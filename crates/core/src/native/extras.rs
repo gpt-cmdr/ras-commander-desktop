@@ -140,13 +140,12 @@ impl Extras {
             }
         }
         self.known = now;
-        if let Some(run) = &self.run {
-            run.note(to, None);
-        }
-        if !lost.is_empty() {
-            fs::write(to.join(NOT_KEPT), lost)?;
-        }
-        self.keep_messages(to)
+        let noted = match lost.as_str() {
+            "" => Ok(()),
+            lost => fs::write(to.join(NOT_KEPT), lost),
+        };
+        self.keep_messages(to)?;
+        noted
     }
 
     pub fn keep_messages(&self, to: &Path) -> Result<()> {
