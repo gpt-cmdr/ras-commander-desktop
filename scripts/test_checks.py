@@ -203,7 +203,7 @@ class Repository(unittest.TestCase):
         inside = chdir(folder.name)
         inside.__enter__()
         self.addCleanup(inside.__exit__, None, None, None)
-        env = {"BASE": "main", "PR_NUMBER": "7", "PRIVATE_WORDS_FILE": ""}
+        env = {"BASE": "main", "PR_NUMBER": "7", "PRIVATE_WORDS_FILE": "", "GITHUB_EVENT_PATH": ""}
         env |= {f"GIT_{who}_{what}": "x" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
         env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
         changed = mock.patch.dict(os.environ, env)
@@ -310,27 +310,73 @@ class Repository(unittest.TestCase):
         self.commit(name, "\n".join(lines))
         checks.git("switch", "-q", "change")
 
-    def test_main_merged_in_needs_another_look(self):
+    def test_main_merged_in_by_git_alone_needs_no_other_look_but_a_build(self):
         self.receipt()
-        self.main_goes_on()
-        checks.git("merge", "-q", "--no-edit", "main")
+        for line in (0, 15):
+            self.main_goes_on(line=line)
+            checks.git("merge", "-q", "--no-edit", "main")
+            self.assertEqual(checks.check_review(), [])
         merge = checks.git("rev-parse", "HEAD").strip()
-        self.assertEqual(self.later(), ["changed after the review: crates/a/src/lib.rs"])
         self.assertEqual(checks.last_code(), merge, "a merge is code nobody has built yet")
         self.receipt(rounds=2)
-        self.assertEqual(self.later(), ["changed after the review: crates/a/src/lib.rs"])
+        self.assertEqual(checks.check_review(), [])
+        self.assertEqual(checks.last_code(), merge)
+
+    def test_a_conflict_needs_another_look_whatever_came_of_it(self):
+        """Git leaves some conflicts without marks: of binary files, and of files one side removed."""
+
+        def both_change(name, ours, theirs):
+            self.setUp()
+            checks.git("switch", "-q", "main")
+            Path(name).write_bytes(b"\0 first")
+            self.commit("x.txt", "x")
+            checks.git("switch", "-q", "change")
+            checks.git("merge", "-q", "--no-edit", "main")
+            for branch, data in (("main", theirs), ("change", ours)):
+                checks.git("switch", "-q", branch)
+                Path(name).unlink() if data is None else Path(name).write_bytes(data)
+                checks.git("add", "-A")
+                checks.git("commit", "-q", "-m", "x")
+            self.reviewed = checks.git("rev-parse", "HEAD").strip()
+            self.receipt(files_reviewed=["crates/a/src/lib.rs", name])
+            self.assertEqual(checks.check_review(), [])
+
+        for ours, theirs in ((b"\0 ours", b"\0 theirs"), (b"\0 ours", None)):
+            with self.subTest(theirs=theirs):
+                both_change("a.bin", ours, theirs)
+                merge = subprocess.run(["git", "merge", "main"], capture_output=True)
+                self.assertEqual(merge.returncode, 1, "this has to be a conflict")
+                Path("a.bin").write_bytes(ours)
+                checks.git("add", "-A")
+                checks.git("commit", "-q", "-m", "x")
+                self.assertEqual(len(self.later()), 1)
+
+    def test_something_added_to_a_clean_merge_needs_another_look(self):
+        self.receipt()
+        self.main_goes_on()
+        checks.git("merge", "-q", "--no-commit", "--no-ff", "main")
+        self.commit("extra.rs", "x")
+        self.assertIn("extra.rs", self.later()[0])
+
+    def test_a_branch_that_is_not_main_needs_another_look(self):
+        self.receipt()
+        checks.git("switch", "-q", "-c", "other", "main")
+        self.commit("other.rs", "x")
+        checks.git("switch", "-q", "change")
+        checks.git("merge", "-q", "--no-edit", "other")
+        self.assertEqual(self.later(), ["changed after the review: other.rs"])
 
     def test_a_merge_that_keeps_the_reviewed_files_needs_another_look(self):
         self.receipt()
         self.main_goes_on(line=30)
         checks.git("merge", "-q", "--no-edit", "main", "-s", "ours")
-        self.assertEqual(self.later(), ["changed after the review: commits that cancel each other out"])
+        self.assertEqual(self.later(), ["changed after the review: there are newer commits"])
 
     def test_an_empty_commit_asks_for_another_build(self):
         self.receipt()
         checks.git("commit", "-q", "--allow-empty", "-m", "again")
         self.assertEqual(checks.last_code(), checks.git("rev-parse", "HEAD").strip())
-        self.assertEqual(self.later(), ["changed after the review: commits that cancel each other out"])
+        self.assertEqual(self.later(), ["changed after the review: there are newer commits"])
 
     def test_a_commit_beside_the_line_of_the_change_is_no_review_of_it(self):
         checks.git("switch", "-q", "-c", "side")
@@ -345,7 +391,7 @@ class Repository(unittest.TestCase):
         self.receipt()
         self.commit("x.rs", "x")
         checks.git("revert", "--no-edit", "HEAD")
-        self.assertEqual(self.later(), ["changed after the review: commits that cancel each other out"])
+        self.assertEqual(self.later(), ["changed after the review: there are newer commits"])
 
     def test_a_commit_from_elsewhere_is_no_review_of_this_change(self):
         first = checks.git("rev-parse", "main").strip()
@@ -358,9 +404,21 @@ class Repository(unittest.TestCase):
         self.commit("changelog.d/7.md", "Results of HEC-RAS 5 are compared.")
         self.assertEqual(checks.check_changelog(), [])
 
-    def test_private_text_is_found_in_files_and_messages(self):
+    def test_private_text_is_found_in_files_messages_and_the_pull_request(self):
         self.assertEqual(checks.check_public(), [])
         private = "C:/" + "Users/janet/model"
+        for change in (
+            {"title": private, "body": None, "head": {"ref": "a"}},
+            {"title": "a", "body": private, "head": {"ref": "a"}},
+            {"title": "a", "body": "", "head": {"ref": "janet" + "@firm.com"}},
+        ):
+            event = Path(".git/event.json")
+            event.write_text(json.dumps({"pull_request": change}), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"GITHUB_EVENT_PATH": str(event)}):
+                self.assertIn("the pull request", checks.check_public()[0])
+        event.write_text('{"ref": "refs/heads/main"}', encoding="utf-8")
+        with mock.patch.dict(os.environ, {"GITHUB_EVENT_PATH": str(event)}):
+            self.assertEqual(checks.check_public(), [])
         self.commit("note.md", "x", message=private)
         self.assertIn("a commit message", checks.check_public()[0])
         self.commit("note.md", "first\n" + private)

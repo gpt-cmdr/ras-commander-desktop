@@ -1,6 +1,7 @@
 """The checks that need no Rust. `python scripts/checks.py public|changelog|review|last-code`
 
-public      nothing private and no model data is in the repository or in any commit of a change
+public      nothing private and no model data is in the repository, in any commit of a change or in
+            the title, text and branch name of its pull request
 changelog   a change to the program says what it means for the people who use it
 review      an agent of another provider has accepted exactly the code that is about to be merged
 last-code   prints the newest commit that is more than this change's review receipt
@@ -62,8 +63,12 @@ def git(*args, stdin=None, text=True):
     return out.decode("utf-8", "replace") if text else out
 
 
+def main_branch():
+    return os.environ.get("BASE") or "origin/main"
+
+
 def base():
-    return git("merge-base", os.environ.get("BASE") or "origin/main", "HEAD").strip()
+    return git("merge-base", main_branch(), "HEAD").strip()
 
 
 def pr_number():
@@ -187,14 +192,26 @@ def commit_problems(first, words):
     return out
 
 
+def pull_request_text():
+    """What people wrote on GitHub. It comes from GitHub's own file: a variable would show in the log."""
+    path = os.environ.get("GITHUB_EVENT_PATH")
+    event = json.loads(Path(path).read_text(encoding="utf-8")) if path else {}
+    about = event.get("pull_request") or {"title": "", "body": "", "head": {"ref": ""}}
+    return "\n".join([about["title"], about["body"] or "", about["head"]["ref"]])
+
+
 def check_public():
     words, first, problems = private_words(), base(), []
     for name in git("ls-files", "--cached", "--others", "--exclude-standard", "-z").split("\0"):
         if name and Path(name).is_file():
             problems += file_problems(name, Path(name).read_bytes(), words)
     problems += [f"in a commit: {p}" for p in commit_problems(first, words) if p not in problems]
-    messages = private_in(git("log", "--format=%B", f"{first}..HEAD"), words)
-    problems += [f"a commit message: {what}" for what in messages]
+    texts = {
+        "a commit message": git("log", "--format=%B", f"{first}..HEAD"),
+        "the pull request": pull_request_text(),
+    }
+    for where, text in texts.items():
+        problems += [f"{where}: {what}" for what in private_in(text, words)]
     return problems
 
 
@@ -294,6 +311,21 @@ def parents_of(commit):
     return git("rev-list", "--parents", "-n", "1", commit).split()[1:]
 
 
+def git_alone(commit, parents):
+    """Whether this merge of main is what Git makes of its parents without anybody's help.
+
+    A conflict never is: Git can leave one side's file as it was, without a mark in it.
+    """
+    if len(parents) != 2:
+        return False
+    ancestor = ["git", "merge-base", "--is-ancestor", parents[1], main_branch()]
+    if subprocess.run(ancestor, capture_output=True).returncode != 0:
+        return False
+    made = subprocess.run(["git", "merge-tree", "--write-tree", *parents], capture_output=True)
+    tree = git("rev-parse", f"{commit}^{{tree}}").strip()
+    return made.returncode == 0 and made.stdout.decode().split() == [tree]
+
+
 def check_review():
     name, number = receipt_name(), pr_number()
     if not Path(name).is_file():
@@ -311,19 +343,21 @@ def check_review():
     kind = git("ls-tree", "HEAD", "--", name).split()[:1]
     if kind != ["100644"]:
         problems.append(f"{name} is not an ordinary file")
-    # Every commit counts, also one that merges main, or whose changes a later one takes back.
-    if last_code() != commit:
+    # Every commit counts, also one whose changes a later one takes back. Only main merged by Git alone
+    # doesn't: the builds and tests try the two together, and GitHub's own merge is no different.
+    if last_code(git_alone) != commit:
         later = listed(set(changed(commit, "HEAD")) - {name})
-        problems.append(f"changed after the review: {later or 'commits that cancel each other out'}")
+        problems.append(f"changed after the review: {later or 'there are newer commits'}")
     return problems
 
 
-def last_code():
+def last_code(passed_over=lambda commit, parents: False):
     """The newest commit that does more than add or change this pull request's receipt."""
     commit, name = git("rev-parse", "HEAD").strip(), receipt_name()
     while True:
         parents = parents_of(commit)
-        if len(parents) != 1 or set(changed(parents[0], commit)) != {name}:
+        only_receipt = len(parents) == 1 and set(changed(parents[0], commit)) == {name}
+        if not only_receipt and not passed_over(commit, parents):
             return commit
         commit = parents[0]
 
