@@ -63,6 +63,8 @@ pub enum Move {
 }
 
 pub struct Map {
+    #[cfg(test)]
+    pub hold_drawing: bool,
     gis: RustGisApp,
     /// The list of layers.
     pub rows: Vec<Row>,
@@ -118,6 +120,8 @@ fn new_gis() -> RustGisApp {
 impl Default for Map {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
+            hold_drawing: false,
             gis: new_gis(),
             rows: Vec::new(),
             kept: HashMap::new(),
@@ -416,10 +420,18 @@ impl Map {
         Some(&row.name)
     }
 
-    pub fn is_reading(&self, row: &Row) -> bool {
+    fn is_reading(&self, row: &Row) -> bool {
         self.reading
             .as_ref()
             .is_some_and(|(key, _)| *key == row.key)
+    }
+
+    pub fn drawing(&self) -> bool {
+        #[cfg(test)]
+        if self.hold_drawing {
+            return true;
+        }
+        self.gis.map.drawing()
     }
 
     /// Whether a layer that is turned on is still being made.

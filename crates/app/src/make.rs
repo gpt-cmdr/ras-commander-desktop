@@ -274,10 +274,13 @@ impl App {
         match done {
             Some(Job::Ready(Ok(project))) => self.refreshed(project, ctx),
             Some(Job::Ready(Err(e))) => {
-                self.error = Some(format!(
-                    "The files were made, but the project could not be read again: {e}. Press \
-                     Reload to use them."
-                ));
+                self.report(
+                    super::Notice::Project,
+                    format!(
+                        "The files were made, but the project could not be read again: {e}. Press \
+                         Reload to use them."
+                    ),
+                );
             }
             _ => {}
         }

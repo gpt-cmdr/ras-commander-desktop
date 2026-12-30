@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // Keep status text legible on both the panel and striped table rows.
 fn good(ui: &Ui) -> Color32 {
@@ -70,6 +70,9 @@ fn primary(label: &str) -> egui::Button<'static> {
 
 /// Engine log lines kept in the window; the whole log is in the run's folder.
 const LOG_LINES: usize = 2000;
+/// How long the end of the program waits for a slow drive.
+const SAVED_WITHIN: Duration = Duration::from_secs(2);
+const OPENING: &str = "A project is already opening.";
 
 /// What the user is told when the window cannot be made at all, with what to try.
 pub fn startup_message(error: &str) -> String {
@@ -172,14 +175,79 @@ struct Viewed {
     comparison: Option<Job<Result<Comparison, String>>>,
 }
 
+/// Writes to the same file must finish in order, even when a drive is slow.
+struct Writes<T> {
+    queue: std::sync::mpsc::Sender<T>,
+    errors: Receiver<String>,
+}
+
+impl<T: Send + 'static> Writes<T> {
+    fn new(ctx: &egui::Context, write: impl Fn(T) -> Result<(), String> + Send + 'static) -> Self {
+        let (queue, jobs) = channel();
+        let (failed, errors) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            for job in jobs {
+                if let Err(e) = write(job) {
+                    let _ = failed.send(e);
+                    ctx.request_repaint();
+                }
+            }
+        });
+        Self { queue, errors }
+    }
+
+    /// Takes nothing more. What it gives closes once everything is written.
+    fn close(self) -> Receiver<String> {
+        self.errors
+    }
+
+    fn error(writes: &mut Option<Self>) -> Option<String> {
+        match writes.as_ref()?.errors.try_recv() {
+            Ok(e) => Some(e),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                *writes = None;
+                Some("Saving stopped unexpectedly.".into())
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+        }
+    }
+}
+
+/// What was chosen last is still saved when the program ends, unless the drive takes too long.
+impl Drop for App {
+    fn drop(&mut self) {
+        let end = Instant::now() + SAVED_WITHIN;
+        let waits = [
+            self.saving.take().map(Writes::close),
+            self.agent.writing.take().map(Writes::close),
+        ];
+        for errors in waits.into_iter().flatten() {
+            let left = || end.saturating_duration_since(Instant::now());
+            while errors.recv_timeout(left()).is_ok() {}
+        }
+    }
+}
+
+#[derive(PartialEq)]
+enum Notice {
+    Settings,
+    General,
+    Project,
+    Map,
+}
+
 pub struct App {
     settings: Settings,
+    saving: Option<Writes<Settings>>,
     engine: Option<Engine>,
     /// What the engine build can do.
     about: Option<Job<Result<Description, String>>>,
     engine_files: bool,
     project: Option<Project>,
     opening: Option<(PathBuf, Job<Opened>)>,
+    /// When each wait started, including ones hidden behind a longer wait.
+    waits: [Option<f64>; 6],
     selected: usize,
     /// The panels around the map. `below` is the one under it.
     plan_panel: bool,
@@ -233,12 +301,12 @@ pub struct App {
     projection_stamp: Option<(Option<PathBuf>, String)>,
     /// A file the user is choosing, beside the window.
     pick: Option<(Pick, Job<Option<PathBuf>>)>,
+    #[cfg(test)]
+    pick_answer: Option<Receiver<Option<PathBuf>>>,
     /// Whether Engine files was shown last frame, so closing it can drop its choice.
     engine_files_shown: bool,
-    /// Why the saved choices could not be read, shown once.
-    settings_notice: Option<String>,
-    error: Option<String>,
-    /// The part of `error` that a map which loads clears.
+    notices: Vec<(Notice, String)>,
+    /// The map still needs to explain a blank view after Dismiss.
     map_error: Option<String>,
     confirm_close: bool,
     offer: Option<offer::Offer>,
@@ -276,7 +344,11 @@ impl Stopping {
 
 impl App {
     pub fn new(settings: Settings) -> Self {
-        let settings_notice = settings.notice.clone();
+        let notices = settings
+            .notice
+            .iter()
+            .map(|s| (Notice::Settings, s.clone()))
+            .collect();
         let mut map = Map::default();
         map.streets = !settings.no_street_map;
         let log = settings.file.as_ref();
@@ -284,10 +356,12 @@ impl App {
         Self {
             engine: find_engine(&settings),
             settings,
+            saving: None,
             about: None,
             engine_files: false,
             project: None,
             opening: None,
+            waits: [None; 6],
             selected: 0,
             plan_panel: true,
             layer_panel: true,
@@ -322,9 +396,10 @@ impl App {
             projection: None,
             projection_stamp: None,
             pick: None,
+            #[cfg(test)]
+            pick_answer: None,
             engine_files_shown: false,
-            settings_notice,
-            error: None,
+            notices,
             map_error: None,
             confirm_close: false,
             offer: None,
@@ -397,27 +472,39 @@ impl App {
                 self.agent.ask = None;
                 self.before = None;
                 self.viewed = None;
-                self.error = None;
-                self.map_error = None;
+                self.forget_map_error();
                 if !same {
+                    self.notices.retain(|(kind, _)| *kind != Notice::Project);
                     self.crs.clear();
                     self.projection = None;
                     self.projection_stamp = None;
                     let unit = self.project.as_ref().map(Project::length_unit);
-                    self.error = self.map.forget(unit == Some("m")).err();
+                    if let Err(e) = self.map.forget(unit == Some("m")) {
+                        self.report(Notice::Project, e);
+                    }
                 }
-                self.save_settings();
+                self.save_settings(ctx);
                 self.compare_latest();
                 self.check_selected(ctx);
                 self.map_selected(ctx);
             }
-            Err(e) => self.error = Some(format!("Could not open {}: {e}", path.display())),
+            Err(e) => self.report(
+                Notice::General,
+                format!("Could not open {}: {e}", path.display()),
+            ),
         }
     }
 
-    fn save_settings(&mut self) {
-        if let Err(e) = self.settings.save() {
-            self.error = Some(e);
+    fn save_settings(&mut self, ctx: &egui::Context) {
+        if self.settings.file.is_none() && !self.settings.save_blocked {
+            return;
+        }
+        let saves = self
+            .saving
+            .get_or_insert_with(|| Writes::new(ctx, |s: Settings| s.save()));
+        if saves.queue.send(self.settings.clone()).is_err() {
+            self.saving = None;
+            self.report(Notice::General, "Your choices could not be saved.".into());
         }
     }
 
@@ -446,10 +533,17 @@ impl App {
 
     /// Takes back an error about an earlier map, which no longer holds.
     fn forget_map_error(&mut self) {
-        let old = self.map_error.take();
-        if old.is_some() && self.error == old {
-            self.error = None;
-        }
+        self.map_error = None;
+        self.notices.retain(|(kind, _)| *kind != Notice::Map);
+    }
+
+    fn report(&mut self, kind: Notice, text: String) {
+        self.notices.retain(|(_, old)| *old != text);
+        self.notices.insert(0, (kind, text));
+    }
+
+    fn error(&self) -> Option<&str> {
+        self.notices.first().map(|(_, text)| text.as_str())
     }
 
     /// The selected plan's input file.
@@ -504,6 +598,9 @@ impl App {
 
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_stopping(ctx);
+        while let Some(e) = Writes::error(&mut self.saving) {
+            self.report(Notice::General, e);
+        }
         self.poll_projection(ctx);
         self.poll_pick(ctx);
         if let Some((_, job)) = &mut self.opening {
@@ -555,7 +652,7 @@ impl App {
             let shown = result.and_then(|made| self.map.show(path.clone(), made));
             self.forget_map_error();
             if let Err(e) = &shown {
-                self.error = Some(e.clone());
+                self.report(Notice::Map, e.clone());
                 self.map_error = Some(e.clone());
                 // The map of the plan before this one would pass for this one's.
                 let old = self.map.shown.clone();
@@ -595,6 +692,7 @@ impl App {
         let ctx = ui.ctx().clone();
         ui.spacing_mut().button_padding = egui::vec2(9.0, 4.0);
         ui.spacing_mut().item_spacing = egui::vec2(9.0, 5.0);
+        self.shortcuts(&ctx);
         egui::Panel::top("top").show(ui, |ui| self.top(ui, &ctx));
         self.agent_window(&ctx);
         self.engine_window(&ctx);
@@ -610,7 +708,6 @@ impl App {
             offer::hint(&ctx);
             return;
         }
-        self.shortcuts(&ctx);
         // Every panel can be resized. The limits leave some of the map in view.
         let (width, height) = (ui.available_width(), ui.available_height());
         egui::Panel::left("project")
@@ -695,13 +792,53 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.agent.ask.is_some() || self.confirm_close || self.closing || self.offer_is_shown() {
+        if self.closing || egui::Popup::is_any_open(ctx) {
+            return;
+        }
+        let escape = || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if self.confirm_close || self.agent.ask.is_some() || self.question().is_some() {
+            if !escape() {
+                return;
+            }
+            if self.confirm_close {
+                self.confirm_close = false;
+            } else if self.agent.ask.is_some() {
+                self.decline_run(ctx);
+            } else {
+                self.before = None;
+            }
+            return;
+        }
+        if self.offer_is_shown() {
+            return;
+        }
+        if (self.engine_files || self.agent.shown) && escape() {
+            let top = ctx.top_layer_id().map(|layer| layer.id);
+            if self.agent.shown
+                && (!self.engine_files || top == Some(egui::Id::unique("Agent access")))
+            {
+                self.agent.shown = false;
+            } else {
+                self.engine_files = false;
+            }
             return;
         }
         let pressed = |key| {
             let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key);
             ctx.input_mut(|i| i.consume_shortcut(&shortcut))
         };
+        if self.can_open() {
+            if pressed(egui::Key::O) {
+                self.start_pick(Pick::Project, ctx);
+            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
+                && let Some(path) = self.project.as_ref().map(|p| p.path.clone())
+            {
+                self.open_project(&path, ctx);
+            }
+        }
+        if self.project.is_none() {
+            return;
+        }
         if pressed(egui::Key::Num1) {
             self.plan_panel = !self.plan_panel;
         }
@@ -726,7 +863,7 @@ impl App {
                 "Plans are still running. Closing the window stops them."
             });
             ui.horizontal(|ui| {
-                if ui.button("Keep running").clicked() {
+                if ui.button("Keep running").on_hover_text("Esc").clicked() {
                     self.confirm_close = false;
                 }
                 if ui.button("Stop them and close").clicked() {
@@ -761,7 +898,10 @@ impl App {
         {
             self.projection = None;
             self.projection_stamp = None;
-            self.error = Some("The file window could not be opened, so nothing was chosen.".into());
+            self.report(
+                Notice::Project,
+                "The file window could not be opened, so nothing was chosen.".into(),
+            );
             return;
         }
         let Some(Job::Ready(answer)) = self.projection.take_if(|j| matches!(j, Job::Ready(_)))
@@ -788,7 +928,7 @@ impl App {
                 self.crs = text;
                 self.load_map(current.unwrap_or_default(), ctx);
             }
-            Err(e) => self.error = Some(e),
+            Err(e) => self.report(Notice::Project, e),
         }
     }
 
@@ -796,6 +936,11 @@ impl App {
     /// chooser of the program is open at a time.
     fn start_pick(&mut self, what: Pick, ctx: &egui::Context) {
         if self.pick.is_some() || self.projection.is_some() {
+            return;
+        }
+        #[cfg(test)]
+        if let Some(rx) = self.pick_answer.take() {
+            self.pick = Some((what, Job::Working(rx)));
             return;
         }
         let last_dir = self
@@ -833,7 +978,10 @@ impl App {
             && job.poll_gone()
         {
             self.pick = None;
-            self.error = Some("The file window could not be opened, so nothing was chosen.".into());
+            self.report(
+                Notice::General,
+                "The file window could not be opened, so nothing was chosen.".into(),
+            );
             return;
         }
         let Some((what, Job::Ready(path))) = self.pick.take_if(|(_, j)| matches!(j, Job::Ready(_)))
@@ -848,18 +996,13 @@ impl App {
             || self.agent.ask.is_some()
             || self.confirm_close
             || self.before.is_some();
-        let tell = || {
-            Some(
-                "That file was not taken, because other work is going. Choose it again \
-                 when the work has finished."
-                    .to_string(),
-            )
-        };
+        let tell = "That file was not taken, because other work is going. Choose it again \
+                    when the work has finished.";
         match what {
             Pick::Project => {
                 if blocked {
                     if working {
-                        self.error = tell();
+                        self.report(Notice::General, tell.into());
                     }
                     return;
                 }
@@ -872,7 +1015,7 @@ impl App {
                 }
                 if blocked {
                     if working {
-                        self.error = tell();
+                        self.report(Notice::General, tell.into());
                     }
                     return;
                 }
@@ -886,7 +1029,7 @@ impl App {
                     self.make.look_again();
                 }
                 self.engine = find_engine(&self.settings);
-                self.save_settings();
+                self.save_settings(ctx);
                 self.about = None;
                 self.before = None;
                 self.checks.clear();
@@ -897,22 +1040,39 @@ impl App {
         }
     }
 
+    fn can_open(&self) -> bool {
+        !self.busy()
+            && !self.make.working()
+            && self.opening.is_none()
+            && self.before.is_none()
+            && self.pick.is_none()
+            && self.projection.is_none()
+    }
+
+    fn open_button(&self, ui: &mut Ui, button: egui::Button<'_>) -> egui::Response {
+        let response = ui.add_enabled(self.can_open(), button);
+        if self.opening.is_some() {
+            response.on_disabled_hover_text(OPENING)
+        } else {
+            response
+        }
+    }
+
     fn top(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.horizontal_wrapped(|ui| {
-            // A run belongs to the open project.
-            let idle = !self.busy() && !self.make.working() && self.opening.is_none();
-            if ui
-                .add_enabled(
-                    idle && self.pick.is_none() && self.projection.is_none(),
-                    egui::Button::new("Open project…"),
-                )
+            if self
+                .open_button(ui, egui::Button::new("Open project…"))
+                .on_hover_text("Ctrl+O")
                 .clicked()
             {
                 self.start_pick(Pick::Project, ctx);
             }
             let open = self.project.as_ref().map(|p| p.path.clone());
             if let Some(path) = open
-                && ui.add_enabled(idle, egui::Button::new("Reload")).clicked()
+                && ui
+                    .add_enabled(self.can_open(), egui::Button::new("Reload"))
+                    .on_hover_text("F5")
+                    .clicked()
             {
                 self.open_project(&path, ctx);
             }
@@ -932,7 +1092,11 @@ impl App {
                     ui.colored_label(bad(ui), "fast-unsteady engine not found");
                 }
             }
-            if ui.button("Engine files…").clicked() {
+            if ui
+                .button("Engine files…")
+                .on_hover_text("Esc to close")
+                .clicked()
+            {
                 self.engine_files = !self.engine_files;
             }
             ui.separator();
@@ -943,7 +1107,7 @@ impl App {
             };
             if ui
                 .button(RichText::new(word).color(color))
-                .on_hover_text("Let an AI agent on this computer use this window")
+                .on_hover_text("Let an AI agent on this computer use this window. Esc to close.")
                 .clicked()
             {
                 self.agent.shown = !self.agent.shown;
@@ -953,33 +1117,112 @@ impl App {
                 self.panel_buttons(ui);
             }
         });
-        if let Some((path, _)) = &self.opening {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Opening");
-                path_label(ui, path);
+        self.wait_line(ui);
+        let mut dismissed = None;
+        let mut show = |ui: &mut Ui, i: usize| {
+            let (kind, text) = &self.notices[i];
+            let color = if *kind == Notice::Settings {
+                warn(ui)
+            } else {
+                bad(ui)
+            };
+            ui.push_id(text, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.small_button("Dismiss").clicked() {
+                        dismissed = Some(i);
+                    }
+                    ui.add(egui::Label::new(RichText::new(text).color(color)).truncate());
+                });
+            });
+        };
+        let n = self.notices.len();
+        for i in 0..n.min(3) {
+            show(ui, i);
+        }
+        if n > 3 {
+            ui.menu_button(format!("{} more", n - 3), |ui| {
+                ui.set_width(500.0);
+                egui::ScrollArea::vertical()
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        for i in 3..n {
+                            show(ui, i);
+                        }
+                    });
             });
         }
-        let mut notice_dismissed = false;
-        if let Some(notice) = self.settings_notice.clone() {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(warn(ui), &notice);
-                notice_dismissed = ui.small_button("Dismiss").clicked();
-            });
+        if let Some(i) = dismissed {
+            self.notices.remove(i);
         }
-        if notice_dismissed {
-            self.settings_notice = None;
+    }
+
+    fn wait_line(&mut self, ui: &mut Ui) {
+        let checking = self.key().is_some_and(|key| {
+            matches!(self.about, Some(Job::Working(_)))
+                || self
+                    .checks
+                    .get(&key)
+                    .is_some_and(|look| look.job.ready().is_none())
+        }) || self.plan().is_some_and(|p| self.early_waits(p));
+        let opening = self.opening.as_ref().map(|(path, _)| {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            format!("Opening {}…", name.to_string_lossy())
+        });
+        let reading = (self.map_job.is_some() || self.map.busy()).then_some("Reading map data…");
+        let work = [
+            opening.as_deref(),
+            self.make
+                .refresh
+                .as_ref()
+                .map(|_| "Reading the project again…"),
+            matches!(self.offer, Some(Job::Working(_))).then_some("Searching the folder…"),
+            checking.then_some("Checking the selected plan…"),
+            reading,
+            self.map.drawing().then_some("Drawing the map…"),
+        ];
+        let now = ui.input(|i| i.time);
+        let mut visible = Vec::new();
+        for (start, text) in self.waits.iter_mut().zip(work) {
+            let Some(text) = text else {
+                *start = None;
+                continue;
+            };
+            let left = 0.3 - (now - *start.get_or_insert(now));
+            if left > 0.0 {
+                ui.ctx()
+                    .request_repaint_after(Duration::from_secs_f64(left));
+            } else {
+                visible.push(text);
+            }
         }
-        let mut dismissed = false;
-        if let Some(e) = &self.error {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(bad(ui), e);
-                dismissed = ui.small_button("Dismiss").clicked();
-            });
-        }
-        if dismissed {
-            self.error = None;
-        }
+        ui.horizontal(|ui| {
+            ui.set_height(18.0);
+            if let Some((first, rest)) = visible.split_first() {
+                let spin = ui.add(egui::Spinner::new().size(16.0));
+                let label = ui.add(egui::Label::new(*first).truncate());
+                let line = spin.union(label);
+                let path = self
+                    .opening
+                    .as_ref()
+                    .filter(|_| Some(*first) == opening.as_deref());
+                let layer = reading
+                    .filter(|s| visible.contains(s))
+                    .and_then(|_| self.map.reading());
+                if !rest.is_empty() || path.is_some() || layer.is_some() {
+                    line.on_hover_ui(|ui| {
+                        if let Some((path, _)) = path {
+                            ui.label(path.display().to_string());
+                        }
+                        for text in rest {
+                            ui.label(*text);
+                        }
+                        if let Some(layer) = layer {
+                            ui.label(layer);
+                        }
+                    });
+                }
+            }
+        });
     }
 
     fn engine_window(&mut self, ctx: &egui::Context) {
@@ -1106,7 +1349,7 @@ impl App {
                 self.make.look_again();
             }
             self.engine = find_engine(&self.settings);
-            self.save_settings();
+            self.save_settings(ctx);
             self.about = None;
             self.before = None;
             self.checks.clear();
@@ -1122,11 +1365,9 @@ impl App {
             ui.heading(RichText::new("Open a HEC-RAS project").size(24.0));
             ui.label("Inspect its plans and run them with the fast-unsteady engine.");
             ui.add_space(12.0);
-            if ui
-                .add_enabled(
-                    self.pick.is_none() && self.projection.is_none() && self.opening.is_none(),
-                    primary("Choose a .prj file…"),
-                )
+            if self
+                .open_button(ui, primary("Choose a .prj file…"))
+                .on_hover_text("Ctrl+O")
                 .clicked()
             {
                 self.start_pick(Pick::Project, ctx);
@@ -1135,7 +1376,8 @@ impl App {
             let last = self.settings.last_project.clone();
             if let Some(last) = last {
                 ui.add_space(6.0);
-                if ui.button(format!("Reopen {}", last.display())).clicked() {
+                let reopen = egui::Button::new(format!("Reopen {}", last.display()));
+                if self.open_button(ui, reopen).clicked() {
                     self.open_project(&last, ctx);
                 }
             }
@@ -1221,3 +1463,5 @@ mod map_tests;
 mod runs_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod waits_tests;

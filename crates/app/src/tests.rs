@@ -117,7 +117,7 @@ pub(super) fn press(h: &mut Harness<'static, App>, label: &str) {
 
 pub(super) fn wait_for_map(h: &mut Harness<'static, App>) {
     wait(h, "map", |a| a.map_job.is_none());
-    assert_eq!(h.state().error, None);
+    assert_eq!(h.state().error(), None);
     println!("map notes: {:?}", h.state().map.notes);
     assert!(h.state().map.shown.is_some());
     assert!(!h.state().map.layer_names().is_empty());
@@ -222,11 +222,14 @@ fn without_a_project_the_window_offers_to_open_one() {
     h.get_by_label("Open a HEC-RAS project");
     picture(&mut h, "welcome");
     h.set_size(egui::vec2(900.0, 560.0));
-    h.state_mut().error = Some("Could not open project. The plan file is missing.".into());
+    h.state_mut().report(
+        Notice::General,
+        "Could not open project. The plan file is missing.".into(),
+    );
     h.run_steps(5);
     picture(&mut h, "error");
     press(&mut h, "Dismiss");
-    assert!(h.state().error.is_none());
+    assert!(h.state().error().is_none());
     // The engine's files can be looked at, here with none found.
     h.state_mut().engine = None;
     h.run_steps(2);
@@ -290,7 +293,7 @@ fn damaged_settings_are_shown_in_the_window() {
     h.run_steps(4);
     h.get_by_label(&notice);
     press(&mut h, "Dismiss");
-    assert!(h.state().settings_notice.is_none());
+    assert!(h.state().notices.is_empty());
 }
 
 #[test]
@@ -375,7 +378,7 @@ fn a_chooser_that_died_is_freed_and_said() {
     app.pick = Some((Pick::Engine, Job::Working(std::sync::mpsc::channel().1)));
     app.poll(&ctx);
     assert!(app.pick.is_none());
-    let notice = app.error.clone().expect("a word about it");
+    let notice = app.error().expect("a word about it");
     assert!(
         notice.contains("file window could not be opened"),
         "{notice}"
@@ -422,9 +425,9 @@ fn a_second_chooser_cannot_open_and_a_late_answer_changes_nothing_while_busy() {
     assert_eq!(app.settings.engine, None);
     assert!(app.pick.is_none());
     // And the user is told that it was not taken.
-    let error = app.error.clone().expect("told");
+    let error = app.error().expect("told");
     assert!(error.contains("not taken"), "{error}");
-    app.error = None;
+    app.notices.clear();
     app.engine_files = true;
     // Idle again, the same answer is taken.
     app.opening = None;
@@ -497,7 +500,7 @@ fn a_file_that_is_no_project_is_an_error_not_a_crash() {
     let mut app = App::new(Settings::default());
     open(&mut app, Path::new(file!()));
     assert!(app.project.is_none());
-    assert!(app.error.is_some());
+    assert!(app.error().is_some());
 }
 
 #[test]
@@ -563,7 +566,7 @@ fn a_plan_is_opened_run_compared_and_mapped() {
     let mut app = App::new(engine_settings());
     assert!(app.engine.is_some(), "no engine");
     open(&mut app, &prj);
-    assert_eq!(app.error, None);
+    assert_eq!(app.error(), None);
     let before = app.runs.len();
     let mut h = harness(app);
     wait(&mut h, "assessment", checked);
@@ -591,7 +594,7 @@ fn a_plan_is_opened_run_compared_and_mapped() {
     wait(&mut h, "runs", |a| {
         a.running.is_empty() && a.queue.is_empty()
     });
-    assert_eq!(h.state().error, None);
+    assert_eq!(h.state().error(), None);
     assert_eq!(h.state().runs.len(), before + able.len());
     for (run, solver) in h.state().runs.iter().zip(able.iter().rev()) {
         assert_eq!(run.status, Status::Written, "{run:?}");
@@ -1269,7 +1272,7 @@ fn a_dropped_folder_or_project_file_is_opened_after_asking() {
 
     drop_on_window(&mut h, &dir.join("Texas.prj"));
     assert!(h.state().offer.is_none());
-    let error = h.state().error.clone().unwrap();
+    let error = h.state().error().unwrap();
     assert!(error.contains("Map projection files"), "{error}");
 
     drop_on_window(&mut h, &prj);
@@ -1277,7 +1280,7 @@ fn a_dropped_folder_or_project_file_is_opened_after_asking() {
     wait(&mut h, "opening", |a| a.opening.is_none());
     assert_eq!(h.state().project.as_ref().unwrap().path, prj);
 
-    // A search that still runs shows nothing, so it does not take the keys.
+    // A search that still runs does not take the keys.
     let (_search, unfinished) = channel();
     h.state_mut().offer = Some(Job::Working(unfinished));
     let shown = h.state().layer_panel;
@@ -1503,7 +1506,7 @@ fn ticked_plans_run_together_and_each_shows_how_it_ended() {
     let mut app = App::new(Settings::default());
     app.engine = Some(engine);
     open(&mut app, &prj);
-    assert_eq!(app.error, None);
+    assert_eq!(app.error(), None);
     assert_eq!(app.ticked, HashSet::from(["p02".to_owned()]));
     assert!(app.at_once >= 1);
     app.at_once = 2;
@@ -1514,7 +1517,7 @@ fn ticked_plans_run_together_and_each_shows_how_it_ended() {
     assert!(!runs.exists(), "looking at a plan left something behind");
     // The drawing of a file that is no HDF is refused, and that is not what is tested here.
     wait(&mut h, "map", |a| a.map_job.is_none());
-    h.state_mut().error = None;
+    h.state_mut().notices.clear();
     h.run_steps(3);
     h.get_by_label("Tick Never computed");
     press(&mut h, "All");
@@ -1532,7 +1535,7 @@ fn ticked_plans_run_together_and_each_shows_how_it_ended() {
     wait(&mut h, "start", |a| a.before.is_none());
     assert!(h.state().running.len() <= 2);
     wait(&mut h, "runs", |a| !a.busy());
-    assert_eq!(h.state().error, None);
+    assert_eq!(h.state().error(), None);
     assert_eq!(h.state().finished, 3);
     for n in ["p01", "p02", "p03"] {
         let run = h.state().runs.iter().find(|r| r.plan == n).unwrap();
@@ -1617,7 +1620,7 @@ fn every_plan_of_a_project_runs_and_is_compared() {
     });
     picture(&mut h, "many-done");
     let app = h.state();
-    assert_eq!((app.runs.len(), &app.error), (n, &None));
+    assert_eq!((app.runs.len(), app.error()), (n, None));
     for r in &app.runs {
         let verdict = match r.output.as_deref().map(|o| app.verdict(o)) {
             Some(plans::Verdict::Matches(d, _)) => format!("matches, {:.5}", d.largest),
@@ -1740,7 +1743,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     // New files the window could not take in are not passed over.
     h.state_mut().make.refresh = Some(Job::Ready(Err("in use".into())));
     h.run_steps(3);
-    let error = h.state().error.clone().unwrap();
+    let error = h.state().error().unwrap();
     assert!(
         error.contains("in use") && error.contains("Reload"),
         "{error}"

@@ -4,7 +4,7 @@
 //! allows it in the window, and every call is shown and logged.
 
 use super::checks::refusal_list;
-use super::{App, Key, bad, good, warn};
+use super::{App, Key, Writes, bad, good, warn};
 use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
@@ -55,6 +55,7 @@ pub(super) struct Agent {
     loaded: Option<Result<(), String>>,
     log: Vec<Entry>,
     log_file: Option<PathBuf>,
+    pub(super) writing: Option<Writes<Value>>,
 }
 
 impl Agent {
@@ -65,7 +66,7 @@ impl Agent {
         }
     }
 
-    fn record(&mut self, what: String, outcome: &Result<(), String>) {
+    fn record(&mut self, ctx: &egui::Context, what: String, outcome: &Result<(), String>) {
         let unix = SystemTime::now().duration_since(UNIX_EPOCH);
         let entry = Entry {
             unix: unix.map_or(0, |d| d.as_secs()),
@@ -75,16 +76,20 @@ impl Agent {
         };
         if let Some(path) = &self.log_file {
             let line = json!({"unix": entry.unix, "call": entry.what, "outcome": entry.outcome});
-            let written = path
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| {
-                    let mut file = std::fs::OpenOptions::new();
-                    writeln!(file.create(true).append(true).open(path)?, "{line}")
-                });
-            if written.is_err() {
-                // Shown once per launch; the window still lists every call.
-                self.log_file = None;
+            let log = self.writing.get_or_insert_with(|| {
+                let path = path.clone();
+                Writes::new(ctx, move |line| {
+                    path.parent()
+                        .map_or(Ok(()), std::fs::create_dir_all)
+                        .and_then(|()| {
+                            let mut file = std::fs::OpenOptions::new();
+                            writeln!(file.create(true).append(true).open(&path)?, "{line}")
+                        })
+                        .map_err(|e| format!("Could not save the agent log: {e}"))
+                })
+            });
+            if log.queue.send(line).is_err() {
+                ctx.request_repaint();
             }
         }
         self.log.push(entry);
@@ -170,7 +175,7 @@ impl App {
             let ctx = ctx.clone();
             match Server::start(move || ctx.request_repaint()) {
                 Ok(server) => self.agent.server = Some(server),
-                Err(e) => self.error = Some(e),
+                Err(e) => self.report(super::Notice::General, e),
             }
         } else if let Some(server) = self.agent.server.take() {
             self.stop_server(server);
@@ -183,7 +188,7 @@ impl App {
         } else {
             "access switched off"
         };
-        self.agent.record(what.into(), &Ok(()));
+        self.agent.record(ctx, what.into(), &Ok(()));
     }
 
     pub(super) fn answer_agent(&mut self, ctx: &egui::Context) {
@@ -193,15 +198,22 @@ impl App {
             self.agent.ask = None;
             self.agent.map = None;
             self.agent.loaded = None;
-            self.error =
-                Some("Agent access stopped unexpectedly. Switch it on again to retry.".into());
+            self.report(
+                super::Notice::General,
+                "Agent access stopped unexpectedly. Switch it on again to retry.".into(),
+            );
             return;
+        }
+        if let Some(e) = Writes::error(&mut self.agent.writing) {
+            self.agent.log_file = None;
+            self.agent.writing = None;
+            self.report(super::Notice::General, e);
         }
         let messages = self.agent.server.as_ref().map(Server::messages);
         for message in messages.unwrap_or_default() {
             match message {
                 Message::Rejected(why) => {
-                    self.agent.record("request".into(), &Err(why));
+                    self.agent.record(ctx, "request".into(), &Err(why));
                 }
                 Message::Call {
                     command,
@@ -216,7 +228,7 @@ impl App {
                     let answer = if let Command::ViewMap { run } = command {
                         match self.agent_map(run.as_deref(), ctx) {
                             Ok(file) => {
-                                self.agent.record(what, &Ok(()));
+                                self.agent.record(ctx, what, &Ok(()));
                                 // Answered when the layers are read. An earlier wait ends here.
                                 self.agent.map = Some((file, reply));
                                 self.agent.loaded = None;
@@ -228,7 +240,7 @@ impl App {
                         self.perform(command, ctx)
                     };
                     let outcome = answer.as_ref().map(|_| ()).map_err(Clone::clone);
-                    self.agent.record(what, &outcome);
+                    self.agent.record(ctx, what, &outcome);
                     let _ = reply.send(answer);
                 }
             }
@@ -475,6 +487,8 @@ impl App {
         let about = self.description();
         json!({
             "project": project.title,
+            "error": self.error(),
+            "errors": self.notices.iter().map(|(_, text)| text).collect::<Vec<_>>(),
             "path": project.path,
             "units": project.units,
             "engine": {
@@ -630,14 +644,11 @@ impl App {
                 allow = ui
                     .add_enabled(ready, egui::Button::new("Allow this run"))
                     .clicked();
-                decline = ui.button("Decline").clicked();
+                decline = ui.button("Decline").on_hover_text("Esc").clicked();
             });
         });
         if decline {
-            self.agent.ask = None;
-            self.agent.declined = true;
-            let no = Err("declined in the window".into());
-            self.agent.record("run".into(), &no);
+            self.decline_run(ctx);
         } else if allow && let Some(ask) = self.agent.ask.take() {
             let request = self.plan_index(Some(&ask.plan)).ok();
             let request = request
@@ -653,17 +664,28 @@ impl App {
                 }
             };
             if let Err(e) = &started {
-                self.error = Some(format!("The run did not start: {e}"));
+                self.report(
+                    super::Notice::Project,
+                    format!("The run did not start: {e}"),
+                );
             }
             self.agent
-                .record("run approved in the window".into(), &started);
+                .record(ctx, "run approved in the window".into(), &started);
         }
+    }
+
+    pub(super) fn decline_run(&mut self, ctx: &egui::Context) {
+        self.agent.ask = None;
+        self.agent.declined = true;
+        let no = Err("declined in the window".into());
+        self.agent.record(ctx, "run".into(), &no);
     }
 
     pub(super) fn agent_window(&mut self, ctx: &egui::Context) {
         let mut shown = self.agent.shown;
         let mut on = self.agent.server.is_some();
         egui::Window::new("Agent access")
+            .id(egui::Id::unique("Agent access"))
             .open(&mut shown)
             .default_width(560.0)
             .show(ctx, |ui| self.agent_panel(ui, &mut on));

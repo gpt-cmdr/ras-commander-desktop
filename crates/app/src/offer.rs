@@ -28,7 +28,7 @@ impl App {
             job.poll_doing("Looking for a project in what was dropped");
         }
         if let Some(Job::Ready(Err(e))) = self.offer.take_if(|j| matches!(j, Job::Ready(Err(_)))) {
-            self.error = Some(e);
+            self.report(super::Notice::General, e);
         }
     }
 
@@ -79,7 +79,6 @@ impl App {
         });
         if let Some(path) = chosen {
             self.offer = None;
-            self.error = None;
             self.open_project(&path, ctx);
         } else if cancel || modal.should_close() {
             self.offer = None;
