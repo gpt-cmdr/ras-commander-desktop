@@ -45,14 +45,17 @@ fn write_more(folder: &std::path::Path, n: &str) {
 }
 
 /// Stands in for Python with RAS Commander and HEC-RAS: writes what they write for a plan, except for
-/// plan 05, which fails, and plan 06, which never ends. Goes on when the caller says so.
+/// plan 05, which fails, plan 06, which never ends, and plan 08, which asks something and ends without
+/// results. Goes on when the caller says so.
 fn hec_ras(args: &[String]) {
     let [project, _exe, task, plans @ ..] = args else {
         panic!("{args:?}")
     };
     let folder = std::path::Path::new(project).parent().unwrap();
     let ended = |n: &str, error: &str| {
-        println!(r#"RAS-GUI {{"ended": "{n}", "error": {error}}}"#);
+        println!(
+            r#"RAS-GUI {{"ended": "{n}", "error": {error}, "messages": ["RAS: Warning in p{n}"]}}"#
+        );
         std::io::stdin().read_line(&mut String::new()).unwrap() > 0
     };
     for n in plans {
@@ -67,7 +70,17 @@ fn hec_ras(args: &[String]) {
                 }
                 return;
             }
-            "06" => std::thread::sleep(std::time::Duration::from_secs(60)),
+            "08" => {
+                println!(r#"RAS-GUI {{"asks": "RAS: Which one?"}}"#);
+                if ended(n, "null") {
+                    continue;
+                }
+                return;
+            }
+            "06" => {
+                println!(r#"RAS-GUI {{"quiet": "14:32"}}"#);
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
             _ => {}
         }
         made(folder, n, task == "prepare");

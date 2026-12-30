@@ -712,6 +712,29 @@ fn a_file_in_use_does_not_cost_the_results() {
     }
 }
 
+/// Both notes are tried: one that can't be written does not take the other with it.
+#[cfg(windows)]
+#[test]
+fn a_note_that_cannot_be_written_does_not_take_the_messages_with_it() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let (model, _, mut extras) = started("ras-gui-no-note", "..\\Shared\\Out.dss");
+    let copy = model.dir.0.join("copy");
+    computed(&copy);
+    let out = copy.join("outside-1").join("Out.dss");
+    fs::write(&out, "output").unwrap();
+    let mut held = fs::OpenOptions::new();
+    let _held = held.read(true).share_mode(0).open(&out).unwrap();
+    extras.messages = vec!["RAS: x".into()];
+    let to = model.dir.0.join("to");
+    fs::create_dir_all(to.join("not kept.txt")).unwrap();
+    extras.keep(&to, true).unwrap_err();
+    assert_eq!(
+        extras::messages(&to.join("M.p02.hdf")).as_deref(),
+        Some("RAS: x")
+    );
+}
+
 /// The user can go on working in the project while HEC-RAS computes its copy.
 #[test]
 fn a_plan_that_was_changed_or_deleted_meanwhile_does_not_cost_its_results() {
@@ -740,17 +763,24 @@ fn what_hec_ras_wrote_is_told_from_what_it_only_opened() {
         ("..\\Shared\\ba?d.dss", "outside-1/file.dss", "file.dss"),
         ("dss", "M.dss", "M.dss"),
         ("New.dss", "New.dss", "New.dss"),
+        // The name of a note that is kept beside the results too.
+        (
+            "Messages of HEC-RAS.txt",
+            "Messages of HEC-RAS.txt",
+            "2-Messages of HEC-RAS.txt",
+        ),
     ] {
         let (model, order, mut extras) = started("ras-gui-wrote", dss);
         let copy = model.dir.0.join("copy");
         computed(&copy);
+        extras.messages = vec!["RAS: x".into()];
         // Opened, so its time is new.
         let own = fs::File::options().write(true).open(copy.join("M.dss"));
         own.unwrap().set_modified(SystemTime::now()).unwrap();
         fs::write(copy.join(wrote), "output").unwrap();
         keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
         let mut dss = kept(&order);
-        dss.retain(|f| f.ends_with(".dss"));
+        dss.retain(|f| f.ends_with(".dss") || f.starts_with("2-"));
         assert_eq!(dss, [name]);
     }
 }

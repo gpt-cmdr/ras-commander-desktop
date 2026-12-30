@@ -22,7 +22,7 @@ mod extras;
 mod outside;
 
 use extras::Extras;
-pub(crate) use extras::{beside, not_kept};
+pub(crate) use extras::{beside, messages, not_kept};
 
 const SCRIPT: &str = include_str!("native.py");
 const MARK: &str = "RAS-GUI ";
@@ -109,7 +109,7 @@ impl Tools {
             python: self.python.clone().ok_or_else(|| {
                 format!(
                     "HEC-RAS is here, but the Python with RAS Commander that runs it is not. Install \
-                     Python and run \"pip install ras-commander\". If it is in a place of its own, \
+                     Python and run {INSTALL}. If it is in a place of its own, \
                      set {PYTHON_ENV} to its python.exe and start this program again"
                 )
             })?,
@@ -188,6 +188,8 @@ enum PythonCheck {
     NoAnswer,
 }
 
+/// RAS Commander needs psutil to run HEC-RAS, and newer versions bring it only with this part.
+const INSTALL: &str = "pip install \"ras-commander[compute]\"";
 const PYTHON_HAS: &str = "RAS_COMMANDER_FOUND";
 const PYTHON_LACKS: &str = "RAS_COMMANDER_MISSING";
 
@@ -218,7 +220,7 @@ fn check_python_within(p: &Path, limit: Duration) -> PythonCheck {
         "-c",
         concat!(
             "import importlib.util as u; ",
-            "print('RAS_COMMANDER_FOUND' if u.find_spec('ras_commander') is not None ",
+            "print('RAS_COMMANDER_FOUND' if u.find_spec('ras_commander') and u.find_spec('psutil') ",
             "else 'RAS_COMMANDER_MISSING')"
         ),
     ]);
@@ -283,7 +285,7 @@ fn resolve_from(
                 PythonCheck::NotPython => "is not a Python program",
                 PythonCheck::NotThere => "is not there",
                 PythonCheck::NoAnswer => "did not answer",
-                _ => "has no RAS Commander",
+                _ => "has no RAS Commander, or not its part for running HEC-RAS",
             };
             let problem = match &found {
                 Some(_) => format!(
@@ -560,7 +562,7 @@ fn follow(
     }
     let log = read_to_end(child.stderr.take());
     let mut go_on = child.stdin.take();
-    let mut ended = 0;
+    let (mut ended, mut now) = (0, String::new());
     let mut hear = |line: String| {
         let said = line.strip_prefix(MARK);
         let Some(said) = said.and_then(|l| serde_json::from_str::<Value>(l).ok()) else {
@@ -571,18 +573,44 @@ fn follow(
                 Task::Prepare => "preparing",
                 Task::Compute => "computing",
             };
-            say(Said::Doing(format!("HEC-RAS {release} is {doing} p{n}")));
+            now = format!("HEC-RAS {release} is {doing} p{n}");
+            say(Said::Doing(now.clone()));
+        }
+        if let Some(since) = said["quiet"].as_str() {
+            say(Said::Doing(format!(
+                "{now}, but nothing has moved since {since}. It may be waiting for something that \
+                 nobody sees. If you stop it, your project stays as it is."
+            )));
+        }
+        if let Some(what) = said["asks"].as_str() {
+            say(Said::Doing(format!(
+                "{now}, but it shows a message that this program can't answer: {what}. Answer it in \
+                 its window, or stop it. Your project stays as it is."
+            )));
+        }
+        if said["moving"] == true {
+            say(Said::Doing(now.clone()));
         }
         if let Some(n) = said["ended"].as_str() {
             ended += 1;
             let number = format!("p{n}");
             let plan = plans.iter().find(|p| plan_number(p) == number);
+            let messages = said["messages"].as_array().into_iter().flatten();
+            extras.messages = messages
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            let shown = extras.messages.iter().map(|m| format!("\nIt showed: {m}"));
+            let shown: String = shown.collect();
             let kept = match (said["error"].as_str(), plan) {
-                (Some(e), Some(plan)) => Err(with_messages(e, &extras.copy, plan)),
+                (Some(e), Some(plan)) => {
+                    Err(with_messages(&format!("{e}{shown}"), &extras.copy, plan))
+                }
                 (None, Some(plan)) => {
                     let copy = extras.copy.clone();
                     let last = ended == plans.len();
-                    keep(&copy, plan, order, Some((&mut extras, last)))
+                    let kept = keep(&copy, plan, order, Some((&mut extras, last)));
+                    kept.map_err(|e| e + &shown)
                 }
                 (_, None) => Ok(()),
             };
@@ -706,9 +734,10 @@ fn keep(
     let to = new_name(&order.runs_dir, plan);
     let failed = |e: std::io::Error| format!("could not keep the files in {}: {e}", to.display());
     std::fs::create_dir(&to).map_err(failed)?;
-    let more = match extras {
-        Some((extras, last)) if order.task == Task::Compute => extras.keep(&to, last),
-        _ => Ok(()),
+    let more = match (extras, order.task) {
+        (Some((extras, last)), Task::Compute) => extras.keep(&to, last),
+        (Some((extras, _)), Task::Prepare) => extras.keep_messages(&to),
+        (None, _) => Ok(()),
     };
     // The HDF comes last: once it is there, so is what belongs to it.
     for file in [boundary, execution, hdf] {
@@ -719,7 +748,7 @@ fn keep(
     }
     more.map_err(|e| {
         let to = outside::shown(&to);
-        format!("The results are in {to}, but not everything else HEC-RAS wrote with them ({e})")
+        format!("What HEC-RAS made is in {to}, but not everything it wrote or showed with it ({e})")
     })
 }
 

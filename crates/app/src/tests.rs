@@ -1624,6 +1624,9 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     after.retain(|n| n != "fast-unsteady-runs");
     assert_eq!(after, before, "the project's own files stay as they are");
     assert!(!copies());
+    h.run_steps(3);
+    h.get_by_label_contains("While HEC-RAS made the plan's files, it showed this");
+    h.get_by_label_contains("RAS: Warning in p04");
     press(&mut h, "Run plan");
     wait(&mut h, "run", |a| !a.busy());
     assert_eq!(h.state().runs[0].status, Status::Written);
@@ -1642,6 +1645,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     });
     h.run_steps(5);
     h.get_by_label_contains("HEC-RAS also wrote M.p04.02JAN2000 0000.rst and Out.dss.");
+    h.get_by_label_contains("RAS: Warning in p04");
     assert!(!dir.with_file_name("Out.dss").exists());
     picture(&mut h, "made");
 
@@ -1688,7 +1692,12 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     assert_eq!(h.state().make.stage("p06"), Some(true));
     assert!(copies());
     h.state_mut().select(5, &ctx);
+    wait(&mut h, "news", |a| {
+        a.make.now().unwrap().contains("nothing")
+    });
     h.run_steps(3);
+    let quiet = "preparing p06, but nothing has moved since 14:32";
+    assert!(h.query_all_by_label_contains(quiet).next().is_some());
     picture(&mut h, "in HEC-RAS");
     h.get_all_by_label("Stop preparing").next().unwrap().click();
     wait(&mut h, "stop", |a| !a.make.working());
@@ -1701,6 +1710,20 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     let plans = &app.project.as_ref().unwrap().plans;
     assert!(matches!(plans[3].input, Input::Ready { .. }));
     assert!(matches!(plans[5].input, Input::Missing { .. }));
+
+    // Files can be there although something went wrong, so the project is read again even then.
+    wait(&mut h, "news", |a| a.make.refresh.is_none() && !a.make.more);
+    let plan = dir.join("M.p05");
+    let text = std::fs::read_to_string(&plan).unwrap();
+    std::fs::write(&plan, text.replace("Plan Title=", "Plan Title=Renamed ")).unwrap();
+    h.state_mut().select(4, &ctx);
+    h.run_steps(3);
+    h.get_all_by_label("Create them").next().unwrap().click();
+    wait(&mut h, "news of a plan that failed", |a| {
+        let plans = &a.project.as_ref().unwrap().plans;
+        plans[4].title.starts_with("Renamed ")
+    });
+    assert!(h.state().make.failed.contains_key("p05"));
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -1772,8 +1795,11 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     h.state_mut().hec_ras = true;
     h.run_steps(2);
     press(&mut h, "Solvers");
-    let faer = By::new().role(egui::accesskit::Role::RadioButton);
-    h.get(faer.label_contains("faer")).click();
+    let radio = By::new().role(egui::accesskit::Role::RadioButton);
+    let faer = radio.label_contains("faer");
+    h.get(faer.clone()).scroll_to_me();
+    h.run_steps(5);
+    h.get(faer).click();
     h.run_steps(2);
     assert!(!h.state().hec_ras && h.state().solver == Solver::Faer);
     drop(h);

@@ -772,6 +772,12 @@ impl App {
                 if prepared != authored {
                     ui.label(format!("Its files were made by HEC-RAS {prepared}"));
                 }
+                if let Some(messages) = &p.input_messages {
+                    let text = format!(
+                        "While HEC-RAS made the plan's files, it showed this, and nobody saw it:\n{messages}"
+                    );
+                    ui.colored_label(warn(ui), text);
+                }
                 self.plan_status(ui, ctx, &p);
                 if self.can_tick(&p) {
                     self.run_controls(ui, &p, ctx);
@@ -861,6 +867,12 @@ impl App {
                     names.join(" and ")
                 ));
                 ui.small(folder.display().to_string());
+            }
+            if let Some(messages) = &p.messages {
+                let text = format!(
+                    "While it made these results, HEC-RAS showed this, and nobody saw it:\n{messages}"
+                );
+                ui.colored_label(warn(ui), text);
             }
             if let Some(files) = &p.not_kept {
                 let text = format!(

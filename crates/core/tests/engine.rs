@@ -452,8 +452,63 @@ fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
         assert_eq!(std::fs::read_to_string(&files[0]).unwrap(), text);
         files.sort();
         assert_eq!(row.also_written, files);
+        let said = format!("RAS: Warning in p{n}");
+        assert_eq!(row.messages.as_deref(), Some(said.as_str()));
     }
     let old = std::fs::read_to_string(shared.join("Results.dss")).unwrap();
     assert_eq!(old, "last year\n");
     assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 1);
+}
+
+/// Has the stand-in for HEC-RAS compute one plan, and returns the end and the news.
+fn computed(name: &str, plan: &str) -> (Result<(), String>, Vec<Said>) {
+    let folder = std::env::temp_dir().join(format!("ras-gui-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let folder = folder.join("Model");
+    std::fs::create_dir_all(&folder).unwrap();
+    let project = folder.join("M.prj");
+    let text = format!("Proj Title=T\nGeom File=g02\nPlan File={plan}\n");
+    std::fs::write(&project, text).unwrap();
+    std::fs::write(folder.join("M.g02"), "Geom Title=G\n").unwrap();
+    let plan = folder.join(format!("M.{plan}"));
+    std::fs::write(&plan, "Plan Title=P\nGeom File=g02\nFlow File=u01\n").unwrap();
+    let release = Release {
+        name: "6.6".into(),
+        exe: fake(),
+    };
+    let order = Order {
+        project,
+        runs_dir: folder.join("fast-unsteady-runs"),
+        plans: vec![plan],
+        task: Task::Compute,
+        hec_ras: Ok(HecRas {
+            release,
+            python: fake(),
+        }),
+        precompute: None,
+    };
+    let mut work = Work::start(order, || ());
+    let start = Instant::now();
+    let end = loop {
+        if let Some(end) = work.finished() {
+            break end;
+        }
+        assert!(start.elapsed() < Duration::from_secs(40), "it did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    (end, work.news())
+}
+
+#[test]
+fn what_hec_ras_asks_is_said_at_once_and_with_the_failure() {
+    let (end, news) = computed("asks", "p08");
+    assert_eq!(end, Ok(()));
+    let asks = |n: &Said| matches!(n, Said::Doing(w) if w.contains("answer: RAS: Which one?"));
+    assert!(news.iter().any(asks), "{news:?}");
+    let Some(Said::Ended(_, Some(why))) = news.last() else {
+        panic!("{news:?}")
+    };
+    assert!(why.contains("No plan HDF"), "{why}");
+    assert!(why.contains("It showed: RAS: Warning in p08"), "{why}");
 }
