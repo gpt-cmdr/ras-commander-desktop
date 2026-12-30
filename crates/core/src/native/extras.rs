@@ -140,9 +140,6 @@ impl Extras {
             }
         }
         self.known = now;
-        if let Some(run) = &self.run {
-            run.note(to, None);
-        }
         if !lost.is_empty() {
             fs::write(to.join(NOT_KEPT), lost)?;
         }

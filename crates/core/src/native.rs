@@ -664,8 +664,12 @@ fn follow(
     while let Ok(line) = lines.recv_timeout(Duration::from_secs(2)) {
         hear(line);
     }
-    if ended == plans.len() {
+    let Some(next) = plans.get(ended) else {
         return Ok(());
+    };
+    if order.task == Task::Compute && extras.run.is_none() {
+        // It broke down before it said that it begins with this one.
+        extras.run = Some(Going::new(next, release, read_ms));
     }
     let log = log.join().unwrap_or_default();
     // RAS Commander logs there too.
@@ -726,7 +730,7 @@ fn keep(
     copy: &Path,
     plan: &Path,
     order: &Order,
-    extras: Option<(&mut Extras, bool)>,
+    mut extras: Option<(&mut Extras, bool)>,
 ) -> Result<Option<String>, String> {
     let hdf = match order.task {
         Task::Prepare => ".tmp.hdf",
@@ -753,17 +757,21 @@ fn keep(
     let to = new_name(&order.runs_dir, plan);
     let failed = |e: std::io::Error| format!("could not keep the files in {}: {e}", to.display());
     std::fs::create_dir(&to).map_err(failed)?;
-    let more = match (extras, order.task) {
-        (Some((extras, last)), Task::Compute) => extras.keep(&to, last),
+    let more = match (&mut extras, order.task) {
+        (Some((extras, last)), Task::Compute) => extras.keep(&to, *last),
         (Some((extras, _)), Task::Prepare) => extras.keep_messages(&to),
         (None, _) => Ok(()),
     };
-    // The HDF comes last: once it is there, so is what belongs to it.
+    // The HDF comes after them: once it is there, so is what belongs to it.
     for file in [boundary, execution, hdf] {
         if file.is_file() {
             let new = to.join(file.file_name().unwrap_or_default());
             extras::take(&file, &new, false).map_err(failed)?;
         }
+    }
+    // Not before, or a run without results would count as a good one.
+    if let Some(run) = extras.and_then(|(extras, _)| extras.run.as_ref()) {
+        run.note(&to, None);
     }
     Ok(more.err().map(|e| {
         let to = outside::shown(&to);
