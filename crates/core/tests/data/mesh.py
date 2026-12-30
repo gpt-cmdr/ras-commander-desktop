@@ -39,7 +39,7 @@ from pathlib import Path
 import shutil
 
 source = Path(sys.argv[1])
-for name in ("mesh-2d-placeholder.hdf", "mesh-2d-no-xs.hdf", "mesh-broken-xs.hdf", "mesh-mismatched-xs.hdf"):
+for name in ("mesh-2d-placeholder.hdf", "mesh-2d-no-xs.hdf", "mesh-broken-xs.hdf", "mesh-mismatched-xs.hdf", "mesh-1d-missing.hdf", "mesh-invalid-xs.hdf", "mesh-one-xs.hdf"):
     target = source.with_name(name)
     shutil.copyfile(source, target)
     with h5py.File(target, "r+") as h:
@@ -49,6 +49,12 @@ for name in ("mesh-2d-placeholder.hdf", "mesh-2d-no-xs.hdf", "mesh-broken-xs.hdf
         else:
             del h[f"{SUMMARY}/Cross Sections/Maximum Water Surface"]
             h[f"{SUMMARY}/Cross Sections/Maximum Water Surface"] = np.array([[8], [1]], "f4")
+        if name == "mesh-1d-missing.hdf":
+            del h["Geometry/2D Flow Areas"]
+        if name in ("mesh-invalid-xs.hdf", "mesh-one-xs.hdf"):
+            del h[f"{SUMMARY}/Cross Sections/Maximum Water Surface"]
+            values = np.array([[b"bad"]], "S8") if name == "mesh-invalid-xs.hdf" else np.array([[8], [1]], "f4")
+            h[f"{SUMMARY}/Cross Sections/Maximum Water Surface"] = values
         if name == "mesh-2d-placeholder.hdf":
             del h[f"{SUMMARY}/Cross Sections/Maximum Water Surface"]
             result = h.create_dataset(f"{SUMMARY}/Cross Sections/Maximum Water Surface", data=np.array([[1.5523725, 1.5423752], [100, 100], [1, 1]], "f4"))

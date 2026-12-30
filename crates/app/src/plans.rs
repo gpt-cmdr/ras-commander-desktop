@@ -278,7 +278,7 @@ impl App {
         match job.ready() {
             None => Verdict::Working,
             Some(Err(e)) => Verdict::Not(format!("Not compared with HEC-RAS: {e}.")),
-            Some(Ok(rows)) => match results::worst(rows) {
+            Some(Ok(comparison)) => match results::worst(&comparison.rows) {
                 None => Verdict::Not(
                     "The HEC-RAS results hold no maximum water surface to compare with.".into(),
                 ),
@@ -351,6 +351,21 @@ impl App {
             latest.filter(|r| r.status == Status::Written || p.age_of(r) == Age::Present)
         {
             let message = || r.message.clone().unwrap_or_default();
+            let comparison_notes = || {
+                let notes = r
+                    .output
+                    .as_ref()
+                    .and_then(|path| self.compared.get(path))
+                    .and_then(Job::ready)
+                    .and_then(|result| result.as_ref().ok())
+                    .map(|comparison| comparison.notes.join(" "))
+                    .unwrap_or_default();
+                if notes.is_empty() {
+                    notes
+                } else {
+                    format!(" {notes}")
+                }
+            };
             return match r.status {
                 Status::Refused => state("Can't run", warn(ui), message()),
                 Status::Failed => state("Failed", bad(ui), message()),
@@ -365,12 +380,12 @@ impl App {
                 Status::Written => match r.output.as_deref().map(|o| self.verdict(o)) {
                     Some(Verdict::Working) => state("Comparing", quiet, String::new()),
                     Some(Verdict::Matches(d)) => {
-                        let text = self.verdict_text(&d) + &caveats(p, r);
+                        let text = self.verdict_text(&d) + &comparison_notes() + &caveats(p, r);
                         state("Matches", good(ui), text)
                     }
                     Some(Verdict::Differs(d)) => {
                         let word = format!("Differs {:.2} {}", d.largest, self.unit());
-                        let text = self.verdict_text(&d) + &caveats(p, r);
+                        let text = self.verdict_text(&d) + &comparison_notes() + &caveats(p, r);
                         state(&word, warn(ui), text)
                     }
                     Some(Verdict::Not(why)) => {

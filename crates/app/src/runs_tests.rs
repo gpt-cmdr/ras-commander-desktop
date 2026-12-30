@@ -62,6 +62,57 @@ fn choose(h: &mut Harness<'static, App>, plan: usize) {
     h.state_mut().select(plan, &ctx);
 }
 
+fn check_comparison_note(in_results: bool) {
+    let _window = one_window();
+    let (prj, _) = small_project("comparison-notes");
+    let output = earlier(&prj, "p01", "p01-faer", "written", input_of(&prj, "p01"));
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/data");
+    let placeholder = data.join("mesh-2d-placeholder.hdf");
+    let comparison = results::compare(&placeholder, &data.join("mesh-2d-no-xs.hdf")).unwrap();
+    let note = "2 cross sections in the results are not in this model, so they are left out.";
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    open(&mut app, &prj);
+    assert!(app.project.is_some(), "{:?}", app.error);
+    app.compared
+        .insert(output.clone(), Job::Ready(Ok(comparison.clone())));
+    app.viewed = Some(Viewed {
+        path: output,
+        summary: Job::Ready(Ok(Summary::default())),
+        reference: Some(("reference".into(), placeholder)),
+        comparison: Some(Job::Ready(Ok(comparison))),
+    });
+    app.below = Some(Tab::Results);
+    assert!(!app.runs.is_empty(), "no runs: {:?}", app.error);
+    assert!(matches!(
+        app.verdict(&app.runs[0].output.clone().unwrap()),
+        plans::Verdict::Matches(_)
+    ));
+    let mut h = harness(app);
+    h.run_steps(5);
+    if in_results {
+        h.get_by_label(note);
+    } else {
+        h.state_mut().below = None;
+        h.run_steps(5);
+        h.get_by_label("Small storm Matches").hover();
+        h.run_steps(20);
+        h.get_by_label_contains(note);
+    }
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn comparison_note_appears_in_results() {
+    check_comparison_note(true);
+}
+
+#[test]
+fn comparison_note_appears_in_plan_verdict() {
+    check_comparison_note(false);
+}
+
 #[test]
 fn the_map_and_the_results_say_whose_they_are() {
     let _window = one_window();

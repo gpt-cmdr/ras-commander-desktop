@@ -109,7 +109,7 @@ pub(crate) fn cell_max_wse(s: &ReadOnlyHdfSession, area: &str) -> Result<Vec<f64
 }
 
 /// (river reach station, maximum water surface) of every cross section, in stored order; empty
-/// without 1D results.
+/// without 1D results or when placeholder results have no cross sections in a 2D model.
 pub(crate) fn xs_max_wse(s: &ReadOnlyHdfSession) -> Result<Vec<(String, f64)>, String> {
     Ok(xs_max_wse_with_omitted(s)?.0)
 }
@@ -131,12 +131,12 @@ fn xs_max_wse_with_omitted(s: &ReadOnlyHdfSession) -> Result<(Vec<(String, f64)>
         .iter()
         .chain(&geometry.datasets)
         .any(|name| name == XS)
+        && !areas(s)?.is_empty()
     {
-        let count = *variable
-            .shape
-            .last()
-            .ok_or("cross section results have no dimensions")? as usize;
-        return Ok((Vec::new(), count));
+        let values = s
+            .read_numeric_bounded(&variable.path, None, VALUE_BYTES)
+            .map_err(|e| e.to_string())?;
+        return Ok((Vec::new(), first_row(&values)?.len()));
     }
     let sections = s.cross_sections(META_BYTES).map_err(|e| e.to_string())?;
     let values = s
@@ -159,6 +159,16 @@ fn xs_max_wse_with_omitted(s: &ReadOnlyHdfSession) -> Result<(Vec<(String, f64)>
             .collect(),
         0,
     ))
+}
+
+fn omitted_note(count: usize) -> String {
+    if count == 1 {
+        "1 cross section in the results is not in this model, so it is left out.".into()
+    } else {
+        format!(
+            "{count} cross sections in the results are not in this model, so they are left out."
+        )
+    }
 }
 
 fn peak(name: &str, values: impl Iterator<Item = (String, f64)>) -> Peak {
@@ -222,7 +232,7 @@ pub fn summary(path: &Path) -> Result<Summary, String> {
     match xs_max_wse_with_omitted(&s) {
         Ok((v, omitted)) => {
             if omitted > 0 {
-                out.notes.push(format!("{omitted} cross sections have results but are missing from the geometry and are left out"));
+                out.notes.push(omitted_note(omitted));
             }
             if !v.is_empty() {
                 out.peaks.push(peak(XS, v.into_iter()));
@@ -301,9 +311,16 @@ fn other_mesh(
     }))
 }
 
-/// Compares maximum water surfaces of two results on the same mesh and cross sections. A quick check
-/// of one variable, not an equivalence test.
-pub fn compare(a: &Path, b: &Path) -> Result<Vec<Difference>, String> {
+/// A comparison and any results left out of it.
+#[derive(Debug, Clone)]
+pub struct Comparison {
+    pub rows: Vec<Difference>,
+    pub notes: Vec<String>,
+}
+
+/// Compares maximum water surfaces on the same mesh and cross sections. Placeholder cross section
+/// results without geometry in a 2D model are left out and noted.
+pub fn compare(a: &Path, b: &Path) -> Result<Comparison, String> {
     let (a, b) = (open(a)?, open(b)?);
     let names = areas(&a)?;
     if names != areas(&b)? {
@@ -317,7 +334,8 @@ pub fn compare(a: &Path, b: &Path) -> Result<Vec<Difference>, String> {
         let (x, y) = (cell_max_wse(&a, &area)?, cell_max_wse(&b, &area)?);
         out.push(difference(&area, &x, &y, |i| format!("cell {i}"))?);
     }
-    let (x, y) = (xs_max_wse(&a)?, xs_max_wse(&b)?);
+    let ((x, omitted_a), (y, omitted_b)) =
+        (xs_max_wse_with_omitted(&a)?, xs_max_wse_with_omitted(&b)?);
     let places = |v: &[(String, f64)]| v.iter().map(|x| x.0.clone()).collect::<Vec<_>>();
     if places(&x) != places(&y) {
         return Err("they have different cross sections".into());
@@ -328,7 +346,13 @@ pub fn compare(a: &Path, b: &Path) -> Result<Vec<Difference>, String> {
             x[i].0.clone()
         })?);
     }
-    Ok(out)
+    let omitted = omitted_a.max(omitted_b);
+    let notes = if omitted > 0 {
+        vec![omitted_note(omitted)]
+    } else {
+        Vec::new()
+    };
+    Ok(Comparison { rows: out, notes })
 }
 
 /// The most two maximum water surfaces may differ, in `unit`, and still be called a match.
@@ -392,7 +416,7 @@ mod tests {
             std::fs::write(&other, changed).unwrap();
             compare(&here, &other)
         };
-        let same = against(b"", b"").unwrap();
+        let same = against(b"", b"").unwrap().rows;
         let seen: Vec<_> = same.iter().map(|d| (d.elements, d.identical)).collect();
         assert_eq!(
             seen,
@@ -400,7 +424,7 @@ mod tests {
             "a dry cell is not a cell that agrees"
         );
         let higher = against(&7.5_f32.to_le_bytes(), &7.75_f32.to_le_bytes()).unwrap();
-        assert_eq!(worst(&higher).unwrap().at, "White Upper 900");
+        assert_eq!(worst(&higher.rows).unwrap().at, "White Upper 900");
         let moved = against(&15_f64.to_le_bytes(), &14_f64.to_le_bytes()).unwrap_err();
         assert!(moved.contains("another mesh"), "{moved}");
         let fewer = [[4_i32, 2], [6, 1]].map(|r| r.map(i32::to_le_bytes).concat());
@@ -417,15 +441,43 @@ mod tests {
         let placeholder = data.join("mesh-2d-placeholder.hdf");
         let no_xs = data.join("mesh-2d-no-xs.hdf");
         for other in [&placeholder, &no_xs] {
-            let rows = compare(&placeholder, other).unwrap();
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].name, "Area");
+            for (a, b) in [(&placeholder, other), (other, &placeholder)] {
+                let comparison = compare(a, b).unwrap();
+                assert_eq!(
+                    comparison.notes,
+                    [
+                        "2 cross sections in the results are not in this model, so they are left out."
+                    ]
+                );
+                assert_eq!(comparison.rows.len(), 1);
+                let row = &comparison.rows[0];
+                assert_eq!(
+                    (row.name.as_str(), row.elements, row.identical, row.largest),
+                    ("Area", 2, 2, 0.0)
+                );
+            }
         }
+        let one = data.join("mesh-one-xs.hdf");
+        let single = compare(&one, &no_xs).unwrap();
+        assert_eq!(
+            single.notes,
+            ["1 cross section in the results is not in this model, so it is left out."]
+        );
+        let both = compare(&one, &placeholder).unwrap();
+        assert_eq!(
+            both.notes,
+            ["2 cross sections in the results are not in this model, so they are left out."]
+        );
         let result = summary(&placeholder).unwrap();
         assert_eq!(result.peaks.len(), 1);
         assert_eq!(
+            (result.peaks[0].name.as_str(), result.peaks[0].highest_wse),
+            ("Area", 7.0)
+        );
+        assert!(compare(&placeholder, &data.join("mesh.hdf")).is_err());
+        assert_eq!(
             result.notes,
-            ["2 cross sections have results but are missing from the geometry and are left out"]
+            ["2 cross sections in the results are not in this model, so they are left out."]
         );
         let broken = data.join("mesh-broken-xs.hdf");
         assert!(compare(&broken, &broken).is_err());
@@ -442,6 +494,35 @@ mod tests {
                 .unwrap_err()
                 .contains("2 cross sections but 1")
         );
+    }
+
+    #[test]
+    fn missing_sections_note_uses_plain_words() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        for (file, note) in [
+            (
+                "mesh-one-xs.hdf",
+                "1 cross section in the results is not in this model, so it is left out.",
+            ),
+            (
+                "mesh-2d-placeholder.hdf",
+                "2 cross sections in the results are not in this model, so they are left out.",
+            ),
+        ] {
+            assert_eq!(summary(&data.join(file)).unwrap().notes, [note]);
+        }
+    }
+
+    #[test]
+    fn missing_sections_without_a_mesh_are_an_error() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/mesh-1d-missing.hdf");
+        assert!(compare(&data, &data).is_err());
+    }
+
+    #[test]
+    fn unreadable_placeholder_values_are_an_error() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/mesh-invalid-xs.hdf");
+        assert!(compare(&data, &data).is_err());
     }
 
     #[test]
