@@ -1,0 +1,109 @@
+{
+  "schema": 1,
+  "pull_request": 29,
+  "reviewed_commit": "bd9ac9255172407ba5e7673b9f248d8c381c67ad",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the tests of the scripts and of core",
+        "scripts/updates.py on the commits before and after, and in a clone",
+        "the search for the issue, on public repositories with issues by github-actions",
+        "cargo audit without a network, without a database and with a broken lock file",
+        "a made-up Cargo workspace with renamed and platform-only dependencies",
+        "14 changes to the script, 13 of them caught by the tests"
+      ],
+      "tried_to_break": [
+        "sources that answer nothing or something else",
+        "versions written in unusual ways",
+        "tags of parts of a repository",
+        "the new tiny_http against what the agent connection relies on"
+      ]
+    }
+  ],
+  "rounds": 2,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The workflow never found its own issue, so each Monday would have opened a new one and none would have been closed",
+      "at": ".github/workflows/weekly.yml:35",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Libraries asked for with three numbers or under another name were silently not looked at",
+      "at": "scripts/updates.py:53",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A source without any usable version read as nothing new",
+      "at": "scripts/updates.py:30",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A tag of a part of a repository was taken for one of the whole, and Git could ask for a password and wait",
+      "at": "scripts/updates.py:102",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "v1 and v1.0.0 were different versions, and an unfinished version of ours was older than any other",
+      "at": "scripts/updates.py:33",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Names with capital letters were not found on crates.io",
+      "at": "scripts/updates.py:107",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The text called all notices of cargo audit unmaintained libraries, and five changes to the script went unnoticed by its tests",
+      "at": "scripts/test_updates.py:1",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The text has no date, so nobody sees when it was last looked at",
+      "at": "scripts/updates.py:70",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A text beyond GitHub's limit for an issue makes the run fail",
+      "at": ".github/workflows/weekly.yml:37",
+      "outcome": "withdrawn",
+      "why": "The reviewer agreed: failing visibly is better than cutting off a list of holes"
+    }
+  ],
+  "files_reviewed": [
+    ".github/workflows/weekly.yml",
+    "Cargo.lock",
+    "changelog.d/29.md",
+    "docs/development.md",
+    "docs/rules.md",
+    "scripts/test_updates.py",
+    "scripts/updates.py"
+  ],
+  "not_checked": "The workflow on GitHub: it can only run after the merge, and is started once by hand then. The window tests on the reviewer's computer: they ran on GitHub"
+}
