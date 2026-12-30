@@ -1,12 +1,111 @@
 //! The runs, their results and how those compare.
 
 use super::*;
+use ras_gui_core::project::Age;
+use ras_gui_core::refusals;
 
 impl App {
+    /// The number of the plan that a file belongs to, and what of that plan it is. Plans can share
+    /// a geometry: it is the selected one's when that has it.
+    pub(super) fn what_is(&self, file: &Path) -> Option<(String, String)> {
+        let is = |path: Option<&PathBuf>| path.is_some_and(|p| p == file);
+        if let Some(run) = self.runs.iter().find(|r| is(r.output.as_ref())) {
+            return Some((run.plan.clone(), run_name(run)));
+        }
+        let what = |p: &PlanRow| {
+            let input = match &p.input {
+                Input::Ready { path, .. } => Some(path),
+                Input::Missing { hdf, .. } => hdf.as_ref(),
+            };
+            let what = if is(p.native_results.as_ref()) {
+                NATIVE
+            } else if is(input) {
+                "input, not computed"
+            } else if is(p.geometry_hdf.as_ref()) {
+                "geometry"
+            } else {
+                return None;
+            };
+            Some((p.number.clone(), what.to_owned()))
+        };
+        let plans = self.project.iter().flat_map(|p| &p.plans);
+        self.plan().into_iter().chain(plans).find_map(what)
+    }
+
+    /// A file on the map or in the results by its plan and what it is, with the file itself as a
+    /// hint.
+    pub(super) fn file_label(&self, ui: &mut Ui, file: &Path) {
+        let Some((plan, what)) = self.what_is(file) else {
+            path_label(ui, file);
+            return;
+        };
+        let title = self.plan_named(&plan).map_or(&plan, |p| &p.title);
+        let text = format!("{title}: {what}");
+        let text = if self.of_another_plan(file) {
+            RichText::new(text).color(warn(ui))
+        } else {
+            RichText::new(text)
+        };
+        ui.add(egui::Label::new(text).truncate())
+            .on_hover_text(file.display().to_string());
+    }
+
+    /// Whether a file is known to belong to a plan other than the selected one.
+    pub(super) fn of_another_plan(&self, file: &Path) -> bool {
+        let selected = self.plan().map(|p| &p.number);
+        self.what_is(file)
+            .is_some_and(|(n, _)| Some(&n) != selected)
+    }
+
+    fn plan_named(&self, number: &str) -> Option<&PlanRow> {
+        let mut plans = self.project.iter().flat_map(|p| &p.plans);
+        plans.find(|p| p.number == number)
+    }
+
+    /// Shows a run's results on the map, with its plan selected.
+    pub(super) fn show_run(&mut self, plan: &str, results: PathBuf, ctx: &egui::Context) {
+        if let Ok(i) = self.plan_index(Some(plan)) {
+            self.change_plan(i);
+            self.check_selected(ctx);
+        }
+        self.load_map(results, ctx);
+    }
+
+    /// What has changed in a run's plan since, for a user who would take it for the plan as it is.
+    fn changed_since(&self, run: &Record) -> Option<&'static str> {
+        match self.plan_named(&run.plan)?.age_of(run) {
+            Age::Present => None,
+            Age::MadeAgain => Some(MADE_AGAIN),
+            Age::Edited => Some(
+                "The plan was edited after this run. Run it again for results of the plan as it is \
+                 now.",
+            ),
+        }
+    }
+
     pub(super) fn view_results(&mut self, path: PathBuf, ctx: &egui::Context) {
         let native = self.references(&path).into_iter().next();
         let native = native.filter(|(name, _)| name == NATIVE);
         self.view_against(path, native, ctx);
+    }
+
+    /// Reads the results in view again when HEC-RAS has computed their plan anew. `old` are its earlier
+    /// results.
+    pub(super) fn view_again(&mut self, old: Option<&Path>, ctx: &egui::Context) {
+        let Some(v) = self.viewed.take() else { return };
+        let native = self.plan().and_then(|p| p.native_results.clone());
+        let path = match native {
+            Some(new) if Some(v.path.as_path()) == old => new,
+            _ => v.path,
+        };
+        let below = self.below;
+        match v.reference {
+            Some((name, run)) if name != NATIVE => {
+                self.view_against(path, Some((name, run)), ctx);
+            }
+            _ => self.view_results(path, ctx),
+        }
+        self.below = below;
     }
 
     /// Results of the selected plan that `path` can be compared with, HEC-RAS's first.
@@ -105,12 +204,15 @@ impl App {
                             );
                         }
                     });
+                    if let Some(changed) = self.changed_since(r) {
+                        ui.colored_label(warn(ui), changed);
+                    }
                     let unqualified = r.unqualified();
                     if !unqualified.is_empty() {
-                        ui.colored_label(
-                            warn(ui),
-                            format!("Unqualified, for testing only: {}", unqualified.join(", ")),
-                        );
+                        let what = refusals::in_words(&unqualified);
+                        let text = format!("For testing only, not shown to match HEC-RAS. {what}");
+                        ui.colored_label(warn(ui), text)
+                            .on_hover_text(unqualified.join("\n"));
                     }
                     for o in &r.omitted {
                         ui.colored_label(warn(ui), format!("Left out: {o}"));
@@ -121,13 +223,22 @@ impl App {
                     if let Some(m) = &r.message {
                         ui.label(m);
                     }
+                    if let Some(why) = &r.unsaved {
+                        ui.colored_label(warn(ui), why);
+                    }
+                    let refused = r.refusals();
+                    if !refused.is_empty() {
+                        ui.push_id(&r.folder, |ui| {
+                            checks::details(ui, &refused.iter().collect::<Vec<_>>());
+                        });
+                    }
                     if let Some(out) = &r.output {
                         ui.horizontal(|ui| {
                             if ui.button("View results").clicked() {
                                 view = Some((r.plan.clone(), out.clone()));
                             }
                             if ui.button("Show on map").clicked() {
-                                show = Some(out.clone());
+                                show = Some((r.plan.clone(), out.clone()));
                             }
                             path_label(ui, out);
                         });
@@ -137,17 +248,13 @@ impl App {
         });
         if let Some((plan, out)) = view {
             // A run may be of a plan other than the selected one: compare it with its own.
-            if let Some(i) = self
-                .project
-                .as_ref()
-                .and_then(|p| p.plans.iter().position(|r| r.number == plan))
-            {
+            if let Ok(i) = self.plan_index(Some(&plan)) {
                 self.select(i, ctx);
             }
             self.view_results(out, ctx);
         }
-        if let Some(out) = show {
-            self.load_map(out, ctx);
+        if let Some((plan, out)) = show {
+            self.show_run(&plan, out, ctx);
         }
     }
 
@@ -175,9 +282,16 @@ impl App {
             if ui.button("Show on map").clicked() {
                 open = Some(v.path.clone());
             }
-            path_label(ui, &v.path);
+            self.file_label(ui, &v.path);
         });
         egui::ScrollArea::both().id_salt("results").show(ui, |ui| {
+            let run = self
+                .runs
+                .iter()
+                .find(|r| r.output.as_ref() == Some(&v.path));
+            if let Some(changed) = run.and_then(|r| self.changed_since(r)) {
+                ui.colored_label(warn(ui), changed);
+            }
             if !references.is_empty() {
                 let name = v.reference.as_ref().map_or("nothing", |(n, _)| n.as_str());
                 ui.horizontal(|ui| {
@@ -194,6 +308,12 @@ impl App {
                             }
                         });
                 });
+            }
+            let native = self.plan().filter(|p| p.age_of_results() == Age::Edited);
+            let native = native.and_then(|p| p.native_results.as_ref());
+            let against = v.reference.as_ref().map(|(_, file)| file);
+            if native.is_some_and(|n| *n == v.path || Some(n) == against) {
+                ui.colored_label(warn(ui), OLD_RESULTS);
             }
             if let Some(job) = &v.comparison {
                 match job.ready() {
@@ -230,6 +350,11 @@ impl App {
 
 /// The name of HEC-RAS's own results among those to compare with.
 pub(super) const NATIVE: &str = "HEC-RAS results";
+
+pub(super) const MADE_AGAIN: &str = "The plan's files were made again after this run.";
+
+pub(super) const OLD_RESULTS: &str =
+    "The HEC-RAS results are from before the plan was last edited.";
 
 pub(super) fn belongs_to(project: &Project, record: &Record) -> bool {
     let Some(input) = record.input.file_name() else {

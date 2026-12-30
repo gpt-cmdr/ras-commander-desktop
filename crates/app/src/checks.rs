@@ -1,6 +1,12 @@
 //! What the engine says about plans: which solvers can run them, and what stops them.
 
 use super::*;
+use ras_gui_core::engine::Feature;
+use ras_gui_core::native::Task;
+use ras_gui_core::project::Companions;
+use ras_gui_core::refusals;
+use ras_gui_core::turns;
+use std::sync::{Arc, OnceLock};
 
 impl App {
     pub(super) fn description(&self) -> Option<&Description> {
@@ -18,7 +24,7 @@ impl App {
         };
         Some(Key {
             input: path.clone(),
-            allowed: self.allowed.get(path).cloned().unwrap_or_default(),
+            allowed: self.allowed.get(&plan.number).cloned().unwrap_or_default(),
             version: self.version_for(plan),
         })
     }
@@ -53,6 +59,22 @@ impl App {
         }
     }
 
+    /// Forgets what the engine said of files no plan has any more, and asks about those there are now
+    /// for whoever waits for an answer.
+    pub(super) fn look_at_new_files(&mut self, ctx: &egui::Context) {
+        let plans = self.project.iter().flat_map(|p| &p.plans);
+        let inputs: Vec<&Path> = plans
+            .filter_map(|p| match &p.input {
+                Input::Ready { path, .. } => Some(path.as_path()),
+                Input::Missing { .. } => None,
+            })
+            .collect();
+        self.checks.retain(|k, _| inputs.contains(&&*k.input));
+        self.look_again_for_agent(ctx);
+        self.look_again_before(ctx);
+        self.check_selected(ctx);
+    }
+
     pub(super) fn check(&mut self, key: Key, ctx: &egui::Context) {
         let Some(engine) = self.engine.clone() else {
             return;
@@ -60,57 +82,94 @@ impl App {
         if self.about.is_none() {
             self.about = Some(Job::start(ctx, move || engine.describe()));
         }
+        // What still waits its turn for a plan the user has gone past is not asked any more.
+        let selected = self.key();
+        let asked = self.agent.ask.as_ref().map(|a| &a.key);
+        self.checks.retain(|k, look| {
+            look.waiting() == 0 || Some(k) == selected.as_ref() || Some(k) == asked
+        });
         if self.checks.contains_key(&key) {
             return;
         }
+        let plan = self.plan_of(&key);
+        let fit = Solver::ALL
+            .into_iter()
+            .filter(|s| self.unfit(*s, plan).is_none());
+        let fit: Vec<Solver> = fit.collect();
         // Without the description there is no job yet, and `poll` comes back here when it is in.
-        let (version, allowed) = (key.version, key.allowed.clone());
-        let job = self.look(&key, ctx, move |engine, stage, about| match stage {
-            Ok(stage) => engine.assess_all(stage.input(), about, version, &allowed),
-            Err(e) => Solver::ALL.map(|s| (s, Err(e.clone()))).into(),
+        let look = self.look(&key, false, fit.len(), ctx, move |ask| {
+            std::thread::scope(|scope| {
+                let ask = &ask;
+                let asked = fit.into_iter().map(|s| (s, scope.spawn(move || ask(s))));
+                let asked: Vec<_> = asked.collect();
+                let failed = |_| Err("the check stopped unexpectedly".into());
+                let answers = asked.into_iter();
+                let answers = answers.map(|(s, t)| (s, t.join().unwrap_or_else(failed)));
+                answers.collect()
+            })
         });
-        if let Some(job) = job {
-            self.checks.insert(key, job);
+        if let Some(look) = look {
+            self.checks.insert(key, look);
         }
     }
 
-    /// Asks the engine something about a plan, away from the window. A plan that needs files of its
-    /// own for that has them only until the answer is in.
+    /// The plan that has this input.
+    fn plan_of(&self, key: &Key) -> Option<&PlanRow> {
+        let mut plans = self.project.iter().flat_map(|p| &p.plans);
+        plans.find(|p| matches!(&p.input, Input::Ready { path, .. } if *path == key.input))
+    }
+
+    /// Asks the engine about a plan and at most `most` solvers, away from the window; `first` before
+    /// what others wait for. A plan that needs files of its own for that has them only until the
+    /// answer is in.
     pub(super) fn look<T: Send + 'static>(
         &self,
         key: &Key,
+        first: bool,
+        most: usize,
         ctx: &egui::Context,
-        ask: impl FnOnce(&Engine, Result<&Stage, String>, &Description) -> T + Send + 'static,
-    ) -> Option<Job<T>> {
+        answer: impl FnOnce(&(dyn Fn(Solver) -> Result<Assessment, String> + Sync)) -> T
+        + Send
+        + 'static,
+    ) -> Option<Look<T>> {
         let engine = self.engine.clone()?;
-        let description = self.description()?.clone();
-        let project = self.project.as_ref()?;
-        let companions = project.plans.iter().find_map(|p| match &p.input {
-            Input::Ready {
-                path, companions, ..
-            } if *path == key.input => Some(companions.clone()),
-            _ => None,
-        });
-        let runs = project.runs_dir();
-        let input = key.input.clone();
-        Some(Job::start(ctx, move || {
+        let about = self.description()?.clone();
+        let runs = self.project.as_ref()?.runs_dir();
+        let companions = match self.plan_of(key).map(|p| &p.input) {
+            Some(Input::Ready { companions, .. }) => companions.clone(),
+            _ => Companions::default(),
+        };
+        let Key {
+            input,
+            allowed,
+            version,
+        } = key.clone();
+        let wanted = Arc::new(AtomicUsize::new(most));
+        let waiting = Arc::downgrade(&wanted);
+        let job = Job::start(ctx, move || {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let new = !runs.exists();
             let dir = runs.join(format!(".check-{}-{n}", std::process::id()));
-            let stage = Stage::new(&input, &companions.unwrap_or_default(), &dir);
-            let answer = ask(&engine, stage.as_ref().map_err(Clone::clone), &description);
+            let new = !runs.exists();
+            let stage = OnceLock::new();
+            let answer = answer(&|solver| {
+                let _turn = turns::turn(first, &waiting).ok_or("nobody waits for this")?;
+                let stage = stage.get_or_init(|| Stage::new(&input, &companions, &dir));
+                let input = stage.as_ref().map_err(Clone::clone)?.input();
+                engine.assess_solver(input, &about, solver, version, &allowed)
+            });
             drop(stage);
             if new {
                 // Only looking at a plan leaves nothing behind. One with runs in it stays.
                 let _ = std::fs::remove_dir(&runs);
             }
             answer
-        }))
+        });
+        Some(Look { job, wanted })
     }
 
     pub(super) fn answers(&self, key: &Key) -> Option<&Answers> {
-        self.checks.get(key)?.ready()
+        self.checks.get(key)?.job.ready()
     }
 
     pub(super) fn answer(&self, key: &Key, solver: Solver) -> Option<&Result<Assessment, String>> {
@@ -183,7 +242,8 @@ impl App {
         answers.any(|(_, a)| a.as_ref().is_ok_and(Assessment::one_solver_only))
     }
 
-    /// A run with the version and permissions of `key`, which are the ones that were looked at.
+    /// A run with the input, version and permissions of `key`, which are the ones that were looked
+    /// at. `None` when the plan has another input by now.
     pub(super) fn request(
         &self,
         plan: usize,
@@ -199,6 +259,9 @@ impl App {
         else {
             return None;
         };
+        if *path != key.input {
+            return None;
+        }
         let about = self.description()?;
         Some(Request {
             engine: self.engine.clone()?,
@@ -228,7 +291,9 @@ impl App {
         }
         let Some(key) = self.key() else { return };
         let about = self.description().cloned();
-        let answer = self.answer(&key, self.solver).cloned();
+        // The engine is not asked about a solver that is known not to apply.
+        let unfit = self.unfit(self.solver, self.plan()).map(Err);
+        let answer = unfit.or_else(|| self.answer(&key, self.solver).cloned());
         self.answer_detail(ui, &key, answer.as_ref(), ctx);
         // None is marked while HEC-RAS is what runs plans.
         let mut solver = (!self.hec_ras).then_some(self.solver);
@@ -279,8 +344,8 @@ impl App {
                                 }
                                 Some(Ok(a)) => match &a.opt_in {
                                     Some(o) => {
-                                        let text = format!("Needs {}", o.names().join(", "));
-                                        ui.colored_label(warn(ui), text);
+                                        ui.colored_label(warn(ui), "Needs your permission")
+                                            .on_hover_text(o.names().join("\n"));
                                     }
                                     None => {
                                         ui.colored_label(bad(ui), "Cannot run this plan");
@@ -298,7 +363,7 @@ impl App {
         }
     }
 
-    /// Why the chosen solver can or cannot run the plan, and the permission that would admit it.
+    /// Why the chosen solver can or cannot run the plan, and what can be done about it.
     pub(super) fn answer_detail(
         &mut self,
         ui: &mut Ui,
@@ -306,24 +371,33 @@ impl App {
         answer: Option<&Result<Assessment, String>>,
         ctx: &egui::Context,
     ) {
-        let Key { input, allowed, .. } = key;
+        let allowed = &key.allowed;
         let mut set = None;
         if !allowed.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(
-                    warn(ui),
-                    format!(
-                        "Allowed for this plan, for testing only: {}.",
-                        allowed.names().join(", ")
-                    ),
-                );
+                ui.colored_label(warn(ui), "Allowed for this plan, for testing only.")
+                    .on_hover_text(allowed.names().join("\n"));
                 if ui.button("Withdraw").clicked() {
                     set = Some(OptIn::default());
                 }
             });
         }
+        let stuck = |a: &Assessment| !a.supported && a.opt_in.is_none();
+        let plan = self.plan().filter(|_| match answer {
+            Some(Ok(a)) => stuck(a),
+            Some(Err(_)) => true,
+            None => false,
+        });
+        let old = plan.and_then(|p| Some((p.clone(), old_files(p)?)));
+        if let Some((plan, why)) = &old {
+            ui.colored_label(bad(ui), why);
+            self.make_button(ui, plan, ctx);
+        }
         match answer {
             None => {}
+            Some(Err(e)) if old.is_some() => {
+                ui.collapsing("Details", |ui| ui.label(e));
+            }
             Some(Err(e)) => {
                 ui.colored_label(bad(ui), e);
             }
@@ -332,39 +406,32 @@ impl App {
                     ui.colored_label(
                         bad(ui),
                         if a.opt_in.is_some() {
-                            "This solver needs your permission to run this plan, because of:"
+                            "This solver needs your permission to run this plan:"
                         } else {
-                            "This solver cannot run this plan, because of:"
+                            "This solver cannot run this plan:"
                         },
                     );
-                    for f in &a.blocking {
-                        ui.label(format!("• {} ({})", f.detail, f.key));
-                    }
-                    for known in &a.differs {
-                        ui.colored_label(warn(ui), format!("Compared with HEC-RAS: {known}"));
-                    }
-                    if !a.cleared_too.is_empty() {
-                        let keys: Vec<_> = a.cleared_too.iter().map(|f| f.key.as_str()).collect();
-                        ui.small(format!(
-                            "The same permission also clears: {}.",
-                            keys.join(", ")
-                        ));
-                    }
+                    refusal_list(ui, a);
                 }
                 if let Some(need) = &a.opt_in {
                     ui.label(
-                        "It would run with features that are not qualified against HEC-RAS. Use such \
-                         results for testing only.",
+                        "Results with this are not shown to match HEC-RAS. Compare them with HEC-RAS \
+                         before you rely on them.",
                     );
-                    let text = format!("Allow {}", need.names().join(", "));
-                    if ui.button(text).clicked() {
+                    let button = ui.button("Allow it for this plan");
+                    if button.on_hover_text(need.names().join("\n")).clicked() {
                         let mut more = allowed.clone();
                         more.add(need);
                         set = Some(more);
                     }
                 }
+                if stuck(a) {
+                    self.other_ways(ui, ctx);
+                }
                 for f in &a.not_compared {
-                    ui.colored_label(warn(ui), format!("{}: {}", f.key, f.detail));
+                    let what = refusals::in_words(std::slice::from_ref(&f.key));
+                    let text = format!("{what} Results with this: {}.", f.detail);
+                    ui.colored_label(warn(ui), text).on_hover_text(&f.key);
                 }
                 for o in &a.omitted {
                     ui.colored_label(warn(ui), format!("Will be left out: {o}"));
@@ -390,9 +457,82 @@ impl App {
             }
         }
         if let Some(set) = set {
-            self.allowed.insert(input.clone(), set);
+            let plan = self.plan().map(|p| p.number.clone());
+            self.allowed.extend(plan.map(|p| (p, set)));
             self.check_selected(ctx);
         }
+    }
+
+    /// Offers what can run the selected plan when the chosen solver cannot.
+    fn other_ways(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let able = self.able().first().copied();
+        let hec_ras = self.tools(ctx).map(|t| t.problem(Task::Compute));
+        ui.horizontal_wrapped(|ui| match (able, hec_ras) {
+            (Some(solver), _) => {
+                ui.label(format!("{} can run it.", solver.flag()));
+                if ui.button(format!("Use {}", solver.flag())).clicked() {
+                    self.solver = solver;
+                    self.hec_ras = false;
+                }
+            }
+            (None, Some(None)) if !self.hec_ras => {
+                ui.label("HEC-RAS can run it.");
+                self.hec_ras = ui.button("Use HEC-RAS").clicked();
+            }
+            (None, Some(Some(why))) => {
+                ui.label(format!("Only HEC-RAS can run it. {why}."));
+                if ui.button("Look for HEC-RAS again").clicked() {
+                    self.make.look_again();
+                }
+            }
+            _ => {}
+        });
+    }
+}
+
+/// Explains a refusal or failure when an old HEC-RAS wrote the plan's files.
+pub(super) fn old_files(plan: &PlanRow) -> Option<String> {
+    let by = &plan.written_by;
+    refusals::too_old(by).then(|| {
+        format!(
+            "HEC-RAS {by} wrote this plan's files. The engine needs them from 6.6 or later. Prepare \
+             them again?"
+        )
+    })
+}
+
+/// What stops a plan, or needs a permission, in sentences. The engine's own words are in the
+/// details.
+pub(super) fn refusal_list(ui: &mut Ui, a: &Assessment) {
+    for reason in refusals::reasons(&a.blocking) {
+        ui.label(format!("• {reason}"));
+    }
+    for known in &a.differs {
+        ui.colored_label(warn(ui), format!("Compared with HEC-RAS: {known}"));
+    }
+    let said: Vec<&Feature> = a.blocking.iter().chain(&a.cleared_too).collect();
+    details(ui, &said);
+}
+
+/// What the engine said, in its own words.
+pub(super) fn details(ui: &mut Ui, said: &[&Feature]) {
+    ui.collapsing("Details", |ui| {
+        for f in said {
+            ui.label(format!("{}: {}", f.key, f.detail));
+        }
+    });
+}
+
+/// Questions to the engine about a plan. Those that still wait their turn when this is dropped are
+/// never put.
+pub(super) struct Look<T> {
+    pub(super) job: Job<T>,
+    wanted: Arc<AtomicUsize>,
+}
+
+impl<T> Look<T> {
+    fn waiting(&self) -> usize {
+        self.wanted.load(Ordering::Relaxed)
     }
 }
 

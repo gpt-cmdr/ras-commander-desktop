@@ -1,6 +1,7 @@
 //! A HEC-RAS project as the GUI shows it.
 
-use crate::engine::Version;
+use crate::engine::{Record, Version, written_ms};
+use crate::prepared;
 use crate::sources::{Problem, Reader};
 use ras_commander_fast_hdf::catalog::{
     Availability, CatalogError, CatalogErrorKind, DeclaredDateTime, FlowKind, Plan, ProjectCatalog,
@@ -26,6 +27,17 @@ pub struct Companions {
     pub boundary: PathBuf,
     /// `<project>.x##`, one for each geometry.
     pub execution: PathBuf,
+}
+
+/// How what a run or HEC-RAS computed stands to the plan as it is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Age {
+    /// It is of the input the plan has, or had if that is gone.
+    Present,
+    /// The plan's files were made again since, from the same plan, geometry and flow file.
+    MadeAgain,
+    /// The plan, its geometry or its flow file was edited since its input was made.
+    Edited,
 }
 
 /// Whether the engine has something to read for a plan.
@@ -81,6 +93,11 @@ pub struct PlanRow {
     pub not_as_66: Option<&'static str>,
     /// What the plan names and the project does not have.
     pub problems: Vec<Problem>,
+    /// When these were last written, in milliseconds since 1970: the latest of the plan, geometry
+    /// and flow files, the engine's input, and `native_results`.
+    pub edited_ms: Option<u64>,
+    pub input_ms: Option<u64>,
+    pub results_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -220,6 +237,9 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
         results_from: String::new(),
         not_as_66: None,
         problems: Vec::new(),
+        edited_ms: None,
+        input_ms: None,
+        results_ms: None,
     }
 }
 
@@ -230,13 +250,16 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
     let mut problems: Vec<Problem> = [("Geometry file", geometry), ("Flow file", flow)]
         .into_iter()
         .filter_map(|(what, link)| {
-            let detail = match link {
-                None => "the plan names none".into(),
+            let (detail, missing) = match link {
+                None => ("the plan names none".into(), false),
                 Some(l) if l.availability == Availability::Present => return None,
-                Some(l) => l.declared.clone(),
+                Some(l) => (l.declared.clone(), true),
             };
-            let what = what.into();
-            Some(Problem { what, detail })
+            Some(Problem {
+                what: what.into(),
+                detail,
+                missing,
+            })
         })
         .collect();
     let geometry = geometry.map(|g| g.path.as_path());
@@ -290,6 +313,11 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
             hdf: None,
         }
     };
+    let edited_ms = sources.iter().filter_map(|s| written_ms(s)).max();
+    let input_ms = match &input {
+        Input::Ready { path, .. } => written_ms(path),
+        Input::Missing { .. } => None,
+    };
     let program_version = plan.program_version.clone().unwrap_or_default();
     let written_by = match &input {
         Input::Ready { path, .. } => hdf_version(path),
@@ -337,7 +365,10 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
             .map(|(k, v)| (k.clone(), v.raw.clone()))
             .collect(),
         input,
+        results_ms: native_results.as_deref().and_then(written_ms),
         native_results,
+        edited_ms,
+        input_ms,
         geometry_hdf: plan
             .geometry
             .as_ref()
@@ -358,12 +389,52 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
 }
 
 impl PlanRow {
+    /// Files the plan names that are not there.
+    pub fn missing_files(&self) -> Vec<&str> {
+        let missing = self.problems.iter().filter(|p| p.missing);
+        missing.map(|p| p.detail.as_str()).collect()
+    }
+
     /// The version to run the plan as when none is chosen: its own, or the nearest the engine has.
     pub fn nearest(&self) -> Version {
         if self.written_by.starts_with("7.") || self.not_as_66.is_some() {
             Version::V70
         } else {
             Version::V66
+        }
+    }
+
+    /// How a run stands to the plan. Runs did not always record when their input was written; it was
+    /// before they started.
+    pub fn age_of(&self, run: &Record) -> Age {
+        let started = run.started_unix * 1000 + 999;
+        let read = run.input_written_ms.unwrap_or(started);
+        let present = match run.input_written_ms {
+            // Zip files and some network drives keep times to one or two whole seconds.
+            Some(_) => self.input_ms.is_some_and(|t| {
+                let whole = t.is_multiple_of(1_000) || read.is_multiple_of(1_000);
+                t == read || whole && t.abs_diff(read) < 2_000
+            }),
+            None => self.input_ms.is_some_and(|t| t <= started),
+        };
+        self.age(present, read)
+    }
+
+    /// How the results of HEC-RAS stand to the plan.
+    pub fn age_of_results(&self) -> Age {
+        self.results_ms
+            .map_or(Age::Present, |t| self.age(self.input_ms == Some(t), t))
+    }
+
+    fn age(&self, present: bool, made: u64) -> Age {
+        if present {
+            Age::Present
+        } else if self.edited_ms.is_some_and(|t| t > made) {
+            Age::Edited
+        } else if self.input_ms.is_some() {
+            Age::MadeAgain
+        } else {
+            Age::Present
         }
     }
 }
@@ -427,7 +498,8 @@ fn modified(path: &Path) -> Option<SystemTime> {
 }
 
 /// The engine also reads the plan's `.b##` file and the geometry's `.x##` file, which HEC-RAS writes
-/// when it computes or preprocesses. Copies of a project often leave them out.
+/// when it computes or preprocesses. Copies of a project often leave them out. Files that are not whole
+/// or not of one preparation are as good as none.
 fn complete(mut input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
     let Input::Ready {
         path, companions, ..
@@ -467,7 +539,13 @@ fn complete(mut input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
         let [boundary, execution] = expected.map(|p| p.as_ref().and_then(find));
         companions.boundary = boundary.unwrap_or_default();
         companions.execution = execution.unwrap_or_default();
-        return input;
+        return match prepared::problem(path, companions) {
+            None => input,
+            Some(reason) => Input::Missing {
+                reason,
+                hdf: Some(path.clone()),
+            },
+        };
     }
     let hdf = path.file_name().unwrap_or_default().to_string_lossy();
     Input::Missing {
@@ -520,6 +598,7 @@ fn find_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{made_up, refusals};
 
     #[test]
     fn a_steady_plan_with_blank_dates_is_read_and_a_damaged_one_says_so() {
@@ -543,6 +622,7 @@ mod tests {
         assert_eq!((plans[0].flow_kind, &plans[0].error), ("steady", &None));
         assert_eq!(plans[0].two_d, Some(false));
         assert_eq!(plans[0].nearest(), Version::V66);
+        ages(plans[0].clone());
         for (text, version) in [
             ("6.41", "6.4.1"),
             ("5.03", "5.0.3"),
@@ -554,6 +634,67 @@ mod tests {
         assert!(plans[1].error.is_some(), "a wrong date is not a blank one");
         let damaged = plans[2].error.as_deref().unwrap();
         assert!(damaged.contains("damaged"), "{damaged}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn ages(mut plan: PlanRow) {
+        let run = |read: Option<u64>, started: u64| -> Record {
+            serde_json::from_value(serde_json::json!({
+                "schema": "", "status": "written", "plan": "p01", "engine": "", "input": "",
+                "input_written_ms": read, "arguments": [], "started_unix": started,
+                "wall_seconds": 0.0, "report": null
+            }))
+            .unwrap()
+        };
+        (plan.edited_ms, plan.input_ms, plan.results_ms) = (Some(100), Some(5_000), Some(3_000));
+        assert_eq!(plan.age_of(&run(Some(5_000), 9)), Age::Present);
+        assert_eq!(plan.age_of(&run(Some(3_000), 4)), Age::MadeAgain);
+        assert_eq!(plan.age_of_results(), Age::MadeAgain);
+        plan.edited_ms = Some(4_000);
+        assert_eq!(plan.age_of(&run(Some(3_000), 9)), Age::Edited);
+        assert_eq!(plan.age_of_results(), Age::Edited);
+        // An edit that nothing was made from yet is not in the plan's input either.
+        plan.edited_ms = Some(6_000);
+        assert_eq!(plan.age_of(&run(Some(5_000), 9)), Age::Present);
+        // Times are rounded in a copy of a folder, and otherwise tell two inputs apart.
+        assert_eq!(plan.age_of(&run(Some(4_321), 9)), Age::Present);
+        plan.input_ms = Some(6_321);
+        assert_eq!(plan.age_of(&run(Some(5_123), 9)), Age::Edited);
+        plan.input_ms = Some(5_000);
+        // A run from before that was recorded.
+        assert_eq!(plan.age_of(&run(None, 9)), Age::Present);
+        assert_eq!(plan.age_of(&run(None, 3)), Age::Edited);
+        plan.input_ms = Some(3_000);
+        assert_eq!(plan.age_of_results(), Age::Present);
+        (plan.edited_ms, plan.input_ms) = (Some(100), None);
+        assert_eq!(plan.age_of(&run(Some(5_000), 9)), Age::Present);
+    }
+
+    #[test]
+    fn a_plan_edited_since_keeps_the_version_that_wrote_its_files() {
+        let dir = std::env::temp_dir().join(format!("ras-gui-writer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, bytes: &[u8]| std::fs::write(dir.join(name), bytes).unwrap();
+        write(
+            "a.prj",
+            b"Proj Title=A\nEnglish Units\nGeom File=g01\nUnsteady File=u01\nPlan File=p01\n",
+        );
+        write("a.g01", b"Geom Title=G\n");
+        write("a.u01", b"Flow Title=F\n");
+        let plan = "Plan Title=T\nProgram Version=6.41\nGeom File=g01\nFlow File=u01\n";
+        write("a.p01", plan.as_bytes());
+        let old = |text: String| text.replace("RAS 6.6", "RAS 6.1");
+        write("a.b01", old(made_up::boundary("01")).as_bytes());
+        write("a.x01", old(made_up::execution("01")).as_bytes());
+        let mut hdf = made_up::hdf("01", "");
+        let at = hdf.windows(7).position(|w| w == b"RAS 6.6").unwrap();
+        hdf[at..at + 7].copy_from_slice(b"RAS 6.1");
+        write("a.p01.tmp.hdf", &hdf);
+        let plan = Project::open(&dir.join("a.prj")).unwrap().plans.remove(0);
+        // The version alone does not keep the plan from the engine. It explains a refusal.
+        assert!(matches!(plan.input, Input::Ready { .. }));
+        assert_eq!((&*plan.authored_in, &*plan.written_by), ("6.4.1", "6.1"));
+        assert!(refusals::too_old(&plan.written_by) && !refusals::too_old(&plan.authored_in));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -573,12 +714,18 @@ mod tests {
         };
         assert_eq!(hdf, Some(dir.join("a.p28.hdf")), "it can still be drawn");
         assert!(reason.contains("a.b28 and a.x04"), "{reason}");
-        std::fs::write(dir.join("a.B28"), "").unwrap();
+        std::fs::write(dir.join("a.B28"), made_up::boundary("28")).unwrap();
         let Input::Missing { reason, .. } = look() else {
             panic!("offered without a.x04");
         };
         assert!(reason.contains("needs a.x04,"), "{reason}");
-        std::fs::write(dir.join("a.x04"), "").unwrap();
+        std::fs::write(dir.join("a.x04"), made_up::execution("28")).unwrap();
+        std::fs::write(dir.join("a.p28.hdf"), made_up::hdf("27", "")).unwrap();
+        let Input::Missing { reason, .. } = look() else {
+            panic!("offered with the files of another plan");
+        };
+        assert!(reason.contains("not from the same"), "{reason}");
+        std::fs::write(dir.join("a.p28.hdf"), made_up::hdf("28", "")).unwrap();
         let Input::Ready { companions, .. } = look() else {
             panic!("not offered with both");
         };

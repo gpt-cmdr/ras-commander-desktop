@@ -17,7 +17,7 @@ from ras_commander import RasCmdr, RasPreprocess, RasPrj, init_ras_project
 def solver_files(project, plan):
     """What the solver reads for a plan: the HDF, which it goes on writing to, and two it only reads."""
     text = project.with_suffix(f".p{plan}").read_text(errors="replace")
-    geometry = next(l[11:].strip() for l in text.splitlines() if l.startswith("Geom File=g"))
+    geometry = next(l[10:].strip()[1:] for l in text.splitlines() if l.startswith("Geom File="))
     return [project.with_suffix(f".{e}") for e in (f"p{plan}.tmp.hdf", f"b{plan}", f"x{geometry}")]
 
 

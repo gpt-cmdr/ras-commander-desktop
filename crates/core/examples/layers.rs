@@ -17,20 +17,12 @@ fn main() {
         Err(e) => println!("{e}"),
     }
     let m = ras_gui_core::mapper::read(&prj);
-    println!("projection file: {}, notes {:?}", m.crs.is_some(), m.notes);
-    for r in m.rasters {
-        let style = match &r.style {
-            ras_gui_core::mapper::Style::Terrain { colors } => format!("{} colours", colors.len()),
-            ras_gui_core::mapper::Style::Classes(c) => {
-                format!("{} classes, e.g. {:?}", c.len(), c.get(1))
-            }
-        };
-        let pixels = match &r.pixels {
-            Ok(ras_gui_core::mapper::Pixels::Combined { classes, .. }) => {
-                format!("{} pairs", classes.len())
-            }
-            p => format!("{p:?}"),
-        };
-        println!("{} [{}] {style}\n    {pixels} {:?}", r.name, r.kind, r.note);
+    let crs = m.crs.map(|text| text.is_some());
+    println!("projection file: {crs:?}, notes {:?}", m.notes);
+    for group in &m.groups {
+        println!("{} (shown: {})", group.name, group.on);
+        for item in &group.items {
+            println!("    {} (shown: {}) {:?}", item.name, item.on, item.what);
+        }
     }
 }

@@ -1,10 +1,12 @@
 //! The plan list beside the map, the details of the selected plan, and the runs that are going.
 
+use super::results_panel::{MADE_AGAIN, OLD_RESULTS, run_name};
 use super::{App, Input, InputKind, Job, bad, good, path_label, primary, warn};
 use eframe::egui::{self, Atom, AtomExt as _, Color32, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
 use ras_gui_core::engine::{Progress, Record, Request, Running, Solver, Status, Version};
-use ras_gui_core::project::PlanRow;
+use ras_gui_core::native::Task;
+use ras_gui_core::project::{Age, PlanRow};
 use ras_gui_core::results::{self, Difference};
 use std::path::{Path, PathBuf};
 
@@ -50,8 +52,10 @@ pub(super) enum Verdict {
     Working,
     Matches(Difference),
     Differs(Difference),
-    /// HEC-RAS has no results for the plan, or they could not be compared.
-    None(String),
+    /// HEC-RAS has results for the plan, but they could not be compared.
+    Not(String),
+    /// HEC-RAS has no results for the plan.
+    None,
 }
 
 /// Where a plan stands, in a word or two for the list.
@@ -192,19 +196,13 @@ impl App {
             going
         });
         if !ended.is_empty() {
-            for result in ended {
+            for record in ended {
                 self.finished += 1;
-                match result {
-                    // The worker has already saved the record. Reload refreshes external runs.
-                    Ok(record) => {
-                        self.compare_with_native(&record);
-                        self.runs.insert(0, record);
-                    }
-                    Err(e) => {
-                        self.error = Some(e);
-                        self.queue.clear();
-                    }
+                if let Some(why) = &record.unsaved {
+                    self.error = Some(format!("{}: {why}", run_name(&record)));
                 }
+                self.compare_with_native(&record);
+                self.runs.insert(0, record);
             }
             self.start_waiting(ctx);
         }
@@ -223,6 +221,20 @@ impl App {
             let job = Job::start(ctx, move || results::compare(&file, &native));
             self.compared.insert(run, job);
             working += 1;
+        }
+    }
+
+    /// Compares the runs of these plans again, whose HEC-RAS results are new.
+    pub(super) fn compare_again(&mut self, plans: &[String]) {
+        let runs = self.runs.iter().filter(|r| plans.contains(&r.plan));
+        let runs: Vec<&Path> = runs.filter_map(|r| r.output.as_deref()).collect();
+        self.compared
+            .retain(|run, _| !runs.contains(&run.as_path()));
+        self.to_compare
+            .retain(|(run, _)| !runs.contains(&run.as_path()));
+        let latest = plans.iter().filter_map(|p| self.latest(p).cloned());
+        for record in latest.collect::<Vec<_>>() {
+            self.compare_with_native(&record);
         }
     }
 
@@ -253,14 +265,14 @@ impl App {
             return if self.to_compare.iter().any(|(r, _)| r == run) {
                 Verdict::Working
             } else {
-                Verdict::None("There are no HEC-RAS results of this plan to compare with.".into())
+                Verdict::None
             };
         };
         match job.ready() {
             None => Verdict::Working,
-            Some(Err(e)) => Verdict::None(format!("Not compared with HEC-RAS: {e}")),
+            Some(Err(e)) => Verdict::Not(format!("Not compared with HEC-RAS: {e}.")),
             Some(Ok(rows)) => match results::worst(rows) {
-                None => Verdict::None(
+                None => Verdict::Not(
                     "The HEC-RAS results hold no maximum water surface to compare with.".into(),
                 ),
                 Some(d) if d.largest <= results::tolerance(self.unit()) => {
@@ -313,31 +325,54 @@ impl App {
             return state("Waiting", quiet, "It starts when another run ends.".into());
         }
         match self.make.stage(&p.number) {
-            Some(true) => return state("In HEC-RAS", ui.visuals().hyperlink_color, String::new()),
-            Some(false) => return state("Waiting", quiet, "HEC-RAS does another first.".into()),
+            Some(true) => {
+                let word = match self.make.work.as_ref().map(|w| w.task) {
+                    Some(Task::Compute) => "In HEC-RAS",
+                    _ => "Preparing",
+                };
+                return state(word, ui.visuals().hyperlink_color, String::new());
+            }
+            Some(false) => return state("Waiting", quiet, "Another plan goes first.".into()),
             None => {}
         }
         if let Some(why) = self.make.failed.get(&p.number) {
-            return state("HEC-RAS failed", bad(ui), why.clone());
+            return state("Failed", bad(ui), why.clone());
         }
-        if let Some(r) = self.latest(&p.number) {
+        let latest = self.latest(&p.number);
+        // Why an earlier input was refused or failed does not hold for the present one.
+        if let Some(r) =
+            latest.filter(|r| r.status == Status::Written || p.age_of(r) == Age::Present)
+        {
             let message = || r.message.clone().unwrap_or_default();
             return match r.status {
                 Status::Refused => state("Can't run", warn(ui), message()),
                 Status::Failed => state("Failed", bad(ui), message()),
                 Status::Cancelled => state("Stopped", quiet, String::new()),
+                Status::Written if r.output.is_some() && p.age_of(r) == Age::Edited => state(
+                    "Edited since run",
+                    warn(ui),
+                    "The plan was edited after its last run. Run it again for results of the plan \
+                     as it is now."
+                        .into(),
+                ),
                 Status::Written => match r.output.as_deref().map(|o| self.verdict(o)) {
                     Some(Verdict::Working) => state("Comparing", quiet, String::new()),
                     Some(Verdict::Matches(d)) => {
-                        let text = self.verdict_text(&d) + &other_version(p, r);
+                        let text = self.verdict_text(&d) + &caveats(p, r);
                         state("Matches", good(ui), text)
                     }
                     Some(Verdict::Differs(d)) => {
                         let word = format!("Differs {:.2} {}", d.largest, self.unit());
-                        let text = self.verdict_text(&d) + &other_version(p, r);
+                        let text = self.verdict_text(&d) + &caveats(p, r);
                         state(&word, warn(ui), text)
                     }
-                    Some(Verdict::None(why)) => state("Done", good(ui), why),
+                    Some(Verdict::Not(why)) => {
+                        state("Done, not compared", warn(ui), why + &caveats(p, r))
+                    }
+                    Some(Verdict::None) => {
+                        let why = "There are no HEC-RAS results of this plan to compare with.";
+                        state("Done", good(ui), why.to_owned() + &caveats(p, r))
+                    }
                     None => state(
                         "Results gone",
                         quiet,
@@ -348,7 +383,10 @@ impl App {
         }
         match &p.input {
             Input::Ready { .. } => {
-                let mut hint = "Not run with this engine yet.".to_owned();
+                let mut hint = match latest {
+                    Some(_) => "Not run since its files were made again.".to_owned(),
+                    None => "Not run with this engine yet.".to_owned(),
+                };
                 if p.native_results.is_some() {
                     hint = format!("It has results from HEC-RAS {}. {hint}", p.results_from);
                 }
@@ -585,7 +623,7 @@ impl App {
             let choices = Solver::ALL.map(|s| (s, self.unfit(s, plans.iter().copied())));
             let native = match self.tools(ctx) {
                 None => Some("Looking for HEC-RAS".into()),
-                Some(tools) => tools.problem(),
+                Some(tools) => tools.problem(Task::Compute),
             };
             let shown = if self.hec_ras {
                 HEC_RAS
@@ -749,8 +787,8 @@ impl App {
             } else if let Input::Missing { reason, .. } = &p.input {
                 if p.flow_kind == "unsteady" {
                     ui.label(
-                        "The engine starts from files HEC-RAS writes when it prepares a plan, and \
-                         some are not here.",
+                        "The engine starts from files HEC-RAS writes when it prepares a plan. Some \
+                         are missing or cannot be used.",
                     );
                     self.make_box(ui, p, ctx);
                 }
@@ -817,7 +855,7 @@ impl App {
             }
             return match self.tools(ctx) {
                 None => Some("Looking for HEC-RAS".into()),
-                Some(tools) => tools.problem(),
+                Some(tools) => tools.problem(Task::Compute),
             };
         }
         if self.description().is_none() {
@@ -855,15 +893,24 @@ impl App {
     }
 }
 
-/// Says so when a run was solved as another HEC-RAS version than the results it is compared with.
-fn other_version(p: &PlanRow, r: &Record) -> String {
+/// What to know about a run and the HEC-RAS results it is compared with: another HEC-RAS version, or
+/// changes of the plan after either.
+fn caveats(p: &PlanRow, r: &Record) -> String {
+    let mut text = String::new();
     let from = &p.results_from;
-    match r.solved_as().map(Version::release) {
-        Some(v) if !from.is_empty() && v != from => {
-            format!(" This run was solved as {v} and the HEC-RAS results are from {from}.")
-        }
-        _ => String::new(),
+    if let Some(v) = r.solved_as().map(Version::release)
+        && !from.is_empty()
+        && v != from
+    {
+        text += &format!(" This run was solved as {v} and the HEC-RAS results are from {from}.");
     }
+    if p.age_of(r) == Age::MadeAgain {
+        text = format!("{text} {MADE_AGAIN}");
+    }
+    if p.age_of_results() == Age::Edited {
+        text = format!("{text} {OLD_RESULTS}");
+    }
+    text
 }
 
 fn problems(p: &PlanRow) -> String {

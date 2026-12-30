@@ -5,15 +5,19 @@ mod agent;
 mod before;
 mod checks;
 mod layer_panel;
+mod legend;
 pub mod make;
 mod map;
 mod offer;
 mod overlay;
 mod plans;
+mod rasters;
 mod results_panel;
 pub mod settings;
+mod shapes;
+mod tree;
 
-use checks::{Answers, Key};
+use checks::{Answers, Key, Look};
 use eframe::egui::{self, Color32, RichText, Ui};
 use eframe::egui_wgpu::RenderState;
 use map::{Map, Prepared};
@@ -22,7 +26,7 @@ use ras_gui_core::engine::{
     Version,
 };
 use ras_gui_core::layers;
-use ras_gui_core::mapper::{self, Style};
+use ras_gui_core::mapper;
 use ras_gui_core::project::{Input, InputKind, PlanRow, Project};
 use ras_gui_core::results::{self, Difference, Summary};
 use ras_gui_core::stage::Stage;
@@ -130,9 +134,9 @@ pub struct App {
     plan_panel: bool,
     layer_panel: bool,
     below: Option<Tab>,
-    checks: HashMap<Key, Job<Answers>>,
-    /// Unqualified features the user has allowed, by input file, until the project is reopened.
-    allowed: HashMap<PathBuf, OptIn>,
+    checks: HashMap<Key, Look<Answers>>,
+    /// Unqualified features the user has allowed, by plan number, until the project is reopened.
+    allowed: HashMap<String, OptIn>,
     solver: Solver,
     /// Whether HEC-RAS itself runs plans, in place of the engine.
     hec_ras: bool,
@@ -159,7 +163,13 @@ pub struct App {
     viewed: Option<Viewed>,
     map: Map,
     map_job: Option<(PathBuf, Job<Result<Prepared, String>>)>,
+    /// A test answers in place of the reading of files, however fast that is.
+    #[cfg(test)]
+    hold_maps: bool,
+    /// The coordinate system the user has entered: an EPSG code or the text of a projection file.
     crs: String,
+    /// The projection file the user is choosing.
+    projection: Option<Job<Option<Result<String, String>>>>,
     error: Option<String>,
     /// The part of `error` that a map which loads clears.
     map_error: Option<String>,
@@ -169,6 +179,8 @@ pub struct App {
 
 impl App {
     pub fn new(settings: Settings) -> Self {
+        let mut map = Map::default();
+        map.streets = !settings.no_street_map;
         let log = settings.file.as_ref();
         let agent = agent::Agent::new(log.map(|f| f.with_file_name("agent-log.jsonl")));
         Self {
@@ -200,9 +212,12 @@ impl App {
             make: make::Make::default(),
             runs: Vec::new(),
             viewed: None,
-            map: Map::default(),
+            map,
             map_job: None,
+            #[cfg(test)]
+            hold_maps: false,
             crs: String::new(),
+            projection: None,
             error: None,
             map_error: None,
             confirm_close: false,
@@ -229,13 +244,14 @@ impl App {
                 // Sibling projects share fast-unsteady-runs and can both have a p01.
                 // Match the input name, not the parent directory (projects can move).
                 runs.retain(|r| belongs_to(&p, r));
-                self.crs.clear();
+                let same = self.project.as_ref().is_some_and(|old| old.path == p.path);
                 // One that cannot be read has nothing to show.
                 let readable = |r: &PlanRow| r.error.is_none();
                 let first = || p.plans.iter().position(readable);
                 let current = p.plans.iter().position(|r| r.current && readable(r));
-                self.selected = current.or_else(first).unwrap_or(0);
-                let same = self.project.as_ref().is_some_and(|old| old.path == p.path);
+                let shown = self.plan().filter(|_| same).map(|r| r.number.clone());
+                let shown = shown.and_then(|n| p.plans.iter().position(|r| r.number == n));
+                self.selected = shown.or(current).or_else(first).unwrap_or(0);
                 let runnable = p.plans.iter().filter(|r| self.can_tick(r));
                 self.ticked = if same {
                     // Reloading keeps what was ticked.
@@ -257,6 +273,7 @@ impl App {
                     self.make.failed.clear();
                     self.make.release = None;
                 }
+                self.make.look_again();
                 self.settings.last_project = Some(p.path.clone());
                 self.project = Some(p);
                 self.fit_solver();
@@ -265,10 +282,14 @@ impl App {
                 self.agent.ask = None;
                 self.before = None;
                 self.viewed = None;
-                self.map_job = None;
-                self.map = Map::default();
                 self.error = None;
                 self.map_error = None;
+                if !same {
+                    self.crs.clear();
+                    self.projection = None;
+                    let unit = self.project.as_ref().map(Project::length_unit);
+                    self.error = self.map.forget(unit == Some("m")).err();
+                }
                 self.save_settings();
                 self.compare_latest();
                 self.check_selected(ctx);
@@ -289,13 +310,30 @@ impl App {
     }
 
     fn select(&mut self, i: usize, ctx: &egui::Context) {
-        if i != self.selected {
-            self.selected = i;
-            self.viewed = None;
-            self.fit_solver();
+        if self.change_plan(i) {
             self.map_selected(ctx);
         }
         self.check_selected(ctx);
+    }
+
+    /// Selects a plan without drawing it. Returns whether another one was selected.
+    fn change_plan(&mut self, i: usize) -> bool {
+        let other = i != self.selected;
+        if other {
+            self.selected = i;
+            self.viewed = None;
+            self.forget_map_error();
+            self.fit_solver();
+        }
+        other
+    }
+
+    /// Takes back an error about an earlier map, which no longer holds.
+    fn forget_map_error(&mut self) {
+        let old = self.map_error.take();
+        if old.is_some() && self.error == old {
+            self.error = None;
+        }
     }
 
     /// The selected plan's input file.
@@ -327,7 +365,7 @@ impl App {
                 // The versions the engine knows were not known when the run was asked for.
                 let plans = self.project.as_ref().map(|p| &p.plans);
                 let row = self.agent.ask.as_ref().zip(plans);
-                let row = row.and_then(|(ask, plans)| plans.get(ask.plan));
+                let row = row.and_then(|(a, plans)| plans.iter().find(|p| p.number == a.plan));
                 let version = row.and_then(|p| self.version_for(p));
                 if let Some(ask) = &mut self.agent.ask {
                     ask.key.version = version;
@@ -337,8 +375,8 @@ impl App {
                 }
             }
         }
-        for job in self.checks.values_mut() {
-            job.poll();
+        for look in self.checks.values_mut() {
+            look.job.poll();
         }
         if let Some(v) = &mut self.viewed {
             v.summary.poll();
@@ -352,18 +390,18 @@ impl App {
         if let Some((path, Job::Ready(result))) =
             self.map_job.take_if(|(_, j)| matches!(j, Job::Ready(_)))
         {
-            let shown = result.and_then(|made| self.map.show(path, made));
-            // An error about an earlier map no longer holds.
-            let old = self.map_error.take();
-            if old.is_some() && self.error == old {
-                self.error = None;
-            }
+            let shown = result.and_then(|made| self.map.show(path.clone(), made));
+            self.forget_map_error();
             if let Err(e) = &shown {
                 self.error = Some(e.clone());
                 self.map_error = Some(e.clone());
+                // The map of the plan before this one would pass for this one's.
+                let old = self.map.shown.clone();
+                if old.is_some_and(|f| self.of_another_plan(&f)) {
+                    let _ = self.map.clear();
+                }
             }
-            self.map.restore(ctx);
-            self.map_changed(shown);
+            self.map_changed(&path, shown);
         }
         self.answer_agent(ctx);
         self.answer_map();
@@ -449,7 +487,7 @@ impl App {
     /// The selected plan, and the map's layers below it.
     fn right_side(&mut self, ui: &mut Ui, height: f32, ctx: &egui::Context) {
         if !self.plan_panel {
-            self.layer_list(ui, ctx);
+            self.layer_list(ui);
             return;
         }
         if self.layer_panel {
@@ -458,7 +496,7 @@ impl App {
                 .default_size(height * 0.45)
                 .min_size(90.0)
                 .max_size((height - 150.0).max(90.0))
-                .show(ui, |ui| self.layer_list(ui, ctx));
+                .show(ui, |ui| self.layer_list(ui));
         }
         self.plan_details(ui, ctx);
     }
@@ -788,5 +826,9 @@ fn path_label(ui: &mut Ui, path: &Path) {
         .on_hover_text(path.display().to_string());
 }
 
+#[cfg(test)]
+mod map_tests;
+#[cfg(test)]
+mod runs_tests;
 #[cfg(test)]
 mod tests;

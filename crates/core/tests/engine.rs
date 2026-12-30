@@ -1,9 +1,10 @@
 //! Engine runs against `examples/fake_engine.rs`, which `cargo test` builds.
 
 use ras_gui_core::engine::{
-    Choice, Engine, Event, OptIn, Record, Request, Running, Solver, Status, Version, history, run,
+    Assessment, Choice, Description, Engine, Event, OptIn, Record, Request, Running, Solver,
+    Status, Version, history, run,
 };
-use ras_gui_core::native::{Order, Release, Task, Work, made};
+use ras_gui_core::native::{Order, Task, Work, made};
 use ras_gui_core::project::Companions;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -38,16 +39,24 @@ fn request(test: &str, mode: &str) -> Request {
     }
 }
 
+fn assess(req: &Request, about: &Description, solver: Solver) -> Assessment {
+    let none = OptIn::default();
+    let answer = req
+        .engine
+        .assess_solver(&req.input, about, solver, None, &none);
+    answer.unwrap()
+}
+
 fn go(test: &str, mode: &str) -> Record {
-    run(&request(test, mode), &AtomicBool::new(false), |_| {}).unwrap()
+    run(&request(test, mode), &AtomicBool::new(false), |_| {})
 }
 
 #[test]
 fn a_finished_run_has_a_named_output_and_a_record() {
     let req = request("ok", "ok");
     let never = AtomicBool::new(false);
-    let first = run(&req, &never, |_| {}).unwrap();
-    let second = run(&req, &never, |_| {}).unwrap();
+    let first = run(&req, &never, |_| {});
+    let second = run(&req, &never, |_| {});
     assert_eq!(first.status, Status::Written);
     let out = first.output.clone().unwrap();
     assert_eq!(out.file_name().unwrap(), "M.p03.hdf");
@@ -76,7 +85,7 @@ fn a_plan_that_shares_its_geometry_gets_its_own_execution_file() {
     };
     std::fs::write(&req.companions.boundary, boundary).unwrap();
     std::fs::write(&req.companions.execution, execution).unwrap();
-    let r = run(&req, &AtomicBool::new(false), |_| {}).unwrap();
+    let r = run(&req, &AtomicBool::new(false), |_| {});
     assert_eq!(r.status, Status::Written);
     assert_eq!(r.input, req.input);
     let read = PathBuf::from(&r.arguments[1]);
@@ -92,7 +101,9 @@ fn a_plan_that_shares_its_geometry_gets_its_own_execution_file() {
 fn a_refusal_is_not_a_failure() {
     let r = go("refuse", "refuse");
     assert_eq!(r.status, Status::Refused);
-    assert_eq!(r.message.as_deref(), Some("plan.breach: b"));
+    let why = "A structure in this plan breaches.";
+    assert_eq!(r.message.as_deref(), Some(why));
+    assert_eq!(r.refusals()[0].key, "plan.breach");
     assert!(r.output.is_none());
 }
 
@@ -133,7 +144,7 @@ fn cancel_stops_the_engine_and_removes_its_partial_file() {
     running.cancel();
     let record = loop {
         if let Some(r) = running.finished() {
-            break r.unwrap();
+            break r;
         }
         assert!(
             start.elapsed() < Duration::from_secs(30),
@@ -145,6 +156,28 @@ fn cancel_stops_the_engine_and_removes_its_partial_file() {
     assert!(!record.folder.join("results.partial").exists());
 }
 
+#[test]
+fn a_run_that_cannot_be_saved_or_started_is_still_reported() {
+    let r = go("unsaved", "no record");
+    assert_eq!(r.status, Status::Written);
+    assert!(r.output.as_ref().unwrap().is_file());
+    assert!(r.unsaved.unwrap().contains("record"));
+    assert!(!r.folder.join("run.json.part").exists());
+
+    let mut req = request("no-engine", "ok");
+    req.engine = Engine::new(PathBuf::from("no such engine"));
+    let r = run(&req, &AtomicBool::new(false), |_| {});
+    assert_eq!((r.status, r.asked()), (Status::Failed, Some("faer")));
+    assert!(r.message.unwrap().contains("could not start"));
+    assert_eq!(history(&req.runs_dir).len(), 1);
+    // Nor does a run without a folder take the others with it.
+    std::fs::remove_dir_all(&req.runs_dir).unwrap();
+    std::fs::write(&req.runs_dir, "in the way").unwrap();
+    let r = run(&req, &AtomicBool::new(false), |_| {});
+    assert_eq!(r.status, Status::Failed);
+    assert!(r.message.unwrap().contains("could not create"));
+}
+
 /// Exit code 4: the results are complete, but the engine does not write a DSS file.
 #[test]
 fn a_run_that_omits_an_output_keeps_its_results() {
@@ -153,8 +186,7 @@ fn a_run_that_omits_an_output_keeps_its_results() {
     let (tx, rx) = channel();
     let r = run(&req, &AtomicBool::new(false), move |e| {
         let _ = tx.send(e);
-    })
-    .unwrap();
+    });
     assert_eq!((r.status, r.exit_code), (Status::Written, Some(4)));
     assert_eq!(r.omitted, ["no DSS file"]);
     assert_eq!(r.unqualified(), ["plan.breach"]);
@@ -177,13 +209,10 @@ fn every_solver_in_the_build_gets_its_own_answer() {
     assert!(d.progress);
     assert_eq!(d.default_solver(), Some(Solver::Faer));
     assert_eq!(d.gpu_plugin_problem.as_deref(), Some("no plugin"));
-    let answers = req
-        .engine
-        .assess_all(&req.input, &d, None, &OptIn::default());
-    let solvers: Vec<_> = answers.iter().map(|(s, _)| *s).collect();
-    assert_eq!(solvers, Solver::ALL[1..], "oneMKL is not in this build");
-    for (solver, answer) in answers {
-        let a = answer.unwrap();
+    assert_eq!(d.solver(Solver::Mkl).in_build, Some(false));
+    for solver in &Solver::ALL[1..] {
+        assert_eq!(d.solver(*solver).in_build, Some(true));
+        let a = assess(&req, &d, *solver);
         // Choosing the whole-GPU solver gives the keys the engine wants for it.
         assert!(a.supported && a.opt_in.is_none(), "{solver:?}");
     }
@@ -201,12 +230,7 @@ fn a_solver_no_permission_can_help_says_why() {
     for mode in ["route", "route, first key"] {
         let req = request("route", mode);
         let d = req.engine.describe().unwrap();
-        let answers = req
-            .engine
-            .assess_all(&req.input, &d, None, &OptIn::default());
-        let (solver, answer) = answers.into_iter().last().unwrap();
-        assert_eq!(solver, Solver::GpuAmgVram);
-        let a = answer.unwrap();
+        let a = assess(&req, &d, Solver::GpuAmgVram);
         assert!(!a.supported && a.opt_in.is_none(), "{mode}");
         // Not "needs a key": the key would not make it run.
         let keys: Vec<_> = a.blocking.iter().map(|f| f.key.as_str()).collect();
@@ -223,13 +247,13 @@ fn a_refusal_names_the_permission_that_would_admit_the_plan() {
     let need = a.opt_in.unwrap();
     assert_eq!(need.names(), ["plan.breach"]);
     let never = AtomicBool::new(false);
-    let refused = run(&req, &never, |_| {}).unwrap();
+    let refused = run(&req, &never, |_| {});
     assert_eq!(refused.status, Status::Refused);
     req.choice.opt_in.add(&need);
     let a = req.engine.assess(&req.input, &req.choice).unwrap();
     assert!(a.supported && a.opt_in.is_none());
     assert_eq!(a.omitted, ["no DSS file"]);
-    let ran = run(&req, &never, |_| {}).unwrap();
+    let ran = run(&req, &never, |_| {});
     assert_eq!(ran.status, Status::Written);
     assert!(ran.arguments.contains(&"plan.breach".to_owned()));
 }
@@ -245,10 +269,7 @@ fn an_engine_without_describe_still_works() {
     let d = req.engine.describe().unwrap();
     assert!(d.version.is_empty() && !d.progress);
     assert_eq!(d.solver(Solver::Mkl).in_build, None);
-    let answers = req
-        .engine
-        .assess_all(&req.input, &d, None, &OptIn::default());
-    assert_eq!(answers.len(), Solver::ALL.len());
+    assert!(assess(&req, &d, Solver::Mkl).supported);
 }
 
 #[test]
@@ -270,7 +291,7 @@ fn a_plan_can_be_run_as_a_named_hec_ras_version() {
     let d = req.engine.describe().unwrap();
     assert_eq!(d.versions, Version::ALL);
     req.choice.version = Some(Version::V70);
-    let r = run(&req, &AtomicBool::new(false), |_| {}).unwrap();
+    let r = run(&req, &AtomicBool::new(false), |_| {});
     assert_eq!(r.solved_as(), Some(Version::V70));
     let at = r.arguments.iter().position(|a| a == "--ruleset").unwrap();
     assert_eq!(r.arguments[at + 1], "7.0");
@@ -284,8 +305,17 @@ fn a_plan_can_be_run_as_a_named_hec_ras_version() {
 #[test]
 fn the_rust_pre_compute_engine_can_be_stopped() {
     let req = request("precompute", "ok");
-    let folder = req.input.parent().unwrap().to_owned();
-    let plan = folder.join("M.p03");
+    let beside = req.input.parent().unwrap().to_owned();
+    let folder = beside.join("model");
+    std::fs::create_dir(&folder).unwrap();
+    // Where the files are made, until all of them are there.
+    let half_made = || {
+        let all = std::fs::read_dir(&beside).unwrap().flatten();
+        let mut all = all.map(|e| e.path().join("files"));
+        all.any(|p| p.exists())
+    };
+    // The stand-in never ends with this one.
+    let plan = folder.join("M.p06");
     std::fs::write(&plan, "Plan Title=Storm\nGeom File=g01\n").unwrap();
     let work = Work::start(
         Order {
@@ -293,18 +323,14 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
             runs_dir: req.runs_dir.clone(),
             plans: vec![plan.clone()],
             task: Task::Prepare,
-            release: Release {
-                name: "6.6".into(),
-                exe: PathBuf::new(),
-            },
             // HEC-RAS is not tried after a stop. That would be another error.
-            python: None,
+            hec_ras: Err("not here".into()),
             precompute: Some(fake()),
         },
         || (),
     );
     let start = Instant::now();
-    while made(&req.runs_dir, &plan).is_empty() {
+    while !half_made() {
         assert!(start.elapsed() < Duration::from_secs(20), "it never began");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -317,6 +343,5 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(end, Ok(()));
-    let left = made(&req.runs_dir, &plan);
-    assert!(left.is_empty(), "half-made files stayed: {left:?}");
+    assert!(!half_made() && made(&req.runs_dir, &plan).is_empty());
 }

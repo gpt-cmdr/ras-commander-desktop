@@ -12,21 +12,24 @@ use super::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, Queryable as _};
 use ras_gui_core::layers::Layers;
-use ras_gui_core::mapper::{Mapper, Raster};
+use ras_gui_core::mapper::{Item, Mapper, What};
 use ras_gui_core::native::{Release, Tools};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-const SIZE: [f32; 2] = [1360.0, 860.0];
+#[path = "../../core/tests/data/prepared.rs"]
+pub(super) mod prepared;
+
+pub(super) const SIZE: [f32; 2] = [1360.0, 860.0];
 
 /// Held by each test that opens a window. The program has one window; two graphics devices in one
 /// process, both saving pictures on a busy machine, sometimes crashed the test program.
-fn one_window() -> MutexGuard<'static, ()> {
+pub(super) fn one_window() -> MutexGuard<'static, ()> {
     static ONE: Mutex<()> = Mutex::new(());
     ONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn open(app: &mut App, path: &Path) {
+pub(super) fn open(app: &mut App, path: &Path) {
     let ctx = egui::Context::default();
     app.open_project(path, &ctx);
     assert!(app.able().is_empty());
@@ -48,7 +51,7 @@ fn engine_settings() -> Settings {
 }
 
 /// Whether the engine has answered about the selected plan.
-fn checked(app: &App) -> bool {
+pub(super) fn checked(app: &App) -> bool {
     app.key().is_some_and(|k| app.answers(&k).is_some())
 }
 
@@ -62,14 +65,13 @@ fn allow_what_it_needs(h: &mut Harness<'static, App>) {
     let app = h.state();
     let key = app.key().unwrap();
     let answer = app.answer(&key, app.solver).unwrap().as_ref().unwrap();
-    if let Some(need) = &answer.opt_in {
-        let label = format!("Allow {}", need.names().join(", "));
-        press(h, &label);
+    if answer.opt_in.is_some() {
+        press(h, "Allow it for this plan");
         wait(h, "assessment", checked);
     }
 }
 
-fn harness(app: App) -> Harness<'static, App> {
+pub(super) fn harness(app: App) -> Harness<'static, App> {
     Harness::builder().with_size(SIZE).wgpu().build_ui_state(
         |ui, app: &mut App| {
             let ctx = ui.ctx().clone();
@@ -80,7 +82,7 @@ fn harness(app: App) -> Harness<'static, App> {
     )
 }
 
-fn wait(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App) -> bool) {
+pub(super) fn wait(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App) -> bool) {
     let start = Instant::now();
     while !done(h.state()) {
         assert!(
@@ -94,7 +96,7 @@ fn wait(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App) -> bool) 
 }
 
 /// Fails unless the whole button is inside the window, where a user can press it.
-fn press(h: &mut Harness<'static, App>, label: &str) {
+pub(super) fn press(h: &mut Harness<'static, App>, label: &str) {
     let node = h.get_all_by_label(label).next().unwrap();
     let rect = node.rect();
     assert!(
@@ -105,7 +107,7 @@ fn press(h: &mut Harness<'static, App>, label: &str) {
     h.run_steps(2);
 }
 
-fn wait_for_map(h: &mut Harness<'static, App>) {
+pub(super) fn wait_for_map(h: &mut Harness<'static, App>) {
     wait(h, "map", |a| a.map_job.is_none());
     assert_eq!(h.state().error, None);
     println!("map notes: {:?}", h.state().map.notes);
@@ -115,7 +117,7 @@ fn wait_for_map(h: &mut Harness<'static, App>) {
     settle(h);
 }
 
-fn line_layer(name: &str, points: &[[f64; 2]]) -> layers::Layer {
+pub(super) fn line_layer(name: &str, points: &[[f64; 2]]) -> layers::Layer {
     let mut shapes = layers::Shapes::default();
     shapes.push([points.iter().copied()]);
     layers::Layer {
@@ -126,9 +128,18 @@ fn line_layer(name: &str, points: &[[f64; 2]]) -> layers::Layer {
     }
 }
 
+pub(super) fn wish(crs: &str, unit: &str) -> map::Wish {
+    map::Wish {
+        crs: crs.into(),
+        unit: unit.into(),
+        ..map::Wish::default()
+    }
+}
+
 fn show(map: &mut Map, layers: Layers, crs: &str, unit: &str) -> Result<(), String> {
-    let made = map::make(layers, Mapper::default(), map.wish(crs, unit))?;
-    map.show("a.hdf".into(), made)?;
+    let file = Path::new("a.hdf");
+    let made = map::make(file, Some(layers), Mapper::default(), wish(crs, unit))?;
+    map.show(file.into(), made)?;
     map.land();
     Ok(())
 }
@@ -186,7 +197,7 @@ fn a_large_mesh_leaves_the_window_free() {
     picture(&mut h, "mesh-near");
 }
 
-fn picture(h: &mut Harness<'static, App>, name: &str) {
+pub(super) fn picture(h: &mut Harness<'static, App>, name: &str) {
     if let Some(dir) = std::env::var_os("RAS_GUI_TEST_PICTURES") {
         let image = h.render().unwrap();
         image
@@ -234,9 +245,9 @@ fn layers_land_on_the_map_in_the_models_coordinates() {
             let (y, side) = (1800000.0, 50.0);
             cells.push([[[x, y], [x + side, y], [x + side, y + side], [x, y]]]);
         }
-        let depth = layers::Layer {
-            name: "depth".into(),
-            kind: layers::LayerKind::CellResults,
+        let mesh = layers::Layer {
+            name: "Cell Faces".into(),
+            kind: layers::LayerKind::Cells,
             // RustGIS would take values that begin with blanks for text.
             columns: vec![(
                 "max_depth".into(),
@@ -246,10 +257,10 @@ fn layers_land_on_the_map_in_the_models_coordinates() {
         };
         let name = layers::Column::Text(vec!["White".into()]);
         let line = [[406000.0, 1800000.0], [406100.0, 1800050.0]];
-        let mut sections = line_layer("Cross sections", &line);
+        let mut sections = line_layer("Cross Sections", &line);
         sections.columns = vec![("river".into(), name)];
         Layers {
-            layers: vec![depth, sections],
+            layers: vec![sections, mesh],
             ..Layers::default()
         }
     };
@@ -264,15 +275,16 @@ fn layers_land_on_the_map_in_the_models_coordinates() {
     assert!((ratio - 0.3048).abs() < 1e-6, "{ratio}");
     assert!(!map.placed, "an unknown coordinate system is never guessed");
     assert_eq!(map.notes.len(), 1, "{:?}", map.notes);
-    assert_eq!(map.layer_names().len(), 2);
+    let names = ["Cross Sections", "Cell Faces", "Depth (Max)"];
+    assert_eq!(map.layer_names(), names, "the one on top first");
     show(map, data(), "EPSG:2965", "ft").unwrap();
     assert!(map.scale_bar_in_feet());
     assert!(map.placed);
     assert!(map.notes.is_empty(), "{:?}", map.notes);
-    assert_eq!(map.layer_names().len(), 2);
+    assert_eq!(map.layer_names(), names);
     let classes = map.depth_classes();
-    assert_eq!(classes.len(), 1, "only the depth layer has a legend");
-    assert_eq!(classes[0].1.last().unwrap().2, 3.0);
+    assert_eq!(classes.len(), 1, "one layer of depths");
+    assert_eq!(classes[0].1.last().unwrap().2, 15.0);
     let [west, south, east, north] = map.extent();
     assert!((-86.0..-84.0).contains(&west) && (-86.0..-84.0).contains(&east));
     assert!((39.0..41.0).contains(&south) && (39.0..41.0).contains(&north));
@@ -412,13 +424,23 @@ fn agent_call(url: &str, token: &str, name: &str, arguments: &str) -> serde_json
 }
 
 /// The text of a tool's answer, and whether it is an error.
-fn said(result: &serde_json::Value) -> (String, bool) {
+pub(super) fn said(result: &serde_json::Value) -> (String, bool) {
     let text = result["content"][0]["text"].as_str().unwrap().to_owned();
     (text, result["isError"] == true)
 }
 
 /// Calls a tool while the window keeps drawing, as it does for a user.
 fn call(h: &mut Harness<'static, App>, name: &str, arguments: &str) -> serde_json::Value {
+    call_while(h, name, arguments, |_| ())
+}
+
+/// Calls a tool while `meanwhile` happens in the window.
+pub(super) fn call_while(
+    h: &mut Harness<'static, App>,
+    name: &str,
+    arguments: &str,
+    mut meanwhile: impl FnMut(&mut Harness<'static, App>),
+) -> serde_json::Value {
     let server = h.state().agent.server.as_ref().unwrap();
     let (url, token) = (server.url(), server.token().to_owned());
     let (name, arguments) = (name.to_owned(), arguments.to_owned());
@@ -428,6 +450,7 @@ fn call(h: &mut Harness<'static, App>, name: &str, arguments: &str) -> serde_jso
         assert!(start.elapsed() < Duration::from_secs(120), "no answer");
         std::thread::sleep(Duration::from_millis(10));
         h.step();
+        meanwhile(h);
     }
     client.join().unwrap()
 }
@@ -672,60 +695,61 @@ fn ras_mapper_layers_turn_on_and_off() {
     app.map_selected(&egui::Context::default());
     let mut h = harness(app);
     wait_for_map(&mut h);
-    let on = |h: &Harness<'static, App>| -> Vec<usize> {
-        let all = h.state().map.pictures.iter().enumerate();
-        all.filter(|(_, p)| p.on).map(|(i, _)| i).collect()
+    let terrains = |h: &Harness<'static, App>| -> Vec<bool> {
+        let rows = h.state().map.rows.iter();
+        let terrains = rows.filter(|r| r.key.starts_with("Terrains|") && !r.dead);
+        terrains.map(|r| r.on).collect()
     };
-    let shown = on(&h);
-    let terrains = h.state().map.pictures.iter();
-    if terrains.clone().any(|p| p.raster.is_terrain()) {
-        assert_eq!(shown.len(), 1, "one terrain is shown at first");
-        let first = &h.state().map.pictures[shown[0]];
-        assert!(first.raster.is_terrain());
-        assert!(first.used || terrains.clone().all(|p| !p.used || !p.raster.is_terrain()));
-        println!("shown at first: {} {:?}", first.raster.name, first.notes);
-    }
-    settle(&mut h);
+    let shown = terrains(&h).into_iter().filter(|on| *on).count();
+    assert_eq!(shown, terrains(&h).len().min(1), "one terrain at first");
+    wait(&mut h, "terrain", |a| !a.map.busy());
     settle(&mut h);
     picture(&mut h, "geometry");
-    assert!(h.state().map.vectors.iter().all(|v| v.on));
     let ctx = h.ctx.clone();
-    for &i in &shown {
-        h.state_mut().map.show_picture(i, false, &ctx);
+    for i in 0..h.state().map.rows.len() {
+        if h.state().map.rows[i].level == 1 && h.state().map.rows[i].legend.is_some() {
+            h.state_mut().map.turn(i, false);
+        }
     }
     // A terrain the user turned off stays off.
     h.state_mut().map_selected(&ctx);
     wait_for_map(&mut h);
-    assert!(on(&h).is_empty());
+    assert!(!terrains(&h).contains(&true));
     // Tiles arrive at any time, so pictures are compared without them.
     h.state_mut().map.set_streets(false).unwrap();
     let extent = h.state().map.extent();
-    for i in 0..h.state().map.vectors.len() {
-        let name = h.state().map.vectors[i].name.clone();
+    let rasters = |h: &Harness<'static, App>| -> Vec<usize> {
+        let rows = h.state().map.rows.iter().enumerate();
+        let raster = |r: &tree::Row| matches!(r.what, Some(What::Terrain(_) | What::Classes(_)));
+        let rows = rows.filter(|(_, r)| raster(r) && !r.dead);
+        rows.map(|(i, _)| i).collect()
+    };
+    let rasters = rasters(&h);
+    for i in 0..h.state().map.rows.len() {
+        let row = &h.state().map.rows[i];
+        if !row.on || !row.draws() {
+            continue;
+        }
+        let name = row.name.clone();
         let drawn = h.state_mut().map.picture().unwrap();
-        h.state_mut().map.show_vector(i, false).unwrap();
+        h.state_mut().map.turn(i, false);
         let without = h.state_mut().map.picture().unwrap();
         if drawn == without {
             println!("{name}: hidden under other layers");
         }
-        h.state_mut().map.show_vector(i, true).unwrap();
+        h.state_mut().map.turn(i, true);
     }
-    for i in 0..h.state().map.pictures.len() {
-        let name = h.state().map.pictures[i].raster.name.clone();
-        if h.state().map.pictures[i].raster.pixels.is_err() {
-            println!("{name}: {:?}", h.state().map.pictures[i].problem);
-            continue;
-        }
+    for &i in &rasters {
+        let name = h.state().map.rows[i].name.clone();
         let start = Instant::now();
-        h.state_mut().map.show_picture(i, true, &ctx);
-        println!("{name}: added in {:?}", start.elapsed());
-        wait(&mut h, "raster", move |a| !a.map.pictures[i].busy());
-        let p = &h.state().map.pictures[i];
-        println!("  ready in {:?}, notes {:?}", start.elapsed(), p.notes);
-        assert_eq!(p.problem, None, "{name}");
-        assert!(p.on);
-        if !p.raster.is_terrain() {
-            let classes = h.state().map.classes(p);
+        h.state_mut().map.turn(i, true);
+        println!("{name}: turned on in {:?}", start.elapsed());
+        wait(&mut h, "raster", |a| !a.map.busy());
+        let row = &h.state().map.rows[i];
+        println!("  ready in {:?}, notes {:?}", start.elapsed(), row.notes);
+        assert_eq!(row.problem, None, "{name} was not drawn");
+        assert!(row.on);
+        if let Some(legend::Legend::Classes(classes)) = &row.legend {
             assert!(!classes.is_empty(), "{name}");
             let unknown = classes.iter().filter(|c| c.1.contains("not in the layer"));
             assert_eq!(unknown.count(), 0, "{name}: {classes:?}");
@@ -733,23 +757,25 @@ fn ras_mapper_layers_turn_on_and_off() {
         settle(&mut h);
         picture(&mut h, &format!("raster-{i}"));
         let drawn = h.state_mut().map.picture().unwrap();
-        h.state_mut().map.show_picture(i, false, &ctx);
+        h.state_mut().map.turn(i, false);
         let without = h.state_mut().map.picture().unwrap();
         assert_ne!(drawn, without, "{name} changed nothing on the map");
     }
     assert_ne!(extent, [0.0; 4]);
     // What was on stays on when the plan is shown again.
-    let last = h.state().map.pictures.len() - 1;
-    h.state_mut().map.show_picture(last, true, &ctx);
+    let last = *rasters.last().unwrap();
+    h.state_mut().map.turn(last, true);
+    let last = h.state().map.rows[last].key.clone();
     h.state_mut().map_selected(&ctx);
     wait_for_map(&mut h);
-    assert!(h.state().map.pictures[last].on);
+    let mut rows = h.state().map.rows.iter();
+    assert!(rows.any(|r| r.key == last && r.on));
     h.set_size(egui::vec2(900.0, 560.0));
     settle(&mut h);
     picture(&mut h, "small");
 }
 
-fn settle(h: &mut Harness<'static, App>) {
+pub(super) fn settle(h: &mut Harness<'static, App>) {
     for _ in 0..60 {
         std::thread::sleep(Duration::from_millis(25));
         h.step();
@@ -758,42 +784,48 @@ fn settle(h: &mut Harness<'static, App>) {
 
 #[test]
 fn the_terrain_of_the_geometry_is_shown_first() {
-    let terrain = |name: &str, checked| Raster {
-        name: name.into(),
-        kind: "Terrain".into(),
-        path: format!("C:/model/{name}.hdf").into(),
-        checked,
-        crs: None,
-        style: Style::Terrain { colors: Vec::new() },
-        pixels: Err("missing".into()),
-        note: None,
+    let dir = std::env::temp_dir().join(format!("ras-gui-terrain-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("Terrain")).unwrap();
+    let terrain = |name: &str, on| {
+        let path = dir.join("Terrain").join(format!("{name}.hdf"));
+        // The one named D is not there.
+        if name != "D" {
+            std::fs::write(&path, "").unwrap();
+        }
+        Item {
+            name: name.into(),
+            on,
+            open: false,
+            path,
+            what: What::Terrain(Vec::new()),
+        }
     };
-    let first = |source: &str, second_checked: bool| {
+    let first = |source: &str, second_on: bool| {
         let mut map = map::Map::default();
         let data = Layers {
             sources: vec![source.into()],
             ..Layers::default()
         };
-        let mapper = Mapper {
-            rasters: vec![
-                terrain("A", false),
-                terrain("B", second_checked),
-                terrain("C", true),
-            ],
-            ..Mapper::default()
-        };
-        let made = map::make(data, mapper, map.wish("", "ft")).unwrap();
-        map.show("a.hdf".into(), made).unwrap();
-        let i = map.default_terrain().unwrap();
-        (
-            map.pictures[i].raster.name.clone(),
-            map.pictures[i].notes.len(),
-        )
+        let mut mapper = Mapper::default();
+        mapper.group("Terrains").items = vec![
+            terrain("D", true),
+            terrain("A", false),
+            terrain("B", second_on),
+            terrain("C", true),
+        ];
+        let file = Path::new("a.hdf");
+        let made = map::make(file, Some(data), mapper, wish("EPSG:2965", "ft")).unwrap();
+        map.show(file.into(), made).unwrap();
+        let on = map.rows.iter().filter(|r| r.on && r.what.is_some());
+        let on: Vec<_> = on.map(|r| (r.name.clone(), r.notes.len())).collect();
+        assert_eq!(on.len(), 1, "{on:?}");
+        on.into_iter().next().unwrap()
     };
     assert_eq!(first(r".\Terrain\a.hdf", true), ("A".into(), 0));
     // Without one of its own, the first that RAS Mapper shows, and a note that says so.
     assert_eq!(first("gone.hdf", true), ("B".into(), 1));
     assert_eq!(first("gone.hdf", false), ("C".into(), 1));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -826,7 +858,7 @@ fn closing_while_plans_run_asks_and_then_stops_them() {
     let (prj, engine) = small_project("close");
     let dir = prj.parent().unwrap().to_owned();
     for n in ["01", "02", "03"] {
-        std::fs::write(dir.join(format!("M.p{n}.tmp.hdf")), "hang").unwrap();
+        does(&dir, n, "hang");
     }
     let mut app = App::new(Settings::default());
     app.engine = Some(engine);
@@ -932,7 +964,7 @@ fn a_dropped_project_waits_for_the_plans_that_run() {
     let _window = one_window();
     let (prj, engine) = small_project("drop-busy");
     let dir = prj.parent().unwrap().to_owned();
-    std::fs::write(dir.join("M.p02.tmp.hdf"), "hang").unwrap();
+    does(&dir, "02", "hang");
     let mut app = App::new(Settings::default());
     app.engine = Some(engine);
     open(&mut app, &prj);
@@ -1074,8 +1106,14 @@ fn a_plan_the_6_6_rules_do_not_cover_is_solved_as_7_0_2() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Writes a plan's prepared HDF, with what the stand-in engine does with it.
+pub(super) fn does(dir: &Path, plan: &str, what: &str) {
+    let hdf = dir.join(format!("M.p{plan}.tmp.hdf"));
+    std::fs::write(hdf, prepared::hdf(plan, what)).unwrap();
+}
+
 /// A project of three plans, two of one geometry, for the stand-in engine of the core tests.
-fn small_project(name: &str) -> (PathBuf, Engine) {
+pub(super) fn small_project(name: &str) -> (PathBuf, Engine) {
     let exe = std::env::current_exe().unwrap();
     let target = exe.parent().unwrap().parent().unwrap();
     let fake = format!("fake_engine{}", std::env::consts::EXE_SUFFIX);
@@ -1096,8 +1134,8 @@ fn small_project(name: &str) -> (PathBuf, Engine) {
     write("M.g01", "Geom Title=Before\n");
     write("M.g02", "Geom Title=After\n");
     write("M.u01", "Flow Title=Storm\n");
-    write("M.x01", "HEC-RAS 6.6\nSection - Arrays Sizes\nid 01\n1 2\n");
-    write("M.x02", "HEC-RAS 6.6\nSection - Arrays Sizes\nid 03\n1 2\n");
+    write("M.x01", &prepared::execution("01"));
+    write("M.x02", &prepared::execution("03"));
     for (n, title, g) in [
         ("01", "Small storm", "01"),
         ("02", "Large storm", "01"),
@@ -1112,11 +1150,8 @@ fn small_project(name: &str) -> (PathBuf, Engine) {
             ),
         );
         if n != "04" {
-            write(&format!("M.p{n}.tmp.hdf"), "ok");
-            write(
-                &format!("M.b{n}"),
-                &format!("HEC-RAS 6.6\nProject Title, Plan Title and Plan ShortID\nS\nT\nid {n}\n"),
-            );
+            does(&dir, n, "ok");
+            write(&format!("M.b{n}"), &prepared::boundary(n));
         }
     }
     (dir.join("M.prj"), engine)
@@ -1183,7 +1218,7 @@ fn stop_ends_what_runs_and_what_waits() {
     let (prj, engine) = small_project("stop");
     let dir = prj.parent().unwrap().to_owned();
     for n in ["01", "02", "03"] {
-        std::fs::write(dir.join(format!("M.p{n}.tmp.hdf")), "hang").unwrap();
+        does(&dir, n, "hang");
     }
     let mut app = App::new(Settings::default());
     app.engine = Some(engine);
@@ -1207,17 +1242,7 @@ fn stop_ends_what_runs_and_what_waits() {
 
 #[test]
 fn a_terrain_is_known_by_its_path_when_two_share_a_name() {
-    let raster = |path: &str| Raster {
-        name: "T".into(),
-        kind: "Terrain".into(),
-        path: path.into(),
-        checked: false,
-        crs: None,
-        style: Style::Terrain { colors: Vec::new() },
-        pixels: Err("missing".into()),
-        note: None,
-    };
-    let two = [raster("C:/m/Old/T.hdf"), raster("C:/m/New/T.hdf")];
+    let two = [Path::new("C:/m/Old/T.hdf"), Path::new("C:/m/New/T.hdf")];
     assert_eq!(map::named(r".\new\t.hdf", &two), [1]);
     assert_eq!(map::named(r"D:\elsewhere\T.hdf", &two), [] as [usize; 0]);
     assert_eq!(map::named(r"D:\elsewhere\T.hdf", &two[..1]), [0]);
@@ -1258,8 +1283,8 @@ fn every_plan_of_a_project_runs_and_is_compared() {
         let verdict = match r.output.as_deref().map(|o| app.verdict(o)) {
             Some(plans::Verdict::Matches(d)) => format!("matches, {:.5}", d.largest),
             Some(plans::Verdict::Differs(d)) => format!("differs, {:.5} at {}", d.largest, d.at),
-            Some(plans::Verdict::None(why)) => why,
-            Some(plans::Verdict::Working) | None => "no results".into(),
+            Some(plans::Verdict::Not(why)) => why,
+            Some(plans::Verdict::Working | plans::Verdict::None) | None => "no results".into(),
         };
         println!("{} {:?} {verdict} {:?}", r.plan, r.status, r.message);
         assert_eq!(r.status, Status::Written);
@@ -1267,7 +1292,7 @@ fn every_plan_of_a_project_runs_and_is_compared() {
 }
 
 /// An app whose HEC-RAS is the stand-in, with two more plans that were never computed.
-fn with_hec_ras(name: &str) -> (App, PathBuf) {
+pub(super) fn with_hec_ras(name: &str) -> (App, PathBuf) {
     let (prj, engine) = small_project(name);
     let dir = prj.parent().unwrap().to_owned();
     let listed = std::fs::read_to_string(&prj).unwrap();
@@ -1284,6 +1309,7 @@ fn with_hec_ras(name: &str) -> (App, PathBuf) {
     app.make.tools = Some(Job::Ready(Tools {
         releases: releases.into(),
         python: Some(engine.exe.clone()),
+        precompute: None,
     }));
     app.engine = Some(engine);
     open(&mut app, &prj);
@@ -1387,7 +1413,7 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     h.state_mut().select(5, &ctx);
     h.run_steps(3);
     picture(&mut h, "in HEC-RAS");
-    h.get_all_by_label("Stop HEC-RAS").next().unwrap().click();
+    h.get_all_by_label("Stop preparing").next().unwrap().click();
     wait(&mut h, "stop", |a| !a.make.working());
     assert!(!copies());
     let app = h.state();
@@ -1450,7 +1476,7 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     let done = |i: usize| plans[i].native_results.is_some();
     assert!(done(0) && done(3) && !done(4));
     assert!(h.state().make.failed.contains_key("p05"));
-    h.get_by_label_contains("HEC-RAS failed");
+    h.get_by_label_contains("Failed");
     assert!(h.state().runs.is_empty(), "the engine ran too");
     picture(&mut h, "HEC-RAS done");
 
@@ -1460,6 +1486,9 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     assert_eq!(h.state().ticked.len(), 3);
     wait(&mut h, "assessment", checked);
 
+    // What the map says moves the lists.
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.run_steps(2);
     pick(&mut h, "HEC-RAS", "faer");
     assert!(!h.state().hec_ras);
     // Picking a solver of the engine under the plan does the same.
@@ -1478,8 +1507,8 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
 fn no_plan_is_started_only_to_be_refused() {
     let _window = one_window();
     let (app, dir) = with_hec_ras("before");
-    std::fs::write(dir.join("M.p02.tmp.hdf"), "breach").unwrap();
-    std::fs::write(dir.join("M.p03.tmp.hdf"), "refuse").unwrap();
+    does(&dir, "02", "breach");
+    does(&dir, "03", "refuse");
     let mut h = harness(app);
     wait(&mut h, "assessment", checked);
     h.state_mut().ticked = ["p01", "p02", "p03"].map(Into::into).into();
@@ -1566,8 +1595,9 @@ fn a_run_an_agent_waits_for_is_looked_at_again_when_the_plan_has_new_files() {
     let mut h = harness(app);
     wait(&mut h, "assessment", checked);
     let plan = h.state().selected;
+    let number = h.state().plan().unwrap().number.clone();
     h.state_mut().agent.ask = Some(super::agent::Ask {
-        plan,
+        plan: number,
         solver: Solver::Faer,
         threads: 1,
         key: h.state().key().unwrap(),
@@ -1591,7 +1621,7 @@ fn a_run_an_agent_waits_for_is_looked_at_again_when_the_plan_has_new_files() {
         a.answer(&ask.key, ask.solver).is_some()
     });
     h.run_steps(2);
-    h.get_by_label("The engine refuses this plan:");
+    h.get_by_label("The engine cannot run this plan:");
     press(&mut h, "Allow this run");
     assert!(!h.state().busy() && h.state().agent.ask.is_some());
     drop(h);
@@ -1614,7 +1644,10 @@ fn a_hec_ras_failure_shows_until_the_engine_runs_the_plan() {
     assert_eq!((h.state().running.len(), h.state().queue.len()), (1, 1));
     press(&mut h, "Stop");
     wait(&mut h, "stop", |a| !a.busy());
-    let shown = |h: &Harness<'static, App>| h.query_all_by_label_contains("HEC-RAS failed").count();
+    let shown = |h: &Harness<'static, App>| {
+        h.query_all_by_label_contains("It could not be done")
+            .count()
+    };
     assert!(shown(&h) > 0);
     h.state_mut().ticked = ["p02".to_owned()].into();
     h.run_steps(2);

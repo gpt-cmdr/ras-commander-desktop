@@ -1,12 +1,11 @@
 //! Has the engine look at every plan before a run starts, so none is started only to be refused.
 
-use super::{App, Job, Key, bad, primary, warn};
+use super::checks::{old_files, refusal_list};
+use super::{App, Key, Look, bad, primary, warn};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Assessment, OptIn, Request, Solver};
+use ras_gui_core::native::Task;
 use ras_gui_core::project::{Companions, Input, PlanRow};
-
-/// Plans the engine looks at together.
-const LOOKS: usize = 4;
 
 /// What the engine says of one run.
 #[derive(Clone)]
@@ -20,15 +19,17 @@ struct Row {
     plan: String,
     title: String,
     solver: Solver,
+    /// What to say when the engine cannot run it, if an old HEC-RAS wrote its files.
+    old: Option<String>,
     key: Key,
     companions: Companions,
-    /// `None` until it is its turn.
-    answer: Option<Job<Answer>>,
+    look: Option<Look<Answer>>,
+    answer: Option<Answer>,
 }
 
 impl Row {
     fn done(&self) -> Option<&Answer> {
-        self.answer.as_ref()?.ready()
+        self.answer.as_ref()
     }
 
     /// The permission it needs, when that is all it needs.
@@ -44,14 +45,6 @@ impl Row {
 
     fn instead(&self) -> Option<Solver> {
         self.done()?.instead
-    }
-
-    fn why(&self) -> Vec<String> {
-        match self.done().map(|a| &a.run) {
-            Some(Ok(a)) => a.blocking.iter().map(|f| f.detail.clone()).collect(),
-            Some(Err(e)) => vec![e.clone()],
-            None => Vec::new(),
-        }
     }
 }
 
@@ -80,15 +73,42 @@ impl App {
                     plan: p.number.clone(),
                     title: p.title.clone(),
                     solver,
+                    old: old_files(p),
                     key: key.clone(),
                     companions: companions(p),
-                    answer: known.map(|run| Job::Ready(Answer { run, instead: None })),
+                    look: None,
+                    answer: known.map(|run| Answer { run, instead: None }),
                 });
             }
         }
         if !rows.is_empty() {
             self.before = Some(Before { rows, choice: None });
             self.poll_before(ctx);
+        }
+    }
+
+    /// Looks at the plans again when one of them has other files by now.
+    pub(super) fn look_again_before(&mut self, ctx: &egui::Context) {
+        let Some(before) = &self.before else { return };
+        let all: Vec<&PlanRow> = self.project.iter().flat_map(|p| &p.plans).collect();
+        let mut changed = false;
+        let (mut plans, mut solvers) = (Vec::new(), Vec::new());
+        for row in &before.rows {
+            let Some(i) = all.iter().position(|p| p.number == row.plan) else {
+                continue;
+            };
+            let now = self.key_of(all[i]);
+            changed |= now.is_none_or(|k| k.input != row.key.input);
+            if !plans.contains(&i) {
+                plans.push(i);
+            }
+            if !solvers.contains(&row.solver) {
+                solvers.push(row.solver);
+            }
+        }
+        if changed {
+            self.before = None;
+            self.ask_runs(&plans, &solvers, ctx);
         }
     }
 
@@ -100,17 +120,13 @@ impl App {
             self.before = Some(before);
             return;
         }
-        let mut looking = 0;
-        for row in &mut before.rows {
-            if let Some(job) = &mut row.answer {
-                job.poll();
-                looking += usize::from(job.ready().is_none());
-            }
-        }
-        for row in &mut before.rows {
-            if looking < LOOKS && row.answer.is_none() {
-                row.answer = self.look_before(row.solver, &row.key, ctx);
-                looking += 1;
+        for row in before.rows.iter_mut().filter(|r| r.answer.is_none()) {
+            match &mut row.look {
+                None => row.look = self.look_before(row.solver, &row.key, ctx),
+                Some(look) => {
+                    look.job.poll();
+                    row.answer = look.job.ready().cloned();
+                }
             }
         }
         if before.rows.iter().any(|r| r.done().is_none()) {
@@ -126,19 +142,10 @@ impl App {
         }
     }
 
-    fn look_before(&self, solver: Solver, key: &Key, ctx: &egui::Context) -> Option<Job<Answer>> {
+    fn look_before(&self, solver: Solver, key: &Key, ctx: &egui::Context) -> Option<Look<Answer>> {
         let default = self.description()?.default_solver();
         let default = default.filter(|d| *d != solver);
-        let (version, allowed) = (key.version, key.allowed.clone());
-        self.look(key, ctx, move |engine, stage, about| {
-            let input = match stage {
-                Ok(stage) => stage.input(),
-                Err(e) => {
-                    let run = Err(e);
-                    return Answer { run, instead: None };
-                }
-            };
-            let ask = |s| engine.assess_solver(input, about, s, version, &allowed);
+        self.look(key, true, 2, ctx, move |ask| {
             let run = ask(solver);
             let stuck = !run
                 .as_ref()
@@ -162,7 +169,7 @@ impl App {
             };
             if now.input != row.key.input || companions(p) != row.companions {
                 (row.key.input, row.companions) = (now.input, companions(p));
-                row.answer = None;
+                (row.look, row.answer) = (None, None);
                 again = true;
             }
             true
@@ -189,7 +196,7 @@ impl App {
                     continue;
                 }
                 key.allowed.add(need);
-                self.allowed.insert(key.input.clone(), key.allowed.clone());
+                self.allowed.insert(row.plan.clone(), key.allowed.clone());
             } else if let Some(instead) = row.instead() {
                 if !other {
                     continue;
@@ -238,7 +245,7 @@ impl App {
 
     /// Asks what to do with plans that cannot simply be run.
     pub(super) fn before_question(&mut self, ctx: &egui::Context) {
-        let hec_ras = self.tools(ctx).map(|t| t.problem());
+        let hec_ras = self.tools(ctx).map(|t| t.problem(Task::Compute));
         let Some(before) = &mut self.before else {
             return;
         };
@@ -353,34 +360,28 @@ fn companions(plan: &PlanRow) -> Companions {
     }
 }
 
-/// A plan with what the engine has against it. The engine's names are in the hint.
+/// A plan with what the engine has against it.
 fn reasons(ui: &mut Ui, row: &Row, name_solver: bool) {
     let mut title = format!("{}  {}", row.plan, row.title);
     if name_solver {
         title = format!("{title}, {}", row.solver.flag());
     }
-    let why = row.why();
-    let (first, more) = why.split_at(why.len().min(2));
-    let keys = match row.done().map(|a| &a.run) {
-        Some(Ok(a)) => a.blocking.iter().map(|f| f.key.clone()).collect(),
-        _ => Vec::new(),
-    };
-    ui.strong(title).on_hover_text(keys.join("\n"));
+    ui.strong(title);
+    let old = row.old.as_ref().filter(|_| row.need().is_none());
     ui.indent((&row.plan, row.solver.flag()), |ui| {
-        for line in first {
-            ui.label(line);
+        if let Some(why) = old {
+            ui.label(why);
+            ui.small("Cancel this and select the plan for that.");
         }
-        if !more.is_empty() {
-            ui.collapsing(format!("{} more", more.len()), |ui| {
-                for line in more {
-                    ui.label(line);
-                }
-            });
-        }
-        if let Some(Ok(a)) = row.done().map(|a| &a.run) {
-            for known in &a.differs {
-                ui.colored_label(warn(ui), format!("Compared with HEC-RAS: {known}"));
+        match row.done().map(|a| &a.run) {
+            Some(Ok(a)) => refusal_list(ui, a),
+            Some(Err(e)) if old.is_some() => {
+                ui.collapsing("Details", |ui| ui.label(e));
             }
+            Some(Err(e)) => {
+                ui.label(e);
+            }
+            None => {}
         }
     });
 }

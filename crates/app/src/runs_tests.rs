@@ -1,0 +1,558 @@
+//! Runs, their results and the plans they belong to.
+
+use super::tests::*;
+use super::*;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use ras_gui_core::layers::Layers;
+use ras_gui_core::mapper::Mapper;
+use ras_gui_core::native::Tools;
+use ras_gui_core::turns;
+use serde_json::json;
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
+
+/// Writes an earlier run of a plan, whose input was written at `read`, and returns its results.
+fn earlier(prj: &Path, plan: &str, name: &str, status: &str, read: u64) -> PathBuf {
+    let dir = prj.parent().unwrap();
+    let folder = dir.join("fast-unsteady-runs").join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let results = folder.join(format!("M.{plan}.hdf"));
+    std::fs::write(&results, "results").unwrap();
+    let record = json!({
+        "schema": "ras-fast-gui-run/v1", "plan": plan, "engine": "engine",
+        "input": dir.join(format!("M.{plan}.tmp.hdf")), "input_written_ms": read,
+        "output": (status == "written").then_some(&results), "status": status,
+        "message": "It was refused.", "arguments": ["--solver", "faer"], "started_unix": 1,
+        "wall_seconds": 1.0, "report": {}
+    });
+    std::fs::write(folder.join("run.json"), record.to_string()).unwrap();
+    results
+}
+
+/// When a plan's input was written.
+fn input_of(prj: &Path, plan: &str) -> u64 {
+    engine::written_ms(&prj.with_file_name(format!("M.{plan}.tmp.hdf"))).unwrap()
+}
+
+type Drawn = Result<Prepared, String>;
+
+/// Stands in for the reading of the file that the map is about to show.
+fn hold_map(app: &mut App) -> Sender<Drawn> {
+    let (send, receive) = channel();
+    app.map_job.as_mut().expect("nothing is read for the map").1 = Job::Working(receive);
+    send
+}
+
+fn drawn(app: &App) -> Drawn {
+    let layers = Layers {
+        layers: vec![line_layer("Cross sections", &[[0.0, 0.0], [100.0, 50.0]])],
+        ..Layers::default()
+    };
+    let mapper = Mapper::default();
+    map::make(reading(app), Some(layers), mapper, wish("", "ft"))
+}
+
+fn reading(app: &App) -> &Path {
+    &app.map_job.as_ref().unwrap().0
+}
+
+fn choose(h: &mut Harness<'static, App>, plan: usize) {
+    let ctx = h.ctx.clone();
+    h.state_mut().select(plan, &ctx);
+}
+
+#[test]
+fn the_map_and_the_results_say_whose_they_are() {
+    let _window = one_window();
+    let (prj, _) = small_project("whose");
+    let of_p01 = earlier(&prj, "p01", "p01-faer", "written", input_of(&prj, "p01"));
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.state_mut().error = None;
+    h.state_mut().below = Some(Tab::Runs);
+    h.run_steps(3);
+    assert_eq!(h.state().plan().unwrap().number, "p02");
+
+    // The run is of another plan than the selected one, which is selected with it.
+    h.state_mut().hold_maps = true;
+    press(&mut h, "Show on map");
+    assert_eq!(h.state().plan().unwrap().number, "p01");
+    assert_eq!(reading(h.state()), of_p01);
+    let send = hold_map(h.state_mut());
+    send.send(drawn(h.state())).unwrap();
+    wait_for_map(&mut h);
+    h.get_by_label("Small storm: p01-faer");
+    press(&mut h, "View results");
+    h.run_steps(3);
+    assert_eq!(h.get_all_by_label("Small storm: p01-faer").count(), 2);
+    picture(&mut h, "a run on the map");
+
+    // Until the next plan is read, the map is still that of the plan before, and says so.
+    choose(&mut h, 2);
+    let send = hold_map(h.state_mut());
+    h.run_steps(3);
+    assert!(h.state().viewed.is_none());
+    assert!(h.state().of_another_plan(&of_p01));
+    h.get_by_label("Small storm: p01-faer");
+    picture(&mut h, "the map before is veiled");
+    // What the first of two quick changes reads never arrives.
+    choose(&mut h, 1);
+    assert!(send.send(drawn(h.state())).is_err());
+
+    // A plan that cannot be drawn does not keep the map of the one before.
+    let send = hold_map(h.state_mut());
+    send.send(Err("No layers.".into())).unwrap_or_default();
+    h.run_steps(3);
+    assert_eq!(h.state().map.shown, None);
+    h.get_by_label("This plan could not be drawn: No layers.");
+    assert_eq!(h.state().error.as_deref(), Some("No layers."));
+    // That is about this plan only.
+    choose(&mut h, 3);
+    h.run_steps(3);
+    assert_eq!(h.state().error, None);
+    h.get_by_label("This plan has no HDF to draw yet.");
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn an_agent_gets_the_map_it_asked_for_or_none() {
+    let _window = one_window();
+    let (prj, _) = small_project("agentmap");
+    let of_p01 = earlier(&prj, "p01", "p01-faer", "written", input_of(&prj, "p01"));
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    open(&mut app, &prj);
+    app.set_agent_access(true, &egui::Context::default());
+    let mut h = harness(app);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.state_mut().hold_maps = true;
+    let run = r#"{"run":"p01-faer"}"#;
+    let mut done = false;
+    let answer = call_while(&mut h, "view_map", run, |h| {
+        if !done && h.state().map_job.is_some() {
+            done = true;
+            assert_eq!(h.state().plan().unwrap().number, "p01");
+            assert_eq!(reading(h.state()), of_p01);
+            let send = hold_map(h.state_mut());
+            send.send(drawn(h.state())).unwrap();
+        }
+    });
+    let (text, error) = said(&answer);
+    let shown: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(!error, "{text}");
+    assert_eq!(
+        (&shown["plan"], &shown["is"]),
+        (&json!("p01"), &json!("p01-faer"))
+    );
+
+    // The user goes to a plan with nothing to draw before the map is there.
+    let mut done = false;
+    let answer = call_while(&mut h, "view_map", run, |h| {
+        if !done && h.state().map_job.is_some() {
+            done = true;
+            h.state_mut().hold_maps = false;
+            choose(h, 3);
+        }
+    });
+    let (text, error) = said(&answer);
+    assert!(error && text.contains("something else"), "{text}");
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn an_agent_is_told_why_a_solver_does_not_fit_a_plan() {
+    let _window = one_window();
+    let (prj, engine) = small_project("agentsolvers");
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    app.set_agent_access(true, &egui::Context::default());
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    let (state, _) = said(&call_while(&mut h, "project_state", "{}", |_| ()));
+    let state: serde_json::Value = serde_json::from_str(&state).unwrap();
+    let of = |name: &str| {
+        let mut all = state["solvers"].as_array().unwrap().iter();
+        all.find(|s| s["solver"] == name).unwrap()
+    };
+    assert_eq!(of("faer")["can_run"], true);
+    assert_eq!(of("amg")["can_run"], false);
+    assert_eq!(of("amg")["refuses"], json!(["Only for 2D flow areas"]));
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_run_of_an_earlier_input_is_not_the_answer_for_the_present_one() {
+    let _window = one_window();
+    let (prj, _) = small_project("ages");
+    let hour = 3_600_000;
+    // Before the plan was edited, after that but of other files, and a refusal of other files.
+    earlier(&prj, "p01", "p01-faer", "written", 1);
+    let later = input_of(&prj, "p02") + hour;
+    let of_p02 = earlier(&prj, "p02", "p02-faer", "written", later);
+    earlier(&prj, "p03", "p03-faer", "refused", 1);
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.state_mut().error = None;
+    h.state_mut().below = Some(Tab::Runs);
+    h.run_steps(3);
+    let row = |h: &Harness<'static, App>, title: &str, word: &str| {
+        let rows = h.query_all_by_label_contains(title);
+        let texts: Vec<_> = rows.filter_map(|r| r.accesskit_node().label()).collect();
+        assert!(texts.iter().any(|t| t.ends_with(word)), "{texts:?}");
+    };
+    row(&h, "Small storm", "Edited since run");
+    row(&h, "Large storm", "Done");
+    row(&h, "Large storm after", "Ready");
+    let edited = "The plan was edited after this run";
+    assert_eq!(
+        h.query_all_by_label_contains(edited).count(),
+        2,
+        "p01 and p03"
+    );
+    assert!(
+        h.query_all_by_label_contains("made again after this run")
+            .count()
+            > 1
+    );
+    picture(&mut h, "earlier runs");
+
+    // Results that could not be compared are no plain success.
+    let why = "2D flow area A has 9 cells in one and 8 in the other";
+    let job = Job::Ready(Err(why.to_owned()));
+    h.state_mut().compared.insert(of_p02, job);
+    h.run_steps(3);
+    row(&h, "Large storm", "Done, not compared");
+    assert!(h.query_by_label_contains(why).is_some());
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_run_reads_the_input_that_was_looked_at() {
+    let _window = one_window();
+    let (prj, engine) = small_project("lookedat");
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    let app = h.state_mut();
+    let mut key = app.key().unwrap();
+    assert!(app.request(app.selected, app.solver, 1, &key).is_some());
+    key.input = prj.with_file_name("M.p02.earlier.hdf");
+    assert!(app.request(app.selected, app.solver, 1, &key).is_none());
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_few_looks_go_at_once_and_none_for_plans_gone_past() {
+    let _window = one_window();
+    let (prj, engine) = small_project("looks");
+    let noting = prj.with_file_name(format!("noting{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(&engine.exe, &noting).unwrap();
+    let looks = || std::fs::read_to_string(prj.with_file_name("looks.txt")).unwrap_or_default();
+    // Others look at plans, as many as may.
+    let count = Arc::new(AtomicUsize::new(turns::AT_ONCE));
+    let held = || turns::turn(false, &Arc::downgrade(&count)).unwrap();
+    let mut held: Vec<_> = (0..turns::AT_ONCE).map(|_| held()).collect();
+
+    let mut app = App::new(Settings::default());
+    app.engine = Some(Engine::new(noting));
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "engine", |a| a.description().is_some());
+    for plan in [0, 2, 1] {
+        choose(&mut h, plan);
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().checks.len(), 1, "a plan gone past still waits");
+    h.state_mut().ticked = ["p01".to_owned()].into();
+    // What the map says moves the button.
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.run_steps(2);
+    press(&mut h, "Run 1 ticked plan");
+    assert!(h.state().before.is_some(), "the run was not asked for");
+    // The look for the run gets in line on a thread of its own, late on a busy computer.
+    wait(&mut h, "the look in line", |_| turns::first_in_line() > 0);
+    assert_eq!(looks(), "", "more looks go than may");
+    held.pop();
+    wait(&mut h, "looks and the run", |a| {
+        checked(a) && a.before.is_none() && !a.busy()
+    });
+    let looks = looks();
+    // The one before a run goes first, and a 2D solver is not asked about a 1D plan.
+    let looks: Vec<&str> = looks.lines().collect();
+    assert_eq!(looks, ["M.p01.tmp.hdf faer", "M.p02.tmp.hdf faer"]);
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_refusal_is_said_in_words_with_what_to_do_about_it() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("words");
+    does(&dir, "01", "refuse");
+    does(&dir, "02", "breach");
+    does(&dir, "03", "refuse");
+    // An old HEC-RAS wrote the files of the third, which shares none with the others.
+    for name in ["M.p03.tmp.hdf", "M.b03", "M.x02"] {
+        let mut bytes = std::fs::read(dir.join(name)).unwrap();
+        let at = bytes.windows(7).position(|w| w == b"RAS 6.6").unwrap();
+        bytes[at..at + 7].copy_from_slice(b"RAS 6.1");
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+
+    choose(&mut h, 1);
+    wait(&mut h, "assessment", checked);
+    h.get_by_label("• A structure in this plan breaches.");
+    h.get_by_label("Allow it for this plan");
+    let key = |h: &Harness<'static, App>| h.query_all_by_label_contains("plan.breach").count();
+    assert_eq!(key(&h), 0, "the engine's key is in the main text");
+    picture(&mut h, "a permission in words");
+    press(&mut h, "Details");
+    h.run_steps(20);
+    assert_eq!(key(&h), 1);
+
+    choose(&mut h, 0);
+    wait(&mut h, "assessment", checked);
+    h.get_by_label("This solver cannot run this plan:");
+    h.get_by_label("HEC-RAS can run it.");
+    picture(&mut h, "a refusal in words");
+    press(&mut h, "Use HEC-RAS");
+    assert!(h.state().hec_ras);
+    h.state_mut().hec_ras = false;
+
+    choose(&mut h, 2);
+    wait(&mut h, "assessment", checked);
+    h.get_by_label_contains("HEC-RAS 6.1 wrote this plan's files.");
+    picture(&mut h, "files of an old HEC-RAS");
+    // The question before a run says it too.
+    press(&mut h, "Run plan");
+    wait(&mut h, "question", |a| a.question().is_some());
+    assert_eq!(
+        h.query_all_by_label_contains("HEC-RAS 6.1 wrote").count(),
+        2
+    );
+    picture(&mut h, "old files in the question");
+    press(&mut h, "Cancel");
+    press(&mut h, "Prepare again");
+    wait(&mut h, "files", |a| !a.make.working());
+    wait(&mut h, "assessment", |a| {
+        checked(a) && a.able() == [Solver::Faer]
+    });
+    let old = std::fs::read(dir.join("M.p03.tmp.hdf")).unwrap();
+    assert!(
+        old.windows(7).any(|w| w == b"RAS 6.1"),
+        "the old file is gone"
+    );
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn plans_are_prepared_without_hec_ras_or_it_says_what_is_needed() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("rust");
+    app.make.tools = Some(Job::Ready(Tools {
+        precompute: app.engine.as_ref().map(|e| e.exe.clone()),
+        ..Tools::default()
+    }));
+    let mut h = harness(app);
+    let create = |h: &mut Harness<'static, App>, plan: usize| {
+        choose(h, plan);
+        h.run_steps(3);
+        h.get_all_by_label("Create them").next().unwrap().click();
+        h.run_steps(2);
+        wait(h, "files", |a| !a.make.working());
+    };
+    create(&mut h, 3);
+    let app = h.state();
+    assert_eq!(app.make.failed.get("p04"), None);
+    assert!(matches!(app.plan().unwrap().input, Input::Ready { .. }));
+    // The program does not take the next one.
+    create(&mut h, 4);
+    let why = &h.state().make.failed["p05"];
+    assert!(
+        why.contains("needs HEC-RAS")
+            && why.contains("not installed")
+            && why.contains("not qualified"),
+        "{why}"
+    );
+    let beside = std::fs::read_dir(dir.parent().unwrap()).unwrap().flatten();
+    let own = format!(".pre-compute-of-M-{}-", std::process::id());
+    let left = beside.filter(|e| e.file_name().to_string_lossy().starts_with(&own));
+    assert_eq!(left.count(), 0);
+    h.run_steps(3);
+    picture(&mut h, "not without HEC-RAS");
+    let again = "Look for HEC-RAS again";
+    h.get_all_by_label(again).next().unwrap().click();
+    h.run_steps(2);
+    wait(&mut h, "HEC-RAS", |a| {
+        let tools = a.make.tools.as_ref().and_then(Job::ready);
+        tools.is_some_and(|t| t.precompute.is_none())
+    });
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn files_a_plan_names_and_lacks_are_said_before_anything_is_copied() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("lacking");
+    let plan = std::fs::read_to_string(dir.join("M.p05")).unwrap();
+    std::fs::write(dir.join("M.p05"), plan.replace("u01", "u02")).unwrap();
+    let flow = "Flow Title=After\nUse Restart=-1\nRestart Filename=start.rst\n";
+    std::fs::write(dir.join("M.u02"), flow).unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    choose(&mut h, 4);
+    h.run_steps(3);
+    h.get_all_by_label_contains("are not there: start.rst")
+        .next()
+        .unwrap();
+    assert!(h.query_by_label("Create them").is_none());
+    assert!(h.query_all_by_label("Try it anyway").count() > 0);
+    h.get_by_label("p05 names files that are not there. Select it to see them.");
+    picture(&mut h, "files that are not there");
+    press(&mut h, "Create the files of 2 plans");
+    wait(&mut h, "the first", |a| a.make.stage("p06") == Some(true));
+    assert_eq!(h.state().make.stage("p05"), None);
+    h.state_mut().make.stop();
+    wait(&mut h, "stop", |a| !a.make.working());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_plan_with_half_its_files_is_not_offered_as_ready() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("half");
+    // As left by a copy that was stopped, and by files of another plan.
+    let hdf = dir.join("M.p01.tmp.hdf");
+    let bytes = std::fs::read(&hdf).unwrap();
+    std::fs::write(&hdf, &bytes[..bytes.len() / 2]).unwrap();
+    std::fs::write(dir.join("M.b02"), prepared::boundary("03")).unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    let plans = &h.state().project.as_ref().unwrap().plans;
+    let ready: Vec<&str> = plans
+        .iter()
+        .filter(|p| matches!(p.input, Input::Ready { .. }))
+        .map(|p| p.number.as_str())
+        .collect();
+    assert_eq!(ready, ["p03"]);
+    choose(&mut h, 0);
+    h.run_steps(3);
+    h.get_by_label_contains("M.p01.tmp.hdf is cut off");
+    h.get_by_label("Not prepared");
+    picture(&mut h, "half the files");
+    choose(&mut h, 1);
+    h.run_steps(3);
+    h.get_by_label_contains("M.p02.tmp.hdf and M.b02 are not from the same preparation");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_run_without_a_record_does_not_stop_the_others() {
+    let _window = one_window();
+    let (prj, engine) = small_project("unsaved");
+    does(prj.parent().unwrap(), "01", "no record");
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    app.at_once = 1;
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    h.state_mut().ticked = ["p01", "p02", "p03"].map(Into::into).into();
+    h.run_steps(2);
+    press(&mut h, "Run 3 ticked plans");
+    wait(&mut h, "runs", |a| a.before.is_none() && !a.busy());
+    let ran = |plan: &str| {
+        let mut runs = h.state().runs.iter();
+        runs.any(|r| r.plan == plan && r.status == Status::Written)
+    };
+    assert!(ran("p01") && ran("p02") && ran("p03"));
+    let error = h.state().error.clone().unwrap();
+    assert!(error.contains("p01") && error.contains("record"), "{error}");
+    h.state_mut().below = Some(Tab::Runs);
+    h.run_steps(3);
+    // Once as an error and once with the run.
+    let said = h.query_all_by_label_contains("The record of this run could not be saved");
+    assert_eq!(said.count(), 2);
+    picture(&mut h, "a run without a record");
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn what_was_about_the_old_files_is_refreshed_and_permissions_stay() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("refresh");
+    does(&dir, "02", "breach");
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    choose(&mut h, 1);
+    wait(&mut h, "assessment", checked);
+    press(&mut h, "Allow it for this plan");
+    wait(&mut h, "assessment", checked);
+    press(&mut h, "Run plan");
+    wait(&mut h, "run", |a| a.before.is_none() && !a.busy());
+    let run = h.state().runs[0].output.clone().unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().view_results(run.clone(), &ctx);
+    h.state_mut().below = None;
+    let of_plan = h.state().allowed.clone();
+    assert!(h.state().viewed.as_ref().unwrap().reference.is_none());
+
+    // HEC-RAS computes the plan, and with it writes what the engine reads.
+    let old = h.state().input().unwrap();
+    h.state_mut().run_in_hec_ras(&[1], &ctx);
+    wait(&mut h, "HEC-RAS", |a| !a.make.working());
+    let app = h.state();
+    let new = app.input().unwrap();
+    assert_ne!(new, old);
+    assert_eq!(app.allowed, of_plan, "the permission is gone");
+    assert!(
+        app.key()
+            .unwrap()
+            .allowed
+            .names()
+            .contains(&"plan.breach".into())
+    );
+    assert!(app.checks.keys().all(|k| k.input != old));
+    let reference = app.viewed.as_ref().unwrap().reference.as_ref();
+    let native = app.plan().unwrap().native_results.as_ref();
+    assert_eq!(reference.map(|(_, file)| file), native);
+    assert_eq!(app.below, None, "a panel opened by itself");
+    let compared = app.compared.contains_key(&run) || !app.to_compare.is_empty();
+    assert!(compared, "the run is not compared with the new results");
+
+    // A question about files that are made anew meanwhile is about the new ones.
+    does(&dir, "03", "breach");
+    open(h.state_mut(), &dir.join("M.prj"));
+    h.state_mut().ticked = ["p03".to_owned()].into();
+    h.run_steps(2);
+    press(&mut h, "Run 1 ticked plan");
+    wait(&mut h, "question", |a| a.question().is_some());
+    h.state_mut().run_in_hec_ras(&[2], &ctx);
+    wait(&mut h, "HEC-RAS", |a| !a.make.working());
+    wait(&mut h, "run", |a| a.before.is_none() && !a.busy());
+    let ran = &h.state().runs[0];
+    assert_eq!((&*ran.plan, ran.status), ("p03", Status::Written));
+    assert_ne!(ran.input, dir.join("M.p03.tmp.hdf"));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

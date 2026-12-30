@@ -1,5 +1,5 @@
-//! The terrains and classification layers (land cover, soils, infiltration) a project shows in RAS
-//! Mapper, from its `.rasmap` file. Nothing here reads pixels.
+//! RAS Mapper's layer list, from a project's `.rasmap` file. [`read`] opens none of the files it
+//! names: what a terrain or a land cover holds is read when it is turned on.
 
 use crate::results::open;
 use crate::{META_BYTES, layers::strings};
@@ -13,6 +13,99 @@ use std::path::{Path, PathBuf};
 
 /// Red, green, blue and opacity.
 pub type Color = [u8; 4];
+/// Colours by the value they stand for.
+pub type Colors = Vec<(f64, Color)>;
+
+/// The groups of the list from the top, as the file and as RAS Mapper names them.
+const GROUPS: [(&str, &str); 6] = [
+    ("Features", "Features"),
+    ("Geometries", "Geometries"),
+    ("EventConditions", "Event Conditions"),
+    ("Results", "Results"),
+    ("MapLayers", "Map Layers"),
+    ("Terrains", "Terrains"),
+];
+
+/// RAS Mapper's list of layers.
+#[derive(Debug, Clone)]
+pub struct Mapper {
+    /// The text of the project's projection file, if it names one, or why it cannot be read.
+    pub crs: Result<Option<String>, String>,
+    pub groups: Vec<Group>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Group {
+    pub name: &'static str,
+    /// Whether its box is ticked. What is in it shows only then.
+    pub on: bool,
+    pub open: bool,
+    pub items: Vec<Item>,
+}
+
+/// A layer, or the file of a geometry or a plan's results with its layers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub name: String,
+    pub on: bool,
+    pub open: bool,
+    pub path: PathBuf,
+    pub what: What,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum What {
+    Geometry(Vec<Part>),
+    Results(Vec<Part>),
+    /// Elevations. Without colours RAS Mapper has not chosen any yet.
+    Terrain(Colors),
+    /// A land cover, soils or infiltration layer.
+    Classes(HashMap<i64, Color>),
+    /// A shapefile.
+    Shapes(Option<Pen>),
+    /// Why this program does not draw it.
+    Other(&'static str),
+}
+
+/// What RAS Mapper says about one layer of a geometry or of a plan's results.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    /// The name [`crate::layers`] gives it.
+    pub name: &'static str,
+    pub on: bool,
+    pub pen: Option<Pen>,
+    pub colors: Colors,
+    /// The colours go over the range of the data, whatever values the file has for them.
+    pub stretched: bool,
+}
+
+/// A line's colour, and its width in pixels.
+pub type Pen = (Color, f64);
+
+impl Default for Mapper {
+    fn default() -> Self {
+        let group = |(_, name)| Group {
+            name,
+            on: true,
+            open: true,
+            items: Vec::new(),
+        };
+        Self {
+            crs: Ok(None),
+            groups: GROUPS.map(group).into(),
+            notes: Vec::new(),
+        }
+    }
+}
+
+impl Mapper {
+    /// The group with this name in RAS Mapper.
+    pub fn group(&mut self, name: &str) -> &mut Group {
+        let at = GROUPS.iter().position(|(_, n)| *n == name);
+        &mut self.groups[at.expect("one of RAS Mapper's groups")]
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Class {
@@ -23,15 +116,6 @@ pub struct Class {
     pub detail: String,
     /// RAS Mapper's colour, when it has chosen one.
     pub color: Option<Color>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Style {
-    /// Elevations with RAS Mapper's colours. Without colours the map chooses its own.
-    Terrain {
-        colors: Vec<(f64, Color)>,
-    },
-    Classes(Vec<Class>),
 }
 
 /// Where a layer's pixels are.
@@ -48,36 +132,15 @@ pub enum Pixels {
     },
 }
 
+/// What the file of a terrain or a classification layer holds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Raster {
-    pub name: String,
-    /// "Terrain", "Land cover", "Soils", "Infiltration" and so on.
-    pub kind: String,
-    /// The layer's HDF.
-    pub path: PathBuf,
-    /// Whether RAS Mapper has it turned on.
-    pub checked: bool,
     pub crs: Option<String>,
-    pub style: Style,
-    /// Why the layer cannot be drawn, when it cannot.
-    pub pixels: Result<Pixels, String>,
+    pub pixels: Pixels,
+    /// A terrain has none.
+    pub classes: Vec<Class>,
     /// What is drawn differently from RAS Mapper.
     pub note: Option<String>,
-}
-
-impl Raster {
-    pub fn is_terrain(&self) -> bool {
-        matches!(self.style, Style::Terrain { .. })
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct Mapper {
-    /// The text of the project's projection file.
-    pub crs: Option<String>,
-    /// Classification layers, then terrains, each in RAS Mapper's order.
-    pub rasters: Vec<Raster>,
-    pub notes: Vec<String>,
 }
 
 /// `name` as HEC-RAS stores it, relative to `dir`.
@@ -87,7 +150,7 @@ pub(crate) fn resolve(dir: &Path, name: &str) -> PathBuf {
     dir.join(relative.strip_prefix(".").unwrap_or(relative))
 }
 
-/// Reads the `.rasmap` file beside the project file. A project without one has no such layers.
+/// Reads the `.rasmap` file beside the project file. A project without one has empty groups.
 pub fn read(project: &Path) -> Mapper {
     let file = project.with_extension("rasmap");
     let mut out = Mapper::default();
@@ -112,38 +175,184 @@ pub fn read(project: &Path) -> Mapper {
     let root = document.root_element();
     if let Some(name) = child(root, "RASProjectionFilename").and_then(|n| n.attribute("Filename")) {
         let path = resolve(dir, name);
-        match std::fs::read_to_string(&path) {
-            Ok(text) if !text.trim().is_empty() => out.crs = Some(text.trim().to_owned()),
-            Ok(_) => {}
-            Err(e) => out
-                .notes
-                .push(format!("projection file {}: {e}", path.display())),
-        }
+        out.crs = projection(&path).map(Some).map_err(|e| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            format!("The project's projection file {name} {e}.")
+        });
     }
-    for (group, wanted) in [
-        ("MapLayers", "LandCoverLayer"),
-        ("Terrains", "TerrainLayer"),
-    ] {
-        let layers = child(root, group)
-            .into_iter()
-            .flat_map(|g| g.children())
-            .filter(|n| n.attribute("Type") == Some(wanted));
-        for layer in layers {
-            let Some(name) = layer.attribute("Filename") else {
-                continue;
-            };
-            let path = resolve(dir, name);
-            let label = layer.attribute("Name").unwrap_or(name).to_owned();
-            let mut raster = if wanted == "TerrainLayer" {
-                terrain(label, path, layer)
-            } else {
-                classification(label, path, layer)
-            };
-            raster.checked = layer.attribute("Checked") == Some("True");
-            out.rasters.push(raster);
+    for (group, (element, _)) in out.groups.iter_mut().zip(GROUPS) {
+        let Some(node) = child(root, element) else {
+            continue;
+        };
+        group.on = is(node, "Checked");
+        group.open = is(node, "Expanded");
+        group.items = layers(node).filter_map(|l| item(dir, l)).collect();
+    }
+    out
+}
+
+/// The text of a projection file, or what is wrong with it.
+pub fn projection(path: &Path) -> Result<String, String> {
+    match std::fs::read(path) {
+        // Some hold a name with letters of an older encoding.
+        Ok(bytes) => match String::from_utf8_lossy(&bytes).trim() {
+            "" => Err("is empty".into()),
+            text => Ok(text.to_owned()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("is missing".into()),
+        Err(e) => Err(format!("cannot be read: {e}")),
+    }
+}
+
+/// The coordinate system that a terrain or a classification layer states in its own file, or in
+/// the `.vrt` file RAS Mapper writes beside a terrain.
+pub fn system(path: &Path) -> Option<String> {
+    let hdf = open(&path.with_extension("hdf")).ok();
+    hdf.and_then(|s| first(&s, "/", "Projection")).or_else(|| {
+        let text = std::fs::read_to_string(path.with_extension("vrt")).ok()?;
+        let document = Document::parse(&text).ok()?;
+        let node = document.descendants().find(|n| n.has_tag_name("SRS"))?;
+        let text = node.text()?.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    })
+}
+
+fn layers<'a, 'i>(node: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
+    node.children().filter(|n| n.has_tag_name("Layer"))
+}
+
+/// RAS Mapper writes these only when they are true.
+fn is(node: Node, name: &str) -> bool {
+    node.attribute(name) == Some("True")
+}
+
+fn item(dir: &Path, layer: Node) -> Option<Item> {
+    let file = layer.attribute("Filename").unwrap_or_default();
+    let what = match layer.attribute("Type")? {
+        "RASGeometry" => What::Geometry(geometry_parts(layer)),
+        "RASResults" => What::Results(results_parts(layer)),
+        "TerrainLayer" => {
+            let mut stops = colors(layer, "SurfaceFill").0;
+            stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+            What::Terrain(stops)
+        }
+        // HEC-RAS 5 wrote the shorter name.
+        "LandCoverLayer" | "LandCover" => {
+            let (by_value, alpha) = colors(layer, "ColorByteMap");
+            let by_value = by_value.into_iter();
+            let color = |(v, [r, g, b, a]): (f64, Color)| (v as i64, [r, g, b, alpha.unwrap_or(a)]);
+            What::Classes(by_value.map(color).collect())
+        }
+        "RASEventConditions" => {
+            What::Other("This program does not draw the rain and other inputs of a flow file.")
+        }
+        _ if file.to_lowercase().ends_with(".shp") => What::Shapes(pen(layer)),
+        _ => What::Other("This program does not draw this kind of layer."),
+    };
+    Some(Item {
+        name: layer.attribute("Name").unwrap_or(file).to_owned(),
+        on: is(layer, "Checked"),
+        open: is(layer, "Expanded"),
+        path: resolve(dir, file),
+        what,
+    })
+}
+
+fn part(name: &'static str, layer: Node) -> Part {
+    Part {
+        name,
+        on: is(layer, "Checked"),
+        pen: pen(layer),
+        colors: Colors::new(),
+        stretched: false,
+    }
+}
+
+/// The layers of a geometry that RAS Mapper has a setting for.
+fn geometry_parts(geometry: Node) -> Vec<Part> {
+    let mut out = Vec::new();
+    for layer in layers(geometry) {
+        let name = match layer.attribute("Type").unwrap_or_default() {
+            "RASRiver" => "Rivers",
+            "RASJunction" => "Junctions",
+            "RASBankLines" => "Bank Lines",
+            "RASXS" => "Cross Sections",
+            "RASEdgeLines" => "Edge Lines",
+            "RASStorageArea" => "Storage Areas",
+            "RASD2FlowArea" => "2D Flow Areas",
+            "MeshPointLayer" => "Computation Points",
+            "RASBreakLines" => "Breaklines",
+            "MeshRegionLayer" => "Refinement Regions",
+            "StructureLayer" => "Structures",
+            "RasLandCoverRegions" => "Manning's n Regions",
+            _ => continue,
+        };
+        out.push(part(name, layer));
+    }
+    // A geometry nobody has looked at has nothing ticked.
+    if !out.iter().any(|p| p.on) {
+        out.iter_mut().for_each(|p| p.on = true);
+    }
+    for layer in layers(geometry) {
+        match layer.attribute("Type") {
+            // RAS Mapper draws them with the 2D flow areas, ticked or not.
+            Some("MeshPerimeterLayer") => out.push(Part {
+                on: true,
+                ..part("Perimeters", layer)
+            }),
+            Some("RASD2FlowArea") => {
+                let mut options = layer.children().filter(|n| n.has_tag_name("PlotOption"));
+                let edges = options.find(|n| n.attribute("Name") == Some("Mesh Edges"));
+                if let Some(edges) = edges {
+                    out.push(Part {
+                        on: is(edges, "Value"),
+                        ..part("Cell Faces", layer)
+                    });
+                }
+            }
+            _ => {}
         }
     }
     out
+}
+
+/// The layers of a plan's results, with those of the geometry it was computed with.
+fn results_parts(results: Node) -> Vec<Part> {
+    let mut out = Vec::new();
+    for layer in layers(results) {
+        if layer.attribute("Type") == Some("RASGeometry") {
+            out.extend(geometry_parts(layer));
+            continue;
+        }
+        let map = child(layer, "MapParameters").and_then(|m| m.attribute("MapType"));
+        let name = match map {
+            Some("depth") => "Depth",
+            Some("velocity") => "Velocity",
+            Some("elevation") => "WSE",
+            _ => continue,
+        };
+        // The same map can be there for several times.
+        if out.iter().all(|p: &Part| p.name != name) {
+            let fill = child(layer, "Symbology")
+                .and_then(|s| child(s, "SurfaceFill"))
+                .or_else(|| child(layer, "SurfaceFill"));
+            out.push(Part {
+                colors: colors(layer, "SurfaceFill").0,
+                // HEC-RAS 5 does not say, and has 0 to 100 as the values of a water surface.
+                stretched: name == "WSE"
+                    && fill.and_then(|f| f.attribute("UseDatasetMinMax")) != Some("False"),
+                ..part(name, layer)
+            });
+        }
+    }
+    out
+}
+
+fn pen(layer: Node) -> Option<Pen> {
+    let pen = child(child(layer, "Symbology")?, "Pen")?;
+    let of = |name| pen.attribute(name)?.parse().ok();
+    let color = [of("R")?, of("G")?, of("B")?, of("A")?];
+    Some((color, pen.attribute("Width")?.parse().ok()?))
 }
 
 fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
@@ -151,7 +360,7 @@ fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
 }
 
 /// The colours of a `SurfaceFill` or `ColorByteMap` element by value.
-fn colors(layer: Node, element: &str) -> (Vec<(f64, Color)>, Option<u8>) {
+fn colors(layer: Node, element: &str) -> (Colors, Option<u8>) {
     let node = child(layer, "Symbology")
         .and_then(|s| child(s, element))
         .or_else(|| child(layer, element));
@@ -199,33 +408,20 @@ fn existing(path: PathBuf) -> Result<PathBuf, String> {
     }
 }
 
-fn terrain(name: String, path: PathBuf, layer: Node) -> Raster {
-    let (mut stops, _) = colors(layer, "SurfaceFill");
-    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut out = Raster {
-        name,
-        kind: "Terrain".into(),
-        path: path.clone(),
-        checked: false,
-        crs: None,
-        style: Style::Terrain { colors: stops },
-        pixels: Err(String::new()),
-        note: None,
-    };
-    out.pixels = existing(path).and_then(|p| open(&p)).and_then(|s| {
-        out.crs = first(&s, "/", "Projection");
-        if s.group_members("Modifications")
-            .is_ok_and(|m| !m.groups.is_empty())
-        {
-            out.note = Some(
-                "This terrain has modifications, which are not drawn: it is shown as it was \
-                 before them."
-                    .into(),
-            );
-        }
-        terrain_files(&s)
+/// Reads what a terrain's HDF says about its pixels.
+pub fn terrain(path: &Path) -> Result<Raster, String> {
+    let s = open(&existing(path.into())?)?;
+    let modified = s.group_members("Modifications");
+    let note = modified.is_ok_and(|m| !m.groups.is_empty()).then(|| {
+        "This terrain has modifications, which are not drawn: it is shown as it was before them."
+            .into()
     });
-    out
+    Ok(Raster {
+        crs: system(path),
+        pixels: terrain_files(&s)?,
+        classes: Vec::new(),
+        note,
+    })
 }
 
 /// A terrain's GeoTIFFs, the one with the highest priority first.
@@ -284,52 +480,32 @@ fn vrt_order(path: &Path) -> Vec<String> {
         .collect()
 }
 
-fn classification(name: String, path: PathBuf, layer: Node) -> Raster {
-    let mut out = Raster {
-        name,
-        kind: "Classification".into(),
-        path: path.clone(),
-        checked: false,
-        crs: None,
-        style: Style::Classes(Vec::new()),
-        pixels: Err(String::new()),
-        note: None,
+/// Reads what a classification layer's HDF says about its pixels, with RAS Mapper's colours for
+/// them. HEC-RAS 5 names the picture beside the HDF instead of the HDF.
+pub fn classification(path: &Path, colors: &HashMap<i64, Color>) -> Result<Raster, String> {
+    let s = open(&existing(path.with_extension("hdf"))?)?;
+    let picture = path.with_extension("tif");
+    let dependencies = attribute(&s, "/", "Virtual Dependencies").unwrap_or_default();
+    let (names, pixels) = match dependencies.as_slice() {
+        [a, b] if !picture.is_file() => combined(&s, a, b)?,
+        _ => (class_names(&s)?, Pixels::Files(vec![existing(picture)?])),
     };
-    let (by_value, alpha) = colors(layer, "ColorByteMap");
-    let colors: HashMap<i64, Color> = by_value
-        .into_iter()
-        .map(|(v, [r, g, b, a])| (v as i64, [r, g, b, alpha.unwrap_or(a)]))
-        .collect();
-    out.pixels = existing(path).and_then(|p| open(&p)).and_then(|s| {
-        out.crs = first(&s, "/", "Projection");
-        let kind = first(&s, "/", "LC Type").unwrap_or_else(|| "LandCover".into());
-        out.kind = match kind.as_str() {
-            "LandCover" => "Land cover".into(),
-            "SedimentBedMaterial" => "Sediment materials".into(),
-            k if k.starts_with("Infiltration") => "Infiltration".into(),
-            k => k.into(),
-        };
-        let picture = s.path().with_extension("tif");
-        let dependencies = attribute(&s, "/", "Virtual Dependencies").unwrap_or_default();
-        let (names, pixels) = match dependencies.as_slice() {
-            [a, b] if !picture.is_file() => combined(&s, a, b)?,
-            _ => (class_names(&s)?, Pixels::Files(vec![existing(picture)?])),
-        };
-        let mut details = details(&s);
-        let mut classes: Vec<Class> = names
-            .into_iter()
-            .map(|(id, name)| Class {
-                id,
-                detail: details.remove(&name).unwrap_or_default(),
-                color: colors.get(&id).copied(),
-                name,
-            })
-            .collect();
-        classes.sort_by_key(|c| c.id);
-        out.style = Style::Classes(classes);
-        Ok(pixels)
-    });
-    out
+    let mut details = details(&s);
+    let names = names.into_iter();
+    let class = |(id, name): (i64, String)| Class {
+        id,
+        detail: details.remove(&name).unwrap_or_default(),
+        color: colors.get(&id).copied(),
+        name,
+    };
+    let mut classes: Vec<Class> = names.map(class).collect();
+    classes.sort_by_key(|c| c.id);
+    Ok(Raster {
+        crs: first(&s, "/", "Projection"),
+        pixels,
+        classes,
+        note: None,
+    })
 }
 
 /// Each class's name by pixel value.
@@ -367,7 +543,11 @@ fn class_names(s: &ReadOnlyHdfSession) -> Result<HashMap<i64, String>, String> {
             })
             .unzip()
     } else {
-        return Err("the layer has no class table".into());
+        let name = s.path().file_name().unwrap_or_default().to_string_lossy();
+        return Err(format!(
+            "{name} has no table of its classes, so its colours would mean nothing. Make the layer \
+             again in RAS Mapper."
+        ));
     };
     if ids.len() != names.len() {
         return Err("the class table's IDs and names do not match".into());
@@ -416,9 +596,9 @@ fn details(s: &ReadOnlyHdfSession) -> HashMap<String, String> {
         .collect()
 }
 
-/// HEC-RAS stores the largest `f32` for a value nobody has entered.
+/// HEC-RAS stores the largest `f32`, or -9999, for a value nobody has entered.
 fn set(v: f64) -> bool {
-    v.abs() < f64::from(f32::MAX)
+    v.abs() < f64::from(f32::MAX) && v != -9999.0
 }
 
 /// A stored `f32` without the digits that come from widening it.
@@ -484,26 +664,89 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_file_is_named_and_the_rest_is_still_listed() {
+    fn a_value_nobody_has_entered_is_not_shown() {
+        assert!(set(0.06) && set(0.0) && set(-1.0));
+        assert!(!set(-9999.0) && !set(f64::from(f32::MAX)) && !set(f64::NAN));
+    }
+
+    #[test]
+    fn a_land_cover_without_its_classes_says_so() {
+        // A terrain's file has no classes either.
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../app/tests/data/ground.hdf");
+        let e = classification(Path::new(file), &HashMap::new()).unwrap_err();
+        assert!(
+            e.starts_with("ground.hdf has no table of its classes"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_whole_list_is_read_without_opening_its_files() {
         let dir = std::env::temp_dir().join(format!("ras-gui-mapper-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("a.rasmap"),
-            r#"<RASMapper><RASProjectionFilename Filename=".\p.prj" /><MapLayers>
-               <Layer Name="Web" Type="WMSLayer" Filename="x.xml" />
-               <Layer Name="Soils" Type="LandCoverLayer" Filename=".\Soils\s.hdf" /></MapLayers>
-               <Terrains><Layer Name="T" Type="TerrainLayer" Filename=".\Terrain\t.hdf" /></Terrains></RASMapper>"#,
+            r#"<RASMapper><RASProjectionFilename Filename=".\p.prj" />
+              <Features><Layer Name="Gauges" Type="PointFeatureLayer" Checked="True"
+                Filename=".\Features\Gauges.shp" /></Features>
+              <Geometries Expanded="True">
+                <Layer Name="Existing" Type="RASGeometry" Expanded="True" Filename=".\a.g01.hdf">
+                  <Layer Type="RASRiver" Checked="True" /><Layer Type="RASXS" />
+                  <Layer Type="RASD2FlowArea" Checked="True"><PlotOption Name="Mesh Edges" Value="False" /></Layer>
+                  <Layer Type="MeshPerimeterLayer"><Symbology><Pen R="1" G="2" B="3" A="255" Width="2" /></Symbology></Layer>
+                  <Layer Name="Final Values" Type="InterpretationRasterizerLayer" /></Layer></Geometries>
+              <Results Checked="True"><Layer Name="100YR" Type="RASResults" Filename=".\a.p01.hdf">
+                <Layer Name="Geometry" Type="RASGeometry"><Layer Type="RASXS" /></Layer>
+                <Layer Name="depth" Type="RASResultsMap" Checked="True">
+                  <SurfaceFill Colors="-16711681,-16777077" Values="0,15" /><MapParameters MapType="depth" /></Layer>
+                <Layer Name="elevation" Type="RASResultsMap">
+                  <SurfaceFill Colors="-1,-1" Values="0,100" /><MapParameters MapType="elevation" /></Layer>
+                </Layer></Results>
+              <MapLayers><Layer Name="Web" Type="WMSLayer" Filename="x.xml" />
+                <Layer Name="Cover" Type="LandCover" Filename=".\c.tif" /></MapLayers>
+              <Terrains><Layer Name="T" Type="TerrainLayer" Filename=".\Terrain\t.hdf" /></Terrains></RASMapper>"#,
         )
         .unwrap();
         std::fs::write(dir.join("p.prj"), "PROJCS[\"x\"]\n").unwrap();
-        let m = read(&dir.join("a.prj"));
+        let mut m = read(&dir.join("a.prj"));
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(m.crs.as_deref(), Some("PROJCS[\"x\"]"));
-        let names: Vec<_> = m.rasters.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, ["Soils", "T"], "web layers are not ours to draw");
-        for r in &m.rasters {
-            assert!(r.pixels.as_ref().unwrap_err().ends_with("is missing"));
-        }
-        assert!(read(Path::new("nowhere/b.prj")).rasters.is_empty());
+        assert_eq!(m.crs, Ok(Some("PROJCS[\"x\"]".into())));
+        let item = |m: &mut Mapper, group: &str, i: usize| m.group(group).items[i].clone();
+        let gauges = item(&mut m, "Features", 0);
+        assert!(gauges.on && gauges.path.ends_with("Features/Gauges.shp"));
+        assert_eq!(gauges.what, What::Shapes(None));
+        let g = m.group("Geometries");
+        assert!(!g.on && g.open && g.items[0].open && !g.items[0].on);
+        let What::Geometry(parts) = &g.items[0].what else {
+            panic!("{g:?}");
+        };
+        let parts: Vec<_> = parts.iter().map(|p| (p.name, p.on)).collect();
+        assert_eq!(
+            parts,
+            [
+                ("Rivers", true),
+                ("Cross Sections", false),
+                ("2D Flow Areas", true),
+                ("Cell Faces", false),
+                ("Perimeters", true)
+            ]
+        );
+        let What::Results(parts) = item(&mut m, "Results", 0).what else {
+            panic!("no results");
+        };
+        let named = |name| parts.iter().find(|p| p.name == name).unwrap();
+        assert!(named("Cross Sections").on, "nothing of it is ticked");
+        assert!(named("Depth").on && !named("Depth").stretched);
+        assert_eq!(named("Depth").colors[1], (15.0, [0, 0, 139, 255]));
+        assert!(!named("WSE").on && named("WSE").stretched);
+        let web = item(&mut m, "Map Layers", 0).what;
+        assert!(matches!(web, What::Other(_)), "{web:?}");
+        let cover = item(&mut m, "Map Layers", 1).what;
+        assert!(matches!(cover, What::Classes(_)), "{cover:?}");
+        assert_eq!(item(&mut m, "Terrains", 0).name, "T");
+        let gone = terrain(Path::new("nowhere/t.hdf")).unwrap_err();
+        assert!(gone.ends_with("is missing"), "{gone}");
+        let none = read(Path::new("nowhere/b.prj"));
+        assert!(none.groups.iter().all(|g| g.items.is_empty()));
     }
 }

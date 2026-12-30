@@ -1,6 +1,7 @@
 //! What a plan HDF holds, and a quick comparison of two.
 
 use crate::{META_BYTES, VALUE_BYTES};
+use ras_commander_fast_hdf::hdf::mesh_geometry::MeshGeometryField;
 use ras_commander_fast_hdf::hdf::metadata::MetadataValue;
 use ras_commander_fast_hdf::hdf::{NumericArray, NumericValues, ReadOnlyHdfSession};
 use std::path::Path;
@@ -31,6 +32,7 @@ pub struct Summary {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Difference {
     pub name: String,
+    /// Those with a value. What neither of the two results has one for is left out.
     pub elements: usize,
     pub identical: usize,
     pub largest: f64,
@@ -205,50 +207,100 @@ pub fn summary(path: &Path) -> Result<Summary, String> {
     Ok(out)
 }
 
-fn difference(name: &str, a: &[(String, f64)], b: &[(String, f64)]) -> Result<Difference, String> {
-    if a.len() != b.len() || a.iter().zip(b).any(|(x, y)| x.0 != y.0) {
-        return Err(format!("{name}: the two files have different elements"));
+/// `at` names an element. Both have the same ones, in the same order.
+fn difference(
+    name: &str,
+    a: &[f64],
+    b: &[f64],
+    at: impl Fn(usize) -> String,
+) -> Result<Difference, String> {
+    if a.len() != b.len() {
+        return Err(format!(
+            "{name}: {} maximum water surfaces in one and {} in the other",
+            a.len(),
+            b.len()
+        ));
     }
     let mut out = Difference {
         name: name.into(),
-        elements: a.len(),
+        elements: 0,
         identical: 0,
         largest: 0.0,
         at: String::new(),
     };
-    for ((at, x), (_, y)) in a.iter().zip(b) {
+    let mut worst = None;
+    for (i, (x, y)) in a.iter().zip(b).enumerate() {
+        if x.is_nan() && y.is_nan() {
+            continue;
+        }
+        out.elements += 1;
         if x.to_bits() == y.to_bits() {
             out.identical += 1;
             continue;
         }
         let d = (x - y).abs();
         if d.is_nan() {
-            return Err(format!("{name}: {at} has a value in only one of the files"));
+            return Err(format!("{name}: {} has a value in only one of them", at(i)));
         }
         if d > out.largest {
             out.largest = d;
-            out.at.clone_from(at);
+            worst = Some(i);
         }
     }
+    out.at = worst.map(at).unwrap_or_default();
     Ok(out)
 }
 
-/// Compares maximum water surfaces. A quick check of one variable, not an equivalence test.
+/// Why two 2D flow areas of one name are not the same mesh. A remeshed area can keep its number of
+/// cells, so their places and what they border on are compared.
+fn other_mesh(
+    a: &ReadOnlyHdfSession,
+    b: &ReadOnlyHdfSession,
+    area: &str,
+) -> Result<Option<String>, String> {
+    let (n, m) = (real_cells(a, area)?, real_cells(b, area)?);
+    if n != m {
+        return Ok(Some(format!(
+            "2D flow area {area} has {n} cells in one and {m} in the other"
+        )));
+    }
+    let same = a
+        .compare_mesh_identity(b, area, META_BYTES, VALUE_BYTES)
+        .map_err(|e| format!("the meshes of 2D flow area {area} could not be compared: {e}"))?;
+    // HEC-RAS versions may round the lengths of the same faces differently.
+    let other = same.first_mismatch;
+    let other = other.filter(|m| m.field != MeshGeometryField::FaceNormalsAndLength);
+    Ok(other.map(|_| {
+        format!("2D flow area {area} has another mesh, though with the same number of cells")
+    }))
+}
+
+/// Compares maximum water surfaces of two results on the same mesh and cross sections. A quick check
+/// of one variable, not an equivalence test.
 pub fn compare(a: &Path, b: &Path) -> Result<Vec<Difference>, String> {
     let (a, b) = (open(a)?, open(b)?);
     let names = areas(&a)?;
     if names != areas(&b)? {
-        return Err("the two files have different 2D flow areas".into());
+        return Err("they have different 2D flow areas".into());
     }
     let mut out = Vec::new();
     for area in names {
-        let x: Vec<_> = cells(cell_max_wse(&a, &area)?).collect();
-        let y: Vec<_> = cells(cell_max_wse(&b, &area)?).collect();
-        out.push(difference(&area, &x, &y)?);
+        if let Some(why) = other_mesh(&a, &b, &area)? {
+            return Err(why);
+        }
+        let (x, y) = (cell_max_wse(&a, &area)?, cell_max_wse(&b, &area)?);
+        out.push(difference(&area, &x, &y, |i| format!("cell {i}"))?);
     }
     let (x, y) = (xs_max_wse(&a)?, xs_max_wse(&b)?);
-    if !(x.is_empty() && y.is_empty()) {
-        out.push(difference(XS, &x, &y)?);
+    let places = |v: &[(String, f64)]| v.iter().map(|x| x.0.clone()).collect::<Vec<_>>();
+    if places(&x) != places(&y) {
+        return Err("they have different cross sections".into());
+    }
+    if !x.is_empty() {
+        let values = |v: &[(String, f64)]| v.iter().map(|x| x.1).collect::<Vec<_>>();
+        out.push(difference(XS, &values(&x), &values(&y), |i| {
+            x[i].0.clone()
+        })?);
     }
     Ok(out)
 }
@@ -268,39 +320,74 @@ pub fn worst(rows: &[Difference]) -> Option<&Difference> {
 mod tests {
     use super::*;
 
-    fn v(values: &[f64]) -> Vec<(String, f64)> {
-        cells(values.to_vec()).collect()
+    fn rows(a: &[f64], b: &[f64]) -> Result<Difference, String> {
+        difference("a", a, b, |i| format!("cell {i}"))
     }
 
     #[test]
     fn difference_finds_the_worst_cell() {
-        let d = difference("a", &v(&[1.0, 2.0, 3.0]), &v(&[1.0, 2.5, 2.9])).unwrap();
+        let d = rows(&[1.0, 2.0, 3.0], &[1.0, 2.5, 2.9]).unwrap();
         assert_eq!((d.identical, d.largest, d.at.as_str()), (1, 0.5, "cell 1"));
     }
 
     #[test]
-    fn difference_refuses_other_shapes_and_one_sided_nan() {
-        assert!(difference("a", &v(&[1.0]), &v(&[1.0, 2.0])).is_err());
-        assert!(difference("a", &v(&[f64::NAN]), &v(&[1.0])).is_err());
-        assert_eq!(
-            difference("a", &v(&[f64::NAN]), &v(&[f64::NAN]))
-                .unwrap()
-                .identical,
-            1
-        );
+    fn difference_refuses_one_sided_values_and_counts_no_missing_ones() {
+        const NONE: f64 = f64::NAN;
+        assert!(rows(&[1.0], &[1.0, 2.0]).is_err());
+        assert!(rows(&[NONE], &[1.0]).is_err());
+        let d = rows(&[NONE, 1.0], &[NONE, 1.0]).unwrap();
+        assert_eq!((d.elements, d.identical), (1, 1));
+        assert_eq!(worst(&[rows(&[NONE], &[NONE]).unwrap()]), None);
     }
 
     #[test]
     fn worst_is_the_largest_of_what_was_compared() {
-        let row = |a: &[f64], b: &[f64]| difference("a", &v(a), &v(b)).unwrap();
         assert_eq!(worst(&[]), None);
-        assert_eq!(worst(&[row(&[], &[])]), None);
-        let rows = [row(&[1.0], &[1.5]), row(&[1.0], &[1.25])];
-        assert_eq!(worst(&rows).unwrap().largest, 0.5);
+        assert_eq!(worst(&[rows(&[], &[]).unwrap()]), None);
+        let two = [rows(&[1.0], &[1.5]), rows(&[1.0], &[1.25])].map(Result::unwrap);
+        assert_eq!(worst(&two).unwrap().largest, 0.5);
+    }
+
+    /// `mesh.hdf` has three cells, one of them dry, and two cross sections.
+    #[test]
+    fn results_are_compared_on_the_same_mesh_only() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/mesh.hdf");
+        let bytes = std::fs::read(&here).unwrap();
+        let other = std::env::temp_dir().join(format!("ras-gui-mesh-{}.hdf", std::process::id()));
+        // Everything of `old` in the file becomes `new`, of the same length.
+        let against = |old: &[u8], new: &[u8]| {
+            let mut changed = bytes.clone();
+            let places = 0..=bytes.len() - old.len();
+            let places = places.filter(|&i| bytes[i..].starts_with(old));
+            for i in places {
+                changed[i..i + old.len()].copy_from_slice(new);
+            }
+            assert!(old == new || changed != bytes);
+            std::fs::write(&other, changed).unwrap();
+            compare(&here, &other)
+        };
+        let same = against(b"", b"").unwrap();
+        let seen: Vec<_> = same.iter().map(|d| (d.elements, d.identical)).collect();
+        assert_eq!(
+            seen,
+            [(2, 2), (2, 2)],
+            "a dry cell is not a cell that agrees"
+        );
+        let higher = against(&7.5_f32.to_le_bytes(), &7.75_f32.to_le_bytes()).unwrap();
+        assert_eq!(worst(&higher).unwrap().at, "White Upper 900");
+        let moved = against(&15_f64.to_le_bytes(), &14_f64.to_le_bytes()).unwrap_err();
+        assert!(moved.contains("another mesh"), "{moved}");
+        let fewer = [[4_i32, 2], [6, 1]].map(|r| r.map(i32::to_le_bytes).concat());
+        let fewer = against(&fewer[0], &fewer[1]).unwrap_err();
+        assert!(fewer.contains("3 cells in one and 2"), "{fewer}");
+        let named = against(b"1000\0", b"1100\0").unwrap_err();
+        assert!(named.contains("cross sections"), "{named}");
+        std::fs::remove_file(&other).unwrap();
     }
 
     #[test]
     fn peak_skips_nan() {
-        assert_eq!(peak("a", v(&[f64::NAN, 2.0, 1.0]).into_iter()).at, "cell 1");
+        let values = cells(vec![f64::NAN, 2.0, 1.0]);
+        assert_eq!(peak("a", values).at, "cell 1");
     }
 }

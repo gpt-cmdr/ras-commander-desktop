@@ -1,6 +1,6 @@
 //! Two classification rasters combined into one, as RAS Mapper does for an infiltration layer.
 
-use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff, read_path_with};
+use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster, read_path_with};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -11,19 +11,17 @@ const UNNAMED: f32 = -9999.0;
 
 pub type Source = (PathBuf, HashMap<i64, String>);
 
-/// A GeoTIFF of class IDs, and what is drawn differently from RAS Mapper.
+/// A raster of class IDs, and what is drawn differently from RAS Mapper.
 pub fn combine(
     first: &Source,
     second: &Source,
     classes: &HashMap<(String, String), i64>,
     crs: &str,
-) -> Result<(Vec<u8>, Vec<String>), String> {
+) -> Result<(Raster, Vec<String>), String> {
     let read = |s: &Source| {
         read_path_with(&s.0, None, Some(crs)).map_err(|e| format!("{}: {e}", s.0.display()))
     };
-    let (raster, notes) = overlay(&read(first)?, &first.1, &read(second)?, &second.1, classes)?;
-    let file = geotiff::write(&raster, 0).map_err(|e| e.to_string())?;
-    Ok((file, notes))
+    overlay(&read(first)?, &first.1, &read(second)?, &second.1, classes)
 }
 
 /// West, south, east and north.

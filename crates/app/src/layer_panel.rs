@@ -1,6 +1,20 @@
 //! The map with its legend, and the list of its layers.
 
 use super::*;
+use crate::legend::Legend;
+use crate::map::Move;
+use crate::results_panel::run_name;
+use crate::tree::{Files, Row};
+use egui::{Popup, PopupCloseBehavior};
+
+/// What the user does with a row of the list.
+enum Change {
+    Turn(bool),
+    Fold(bool),
+    Zoom,
+    SeeThrough(u8),
+    Shift(Move),
+}
 
 impl App {
     /// The file whose layers the map shows for the selected plan. A plan the engine cannot run can
@@ -16,28 +30,69 @@ impl App {
             .or_else(|| plan.geometry_hdf.clone())
     }
 
+    /// The geometries, results and runs of the project, for the list of layers.
+    fn map_files(&self, shown: &Path) -> Files {
+        let mut files = Files::default();
+        let Some(project) = &self.project else {
+            return files;
+        };
+        let folder = project.path.parent().unwrap_or(Path::new("."));
+        let number = self.what_is(shown).map(|(number, _)| number);
+        let either = |a: &String, b: &String| if a.is_empty() { b.clone() } else { a.clone() };
+        for p in &project.plans {
+            let geometry = p.geometry.trim_end_matches(" (missing)");
+            if !geometry.is_empty() {
+                let hdf = || folder.join(format!("{geometry}.hdf"));
+                let hdf = p.geometry_hdf.clone().unwrap_or_else(hdf);
+                if number.as_ref() == Some(&p.number) {
+                    files.geometry = Some(hdf.clone());
+                }
+                files
+                    .geometries
+                    .push((either(&p.geometry_title, &p.geometry), hdf));
+            }
+            let name = either(&p.short_id, &p.title);
+            if number.as_ref() == Some(&p.number) {
+                files.name = format!("{name} ({})", tree::file_name(shown));
+            }
+            let native = p.native_results.iter().cloned();
+            files.results.extend(native.map(|r| (name.clone(), r)));
+            for run in self.runs.iter().filter(|r| r.plan == p.number) {
+                let run_name = format!("{name} ({})", run_name(run));
+                let output = run.output.iter().cloned();
+                files.results.extend(output.map(|o| (run_name.clone(), o)));
+            }
+        }
+        files
+    }
+
     pub(super) fn load_map(&mut self, path: PathBuf, ctx: &egui::Context) {
         let file = path.clone();
         let project = self.project.as_ref().map(|p| p.path.clone());
         let unit = self.project.as_ref().map_or("", |p| p.length_unit());
-        let wish = self.map.wish(&self.crs, unit);
+        let wish = map::Wish {
+            crs: self.crs.trim().into(),
+            unit: unit.into(),
+            files: self.map_files(&path),
+        };
         let read = move || {
             let mapper = project.map(|p| mapper::read(&p)).unwrap_or_default();
-            map::make(layers::read(&file)?, mapper, wish)
+            let any = !file.as_os_str().is_empty();
+            let read = any.then(|| layers::read(&file)).transpose()?;
+            map::make(&file, read, mapper, wish)
         };
+        #[cfg(test)]
+        if self.hold_maps {
+            self.map_job = Some((path, Job::Working(std::sync::mpsc::channel().1)));
+            return;
+        }
         self.map_job = Some((path, Job::start(ctx, read)));
     }
 
-    /// Shows the selected plan on the map.
+    /// Shows the selected plan on the map. One without a file to draw leaves the project's other
+    /// layers.
     pub(super) fn map_selected(&mut self, ctx: &egui::Context) {
-        if let Some(path) = self.map_source() {
-            self.load_map(path, ctx);
-            return;
-        }
-        self.map_job = None;
-        if let Err(e) = self.map.clear() {
-            self.error = Some(e);
-        }
+        self.load_map(self.map_source().unwrap_or_default(), ctx);
     }
 
     pub(super) fn map_view(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -55,14 +110,20 @@ impl App {
             if self.map_job.is_some() {
                 ui.spinner();
                 ui.label("Reading layers…");
+            } else if let Some(name) = self.map.reading() {
+                ui.spinner();
+                ui.label(format!("Reading {name}…"));
             }
-            let Some(shown) = self.map.shown.clone() else {
-                return;
-            };
-            if ui.button("Full extent").clicked() {
+            if !self.map.empty() && ui.button("Full extent").clicked() {
                 result = self.map.zoom_full();
             }
-            path_label(ui, &shown);
+            if self.map.explained().is_some() {
+                ui.toggle_value(&mut self.map.legend, "Legend")
+                    .on_hover_text("What the colours of the top layer mean");
+            }
+            if let Some(shown) = self.map.shown.clone() {
+                self.file_label(ui, &shown);
+            }
         });
         if let Err(e) = result {
             self.error = Some(e);
@@ -70,204 +131,319 @@ impl App {
         for n in &self.map.notes {
             ui.colored_label(warn(ui), n);
         }
-        if self.map.shown.is_none() {
-            if self.map_job.is_none() {
+        let undrawn = match &self.map.shown {
+            None => source.is_none() || self.map_job.is_none(),
+            Some(shown) => source.is_none() && self.of_another_plan(shown),
+        };
+        if undrawn {
+            if let Some(e) = &self.map_error {
+                ui.colored_label(bad(ui), format!("This plan could not be drawn: {e}"));
+            } else {
                 ui.label("This plan has no HDF to draw yet.");
                 if let Some(p) = self.plan().filter(|p| make::lacks_files(p)).cloned() {
-                    ui.label("HEC-RAS can create the files that hold its geometry and inputs.");
+                    ui.label("The files that hold its geometry and inputs are not there yet.");
                     self.make_box(ui, &p, ctx);
                 }
             }
+        }
+        // The project's terrain can be looked at without a plan.
+        let nothing = self.map.shown.is_none() && self.map.empty();
+        // Also after a system was entered, so that a wrong one can be corrected.
+        if self.map.waits_for_a_place() || !nothing && !self.map.placed || !self.crs.is_empty() {
+            ui.horizontal(|ui| self.coordinate_system(ui, ctx));
+        }
+        if nothing {
             return;
         }
-        // Also after a system was typed in, so that a wrong one can be corrected.
-        if !self.map.placed || !self.crs.is_empty() {
-            ui.horizontal(|ui| {
-                let label = ui.label("Coordinate system if missing");
-                ui.add(egui::TextEdit::singleline(&mut self.crs).hint_text("EPSG:2965"))
-                    .labelled_by(label.id);
-                let idle = self.map_job.is_none() && !self.crs.trim().is_empty();
-                if ui.add_enabled(idle, egui::Button::new("Apply")).clicked()
-                    && let Some(shown) = self.map.shown.clone()
-                {
-                    self.load_map(shown, ctx);
-                }
-            });
-        }
-        let unit = self.project.as_ref().map_or("", |p| p.length_unit());
-        self.legend(ui, unit);
+        let rect = ui.available_rect_before_wrap();
         self.map.view(ui);
+        let shown = self.map.shown.as_ref();
+        if self.map_job.is_some() && shown.is_some_and(|f| self.of_another_plan(f)) {
+            // The map of the plan before stays until this one's is read, but does not pass for it.
+            let veil = ui.visuals().panel_fill.gamma_multiply(0.7);
+            ui.painter().rect_filled(rect, 0.0, veil);
+        }
+        if self.map.legend {
+            self.legend(ctx, rect);
+        }
     }
 
-    /// The map's layers, grouped as in RAS Mapper, each with a box to turn it on or off.
-    pub(super) fn layer_list(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    /// Asks for the coordinate system of a model that has none.
+    fn coordinate_system(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let label = ui.label("Coordinate system");
+        let field = egui::TextEdit::singleline(&mut self.crs).hint_text("EPSG:2965");
+        let field = ui.add(field.desired_width(160.0)).labelled_by(label.id);
+        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let idle = self.map_job.is_none() && !self.crs.trim().is_empty();
+        let mut apply = ui.add_enabled(idle, egui::Button::new("Apply")).clicked();
+        apply |= idle && entered;
+        let choose = egui::Button::new("Choose a .prj file…");
+        if ui.add_enabled(self.projection.is_none(), choose).clicked() {
+            let file = || {
+                let dialog = rfd::FileDialog::new().add_filter("Projection file", &["prj"]);
+                Some(map::projection(&dialog.pick_file()?))
+            };
+            self.projection = Some(Job::start(ctx, file));
+        }
+        if let Some(job) = &mut self.projection {
+            job.poll();
+        }
+        match self.projection.take_if(|j| j.ready().is_some()) {
+            Some(Job::Ready(Some(Ok(text)))) => {
+                self.crs = text;
+                apply = true;
+            }
+            Some(Job::Ready(Some(Err(e)))) => self.error = Some(e),
+            _ => {}
+        }
+        if apply {
+            // A file that is being read is the one that will be on the map.
+            let next = self.map_job.as_ref().map(|(path, _)| path);
+            let file = next.or(self.map.shown.as_ref()).cloned();
+            self.load_map(file.unwrap_or_default(), ctx);
+        }
+    }
+
+    /// The map's layers as RAS Mapper lists them.
+    pub(super) fn layer_list(&mut self, ui: &mut Ui) {
         egui::ScrollArea::vertical()
             .id_salt("layers")
             .auto_shrink([false, false])
-            .show(ui, |ui| self.layer_rows(ui, ctx));
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                self.layer_rows(ui);
+            });
     }
 
-    pub(super) fn layer_rows(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let mut result = Ok(());
-        if self.map.shown.is_none() {
+    fn layer_rows(&mut self, ui: &mut Ui) {
+        if self.map.rows.is_empty() {
             ui.small("The map's layers are listed here.");
             return;
         }
-        ui.strong("Geometry and results");
-        // The list reads from the top of the map down.
-        for i in (0..self.map.vectors.len()).rev() {
-            let v = &self.map.vectors[i];
-            let mut on = v.on;
-            let mut changed = false;
-            ui.horizontal(|ui| {
-                match v.color {
-                    Some(color) => line_sample(ui, color),
-                    // The depth classes have a legend above the map.
-                    None => ui.add_space(LINE_SAMPLE + ui.spacing().item_spacing.x),
-                }
-                changed = ui.checkbox(&mut on, &v.name).changed();
-                if on && self.map.too_small(i) {
-                    ui.weak("zoom in to see");
-                }
-            });
-            if changed {
-                result = self.map.show_vector(i, on);
-            }
-        }
-        let mut heading = "";
         let mut change = None;
-        for (i, p) in self.map.pictures.iter().enumerate() {
-            let group = if p.raster.is_terrain() {
-                "Terrains"
-            } else {
-                "Map layers"
-            };
-            if group != heading {
-                ui.add_space(8.0);
-                ui.strong(group);
-                heading = group;
+        let mut folded = usize::MAX;
+        for (i, row) in self.map.rows.iter().enumerate() {
+            if row.level > folded {
+                continue;
             }
-            let mut on = p.on;
-            let readable = p.raster.pixels.is_ok();
-            let name = if p.used {
-                RichText::new(&p.raster.name).strong()
-            } else {
-                RichText::new(&p.raster.name)
-            };
-            let mut hint = format!("{}: {}", p.raster.kind, p.raster.path.display());
-            if p.used {
-                hint.push_str("\nThe geometry on the map was made with this layer.");
+            folded = if row.open { usize::MAX } else { row.level };
+            if let Some(c) = self.layer_row(ui, i, row) {
+                change = Some((i, c));
             }
-            ui.horizontal(|ui| {
-                let row = ui.add_enabled(readable, egui::Checkbox::new(&mut on, name));
-                if row.on_hover_text(hint).changed() {
-                    change = Some((i, on));
-                }
-                if p.busy() {
-                    ui.spinner();
-                }
-            });
-            ui.indent(("layer", i), |ui| {
-                if !p.raster.is_terrain() && p.raster.kind != p.raster.name {
-                    ui.small(&p.raster.kind);
-                }
-                if let Some(problem) = &p.problem {
-                    ui.colored_label(warn(ui), problem);
-                }
-                if p.on {
-                    for note in &p.notes {
-                        ui.small(note);
-                    }
-                    self.raster_legend(ui, i, p);
-                }
-            });
         }
-        if self.map.pictures.is_empty() {
-            ui.add_space(8.0);
-            ui.small("The project has no terrain or map layers in RAS Mapper.");
+        let mut result = Ok(());
+        match change {
+            Some((i, Change::Turn(on))) => self.map.turn(i, on),
+            Some((i, Change::Fold(open))) => self.map.fold(i, open),
+            Some((i, Change::Zoom)) => result = self.map.zoom(self.map.extent_of(i)),
+            Some((i, Change::SeeThrough(percent))) => self.map.see_through(i, percent),
+            Some((i, Change::Shift(to))) => self.map.shift(i, to),
+            None => {}
         }
         if self.map.placed {
-            ui.add_space(8.0);
-            ui.strong("Background");
             let mut streets = self.map.streets;
-            let row = ui.checkbox(&mut streets, "Street map").on_hover_text(
+            let row = ui.horizontal(|ui| {
+                ui.add_space(FOLD + ui.spacing().item_spacing.x);
+                ui.checkbox(&mut streets, RichText::new("Street map").strong())
+            });
+            let row = row.inner.on_hover_text(
                 "Downloads tiles from openstreetmap.org, which shows that server the area \
                      you are looking at.",
             );
             if row.changed() {
                 result = self.map.set_streets(streets);
+                self.settings.no_street_map = !streets;
+                self.save_settings();
             }
-        }
-        if let Some((i, on)) = change {
-            self.map.show_picture(i, on, ctx);
         }
         if let Err(e) = result {
             self.error = Some(e);
         }
     }
 
-    pub(super) fn raster_legend(&self, ui: &mut Ui, i: usize, picture: &map::Picture) {
-        if let Style::Terrain { colors } = &picture.raster.style {
-            let unit = self.project.as_ref().map_or("", |p| p.length_unit());
-            for (value, [r, g, b, _]) in colors.iter().rev() {
-                swatch(
-                    ui,
-                    Color32::from_rgb(*r, *g, *b),
-                    &format!("{value:.1} {unit}"),
-                );
+    fn layer_row(&self, ui: &mut Ui, i: usize, row: &Row) -> Option<Change> {
+        let mut change = None;
+        let indent = row.level as f32 * INDENT;
+        ui.horizontal(|ui| {
+            ui.add_space(indent);
+            if tree::end(&self.map.rows, i) == i + 1 {
+                ui.add_space(FOLD + ui.spacing().item_spacing.x);
+            } else if fold(ui, row).clicked() {
+                change = Some(Change::Fold(!row.open));
             }
-            return;
-        }
-        let classes = self.map.classes(picture);
-        if classes.is_empty() {
-            return;
-        }
-        egui::CollapsingHeader::new(format!("{} classes", classes.len()))
-            .id_salt(("classes", i))
-            .default_open(classes.len() <= 20)
-            .show(ui, |ui| {
-                for (color, text) in classes {
-                    swatch(ui, color, &text);
-                }
+            let mut on = row.on && !row.dead;
+            let name = RichText::new(&row.name);
+            let name = if row.level == 0 || row.used {
+                name.strong()
+            } else {
+                name
+            };
+            let label = ui.add_enabled(!row.dead, egui::Checkbox::new(&mut on, name));
+            if label.changed() {
+                change = Some(Change::Turn(on));
+            }
+            let label = if row.hint.is_empty() {
+                label
+            } else {
+                label
+                    .on_hover_text(&row.hint)
+                    .on_disabled_hover_text(&row.hint)
+            };
+            if let Some(color) = row.color {
+                line_sample(ui, color);
+            }
+            if self.map.is_reading(row) {
+                ui.spinner();
+            } else if let Some(why) = row.problem.as_ref().filter(|_| row.dead) {
+                ui.add(egui::Label::new(RichText::new(why).small().weak()).truncate())
+                    .on_hover_text(why);
+            } else if on && self.map.too_small(i) {
+                ui.weak("zoom in to see");
+            }
+            if let Some(c) = self.layer_menu(&label, i, row) {
+                change = Some(c);
+            }
+        });
+        let color = warn(ui);
+        let mut below = |text: RichText| {
+            ui.horizontal(|ui| {
+                ui.add_space(indent + FOLD + ui.spacing().item_spacing.x);
+                ui.add(egui::Label::new(text.small()).wrap());
             });
+        };
+        if let Some(why) = row.problem.as_ref().filter(|_| !row.dead) {
+            below(RichText::new(why).color(color));
+        }
+        for note in row.notes.iter().filter(|_| row.on) {
+            below(RichText::new(note));
+        }
+        change
     }
 
-    /// The colours of the depth classes.
-    pub(super) fn legend(&self, ui: &mut Ui, unit: &str) {
-        for (name, classes) in self.map.depth_classes() {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(format!("{name} ({unit})"));
-                for (color, low, high) in classes {
-                    color_box(ui, color);
-                    ui.label(format!("{low:.2}–{high:.2}"));
+    /// The menu of a layer, with RAS Mapper's names for what is in it.
+    fn layer_menu(&self, label: &egui::Response, i: usize, row: &Row) -> Option<Change> {
+        let mut change = None;
+        Popup::context_menu(label)
+            // The slider is dragged inside it.
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                let read = !self.map.extent_of(i).is_empty();
+                let zoom = ui.add_enabled(read, egui::Button::new("Zoom to Layer"));
+                if zoom
+                    .on_disabled_hover_text("Turn the layer on first.")
+                    .clicked()
+                {
+                    change = Some(Change::Zoom);
+                    ui.close();
+                }
+                if row.draws() {
+                    let mut percent = row.transparency;
+                    let slider = egui::Slider::new(&mut percent, 0..=100).suffix("%");
+                    if ui.add(slider.text("Transparency")).changed() {
+                        change = Some(Change::SeeThrough(percent));
+                    }
+                }
+                let Some((at, n)) = self.map.place_of(i).filter(|(_, n)| *n > 1) else {
+                    return;
+                };
+                ui.separator();
+                for (text, to, can) in [
+                    ("Move to the Top", Move::Top, at > 0),
+                    ("Move Up", Move::Up, at > 0),
+                    ("Move Down", Move::Down, at + 1 < n),
+                    ("Move to the Bottom", Move::Bottom, at + 1 < n),
+                ] {
+                    if ui.add_enabled(can, egui::Button::new(text)).clicked() {
+                        change = Some(Change::Shift(to));
+                        ui.close();
+                    }
                 }
             });
+        change
+    }
+
+    /// What the colours of the layer on top mean, in a corner of the map.
+    fn legend(&mut self, ctx: &egui::Context, on: egui::Rect) {
+        let Some(i) = self.map.explained() else {
+            return;
+        };
+        let row = &self.map.rows[i];
+        let opacity = 1.0 - f32::from(row.transparency) / 100.0;
+        let unit = self.project.as_ref().map_or("", |p| p.length_unit());
+        // The plan's name, for one of its maps.
+        let plan = row.map.and_then(|_| tree::parent(&self.map.rows, i));
+        let plan = plan.map(|k| self.map.rows[k].name.clone());
+        let mut range = None;
+        let frame = egui::Frame::popup(&ctx.global_style());
+        let frame = frame.fill(frame.fill.gamma_multiply(0.92));
+        let corner = on.right_top() + egui::vec2(-8.0, 8.0);
+        egui::Area::new(egui::Id::unique("legend"))
+            .order(egui::Order::Middle)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(corner)
+            .show(ctx, |ui| {
+                frame.show(ui, |ui| {
+                    ui.set_max_width((on.width() * 0.5).clamp(80.0, 260.0));
+                    // An area keeps the height of the legend it showed before.
+                    ui.set_max_height(on.height() - 32.0);
+                    let name = |unit: &str| format!("{}, {unit}", row.name);
+                    if let Some(plan) = &plan {
+                        ui.small(plan);
+                    }
+                    match (&row.legend, row.map) {
+                        (_, Some(map)) => {
+                            let ramp = &self.map.ramps[map];
+                            let velocity = layers::MAPS[map].0 == "Velocity";
+                            let unit = if velocity {
+                                format!("{unit}/s")
+                            } else {
+                                unit.into()
+                            };
+                            ui.strong(name(&unit));
+                            legend::ramp(ui, &ramp.stops(), opacity);
+                            range = legend::range(ui, ramp).map(|r| (map, r));
+                        }
+                        (Some(Legend::Ramp(stops)), _) => {
+                            ui.strong(name(unit));
+                            legend::ramp(ui, stops, opacity);
+                        }
+                        (Some(Legend::Classes(classes)), _) => {
+                            ui.strong(&row.name);
+                            legend::classes(ui, classes, opacity);
+                        }
+                        (None, None) => {}
+                    }
+                });
+            });
+        if let Some((map, range)) = range {
+            self.map.choose_range(map, range);
         }
     }
-}
-
-pub(super) fn color_box(ui: &mut Ui, color: Color32) {
-    let size = egui::vec2(14.0, 14.0);
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    ui.painter().rect_filled(rect, 2.0, color);
-    let line = ui.visuals().widgets.noninteractive.bg_stroke;
-    ui.painter()
-        .rect_stroke(rect, 2.0, line, egui::StrokeKind::Inside);
 }
 
 /// Points.
-pub(super) const LINE_SAMPLE: f32 = 16.0;
+const INDENT: f32 = 14.0;
+const FOLD: f32 = 14.0;
 
-pub(super) fn line_sample(ui: &mut Ui, color: Color32) {
+/// The triangle that shows or hides what is below a row.
+fn fold(ui: &mut Ui, row: &Row) -> egui::Response {
+    let (_, response) = ui.allocate_exact_size(egui::vec2(FOLD, FOLD), egui::Sense::click());
+    let openness = if row.open { 1.0 } else { 0.0 };
+    let icon = response.clone().with_new_rect(response.rect.shrink(2.0));
+    egui::collapsing_header::paint_default_icon(ui, openness, &icon);
+    response.widget_info(|| {
+        let label = format!("Layers of {}", row.name);
+        egui::WidgetInfo::selected(egui::Role::DisclosureTriangle, true, row.open, label)
+    });
+    response
+}
+
+/// Points.
+const LINE_SAMPLE: f32 = 16.0;
+
+fn line_sample(ui: &mut Ui, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(LINE_SAMPLE, 14.0), egui::Sense::hover());
     let middle = egui::pos2(rect.left(), rect.center().y - 1.5);
     let line = egui::Rect::from_min_size(middle, egui::vec2(LINE_SAMPLE, 3.0));
     ui.painter().rect_filled(line, 1.0, color);
-}
-
-pub(super) fn swatch(ui: &mut Ui, color: Color32, text: &str) {
-    ui.horizontal(|ui| {
-        color_box(ui, color);
-        ui.add(egui::Label::new(RichText::new(text).small()).wrap());
-    });
 }

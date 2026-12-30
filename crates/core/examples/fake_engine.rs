@@ -1,7 +1,11 @@
-//! A stand-in for `fast-unsteady` that the tests run. The input file's text picks what it does.
-//! A copy named `old…` behaves like an engine from before `describe`.
+//! A stand-in for `fast-unsteady` that the tests run. The last line of the input file picks what it does.
+//! A copy named `old…` behaves like an engine from before `describe`. One named `noting…` writes down
+//! each look it takes at a plan, in `looks.txt` beside it.
 
 use std::io::Write as _;
+
+#[path = "../tests/data/prepared.rs"]
+mod prepared;
 
 const DESCRIBE: &str = r#"{"schema":"fast-unsteady-describe/v1","version":"9.9.9",
 "progress_schema":"fast-unsteady-progress/v1","gpu_plugin":{"loads":false,"detail":"no plugin"},
@@ -17,6 +21,15 @@ const DESCRIBE: &str = r#"{"schema":"fast-unsteady-describe/v1","version":"9.9.9
 const OMITTED: &str =
     r#""omitted_outputs":{"entries":[{"output":"dss_file","reason":"no DSS file"}]}"#;
 
+/// Writes what HEC-RAS leaves for a plan, prepared or computed.
+fn made(folder: &std::path::Path, n: &str, prepared: bool) {
+    let write = |name: String, bytes: &[u8]| std::fs::write(folder.join(name), bytes).unwrap();
+    let pre_solve = if prepared { ".tmp" } else { "" };
+    write(format!("M.p{n}{pre_solve}.hdf"), &prepared::hdf(n, "ok"));
+    write(format!("M.b{n}"), prepared::boundary(n).as_bytes());
+    write("M.x02".into(), prepared::execution(n).as_bytes());
+}
+
 /// Stands in for Python with RAS Commander and HEC-RAS: writes what they write for a plan, except for
 /// plan 05, which fails, and plan 06, which never ends.
 fn hec_ras(args: &[String]) {
@@ -24,29 +37,40 @@ fn hec_ras(args: &[String]) {
         panic!("{args:?}")
     };
     let folder = std::path::Path::new(project).parent().unwrap();
-    let write = |name: String, text: &str| std::fs::write(folder.join(name), text).unwrap();
     for n in plans {
         println!(r#"RAS-GUI {{"started": "{n}"}}"#);
         match n.as_str() {
             "05" => {
-                write(format!("M.p{n}.computeMsgs.txt"), "No boundary at A\n");
+                let messages = folder.join(format!("M.p{n}.computeMsgs.txt"));
+                std::fs::write(messages, "No boundary at A\n").unwrap();
                 println!(r#"RAS-GUI {{"ended": "{n}", "error": "no files"}}"#);
                 continue;
             }
             "06" => std::thread::sleep(std::time::Duration::from_secs(60)),
             _ => {}
         }
-        let pre_solve = if task == "prepare" { ".tmp" } else { "" };
-        write(format!("M.p{n}{pre_solve}.hdf"), "ok");
-        write(
-            format!("M.b{n}"),
-            &format!("HEC-RAS 6.6\nProject Title, Plan Title and Plan ShortID\nS\nT\nid {n}\n"),
-        );
-        write(
-            "M.x02".into(),
-            &format!("HEC-RAS 6.6\nSection - Arrays Sizes\nid {n}\n1 2\n"),
-        );
+        made(folder, n, task == "prepare");
         println!(r#"RAS-GUI {{"ended": "{n}", "error": null}}"#);
+    }
+}
+
+/// Stands in for the Rust pre-compute program: makes a plan's files, except for plan 05, which it does
+/// not take, and plan 06, with which it never ends.
+fn pre_compute(plan: &str, out: &str) {
+    let (_, n) = plan.rsplit_once(".p").unwrap();
+    if n == "05" {
+        println!(r#"{{"verdict":"refused","features":[{{"key":"k","detail":"not qualified"}}]}}"#);
+        std::process::exit(3);
+    }
+    let (plan, out) = (std::path::Path::new(plan), std::path::Path::new(out));
+    if out.starts_with(plan.parent().unwrap()) {
+        eprintln!("--out must be outside the project directory");
+        std::process::exit(1);
+    }
+    std::fs::create_dir(out).unwrap();
+    made(out, n, true);
+    if n == "06" {
+        std::thread::sleep(std::time::Duration::from_secs(60));
     }
 }
 
@@ -56,33 +80,32 @@ fn main() {
     if args[0].ends_with("run.py") {
         return hec_ras(&args[1..]);
     }
-    // The Rust pre-compute engine, stopped halfway.
     if args[0] == "build" {
-        let out = std::path::Path::new(&args[3]);
-        std::fs::create_dir_all(out).unwrap();
-        let plan = std::path::Path::new(&args[1]).file_name().unwrap();
-        let half = format!("{}.tmp.hdf", plan.to_string_lossy());
-        std::fs::write(out.join(half), "half").unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(60));
+        return pre_compute(&args[1], &args[3]);
     }
+    let exe = std::env::current_exe().unwrap();
+    let name = exe.file_name().unwrap().to_string_lossy().into_owned();
     if args[0] == "describe" {
-        let exe = std::env::current_exe().unwrap();
-        if exe
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("old")
-        {
+        if name.starts_with("old") {
             eprintln!("unknown command");
             std::process::exit(2);
         }
         println!("{DESCRIBE}");
         return;
     }
-    let mode = std::fs::read_to_string(&args[1]).unwrap_or_default();
-    let mode = mode.trim();
+    let input = std::fs::read(&args[1]).unwrap_or_default();
+    let input = String::from_utf8_lossy(&input);
+    let mode = input.lines().last().unwrap_or_default().trim();
     let refused = mode == "refuse" || (mode == "breach" && !has("plan.breach"));
     if args[0] == "capabilities" {
+        if name.starts_with("noting") {
+            let input = std::path::Path::new(&args[1]).file_name().unwrap();
+            let look = format!("{} {}\n", input.to_string_lossy(), args[3]);
+            let mut file = std::fs::OpenOptions::new();
+            let file = file.append(true).create(true);
+            let mut file = file.open(exe.with_file_name("looks.txt")).unwrap();
+            file.write_all(look.as_bytes()).unwrap();
+        }
         let own_key = if mode == "route, first key" {
             "solver.gpu_dw_vram"
         } else {
@@ -123,8 +146,12 @@ fn main() {
         std::process::exit(3);
     }
     match mode {
-        "ok" => {
+        "ok" | "no record" => {
             std::fs::write(out, "results").unwrap();
+            if mode == "no record" {
+                // Something else has the name of the record.
+                std::fs::create_dir(std::path::Path::new(out).with_file_name("run.json")).unwrap();
+            }
             println!(r#"{{"verdict":"written","engine_report":{{"solver":"faer"}}}}"#);
         }
         "omit" | "breach" => {
