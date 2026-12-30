@@ -243,6 +243,72 @@ fn the_map_stays_on_a_scaled_screen() {
     map_stays("scaled window", [1100.0, 700.0], 2.0);
 }
 
+/// Whether all of a text is on the screen, in the list over the window.
+fn listed(h: &Harness<'static, App>, text: &str) -> bool {
+    let over = |p| h.ctx.layer_id_at(p) != Some(egui::LayerId::background());
+    h.get_all_by_label(text).any(|n| {
+        let r = n.rect();
+        window(h).contains_rect(r) && over(r.left_top()) && over(r.left_bottom())
+    })
+}
+
+#[test]
+fn every_note_can_be_brought_into_view() {
+    let _window = one_window();
+    let (mut h, dir) = compared("all notes", [900.0, 560.0], 1.0);
+    let first = h.state().map.notes[0].clone();
+    let last = "The last one: 12 cells have no value and are left blank on the map.";
+    let area = |n| format!("Flow area {n} is not drawn: its file has no corner points for it.");
+    let notes = &mut h.state_mut().map.notes;
+    notes.extend((1..=20).map(area));
+    notes.push(last.into());
+    h.run_steps(5);
+    map_in_view(&h, "many notes");
+    click(&mut h, "Show all");
+    h.run_steps(5);
+    picture(&mut h, "all notes, open");
+    assert!(listed(&h, &first) && !listed(&h, last));
+    let at = h.get_by_label(&first).rect().center();
+    wheel(&mut h, at, -5000.0);
+    picture(&mut h, "all notes, the last");
+    assert!(listed(&h, last) && !listed(&h, &first), "with the wheel");
+    // Without a mouse.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label(last).is_none(), "Escape closes the list");
+    h.get_by_label("Show all").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(5);
+    h.key_press(egui::Key::Home);
+    h.run_steps(5);
+    assert!(listed(&h, &first) && !listed(&h, last), "with Home");
+    for _ in 0..4 {
+        h.key_press(egui::Key::PageDown);
+        h.run_steps(5);
+    }
+    assert!(listed(&h, last), "with Page Down");
+    h.key_press(egui::Key::PageUp);
+    h.run_steps(5);
+    assert!(!listed(&h, last), "with Page Up");
+    h.key_press(egui::Key::End);
+    h.run_steps(5);
+    assert!(listed(&h, last), "with End");
+    h.key_press(egui::Key::Escape);
+    // One note can be too long too. One that fits needs no button.
+    h.state_mut().map.notes = vec![ERROR.into()];
+    h.run_steps(5);
+    click(&mut h, "Show all");
+    h.run_steps(5);
+    assert!(listed(&h, ERROR), "one long note");
+    h.key_press(egui::Key::Escape);
+    h.state_mut().map.notes = vec!["Short.".into()];
+    h.run_steps(5);
+    assert!(h.query_by_label("Show all").is_none());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The height of the panel below the map, from its edge to the line at the bottom of the window.
 fn below(h: &Harness<'static, App>, map: egui::Rect) -> f32 {
     let bottom = h.get_by_label_contains("Experimental. The fast-unsteady");
