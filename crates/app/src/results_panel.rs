@@ -327,7 +327,7 @@ impl App {
                         ui.colored_label(warn(ui), format!("Not compared: {e}"));
                     }
                     Some(Ok(comparison)) => {
-                        differences(ui, &comparison.rows, unit);
+                        differences(ui, &comparison.rows, comparison.unit);
                         for note in &comparison.notes {
                             ui.label(note);
                         }

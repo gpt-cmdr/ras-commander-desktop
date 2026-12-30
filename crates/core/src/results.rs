@@ -3,6 +3,7 @@
 use crate::{META_BYTES, VALUE_BYTES};
 use ras_commander_fast_hdf::hdf::mesh_geometry::MeshGeometryField;
 use ras_commander_fast_hdf::hdf::metadata::MetadataValue;
+use ras_commander_fast_hdf::hdf::units::UnitSystemKind;
 use ras_commander_fast_hdf::hdf::{NumericArray, NumericValues, ReadOnlyHdfSession};
 use std::path::Path;
 
@@ -311,9 +312,25 @@ fn other_mesh(
     }))
 }
 
+fn length_unit(s: &ReadOnlyHdfSession) -> Result<&'static str, String> {
+    let stated = s.unit_system_evidence("/").map_err(|e| e.to_string())?;
+    match stated.kind {
+        Some(UnitSystemKind::UsCustomary) => Ok("ft"),
+        Some(UnitSystemKind::SiMetric) => Ok("m"),
+        _ => {
+            let name = s.path().file_name().unwrap_or_default().to_string_lossy();
+            Err(format!(
+                "{name} doesn't say whether it is in feet or in metres"
+            ))
+        }
+    }
+}
+
 /// A comparison and any results left out of it.
 #[derive(Debug, Clone)]
 pub struct Comparison {
+    /// `ft` or `m`, as both files say.
+    pub unit: &'static str,
     pub rows: Vec<Difference>,
     pub notes: Vec<String>,
 }
@@ -322,6 +339,10 @@ pub struct Comparison {
 /// results without geometry in a 2D model are left out and noted.
 pub fn compare(a: &Path, b: &Path) -> Result<Comparison, String> {
     let (a, b) = (open(a)?, open(b)?);
+    let unit = length_unit(&a)?;
+    if unit != length_unit(&b)? {
+        return Err("one is in feet and the other in metres".into());
+    }
     let names = areas(&a)?;
     if names != areas(&b)? {
         return Err("they have different 2D flow areas".into());
@@ -352,7 +373,11 @@ pub fn compare(a: &Path, b: &Path) -> Result<Comparison, String> {
     } else {
         Vec::new()
     };
-    Ok(Comparison { rows: out, notes })
+    Ok(Comparison {
+        unit,
+        rows: out,
+        notes,
+    })
 }
 
 /// The most two maximum water surfaces may differ, in `unit`, and still be called a match.
@@ -432,6 +457,19 @@ mod tests {
         assert!(fewer.contains("3 cells in one and 2"), "{fewer}");
         let named = against(b"1000\0", b"1100\0").unwrap_err();
         assert!(named.contains("cross sections"), "{named}");
+        assert_eq!(against(b"", b"").unwrap().unit, "ft");
+        for (stated, why) in [
+            (b"SI Metric\0\0\0", "one is in feet and the other in metres"),
+            (
+                b"Fathoms\0\0\0\0\0",
+                "doesn't say whether it is in feet or in metres",
+            ),
+        ] {
+            let units = against(b"US Customary", stated).unwrap_err();
+            assert!(units.contains(why), "{units}");
+        }
+        let _ = against(b"US Customary", b"SI Metric\0\0\0");
+        assert_eq!(compare(&other, &other).unwrap().unit, "m");
         std::fs::remove_file(&other).unwrap();
     }
 
