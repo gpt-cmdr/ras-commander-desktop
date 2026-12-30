@@ -9,12 +9,13 @@ use crate::refusals;
 use crate::stage::Stage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Read};
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -837,7 +838,8 @@ fn output_name(input: &Path) -> String {
     }
 }
 
-fn failure_text(report: &Value, stderr: &str, code: Option<i32>) -> String {
+/// Why the engine failed, from its report or else the end of its log.
+fn failure_text(report: &Value, log: &str, code: Option<i32>) -> String {
     // An invalid bundle's report lists its checks; the failed ones say what is wrong.
     let checks: Vec<String> = report["validation"]
         .as_array()
@@ -867,7 +869,7 @@ fn failure_text(report: &Value, stderr: &str, code: Option<i32>) -> String {
     if !report["error"].is_null() {
         return report["error"].to_string();
     }
-    let text = stderr.trim();
+    let text = log.trim();
     if text.is_empty() {
         match code {
             // STATUS_DLL_NOT_FOUND.
@@ -879,7 +881,51 @@ fn failure_text(report: &Value, stderr: &str, code: Option<i32>) -> String {
             None => "the engine was stopped by the system".into(),
         }
     } else {
-        text.lines().take(12).collect::<Vec<_>>().join("\n")
+        let lines: Vec<&str> = text.lines().collect();
+        lines[lines.len().saturating_sub(WHY_LINES)..].join("\n")
+    }
+}
+
+/// The most lines of a running engine's log that are kept in memory. The run's folder has them all.
+pub const LOG_LINES: usize = 2000;
+/// A longer line is shown in parts.
+const LINE_BYTES: u64 = 8 << 10;
+/// The most lines of the log that are given as the reason why a run failed.
+const WHY_LINES: usize = 12;
+
+/// Passes on what the engine says and writes its log to `file` as it comes. Returns the end of the
+/// log, and what went wrong with the file. The engine is heard out all the same: it would stop
+/// otherwise.
+fn listen(
+    engine: impl Read,
+    mut file: std::io::Result<impl Write>,
+    event: impl Fn(Event),
+) -> (String, Option<std::io::Error>) {
+    let mut reader = BufReader::new(engine);
+    let mut bytes = Vec::new();
+    let mut end = VecDeque::new();
+    loop {
+        bytes.clear();
+        let mut line = reader.by_ref().take(LINE_BYTES);
+        if !line.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
+            let end: Vec<String> = end.into();
+            return (end.join("\n"), file.err());
+        }
+        let text = String::from_utf8_lossy(&bytes).trim_end().to_owned();
+        if let Some(progress) = Progress::parse(&text) {
+            event(Event::Progress(progress));
+            continue;
+        }
+        if let Ok(f) = &mut file
+            && let Err(e) = f.write_all(&bytes)
+        {
+            file = Err(e);
+        }
+        if end.len() == WHY_LINES {
+            end.pop_front();
+        }
+        end.push_back(text.clone());
+        event(Event::Line(text));
     }
 }
 
@@ -943,22 +989,23 @@ pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 's
             return record;
         }
     };
-    let log = solve(req, cancel, event, &mut record).unwrap_or_else(|e| {
-        record.message = Some(e.clone());
-        e
-    });
+    if let Err(e) = solve(req, cancel, event, &mut record) {
+        record.message = Some(e);
+    }
     record.wall_seconds = started.elapsed().as_secs_f64();
-    record.unsaved = save(&record, &log).err();
+    if let Err(e) = save(&record) {
+        record.unsaved = Some(e);
+    }
     record
 }
 
-/// Runs the engine, notes in the record how that went, and returns the engine's log.
+/// Runs the engine, and notes in the record how that went.
 fn solve(
     req: &Request,
     cancel: &AtomicBool,
     event: impl Fn(Event) + Send + 'static,
     record: &mut Record,
-) -> Result<String, String> {
+) -> Result<(), String> {
     let folder = &record.folder;
     let output = folder.join(output_name(&req.input));
     let partial = folder.join(PARTIAL);
@@ -993,25 +1040,8 @@ fn solve(
         }
         bytes
     });
-    let log = std::thread::spawn(move || {
-        let mut all = String::new();
-        if let Some(s) = stderr {
-            let mut reader = BufReader::new(s);
-            let mut bytes = Vec::new();
-            while reader.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
-                let text = String::from_utf8_lossy(&bytes).trim_end().to_owned();
-                bytes.clear();
-                if let Some(progress) = Progress::parse(&text) {
-                    event(Event::Progress(progress));
-                    continue;
-                }
-                all.push_str(&text);
-                all.push('\n');
-                event(Event::Line(text));
-            }
-        }
-        all
-    });
+    let file = std::fs::File::create(folder.join("engine.log"));
+    let log = std::thread::spawn(move || stderr.map(|s| listen(s, file, event)));
     let mut cancelled = false;
     let status = loop {
         if !cancelled && cancel.load(Ordering::Relaxed) {
@@ -1029,7 +1059,8 @@ fn solve(
     };
     let report: Value =
         serde_json::from_slice(&report.join().unwrap_or_default()).unwrap_or(Value::Null);
-    let log = log.join().unwrap_or_default();
+    let (log, unsaved) = log.join().ok().flatten().unwrap_or_default();
+    record.unsaved = unsaved.map(|e| format!("The engine's log could not be saved: {e}"));
 
     let finished = matches!(status.code(), Some(0 | WITH_OMISSIONS));
     let written = finished && report["verdict"] == "written" && partial.is_file();
@@ -1062,11 +1093,11 @@ fn solve(
     record.exit_code = status.code();
     record.omitted = omissions(&report);
     record.report = report;
-    Ok(log)
+    Ok(())
 }
 
-/// Saves the record and the log, or says what could not be saved.
-fn save(record: &Record, log: &str) -> Result<(), String> {
+/// Saves the record, or says why it could not be.
+fn save(record: &Record) -> Result<(), String> {
     let file = record.folder.join("run.json");
     // Under another name first: half a record would hide the run.
     let part = record.folder.join("run.json.part");
@@ -1079,9 +1110,7 @@ fn save(record: &Record, log: &str) -> Result<(), String> {
                 "The record of this run could not be saved, so the run is not listed any more after \
                  Reload: {e}"
             )
-        })?;
-    std::fs::write(record.folder.join("engine.log"), log)
-        .map_err(|e| format!("The engine's log could not be saved: {e}"))
+        })
 }
 
 /// The runs recorded for a project, newest first. Folders without a readable record are left out.
@@ -1108,11 +1137,33 @@ pub fn history(runs_dir: &Path) -> Vec<Record> {
     runs
 }
 
+/// What a running engine has said since somebody asked last.
+#[derive(Debug, Default)]
+pub struct News {
+    /// The latest lines of its log, [`LOG_LINES`] at most.
+    pub lines: VecDeque<String>,
+    pub progress: Option<Progress>,
+}
+
+impl News {
+    fn add(&mut self, event: Event) {
+        match event {
+            Event::Progress(p) => self.progress = Some(p),
+            Event::Line(line) => {
+                if self.lines.len() == LOG_LINES {
+                    self.lines.pop_front();
+                }
+                self.lines.push_back(line);
+            }
+        }
+    }
+}
+
 /// A run on its own thread.
 pub struct Running {
     cancel: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-    events: Receiver<Event>,
+    news: Arc<Mutex<News>>,
     done: Receiver<Record>,
     pub plan: String,
     pub solver: Solver,
@@ -1124,16 +1175,17 @@ impl Running {
     /// Starts a run; `wake` is called when there is something new to show.
     pub fn start(req: Request, wake: impl Fn() + Clone + Send + 'static) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
-        let (event_tx, events) = channel();
+        let news = Arc::new(Mutex::new(News::default()));
         let (done_tx, done) = channel();
         let plan = req.plan.clone();
         let solver = req.choice.solver;
         let threads = req.threads.max(1);
         let flag = cancel.clone();
+        let told = news.clone();
         let thread = std::thread::spawn(move || {
             let on_line = wake.clone();
-            let record = run(&req, &flag, move |l| {
-                let _ = event_tx.send(l);
+            let record = run(&req, &flag, move |e| {
+                told.lock().unwrap().add(e);
                 on_line();
             });
             let _ = done_tx.send(record);
@@ -1142,7 +1194,7 @@ impl Running {
         Self {
             cancel,
             thread: Some(thread),
-            events,
+            news,
             done,
             plan,
             solver,
@@ -1151,8 +1203,8 @@ impl Running {
         }
     }
 
-    pub fn new_events(&self) -> Vec<Event> {
-        self.events.try_iter().collect()
+    pub fn news(&self) -> News {
+        std::mem::take(&mut self.news.lock().unwrap())
     }
 
     pub fn finished(&self) -> Option<Record> {
