@@ -129,7 +129,12 @@ impl Engine {
         };
         let report = report.join().unwrap_or_default();
         let report = serde_json::from_str(&report).unwrap_or(Value::Null);
-        Ok((status.code(), report, stderr.join().unwrap_or_default()))
+        let mut end = End::default();
+        for line in stderr.join().unwrap_or_default().lines() {
+            end.add(line);
+            end.line();
+        }
+        Ok((status.code(), report, end.text()))
     }
 
     /// What this build can do. An engine from before `describe` gives [`Description::unknown`].
@@ -884,8 +889,8 @@ fn output_name(input: &Path) -> String {
     }
 }
 
-/// Why the engine failed, from its report or else the end of its log.
-fn failure_text(report: &Value, log: &str, code: Option<i32>) -> String {
+/// Why the engine failed, from its report or else the [`End`] of its log.
+fn failure_text(report: &Value, end: &str, code: Option<i32>) -> String {
     // An invalid bundle's report lists its checks; the failed ones say what is wrong.
     let checks: Vec<String> = report["validation"]
         .as_array()
@@ -915,63 +920,152 @@ fn failure_text(report: &Value, log: &str, code: Option<i32>) -> String {
     if !report["error"].is_null() {
         return report["error"].to_string();
     }
-    let text = log.trim();
-    if text.is_empty() {
-        match code {
-            // STATUS_DLL_NOT_FOUND.
-            Some(c) if c as u32 == 0xC000_0135 => "Windows could not start the engine because a \
-                library it needs was not found. A oneMKL build needs the folder that holds \
-                mkl_rt.3.dll: choose its folder under Engine files."
-                .into(),
-            Some(c) => format!("the engine stopped with exit code {c} and no message"),
-            None => "the engine was stopped by the system".into(),
-        }
-    } else {
-        let lines: Vec<&str> = text.lines().collect();
-        lines[lines.len().saturating_sub(WHY_LINES)..].join("\n")
+    if !end.is_empty() {
+        return end.into();
+    }
+    match code {
+        // STATUS_DLL_NOT_FOUND.
+        Some(c) if c as u32 == 0xC000_0135 => "Windows could not start the engine because a \
+            library it needs was not found. A oneMKL build needs the folder that holds \
+            mkl_rt.3.dll: choose its folder under Engine files."
+            .into(),
+        Some(c) => format!("the engine stopped with exit code {c} and no message"),
+        None => "the engine was stopped by the system".into(),
     }
 }
 
 /// The most lines of a running engine's log that are kept in memory. The run's folder has them all.
 pub const LOG_LINES: usize = 2000;
 /// A longer line is shown in parts.
-const LINE_BYTES: u64 = 8 << 10;
+const LINE_BYTES: usize = 8 << 10;
 /// The most lines of the log that are given as the reason why a run failed.
 const WHY_LINES: usize = 12;
+/// The characters kept of the beginning of such a line, and as many of its end.
+const WHY_CHARS: usize = 500;
+
+/// The last lines of a log that say something. Of a very long one the middle is left out.
+#[derive(Default)]
+struct End {
+    lines: VecDeque<String>,
+    /// The line that is being added to.
+    start: String,
+    rest: VecDeque<char>,
+    cut: bool,
+}
+
+impl End {
+    /// Adds to the last line.
+    fn add(&mut self, text: &str) {
+        let room = WHY_CHARS.saturating_sub(self.start.chars().count());
+        let mut text = text.chars();
+        self.start.extend(text.by_ref().take(room));
+        for c in text {
+            if self.rest.len() == WHY_CHARS {
+                self.rest.pop_front();
+                self.cut = true;
+            }
+            self.rest.push_back(c);
+        }
+    }
+
+    /// Ends the last line.
+    fn line(&mut self) {
+        let mut line = std::mem::take(&mut self.start);
+        if std::mem::take(&mut self.cut) {
+            line.push_str(" [...] ");
+        }
+        line.extend(self.rest.drain(..));
+        if line.trim().is_empty() {
+            return;
+        }
+        if self.lines.len() == WHY_LINES {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(line.trim_end().into());
+    }
+
+    fn text(mut self) -> String {
+        self.line();
+        Vec::from(self.lines).join("\n")
+    }
+}
+
+/// How many bytes at the end are the beginning of a character that is not whole yet.
+fn unfinished(bytes: &[u8]) -> usize {
+    let last = bytes.utf8_chunks().last();
+    let open = last.map_or(&[][..], |c| c.invalid());
+    let whole = std::str::from_utf8(open).err().and_then(|e| e.error_len());
+    if whole.is_none() { open.len() } else { 0 }
+}
 
 /// Passes on what the engine says and writes its log to `file` as it comes. Returns the end of the
-/// log, and what went wrong with the file. The engine is heard out all the same: it would stop
-/// otherwise.
+/// log, and why the file does not have all of it. The engine is heard out when the file cannot be
+/// written: it would stop otherwise.
 fn listen(
     engine: impl Read,
     mut file: std::io::Result<impl Write>,
     event: impl Fn(Event),
-) -> (String, Option<std::io::Error>) {
+) -> (String, Option<String>) {
     let mut reader = BufReader::new(engine);
+    // What was read and not shown. It is a whole line, or else a part of a longer one.
     let mut bytes = Vec::new();
-    let mut end = VecDeque::new();
+    let mut part = false;
+    let mut end = End::default();
     loop {
-        bytes.clear();
-        let mut line = reader.by_ref().take(LINE_BYTES);
-        if !line.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
-            let end: Vec<String> = end.into();
-            return (end.join("\n"), file.err());
-        }
-        let text = String::from_utf8_lossy(&bytes).trim_end().to_owned();
-        if let Some(progress) = Progress::parse(&text) {
+        let shown = bytes.len();
+        let mut rest = reader.by_ref().take((LINE_BYTES - shown) as u64);
+        let broken = rest.read_until(b'\n', &mut bytes).err();
+        let full = bytes.len() == LINE_BYTES;
+        let ended = bytes.ends_with(b"\n");
+        let last = broken.is_some() || !(ended || full);
+        let whole = !part && broken.is_none() && (ended || !full);
+        if whole
+            && let Ok(line) = std::str::from_utf8(&bytes)
+            && let Some(progress) = Progress::parse(line)
+        {
             event(Event::Progress(progress));
-            continue;
+            bytes.clear();
         }
         if let Ok(f) = &mut file
-            && let Err(e) = f.write_all(&bytes)
+            && let Err(e) = f.write_all(&bytes[shown.min(bytes.len())..])
         {
             file = Err(e);
         }
-        if end.len() == WHY_LINES {
-            end.pop_front();
+        // The next part begins with the character that this one ends in the middle of.
+        let next = match ended || last {
+            true => Vec::new(),
+            false => bytes.split_off(bytes.len() - unfinished(&bytes)),
+        };
+        if !bytes.is_empty() {
+            let mut text = String::from_utf8_lossy(&bytes).into_owned();
+            if ended {
+                text.truncate(text.trim_end().len());
+            }
+            end.add(&text);
+            if ended {
+                end.line();
+            }
+            event(Event::Line(text));
         }
-        end.push_back(text.clone());
-        event(Event::Line(text));
+        part = !ended;
+        bytes = next;
+        if last {
+            let unsaved = file
+                .err()
+                .map(|e| format!("The engine's log could not be saved: {e}"));
+            let unheard = broken.map(|e| {
+                format!("The engine's log is not whole, because it could not be read on: {e}")
+            });
+            return (end.text(), both(unsaved, unheard));
+        }
+    }
+}
+
+/// Both messages, when there are two.
+fn both(a: Option<String>, b: Option<String>) -> Option<String> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+        (a, b) => a.or(b),
     }
 }
 
@@ -1045,7 +1139,7 @@ pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 's
     }
     record.wall_seconds = started.elapsed().as_secs_f64();
     if let Err(e) = save(&record) {
-        record.unsaved = Some(e);
+        record.unsaved = both(record.unsaved.take(), Some(e));
     }
     record
 }
@@ -1110,8 +1204,14 @@ fn solve(
     };
     let report: Value =
         serde_json::from_slice(&report.join().unwrap_or_default()).unwrap_or(Value::Null);
-    let (log, unsaved) = log.join().ok().flatten().unwrap_or_default();
-    record.unsaved = unsaved.map(|e| format!("The engine's log could not be saved: {e}"));
+    let (end, unsaved) = match log.join() {
+        Ok(heard) => heard.unwrap_or_default(),
+        Err(_) => {
+            let why = "The engine's log is not whole, because reading it broke down.";
+            (String::new(), Some(why.into()))
+        }
+    };
+    record.unsaved = unsaved;
 
     let finished = matches!(status.code(), Some(0 | WITH_OMISSIONS));
     let written = finished && report["verdict"] == "written" && partial.is_file();
@@ -1131,7 +1231,7 @@ fn solve(
     } else {
         (
             Status::Failed,
-            Some(failure_text(&report, &log, status.code())),
+            Some(failure_text(&report, &end, status.code())),
         )
     };
     if record.status != Status::Written {
@@ -1303,6 +1403,134 @@ mod tests {
         assert_eq!(Progress::parse(line).unwrap().fraction(), 0.5);
         assert_eq!(Progress::parse("[progress] loop start"), None);
         assert_eq!(Progress::parse(r#"{"schema":"other"}"#), None);
+    }
+
+    const PROGRESS: &str = r#"{"schema":"fast-unsteady-progress/v1","sim_hours":3,"total_hours":6,"steps":90,"step_seconds":120,"wall_seconds":1.5,"done":false}"#;
+
+    /// A file that takes this many bytes.
+    struct Disk(Vec<u8>, usize);
+
+    impl Write for &mut Disk {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.0.len() + bytes.len() > self.1 {
+                return Err(std::io::Error::other("the disk is full"));
+            }
+            self.0.extend(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A pipe that breaks once these bytes were read.
+    struct Breaks<'a>(&'a [u8]);
+
+    impl Read for Breaks<'_> {
+        fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.read(to)? {
+                0 => Err(std::io::Error::other("the pipe broke")),
+                n => Ok(n),
+            }
+        }
+    }
+
+    /// What was saved, what was shown, how much progress was told, the end and what went wrong.
+    fn heard(said: impl Read) -> (Vec<u8>, Vec<String>, usize, String, Option<String>) {
+        let mut disk = Disk(Vec::new(), usize::MAX);
+        let events = Mutex::new(Vec::new());
+        let (end, unsaved) = listen(said, Ok(&mut disk), |e| events.lock().unwrap().push(e));
+        let mut lines = Vec::new();
+        let mut progress = 0;
+        for event in events.into_inner().unwrap() {
+            match event {
+                Event::Line(line) => lines.push(line),
+                Event::Progress(_) => progress += 1,
+            }
+        }
+        (disk.0, lines, progress, end, unsaved)
+    }
+
+    #[test]
+    fn a_long_line_or_an_empty_one_does_not_hide_why_the_engine_stopped() {
+        let why = "no boundary at A";
+        let long = format!("{why}\nbegins {} ends", "x".repeat(10 << 20));
+        let (saved, lines, _, end, _) = heard(long.as_bytes());
+        assert!(saved == long.as_bytes());
+        assert!(lines.iter().all(|l| l.len() <= LINE_BYTES));
+        assert!(end.starts_with(&format!("{why}\nbegins xx")), "{end}");
+        assert!(end.contains("xx [...] xx") && end.ends_with("xx ends"));
+        assert!(end.len() < 1100, "{}", end.len());
+
+        let (_, _, _, end, _) = heard(format!("{why}\r\n{}", " \r\n".repeat(14)).as_bytes());
+        assert_eq!(end, why);
+        let many: String = (0..20).map(|i| format!("line {i}\n\n")).collect();
+        let (_, _, _, end, _) = heard(many.as_bytes());
+        assert_eq!(end.lines().next(), Some("line 8"));
+        assert_eq!(end.lines().count(), WHY_LINES);
+        // A line that is not cut is given as it is.
+        let line = "y".repeat(2 * WHY_CHARS);
+        assert_eq!(heard(line.as_bytes()).3, line);
+    }
+
+    #[test]
+    fn only_a_whole_line_is_progress() {
+        let said = format!("a\r\n{PROGRESS}\r\nb\n{PROGRESS}");
+        let (saved, lines, progress, end, unsaved) = heard(said.as_bytes());
+        assert_eq!((saved, progress), (b"a\r\nb\n".to_vec(), 2));
+        assert_eq!((lines.join("|"), end.as_str()), ("a|b".into(), "a\nb"));
+        assert_eq!(unsaved, None);
+        // The end of a longer line, wherever that line is cut.
+        for before in LINE_BYTES - 200..=LINE_BYTES + 1 {
+            let said = format!("{}{PROGRESS}\n", "x".repeat(before));
+            let (saved, lines, progress, ..) = heard(said.as_bytes());
+            assert!(saved == said.as_bytes() && progress == 0, "{before}");
+            assert_eq!(lines.concat(), said.trim_end());
+        }
+        // What a broken pipe leaves of a line may be only a part of it.
+        assert_eq!(heard(Breaks(PROGRESS.as_bytes())).2, 0);
+    }
+
+    #[test]
+    fn a_character_is_not_cut_in_two() {
+        for sign in ["\u{e9}", "\u{20ac}", "\u{1f30a}"] {
+            for before in LINE_BYTES - 5..LINE_BYTES + 2 {
+                let said = format!("{}{sign} {}", "x".repeat(before), sign.repeat(9000));
+                let (saved, lines, _, end, _) = heard(said.as_bytes());
+                assert!(saved == said.as_bytes());
+                assert!(lines.concat() == said, "{sign} after {before}");
+                assert!(end.ends_with(sign));
+            }
+        }
+        // One that never becomes whole, and one that is none, show as what they are.
+        for (odd, shown) in [(&b"\xe2\x82"[..], 1), (b"\xff\xff", 2)] {
+            let said = [&b"x".repeat(LINE_BYTES - odd.len()), odd].concat();
+            let (saved, lines, ..) = heard(&said[..]);
+            assert!(saved == said);
+            assert_eq!(lines.concat().matches('\u{fffd}').count(), shown);
+        }
+    }
+
+    #[test]
+    fn a_log_that_is_not_whole_says_so() {
+        let (saved, lines, _, end, unsaved) = heard(Breaks(b"fatal\nmore"));
+        assert_eq!(saved, b"fatal\nmore");
+        assert_eq!((lines.len(), end.as_str()), (2, "fatal\nmore"));
+        let unsaved = unsaved.unwrap();
+        assert!(unsaved.contains("the pipe broke"), "{unsaved}");
+        // Nor can the file take it, and what was said is heard all the same.
+        let mut disk = Disk(Vec::new(), 6);
+        let (end, unsaved) = listen(Breaks(b"fatal\nmore"), Ok(&mut disk), |_| ());
+        assert_eq!(
+            (&disk.0[..], end.as_str()),
+            (&b"fatal\n"[..], "fatal\nmore")
+        );
+        let unsaved = unsaved.unwrap();
+        assert!(
+            unsaved.contains("the disk is full") && unsaved.contains("the pipe broke"),
+            "{unsaved}"
+        );
     }
 
     #[test]

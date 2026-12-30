@@ -47,12 +47,16 @@ fn hold_map(app: &mut App) -> Sender<Drawn> {
 }
 
 fn drawn(app: &App) -> Drawn {
+    drawn_from(reading(app))
+}
+
+fn drawn_from(file: &Path) -> Drawn {
     let layers = Layers {
         layers: vec![line_layer("Cross sections", &[[0.0, 0.0], [100.0, 50.0]])],
         ..Layers::default()
     };
     let mapper = Mapper::default();
-    map::make(reading(app), Some(layers), mapper, wish("", "ft"))
+    map::make(file, Some(layers), mapper, wish("", "ft"))
 }
 
 fn reading(app: &App) -> &Path {
@@ -256,6 +260,15 @@ fn an_agent_gets_the_map_it_asked_for_or_none() {
     assert_eq!(again["content"][1]["data"], whole);
     h.run_steps(10);
     assert_eq!(h.state().map.camera(), there);
+    // Also when the file is read again before the map has settled from the time before.
+    for _ in 0..3 {
+        let map = &mut h.state_mut().map;
+        map.show(of_p01.clone(), drawn_from(&of_p01).unwrap())
+            .unwrap();
+        h.step();
+    }
+    h.run_steps(10);
+    assert_eq!(h.state().map.camera(), there);
 
     // The user goes to a plan with nothing to draw before the map is there.
     let mut done = false;
@@ -268,6 +281,89 @@ fn an_agent_gets_the_map_it_asked_for_or_none() {
     });
     let (text, error) = said(&answer);
     assert!(error && text.contains("something else"), "{text}");
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn an_agent_is_told_why_it_gets_no_picture() {
+    let _window = one_window();
+    let (prj, _) = small_project("agentnomap");
+    let of_p01 = earlier(&prj, "p01", "p01-faer", "written", input_of(&prj, "p01"));
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    open(&mut app, &prj);
+    app.set_agent_access(true, &egui::Context::default());
+    let mut h = harness(app);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.state_mut().hold_maps = true;
+    let run = r#"{"run":"p01-faer"}"#;
+    let server = h.state().agent.server.as_ref().unwrap();
+    let (url, token) = (server.url(), server.token().to_owned());
+
+    // A second one asks before the first has its picture.
+    let first = std::thread::spawn(move || agent_call(&url, &token, "view_map", run));
+    wait(&mut h, "the first request", |a| a.map_job.is_some());
+    let mut sent = false;
+    let answer = call_while(&mut h, "view_map", run, |h| {
+        if !sent && first.is_finished() {
+            sent = true;
+            let send = hold_map(h.state_mut());
+            send.send(drawn(h.state())).unwrap();
+        }
+    });
+    let (text, error) = said(&first.join().unwrap());
+    assert!(
+        error && text.contains("another map was asked for"),
+        "{text}"
+    );
+    let (text, error) = said(&answer);
+    assert!(!error, "{text}");
+    let shown: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(shown["layers"], json!(["Cross sections"]));
+
+    // One picture is drawn at a time, and a drawing that breaks down is no silence.
+    let show = |h: &mut Harness<'static, App>| {
+        let send = hold_map(h.state_mut());
+        send.send(drawn_from(&of_p01)).unwrap();
+    };
+    let busy = h.state().agent.drawing.clone();
+    wait(&mut h, "the picture", |a| {
+        !a.agent.drawing.load(Ordering::Relaxed)
+    });
+    busy.store(true, Ordering::Relaxed);
+    let (mut sent, mut frames) = (false, 0);
+    let answer = call_while(&mut h, "view_map", run, |h| {
+        if !sent && h.state().map_job.is_some() {
+            sent = true;
+            show(h);
+        }
+        if sent && h.state().map_job.is_none() {
+            frames += 1;
+            if frames == 30 {
+                busy.store(false, Ordering::Relaxed);
+            }
+        }
+    });
+    assert!(frames >= 30 && !said(&answer).1, "{frames}");
+    assert!(
+        agent::drawn(|| panic!("on purpose"))
+            .unwrap_err()
+            .contains("broke down")
+    );
+
+    // Nothing of the run shows: a picture of the empty map would pass for the run's.
+    let i = h.state().map.row("Cross sections");
+    h.state_mut().map.turn(i, false);
+    let mut sent = false;
+    let answer = call_while(&mut h, "view_map", run, |h| {
+        if !sent && h.state().map_job.is_some() {
+            sent = true;
+            show(h);
+        }
+    });
+    let (text, error) = said(&answer);
+    assert!(error && text.contains("switched off"), "{text}");
     drop(h);
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }

@@ -667,7 +667,7 @@ fn a_plan_is_opened_run_compared_and_mapped() {
 }
 
 /// Sends one tool call as an agent would, and gives its result.
-fn agent_call(url: &str, token: &str, name: &str, arguments: &str) -> serde_json::Value {
+pub(super) fn agent_call(url: &str, token: &str, name: &str, arguments: &str) -> serde_json::Value {
     use std::io::{Read as _, Write as _};
     let host = url.strip_prefix("http://").unwrap();
     let host = host.strip_suffix("/mcp").unwrap();

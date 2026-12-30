@@ -131,9 +131,7 @@ fn turn(map: &mut Map, name: &str, on: bool) {
 
 /// The layers that show, the one on top first.
 fn showing(map: &Map) -> Vec<&str> {
-    let rows = map.rows.iter().zip(tree::showing(&map.rows));
-    let rows = rows.filter(|(r, on)| *on && r.draws());
-    rows.map(|(r, _)| r.name.as_str()).collect()
+    map.showing()
 }
 
 #[test]

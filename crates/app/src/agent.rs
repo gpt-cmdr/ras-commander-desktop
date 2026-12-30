@@ -14,12 +14,16 @@ use ras_gui_core::project::Input;
 use ras_gui_core::refusals;
 use serde_json::{Value, json};
 use std::io::Write as _;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 type Answer = Result<Reply, String>;
 const LOG_ENTRIES: usize = 200;
+const REPLACED: &str = "another map was asked for before this one was drawn; ask for it again";
 /// Log lines a status answer carries.
 const LOG_TAIL: usize = 15;
 /// The permission name for a plan's HEC-RAS version, which has a switch of its own in the engine.
@@ -53,6 +57,9 @@ pub(super) struct Agent {
     map: Option<(PathBuf, Sender<Answer>)>,
     /// How that file loaded.
     loaded: Option<Result<(), String>>,
+    /// Whether a picture is being drawn for it. One at a time: each can fill much memory, and goes
+    /// on when nobody waits for it any more.
+    pub(super) drawing: Arc<AtomicBool>,
     log: Vec<Entry>,
     log_file: Option<PathBuf>,
     pub(super) writing: Option<Writes<Value>>,
@@ -96,6 +103,12 @@ impl Agent {
         let extra = self.log.len().saturating_sub(LOG_ENTRIES);
         self.log.drain(..extra);
     }
+}
+
+/// Draws a picture, and says so when that breaks down.
+pub(super) fn drawn(draw: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<Vec<u8>, String> {
+    std::panic::catch_unwind(AssertUnwindSafe(draw))
+        .unwrap_or_else(|_| Err("drawing the picture broke down; ask for it again".into()))
 }
 
 fn permission_names(o: &OptIn) -> Vec<String> {
@@ -230,7 +243,10 @@ impl App {
                             Ok(file) => {
                                 self.agent.record(ctx, what, &Ok(()));
                                 // Answered when the layers are read. An earlier wait ends here.
-                                self.agent.map = Some((file, reply));
+                                let earlier = self.agent.map.replace((file, reply));
+                                if let Some((_, reply)) = earlier {
+                                    let _ = reply.send(Err(REPLACED.into()));
+                                }
                                 self.agent.loaded = None;
                                 continue;
                             }
@@ -547,8 +563,8 @@ impl App {
     }
 
     /// Sends an agent the map it asked for, once the layers that are on have been made.
-    pub(super) fn answer_map(&mut self) {
-        if self.map.busy() || self.map_job.is_some() {
+    pub(super) fn answer_map(&mut self, ctx: &egui::Context) {
+        if self.map.busy() || self.map_job.is_some() || self.agent.drawing.load(Ordering::Acquire) {
             return;
         }
         let Some((file, reply)) = self.agent.map.take() else {
@@ -574,18 +590,24 @@ impl App {
             "plan": self.what_is(&file).map(|(plan, _)| plan),
             "is": self.what_is(&file).map(|(_, what)| what),
             "notes": self.map.notes,
+            "layers": self.map.showing(),
             "has_real_position": self.map.placed,
             "max_depth_classes": self.map.depth_classes().iter().map(|(name, classes)| {
                 let ranges: Vec<_> = classes.iter().map(|(_, a, b)| [a, b]).collect();
                 json!({"layer": name, "ranges": ranges})
             }).collect::<Vec<_>>(),
         });
+        let (drawing, ctx) = (self.agent.drawing.clone(), ctx.clone());
+        drawing.store(true, Ordering::Release);
         std::thread::spawn(move || {
-            let drawn = draw().map(|png| Reply {
+            let drawn = drawn(draw).map(|png| Reply {
                 value,
                 png: Some(png),
             });
             let _ = reply.send(drawn);
+            drawing.store(false, Ordering::Release);
+            // Another one may wait for this.
+            ctx.request_repaint();
         });
     }
 

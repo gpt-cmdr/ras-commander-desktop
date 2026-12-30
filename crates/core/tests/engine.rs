@@ -208,6 +208,15 @@ fn a_run_that_cannot_be_saved_or_started_is_still_reported() {
     assert!(r.unsaved.unwrap().contains("record"));
     assert!(!r.folder.join("run.json.part").exists());
 
+    // Neither the log nor the record is whole: both are said.
+    let req = request("unsaved-twice", "no record");
+    let r = run(&req, &AtomicBool::new(false), |_| panic!("on purpose"));
+    let unsaved = r.unsaved.unwrap();
+    assert!(
+        unsaved.contains("log is not whole") && unsaved.contains("record"),
+        "{unsaved}"
+    );
+
     let mut req = request("no-engine", "ok");
     req.engine = Engine::new(PathBuf::from("no such engine"));
     let r = run(&req, &AtomicBool::new(false), |_| {});

@@ -456,7 +456,8 @@ impl Map {
     pub fn show(&mut self, file: PathBuf, made: Prepared) -> Result<(), String> {
         let other = self.shown.as_ref() != Some(&file);
         let before = self.main.take();
-        self.stays = !other && self.fit == 0 && self.model == made.model;
+        // Also when the map has not settled since it was read again a moment ago.
+        self.stays = !other && self.model == made.model && (self.fit == 0 || self.stays);
         let there = self.gis.session.map().camera;
         self.clear()?;
         if self.stays {
@@ -755,11 +756,37 @@ impl Map {
         zoom(&mut self.gis.session, e)
     }
 
+    /// The names of the layers that show.
+    pub fn showing(&self) -> Vec<&str> {
+        let rows = self.rows.iter().zip(tree::showing(&self.rows));
+        let rows = rows.filter(|(r, on)| *on && r.draws());
+        rows.map(|(r, _)| r.name.as_str()).collect()
+    }
+
+    /// Why nothing can be seen of the file that is on the map.
+    fn hidden(&self) -> Option<&'static str> {
+        let main = self.main.as_ref()?;
+        let i = self.rows.iter().position(|r| r.key == *main)?;
+        let own = i..tree::end(&self.rows, i);
+        if !self.rows[own.clone()].iter().any(Row::draws) {
+            return Some("nothing of it can be drawn");
+        }
+        let on: Vec<bool> = tree::showing(&self.rows).collect();
+        let seen = |k: usize| on[k] && self.rows[k].draws();
+        (!own.into_iter().any(seen)).then_some(
+            "all its layers are switched off in the window, so a picture would not show it. Ask \
+             the person at the window to switch one on",
+        )
+    }
+
     /// Gives what draws the whole model as a PNG image. That can take seconds, so it is not for the
     /// window's thread. The window goes on showing what the user looks at.
     pub fn picture(
         &mut self,
     ) -> Result<impl FnOnce() -> Result<Vec<u8>, String> + Send + use<>, String> {
+        if let Some(why) = self.hidden() {
+            return Err(why.into());
+        }
         if self.fit > 0 {
             // New layers get there when the window draws them, and it zooms to them then.
             self.land();
@@ -792,13 +819,13 @@ impl Map {
             .collect()
     }
 
-    /// Whether anything can be seen on the map.
     /// Whether a layer can be drawn only once the model's coordinate system is known.
     pub fn waits_for_a_place(&self) -> bool {
         let mut problems = self.rows.iter().filter_map(|r| r.problem.as_deref());
         problems.any(|p| p == UNPLACED)
     }
 
+    /// Whether there is nothing to draw on the map.
     pub fn empty(&self) -> bool {
         !self.rows.iter().any(Row::draws)
     }
