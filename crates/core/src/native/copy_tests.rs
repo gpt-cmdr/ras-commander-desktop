@@ -173,6 +173,28 @@ fn both_plans_read_and_write_only_in_the_copy() {
 }
 
 #[test]
+fn a_copy_stopped_before_it_starts_makes_nothing() {
+    let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-stopped-copy").unwrap();
+    let from = dir.0.join("model");
+    let to = dir.0.join("copy");
+    fs::create_dir(&from).unwrap();
+    fs::create_dir(&to).unwrap();
+    fs::write(from.join("M.prj"), "Plan File=p01\n").unwrap();
+    fs::write(from.join("M.p01"), "Flow File=u01\n").unwrap();
+    let order = Order {
+        project: from.join("M.prj"),
+        runs_dir: from.join("runs"),
+        plans: vec![from.join("M.p01")],
+        task: Task::Compute,
+        hec_ras: Err(String::new()),
+        precompute: None,
+    };
+    let error = copy_project(&order, &from, &to, &AtomicBool::new(true), &|_| {}).unwrap_err();
+    assert_eq!(error, STOPPED);
+    assert!(contents(&to).is_empty(), "a stopped copy still wrote files");
+}
+
+#[test]
 fn local_paths_need_no_change() {
     let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-local").unwrap();
     let from = dir.0.join("model");

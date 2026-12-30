@@ -206,7 +206,10 @@ impl App {
             for record in ended {
                 self.finished += 1;
                 if let Some(why) = &record.unsaved {
-                    self.error = Some(format!("{}: {why}", run_name(&record)));
+                    self.report(
+                        super::Notice::Project,
+                        format!("{}: {why}", run_name(&record)),
+                    );
                 }
                 self.compare_with_native(&record);
                 self.runs.insert(0, record);
@@ -214,7 +217,7 @@ impl App {
             self.start_waiting(ctx);
         }
         for job in self.compared.values_mut() {
-            job.poll();
+            job.poll_doing("Comparing the results with HEC-RAS");
         }
         let mut working = self
             .compared
@@ -521,17 +524,18 @@ impl App {
             }
         }
         let mut chosen = None;
+        let mut visible = Vec::new();
         egui::ScrollArea::vertical()
             .id_salt("plans")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                if let [(_, rows)] = groups.as_slice() {
-                    for &i in rows {
-                        self.plan_row(ui, i, &plans[i], &mut chosen);
-                    }
-                    return;
-                }
                 for (geometry, rows) in &groups {
+                    if groups.len() == 1 {
+                        for &i in rows {
+                            visible.push(self.plan_row(ui, i, &plans[i], &mut chosen));
+                        }
+                        continue;
+                    }
                     let id = ui.make_persistent_id(("geometry", geometry));
                     let name = match plans[rows[0]].geometry_title.as_str() {
                         "" if geometry.is_empty() => "No geometry",
@@ -546,9 +550,29 @@ impl App {
                     .show_header(ui, |ui| self.group_header(ui, name, geometry, &plans, rows))
                     .body_unindented(|ui| {
                         for &i in rows {
-                            self.plan_row(ui, i, &plans[i], &mut chosen);
+                            visible.push(self.plan_row(ui, i, &plans[i], &mut chosen));
                         }
                     });
+                }
+                // In list order, skipping folded groups. Leave keys in every other widget alone.
+                if let Some(at) = visible
+                    .iter()
+                    .position(|(_, row, tick)| row.has_focus() || tick.has_focus())
+                {
+                    let pressed =
+                        |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+                    let next = if pressed(egui::Key::ArrowDown) {
+                        (at + 1).min(visible.len() - 1)
+                    } else if pressed(egui::Key::ArrowUp) {
+                        at.saturating_sub(1)
+                    } else {
+                        return;
+                    };
+                    ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+                    let (i, row, _) = &visible[next];
+                    row.request_focus();
+                    row.scroll_to_me(None);
+                    chosen = Some(*i);
                 }
             });
         if let Some(i) = chosen {
@@ -588,24 +612,28 @@ impl App {
         }
     }
 
-    fn plan_row(&mut self, ui: &mut Ui, i: usize, p: &PlanRow, chosen: &mut Option<usize>) {
+    fn plan_row(
+        &mut self,
+        ui: &mut Ui,
+        i: usize,
+        p: &PlanRow,
+        chosen: &mut Option<usize>,
+    ) -> (usize, egui::Response, egui::Response) {
         let state = self.state(ui, p);
         let size = egui::vec2(ui.available_width(), ROW);
         let across = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(size, across, |ui| {
             let ready = self.can_tick(p);
             let mut on = ready && self.ticked.contains(&p.number);
-            let tick = ui.add_enabled(ready, egui::Checkbox::without_text(&mut on));
+            let tick = ui
+                .add_enabled(ready, egui::Checkbox::without_text(&mut on))
+                .on_hover_text("Space to tick or clear");
             tick.widget_info(|| {
                 let name = format!("Tick {}", p.title);
                 egui::WidgetInfo::selected(egui::Role::CheckBox, ready, on, name)
             });
-            if tick.changed() {
-                if on {
-                    self.ticked.insert(p.number.clone());
-                } else {
-                    self.ticked.remove(&p.number);
-                }
+            if tick.clicked() {
+                tick.request_focus();
             }
             let selected = i == self.selected;
             let title = if selected {
@@ -629,10 +657,28 @@ impl App {
                 .corner_radius(5.0)
                 .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
                 .min_size(egui::vec2(ui.available_width(), ROW));
-            if ui.add(row).on_hover_text(hint.trim_end()).clicked() {
+            hint.push_str("\nUp and Down to select, Space to tick or clear");
+            let row = ui.add(row).on_hover_text(hint);
+            // egui also counts Space as a click on the focused button.
+            let space = row.has_focus()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+            if row.clicked() && !space {
+                row.request_focus();
                 *chosen = Some(i);
             }
-        });
+            if ready && space {
+                on = !on;
+            }
+            if tick.changed() || ready && space {
+                if on {
+                    self.ticked.insert(p.number.clone());
+                } else {
+                    self.ticked.remove(&p.number);
+                }
+            }
+            (i, row, tick)
+        })
+        .inner
     }
 
     /// The button that runs the ticked plans, how they run, and how far they are.

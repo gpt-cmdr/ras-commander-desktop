@@ -88,7 +88,8 @@ impl App {
             let (plan, files, version) = key;
             let look = |v| {
                 let _turn = turns::LOOKS.turn(false, waiting)?;
-                engine.early_check(&plan, v).ok()
+                let wanted = || waiting.strong_count() > 0;
+                engine.early_check(&plan, v, &wanted).ok()
             };
             let mut found = Found::new();
             let first = look(version);

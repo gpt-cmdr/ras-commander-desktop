@@ -44,7 +44,7 @@ fn assess(req: &Request, about: &Description, solver: Solver) -> Assessment {
     let none = OptIn::default();
     let answer = req
         .engine
-        .assess_solver(&req.input, about, solver, None, &none);
+        .assess_solver(&req.input, about, solver, None, &none, &|| true);
     answer.unwrap()
 }
 
@@ -285,7 +285,10 @@ fn a_solver_no_permission_can_help_says_why() {
 #[test]
 fn a_refusal_names_the_permission_that_would_admit_the_plan() {
     let mut req = request("hint", "breach");
-    let a = req.engine.assess(&req.input, &req.choice).unwrap();
+    let a = req
+        .engine
+        .assess(&req.input, &req.choice, &|| true)
+        .unwrap();
     assert!(!a.supported);
     assert_eq!(a.blocking[0].key, "plan.breach");
     let need = a.opt_in.unwrap();
@@ -294,7 +297,10 @@ fn a_refusal_names_the_permission_that_would_admit_the_plan() {
     let refused = run(&req, &never, |_| {});
     assert_eq!(refused.status, Status::Refused);
     req.choice.opt_in.add(&need);
-    let a = req.engine.assess(&req.input, &req.choice).unwrap();
+    let a = req
+        .engine
+        .assess(&req.input, &req.choice, &|| true)
+        .unwrap();
     assert!(a.supported && a.opt_in.is_none());
     assert_eq!(a.omitted, ["no DSS file"]);
     let ran = run(&req, &never, |_| {});
@@ -321,13 +327,16 @@ fn an_engine_without_describe_still_works() {
 #[test]
 fn assessment_reads_refusals_and_a_missing_engine_is_an_error() {
     let req = request("assess", "refuse");
-    let a = req.engine.assess(&req.input, &req.choice).unwrap();
+    let a = req
+        .engine
+        .assess(&req.input, &req.choice, &|| true)
+        .unwrap();
     assert!(!a.supported);
     assert_eq!(a.blocking.len(), 1);
     assert!(a.cleared_too.is_empty());
     assert!(a.opt_in.is_none());
     let none = Engine::new("no-such-engine".into());
-    assert!(none.assess(&req.input, &req.choice).is_err());
+    assert!(none.assess(&req.input, &req.choice, &|| true).is_err());
     assert!(none.describe().is_err());
 }
 
@@ -392,6 +401,39 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
     assert!(!half_made() && made(&req.runs_dir, &plan).is_empty());
 }
 
+/// An engine that never answers, whatever it is asked.
+fn silent(req: &Request) -> Engine {
+    let hang = format!("hang{}", std::env::consts::EXE_SUFFIX);
+    let hang = req.input.with_file_name(hang);
+    std::fs::hard_link(fake(), &hang).unwrap();
+    Engine::new(hang)
+}
+
+#[test]
+fn an_engine_that_says_nothing_of_itself_is_given_up() {
+    let engine = silent(&request("silent", "ok"));
+    let start = Instant::now();
+    let error = engine.describe().unwrap_err();
+    assert_eq!(error, "the engine did not answer within 30 seconds");
+    assert!(start.elapsed() < Duration::from_secs(60));
+}
+
+#[test]
+fn a_look_that_nobody_waits_for_ends_its_engine() {
+    let req = request("unwanted", "ok");
+    let engine = silent(&req);
+    let start = Instant::now();
+    let wanted = || start.elapsed() < Duration::from_millis(200);
+    let early = engine.early_check(&req.input, None, &wanted);
+    assert_eq!(early.err().as_deref(), Some("nobody waits for this"));
+    let look = engine.assess(&req.input, &req.choice, &wanted);
+    assert_eq!(look.err().as_deref(), Some("nobody waits for this"));
+    assert!(start.elapsed() < Duration::from_secs(20));
+    // A program that still runs could not be deleted.
+    #[cfg(windows)]
+    std::fs::remove_file(&engine.exe).unwrap();
+}
+
 #[test]
 fn a_plan_that_is_not_prepared_is_looked_at_for_a_version() {
     let req = request("early", "ok");
@@ -400,7 +442,7 @@ fn a_plan_that_is_not_prepared_is_looked_at_for_a_version() {
     let plan = req.input.with_file_name("M.p04");
     let look = |text: &str, version| {
         std::fs::write(&plan, text).unwrap();
-        req.engine.early_check(&plan, version).unwrap()
+        req.engine.early_check(&plan, version, &|| true).unwrap()
     };
     assert_eq!(look("Plan Title=A\n", None), Early::default());
     let never = look("Fake=never runs\n", Some(Version::V70));
@@ -409,7 +451,7 @@ fn a_plan_that_is_not_prepared_is_looked_at_for_a_version() {
     let as_66 = |v| !look("Fake=not as 6.6\n", v).refusals.is_empty();
     assert!(as_66(Some(Version::V66)) && !as_66(Some(Version::V70)));
     let none = Engine::new("no-such-engine".into());
-    assert!(none.early_check(&plan, None).is_err());
+    assert!(none.early_check(&plan, None, &|| true).is_err());
 }
 
 #[test]

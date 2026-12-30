@@ -75,7 +75,7 @@ fn check_comparison_note(in_results: bool) {
     let mut app = App::new(Settings::default());
     app.engine = None;
     open(&mut app, &prj);
-    assert!(app.project.is_some(), "{:?}", app.error);
+    assert!(app.project.is_some(), "{:?}", app.error());
     app.compared
         .insert(output.clone(), Job::Ready(Ok(comparison.clone())));
     app.viewed = Some(Viewed {
@@ -85,7 +85,7 @@ fn check_comparison_note(in_results: bool) {
         comparison: Some(Job::Ready(Ok(comparison))),
     });
     app.below = Some(Tab::Results);
-    assert!(!app.runs.is_empty(), "no runs: {:?}", app.error);
+    assert!(!app.runs.is_empty(), "no runs: {:?}", app.error());
     assert!(matches!(
         app.verdict(&app.runs[0].output.clone().unwrap()),
         plans::Verdict::Matches(..)
@@ -156,7 +156,7 @@ fn the_map_and_the_results_say_whose_they_are() {
     open(&mut app, &prj);
     let mut h = harness(app);
     wait(&mut h, "map", |a| a.map_job.is_none());
-    h.state_mut().error = None;
+    h.state_mut().notices.clear();
     h.state_mut().below = Some(Tab::Runs);
     h.run_steps(3);
     assert_eq!(h.state().plan().unwrap().number, "p02");
@@ -193,11 +193,11 @@ fn the_map_and_the_results_say_whose_they_are() {
     h.run_steps(3);
     assert_eq!(h.state().map.shown, None);
     h.get_by_label("This plan could not be drawn: No layers.");
-    assert_eq!(h.state().error.as_deref(), Some("No layers."));
+    assert_eq!(h.state().error(), Some("No layers."));
     // That is about this plan only.
     choose(&mut h, 3);
     h.run_steps(3);
-    assert_eq!(h.state().error, None);
+    assert_eq!(h.state().error(), None);
     h.get_by_label("This plan has no HDF to draw yet.");
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }
@@ -310,7 +310,7 @@ fn a_run_of_an_earlier_input_is_not_the_answer_for_the_present_one() {
     open(&mut app, &prj);
     let mut h = harness(app);
     wait(&mut h, "map", |a| a.map_job.is_none());
-    h.state_mut().error = None;
+    h.state_mut().notices.clear();
     h.state_mut().below = Some(Tab::Runs);
     h.run_steps(3);
     let row = |h: &Harness<'static, App>, title: &str, word: &str| {
@@ -821,7 +821,7 @@ fn a_run_without_a_record_does_not_stop_the_others() {
         runs.any(|r| r.plan == plan && r.status == Status::Written)
     };
     assert!(ran("p01") && ran("p02") && ran("p03"));
-    let error = h.state().error.clone().unwrap();
+    let error = h.state().error().unwrap();
     assert!(error.contains("p01") && error.contains("record"), "{error}");
     h.state_mut().below = Some(Tab::Runs);
     h.run_steps(3);

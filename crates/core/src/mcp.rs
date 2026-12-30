@@ -243,11 +243,21 @@ impl Server {
     pub fn messages(&self) -> Vec<Message> {
         self.messages.try_iter().collect()
     }
+
+    /// Tells it to stop, without waiting for that.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether it has ended.
+    pub fn is_done(&self) -> bool {
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
+    }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }

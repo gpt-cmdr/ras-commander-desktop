@@ -89,7 +89,10 @@ impl App {
         };
         #[cfg(test)]
         if self.hold_maps {
-            self.map_job = Some((path, Job::Working(std::sync::mpsc::channel().1)));
+            // Held, not ended: its sender is kept, so it never answers and never closes.
+            let (send, receive) = std::sync::mpsc::channel();
+            std::mem::forget(send);
+            self.map_job = Some((path, Job::Working(receive)));
             return;
         }
         self.map_job = Some((path, Job::start(ctx, read)));
@@ -113,13 +116,6 @@ impl App {
             {
                 self.load_map(path.clone(), ctx);
             }
-            if self.map_job.is_some() {
-                ui.spinner();
-                ui.label("Reading layers…");
-            } else if let Some(name) = self.map.reading() {
-                ui.spinner();
-                ui.label(format!("Reading {name}…"));
-            }
             if !self.map.empty() && ui.button("Full extent").clicked() {
                 result = self.map.zoom_full();
             }
@@ -132,7 +128,7 @@ impl App {
             }
         });
         if let Err(e) = result {
-            self.error = Some(e);
+            self.report(Notice::Project, e);
         }
         for n in &self.map.notes {
             ui.colored_label(warn(ui), n);
@@ -262,11 +258,11 @@ impl App {
             if row.changed() {
                 result = self.map.set_streets(streets);
                 self.settings.no_street_map = !streets;
-                self.save_settings();
+                self.save_settings(ui.ctx());
             }
         }
         if let Err(e) = result {
-            self.error = Some(e);
+            self.report(Notice::Project, e);
         }
     }
 
@@ -301,9 +297,7 @@ impl App {
             if let Some(color) = row.color {
                 line_sample(ui, color);
             }
-            if self.map.is_reading(row) {
-                ui.spinner();
-            } else if let Some(why) = row.problem.as_ref().filter(|_| row.dead) {
+            if let Some(why) = row.problem.as_ref().filter(|_| row.dead) {
                 ui.add(egui::Label::new(RichText::new(why).small().weak()).truncate())
                     .on_hover_text(why);
             } else if on && self.map.too_small(i) {
