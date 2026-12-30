@@ -1,0 +1,207 @@
+{
+  "schema": 1,
+  "pull_request": 14,
+  "reviewed_commit": "447f0863510887907c51c04a8f1b16805e387a0e",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.1-terra"
+  },
+  "reviewers": [
+    {
+      "lane": "numbers and whole change",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "cargo test -p ras-gui-core: 44 and 17 passed",
+        "the new test with the reading of main: fails as described",
+        "21 pairs of made-up files, some of them damaged, through the inspect example",
+        "mesh.py makes all eight files again, byte for byte"
+      ],
+      "tried_to_break": [
+        "a 1D model that lost its cross sections: an error again",
+        "text and whole numbers in the place of the results: an error",
+        "a mixed model and one with only 1D: no row, number or error lost",
+        "any pair where the plan list says that results match and must not: none found"
+      ]
+    },
+    {
+      "lane": "words and first use",
+      "family": "meta",
+      "model": "muse-wonder-1.0",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "followed the sentence from its origin to each of the four places a person sees it; built nothing"
+      ],
+      "tried_to_break": [
+        "the sentence missing where the conclusion is drawn: it is under the differences and with the verdict",
+        "window tests that can't fail: both fail when the sentence or its place is gone"
+      ]
+    }
+  ],
+  "rounds": 2,
+  "findings": [
+    {
+      "lane": "numbers and whole change",
+      "severity": "minor",
+      "summary": "A model without 2D areas that lost its cross sections compares as nothing instead of failing",
+      "at": "crates/core/src/results.rs:128",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and whole change",
+      "severity": "minor",
+      "summary": "Shape and type of results that are left out are not looked at",
+      "at": "crates/core/src/results.rs:135",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and whole change",
+      "severity": "minor",
+      "summary": "Says 1 cross sections",
+      "at": "crates/core/src/results.rs:225",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and whole change",
+      "severity": "minor",
+      "summary": "Some orders and values have no test",
+      "at": "crates/core/src/results.rs:414",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "words and first use",
+      "severity": "major",
+      "summary": "The sentence reads as if the model had lost its cross sections",
+      "at": "crates/core/src/results.rs:225",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "words and first use",
+      "severity": "major",
+      "summary": "The comparison and its verdict don't say that something was left out",
+      "at": "crates/core/src/results.rs:320",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "words and first use",
+      "severity": "minor",
+      "summary": "Says 1 cross sections, also in the message about a number that doesn't fit",
+      "at": "crates/core/src/results.rs:225",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "words and first use",
+      "severity": "minor",
+      "summary": "The changelog entry doesn't say where they are left out, nor that damaged results are still errors",
+      "at": "changelog.d/14.md:1",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "words and first use",
+      "severity": "minor",
+      "summary": "Comments describe what the functions did before",
+      "at": "crates/core/src/results.rs:111",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and whole change",
+      "severity": "minor",
+      "summary": "A single value or a table of three dimensions is taken as nothing or two left out",
+      "at": "crates/core/src/results.rs:94",
+      "outcome": "later",
+      "why": "Changes no number and no verdict",
+      "issue": 21
+    },
+    {
+      "lane": "numbers and whole change",
+      "severity": "minor",
+      "summary": "The results panel says the sentence twice when the shown file has such cross sections",
+      "at": "crates/app/src/results_panel.rs:330",
+      "outcome": "later",
+      "why": "Changes no number and no verdict",
+      "issue": 21
+    },
+    {
+      "lane": "numbers and whole change",
+      "severity": "minor",
+      "summary": "The verdict Done, not compared has no note",
+      "at": "crates/app/src/plans.rs:391",
+      "outcome": "later",
+      "why": "Changes no number and no verdict",
+      "issue": 21
+    },
+    {
+      "lane": "numbers and whole change",
+      "severity": "minor",
+      "summary": "Two files with different numbers of them show only the larger one",
+      "at": "crates/core/src/results.rs:344",
+      "outcome": "later",
+      "why": "Changes no number and no verdict",
+      "issue": 21
+    },
+    {
+      "lane": "numbers and whole change",
+      "severity": "minor",
+      "summary": "The numbers in the text of the pull request are from round 1",
+      "at": "pull request text",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "words and first use",
+      "severity": "minor",
+      "summary": "The results panel says the sentence twice",
+      "at": "crates/app/src/results_panel.rs:331",
+      "outcome": "later",
+      "why": "Changes no number and no verdict",
+      "issue": 21
+    },
+    {
+      "lane": "words and first use",
+      "severity": "minor",
+      "summary": "The number for two files doesn't say whose it is",
+      "at": "crates/core/src/results.rs:349",
+      "outcome": "later",
+      "why": "Changes no number and no verdict",
+      "issue": 21
+    },
+    {
+      "lane": "words and first use",
+      "severity": "minor",
+      "summary": "The verdict Done, not compared has no note",
+      "at": "crates/app/src/plans.rs:383",
+      "outcome": "later",
+      "why": "Changes no number and no verdict",
+      "issue": 21
+    },
+    {
+      "lane": "words and first use",
+      "severity": "minor",
+      "summary": "1 maximum water surfaces, in the message about a number that doesn't fit",
+      "at": "crates/core/src/results.rs:148",
+      "outcome": "later",
+      "why": "Changes no number and no verdict",
+      "issue": 21
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/14.md",
+    "crates/app/src/lib.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/app/src/tests.rs",
+    "crates/core/src/results.rs",
+    "crates/core/tests/data/mesh-1d-missing.hdf",
+    "crates/core/tests/data/mesh-2d-no-xs.hdf",
+    "crates/core/tests/data/mesh-2d-placeholder.hdf",
+    "crates/core/tests/data/mesh-broken-xs.hdf",
+    "crates/core/tests/data/mesh-invalid-xs.hdf",
+    "crates/core/tests/data/mesh-mismatched-xs.hdf",
+    "crates/core/tests/data/mesh-one-xs.hdf",
+    "crates/core/tests/data/mesh.py"
+  ],
+  "not_checked": "Results of HEC-RAS 5.0.3 to 5.0.6, two different results of 5.0.7 on one mesh, and a 5.0.7 model with cross sections and 2D areas"
+}

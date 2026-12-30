@@ -326,8 +326,11 @@ impl App {
                     Some(Err(e)) => {
                         ui.colored_label(warn(ui), format!("Not compared: {e}"));
                     }
-                    Some(Ok(rows)) => {
-                        differences(ui, rows, unit);
+                    Some(Ok(comparison)) => {
+                        differences(ui, &comparison.rows, unit);
+                        for note in &comparison.notes {
+                            ui.label(note);
+                        }
                     }
                 }
                 ui.add_space(8.0);
