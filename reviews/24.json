@@ -1,0 +1,114 @@
+{
+  "schema": 1,
+  "pull_request": 24,
+  "reviewed_commit": "87d74a79fc0c505cee821daa6453648e3adf3468",
+  "builder": {
+    "family": "meta",
+    "model": "muse-wonder-1.0; small repairs by claude-opus-5-6 (anthropic)"
+  },
+  "reviewers": [
+    {
+      "lane": "saved choices and setup",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "cargo test -p ras-gui-core: 68 and 18 passed",
+        "the settings alone, as a program of their own: 17 passed",
+        "clippy and fmt"
+      ],
+      "tried_to_break": [
+        "four writers with 100 saves each and a reader: no half file in 2,005 reads",
+        "settings.json locked for a moment and for good, read only, a folder in its place, bytes that are no text",
+        "cmd.exe, notepad.exe, whoami.exe and Ras.exe chosen as Python",
+        "the filter of the file dialog, in the source of rfd"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "saved choices and setup",
+      "severity": "major",
+      "summary": "A program that is not Python counts as one, can hang the search and could start HEC-RAS",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "saved choices and setup",
+      "severity": "major",
+      "summary": "A file chooser that died blocks every chooser until the program starts again",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "saved choices and setup",
+      "severity": "major",
+      "summary": "A late answer of a chooser changes what the user has moved on from",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "saved choices and setup",
+      "severity": "major",
+      "summary": "Settings that cannot be read for a moment count as damaged and are overwritten",
+      "at": "crates/app/src/settings.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "saved choices and setup",
+      "severity": "minor",
+      "summary": "Look again and two choosers can be used while they must not; a look at a file for each picture; a test that cannot fail",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "saved choices and setup",
+      "severity": "minor",
+      "summary": "The message at the start names an environment variable",
+      "at": "crates/app/src/main.rs",
+      "outcome": "withdrawn",
+      "why": "It is the one thing that helps there. The reviewer called it usable."
+    },
+    {
+      "lane": "saved choices and setup",
+      "severity": "major",
+      "summary": "\"The Python you chose is not there\" stays after it is there again",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "saved choices and setup",
+      "severity": "major",
+      "summary": "The filter of the chooser hides every python.exe",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "saved choices and setup",
+      "severity": "minor",
+      "summary": "Choose… can be used while HEC-RAS works, and the answer is then refused",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "saved choices and setup",
+      "severity": "minor",
+      "summary": "Two windows that keep a damaged file at once; a chooser that died writes over another notice",
+      "at": "crates/app/src/settings.rs",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/24.md",
+    "crates/app/src/layer_panel.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/main.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/settings.rs",
+    "crates/app/src/tests.rs",
+    "crates/core/src/native.rs"
+  ],
+  "not_checked": "The file dialogs of Windows and the message box when no window can be made were not seen; a full disk while a damaged file is kept"
+}
