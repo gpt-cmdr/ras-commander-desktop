@@ -139,7 +139,7 @@ impl Extras {
             lost => fs::write(to.join(NOT_KEPT), lost),
         };
         self.keep_messages(to)?;
-        Ok(noted?)
+        noted
     }
 
     pub fn keep_messages(&self, to: &Path) -> Result<()> {
