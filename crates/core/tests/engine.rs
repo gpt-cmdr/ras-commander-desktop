@@ -249,7 +249,10 @@ fn a_run_that_omits_an_output_keeps_its_results() {
 #[test]
 fn an_output_only_this_plan_asks_for_is_told_apart() {
     let req = request("own-output", "restart");
-    let a = req.engine.assess(&req.input, &req.choice).unwrap();
+    let a = req
+        .engine
+        .assess(&req.input, &req.choice, &|| false)
+        .unwrap();
     let omitted: Vec<_> = a.omitted.iter().map(|o| (&*o.what, o.usual)).collect();
     assert_eq!(omitted, [("no DSS file", true), ("no restart file", false)]);
     let r = run(&req, &AtomicBool::new(false), |_| {});
