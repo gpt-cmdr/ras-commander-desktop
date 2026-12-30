@@ -93,6 +93,26 @@ impl App {
         }
     }
 
+    /// Whether a plan was edited since HEC-RAS computed it in this run.
+    fn edited_since(&self, run: &NativeRun) -> bool {
+        let plan = self.plan_named(&run.plan);
+        plan.is_some_and(|p| p.edited_ms > Some(run.read_ms))
+    }
+
+    /// The same for a results file, whoever computed it.
+    fn out_of_date(&self, file: &Path) -> Option<&'static str> {
+        let is = |p: &Option<PathBuf>| p.as_deref() == Some(file);
+        if let Some(run) = self.runs.iter().find(|r| is(&r.output)) {
+            return self.changed_since(run);
+        }
+        let project = self.project.as_ref()?;
+        if let Some(plan) = project.plans.iter().find(|p| is(&p.native_results)) {
+            return (plan.age_of_results() == Age::Edited).then_some(OLD_RESULTS);
+        }
+        let run = project.hec_ras_runs.iter().find(|r| is(&r.output))?;
+        self.edited_since(run).then_some(EDITED_SINCE)
+    }
+
     pub(super) fn view_results(&mut self, path: PathBuf, ctx: &egui::Context) {
         let native = self.references(&path).into_iter().next();
         let native = native.filter(|(name, _)| name == NATIVE);
@@ -187,17 +207,12 @@ impl App {
         let mut show = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for r in &self.runs {
-                while let Some(h) = hec_ras.next_if(|h| h.started_unix >= r.started_unix) {
+                while let Some(h) = hec_ras.next_if(|h| h.started_ms / 1000 >= r.started_unix) {
                     self.hec_ras_run(ui, h, &mut view, &mut show);
                 }
                 ui.group(|ui| {
                     ui.horizontal_wrapped(|ui| {
-                        let (color, word) = match r.status {
-                            Status::Written => (good(ui), "Completed"),
-                            Status::Refused => (warn(ui), "Refused"),
-                            Status::Failed => (bad(ui), "Failed"),
-                            Status::Cancelled => (warn(ui), "Cancelled"),
-                        };
+                        let (color, word) = status(ui, r.status);
                         ui.colored_label(color, word);
                         ui.strong(run_name(r));
                         ui.label(format!("{:.1} s in total", r.wall_seconds));
@@ -274,21 +289,19 @@ impl App {
     fn hec_ras_run(&self, ui: &mut Ui, r: &NativeRun, view: &mut Pick, show: &mut Pick) {
         ui.group(|ui| {
             ui.horizontal_wrapped(|ui| {
-                let (color, word) = match r.output {
-                    Some(_) => (good(ui), "Completed"),
-                    None => (bad(ui), "Failed"),
-                };
+                let (color, word) = status(ui, r.status());
                 ui.colored_label(color, word);
                 ui.strong(hec_ras_run_name(r));
                 if let Some(s) = r.seconds {
                     ui.label(format!("{s:.1} s in total"));
                 }
             });
-            let plan = self.plan_named(&r.plan);
-            if r.output.is_some() && plan.is_some_and(|p| p.edited_ms > Some(r.read_ms)) {
+            if r.output.is_some() && self.edited_since(r) {
                 ui.colored_label(warn(ui), EDITED_SINCE);
             }
-            if let Some(why) = &r.error {
+            if r.status() != Status::Cancelled
+                && let Some(why) = r.why()
+            {
                 ui.label(why);
             }
             if let Some(messages) = &r.messages {
@@ -328,12 +341,8 @@ impl App {
             self.file_label(ui, &v.path);
         });
         egui::ScrollArea::both().id_salt("results").show(ui, |ui| {
-            let run = self
-                .runs
-                .iter()
-                .find(|r| r.output.as_ref() == Some(&v.path));
-            if let Some(changed) = run.and_then(|r| self.changed_since(r)) {
-                ui.colored_label(warn(ui), changed);
+            if let Some(why) = self.out_of_date(&v.path) {
+                ui.colored_label(warn(ui), why);
             }
             if !references.is_empty() {
                 let name = v.reference.as_ref().map_or("nothing", |(n, _)| n.as_str());
@@ -352,11 +361,14 @@ impl App {
                         });
                 });
             }
-            let native = self.plan().filter(|p| p.age_of_results() == Age::Edited);
-            let native = native.and_then(|p| p.native_results.as_ref());
-            let against = v.reference.as_ref().map(|(_, file)| file);
-            if native.is_some_and(|n| *n == v.path || Some(n) == against) {
-                ui.colored_label(warn(ui), OLD_RESULTS);
+            if let Some((name, file)) = &v.reference
+                && let Some(why) = self.out_of_date(file)
+            {
+                let why = match why {
+                    OLD_RESULTS => why.to_owned(),
+                    _ => format!("{name}: {why}"),
+                };
+                ui.colored_label(warn(ui), why);
             }
             if let Some(job) = &v.comparison {
                 match job.ready() {
@@ -442,6 +454,15 @@ fn results_buttons(
         }
         path_label(ui, out);
     });
+}
+
+fn status(ui: &Ui, status: Status) -> (Color32, &'static str) {
+    match status {
+        Status::Written => (good(ui), "Completed"),
+        Status::Refused => (warn(ui), "Refused"),
+        Status::Failed => (bad(ui), "Failed"),
+        Status::Cancelled => (warn(ui), "Cancelled"),
+    }
 }
 
 fn hec_ras_run_name(r: &NativeRun) -> String {

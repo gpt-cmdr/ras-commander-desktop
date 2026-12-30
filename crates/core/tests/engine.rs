@@ -4,7 +4,7 @@ use ras_gui_core::engine::{
     Assessment, Choice, Description, Early, Engine, Event, OptIn, Record, Request, Running, Solver,
     Status, Version, history, run,
 };
-use ras_gui_core::native::{HecRas, Order, Release, Said, Task, Work, made};
+use ras_gui_core::native::{HecRas, NativeRun, Order, Release, Said, Task, Work, made};
 use ras_gui_core::project::{Companions, Project};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -461,12 +461,13 @@ fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
     let plans: Vec<&str> = runs.iter().map(|r| r.plan.as_str()).collect();
     assert_eq!(plans, ["p03", "p04", "p05"]);
     for r in &runs {
-        assert!(r.hec_ras == "6.6" && r.seconds.is_some() && r.read_ms / 1000 <= r.started_unix);
+        assert!(r.hec_ras == "6.6" && r.seconds.is_some() && r.read_ms <= r.started_ms);
         assert_eq!(r.output.is_some(), r.plan != "p05");
         assert_eq!(r.messages.is_some(), r.output.is_some());
     }
-    assert!(runs[2].error.as_ref().unwrap().contains("No boundary at A"));
-    assert_eq!(runs[0].error, None);
+    assert!(runs[2].why().unwrap().contains("No boundary at A"));
+    assert_eq!((runs[0].why(), runs[0].status()), (None, Status::Written));
+    assert_eq!(runs[2].status(), Status::Failed);
     // Results from before the list was kept are in it too. Prepared files are no run.
     std::fs::remove_file(runs[0].folder.join("run.json")).unwrap();
     let prepared = runs[0].folder.with_file_name("M.p03-5");
@@ -477,8 +478,85 @@ fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
     let old = again.iter().find(|r| r.plan == "p03").unwrap();
     assert_eq!((old.hec_ras.as_str(), old.seconds), ("", None));
     assert_eq!(old.output, runs[0].output);
+    // Half a record of the failed one, and results that somebody took away.
+    std::fs::write(runs[2].folder.join("run.json"), "{").unwrap();
+    std::fs::remove_file(runs[1].output.as_ref().unwrap()).unwrap();
+    let again = Project::open(&folder.join("M.prj")).unwrap().hec_ras_runs;
+    let of = |plan: &str| again.iter().find(|r| r.plan == plan).unwrap();
+    assert_eq!(of("p05").status(), Status::Failed);
+    assert!(of("p05").why().unwrap().contains("can't be read"));
+    assert_eq!(of("p04").status(), Status::Written);
+    assert!(of("p04").why().unwrap().contains("not there any more"));
+    // Another project in the same folder has the same place for its runs, and none of these.
+    write("N.prj", "Proj Title=N\nPlan File=p03\n");
+    write("N.p03", "Plan Title=03\nGeom File=g02\nFlow File=u01\n");
+    let other = Project::open(&folder.join("N.prj")).unwrap();
+    assert_eq!(other.hec_ras_runs, []);
 
     let old = std::fs::read_to_string(shared.join("Results.dss")).unwrap();
     assert_eq!(old, "last year\n");
     assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 1);
+}
+
+/// Has the stand-in for HEC-RAS compute one plan. It is stopped once it said it is at it, if asked to.
+fn computed(name: &str, plan: &str, stop: bool) -> (Result<(), String>, Vec<NativeRun>) {
+    let folder = std::env::temp_dir().join(format!("ras-gui-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let folder = folder.join("Model");
+    std::fs::create_dir_all(&folder).unwrap();
+    let project = folder.join("M.prj");
+    let text = format!("Proj Title=T\nGeom File=g02\nPlan File={plan}\n");
+    std::fs::write(&project, text).unwrap();
+    std::fs::write(folder.join("M.g02"), "Geom Title=G\n").unwrap();
+    let plan = folder.join(format!("M.{plan}"));
+    std::fs::write(&plan, "Plan Title=P\nGeom File=g02\nFlow File=u01\n").unwrap();
+    let release = Release {
+        name: "6.6".into(),
+        exe: fake(),
+    };
+    let order = Order {
+        project: project.clone(),
+        runs_dir: folder.join("fast-unsteady-runs"),
+        plans: vec![plan],
+        task: Task::Compute,
+        hec_ras: Ok(HecRas {
+            release,
+            python: fake(),
+        }),
+        precompute: None,
+    };
+    let mut work = Work::start(order, || ());
+    let start = Instant::now();
+    let end = loop {
+        if let Some(end) = work.finished() {
+            break end;
+        }
+        let at_it = |n: &Said| matches!(n, Said::Doing(what) if what.contains("computing"));
+        if stop && work.news().iter().any(at_it) {
+            work.cancel();
+        }
+        assert!(start.elapsed() < Duration::from_secs(40), "it did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let runs = Project::open(&project).unwrap().hec_ras_runs;
+    std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    (end, runs)
+}
+
+#[test]
+fn a_run_of_hec_ras_that_was_stopped_or_broke_down_stays_in_the_list() {
+    let (end, runs) = computed("stopped", "p06", true);
+    assert_eq!(end, Ok(()));
+    let [run] = &runs[..] else { panic!("{runs:?}") };
+    assert_eq!(
+        (run.plan.as_str(), run.status()),
+        ("p06", Status::Cancelled)
+    );
+    assert!(run.name().starts_with("p06-2") && run.name().ends_with('Z'));
+
+    let (end, runs) = computed("broke-down", "p09", false);
+    assert!(end.unwrap_err().contains("out of memory"));
+    let [run] = &runs[..] else { panic!("{runs:?}") };
+    assert_eq!(run.status(), Status::Failed);
+    assert!(run.why().unwrap().contains("out of memory"), "{run:?}");
 }

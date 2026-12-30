@@ -20,18 +20,19 @@ another one.
    to look: the plan can still be refused once it is prepared.
 2. `select_plan` to look at another plan, then `project_state` again.
 3. `start_run` asks the person for approval. It returns at once. Follow `run_status` every few seconds:
-   `awaiting_approval`, `declined`, `running`, then `finished`. While `running`, `runs` lists every plan
-   that is running; the person may have started others. Do not ask again after `declined`. An answer that
-   starts with "not now" is no refusal: the plan is being run, or HEC-RAS is working on it. Ask again when
-   that has ended.
+   `awaiting_approval`, `declined`, `running`, then `finished`. While plans run, `runs` lists each of
+   them, also with `awaiting_approval`; the person may have started others. You can ask while others run;
+   `declined` is true then when the answer was no. Do not ask again after a no. An answer that starts with
+   "not now" is no refusal: the plan is being run, or HEC-RAS is working on it. Ask again when that has
+   ended.
 4. `run_status` of a finished run gives the results HDF path. Read numbers from that file with code
    (RAS Commander, h5py), not from the map picture.
 5. `view_map` shows the run in the window and returns a picture.
 
-What HEC-RAS itself computed here is under `hec_ras_runs`, newest first, with the HEC-RAS version and, when
-it failed, the reason. `run_status` and `view_map` take these names too. You cannot start HEC-RAS; the
-person can, in the window. A plan that HEC-RAS computes again keeps its earlier results, so check the time
-of the results you compare with.
+What HEC-RAS itself computed here is under `hec_ras_runs`, with the HEC-RAS version. `runs` and
+`hec_ras_runs` name the newest 20 each, newest first. `run_status` and `view_map` take these names too;
+`run_status` says why one failed. You cannot start HEC-RAS; the person can, in the window. A plan that
+HEC-RAS computes again keeps its earlier results, so check the time of the results you compare with.
 
 Choosing a solver: `mkl` and `faer` run 1D and 2D plans. `amg`, `gpu-amg` and `gpu-amg-vram` are
 experimental and run 2D diffusion-wave plans; the last two need an NVIDIA GPU and the CUDA plugin.

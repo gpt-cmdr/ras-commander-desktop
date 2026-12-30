@@ -451,7 +451,7 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
     let copy = Temporary::new(beside, &format!(".hec-ras-copy-of-{stem}"))?;
     let read_ms = now_ms();
     let written = copy_project(order, folder, &copy.0, cancel, say)?;
-    let extras = Extras::new(&copy.0, written);
+    let mut extras = Extras::new(&copy.0, written);
 
     let script = Temporary::new(&std::env::temp_dir(), "ras-gui-native")?;
     let run_py = script.0.join("run.py");
@@ -475,7 +475,11 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
         .spawn()
         .map_err(|e| format!("could not start {}: {e}", python.display()))?;
     let from = (release.name.as_str(), read_ms);
-    follow(child, &left, extras, order, from, cancel, say)
+    let end = follow(child, &left, &mut extras, order, from, cancel, say);
+    if let (Err(why), Some(run)) = (&end, &extras.run) {
+        run.failed(&order.runs_dir, why);
+    }
+    end
 }
 
 /// Has the Rust pre-compute program make the plan's files, and says why it did not. Being stopped is
@@ -552,7 +556,7 @@ fn new_name(runs_dir: &Path, plan: &Path) -> PathBuf {
 fn follow(
     mut child: Child,
     plans: &[&PathBuf],
-    mut extras: Extras,
+    extras: &mut Extras,
     order: &Order,
     (release, read_ms): (&str, u64),
     cancel: &AtomicBool,
@@ -612,19 +616,17 @@ fn follow(
                 (None, Some(plan)) => {
                     let copy = extras.copy.clone();
                     let last = ended == plans.len();
-                    keep(&copy, plan, order, Some((&mut extras, last)))
+                    keep(&copy, plan, order, Some((extras, last)))
                 }
                 (_, None) => Ok(None),
             };
             if let Err(why) = &kept {
                 extras.skip();
-                if let (Some(run), Some(plan)) = (&extras.run, plan) {
-                    let folder = new_name(&order.runs_dir, plan);
-                    if std::fs::create_dir(&folder).is_ok() {
-                        run.note(&folder, Some(why));
-                    }
+                if let Some(run) = &extras.run {
+                    run.failed(&order.runs_dir, why);
                 }
             }
+            extras.run = None;
             // The script waits for this with the next plan, which can write into the same files.
             if let Some(script) = &mut go_on {
                 let _ = script.write_all(b"\n");

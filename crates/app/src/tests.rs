@@ -1814,6 +1814,23 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     h.get(faer).click();
     h.run_steps(2);
     assert!(!h.state().hec_ras && h.state().solver == Solver::Faer);
+
+    // Two earlier ones side by side say that the plan is not what they computed any more.
+    let second = plan.native_results.clone().unwrap();
+    h.state_mut().run_in_hec_ras(&[3], &ctx);
+    wait(&mut h, "HEC-RAS a third time", |a| !a.make.working());
+    let text = std::fs::read_to_string(dir.join("M.p04")).unwrap();
+    std::fs::write(dir.join("M.p04"), text + "Description=edited\n").unwrap();
+    press(&mut h, "Reload");
+    wait(&mut h, "reload", |a| a.opening.is_none());
+    let reference = h.state().what_is(&second).unwrap().1;
+    h.state_mut()
+        .view_against(before.unwrap(), Some((reference.clone(), second)), &ctx);
+    h.run_steps(3);
+    let old = "The plan was edited after this run.";
+    assert_eq!(h.query_all_by_label_contains(old).count(), 2);
+    h.get_by_label_contains(&format!("{reference}: {old}"));
+    picture(&mut h, "two old HEC-RAS runs");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
