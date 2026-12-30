@@ -1,9 +1,9 @@
-//! `ras-commander-fast-gui [project.prj]`
+//! `ras-commander-desktop [project.prj]`
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use eframe::egui;
 use eframe::egui_wgpu::{WgpuSetup, wgpu::Backends};
-use ras_commander_fast_gui::App;
+use ras_commander_desktop::App;
 
 struct Window(App);
 
@@ -21,7 +21,7 @@ fn main() -> eframe::Result {
     let project = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("RAS Commander Fast GUI")
+            .with_title("RAS Commander Desktop")
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
@@ -34,11 +34,11 @@ fn main() -> eframe::Result {
     {
         setup.instance_descriptor.backends = Backends::DX12 | Backends::GL;
     }
-    eframe::run_native(
-        "ras-commander-fast-gui",
+    let started = eframe::run_native(
+        "ras-commander-desktop",
         options,
         Box::new(move |cc| {
-            let mut app = App::new(ras_commander_fast_gui::settings::load());
+            let mut app = App::new(ras_commander_desktop::settings::load());
             if let Some(p) = project {
                 // Dropped on the program's icon, a folder arrives here too.
                 if p.is_dir() {
@@ -49,5 +49,15 @@ fn main() -> eframe::Result {
             }
             Ok(Box::new(Window(app)))
         }),
-    )
+    );
+    if let Err(e) = &started {
+        // There is no window and no console to say this in, so Windows shows it.
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("RAS Commander Desktop")
+            .set_description(ras_commander_desktop::startup_message(&e.to_string()))
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+    }
+    started
 }

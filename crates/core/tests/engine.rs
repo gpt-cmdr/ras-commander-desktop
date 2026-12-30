@@ -4,8 +4,8 @@ use ras_gui_core::engine::{
     Assessment, Choice, Description, Early, Engine, Event, OptIn, Record, Request, Running, Solver,
     Status, Version, history, run,
 };
-use ras_gui_core::native::{Order, Task, Work, made};
-use ras_gui_core::project::Companions;
+use ras_gui_core::native::{HecRas, Order, Release, Said, Task, Work, made};
+use ras_gui_core::project::{Companions, Project};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::channel;
@@ -378,4 +378,137 @@ fn only_a_run_is_told_to_follow_hec_ras() {
     let r = go(&req);
     assert!(r.follows_ras());
     assert_eq!((r.steps_redone(), r.steps_not_converged()), (0, 3));
+}
+
+/// The plans name a DSS file outside the project for their output, and each goes on with it. The one
+/// between fails after it wrote, and what it leaves is not given to the next.
+#[test]
+fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
+    let req = request("extras", "ok");
+    let beside = req.input.parent().unwrap().to_owned();
+    let folder = beside.join("model");
+    let shared = beside.join("Shared");
+    for dir in [&folder, &shared] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::fs::write(shared.join("Results.dss"), "last year\n").unwrap();
+    let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+    write(
+        "M.prj",
+        "Proj Title=T\nGeom File=g02\nPlan File=p03\nPlan File=p05\nPlan File=p04\n",
+    );
+    write("M.g02", "Geom Title=G\n");
+    write("M.dss", "not touched");
+    let plans = ["03", "05", "04"].map(|n| {
+        let name = format!("M.p{n}");
+        let dss = "DSS File=..\\Shared\\Results.dss";
+        write(
+            &name,
+            &format!("Plan Title={n}\nGeom File=g02\nFlow File=u01\n{dss}\n"),
+        );
+        folder.join(name)
+    });
+    let runs_dir = folder.join("fast-unsteady-runs");
+    let mut work = Work::start(
+        Order {
+            project: folder.join("M.prj"),
+            runs_dir: runs_dir.clone(),
+            plans: plans.to_vec(),
+            task: Task::Compute,
+            hec_ras: Ok(HecRas {
+                release: Release {
+                    name: "6.6".into(),
+                    exe: fake(),
+                },
+                python: fake(),
+            }),
+            precompute: None,
+        },
+        || (),
+    );
+    let start = Instant::now();
+    let end = loop {
+        if let Some(end) = work.finished() {
+            break end;
+        }
+        assert!(start.elapsed() < Duration::from_secs(40), "it did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let news = work.news();
+    let ended = news.iter().filter(|n| matches!(n, Said::Ended(_, None)));
+    assert_eq!((end, ended.count()), (Ok(()), 2), "{news:?}");
+    let project = Project::open(&folder.join("M.prj")).unwrap();
+    for (plan, row, (n, text)) in [
+        (&plans[0], &project.plans[0], ("03", "plan 03\n")),
+        (
+            &plans[2],
+            &project.plans[2],
+            ("04", "plan 03\nplan 05\nplan 04\n"),
+        ),
+    ] {
+        let kept = &made(&runs_dir, plan)[0];
+        let files = ["Results.dss".into(), format!("M.p{n}.02JAN2000 0000.rst")];
+        let mut files = files.map(|f| kept.with_file_name(f));
+        assert_eq!(std::fs::read_to_string(&files[0]).unwrap(), text);
+        files.sort();
+        assert_eq!(row.also_written, files);
+        let said = format!("RAS: Warning in p{n}");
+        assert_eq!(row.messages.as_deref(), Some(said.as_str()));
+    }
+    let old = std::fs::read_to_string(shared.join("Results.dss")).unwrap();
+    assert_eq!(old, "last year\n");
+    assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 1);
+}
+
+/// Has the stand-in for HEC-RAS compute one plan, and returns the end and the news.
+fn computed(name: &str, plan: &str) -> (Result<(), String>, Vec<Said>) {
+    let folder = std::env::temp_dir().join(format!("ras-gui-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let folder = folder.join("Model");
+    std::fs::create_dir_all(&folder).unwrap();
+    let project = folder.join("M.prj");
+    let text = format!("Proj Title=T\nGeom File=g02\nPlan File={plan}\n");
+    std::fs::write(&project, text).unwrap();
+    std::fs::write(folder.join("M.g02"), "Geom Title=G\n").unwrap();
+    let plan = folder.join(format!("M.{plan}"));
+    std::fs::write(&plan, "Plan Title=P\nGeom File=g02\nFlow File=u01\n").unwrap();
+    let release = Release {
+        name: "6.6".into(),
+        exe: fake(),
+    };
+    let order = Order {
+        project,
+        runs_dir: folder.join("fast-unsteady-runs"),
+        plans: vec![plan],
+        task: Task::Compute,
+        hec_ras: Ok(HecRas {
+            release,
+            python: fake(),
+        }),
+        precompute: None,
+    };
+    let mut work = Work::start(order, || ());
+    let start = Instant::now();
+    let end = loop {
+        if let Some(end) = work.finished() {
+            break end;
+        }
+        assert!(start.elapsed() < Duration::from_secs(40), "it did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    (end, work.news())
+}
+
+#[test]
+fn what_hec_ras_asks_is_said_at_once_and_with_the_failure() {
+    let (end, news) = computed("asks", "p08");
+    assert_eq!(end, Ok(()));
+    let asks = |n: &Said| matches!(n, Said::Doing(w) if w.contains("answer: RAS: Which one?"));
+    assert!(news.iter().any(asks), "{news:?}");
+    let Some(Said::Ended(_, Some(why))) = news.last() else {
+        panic!("{news:?}")
+    };
+    assert!(why.contains("No plan HDF"), "{why}");
+    assert!(why.contains("It showed: RAS: Warning in p08"), "{why}");
 }

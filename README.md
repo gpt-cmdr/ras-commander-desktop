@@ -1,8 +1,9 @@
-# ras-commander-fast-gui
+# RAS Commander Desktop
 
-A desktop companion to
-[ras-commander-fast-unsteady](https://github.com/gpt-cmdr/ras-commander-fast-unsteady): open a
-HEC-RAS project, inspect its plans, run them with the Rust engine, and look at the results on a map.
+By [CLB Engineering](https://clbengineering.com/). Open a HEC-RAS project, inspect its plans, run them
+with HEC-RAS or the [ras-commander-fast-unsteady](https://github.com/gpt-cmdr/ras-commander-fast-unsteady)
+Rust engine, and look at the results on a map. Until December 2026 this was RAS Commander Fast GUI; its
+settings and earlier runs are taken over, and [agent connections](#agents) are set up once more.
 
 > **Experimental. Not for regulatory use.** The engine is not HEC-RAS and is not produced, reviewed
 > or endorsed by the U.S. Army Corps of Engineers Hydrologic Engineering Center. Validate each model
@@ -87,7 +88,12 @@ the program starts. It has five tools: `project_state`, `select_plan`, `start_ru
 - The window shows that access is on. Each call is written to `agent-log.jsonl` in the settings folder.
 - No tool opens another project, changes a file or runs code.
 
-[The skill](skills/ras-commander-fast-gui/SKILL.md) tells an agent how to use them.
+[The skill](skills/ras-commander-desktop/SKILL.md) tells an agent how to use them.
+
+**If you used it as RAS Commander Fast GUI:** the program is now `ras-commander-desktop.exe`, so change
+shortcuts and scripts that start it. In Claude Code, remove the old connection with
+`claude mcp remove ras-commander-fast-gui` and add the new one with **Copy Claude Code command**. An agent
+that has a copy of the skill needs the one from `skills/ras-commander-desktop`. The tools are the same.
 
 HEC-RAS files are never changed. Each run gets a new folder,
 `<project>/fast-unsteady-runs/<plan>-<UTC time>/`, with the results HDF, `run.json` (the request and
@@ -103,13 +109,15 @@ under `prepared`. The project's own file is not touched.
 When `fast-precompute` is beside this program, **Create them** tries it first. It needs neither HEC-RAS
 nor Python, and takes only the plans it is qualified for. Other plans, and running plans in HEC-RAS, need
 Windows, HEC-RAS and Python with [RAS Commander](https://github.com/gpt-cmdr/ras-commander)
-(`pip install ras-commander`; set `RAS_COMMANDER_PYTHON` when `python` is not the one that has it).
+(`pip install "ras-commander[compute]"`; set `RAS_COMMANDER_PYTHON` when `python` is not the one that has it).
 HEC-RAS works on a temporary copy beside the project's folder, so that relative paths still hold; the
 copy leaves out earlier results and is removed at the end. What either makes is kept in
 `fast-unsteady-runs/hec-ras/`.
 
-HEC-RAS can stop at a message box of its own, for example about an old option in a plan. It waits for an
-answer there.
+Nobody sees the windows of HEC-RAS while it works, so the program looks after them. It answers message
+boxes and shows under the results what they said. When HEC-RAS finds errors in the model's data and only
+waits, it is ended, and the plan fails with those errors. When nothing has moved for 20 minutes, or a box
+can't be answered, the window says so; whether to stop it is up to you.
 
 ## Limits
 
@@ -141,7 +149,7 @@ answer there.
 Rust 1.95 or later and a C compiler. The first build compiles RustGIS and is long.
 
 ```sh
-cargo run --release -p ras-commander-fast-gui -- path/to/Project.prj
+cargo run --release -p ras-commander-desktop -- path/to/Project.prj
 ```
 
 A project can also be opened by dropping its folder or its `.prj` file on the window. The program
@@ -168,6 +176,9 @@ cargo test
 
 Five window tests need HEC-RAS files and an engine, and are ignored by default; `crates/app/src/tests.rs` says how to
 run them.
+
+Agents and people who change the code start with [AGENTS.md](AGENTS.md) and
+[how a change gets in](docs/development.md).
 
 ## Design notes
 

@@ -6,7 +6,7 @@
 //! `RAS_GUI_TEST_MKL` and `RAS_GUI_TEST_GPU_PLUGIN` when the engine needs them. They write only
 //! under those projects' `fast-unsteady-runs`:
 //!
-//! `cargo test -p ras-commander-fast-gui -- --ignored`
+//! `cargo test -p ras-commander-desktop -- --ignored`
 
 use super::*;
 use egui_kittest::Harness;
@@ -219,12 +219,273 @@ fn without_a_project_the_window_offers_to_open_one() {
     picture(&mut h, "error");
     press(&mut h, "Dismiss");
     assert!(h.state().error.is_none());
-    // The engine's files are only the user's concern when one is missing.
+    // The engine's files can be looked at, here with none found.
     h.state_mut().engine = None;
     h.run_steps(2);
     press(&mut h, "Engine files…");
     h.run_steps(5);
     picture(&mut h, "engine");
+}
+
+#[test]
+fn engine_files_can_be_opened_with_a_working_engine() {
+    let _window = one_window();
+    let mut app = App::new(Settings::default());
+    app.engine = Some(ras_gui_core::engine::Engine::new(PathBuf::from(
+        "engine.exe",
+    )));
+    let mut h = harness(app);
+    h.run_steps(4);
+    press(&mut h, "Engine files…");
+    h.run_steps(4);
+    h.get_by_label("Engine");
+}
+
+#[test]
+fn the_engine_files_window_names_a_python_and_looking_again() {
+    let _window = one_window();
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    let mut h = harness(app);
+    h.run_steps(4);
+    press(&mut h, "Engine files…");
+    h.run_steps(4);
+    h.get_by_label("Python");
+    h.get_by_label("Look again");
+}
+
+#[test]
+fn looking_again_searches_even_when_nothing_is_missing() {
+    let mut app = App::new(Settings::default());
+    app.make.tools = Some(Job::Ready(Tools {
+        releases: vec![Release {
+            name: "6.6".into(),
+            exe: PathBuf::new(),
+        }],
+        python: Some(PathBuf::from("python.exe")),
+        ..Tools::default()
+    }));
+    assert!(app.make.tools.as_ref().and_then(Job::ready).is_some());
+    app.make.look_again();
+    assert!(app.make.tools.is_none(), "the search starts again");
+}
+
+#[test]
+fn damaged_settings_are_shown_in_the_window() {
+    let _window = one_window();
+    let notice = "The choices saved at some place could not be read.".to_owned();
+    let settings = Settings {
+        notice: Some(notice.clone()),
+        ..Settings::default()
+    };
+    let mut h = harness(App::new(settings));
+    h.run_steps(4);
+    h.get_by_label(&notice);
+    press(&mut h, "Dismiss");
+    assert!(h.state().settings_notice.is_none());
+}
+
+#[test]
+fn look_again_in_the_window_searches_again() {
+    let _window = one_window();
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    app.make.tools = Some(Job::Ready(Tools {
+        precompute: Some(PathBuf::from("old-marker.exe")),
+        ..Tools::default()
+    }));
+    let mut h = harness(app);
+    h.run_steps(4);
+    press(&mut h, "Engine files…");
+    h.run_steps(4);
+    press(&mut h, "Look again");
+    h.run_steps(4);
+    let ready = h
+        .state()
+        .make
+        .tools
+        .as_ref()
+        .and_then(Job::ready)
+        .map(|t| t.precompute.clone());
+    assert_ne!(
+        ready,
+        Some(Some(PathBuf::from("old-marker.exe"))),
+        "the old search is not kept"
+    );
+}
+
+#[test]
+fn a_bad_chosen_python_is_said_in_the_engine_files_window() {
+    let _window = one_window();
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    app.settings.python = Some(PathBuf::from("chosen-python.exe"));
+    app.make.tools = Some(Job::Ready(Tools {
+        python: Some(PathBuf::from("found-python.exe")),
+        chosen_python_problem: Some(
+            "The Python you chose has no RAS Commander, so the one found automatically is \
+             being used."
+                .into(),
+        ),
+        ..Tools::default()
+    }));
+    let mut h = harness(app);
+    h.run_steps(4);
+    press(&mut h, "Engine files…");
+    h.run_steps(4);
+    h.get_by_label("Python");
+    h.get_by_label(
+        "The Python you chose has no RAS Commander, so the one found automatically is \
+         being used.",
+    );
+}
+
+#[test]
+fn the_window_is_drawn_while_a_chooser_is_open() {
+    use egui_kittest::kittest::NodeT as _;
+    let _window = one_window();
+    let mut app = App::new(Settings::default());
+    let (_keep, rx) = std::sync::mpsc::channel();
+    app.pick = Some((Pick::Engine, Job::Working(rx)));
+    let mut h = harness(app);
+    h.run_steps(6);
+    h.get_by_label("Open a HEC-RAS project");
+    assert!(matches!(
+        h.state().pick,
+        Some((Pick::Engine, Job::Working(_)))
+    ));
+    // Opening another one is not offered while this one is open.
+    let choose = h.get_all_by_label("Choose a .prj file…").next().unwrap();
+    assert!(choose.accesskit_node().is_disabled(), "a second chooser");
+}
+
+#[test]
+fn a_chooser_that_died_is_freed_and_said() {
+    let mut app = App::new(Settings::default());
+    let ctx = egui::Context::default();
+    // The sender is gone at once: the worker died without answering.
+    app.pick = Some((Pick::Engine, Job::Working(std::sync::mpsc::channel().1)));
+    app.poll(&ctx);
+    assert!(app.pick.is_none());
+    let notice = app.error.clone().expect("a word about it");
+    assert!(
+        notice.contains("file window could not be opened"),
+        "{notice}"
+    );
+    app.projection = Some(Job::Working(std::sync::mpsc::channel().1));
+    app.poll(&ctx);
+    assert!(app.projection.is_none());
+}
+
+#[test]
+fn opening_another_project_drops_an_open_project_choice() {
+    let mut app = App::new(Settings::default());
+    let ctx = egui::Context::default();
+    let (_keep, rx) = std::sync::mpsc::channel();
+    app.pick = Some((Pick::Project, Job::Working(rx)));
+    app.open_project(Path::new("other.prj"), &ctx);
+    assert!(app.pick.is_none());
+}
+
+#[test]
+fn an_engine_answer_after_the_window_closed_changes_nothing() {
+    let mut app = App::new(Settings::default());
+    let ctx = egui::Context::default();
+    assert!(!app.engine_files);
+    app.pick = Some((Pick::Engine, Job::Ready(Some(PathBuf::from("late.exe")))));
+    app.poll(&ctx);
+    assert_eq!(app.settings.engine, None);
+}
+
+#[test]
+fn a_second_chooser_cannot_open_and_a_late_answer_changes_nothing_while_busy() {
+    let mut app = App::new(Settings::default());
+    let ctx = egui::Context::default();
+    let (_keep, rx) = std::sync::mpsc::channel();
+    app.pick = Some((Pick::Engine, Job::Working(rx)));
+    app.start_pick(Pick::Python, &ctx);
+    assert!(matches!(app.pick, Some((Pick::Engine, _))));
+    // While another project is being opened, a finished pick changes nothing.
+    app.opening = Some((
+        PathBuf::from("other.prj"),
+        Job::Working(std::sync::mpsc::channel().1),
+    ));
+    app.engine_files = true;
+    app.pick = Some((Pick::Engine, Job::Ready(Some(PathBuf::from("late.exe")))));
+    app.poll(&ctx);
+    assert_eq!(app.settings.engine, None);
+    assert!(app.pick.is_none());
+    // And the user is told that it was not taken.
+    let error = app.error.clone().expect("told");
+    assert!(error.contains("not taken"), "{error}");
+    app.error = None;
+    app.engine_files = true;
+    // Idle again, the same answer is taken.
+    app.opening = None;
+    app.pick = Some((Pick::Engine, Job::Ready(Some(PathBuf::from("late.exe")))));
+    app.poll(&ctx);
+    assert_eq!(app.settings.engine, Some(PathBuf::from("late.exe")));
+    // A project pick that finishes while another project is being opened changes nothing.
+    app.opening = Some((
+        PathBuf::from("other.prj"),
+        Job::Working(std::sync::mpsc::channel().1),
+    ));
+    app.pick = Some((Pick::Project, Job::Ready(Some(PathBuf::from("late.prj")))));
+    app.poll(&ctx);
+    let opening = app.opening.as_ref().map(|(p, _)| p.clone());
+    assert_eq!(opening, Some(PathBuf::from("other.prj")));
+}
+
+#[test]
+fn a_projection_answer_counts_only_for_what_it_was_asked_for() {
+    let ctx = egui::Context::default();
+    let file = PathBuf::from("a.p01.hdf");
+    let mut app = App::new(Settings::default());
+    let (_keep, rx) = std::sync::mpsc::channel();
+    app.map_job = Some((file.clone(), Job::Working(rx)));
+    // Asked for this file with nothing typed; the same answer is used.
+    app.projection_stamp = Some((Some(file.clone()), String::new()));
+    app.projection = Some(Job::Ready(Some(Ok("EPSG:2278".into()))));
+    app.poll(&ctx);
+    assert_eq!(app.crs, "EPSG:2278");
+    // Asked again, then a system is typed and applied: the typed one wins.
+    app.projection_stamp = Some((Some(file.clone()), String::new()));
+    app.projection = Some(Job::Ready(Some(Ok("EPSG:2278".into()))));
+    app.crs = "EPSG:2965".into();
+    app.poll(&ctx);
+    assert_eq!(app.crs, "EPSG:2965", "what was typed meanwhile wins");
+    // Asked for another file than the one being read: not used.
+    app.projection_stamp = Some((Some(PathBuf::from("other.hdf")), "EPSG:2965".into()));
+    app.projection = Some(Job::Ready(Some(Ok("EPSG:2278".into()))));
+    app.poll(&ctx);
+    assert_eq!(app.crs, "EPSG:2965", "it was asked for other results");
+}
+
+#[test]
+fn look_again_is_not_offered_while_a_chooser_is_open() {
+    use egui_kittest::kittest::NodeT as _;
+    let _window = one_window();
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    let mut h = harness(app);
+    h.run_steps(4);
+    press(&mut h, "Engine files…");
+    h.run_steps(4);
+    let (_keep, rx) = std::sync::mpsc::channel();
+    h.state_mut().pick = Some((Pick::Engine, Job::Working(rx)));
+    h.run_steps(3);
+    let again = h.get_all_by_label("Look again").next().unwrap();
+    assert!(again.accesskit_node().is_disabled());
+}
+
+#[test]
+fn the_start_message_says_what_to_try() {
+    let text = startup_message("boom in the driver");
+    assert!(text.contains("could not be opened"), "{text}");
+    assert!(text.contains("graphics driver"), "{text}");
+    assert!(text.contains("Remote Desktop"), "{text}");
+    assert!(text.contains("WGPU_BACKEND=gl"), "{text}");
+    assert!(text.contains("boom in the driver"), "{text}");
 }
 
 #[test]
@@ -369,7 +630,7 @@ fn a_plan_is_opened_run_compared_and_mapped() {
         wait(&mut h, "comparison", read);
         let viewed = h.state().viewed.as_ref().unwrap();
         let rows = viewed.comparison.as_ref().unwrap().ready().unwrap();
-        for d in rows.as_ref().unwrap() {
+        for d in &rows.as_ref().unwrap().rows {
             println!(
                 "{name}: {} {} of {} identical, largest {}",
                 d.name, d.identical, d.elements, d.largest
@@ -1281,8 +1542,8 @@ fn every_plan_of_a_project_runs_and_is_compared() {
     assert_eq!((app.runs.len(), &app.error), (n, &None));
     for r in &app.runs {
         let verdict = match r.output.as_deref().map(|o| app.verdict(o)) {
-            Some(plans::Verdict::Matches(d)) => format!("matches, {:.5}", d.largest),
-            Some(plans::Verdict::Differs(d)) => format!("differs, {:.5} at {}", d.largest, d.at),
+            Some(plans::Verdict::Matches(d, _)) => format!("matches, {:.5}", d.largest),
+            Some(plans::Verdict::Differs(d, _)) => format!("differs, {:.5} at {}", d.largest, d.at),
             Some(plans::Verdict::Not(why)) => why,
             Some(plans::Verdict::Working | plans::Verdict::None) | None => "no results".into(),
         };
@@ -1309,6 +1570,7 @@ pub(super) fn with_hec_ras(name: &str) -> (App, PathBuf) {
     app.make.tools = Some(Job::Ready(Tools {
         releases: releases.into(),
         python: Some(engine.exe.clone()),
+        chosen_python_problem: None,
         precompute: None,
     }));
     app.engine = Some(engine);
@@ -1362,12 +1624,17 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     after.retain(|n| n != "fast-unsteady-runs");
     assert_eq!(after, before, "the project's own files stay as they are");
     assert!(!copies());
+    h.run_steps(3);
+    h.get_by_label_contains("While HEC-RAS made the plan's files, it showed this");
+    h.get_by_label_contains("RAS: Warning in p04");
     press(&mut h, "Run plan");
     wait(&mut h, "run", |a| !a.busy());
     assert_eq!(h.state().runs[0].status, Status::Written);
 
     // Computed in HEC-RAS, it has results to compare with.
     assert!(h.state().plan().unwrap().native_results.is_none());
+    let text = std::fs::read_to_string(dir.join("M.p04")).unwrap();
+    std::fs::write(dir.join("M.p04"), text + "DSS File=..\\Out.dss\n").unwrap();
     h.state_mut().hec_ras = true;
     h.run_steps(2);
     press(&mut h, "Run plan");
@@ -1377,7 +1644,20 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
         !a.make.working() && a.plan().unwrap().native_results.is_some()
     });
     h.run_steps(5);
+    h.get_by_label_contains("HEC-RAS also wrote M.p04.02JAN2000 0000.rst and Out.dss.");
+    h.get_by_label_contains("RAS: Warning in p04");
+    assert!(!dir.with_file_name("Out.dss").exists());
     picture(&mut h, "made");
+
+    // Something else held a file that HEC-RAS wrote.
+    let results = h.state().plan().unwrap().native_results.clone().unwrap();
+    std::fs::write(results.with_file_name("not kept.txt"), "Two.dss (in use)\n").unwrap();
+    h.state_mut().make.more = true;
+    wait(&mut h, "news", |a| a.plan().unwrap().not_kept.is_some());
+    h.run_steps(3);
+    h.get_by_label_contains("could not be kept");
+    h.get_by_label_contains("Two.dss (in use)");
+    picture(&mut h, "not kept");
 
     // New files the window could not take in are not passed over.
     h.state_mut().make.refresh = Some(Job::Ready(Err("in use".into())));
@@ -1412,7 +1692,12 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     assert_eq!(h.state().make.stage("p06"), Some(true));
     assert!(copies());
     h.state_mut().select(5, &ctx);
+    wait(&mut h, "news", |a| {
+        a.make.now().unwrap().contains("nothing")
+    });
     h.run_steps(3);
+    let quiet = "preparing p06, but nothing has moved since 14:32";
+    assert!(h.query_all_by_label_contains(quiet).next().is_some());
     picture(&mut h, "in HEC-RAS");
     h.get_all_by_label("Stop preparing").next().unwrap().click();
     wait(&mut h, "stop", |a| !a.make.working());
@@ -1425,6 +1710,20 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     let plans = &app.project.as_ref().unwrap().plans;
     assert!(matches!(plans[3].input, Input::Ready { .. }));
     assert!(matches!(plans[5].input, Input::Missing { .. }));
+
+    // Files can be there although something went wrong, so the project is read again even then.
+    wait(&mut h, "news", |a| a.make.refresh.is_none() && !a.make.more);
+    let plan = dir.join("M.p05");
+    let text = std::fs::read_to_string(&plan).unwrap();
+    std::fs::write(&plan, text.replace("Plan Title=", "Plan Title=Renamed ")).unwrap();
+    h.state_mut().select(4, &ctx);
+    h.run_steps(3);
+    h.get_all_by_label("Create them").next().unwrap().click();
+    wait(&mut h, "news of a plan that failed", |a| {
+        let plans = &a.project.as_ref().unwrap().plans;
+        plans[4].title.starts_with("Renamed ")
+    });
+    assert!(h.state().make.failed.contains_key("p05"));
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -1496,8 +1795,11 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     h.state_mut().hec_ras = true;
     h.run_steps(2);
     press(&mut h, "Solvers");
-    let faer = By::new().role(egui::accesskit::Role::RadioButton);
-    h.get(faer.label_contains("faer")).click();
+    let radio = By::new().role(egui::accesskit::Role::RadioButton);
+    let faer = radio.label_contains("faer");
+    h.get(faer.clone()).scroll_to_me();
+    h.run_steps(5);
+    h.get(faer).click();
     h.run_steps(2);
     assert!(!h.state().hec_ras && h.state().solver == Solver::Faer);
     drop(h);

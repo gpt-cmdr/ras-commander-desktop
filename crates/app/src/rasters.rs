@@ -34,7 +34,7 @@ pub fn terrain(
     let pixels = layers
         .iter()
         .filter_map(|l| l.raster.as_ref()?.data.as_ref());
-    let bands = pixels.filter_map(|r| r.bands.first());
+    let bands = pixels.filter_map(|r| r.preview_ok("the ends of a color ramp").bands.first());
     let (low, high) = bands.fold((f64::MAX, f64::MIN), |(low, high), b| {
         (low.min(b.stats.min), high.max(b.stats.max))
     });

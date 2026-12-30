@@ -57,8 +57,9 @@ impl Active {
 /// How a run's peaks compare with those of HEC-RAS.
 pub(super) enum Verdict {
     Working,
-    Matches(Difference),
-    Differs(Difference),
+    /// The largest difference and its unit.
+    Matches(Difference, &'static str),
+    Differs(Difference, &'static str),
     /// HEC-RAS has results for the plan, but they could not be compared.
     Not(String),
     /// HEC-RAS has no results for the plan.
@@ -278,27 +279,20 @@ impl App {
         match job.ready() {
             None => Verdict::Working,
             Some(Err(e)) => Verdict::Not(format!("Not compared with HEC-RAS: {e}.")),
-            Some(Ok(rows)) => match results::worst(rows) {
+            Some(Ok(comparison)) => match results::worst(&comparison.rows) {
                 None => Verdict::Not(
                     "The HEC-RAS results hold no maximum water surface to compare with.".into(),
                 ),
-                Some(d) if d.largest <= results::tolerance(self.unit()) => {
-                    Verdict::Matches(d.clone())
+                Some(d) if d.largest <= results::tolerance(comparison.unit) => {
+                    Verdict::Matches(d.clone(), comparison.unit)
                 }
-                Some(d) => Verdict::Differs(d.clone()),
+                Some(d) => Verdict::Differs(d.clone(), comparison.unit),
             },
         }
     }
 
-    fn unit(&self) -> &'static str {
-        self.project
-            .as_ref()
-            .map_or("model units", |p| p.length_unit())
-    }
-
     /// The comparison in a sentence. It covers peaks only, and says so.
-    fn verdict_text(&self, d: &Difference) -> String {
-        let unit = self.unit();
+    fn verdict_text(d: &Difference, unit: &str) -> String {
         if d.at.is_empty() {
             return "Maximum water surfaces are the same as in HEC-RAS. Flows and hydrographs are \
                     not compared here."
@@ -351,6 +345,21 @@ impl App {
             latest.filter(|r| r.status == Status::Written || p.age_of(r) == Age::Present)
         {
             let message = || r.message.clone().unwrap_or_default();
+            let comparison_notes = || {
+                let notes = r
+                    .output
+                    .as_ref()
+                    .and_then(|path| self.compared.get(path))
+                    .and_then(Job::ready)
+                    .and_then(|result| result.as_ref().ok())
+                    .map(|comparison| comparison.notes.join(" "))
+                    .unwrap_or_default();
+                if notes.is_empty() {
+                    notes
+                } else {
+                    format!(" {notes}")
+                }
+            };
             return match r.status {
                 Status::Refused => state("Can't run", warn(ui), message()),
                 Status::Failed => state("Failed", bad(ui), message()),
@@ -364,13 +373,19 @@ impl App {
                 ),
                 Status::Written => match r.output.as_deref().map(|o| self.verdict(o)) {
                     Some(Verdict::Working) => state("Comparing", quiet, String::new()),
-                    Some(Verdict::Matches(d)) => {
-                        let text = self.verdict_text(&d) + &caveats(p, r);
+                    Some(Verdict::Matches(d, unit)) => {
+                        let text =
+                            Self::verdict_text(&d, unit) + &comparison_notes() + &caveats(p, r);
                         state("Matches", good(ui), text)
                     }
-                    Some(Verdict::Differs(d)) => {
-                        let word = format!("Differs {:.2} {}", d.largest, self.unit());
-                        let text = self.verdict_text(&d) + &caveats(p, r);
+                    Some(Verdict::Differs(d, unit)) => {
+                        let word = {
+                            // As fine as what counts as a match.
+                            let places = if unit == "m" { 3 } else { 2 };
+                            format!("Differs {:.places$} {unit}", d.largest)
+                        };
+                        let text =
+                            Self::verdict_text(&d, unit) + &comparison_notes() + &caveats(p, r);
                         state(&word, warn(ui), text)
                     }
                     Some(Verdict::Not(why)) => {
@@ -757,6 +772,12 @@ impl App {
                 if prepared != authored {
                     ui.label(format!("Its files were made by HEC-RAS {prepared}"));
                 }
+                if let Some(messages) = &p.input_messages {
+                    let text = format!(
+                        "While HEC-RAS made the plan's files, it showed this, and nobody saw it:\n{messages}"
+                    );
+                    ui.colored_label(warn(ui), text);
+                }
                 self.plan_status(ui, ctx, &p);
                 if self.can_tick(&p) {
                     self.run_controls(ui, &p, ctx);
@@ -765,6 +786,15 @@ impl App {
                     self.made(ui, &p);
                 }
                 missing_inputs(ui, &p);
+                if let Input::Ready {
+                    passed_over: Some(why),
+                    path,
+                    ..
+                } = &p.input
+                {
+                    let used = path.file_name().unwrap_or_default().to_string_lossy();
+                    ui.colored_label(warn(ui), format!("{why}. {used} is used instead."));
+                }
                 if let Input::Ready { newer_sources, .. } = &p.input
                     && !newer_sources.is_empty()
                 {
@@ -827,6 +857,29 @@ impl App {
                         view = Some(native.clone());
                     }
                 });
+            }
+            if let Some(folder) = p.also_written.first().and_then(|f| f.parent()) {
+                let names = p.also_written.iter().filter_map(|f| f.file_name());
+                let names: Vec<_> = names.map(|n| n.to_string_lossy()).collect();
+                ui.label(format!(
+                    "With these results HEC-RAS also wrote {}. It worked on a copy, so files with \
+                     these names in or beside your project are as they were. The new ones are in",
+                    names.join(" and ")
+                ));
+                ui.small(folder.display().to_string());
+            }
+            if let Some(messages) = &p.messages {
+                let text = format!(
+                    "While it made these results, HEC-RAS showed this, and nobody saw it:\n{messages}"
+                );
+                ui.colored_label(warn(ui), text);
+            }
+            if let Some(files) = &p.not_kept {
+                let text = format!(
+                    "HEC-RAS also wrote these files, but they could not be kept. Another program \
+                     may have had them open. If you need them, compute the plan again.\n{files}"
+                );
+                ui.colored_label(warn(ui), text);
             }
             // Under the buttons, which then stay where they are when the comparison comes in.
             if ran_or_ready && !state.hint.is_empty() {

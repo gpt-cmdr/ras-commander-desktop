@@ -178,23 +178,26 @@ impl App {
         let mut apply = ui.add_enabled(idle, egui::Button::new("Apply")).clicked();
         apply |= idle && entered;
         let choose = egui::Button::new("Choose a .prj file…");
-        if ui.add_enabled(self.projection.is_none(), choose).clicked() {
+        if ui
+            .add_enabled(
+                self.projection.is_none() && self.pick.is_none() && self.opening.is_none(),
+                choose,
+            )
+            .clicked()
+        {
+            // Remember what this is asked for; the answer counts only for that.
+            let asked = self
+                .map_job
+                .as_ref()
+                .map(|(path, _)| path)
+                .or(self.map.shown.as_ref())
+                .cloned();
+            self.projection_stamp = Some((asked, self.crs.clone()));
             let file = || {
                 let dialog = rfd::FileDialog::new().add_filter("Projection file", &["prj"]);
                 Some(map::projection(&dialog.pick_file()?))
             };
             self.projection = Some(Job::start(ctx, file));
-        }
-        if let Some(job) = &mut self.projection {
-            job.poll();
-        }
-        match self.projection.take_if(|j| j.ready().is_some()) {
-            Some(Job::Ready(Some(Ok(text)))) => {
-                self.crs = text;
-                apply = true;
-            }
-            Some(Job::Ready(Some(Err(e)))) => self.error = Some(e),
-            _ => {}
         }
         if apply {
             // A file that is being read is the one that will be on the map.

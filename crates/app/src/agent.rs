@@ -378,13 +378,23 @@ impl App {
             .plans
             .iter()
             .map(|p| {
-                let (input, missing) = match &p.input {
-                    Input::Ready { path, .. } => (Some(path), None),
-                    Input::Missing { reason, .. } => (None, Some(reason)),
+                let (input, missing, passed_over, edited) = match &p.input {
+                    Input::Ready {
+                        path,
+                        passed_over,
+                        newer_sources,
+                        ..
+                    } => (Some(path), None, passed_over.as_ref(), &newer_sources[..]),
+                    Input::Missing { reason, .. } => (None, Some(reason), None, &[][..]),
                 };
                 json!({"plan": p.number, "title": p.title, "flow": p.flow_kind,
                        "current": p.current, "window": p.window, "authored_in_hec_ras": p.authored_in, "input": input,
-                       "no_input_because": missing, "hec_ras_results": p.native_results,
+                       "no_input_because": missing, "newer_input_not_used_because": passed_over,
+                       "edited_since_input": edited, "hec_ras_results": p.native_results,
+                       "hec_ras_also_wrote": p.also_written,
+                       "hec_ras_wrote_but_not_kept": p.not_kept, "hec_ras_messages": p.messages,
+                       "hec_ras_messages_when_prepared": p.input_messages,
+                       "hec_ras_failed_because": self.make.failed.get(&p.number),
                        "cannot_run_even_if_prepared": self.early(p).map(|e| json!({
                            "as_hec_ras": self.version_for(p).map(Version::release),
                            "because": refused(&e.refusals),
@@ -439,6 +449,7 @@ impl App {
             "selected_solver": self.solver.flag(),
             "follow_hec_ras_exactly": self.follow_ras,
             "solved_as_hec_ras": key.as_ref().and_then(|k| k.version).map(Version::release),
+            "hec_ras_now": self.make.now(),
             "runs": self.runs.iter().take(20).map(|r| json!({
                 "run": r.folder.file_name().unwrap_or_default().to_string_lossy(),
                 "plan": r.plan, "solver": r.solver(), "has_results": r.output.is_some(),
@@ -626,7 +637,7 @@ impl App {
             ui.horizontal(|ui| {
                 if ui.button("Copy Claude Code command").clicked() {
                     ui.ctx().copy_text(format!(
-                        "claude mcp add --transport http ras-commander-fast-gui {} --header \
+                        "claude mcp add --transport http ras-commander-desktop {} --header \
                          \"Authorization: Bearer {}\"",
                         server.url(),
                         server.token()

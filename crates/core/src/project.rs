@@ -9,7 +9,7 @@ use ras_commander_fast_hdf::catalog::{
 };
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// Where the plan HDF the engine would read comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +49,8 @@ pub enum Input {
         /// Text files edited after the HDF was written. The engine reads only the HDF, so it
         /// would not see those edits.
         newer_sources: Vec<String>,
+        /// Why newer files of the plan are not used: they are not whole or do not belong together.
+        passed_over: Option<String>,
         companions: Companions,
     },
     Missing {
@@ -77,6 +79,15 @@ pub struct PlanRow {
     pub input: Input,
     /// The HEC-RAS results file, when there is one.
     pub native_results: Option<PathBuf>,
+    /// DSS, restart and other files HEC-RAS wrote with `native_results`, when it did so for this
+    /// program.
+    pub also_written: Vec<PathBuf>,
+    /// What else it wrote with them that could not be kept, one in a line.
+    pub not_kept: Option<String>,
+    /// What HEC-RAS showed while it made them, one message in a line.
+    pub messages: Option<String>,
+    /// The same for the files it only prepared, which the engine reads.
+    pub input_messages: Option<String>,
     /// The geometry HDF, when there is one.
     pub geometry_hdf: Option<PathBuf>,
     /// Why the plan file could not be read.
@@ -229,6 +240,10 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
             hdf: None,
         },
         native_results: None,
+        also_written: Vec::new(),
+        not_kept: None,
+        messages: None,
+        input_messages: None,
         geometry_hdf: None,
         error: Some(error),
         two_d: None,
@@ -287,25 +302,23 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
     let (made_pre_solve, made_results): (Vec<PathBuf>, Vec<PathBuf>) = made
         .into_iter()
         .partition(|p| p.to_string_lossy().ends_with(".tmp.hdf"));
-    let native_results = (plan.results_hdf.availability == Availability::Present)
+    let completed: Vec<PathBuf> = (plan.results_hdf.availability == Availability::Present)
         .then(|| plan.results_hdf.path.clone())
         .into_iter()
         .chain(made_results)
-        .max_by_key(|p| modified(p));
+        .collect();
+    let native_results = completed.iter().max_by_key(|p| modified(p)).cloned();
     let sources: Vec<&Path> = std::iter::once(plan.source.path.as_path())
         .chain(plan.geometry.as_ref().map(|g| g.path.as_path()))
         .chain(plan.flow.as_ref().map(|f| f.link.path.as_path()))
         .collect();
     let input = if kind == Some(FlowKind::Unsteady) {
-        complete(
-            find_input(
-                &plan.source.path,
-                made_pre_solve,
-                native_results.as_deref(),
-                &sources,
-            ),
+        find_input(
             &plan.source.path,
             geometry,
+            made_pre_solve,
+            completed,
+            &sources,
         )
     } else {
         Input::Missing {
@@ -324,6 +337,14 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         Input::Missing { .. } => None,
     };
     let results_from = native_results.as_deref().and_then(hdf_version);
+    let runs = runs_dir(folder);
+    let own_results = native_results.as_deref().filter(|p| p.starts_with(&runs));
+    let own_input = match &input {
+        Input::Ready { path, .. } => Some(path.as_path()),
+        Input::Missing { .. } => None,
+    };
+    let own_input = own_input.filter(|p| p.starts_with(&runs) && own_results != Some(*p));
+    let input_messages = own_input.and_then(crate::native::messages);
     let authored_in = text_version(&program_version);
     let written_by = written_by.unwrap_or_else(|| authored_in.clone());
     PlanRow {
@@ -366,6 +387,10 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
             .collect(),
         input,
         results_ms: native_results.as_deref().and_then(written_ms),
+        also_written: own_results.map(crate::native::beside).unwrap_or_default(),
+        not_kept: own_results.and_then(crate::native::not_kept),
+        messages: own_results.and_then(crate::native::messages),
+        input_messages,
         native_results,
         edited_ms,
         input_ms,
@@ -493,6 +518,9 @@ fn title(geometry: &Path) -> Option<String> {
     Some(title.trim().to_owned())
 }
 
+/// Zip files and some network drives keep times to two whole seconds.
+const SAME_TIME: Duration = Duration::from_secs(2);
+
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
@@ -558,40 +586,98 @@ fn complete(mut input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
     }
 }
 
-/// The newer of the pre-solve and completed HDFs, and the text files edited since it was written.
+/// Why an HDF and the text files beside it are of two preparations, as after one that was stopped. They
+/// can still name the same plan and time window.
+///
+/// HEC-RAS writes the `.b##` first and goes on writing the HDF, for a computed plan until its end. The
+/// `.x##` belongs to the geometry: HEC-RAS writes it again for each plan that has it.
+fn mixed(hdf: &Path, companions: &Companions, geometry: Option<&Path>) -> Option<String> {
+    let name = |p: &Path| {
+        let name = p.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    };
+    let written = modified(hdf)? + SAME_TIME;
+    let Companions {
+        boundary,
+        execution,
+    } = companions;
+    if modified(boundary).is_some_and(|t| t > written) {
+        return Some(format!(
+            "{} is newer than {}, so HEC-RAS began to prepare the plan again and did not finish",
+            name(boundary),
+            name(hdf)
+        ));
+    }
+    let again = modified(execution)?;
+    let edited = modified(geometry?)?;
+    (again > written && edited > written && edited <= again + SAME_TIME).then(|| {
+        format!(
+            "{} is newer than {} and was made after the geometry was edited",
+            name(execution),
+            name(hdf)
+        )
+    })
+}
+
+/// The newest files of a plan that are whole and of one preparation, and the text files edited since.
+/// When there are none, why the newest cannot be used.
 fn find_input(
     plan: &Path,
+    geometry: Option<&Path>,
     mut pre_solve: Vec<PathBuf>,
-    completed: Option<&Path>,
+    completed: Vec<PathBuf>,
     sources: &[&Path],
 ) -> Input {
     let mut name = plan.as_os_str().to_owned();
     name.push(".tmp.hdf");
     pre_solve.push(PathBuf::from(name));
-    let pre_solve = pre_solve.iter().map(|p| (p.as_path(), InputKind::PreSolve));
-    let completed = completed.map(|p| (p, InputKind::Completed));
-    let newest = pre_solve
+    let pre_solve = pre_solve.into_iter().map(|p| (p, InputKind::PreSolve));
+    let completed = completed.into_iter().map(|p| (p, InputKind::Completed));
+    let mut found: Vec<_> = pre_solve
         .chain(completed)
-        .filter_map(|(p, kind)| Some((modified(p)?, p, kind)))
-        .max_by_key(|(t, ..)| *t);
-    let Some((written, path, kind)) = newest else {
-        return Input::Missing {
-            reason:
-                "there is no plan HDF, which holds the geometry tables and boundary conditions the engine \
-                     reads"
-                    .into(),
-            hdf: None,
+        .filter_map(|(p, kind)| Some((modified(&p)?, p, kind)))
+        .collect();
+    found.sort_by_key(|(written, ..)| std::cmp::Reverse(*written));
+    let (mut why, mut newest) = (Vec::new(), None);
+    for (written, path, kind) in found {
+        let hdf = path.clone();
+        let input = Input::Ready {
+            newer_sources: sources
+                .iter()
+                .filter(|s| modified(s).is_some_and(|t| t > written))
+                .filter_map(|s| Some(s.file_name()?.to_string_lossy().into_owned()))
+                .collect(),
+            passed_over: (!why.is_empty()).then(|| why.join("; ")),
+            companions: Companions::default(),
+            path,
+            kind,
         };
+        // Each folder of this program holds one set.
+        let beside = hdf.parent() == plan.parent();
+        let reason = match complete(input, plan, geometry) {
+            Input::Missing { reason, .. } => reason,
+            ready => {
+                let Input::Ready { companions, .. } = &ready else {
+                    unreachable!()
+                };
+                match mixed(&hdf, companions, geometry).filter(|_| beside) {
+                    Some(reason) => reason,
+                    None => return ready,
+                }
+            }
+        };
+        why.push(reason);
+        newest.get_or_insert(hdf);
+    }
+    let reason = if why.is_empty() {
+        "there is no plan HDF, which holds the geometry tables and boundary conditions the engine reads"
+            .into()
+    } else {
+        why.join("; ")
     };
-    Input::Ready {
-        companions: Companions::default(),
-        path: path.to_path_buf(),
-        kind,
-        newer_sources: sources
-            .iter()
-            .filter(|s| modified(s).is_some_and(|t| t > written))
-            .filter_map(|s| Some(s.file_name()?.to_string_lossy().into_owned()))
-            .collect(),
+    Input::Missing {
+        reason,
+        hdf: newest,
     }
 }
 
@@ -698,6 +784,118 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A project of one plan. HEC-RAS computed it at second 100, and was then stopped at second 200
+    /// while it prepared the plan again.
+    fn stopped(name: &str) -> (PathBuf, impl Fn(&str, &[u8], u64) + use<>) {
+        let dir = std::env::temp_dir().join(format!("ras-gui-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = SystemTime::now() - Duration::from_secs(1000);
+        let at = dir.clone();
+        let write = move |name: &str, bytes: &[u8], second: u64| {
+            let path = at.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            let time = start + Duration::from_secs(second);
+            file.set_modified(time).unwrap();
+        };
+        let project =
+            b"Proj Title=A\nEnglish Units\nGeom File=g01\nUnsteady File=u01\nPlan File=p01\n";
+        write("a.prj", project, 0);
+        write("a.g01", b"Geom Title=G\n", 0);
+        write("a.u01", b"Flow Title=F\n", 0);
+        write("a.p01", b"Plan Title=T\nGeom File=g01\nFlow File=u01\n", 0);
+        write("a.b01", made_up::boundary("01").as_bytes(), 98);
+        write("a.x01", made_up::execution("01").as_bytes(), 98);
+        write("a.p01.hdf", &made_up::hdf("01", ""), 100);
+        write("a.p01.tmp.hdf", &made_up::hdf("01", "")[..1000], 200);
+        (dir, write)
+    }
+
+    fn only_input(dir: &Path) -> Input {
+        let mut plans = Project::open(&dir.join("a.prj")).unwrap().plans;
+        plans.remove(0).input
+    }
+
+    #[test]
+    fn a_whole_older_set_is_used_when_the_newest_is_cut_off() {
+        let (dir, write) = stopped("older");
+        let Input::Ready {
+            path, passed_over, ..
+        } = only_input(&dir)
+        else {
+            panic!("{:?}", only_input(&dir));
+        };
+        assert_eq!(path, dir.join("a.p01.hdf"));
+        assert_eq!(
+            passed_over.as_deref(),
+            Some("a.p01.tmp.hdf is cut off or still being written")
+        );
+        // Nothing is passed over once the newest is whole.
+        write("a.p01.tmp.hdf", &made_up::hdf("01", ""), 200);
+        let Input::Ready {
+            path, passed_over, ..
+        } = only_input(&dir)
+        else {
+            panic!("{:?}", only_input(&dir));
+        };
+        assert_eq!((path, passed_over), (dir.join("a.p01.tmp.hdf"), None));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The plan, version and time window can be the same in both, while a roughness is not.
+    #[test]
+    fn an_hdf_is_not_put_together_with_files_of_another_preparation() {
+        // Also when no newer HDF tells of the other preparation.
+        for newest in [true, false] {
+            for name in ["a.b01", "a.x01"] {
+                let (dir, write) = stopped(&format!("mixed-{newest}-{}", &name[2..]));
+                if !newest {
+                    std::fs::remove_file(dir.join("a.p01.tmp.hdf")).unwrap();
+                }
+                // The geometry was edited, and HEC-RAS began again.
+                write("a.g01", b"Geom Title=G\n", 150);
+                write(name, &std::fs::read(dir.join(name)).unwrap(), 199);
+                let Input::Missing { reason, hdf } = only_input(&dir) else {
+                    panic!("a.p01.hdf was put together with {name} of another preparation");
+                };
+                let mixed = format!("{name} is newer than a.p01.hdf");
+                assert!(reason.contains(&mixed), "{reason}");
+                let cut = "a.p01.tmp.hdf is cut off or still being written";
+                assert_eq!(reason.contains(cut), newest, "{reason}");
+                assert!(hdf.is_some());
+                // This program keeps each set in a folder of its own, so that one is never mixed.
+                let own = |name: &str| format!("fast-unsteady-runs/hec-ras/a.p01-1/{name}");
+                write(&own("a.p01.tmp.hdf"), &made_up::hdf("01", ""), 50);
+                write(&own("a.b01"), made_up::boundary("01").as_bytes(), 60);
+                write(&own("a.x01"), made_up::execution("01").as_bytes(), 60);
+                let Input::Ready { path, .. } = only_input(&dir) else {
+                    panic!("{:?}", only_input(&dir));
+                };
+                assert!(path.starts_with(dir.join("fast-unsteady-runs")), "{path:?}");
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
+        }
+    }
+
+    /// Plans share the file of their geometry, and HEC-RAS writes it again for each.
+    #[test]
+    fn a_plan_stays_prepared_when_another_of_the_same_geometry_is_computed() {
+        let (dir, write) = stopped("shared");
+        write("a.x01", made_up::execution("02").as_bytes(), 500);
+        let Input::Ready { path, .. } = only_input(&dir) else {
+            panic!("{:?}", only_input(&dir));
+        };
+        assert_eq!(path, dir.join("a.p01.hdf"));
+        // A computed plan's HDF is finished long after the other two.
+        write("a.p01.tmp.hdf", &made_up::hdf("01", ""), 90_000);
+        let Input::Ready { path, .. } = only_input(&dir) else {
+            panic!("{:?}", only_input(&dir));
+        };
+        assert_eq!(path, dir.join("a.p01.tmp.hdf"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn an_input_without_its_companion_files_is_not_offered() {
         let dir = std::env::temp_dir().join(format!("ras-gui-companions-{}", std::process::id()));
@@ -706,6 +904,7 @@ mod tests {
             path: dir.join("a.p28.hdf"),
             kind: InputKind::Completed,
             newer_sources: Vec::new(),
+            passed_over: None,
             companions: Companions::default(),
         };
         let look = || complete(ready(), &dir.join("a.p28"), Some(&dir.join("a.g04")));

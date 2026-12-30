@@ -32,27 +32,64 @@ fn made(folder: &std::path::Path, n: &str, prepared: bool) {
     write("M.x02".into(), prepared::execution(n).as_bytes());
 }
 
+/// Adds a line to the DSS file the plan names, and writes a restart file, as a plan can.
+fn write_more(folder: &std::path::Path, n: &str) {
+    let text = std::fs::read_to_string(folder.join(format!("M.p{n}"))).unwrap_or_default();
+    let Some(dss) = text.lines().find_map(|l| l.strip_prefix("DSS File=")) else {
+        return;
+    };
+    let dss = folder.join(dss.replace('\\', std::path::MAIN_SEPARATOR_STR));
+    let file = std::fs::File::options().append(true).create(true).open(dss);
+    writeln!(file.unwrap(), "plan {n}").unwrap();
+    std::fs::write(folder.join(format!("M.p{n}.02JAN2000 0000.rst")), n).unwrap();
+}
+
 /// Stands in for Python with RAS Commander and HEC-RAS: writes what they write for a plan, except for
-/// plan 05, which fails, and plan 06, which never ends.
+/// plan 05, which fails, plan 06, which never ends, and plan 08, which asks something and ends without
+/// results. Goes on when the caller says so.
 fn hec_ras(args: &[String]) {
     let [project, _exe, task, plans @ ..] = args else {
         panic!("{args:?}")
     };
     let folder = std::path::Path::new(project).parent().unwrap();
+    let ended = |n: &str, error: &str| {
+        println!(
+            r#"RAS-GUI {{"ended": "{n}", "error": {error}, "messages": ["RAS: Warning in p{n}"]}}"#
+        );
+        std::io::stdin().read_line(&mut String::new()).unwrap() > 0
+    };
     for n in plans {
         println!(r#"RAS-GUI {{"started": "{n}"}}"#);
         match n.as_str() {
             "05" => {
+                write_more(folder, n);
                 let messages = folder.join(format!("M.p{n}.computeMsgs.txt"));
                 std::fs::write(messages, "No boundary at A\n").unwrap();
-                println!(r#"RAS-GUI {{"ended": "{n}", "error": "no files"}}"#);
-                continue;
+                if ended(n, r#""no files""#) {
+                    continue;
+                }
+                return;
             }
-            "06" => std::thread::sleep(std::time::Duration::from_secs(60)),
+            "08" => {
+                println!(r#"RAS-GUI {{"asks": "RAS: Which one?"}}"#);
+                if ended(n, "null") {
+                    continue;
+                }
+                return;
+            }
+            "06" => {
+                println!(r#"RAS-GUI {{"quiet": "14:32"}}"#);
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
             _ => {}
         }
         made(folder, n, task == "prepare");
-        println!(r#"RAS-GUI {{"ended": "{n}", "error": null}}"#);
+        if task == "compute" {
+            write_more(folder, n);
+        }
+        if !ended(n, "null") {
+            return;
+        }
     }
 }
 

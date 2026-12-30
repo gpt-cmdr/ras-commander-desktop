@@ -4,6 +4,7 @@ use super::tests::*;
 use super::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use ras_gui_core::commands::Command;
 use ras_gui_core::layers::Layers;
 use ras_gui_core::mapper::Mapper;
 use ras_gui_core::native::Tools;
@@ -60,6 +61,88 @@ fn reading(app: &App) -> &Path {
 fn choose(h: &mut Harness<'static, App>, plan: usize) {
     let ctx = h.ctx.clone();
     h.state_mut().select(plan, &ctx);
+}
+
+fn check_comparison_note(in_results: bool) {
+    let _window = one_window();
+    let (prj, _) = small_project("comparison-notes");
+    let output = earlier(&prj, "p01", "p01-faer", "written", input_of(&prj, "p01"));
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/data");
+    let placeholder = data.join("mesh-2d-placeholder.hdf");
+    let comparison = results::compare(&placeholder, &data.join("mesh-2d-no-xs.hdf")).unwrap();
+    let note = "2 cross sections in the results are not in this model, so they are left out.";
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    open(&mut app, &prj);
+    assert!(app.project.is_some(), "{:?}", app.error);
+    app.compared
+        .insert(output.clone(), Job::Ready(Ok(comparison.clone())));
+    app.viewed = Some(Viewed {
+        path: output,
+        summary: Job::Ready(Ok(Summary::default())),
+        reference: Some(("reference".into(), placeholder)),
+        comparison: Some(Job::Ready(Ok(comparison))),
+    });
+    app.below = Some(Tab::Results);
+    assert!(!app.runs.is_empty(), "no runs: {:?}", app.error);
+    assert!(matches!(
+        app.verdict(&app.runs[0].output.clone().unwrap()),
+        plans::Verdict::Matches(..)
+    ));
+    let mut h = harness(app);
+    h.run_steps(5);
+    if in_results {
+        h.get_by_label(note);
+    } else {
+        h.state_mut().below = None;
+        h.run_steps(5);
+        h.get_by_label("Small storm Matches").hover();
+        h.run_steps(20);
+        h.get_by_label_contains(note);
+    }
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+/// The project's text says feet. What its result files say counts: 0.005 ft is a match, 0.005 m not.
+#[test]
+fn a_difference_is_judged_in_the_unit_of_the_files() {
+    let (prj, _) = small_project("other-unit");
+    let output = earlier(&prj, "p01", "p01-faer", "written", input_of(&prj, "p01"));
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    open(&mut app, &prj);
+    assert_eq!(app.project.as_ref().unwrap().length_unit(), "ft");
+    let row = results::Difference {
+        name: "Area".into(),
+        elements: 3,
+        identical: 2,
+        largest: 0.005,
+        at: "cell 1".into(),
+    };
+    for (unit, matches) in [("ft", true), ("m", false)] {
+        let comparison = results::Comparison {
+            unit,
+            rows: vec![row.clone()],
+            notes: Vec::new(),
+        };
+        app.compared
+            .insert(output.clone(), Job::Ready(Ok(comparison)));
+        let verdict = app.verdict(&output);
+        assert_eq!(matches!(verdict, plans::Verdict::Matches(..)), matches);
+        assert_eq!(matches!(verdict, plans::Verdict::Differs(..)), !matches);
+    }
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn comparison_note_appears_in_results() {
+    check_comparison_note(true);
+}
+
+#[test]
+fn comparison_note_appears_in_plan_verdict() {
+    check_comparison_note(false);
 }
 
 #[test]
@@ -562,4 +645,30 @@ fn what_was_about_the_old_files_is_refreshed_and_permissions_stay() {
     assert_ne!(ran.input, dir.join("M.p03.tmp.hdf"));
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_older_whole_input_is_used_and_said_to_be_older() {
+    let _window = one_window();
+    let (prj, engine) = small_project("older-input");
+    let newest = prj.with_file_name("M.p01.tmp.hdf");
+    let whole = std::fs::read(&newest).unwrap();
+    std::fs::write(prj.with_file_name("M.p01.hdf"), &whole).unwrap();
+    std::fs::write(&newest, &whole[..1000]).unwrap();
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    let state = app.perform(Command::ProjectState, &egui::Context::default());
+    let plan = &state.unwrap().value["plans"][0];
+    let used = plan["input"].as_str().unwrap();
+    assert!(used.ends_with("M.p01.hdf"), "{used}");
+    let why = "M.p01.tmp.hdf is cut off or still being written";
+    assert_eq!(plan["newer_input_not_used_because"], why);
+    assert_eq!(plan["edited_since_input"], json!([]));
+    let mut h = harness(app);
+    choose(&mut h, 0);
+    h.run_steps(5);
+    h.get_by_label(&format!("{why}. M.p01.hdf is used instead."));
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }

@@ -7,9 +7,6 @@ use ras_gui_core::project::{PlanRow, Project};
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-/// How long HEC-RAS works before the window says what it may be waiting for.
-const LONG: Duration = Duration::from_secs(30);
-
 /// What is asked to be made, and how that went.
 #[derive(Default)]
 pub(super) struct Make {
@@ -24,12 +21,17 @@ pub(super) struct Make {
     pub release: Option<String>,
     pub refresh: Option<Job<Result<Project, String>>>,
     /// Whether more was made since the project began to be read again.
-    more: bool,
+    pub more: bool,
     /// Whether to prepare plans too that no solver of the engine can run.
     pub all_the_same: bool,
 }
 
 impl Make {
+    /// What HEC-RAS or the pre-compute program is doing, while one of them works.
+    pub fn now(&self) -> Option<&str> {
+        self.work.as_ref().map(|_| self.doing.as_str())
+    }
+
     pub fn working(&self) -> bool {
         self.work.is_some() || self.refresh.is_some() || self.more
     }
@@ -47,8 +49,14 @@ impl Make {
         })
     }
 
-    /// Has HEC-RAS and Python looked for again when something was missing.
+    /// Has the engine, HEC-RAS and Python looked for again, also when nothing was missing.
     pub fn look_again(&mut self) {
+        self.tools = None;
+    }
+
+    /// Has HEC-RAS and Python looked for again when something was missing, as when a project
+    /// is opened.
+    pub fn look_again_if_missing(&mut self) {
         let lacks = |t: &Tools| t.problem(Task::Compute).is_some();
         self.tools.take_if(|t| t.ready().is_some_and(lacks));
     }
@@ -68,8 +76,10 @@ pub(super) fn lacks_files(p: &PlanRow) -> bool {
 
 impl App {
     pub(super) fn tools(&mut self, ctx: &egui::Context) -> Option<&Tools> {
+        let chosen = self.settings.python.clone();
         let tools = &mut self.make.tools;
-        let job = tools.get_or_insert_with(|| Job::start(ctx, Tools::find));
+        let job = tools
+            .get_or_insert_with(|| Job::start(ctx, move || Tools::find_with(chosen.as_deref())));
         job.poll();
         job.ready()
     }
@@ -229,9 +239,10 @@ impl App {
             for said in work.news() {
                 match said {
                     Said::Doing(what) => self.make.doing = what,
-                    Said::Ended(_, None) => made = true,
-                    Said::Ended(plan, Some(why)) => {
-                        self.make.failed.insert(plan, why);
+                    Said::Ended(plan, why) => {
+                        // Something can be there even so.
+                        made = true;
+                        self.make.failed.extend(why.map(|why| (plan, why)));
                     }
                 }
             }
@@ -328,13 +339,6 @@ impl App {
                 "Waiting for another plan to be finished"
             });
         });
-        let long = |w: &Work| w.started.elapsed() > LONG;
-        if now && self.make.work.as_ref().is_some_and(long) {
-            ui.small(
-                "If this does not end, look for a HEC-RAS message box, which may be behind this \
-                 window. It waits for your answer.",
-            );
-        }
         true
     }
 
@@ -386,9 +390,9 @@ impl App {
                 None => button,
             };
             let button = button.on_hover_text(
-                "HEC-RAS works on a temporary copy beside the project's folder. What it makes is \
-                 kept with this program's runs. The project's own files and the results in them are \
-                 not changed.",
+                "HEC-RAS works on a temporary copy beside the project's folder. The results, and \
+                 the DSS and restart files it writes with them, are kept with this program's runs. \
+                 The project's own files and the results in them are not changed.",
             );
             const RUST: &str = "with the Rust pre-compute program";
             match (&tools.precompute, &hec_ras) {

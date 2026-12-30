@@ -8,6 +8,7 @@
 use crate::prepared;
 use crate::project::Companions;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -16,6 +17,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod extras;
+mod outside;
+
+use extras::Extras;
+pub(crate) use extras::{beside, messages, not_kept};
 
 const SCRIPT: &str = include_str!("native.py");
 const MARK: &str = "RAS-GUI ";
@@ -46,6 +53,8 @@ pub struct Tools {
     pub releases: Vec<Release>,
     /// The Python that has RAS Commander.
     pub python: Option<PathBuf>,
+    /// Why the chosen Python is not the one used, in one sentence.
+    pub chosen_python_problem: Option<String>,
     /// The Rust pre-compute program beside this one.
     pub precompute: Option<PathBuf>,
 }
@@ -59,15 +68,36 @@ pub struct HecRas {
 
 impl Tools {
     pub fn find() -> Self {
+        Self::find_with(None)
+    }
+
+    /// Finds HEC-RAS and the Python that runs it. A chosen Python is tried first.
+    pub fn find_with(chosen: Option<&Path>) -> Self {
+        Self::find_within(chosen, Duration::from_secs(20))
+    }
+
+    fn find_within(chosen: Option<&Path>, limit: Duration) -> Self {
         let roots = ["ProgramFiles(x86)", "ProgramFiles"];
         let roots = roots.iter().filter_map(std::env::var_os);
         let releases = installed(roots.map(|p| PathBuf::from(p).join("HEC").join("HEC-RAS")));
-        // Without HEC-RAS there is nothing for it to run.
-        let python = (!releases.is_empty()).then(python).flatten();
+        // Known without waiting for any Python to answer.
+        let precompute = precompute();
+        // Every check runs at once and ends by itself, so one that hangs holds up only those after it.
+        let check = |p: PathBuf| {
+            let same = p.clone();
+            let asked = std::thread::spawn(move || check_python_within(&same, limit));
+            (p, move || asked.join().unwrap_or(PythonCheck::NoAnswer))
+        };
+        let chosen = chosen.map(|p| check(p.to_owned()));
+        let candidates: Vec<_> = python_candidates().into_iter().map(check).collect();
+        let chosen = chosen.map(|(p, answer)| (p, answer()));
+        let candidates = candidates.into_iter().map(|(p, answer)| (p, answer()));
+        let (python, chosen_python_problem) = resolve_from(chosen, candidates);
         Self {
             releases,
             python,
-            precompute: precompute(),
+            chosen_python_problem,
+            precompute,
         }
     }
 
@@ -79,7 +109,7 @@ impl Tools {
             python: self.python.clone().ok_or_else(|| {
                 format!(
                     "HEC-RAS is here, but the Python with RAS Commander that runs it is not. Install \
-                     Python and run \"pip install ras-commander\". If it is in a place of its own, \
+                     Python and run {INSTALL}. If it is in a place of its own, \
                      set {PYTHON_ENV} to its python.exe and start this program again"
                 )
             })?,
@@ -127,7 +157,8 @@ fn installed(roots: impl IntoIterator<Item = PathBuf>) -> Vec<Release> {
     all
 }
 
-fn python() -> Option<PathBuf> {
+/// Every Python the automatic search tries, in order.
+fn python_candidates() -> Vec<PathBuf> {
     let named = std::env::var_os(PYTHON_ENV).map(PathBuf::from);
     let usual = ["python", "python3"].map(PathBuf::from);
     // The PATH this program was started with does not know a Python installed since.
@@ -139,19 +170,135 @@ fn python() -> Option<PathBuf> {
     let places = places
         .into_iter()
         .filter_map(|(root, folder)| Some(PathBuf::from(std::env::var_os(root)?).join(folder)));
-    let all = named.into_iter().chain(usual).chain(pythons(places));
-    all.into_iter().find(|p| {
-        let mut c = quiet(p);
-        // Without a Python, the `python` of the Python install manager would install one now.
-        c.env("PYTHON_MANAGER_AUTOMATIC_INSTALL", "false");
-        c.args([
-            "-c",
-            "import importlib.util as u, sys; sys.exit(u.find_spec('ras_commander') is None)",
-        ]);
-        c.current_dir(std::env::temp_dir());
-        c.stdout(Stdio::null()).stderr(Stdio::null());
-        c.status().is_ok_and(|s| s.success())
-    })
+    named
+        .into_iter()
+        .chain(usual)
+        .chain(pythons(places))
+        .collect()
+}
+
+/// What a program said when asked whether it has RAS Commander. Only its printed word is
+/// believed; ending well alone proves nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PythonCheck {
+    Has,
+    NoRas,
+    NotPython,
+    NotThere,
+    NoAnswer,
+}
+
+/// RAS Commander needs psutil to run HEC-RAS, and newer versions bring it only with this part.
+const INSTALL: &str = "pip install \"ras-commander[compute]\"";
+const PYTHON_HAS: &str = "RAS_COMMANDER_FOUND";
+const PYTHON_LACKS: &str = "RAS_COMMANDER_MISSING";
+
+/// Whether this file is one this program may start as Python: its name begins with `python`,
+/// however it is capitalised, with or without `.exe`.
+fn is_python_program(p: &Path) -> bool {
+    let name = p
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    let stem = name.strip_suffix(".exe").unwrap_or(&name);
+    stem.starts_with("python")
+}
+
+fn check_python_within(p: &Path, limit: Duration) -> PythonCheck {
+    if !is_python_program(p) {
+        return PythonCheck::NotPython;
+    }
+    // Without a folder it is one that Windows looks for itself.
+    if p.has_root() && !p.is_file() {
+        return PythonCheck::NotThere;
+    }
+    let mut c = quiet(p);
+    // Without a Python, the `python` of the Python install manager would install one now.
+    c.env("PYTHON_MANAGER_AUTOMATIC_INSTALL", "false");
+    c.args([
+        "-c",
+        concat!(
+            "import importlib.util as u; ",
+            "print('RAS_COMMANDER_FOUND' if u.find_spec('ras_commander') and u.find_spec('psutil') ",
+            "else 'RAS_COMMANDER_MISSING')"
+        ),
+    ]);
+    c.current_dir(std::env::temp_dir());
+    c.stdout(Stdio::piped()).stderr(Stdio::null());
+    let Ok(mut child) = c.spawn() else {
+        return PythonCheck::NoAnswer;
+    };
+    wait_and_judge(&mut child, limit)
+}
+
+/// Waits for the printed word, and no longer than `limit`: a program that hangs is stopped.
+fn wait_and_judge(child: &mut Child, limit: Duration) -> PythonCheck {
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed() < limit => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return PythonCheck::NoAnswer;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.by_ref().take(4096).read_to_end(&mut out);
+    }
+    let text = String::from_utf8_lossy(&out);
+    let mut verdict = PythonCheck::NoAnswer;
+    for line in text.lines().map(str::trim) {
+        if line == PYTHON_HAS {
+            return PythonCheck::Has;
+        }
+        if line == PYTHON_LACKS {
+            verdict = PythonCheck::NoRas;
+        }
+    }
+    verdict
+}
+
+/// The Python to use: a chosen one first, then the search. A chosen one that cannot be used
+/// falls back to the search and says why in one sentence.
+fn resolve_from(
+    chosen: Option<(PathBuf, PythonCheck)>,
+    candidates: impl IntoIterator<Item = (PathBuf, PythonCheck)>,
+) -> (Option<PathBuf>, Option<String>) {
+    let auto = |skip: Option<&Path>| {
+        let mut candidates = candidates.into_iter();
+        let found = candidates.find(|(p, v)| *v == PythonCheck::Has && Some(p.as_path()) != skip);
+        found.map(|(p, _)| p)
+    };
+    match chosen {
+        None => (auto(None), None),
+        Some((path, PythonCheck::Has)) => (Some(path), None),
+        Some((path, verdict)) => {
+            let found = auto(Some(&path));
+            let why = match verdict {
+                PythonCheck::NotPython => "is not a Python program",
+                PythonCheck::NotThere => "is not there",
+                PythonCheck::NoAnswer => "did not answer",
+                _ => "has no RAS Commander, or not its part for running HEC-RAS",
+            };
+            let problem = match &found {
+                Some(_) => format!(
+                    "The Python you chose {why}, so the one found automatically is being used."
+                ),
+                None => format!(
+                    "The Python you chose {why}, and no other Python with RAS Commander was \
+                     found."
+                ),
+            };
+            (found, Some(problem))
+        }
+    }
 }
 
 /// Every `python.exe` one folder below these.
@@ -300,7 +447,8 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
     }
     let HecRas { release, python } = order.hec_ras.as_ref().map_err(Clone::clone)?;
     let copy = Temporary::new(beside, &format!(".hec-ras-copy-of-{stem}"))?;
-    copy_project(order, folder, &copy.0, cancel, say)?;
+    let written = copy_project(order, folder, &copy.0, cancel, say)?;
+    let extras = Extras::new(&copy.0, written);
 
     let script = Temporary::new(&std::env::temp_dir(), "ras-gui-native")?;
     let run_py = script.0.join("run.py");
@@ -318,11 +466,12 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
     });
     command.args(left.iter().map(|p| plan_number(p)[1..].to_owned()));
     command.env("PYTHONUTF8", "1");
+    command.stdin(Stdio::piped());
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let child = command
         .spawn()
         .map_err(|e| format!("could not start {}: {e}", python.display()))?;
-    follow(child, &left, &copy.0, order, &release.name, cancel, say)
+    follow(child, &left, extras, order, &release.name, cancel, say)
 }
 
 /// Has the Rust pre-compute program make the plan's files, and says why it did not. Being stopped is
@@ -349,7 +498,7 @@ fn with_rust(
             return Err(STOPPED.into());
         }
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(keep(out, plan, order).err()),
+            Ok(Some(status)) if status.success() => return Ok(keep(out, plan, order, None).err()),
             Ok(Some(status)) => {
                 let error = error.join().unwrap_or_default();
                 let error = error.lines().next().map(str::to_owned);
@@ -397,7 +546,7 @@ fn new_name(runs_dir: &Path, plan: &Path) -> PathBuf {
 fn follow(
     mut child: Child,
     plans: &[&PathBuf],
-    copy: &Path,
+    mut extras: Extras,
     order: &Order,
     release: &str,
     cancel: &AtomicBool,
@@ -412,7 +561,8 @@ fn follow(
         });
     }
     let log = read_to_end(child.stderr.take());
-    let mut ended = 0;
+    let mut go_on = child.stdin.take();
+    let (mut ended, mut now) = (0, String::new());
     let mut hear = |line: String| {
         let said = line.strip_prefix(MARK);
         let Some(said) = said.and_then(|l| serde_json::from_str::<Value>(l).ok()) else {
@@ -423,17 +573,54 @@ fn follow(
                 Task::Prepare => "preparing",
                 Task::Compute => "computing",
             };
-            say(Said::Doing(format!("HEC-RAS {release} is {doing} p{n}")));
+            now = format!("HEC-RAS {release} is {doing} p{n}");
+            say(Said::Doing(now.clone()));
+        }
+        if let Some(since) = said["quiet"].as_str() {
+            say(Said::Doing(format!(
+                "{now}, but nothing has moved since {since}. It may be waiting for something that \
+                 nobody sees. If you stop it, your project stays as it is."
+            )));
+        }
+        if let Some(what) = said["asks"].as_str() {
+            say(Said::Doing(format!(
+                "{now}, but it shows a message that this program can't answer: {what}. Answer it in \
+                 its window, or stop it. Your project stays as it is."
+            )));
+        }
+        if said["moving"] == true {
+            say(Said::Doing(now.clone()));
         }
         if let Some(n) = said["ended"].as_str() {
             ended += 1;
             let number = format!("p{n}");
             let plan = plans.iter().find(|p| plan_number(p) == number);
+            let messages = said["messages"].as_array().into_iter().flatten();
+            extras.messages = messages
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            let shown = extras.messages.iter().map(|m| format!("\nIt showed: {m}"));
+            let shown: String = shown.collect();
             let kept = match (said["error"].as_str(), plan) {
-                (Some(e), Some(plan)) => Err(with_messages(e, copy, plan)),
-                (None, Some(plan)) => keep(copy, plan, order),
-                (_, None) => return,
+                (Some(e), Some(plan)) => {
+                    Err(with_messages(&format!("{e}{shown}"), &extras.copy, plan))
+                }
+                (None, Some(plan)) => {
+                    let copy = extras.copy.clone();
+                    let last = ended == plans.len();
+                    let kept = keep(&copy, plan, order, Some((&mut extras, last)));
+                    kept.map_err(|e| e + &shown)
+                }
+                (_, None) => Ok(()),
             };
+            if kept.is_err() {
+                extras.skip();
+            }
+            // The script waits for this with the next plan, which can write into the same files.
+            if let Some(script) = &mut go_on {
+                let _ = script.write_all(b"\n");
+            }
             say(Said::Ended(number, kept.err()));
         }
     };
@@ -498,9 +685,12 @@ fn with_messages(error: &str, copy: &Path, plan: &Path) -> String {
     }
 }
 
-/// The plan's `.b##` and `.x##` in a folder.
+/// The plan's `.b##` and `.x##` in a folder. The folder's own copy of the plan says which geometry
+/// they belong to: the project's may have been changed or deleted while HEC-RAS was running.
 fn companions(folder: &Path, plan: &Path) -> Result<Companions, String> {
-    let geometry = geometry_number(plan).ok_or("the plan names no geometry")?;
+    let its_own = folder.join(plan.file_name().unwrap_or_default());
+    let geometry = geometry_number(if its_own.is_file() { &its_own } else { plan })
+        .ok_or("the plan names no geometry")?;
     let file = |extension: String| {
         let name = plan.with_extension(extension);
         folder.join(name.file_name().unwrap_or_default())
@@ -511,8 +701,14 @@ fn companions(folder: &Path, plan: &Path) -> Result<Companions, String> {
     })
 }
 
-/// Checks what was made for a plan and moves it out of the copy.
-fn keep(copy: &Path, plan: &Path, order: &Order) -> Result<(), String> {
+/// Checks what was made for a plan and moves it out of the copy, with what else HEC-RAS wrote and
+/// whether this was the last plan.
+fn keep(
+    copy: &Path,
+    plan: &Path,
+    order: &Order,
+    extras: Option<(&mut Extras, bool)>,
+) -> Result<(), String> {
     let hdf = match order.task {
         Task::Prepare => ".tmp.hdf",
         Task::Compute => ".hdf",
@@ -538,73 +734,93 @@ fn keep(copy: &Path, plan: &Path, order: &Order) -> Result<(), String> {
     let to = new_name(&order.runs_dir, plan);
     let failed = |e: std::io::Error| format!("could not keep the files in {}: {e}", to.display());
     std::fs::create_dir(&to).map_err(failed)?;
+    let more = match (extras, order.task) {
+        (Some((extras, last)), Task::Compute) => extras.keep(&to, last),
+        (Some((extras, _)), Task::Prepare) => extras.keep_messages(&to),
+        (None, _) => Ok(()),
+    };
     // The HDF comes last: once it is there, so is what belongs to it.
     for file in [boundary, execution, hdf] {
         if file.is_file() {
             let new = to.join(file.file_name().unwrap_or_default());
-            std::fs::rename(&file, new).map_err(failed)?;
+            extras::take(&file, &new, false).map_err(failed)?;
         }
     }
-    Ok(())
+    more.map_err(|e| {
+        let to = outside::shown(&to);
+        format!("What HEC-RAS made is in {to}, but not everything it wrote or showed with it ({e})")
+    })
 }
 
 /// `04` from the plan's `Geom File=g04`.
 fn geometry_number(plan: &Path) -> Option<String> {
-    let bytes = std::fs::read(plan).ok()?;
+    let bytes = outside::whole_lines(std::fs::read(plan).ok()?);
     let text = String::from_utf8_lossy(&bytes);
-    let mut lines = text.lines();
-    let name = lines.find_map(|l| l.strip_prefix("Geom File="))?;
+    let mut lines = text.lines().filter_map(|l| l.split_once('='));
+    let (_, name) = lines.find(|(key, _)| key.trim().eq_ignore_ascii_case("geom file"))?;
     let number = name.trim().strip_prefix(['g', 'G'])?;
     Some(number.to_owned())
 }
 
-/// The project's files, without earlier results the plans do not name.
+/// The project's files, without earlier results the plans do not name. Returns where in the copy the
+/// plans write more than their results.
 fn copy_project(
     order: &Order,
     from: &Path,
     to: &Path,
     cancel: &AtomicBool,
     say: &dyn Fn(Said),
-) -> Result<(), String> {
-    let mut texts = String::new();
-    for plan in &order.plans {
-        let plan_text = std::fs::read(plan).unwrap_or_default();
-        let plan_text = String::from_utf8_lossy(&plan_text).into_owned();
-        let flow = plan_text.lines().find_map(|l| l.strip_prefix("Flow File="));
-        if let Some(flow) = flow {
-            let flow = std::fs::read(plan.with_extension(flow.trim())).unwrap_or_default();
-            texts.push_str(&String::from_utf8_lossy(&flow));
-        }
-        texts.push_str(&plan_text);
-    }
-    let texts = texts.to_ascii_lowercase();
-    let failed = |p: &Path, e: std::io::Error| format!("could not copy {}: {e}", p.display());
+) -> Result<HashMap<PathBuf, String>, String> {
+    let failed = |p: &Path, e: std::io::Error| outside::unreadable(p, &e);
+    // The copy itself is gone by the time somebody reads this.
+    let full = |p: &Path, e: std::io::Error| {
+        let (file, copy) = (outside::shown(p), outside::shown(to));
+        format!("{file} could not be copied to {copy}, so HEC-RAS was not started: {e}")
+    };
     let mut files = Vec::new();
     let mut folders = vec![(from.to_owned(), to.to_owned())];
     while let Some((dir, new)) = folders.pop() {
         for entry in std::fs::read_dir(&dir).map_err(|e| failed(&dir, e))? {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(STOPPED.into());
+            }
             let path = entry.map_err(|e| failed(&dir, e))?.path();
             let name = path.file_name().unwrap_or_default();
             let about = std::fs::metadata(&path).map_err(|e| failed(&path, e))?;
             let new = new.join(name);
-            let lower = name.to_string_lossy().to_ascii_lowercase();
             if about.is_dir() {
-                if path != order.runs_dir && lower != ".git" {
-                    std::fs::create_dir(&new).map_err(|e| failed(&path, e))?;
+                // A junction can lead back to the project, or even to the copy beside it.
+                if path != order.runs_dir
+                    && !name.eq_ignore_ascii_case(".git")
+                    && !outside::loops_back(&path, from, to).map_err(|e| failed(&path, e))?
+                {
+                    std::fs::create_dir(&new).map_err(|e| full(&path, e))?;
                     folders.push((path, new));
                 }
-            } else if !is_plan_result(&lower) || texts.contains(&lower) {
+            } else {
                 files.push((path, new, about));
             }
         }
     }
+    let outside::Contents { mut texts, written } =
+        outside::include(order, from, to, &mut files, cancel)?;
     let total: u64 = files.iter().map(|(.., about)| about.len()).sum();
     let mut done = 0;
     let mut buffer = vec![0; 4 << 20];
-    let mut told = Instant::now();
+    let mut told: Option<Instant> = None;
     for (path, new, about) in files {
-        let mut read = std::fs::File::open(&path).map_err(|e| failed(&path, e))?;
-        let mut write = std::fs::File::create(&new).map_err(|e| failed(&new, e))?;
+        // Use the very text we checked, even if someone has since saved the plan again.
+        let text = texts.remove(&path);
+        let data = text.is_none()
+            && ["dss", "hdf", "rst"].iter().any(|e| {
+                let extension = path.extension();
+                extension.is_some_and(|x| x.eq_ignore_ascii_case(e))
+            });
+        let mut read: Box<dyn Read> = match text {
+            Some(bytes) => Box::new(std::io::Cursor::new(bytes)),
+            None => Box::new(std::fs::File::open(&path).map_err(|e| failed(&path, e))?),
+        };
+        let mut write = std::fs::File::create(&new).map_err(|e| full(&path, e))?;
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(STOPPED.into());
@@ -613,10 +829,10 @@ fn copy_project(
             if n == 0 {
                 break;
             }
-            write.write_all(&buffer[..n]).map_err(|e| failed(&new, e))?;
+            write.write_all(&buffer[..n]).map_err(|e| full(&path, e))?;
             done += n as u64;
-            if told.elapsed() > Duration::from_millis(300) {
-                told = Instant::now();
+            if told.is_none_or(|t| t.elapsed() > Duration::from_millis(300)) {
+                told = Some(Instant::now());
                 let mb = |n: u64| n as f64 / 1e6;
                 let text = format!(
                     "Copying the project: {:.0} of {:.0} MB",
@@ -626,12 +842,20 @@ fn copy_project(
                 say(Said::Doing(text));
             }
         }
+        let state = |a: &std::fs::Metadata| (a.len(), a.modified().ok());
+        if data && std::fs::metadata(&path).is_ok_and(|now| state(&now) != state(&about)) {
+            return Err(format!(
+                "Another program changed {} while it was copied, so HEC-RAS was not started. Try \
+                 again when that program is done.",
+                outside::shown(&path)
+            ));
+        }
         // HEC-RAS decides by the times of files whether to make them again.
         if let Ok(time) = about.modified() {
             let _ = write.set_modified(time);
         }
     }
-    Ok(())
+    Ok(written)
 }
 
 /// `model.p02.hdf` or `model.p02.tmp.hdf`.
@@ -715,6 +939,9 @@ impl Drop for Work {
 }
 
 #[cfg(test)]
+mod copy_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::made_up;
@@ -760,6 +987,120 @@ mod tests {
         std::fs::write(&exe, "").unwrap();
         let places = [dir.0.join("absent"), dir.0.clone()];
         assert_eq!(pythons(places.into_iter()).collect::<Vec<_>>(), [exe]);
+    }
+
+    #[test]
+    fn a_chosen_python_is_tried_first_and_a_bad_one_falls_back() {
+        use PythonCheck::{Has, NoAnswer, NoRas, NotPython, NotThere};
+        let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-choice").unwrap();
+        let chosen = dir.0.join("python.exe");
+        let good = dir.0.join("python3.exe");
+        let other = dir.0.join("python-other.exe");
+        let candidates = vec![(other.clone(), NoRas), (good.clone(), Has)];
+        // The chosen one wins, even though the search would find another.
+        let (found, problem) = resolve_from(Some((chosen.clone(), Has)), candidates.clone());
+        assert_eq!(found, Some(chosen.clone()));
+        assert_eq!(problem, None);
+        // One without RAS Commander falls back, and says so in one sentence.
+        let (found, problem) = resolve_from(Some((chosen.clone(), NoRas)), candidates.clone());
+        assert_eq!(found, Some(good.clone()));
+        let problem = problem.expect("a problem");
+        assert!(problem.contains("has no RAS Commander"), "{problem}");
+        assert!(problem.contains("automatically"), "{problem}");
+        assert_eq!(problem.matches('.').count(), 1, "{problem}");
+        // One that did not answer is never said to lack RAS Commander.
+        let (found, problem) = resolve_from(Some((chosen.clone(), NoAnswer)), candidates.clone());
+        assert_eq!(found, Some(good.clone()));
+        let problem = problem.expect("a problem");
+        assert!(problem.contains("did not answer"), "{problem}");
+        assert!(!problem.contains("has no RAS Commander"), "{problem}");
+        // A file that is not a Python program says that instead.
+        let ras = dir.0.join("Ras.exe");
+        let (found, problem) = resolve_from(Some((ras.clone(), NotPython)), candidates.clone());
+        assert_eq!(found, Some(good.clone()));
+        let problem = problem.expect("a problem");
+        assert!(problem.contains("not a Python program"), "{problem}");
+        // One that is gone is called that, until the search finds it again.
+        let (_, problem) = resolve_from(Some((chosen.clone(), NotThere)), candidates.clone());
+        let problem = problem.expect("a problem");
+        assert!(problem.contains("you chose is not there"), "{problem}");
+        // No other one found: the sentence says so.
+        let none = vec![(other.clone(), NoRas)];
+        let (found, problem) = resolve_from(Some((chosen.clone(), NoAnswer)), none);
+        assert_eq!(found, None);
+        let problem = problem.expect("a problem");
+        assert!(problem.contains("no other"), "{problem}");
+        // No choice: the first of the search that has it.
+        let (found, problem) = resolve_from(None, candidates);
+        assert_eq!(found, Some(good));
+        assert_eq!(problem, None);
+    }
+
+    #[test]
+    fn only_a_python_name_is_started_and_only_its_word_is_believed() {
+        let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-check").unwrap();
+        // A name that is not Python is never started, whatever it would say.
+        assert_eq!(
+            check_python_within(&dir.0.join("Ras.exe"), Duration::from_secs(5)),
+            PythonCheck::NotPython
+        );
+        assert_eq!(
+            check_python_within(&dir.0.join("python.exe"), Duration::from_secs(5)),
+            PythonCheck::NotThere
+        );
+        assert!(is_python_program(&dir.0.join("Python.EXE")));
+        assert!(is_python_program(&dir.0.join("python3.12")));
+        assert!(!is_python_program(&dir.0.join("Ras.exe")));
+        assert!(!is_python_program(&dir.0.join("mypython.exe")));
+        // A program that only ends well, without the word, is not believed.
+        let source = if cfg!(windows) {
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                .join("System32")
+                .join("cmd.exe")
+        } else {
+            PathBuf::from("/usr/bin/true")
+        };
+        let fake = dir.0.join(if cfg!(windows) {
+            "python.exe"
+        } else {
+            "python"
+        });
+        std::fs::copy(&source, &fake).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(
+            check_python_within(&fake, Duration::from_secs(10)),
+            PythonCheck::NoAnswer
+        );
+    }
+
+    #[test]
+    fn a_python_that_hangs_is_stopped_after_the_limit() {
+        let mut child = if cfg!(windows) {
+            quiet(Path::new("ping"))
+                .args(["-n", "30", "127.0.0.1"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        } else {
+            quiet(Path::new("sleep"))
+                .arg("30")
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let start = Instant::now();
+        assert_eq!(
+            wait_and_judge(&mut child, Duration::from_millis(300)),
+            PythonCheck::NoAnswer
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "it was not stopped"
+        );
     }
 
     #[test]
@@ -829,11 +1170,11 @@ mod tests {
         write("M.p02.tmp.hdf", &made_up::hdf("02", ""));
         write("M.x04", made_up::execution("02").as_bytes());
         write("M.b02", b"HEC-RAS 6.6 Sept");
-        let e = keep(&to, &order.plans[0], &order).unwrap_err();
+        let e = keep(&to, &order.plans[0], &order, None).unwrap_err();
         assert!(e.contains("cannot be used: M.b02 is cut off"), "{e}");
         assert!(made(&order.runs_dir, &order.plans[0]).is_empty());
         write("M.b02", made_up::boundary("02").as_bytes());
-        keep(&to, &order.plans[0], &order).unwrap();
+        keep(&to, &order.plans[0], &order, None).unwrap();
         let found = made(&order.runs_dir, &order.plans[0]);
         assert_eq!(found.len(), 1);
         for name in ["M.b02", "M.x04"] {
@@ -847,7 +1188,7 @@ mod tests {
         });
         assert_ne!(names[0], names[1], "made in the same moment");
         order.task = Task::Compute;
-        let e = keep(&to, &order.plans[0], &order).unwrap_err();
+        let e = keep(&to, &order.plans[0], &order, None).unwrap_err();
         assert!(e.contains("No plan HDF"), "{e}");
     }
 }
