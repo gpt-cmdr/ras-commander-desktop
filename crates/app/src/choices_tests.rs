@@ -152,6 +152,8 @@ fn can_allow(h: &mut Harness<'static, App>) -> bool {
 
 /// Picks something in a list with the keyboard only, after a change of mind.
 fn pick_by_keys(h: &mut Harness<'static, App>, list: &str, item: &str, step: K) {
+    // What lies under a question takes the keyboard only some frames after it is gone.
+    h.run_steps(3);
     for end in [K::Escape, K::Enter] {
         h.get(list_that_shows(list)).focus();
         h.run_steps(2);
