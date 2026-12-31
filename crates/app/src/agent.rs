@@ -171,10 +171,19 @@ fn hec_ras_name(r: &NativeRun) -> String {
     format!("hec-ras-{}", r.name())
 }
 
+/// HEC-RAS did not fail where only its files could not be kept.
+fn hec_ras_status(r: &NativeRun) -> &'static str {
+    match r.status() {
+        _ if r.waits => "not_kept_yet",
+        _ if r.left => "not_kept",
+        ended => status(ended),
+    }
+}
+
 fn hec_ras_json(r: &NativeRun) -> Value {
     json!({
         "run": hec_ras_name(r),
-        "status": status(r.status()),
+        "status": hec_ras_status(r),
         "plan": r.plan,
         "task": r.task,
         "computed_by_hec_ras": r.hec_ras,
@@ -591,7 +600,7 @@ impl App {
                 "solver": r.solver(), "solver_name": r.solver_text(), "has_results": r.output.is_some(),
             })).collect::<Vec<_>>(),
             "hec_ras_runs": hec_ras_runs.iter().take(20).map(|r| json!({
-                "run": hec_ras_name(r), "status": status(r.status()), "plan": r.plan,
+                "run": hec_ras_name(r), "status": hec_ras_status(r), "plan": r.plan,
                 "task": r.task, "hec_ras": r.hec_ras,
                 "has_results": r.output.is_some(), "message": r.why(),
             })).collect::<Vec<_>>(),

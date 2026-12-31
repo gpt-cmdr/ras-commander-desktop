@@ -879,9 +879,9 @@ fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
         assert_ne!(text, later);
         std::fs::write(&record, text).unwrap();
         again = Project::open(&folder.join("M.prj")).unwrap().hec_ras_runs;
-        let failed = again.iter().find(|r| r.plan == "p05").unwrap();
-        assert_eq!(failed.status(), Status::Failed);
-        assert!(failed.why().unwrap().contains("can't be read"));
+        let unknown = again.iter().find(|r| r.plan == "p05").unwrap();
+        assert_eq!(unknown.status(), Status::Unknown);
+        assert!(unknown.why().unwrap().contains("can't be read"));
     }
     let of = |plan: &str| again.iter().find(|r| r.plan == plan).unwrap();
     assert_eq!(of("p04").status(), Status::Written);

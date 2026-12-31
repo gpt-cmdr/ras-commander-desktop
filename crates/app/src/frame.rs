@@ -471,8 +471,7 @@ impl App {
                 Task::Prepare => "Plans are being prepared",
                 Task::Compute => "HEC-RAS is computing",
             };
-            let stop: Act = |app| app.make.stop();
-            going.push((text.into(), "Stop the work of HEC-RAS", stop));
+            going.push((text.into(), "Stop the work of HEC-RAS", Self::stop_hec_ras));
         }
         if self.copying() && self.copy.as_ref().is_some_and(|d| d.hidden) {
             let stop: Act = |app| app.stop_copy();

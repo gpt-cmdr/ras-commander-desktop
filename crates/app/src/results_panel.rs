@@ -176,11 +176,10 @@ impl App {
     pub(super) fn run_list(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let hec_ras = self.project.iter().flat_map(|p| &p.hec_ras_runs);
         let mut hec_ras = hec_ras.peekable();
-        let now = self.make.now();
         if self.runs.is_empty()
             && self.running.is_empty()
             && hec_ras.peek().is_none()
-            && now.is_none()
+            && self.make.work.is_none()
         {
             ui.heading("No runs yet");
             ui.label("Tick plans in the list and run them.");
@@ -189,12 +188,11 @@ impl App {
         let mut view = None;
         let mut show = None;
         let (mut settle, mut settle_hec_ras, mut stop) = (None, None, false);
-        let free = self.settling.is_none() && self.make.settling.is_none();
         egui::ScrollArea::vertical().show(ui, |ui| {
             for a in &self.running {
                 ui.horizontal(|ui| {
                     ui.strong(format!("{} with {}", a.run.plan, a.run.solver.in_words()));
-                    if ui.button("Stop").clicked() {
+                    if pressed(ui.button("Stop")) {
                         a.run.cancel();
                     }
                     a.bar(ui);
@@ -217,15 +215,20 @@ impl App {
                     });
                 }
             }
-            if let (Some(work), Some(now)) = (&self.make.work, &now) {
+            if let Some(work) = &self.make.work {
                 look::card(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         look::state(ui, Tone::Going, "Running");
-                        let plan = work.left.first().map_or("", String::as_str);
-                        ui.strong(format!("{plan} in HEC-RAS"));
-                        stop = ui.button("Stop").clicked();
+                        // While it clears up there is no plan any more.
+                        ui.strong(match (work.task, work.left.first()) {
+                            (Task::Compute, Some(plan)) => format!("{plan} in HEC-RAS"),
+                            (Task::Compute, None) => "HEC-RAS".into(),
+                            (Task::Prepare, Some(plan)) => format!("Preprocessing {plan}"),
+                            (Task::Prepare, None) => "Preprocessing".into(),
+                        });
+                        stop = pressed(ui.button("Stop"));
                     });
-                    ui.label(now);
+                    self.make.how_far(ui);
                 });
             }
             for r in &self.runs {
@@ -237,6 +240,10 @@ impl App {
                         let (tone, word) = status(r.status);
                         look::state(ui, tone, word);
                         ui.strong(run_name(r));
+                        if r.unresolved() && !r.other_window && self.settle_button(ui, "the solver")
+                        {
+                            settle = Some(r.clone());
+                        }
                         if let Some(seconds) = r.wall_seconds {
                             ui.label(format!("{seconds:.1} s in total"));
                         }
@@ -283,9 +290,6 @@ impl App {
                     if let Some(why) = &r.unsaved {
                         look::says(ui, Tone::Warn, why);
                     }
-                    if r.unresolved() && !r.other_window && settle_button(ui, free, "the solver") {
-                        settle = Some(r.clone());
-                    }
                     let refused = r.refusals();
                     if !refused.is_empty() {
                         ui.push_id(&r.folder, |ui| {
@@ -300,8 +304,7 @@ impl App {
             }
         });
         if stop {
-            self.make.stop();
-            self.later.clear();
+            self.stop_hec_ras();
         }
         if let Some(record) = settle {
             let notes = self.settings.attempts();
@@ -337,12 +340,14 @@ impl App {
     ) {
         look::card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                let (tone, word) = match r.waits {
-                    true => (Tone::Warn, plans::NOT_KEPT),
-                    false => status(r.status()),
-                };
+                let (tone, word) = hec_ras_status(r);
                 look::state(ui, tone, word);
                 ui.strong(hec_ras_run_name(r));
+                if r.unresolved() && !r.other_window && self.settle_button(ui, "it")
+                    || r.waits && self.leave_button(ui)
+                {
+                    *settle = Some(r.clone());
+                }
                 if let Some(s) = r.seconds {
                     ui.label(format!("{s:.1} s in total"));
                 }
@@ -364,14 +369,35 @@ impl App {
             if let Some(why) = &r.unsaved {
                 look::says(ui, Tone::Warn, why);
             }
-            let free = self.settling.is_none() && self.make.settling.is_none();
-            if r.unresolved() && !r.other_window && settle_button(ui, free, "it")
-                || r.waits && leave_button(ui, free)
-            {
-                *settle = Some(r.clone());
-            }
             results_buttons(ui, &r.plan, r.output.as_deref(), view, show);
         });
+    }
+
+    /// The click with which a person settles a run that nobody else can say anything about.
+    fn settle_button(&self, ui: &mut Ui, what: &str) -> bool {
+        let hint = format!(
+            "Confirm only if you know {what} has stopped. The outcome stays unknown, and you can run \
+             this plan again."
+        );
+        self.end_button(ui, "It isn't running any more", &hint)
+    }
+
+    /// The click with which a person gives up files that can't be kept.
+    fn leave_button(&self, ui: &mut Ui) -> bool {
+        let hint = "The files stay in the folder named below until you delete it, and the program \
+                    doesn't try again to keep them with the project.";
+        self.end_button(ui, "Leave them there", hint)
+    }
+
+    fn end_button(&self, ui: &mut Ui, what: &str, hint: &str) -> bool {
+        let reading = self.being_read();
+        let free = reading.is_none() && self.settling.is_none() && self.make.settling.is_none();
+        let button = ui.add_enabled(free, egui::Button::new(what));
+        let button = match reading {
+            Some(why) => button.on_disabled_hover_text(why),
+            None => button.on_hover_text(hint),
+        };
+        pressed(button)
     }
 
     pub(super) fn results(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -508,10 +534,10 @@ fn results_buttons(
 ) {
     let Some(out) = output else { return };
     ui.horizontal(|ui| {
-        if ui.button("View results").clicked() {
+        if pressed(ui.button("View results")) {
             *view = Some((plan.to_owned(), out.to_owned()));
         }
-        if ui.button("Show on map").clicked() {
+        if pressed(ui.button("Show on map")) {
             *show = Some((plan.to_owned(), out.to_owned()));
         }
         path_label(ui, out);
@@ -528,24 +554,21 @@ fn status(status: Status) -> (Tone, &'static str) {
     }
 }
 
-/// The click with which a person settles a run that nobody else can say anything about.
-fn settle_button(ui: &mut Ui, free: bool, what: &str) -> bool {
-    let hint = format!(
-        "Confirm only if you know {what} has stopped. The outcome stays unknown, and you can run this \
-         plan again."
-    );
-    ui.add_enabled(free, egui::Button::new("It isn't running any more"))
-        .on_hover_text(hint)
-        .clicked()
+/// How HEC-RAS ended with a plan. It did not fail where only its files could not be kept.
+pub(super) fn hec_ras_status(r: &NativeRun) -> (Tone, &'static str) {
+    match r.status() {
+        _ if r.waits => (Tone::Warn, "Not kept yet"),
+        _ if r.left => (Tone::Warn, "Not kept"),
+        ended => status(ended),
+    }
 }
 
-/// The click with which a person gives up files that can't be kept.
-fn leave_button(ui: &mut Ui, free: bool) -> bool {
-    let hint = "The files stay in that folder until you delete it, and the program doesn't try again to \
-                keep them with the project.";
-    ui.add_enabled(free, egui::Button::new("Leave them there"))
-        .on_hover_text(hint)
-        .clicked()
+/// Whether a button in the list was pressed. The keyboard also reaches those out of sight.
+fn pressed(button: egui::Response) -> bool {
+    if button.gained_focus() {
+        button.scroll_to_me(None);
+    }
+    button.clicked()
 }
 
 fn hec_ras_run_name(r: &NativeRun) -> String {

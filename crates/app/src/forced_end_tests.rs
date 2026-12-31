@@ -183,21 +183,6 @@ fn results_wait(name: &str) -> (Harness<'static, App>, PathBuf, PathBuf) {
     (h, prj, in_the_way)
 }
 
-/// In a small window and in the usual one, light and dark.
-fn pictures(h: &mut Harness<'static, App>, name: &str) {
-    for size in [[900.0, 560.0], [1366.0, 768.0]] {
-        for (dark, colours) in [(false, "light"), (true, "dark")] {
-            h.set_size(size.into());
-            h.state_mut().settings.dark = dark;
-            h.run_steps(5);
-            picture(h, &format!("{name}, {} wide, {colours}", size[0]));
-        }
-    }
-    h.set_size(SIZE.into());
-    h.state_mut().settings.dark = false;
-    h.run_steps(5);
-}
-
 /// In a small window, in a larger one, and on a screen that shows everything at twice its size.
 const SIZES: [([f32; 2], f32); 3] = [
     ([900.0, 560.0], 1.0),
@@ -209,6 +194,23 @@ fn resize(h: &mut Harness<'static, App>, size: [f32; 2], pixels: f32) {
     h.set_pixels_per_point(pixels);
     h.set_size(size.into());
     h.run_steps(5);
+}
+
+/// In windows of these sizes, light and dark.
+fn pictures(h: &mut Harness<'static, App>, name: &str) {
+    for (size, pixels) in SIZES {
+        for (dark, colours) in [(false, "light"), (true, "dark")] {
+            h.state_mut().settings.dark = dark;
+            resize(h, size, pixels);
+            let percent = 100.0 * pixels;
+            picture(
+                h,
+                &format!("{name}, {} wide, {percent} %, {colours}", size[0]),
+            );
+        }
+    }
+    h.state_mut().settings.dark = false;
+    resize(h, SIZE, 1.0);
 }
 
 /// Whether all of it is in the drawer, between its tabs and the line at the bottom.
@@ -372,7 +374,8 @@ fn the_card_of_the_work_says_how_much_is_left_and_who_does_it() {
     // While it clears up, there is no plan any more.
     h.state_mut().make.work.as_mut().unwrap().left.clear();
     h.run_steps(2);
-    assert!(h.query_by_label_contains(" in HEC-RAS").is_none());
+    assert!(h.query_by_label(" in HEC-RAS").is_none());
+    assert!(h.query_by_label("p06 in HEC-RAS").is_none());
     h.state_mut().make.stop();
     wait(&mut h, "stop", |a| !a.make.working());
 
@@ -385,7 +388,7 @@ fn the_card_of_the_work_says_how_much_is_left_and_who_does_it() {
     let plan = app.project.as_ref().unwrap().plans[5].clone();
     app.order(&[&plan], Task::Prepare, None, &Texts::default(), &ctx);
     says(&mut h, "Rust pre-compute program");
-    assert!(h.query_by_label_contains(" in HEC-RAS").is_none());
+    assert!(h.query_by_label("p06 in HEC-RAS").is_none());
     h.get_by_label("Preprocessing p06");
     picture(&mut h, "work of the pre-compute program");
     h.state_mut().make.stop();

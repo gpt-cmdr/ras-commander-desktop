@@ -1148,6 +1148,52 @@ fn results_go_on_waiting() {
     }
 }
 
+/// The plan is computed again while older results wait. Those are kept too, but the plan has the newer ones.
+#[test]
+fn a_newer_run_beside_results_that_wait() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    // Moved, and copied because another program reads them.
+    for read_by_another in [false, true] {
+        let model = finished_alone(&format!("waits beside a newer one {read_by_another}"));
+        let copy = model.copies().remove(0);
+        let (source, waiting) = (copy.join("M.p07.hdf"), contents(&copy));
+        let held = alone(&source);
+        assert_waits(&model, &model.open().1[0]);
+        let (end, _) = ended(Work::start(model.order("compute 07"), || ()));
+        assert_eq!(end, Ok(()));
+        // The newest is the first.
+        let (_, runs) = model.open();
+        let [newer, older] = &runs[..] else {
+            panic!("{runs:?}")
+        };
+        assert_waits(&model, older);
+        assert_eq!(newer.status(), Status::Written);
+        let made = contents(&newer.folder);
+        drop(held);
+        assert!(contents(&copy) == waiting);
+        // What deletes a file asks for more than this allows.
+        let reads = fs::File::options().read(true).share_mode(1).open(&source);
+        let reads = reads.unwrap();
+        if !read_by_another {
+            drop(reads);
+            model.open();
+        } else {
+            model.open();
+            drop(reads);
+        }
+        let (_, runs) = model.open();
+        assert_eq!(model.records(), ["p07 written", "p07 written"]);
+        assert_eq!(runs[0].folder, newer.folder);
+        assert!(contents(&newer.folder) == made);
+        let kept = fs::read(runs[1].output.as_ref().unwrap()).unwrap();
+        assert!(waiting.contains(&(source, kept)));
+        let project = Project::open(&model.project()).unwrap();
+        let plan = project.plans.iter().find(|p| p.number == "p07").unwrap();
+        assert_eq!(plan.native_results, newer.output);
+        model.assert_clean("waits beside a newer one");
+    }
+}
+
 /// A person doesn't want to wait for them any more. Also when the window is ended by force meanwhile.
 #[test]
 fn files_that_wait_are_left_where_they_are() {
@@ -1354,15 +1400,16 @@ fn a_record_that_cannot_be_read() {
         fs::write(folder.join("run.json"), record).unwrap();
         assert_eq!(model.list()[0].status(), Status::Written, "{record}");
     }
-    fs::remove_file(folder.join("M.p07.hdf")).unwrap();
-    let runs = model.list();
-    let why = "The record of this run can't be read, so nobody knows how it ended.";
-    assert_eq!(
-        (runs[0].status(), runs[0].why()),
-        (Status::Unknown, Some(why))
-    );
-    // Nobody can say that it is over, and it keeps nothing from being started.
-    assert!(!runs[0].unresolved());
+    let results = folder.join("M.p07.hdf");
+    fs::write(&results, "broken").unwrap();
+    let broken = model.list().remove(0);
+    fs::remove_file(results).unwrap();
+    for run in [broken, model.list().remove(0)] {
+        let why = "The record of this run can't be read, so nobody knows how it ended.";
+        assert_eq!((run.status(), run.why()), (Status::Unknown, Some(why)));
+        // Nobody can say that it is over, and it keeps nothing from being started.
+        assert!(!run.unresolved());
+    }
 }
 
 /// The script doesn't wait for ever for a window. The next plan was not begun then.

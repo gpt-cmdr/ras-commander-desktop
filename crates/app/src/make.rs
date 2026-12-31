@@ -148,6 +148,21 @@ impl Make {
         self.tools.take_if(|t| t.ready().is_some_and(lacks));
     }
 
+    /// How the work goes, above the list of plans and under Runs.
+    pub fn how_far(&self, ui: &mut Ui) {
+        let Some(work) = &self.work else { return };
+        if work.stop_denied() {
+            let denied = "Windows did not allow it to stop. It is still running.";
+            look::says(ui, Tone::Warn, denied);
+        }
+        ui.small(self.now().unwrap_or_default());
+        let waiting: usize = self.orders.iter().map(|o| o.plans.len()).sum();
+        let left = work.left.len() + waiting;
+        if left > 1 {
+            ui.small(format!("{left} plans left"));
+        }
+    }
+
     /// Ends the work, and HEC-RAS with it.
     pub fn stop(&mut self) {
         self.orders.clear();
@@ -336,13 +351,6 @@ impl App {
         let Some(work) = &self.make.work else {
             return;
         };
-        let waiting = self
-            .make
-            .orders
-            .iter()
-            .map(|o| o.plans.len())
-            .sum::<usize>();
-        let left = work.left.len() + waiting;
         let seconds = work.started.elapsed().as_secs();
         let (what, stop) = match work.task {
             Task::Prepare => ("Preprocessing plans", "Stop preprocessing"),
@@ -354,19 +362,17 @@ impl App {
                 ui.strong(what);
                 ui.label(format!("{}:{:02}", seconds / 60, seconds % 60));
                 if ui.button(stop).clicked() {
-                    self.make.stop();
-                    self.later.clear();
+                    self.stop_hec_ras();
                 }
             });
-            if self.make.work.as_ref().is_some_and(Work::stop_denied) {
-                let denied = "Windows did not allow it to stop. It is still running.";
-                look::says(ui, Tone::Warn, denied);
-            }
-            ui.small(self.make.now().unwrap_or_default());
-            if left > 1 {
-                ui.small(format!("{left} plans left"));
-            }
+            self.make.how_far(ui);
         });
+    }
+
+    /// Ends the work of HEC-RAS, and what was to follow it.
+    pub(super) fn stop_hec_ras(&mut self) {
+        self.make.stop();
+        self.later.clear();
     }
 
     /// Has HEC-RAS prepare or compute plans, as `version` and no other, or else as the one that goes

@@ -3,7 +3,7 @@
 use super::checks::{OFFERED, consequence, needs, solver_text};
 use super::look::{self, Tone, button, primary};
 use super::make::lacks_files;
-use super::results_panel::{MADE_AGAIN, OLD_RESULTS, run_name};
+use super::results_panel::{MADE_AGAIN, OLD_RESULTS, hec_ras_status, run_name};
 use super::{App, Input, InputKind, Job, path_label};
 use eframe::egui::{self, Atom, AtomExt as _, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
@@ -30,9 +30,6 @@ pub(super) const FOLLOW_HINT: &str = "When a time step of a 2D area does not con
 
 const SETTLE_HINT: &str =
     "\nUnder Runs, choose “It isn't running any more” only if you know it has stopped.";
-
-/// Said of a run that HEC-RAS has finished while something is in the way of its files.
-pub(super) const NOT_KEPT: &str = "Not kept yet";
 
 /// What is known about a run of HEC-RAS that nobody in this window can say the end of.
 fn unresolved(r: &NativeRun) -> String {
@@ -398,12 +395,8 @@ impl App {
             return state("Unknown", Tone::Warn, unresolved(r));
         }
         if let Some(r) = self.without_results_in_hec_ras(p) {
-            let why = r.why().unwrap_or_default().into();
-            return match r.status() {
-                _ if r.waits => state(NOT_KEPT, Tone::Warn, why),
-                Status::Failed => state("Failed", Tone::Bad, why),
-                _ => state("Unknown", Tone::Warn, why),
-            };
+            let (tone, word) = hec_ras_status(r);
+            return state(word, tone, r.why().unwrap_or_default().into());
         }
         // A plain fact and no fault of the plan. A run can still come of it.
         let old = !self.hec_ras && self.preprocessed_by_another(p);
@@ -1142,11 +1135,22 @@ impl App {
         (last && counts && !said).then_some(run)
     }
 
+    /// Why nothing can be done with the runs and the plans while a project is being read.
+    pub(super) fn being_read(&self) -> Option<&'static str> {
+        let project = self.project.as_ref().map(|p| &p.path);
+        let opening = self.opening.as_ref().map(|(path, _)| path);
+        let again = opening.is_some() && opening == project;
+        if again || self.make.refresh.is_some() || self.make.more {
+            return Some("Reading the project again");
+        }
+        opening.map(|_| "A project is being opened")
+    }
+
     /// Why nothing can be started for these plans now, neither the engine nor HEC-RAS. A plan is
     /// worked on in one place at a time: the engine would read what HEC-RAS is about to replace.
     pub(super) fn not_now(&self, plans: &[&PlanRow]) -> Option<String> {
-        if self.opening.is_some() {
-            return Some("A project is being opened".into());
+        if let Some(why) = self.being_read() {
+            return Some(why.into());
         }
         if self.before.is_some() {
             return Some("The engine is looking at the plans".into());

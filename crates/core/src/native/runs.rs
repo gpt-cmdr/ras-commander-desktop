@@ -34,6 +34,10 @@ pub struct NativeRun {
     pub seconds: Option<f64>,
     /// Why there are no results.
     pub(super) error: Option<String>,
+    /// Whether HEC-RAS finished it and a person left its files where they were made. Its status says
+    /// failed, which earlier versions of this program know.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
     /// The attempt, its computer and its process, and what a later version of this program wrote.
     #[serde(flatten)]
     pub(super) extra: Map<String, Value>,
@@ -88,6 +92,7 @@ impl NativeRun {
             read_ms: ms,
             seconds: None,
             error: None,
+            left: false,
             extra: Map::new(),
             output: None,
             not_read: None,
@@ -132,6 +137,7 @@ impl NativeRun {
     pub(super) fn end(&mut self, status: Status, why: Option<&str>, ms: Option<u64>) {
         self.status = Some(status);
         self.error = why.map(Into::into);
+        self.left = false;
         self.seconds = ms.map(|ms| ms.saturating_sub(self.started_ms) as f64 / 1000.0);
         self.extra.insert("ended".into(), json!(true));
     }
@@ -210,11 +216,13 @@ impl NativeRun {
             Some(run) => run,
             // Results from before this was kept, or a record that can't be read. Prepared files are no run.
             None if output.is_some() || folder.join(FILE).exists() => {
-                let unknown = "Its run.json can't be read, so nobody knows how it ended.";
-                Self {
-                    error: output.is_none().then(|| unknown.into()),
-                    ..Self::new(Path::new(plan), "", Task::Compute, ms.parse().ok()?)
+                let mut run = Self::new(Path::new(plan), "", Task::Compute, ms.parse().ok()?);
+                let whole = |results: &PathBuf| prepared::whole(results).is_ok();
+                if folder.join(FILE).exists() && !output.as_ref().is_some_and(whole) {
+                    let why = "The record of this run can't be read, so nobody knows how it ended.";
+                    (run.status, run.error) = (Some(Status::Unknown), Some(why.into()));
                 }
+                run
             }
             None => return None,
         };

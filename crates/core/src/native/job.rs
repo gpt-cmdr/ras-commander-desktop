@@ -226,11 +226,15 @@ impl Job {
 
     /// Writes down how a plan ended, and when.
     fn end(&mut self, at: usize, status: Status, why: Option<&str>, ms: Option<u64>) {
-        let a = self.left.remove(at);
-        let (run, saved) = self.write(&a, |r| match why {
+        self.end_as(at, |r| match why {
             Some(attempt::SETTLED) => r.settled(),
             _ => r.end(status, why, ms),
         });
+    }
+
+    fn end_as(&mut self, at: usize, how: impl FnOnce(&mut NativeRun)) {
+        let a = self.left.remove(at);
+        let (run, saved) = self.write(&a, how);
         self.pause("written");
         if let Err(e) = saved
             && a.folder.is_dir()
@@ -688,7 +692,10 @@ impl Job {
              Delete that folder when you no longer need them.",
             outside::shown(&copy)
         );
-        self.end(0, Status::Failed, Some(&why), None);
+        self.end_as(0, |r| {
+            r.end(Status::Failed, Some(&why), None);
+            r.left = true;
+        });
         self.close(1);
     }
 

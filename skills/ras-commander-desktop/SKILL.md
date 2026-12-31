@@ -26,8 +26,8 @@ another one.
    `awaiting_approval`, `declined`, `running`, then `finished`. While plans run, `runs` lists each of
    them, also with `awaiting_approval`; the person may have started others. You can ask while others run;
    `declined` is true then when the answer was no. Do not ask again after a no. An answer that starts with
-   "not now" is no refusal: the plan is being run, or HEC-RAS is working on it. Ask again when that has
-   ended. After an unexpected close, `unknown` means the outcome could not be established. Tell the
+   "not now" is no refusal: the plan is being run, HEC-RAS is working on it, or the project is being read
+   again. Ask again when that has ended. After an unexpected close, `unknown` means the outcome could not be established. Tell the
    person what the message says. There are no results to map or compare while it is unknown.
    A run in another window updates automatically. Only the person can choose **It isn't running
    any more** under **Runs** after checking that the solver or HEC-RAS has stopped. Ask for status again
@@ -42,7 +42,9 @@ What HEC-RAS itself did here is under `hec_ras_runs`, with the HEC-RAS version a
 `task` is `compute` or `prepare`. A preparation is listed only when it did not succeed. What HEC-RAS is
 doing now is in `hec_ras_now`, also after an unexpected close. `runs` and `hec_ras_runs` list up to 20
 each. Reconnected solver runs, and HEC-RAS runs whose end isn't known or whose files could not be kept yet,
-come first. `run_status` and
+come first. `not_kept_yet` means that HEC-RAS finished but something is in the way of its files: `message`
+says what, and the person can press F5 when that is gone or choose **Leave them there** under **Runs**.
+`not_kept` means that the person chose to leave them, in the folder that `message` names. `run_status` and
 `view_map` take these names too; `run_status` says why one failed. You cannot start HEC-RAS; the person can, in the window. A plan that
 HEC-RAS computes again keeps its earlier results, so check the time of the results you compare with.
 
