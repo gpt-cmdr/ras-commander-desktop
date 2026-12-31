@@ -9,6 +9,16 @@ settings and earlier runs are taken over, and [agent connections](#agents) are s
 > or endorsed by the U.S. Army Corps of Engineers Hydrologic Engineering Center. Validate each model
 > against official HEC-RAS before relying on its results.
 
+## Get the program
+
+Sign in to GitHub. Open the latest successful [checks run on main](https://github.com/gpt-cmdr/ras-commander-desktop/actions/workflows/checks.yml?query=branch%3Amain+event%3Apush).
+Under **Artifacts**, download **RAS Commander Desktop.zip**. GitHub keeps it for 30 days.
+Choose **Extract All**, read `START HERE.txt` and open `ras-commander-desktop.exe` on 64-bit Windows.
+Keep the files together. Work in a copy of your project.
+
+The zip includes the Rust engine, oneMKL and fast-precompute. It leaves out the CUDA plugin,
+HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you need them.
+
 ## What it does
 
 - **Plans**: the project's plans in a list beside the map, grouped by geometry. Tick the ones to run
