@@ -22,11 +22,17 @@ pub struct Row {
     /// What the user's choices for it are kept by: the keys of the rows above it, then its own.
     pub key: String,
     pub name: String,
+    /// What kind of layer it is, in RAS Mapper's words, such as "Terrain".
+    pub kind: &'static str,
+    /// Whether its file is there, as it was when the list was made.
+    pub there: bool,
     pub hint: String,
     /// Whether its box is ticked. It is drawn when those above it are ticked too.
     pub on: bool,
     pub open: bool,
     pub path: Option<PathBuf>,
+    /// Whether the file is a geometry or a plan's results, in whatever group it is listed.
+    pub model: bool,
     /// What is still to be read from `path`, once the row is shown.
     pub what: Option<What>,
     /// Why it is not drawn.
@@ -45,6 +51,9 @@ pub struct Row {
     /// Whether the geometry on the map was made with it.
     pub used: bool,
     pub extent: Extent,
+    /// In the source coordinates, before scaling or projection.
+    pub native: Extent,
+    pub crs: Option<String>,
     /// Read, and not on the map yet. The one on top is first.
     pub layers: Vec<Layer>,
     /// RustGIS's layers on the map.
@@ -68,6 +77,9 @@ pub struct Drawn {
     pub color: Option<Color32>,
     pub legend: Option<Legend>,
     pub extent: Extent,
+    /// In the source coordinates, before scaling or projection.
+    pub native: Extent,
+    pub crs: Option<String>,
     /// The lowest and highest water surface.
     pub wse: Option<(f64, f64)>,
 }
@@ -152,6 +164,7 @@ pub fn list(
         rows.push(Row {
             key: group.name.into(),
             name: group.name.into(),
+            kind: "Group",
             on: group.on,
             open: group.open,
             ..Row::default()
@@ -160,6 +173,13 @@ pub fn list(
             let ours = matches!(item.what, What::Geometry(_) | What::Results(_));
             let this = ours && wanted.is_some_and(|w| same(w, &item.path));
             let mut row = row(group.name, item, this);
+            // RAS Mapper can list one file twice, each with its own colours.
+            let key = row.key.clone();
+            let mut n = 1;
+            while rows.iter().any(|r| r.key == row.key) {
+                n += 1;
+                row.key = format!("{key}#{n}");
+            }
             if this && found.is_none() {
                 found = Some(rows.len());
                 (row.on, row.open) = (true, true);
@@ -183,28 +203,45 @@ fn item(name: String, path: &Path, what: What) -> Item {
 
 fn row(group: &str, item: Item, shown: bool) -> Row {
     let ours = matches!(item.what, What::Geometry(_) | What::Results(_));
-    let there = item.path.is_file() || {
-        // HEC-RAS 5 names a land cover's picture.
-        matches!(item.what, What::Classes(_)) && item.path.with_extension("hdf").is_file()
-    };
+    let mut path = item.path.clone();
+    let mut there = path.is_file();
+    // HEC-RAS 5 may name only the picture of a land cover.
+    if !there && matches!(item.what, What::Classes(_)) && path.with_extension("hdf").is_file() {
+        path.set_extension("hdf");
+        there = true;
+    }
+    let named = !path.as_os_str().is_empty();
     let problem = match &item.what {
         What::Other(why) => Some((*why).to_owned()),
+        _ if !named => Some("No file of its own.".into()),
         _ if !there && !shown => Some(format!("{} is missing", file_name(&item.path))),
         _ => None,
+    };
+    let kind = match &item.what {
+        What::Geometry(_) => "Geometry",
+        What::Results(_) => "Results",
+        What::Terrain(..) => "Terrain",
+        What::Classes(_) => "Land cover",
+        What::Shapes(_) => "Shapefile",
+        What::Other(_) => "Layer",
     };
     Row {
         level: 1,
         key: format!("{group}|{}", normal(&item.path)),
+        kind,
+        there,
         // A long name is cut off in the list.
-        hint: format!("{}\n{}", item.name, item.path.display()),
+        hint: format!("{}\n{}", item.name, path.display()),
         name: item.name,
         on: item.on && !ours,
         open: item.open,
-        path: Some(item.path),
+        path: named.then_some(path),
+        model: ours,
         dead: problem.is_some(),
         problem,
-        transparency: match item.what {
-            What::Terrain(_) => TERRAIN_TRANSPARENCY,
+        transparency: match &item.what {
+            What::Terrain(_, Some(percent)) => *percent,
+            What::Terrain(..) => TERRAIN_TRANSPARENCY,
             _ => 0,
         },
         what: Some(item.what),
@@ -219,7 +256,7 @@ pub fn read(row: &Row, place: &Place) -> Result<Drawn, String> {
         What::Geometry(parts) | What::Results(parts) => {
             shapes::rows(ras_gui_core::layers::read(path)?, parts, row, place)
         }
-        What::Terrain(colors) => rasters::terrain(path, &row.name, colors, place),
+        What::Terrain(colors, ..) => rasters::terrain(path, &row.name, colors, place),
         What::Classes(colors) => rasters::classes(path, &row.name, colors, place),
         What::Shapes(pen) => shapes::file(path, &row.name, *pen, place),
         What::Other(why) => Err((*why).into()),

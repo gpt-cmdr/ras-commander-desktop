@@ -27,7 +27,9 @@ another one.
    ended.
 4. `run_status` of a finished run gives the results HDF path. Read numbers from that file with code
    (RAS Commander, h5py), not from the map picture.
-5. `view_map` shows the run in the window and returns a picture.
+5. `view_map` shows the run in the window and returns a picture of the whole model with it. Other runs and
+   geometries are not in the picture, also when the person has them on the map (`left_out`). Say so if
+   you describe the picture to the person.
 
 What HEC-RAS itself computed here is under `hec_ras_runs`, with the HEC-RAS version. `runs` and
 `hec_ras_runs` name the newest 20 each, newest first. `run_status` and `view_map` take these names too;
