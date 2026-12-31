@@ -149,7 +149,7 @@ pub(crate) fn inside(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(super) fn reason(e: std::io::Error) -> String {
+pub(crate) fn reason(e: std::io::Error) -> String {
     use std::io::ErrorKind;
     match e.kind() {
         ErrorKind::PermissionDenied => {

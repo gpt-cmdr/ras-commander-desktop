@@ -10,20 +10,52 @@ use std::hash::{DefaultHasher, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{RwLock, RwLockReadGuard};
+use std::sync::{RwLock, RwLockReadGuard, TryLockError, TryLockResult};
 
 const SCHEMA: &str = "ras-solver-comparison/v1";
 pub(crate) const BUSY: &str = "Another job is running.";
 static JOBS: RwLock<()> = RwLock::new(());
 
 pub(crate) fn ordinary_job() -> Result<RwLockReadGuard<'static, ()>, String> {
-    JOBS.try_read().map_err(|_| BUSY.into())
+    slot(JOBS.try_read())
 }
 
-// A solver found on reopening is already running. Don't abandon its watcher.
-#[cfg(windows)]
-pub(crate) fn ordinary_job_blocking() -> RwLockReadGuard<'static, ()> {
-    JOBS.read().unwrap_or_else(|e| e.into_inner())
+// The lock protects no data. A panic releases the slot like any other exit.
+fn slot<T>(result: TryLockResult<T>) -> Result<T, String> {
+    match result {
+        Ok(job) => Ok(job),
+        Err(TryLockError::Poisoned(e)) => Ok(e.into_inner()),
+        Err(TryLockError::WouldBlock) => Err(BUSY.into()),
+    }
+}
+
+// Leave the empty file in place so all windows always lock the same file.
+fn window_lock(notes: &Path, exclusive: bool) -> Result<fs::File, String> {
+    if notes.as_os_str().is_empty() {
+        return Err("The settings folder is unavailable.".into());
+    }
+    fs::create_dir_all(notes).map_err(engine::reason)?;
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(notes.join("solvers.lock"))
+        .map_err(engine::reason)?;
+    let lock = if exclusive {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    };
+    lock.map_err(|e| match e {
+        fs::TryLockError::WouldBlock => BUSY.to_owned(),
+        fs::TryLockError::Error(e) => engine::reason(e),
+    })?;
+    Ok(file)
+}
+
+pub(crate) fn solver_job(notes: &Path) -> Result<(RwLockReadGuard<'static, ()>, fs::File), String> {
+    Ok((ordinary_job()?, window_lock(notes, false)?))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -439,7 +471,8 @@ pub fn run(
     stop: &AtomicBool,
     mut show: impl FnMut(&Comparison),
 ) -> Result<Comparison, String> {
-    let _job = JOBS.try_write().map_err(|_| BUSY)?;
+    let _job = slot(JOBS.try_write())?;
+    let _window = window_lock(&req.notes, true)?;
     if !matches!(opts.repeats, 1 | 3)
         || opts.solvers.is_empty()
         || opts

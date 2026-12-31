@@ -9,7 +9,7 @@ use crate::native::read_to_end;
 use crate::project::Companions;
 use crate::refusals;
 use crate::stage::Stage;
-pub(crate) use recovery::{inside, replace};
+pub(crate) use recovery::{inside, reason, replace};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -1214,10 +1214,13 @@ fn begun(req: &Request) -> Record {
 /// Carries out one run in a new folder of its own, and saves its record and log there. Whatever goes
 /// wrong is in the record.
 pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 'static) -> Record {
-    let Ok(_job) = crate::solvers::ordinary_job() else {
-        let mut record = begun(req);
-        record.message = Some(crate::solvers::BUSY.into());
-        return record;
+    let _job = match crate::solvers::solver_job(&req.notes) {
+        Ok(job) => job,
+        Err(e) => {
+            let mut record = begun(req);
+            record.message = Some(e);
+            return record;
+        }
     };
     run_observed(req, cancel, event, |_| Ok(()))
 }
@@ -1602,7 +1605,8 @@ impl Running {
             crate::tell(
                 tx,
                 || {
-                    let _job = crate::solvers::ordinary_job_blocking();
+                    // The child is already running. Never delay its watcher or Stop.
+                    let _job = crate::solvers::solver_job(&notes).ok();
                     recovery::Search::default().recover(&mut record, &notes, Some(&flag));
                     record.owner = None;
                     record
