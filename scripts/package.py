@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -14,6 +16,7 @@ from urllib.request import urlopen
 from notices import notices
 from pe import check_dlls
 
+MAX_UNPACKED = 512 * 1024 * 1024
 HERE = Path(__file__).resolve().parent
 NAME = "RAS Commander Desktop"
 PROGRAM = "ras-commander-desktop.exe"
@@ -33,18 +36,27 @@ def sha(path):
 
 def unpack(part, pin, folder):
     archive = folder.parent / (part + ".zip")
-    with urlopen(pin["url"]) as source, archive.open("wb") as dest:
-        shutil.copyfileobj(source, dest)
+    with urlopen(pin["url"], timeout=60) as source, archive.open("wb") as dest:
+        remaining = pin["size"]
+        while chunk := source.read(min(1024 * 1024, remaining + 1)):
+            remaining -= len(chunk)
+            if remaining < 0:
+                raise ValueError(f"The download for {part} exceeds its pinned size.")
+            dest.write(chunk)
     if archive.stat().st_size != pin["size"]:
         raise ValueError(f"The download for {part} has the wrong size.")
     if sha(archive) != pin["sha256"]:
         raise ValueError(f"The SHA-256 of {part} does not match.")
     with zipfile.ZipFile(archive) as z:
+        if sum(i.file_size for i in z.infolist()) > MAX_UNPACKED:
+            raise ValueError(f"The {part} archive is too large when unpacked.")
         seen = set()
         for item in z.infolist():
             name = item.orig_filename.removesuffix("/")
-            if any(c in name for c in "\\:\0") or any(
-                not p or p.endswith((".", " ")) for p in name.split("/")
+            if stat.S_ISLNK(item.external_attr >> 16) or any(
+                not p or p.endswith((".", " ")) or re.search(r'[\\:<>"/|?*\x00-\x1f]', p)
+                or re.fullmatch(r"(?i)CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]", p.split(".")[0].rstrip())
+                for p in name.split("/")
             ):
                 raise ValueError(f"The {part} archive contains an unsafe name.")
             if name.casefold() in seen:

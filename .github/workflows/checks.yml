@@ -50,7 +50,7 @@ jobs:
           package=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD" > "$RUNNER_TEMP/changed"
-            if ! grep -Eq '^([.]github/workflows/checks[.]yml|scripts/(package.py|pe.py|notices.py|test_package.py|engines.json|START HERE.txt|Microsoft.txt)|LICENSE)$' "$RUNNER_TEMP/changed"; then
+            if ! grep -Eq '^([.]github/workflows/checks[.]yml|scripts/(package[.]py|pe[.]py|notices[.]py|test_package[.]py|engines[.]json|START HERE[.]txt|Microsoft[.]txt)|LICENSE)$' "$RUNNER_TEMP/changed"; then
               package=false
             fi
           fi
@@ -256,10 +256,12 @@ jobs:
           $folder = Resolve-Path 'Rivière test/RAS Commander Desktop'
           python scripts/package.py check "$folder"
           if ($LASTEXITCODE) { throw 'The files or DLLs failed the check.' }
-          $report = & "$folder\fast-unsteady.exe" describe
-          if ($LASTEXITCODE -or ($report | ConvertFrom-Json).schema -ne 'fast-unsteady-describe/v1') { throw 'The engine could not describe itself.' }
+          $report = & "$folder\fast-unsteady.exe" describe | ConvertFrom-Json
+          if ($LASTEXITCODE -or $report.schema -ne 'fast-unsteady-describe/v1') { throw 'The engine could not describe itself.' }
+          $versions = Get-Content "$folder\versions.json" -Raw | ConvertFrom-Json
+          if ($report.version -ne $versions.'fast-unsteady'.version) { throw 'Wrong engine version.' }
           $version = & "$folder\fast-precompute.exe" --version
-          $expected = (Get-Content "$folder\versions.json" -Raw | ConvertFrom-Json).'fast-precompute'.version
+          $expected = $versions.'fast-precompute'.version
           if ($LASTEXITCODE -or $version -ne "fast-precompute $expected") { throw 'Wrong precompute version.' }
           $program = Start-Process "$folder\ras-commander-desktop.exe" -WorkingDirectory "$folder" -PassThru
           try {
@@ -270,7 +272,24 @@ jobs:
               if ($program.MainWindowTitle) { break }
             }
             if (!$program.MainWindowTitle) { throw 'No window within a minute.' }
-            $program.MainWindowTitle
+            Start-Sleep 5
+            $program.Refresh()
+            if ($program.HasExited -or !$program.MainWindowTitle) { throw 'The window closed again.' }
+            Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+            $element = [Windows.Automation.AutomationElement]
+            $window = $element::FromHandle($program.MainWindowHandle)
+            $engine = $null
+            foreach ($try in 1..20) {
+              foreach ($label in ("Engine: $($report.version)", "Engine: fast-unsteady.exe")) {
+                $name = New-Object Windows.Automation.PropertyCondition($element::NameProperty, $label)
+                $engine = $window.FindFirst('Descendants', $name)
+                if ($engine) { break }
+              }
+              if ($engine) { break }
+              Start-Sleep 1
+            }
+            if (!$engine) { throw 'The window did not find the engine.' }
+            $engine.Current.Name
           } finally {
             if (!$program.HasExited) { Stop-Process -InputObject $program }
           }

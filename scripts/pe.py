@@ -17,13 +17,19 @@ def imports(path):
     data = path.read_bytes()
 
     def read(fmt, offset):
-        return struct.unpack_from("<" + fmt, data, offset)
+        try:
+            return struct.unpack_from("<" + fmt, data, offset)
+        except struct.error as error:
+            raise ValueError(f"{path.name} has a truncated header or import table.") from error
 
     pe, = read("I", 60)
     signature, machine, count, size, magic = read("4sHH12xH2xH", pe)
     if data[:2] != b"MZ" or (signature, machine, magic) != (b"PE\0\0", 0x8664, 0x20B):
         raise ValueError(f"{path.name} is not a Windows x64 program.")
     optional = pe + 24
+    directories, = read("I", optional + 108)
+    if size < 112 + directories * 8 or optional + size + count * 40 > len(data):
+        raise ValueError(f"{path.name} has a broken header.")
     sections = [read("IIII", optional + size + 40 * i + 8) for i in range(count)]
 
     def offset(rva):
@@ -33,18 +39,22 @@ def imports(path):
         raise ValueError(f"{path.name} has a broken import table.")
 
     # PE32+ data directories for ordinary and delay-loaded DLLs.
-    directories, = read("I", optional + 108)
     for index, stride, field in [(1, 20, 12), (13, 32, 4)]:
         if directories <= index:
             continue
-        rva, length = read("II", optional + 112 + index * 8)
-        if rva:
-            for pos in range(0, length, stride):
-                name, = read("I", offset(rva + pos) + field)
-                if not name:
-                    break
-                start = offset(name)
-                yield data[start:data.index(b"\0", start)].decode("ascii").lower()
+        rva, = read("I", optional + 112 + index * 8)
+        # Windows follows the descriptors to the zero entry even when the size is zero.
+        while rva:
+            descriptor, = read(f"{stride}s", offset(rva))
+            if not any(descriptor):
+                break
+            name, = struct.unpack_from("<I", descriptor, field)
+            start = offset(name)
+            end = data.find(b"\0", start)
+            if end <= start or not data[start:end].isascii():
+                raise ValueError(f"{path.name} has a broken DLL name.")
+            yield data[start:end].decode("ascii").lower()
+            rva += stride
 
 
 def check_dlls(folder):

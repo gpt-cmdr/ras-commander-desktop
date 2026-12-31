@@ -18,8 +18,9 @@ WHAT ELSE IT NEEDS
   HEC-RAS 6.6 or 7.0.2 has computed.
 - HEC-RAS 6.6 or 7.0.2, and Python with RAS Commander
   (pip install "ras-commander[compute]"), to run plans in HEC-RAS and to
-  prepare plans that it hasn't computed yet. HEC-RAS then works in a
-  temporary copy beside the project's folder, so leave room there.
+  prepare most plans. Leave room beside the project for a temporary copy.
+- The included fast-precompute can prepare a few plans without HEC-RAS
+  or Python. It works only on some computers.
 
 WHERE THE RUNS ARE
 

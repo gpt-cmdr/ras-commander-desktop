@@ -45,12 +45,30 @@ def license_files(crate):
     name = crate["name"]
     base = Path(crate["manifest_path"]).parent
     if name.startswith("rustgis-"):
-        return [(base.parents[1] / "LICENSE").read_text(encoding="utf-8").strip()]
+        root = base.parents[1]
+        texts = [(root / "LICENSE").read_text(encoding="utf-8").strip()]
+        if name in ("rustgis-map", "rustgis-tiles", "rustgis-data"):
+            # RustGIS 0.14 generates one list, including borrowed code and data outside Cargo.
+            combined = (root / "THIRD-PARTY-LICENSES.txt").read_text(encoding="utf-8")
+            sources = list((root / "third-party").glob("*.txt"))
+            flat = " ".join(combined.split())
+            if len(sources) != 11 or "https://epsg.org/terms-of-use.html" not in flat:
+                raise ValueError("The RustGIS third-party notices are incomplete.")
+            for path in sources:
+                terms = " ".join(path.read_text(encoding="utf-8").split())
+                if not terms or terms not in flat:
+                    raise ValueError(f"The RustGIS notices lack {path.name}.")
+            texts.append(combined)
+        return texts
     files = [p for p in base.rglob("*") if p.is_file() and (
         p.name.lower().startswith(("license", "licence", "copying", "copyright", "unlicense"))
         or p.name.lower() in ("notice", "notice.txt", "notice.md")
         or p.parent.name == "LICENSES"
     )]
+    if name == "terrio-crs":
+        files.append(base / "NOTICE")
+    if name == "ras-commander-fast-hdf":
+        files.append(base / "THIRD-PARTY-NOTICES.md")
     if crate["license_file"]:
         files.append(base / crate["license_file"])
     if name == "epaint_default_fonts":

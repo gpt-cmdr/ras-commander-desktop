@@ -113,7 +113,7 @@ both jobs. The zip lasts 30 days. A release is a separate decision.
 
 To repeat this on Windows, use Python 3.11 or later in the checkout that built the program.
 Pass the path to the unmodified release copy of `vcruntime140.dll` from Visual Studio's x64 CRT
-redistributables. Check the [distribution terms](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution)
+redistributables. Check the [distribution terms](https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution)
 before handing it on.
 
 ```powershell
