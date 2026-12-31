@@ -100,7 +100,7 @@ fn all_five_keep_the_same_options_and_ordinary_records() {
     assert_eq!(c.rows.len(), 5);
     assert_eq!(c.engine_version, "9.9.9");
     assert!(!c.engine_hash.is_empty() && !c.processor.is_empty());
-    assert_eq!(c.cores, 2);
+    assert_eq!(serde_json::to_value(&c).unwrap()["cores_requested"], 2);
     assert_eq!(c.graphics_card.as_deref(), Some("Test device"));
     let runs = engine::history(&t.0.runs_dir);
     assert_eq!(runs.len(), 5);
@@ -292,6 +292,8 @@ fn three_turns_use_the_median_and_range() {
     assert_eq!((time.min, time.median, time.max), (2., 6., 9.));
     assert_eq!(c.rows[0].factor, Some(2.));
     assert!(c.rows[0].total.is_some());
+    assert_eq!(c.rows[0].largest.as_ref().unwrap().difference, 0.5);
+    assert!(c.text().contains("first run"));
 }
 
 #[test]
@@ -308,8 +310,8 @@ fn an_external_reference_has_no_factor_and_never_falls_back() {
     let mut t = setup("reference");
     let file = t.0.input.with_file_name("reference.hdf");
     t.1.reference = Some(Reference::HecRas(file.clone()));
-    let c = t.go();
-    assert!(c.rows[0].largest.is_none() && !c.rows[0].notes.is_empty());
+    assert!(run(&t.0, &t.1, &AtomicBool::new(false), |_| {}).is_err());
+    assert!(!t.0.input.with_file_name("starts").exists());
     let mut other = pure([1., 2., 3.]);
     other.say("", "Units System", &[], Values::Text(texts(&["SI"])));
     fs::write(&file, other.bytes()).unwrap();
@@ -321,11 +323,17 @@ fn an_external_reference_has_no_factor_and_never_falls_back() {
     );
     other.say(PLAN, "Plan Filename", &[], Values::Text(texts(&["M.p02"])));
     fs::write(&file, other.bytes()).unwrap();
-    let c = t.go();
-    assert!(c.rows[0].largest.is_none() && c.text().contains("another plan"));
+    let before = t.starts();
+    assert!(
+        run(&t.0, &t.1, &AtomicBool::new(false), |_| {})
+            .unwrap_err()
+            .contains("another plan")
+    );
+    assert_eq!(t.starts(), before);
     fs::copy(t.0.input.with_file_name("a"), file).unwrap();
     let c = t.go();
     assert_eq!(c.reference_seconds, Some(63.));
+    assert!(c.text().contains("reference.hdf"));
     assert!(
         c.text()
             .contains("time from the result file, computer not known")
@@ -372,7 +380,16 @@ fn the_table_agrees_with_validate_including_sign_place_and_tolerance() {
         }
     }
     assert_eq!(outside, 5);
-    assert_eq!(row.outside, Some(outside));
+    let counts = serde_json::to_value(row).unwrap();
+    assert_eq!(
+        counts["highest"],
+        serde_json::json!({"outside":1,"values":3})
+    );
+    assert_eq!(
+        counts["over_time"],
+        serde_json::json!({"outside":4,"values":12})
+    );
+    assert!(c.text().contains("1 of 3") && c.text().contains("4 of 12"));
     assert!(c.text().contains("-0.5") && c.text().contains("0.125"));
 }
 
@@ -389,13 +406,12 @@ fn a_solver_result_is_not_a_hec_ras_reference() {
     let path = t.0.input.with_file_name("solver.hdf");
     fs::write(&path, other.bytes()).unwrap();
     t.1.reference = Some(Reference::HecRas(path));
-    let c = t.go();
     assert!(
-        c.rows
-            .iter()
-            .all(|r| r.largest.is_none() && r.factor.is_none())
+        run(&t.0, &t.1, &AtomicBool::new(false), |_| {})
+            .unwrap_err()
+            .contains("solver result")
     );
-    assert!(c.text().contains("solver result"));
+    assert!(!t.0.input.with_file_name("starts").exists());
 }
 
 #[test]
@@ -416,4 +432,376 @@ fn a_job_already_running_keeps_the_comparison_out() {
     });
     assert_eq!(record.unwrap().status, Status::Cancelled);
     assert_eq!(t.starts(), "faer\n");
+}
+
+#[test]
+fn engine_threads_and_choices_are_in_the_saved_table() {
+    let mut t = setup("cores");
+    t.0.choice.opt_in.keys.push("plan.breach".into());
+    let c = t.go();
+    let v: serde_json::Value = serde_json::from_slice(&fs::read(&c.path).unwrap()).unwrap();
+    assert_eq!(v["attempts"][0]["threads"], 1);
+    assert_eq!(v["attempts"][0]["mkl_threads"], 1);
+    assert!(v["attempts"][1]["mkl_threads"].is_null());
+    assert!(c.rows[0].notes.join(" ").contains("used 1"));
+    assert_eq!(v["engine_hash"].as_str().unwrap().len(), 64);
+    assert_eq!(
+        v["input_hashes"][1],
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    for word in [
+        "9.9.9",
+        "6.6",
+        "plan.breach",
+        "Follow HEC-RAS exactly",
+        Mkl.label(),
+        &c.processor,
+        "asked for 2",
+        "UTC",
+    ] {
+        assert!(c.text().contains(word), "{word} in {}", c.text());
+    }
+}
+
+#[test]
+fn unmatched_times_and_places_are_counted_on_both_sides() {
+    let t = setup("left-out");
+    let [all, mut half] = super::thinned();
+    let path = "Geometry/Cross Sections/Attributes";
+    let Values::Columns(names) = &mut half.table(path).values else {
+        panic!()
+    };
+    names[2].1[1] = "850".into();
+    fs::write(t.0.input.with_file_name("a"), all.bytes()).unwrap();
+    fs::write(t.0.input.with_file_name("b"), half.bytes()).unwrap();
+    let notes = t.go().rows[1].notes.join(" ");
+    for expected in [
+        "reference 2",
+        "reference 1",
+        &format!("{} 0", Faer.label()),
+        &format!("{} 1", Faer.label()),
+    ] {
+        assert!(notes.contains(expected), "{notes}");
+    }
+}
+
+#[test]
+fn largest_by_size_and_reference_has_no_difference() {
+    let t = setup("sign");
+    let mut b = pure([1., 2.125, 3.]);
+    b.set(
+        &super::time(&super::area("Area", super::LEVEL)),
+        [0, 2],
+        12.,
+    );
+    fs::write(t.0.input.with_file_name("b"), b.bytes()).unwrap();
+    let c = t.go();
+    let largest = c.rows[1].largest.as_ref().unwrap();
+    assert_eq!(largest.difference, -1.);
+    assert!(largest.place.contains("cell 2"));
+    assert!(c.text().contains("solver minus reference"));
+    assert!(c.rows[0].largest.is_none());
+    assert_eq!(c.rows[0].volume_percent, Some(0.125));
+}
+
+#[test]
+fn another_window_with_the_same_notes_cannot_start_a_solver() {
+    if let Some(root) = std::env::var_os("OTHER_SOLVER_WINDOW") {
+        let req = request(root.into());
+        let record = engine::run(&req, &AtomicBool::new(false), |_| {});
+        assert_eq!(record.message.as_deref(), Some("Another job is running."));
+        return;
+    }
+    let t = setup("windows");
+    let mut tried = None;
+    run(&t.0, &t.1, &AtomicBool::new(false), |_| {
+        tried.get_or_insert_with(|| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "solvers::another_window_with_the_same_notes_cannot_start_a_solver",
+                ])
+                .env("OTHER_SOLVER_WINDOW", t.0.input.parent().unwrap())
+                .status()
+                .unwrap()
+                .success()
+        });
+    })
+    .unwrap();
+    assert_eq!(tried, Some(true));
+    assert_eq!(t.starts(), "mkl\nfaer\namg\n");
+}
+
+#[test]
+fn the_table_stays_in_memory_if_later_saves_fail() {
+    let t = setup("save");
+    let mut blocked = false;
+    let c = run(&t.0, &t.1, &AtomicBool::new(false), |c| {
+        if !blocked && c.attempts.len() == 1 {
+            fs::rename(&c.path, c.path.with_extension("previous")).unwrap();
+            fs::create_dir(&c.path).unwrap();
+            blocked = true;
+        }
+    })
+    .unwrap();
+    assert!(blocked);
+    assert!(c.text().contains("not saved") && !c.text().contains("os error"));
+    assert!(c.rows[1].largest.is_some());
+    assert_eq!(t.starts(), "mkl\nfaer\namg\n");
+}
+
+#[test]
+fn a_panic_does_not_leave_the_program_busy() {
+    let t = setup("panic");
+    assert!(
+        std::panic::catch_unwind(|| {
+            let _ = run(&t.0, &t.1, &AtomicBool::new(false), |_| {
+                panic!("window gone")
+            });
+        })
+        .is_err()
+    );
+    assert!(assess(&t.0, &AtomicBool::new(false)).is_ok());
+    assert_eq!(t.go().attempts.len(), 3);
+}
+
+#[test]
+fn the_last_run_is_checked_afterwards_too() {
+    let t = setup("last");
+    let c = run(&t.0, &t.1, &AtomicBool::new(false), |c| {
+        if c.attempts.len() == 3 && c.attempts[2].status == Status::Running {
+            fs::write(&t.0.companions.execution, "xyq").unwrap();
+        }
+    })
+    .unwrap();
+    assert!(c.rows[2].notes.join(" ").contains("changed"));
+    assert!(c.rows[2].factor.is_none() && c.rows[2].largest.is_none());
+}
+
+#[test]
+fn a_changed_engine_stops_the_list() {
+    let mut t = setup("exe");
+    let exe =
+        t.0.input
+            .with_file_name(t.0.engine.exe.file_name().unwrap());
+    fs::copy(&t.0.engine.exe, &exe).unwrap();
+    t.0.engine.exe = exe.clone();
+    let c = run(&t.0, &t.1, &AtomicBool::new(false), |c| {
+        if c.attempts.len() == 1 && c.attempts[0].status == Status::Written {
+            use std::io::Write;
+            fs::File::options()
+                .append(true)
+                .open(&exe)
+                .unwrap()
+                .write_all(b"x")
+                .unwrap();
+        }
+    })
+    .unwrap();
+    assert!(c.message.unwrap().contains("changed"));
+    assert_eq!(c.attempts.len(), 1);
+}
+
+#[test]
+fn a_reference_solver_must_be_selected() {
+    let mut t = setup("unselected");
+    t.1.reference = Some(Reference::Solver(GpuAmg));
+    assert!(run(&t.0, &t.1, &AtomicBool::new(false), |_| {}).is_err());
+    assert!(!t.0.input.with_file_name("starts").exists());
+}
+
+#[test]
+fn no_folders_from_engine_or_validate_in_a_table() {
+    for case in ["path", "damaged"] {
+        let t = setup(case);
+        if case == "damaged" {
+            fs::write(t.0.input.with_file_name("b"), "cut").unwrap();
+        }
+        let c = t.go();
+        let words = c.rows[1].notes.join(" ");
+        assert!(!words.is_empty());
+        assert!(!words.contains("solver-table-"), "{words}");
+        assert!(
+            !fs::read_to_string(&c.path)
+                .unwrap()
+                .contains("solver-table-")
+        );
+    }
+}
+
+#[test]
+fn a_solver_substitution_names_the_solver_used() {
+    let t = setup("other");
+    assert!(
+        t.go().rows[1]
+            .notes
+            .join(" ")
+            .contains(&format!("The engine used {}", Amg.label()))
+    );
+}
+
+#[test]
+fn stop_leaves_finished_runs_compared() {
+    let t = setup("stop-last");
+    let stop = AtomicBool::new(false);
+    let c = run(&t.0, &t.1, &stop, |c| {
+        if c.attempts.len() == 3 {
+            stop.store(true, Ordering::Relaxed);
+        }
+    })
+    .unwrap();
+    assert_eq!(c.attempts[2].status, Status::Cancelled);
+    assert!(c.rows[1].largest.is_some());
+}
+
+#[test]
+fn read_distinguishes_a_live_table_a_finished_one_and_bad_files() {
+    let t = setup("read");
+    let mut live = None;
+    let c = run(&t.0, &t.1, &AtomicBool::new(false), |c| {
+        if c.attempts.len() == 1 && c.attempts[0].status == Status::Running {
+            live = Some(Comparison::read(&c.path).unwrap().attempts[0].status);
+        }
+    })
+    .unwrap();
+    assert_eq!(live, Some(Status::Running));
+    assert_eq!(serde_json::to_value(&c).unwrap()["finished"], true);
+    fs::write(&c.path, r#"{"schema":"future","attempts":42}"#).unwrap();
+    assert!(
+        Comparison::read(&c.path)
+            .unwrap_err()
+            .contains("another version")
+    );
+    fs::write(&c.path, "{").unwrap();
+    assert!(!Comparison::read(&c.path).unwrap_err().contains("column"));
+}
+
+#[test]
+fn no_more_turns_or_median_after_failure() {
+    let mut t = setup("partial");
+    t.1.repeats = 3;
+    let c = t.go();
+    let row = &c.rows[1];
+    assert_eq!(t.starts().matches("faer").count(), 2);
+    assert!(row.computing.is_none() && row.total.is_none() && row.factor.is_none());
+    assert_eq!(
+        row.notes.iter().filter(|s| s.contains("boundary")).count(),
+        1
+    );
+    assert!(c.rows[2].computing.is_some());
+}
+
+#[test]
+fn native_and_copy_workers_respect_the_comparison() {
+    use ras_gui_core::{copy, native};
+    let t = setup("jobs");
+    let mut errors = vec![];
+    run(&t.0, &t.1, &AtomicBool::new(false), |_| {
+        if !errors.is_empty() {
+            return;
+        }
+        let mut job = native::Work::start(
+            native::Order {
+                project: t.0.input.clone(),
+                runs_dir: t.0.runs_dir.clone(),
+                plans: vec![t.0.input.clone()],
+                task: native::Task::Compute,
+                hec_ras: Err("not installed".into()),
+                precompute: None,
+            },
+            || {},
+        );
+        wait(|| job.is_done());
+        errors.push(job.finished().unwrap().unwrap_err());
+        let mut copy = copy::Work::start(
+            t.0.input.with_file_name("absent"),
+            copy::Request {
+                project: t.0.input.clone(),
+                plans: None,
+                full: false,
+                destination: None,
+                reviewed: None,
+                make_anyway: false,
+            },
+        );
+        wait(|| copy.is_done());
+        errors.push(copy.finished().unwrap().unwrap_err());
+    })
+    .unwrap();
+    assert_eq!(errors, ["Another job is running."; 2]);
+}
+
+#[cfg(windows)]
+#[test]
+fn stop_reaches_a_recovered_solver_during_a_comparison() {
+    if let Some(root) = std::env::var_os("COMPARE_RECOVERY") {
+        let mut r = request(root.into());
+        r.choice.solver = Faer;
+        let starts = r.input.with_file_name("starts");
+        std::thread::spawn(move || {
+            wait(|| starts.exists());
+            std::thread::sleep(Duration::from_millis(150));
+            std::process::exit(17);
+        });
+        engine::run(&r, &AtomicBool::new(false), |_| {});
+        panic!("did not reach the running solver");
+    }
+    let t = setup("stop");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "solvers::stop_reaches_a_recovered_solver_during_a_comparison",
+        ])
+        .env("COMPARE_RECOVERY", t.0.input.parent().unwrap())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(17));
+    let mut found = engine::reopen(&t.0.runs_dir, &t.0.notes).pop();
+    assert_eq!(found.as_ref().unwrap().status, Status::Running);
+    let mut other = t.0.clone();
+    other.runs_dir = t.0.runs_dir.with_file_name("other");
+    let stop = AtomicBool::new(false);
+    let mut resumed = None;
+    let mut ended = false;
+    run(&other, &t.1, &stop, |_| {
+        if let Some(record) = found.take() {
+            let running = engine::Running::resume(record, t.0.notes.clone(), || {});
+            running.cancel();
+            let start = Instant::now();
+            while !running.is_done() && start.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            ended = running.is_done();
+            resumed = Some(running);
+            stop.store(true, Ordering::Relaxed);
+        }
+    })
+    .unwrap();
+    let mut running = resumed.unwrap();
+    wait(|| running.is_done());
+    assert_eq!(running.finished().unwrap().status, Status::Cancelled);
+    assert!(ended, "Stop had to wait for the comparison");
+}
+
+#[test]
+fn a_short_save_failure_is_retried_before_reporting_progress() {
+    let t = setup("retry");
+    let mut release = None;
+    let mut persisted = false;
+    run(&t.0, &t.1, &AtomicBool::new(false), |c| {
+        if c.attempts.is_empty() {
+            let path = c.path.clone();
+            fs::rename(&path, path.with_extension("old")).unwrap();
+            fs::create_dir(&path).unwrap();
+            release = Some(std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(60));
+                fs::remove_dir(path).unwrap();
+            }));
+        } else if c.attempts.len() == 1 && c.attempts[0].status == Status::Running {
+            persisted = Comparison::read(&c.path).is_ok();
+        }
+    })
+    .unwrap();
+    release.unwrap().join().unwrap();
+    assert!(persisted);
 }

@@ -50,6 +50,11 @@ fn compare(args: &[String], case: &str) {
                 fs::write(root.join("ended"), "").unwrap();
                 exit(1);
             }
+            "path" => {
+                eprintln!("Missing bundle file: {}", root.join("M.b01").display());
+                exit(1);
+            }
+            "partial" if turn == 1 => exit(1),
             "fail" => {
                 eprintln!("no boundary at A");
                 exit(1);
@@ -61,7 +66,13 @@ fn compare(args: &[String], case: &str) {
             _ => {}
         }
     }
-    fs::copy(root.join(if second { "b" } else { "a" }), out).unwrap();
+    let first = !second || (case == "repeat" && turn > 0);
+    fs::copy(root.join(if first { "a" } else { "b" }), out).unwrap();
+    let used = if second && case == "other" {
+        "amg"
+    } else {
+        solver
+    };
     let time = if second && case == "missing" {
         None
     } else {
@@ -69,6 +80,6 @@ fn compare(args: &[String], case: &str) {
     };
     println!(
         "{}",
-        serde_json::json!({"verdict":"written","engine_report":{"solver":solver,"run_s":time,"gpu_name":"Test device"}})
+        serde_json::json!({"verdict":"written","engine_report":{"solver":used,"threads":1,"mkl_threads":(solver=="mkl").then_some(1),"run_s":time,"gpu_name":"Test device"}})
     );
 }
