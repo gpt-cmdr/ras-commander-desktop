@@ -317,19 +317,30 @@ impl Job {
             e.to_string()
         })?;
         self.pause("spawned");
-        // Without this another window finds it by its command line.
-        if let Some(id) = attempt::identify(child.id()) {
-            let of = |a: &&Attempt| rust.is_none_or(|n| plan_number(&a.plan) == n);
-            for a in self.left.iter().filter(of) {
-                let _ = self.write(a, |r| r.process(&id));
-            }
-            if let Some(p) = &mut self.process {
-                p.identity = Some(id);
-            }
-            let _ = self.save();
+        if let Some(p) = &mut self.process {
+            p.identity = attempt::identify(child.id());
         }
+        self.identified();
         self.pause("identified");
         Ok(child)
+    }
+
+    /// Notes which process it is, also in the records. Until then another window finds it by its command
+    /// line.
+    fn identified(&self) {
+        let Some(Process {
+            identity: Some(id),
+            rust,
+            ..
+        }) = &self.process
+        else {
+            return;
+        };
+        let _ = self.save();
+        let of = |a: &&Attempt| rust.as_ref().is_none_or(|n| plan_number(&a.plan) == *n);
+        for a in self.left.iter().filter(of) {
+            let _ = self.write(a, |r| r.process(id));
+        }
     }
 
     /// Hears what the program says until it ends, stopped or by itself. `child` when this window started
@@ -694,7 +705,7 @@ pub fn recover(project: &Path, notes: &Path) -> Option<Job> {
         };
         match job.goes_on() {
             Some(true) if going.is_none() => {
-                let _ = job.save();
+                job.identified();
                 going = Some(job);
             }
             Some(false) => job.conclude(false),

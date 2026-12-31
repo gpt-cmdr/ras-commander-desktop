@@ -605,8 +605,7 @@ fn a_person_says_that_it_is_over() {
     model.go();
     wait("the script", || !runs_on(&model.script()));
     // The results are there after all.
-    let settled = runs.remove(0).settle(&model.notes());
-    assert_eq!(settled.status(), Status::Written);
+    model.assert_results(&model.open().1, "p07", "plan 07\n");
     model.assert_clean("person");
 }
 

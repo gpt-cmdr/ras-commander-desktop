@@ -88,10 +88,11 @@ fn look_at(mut app: App, prj: &Path) -> Harness<'static, App> {
     h
 }
 
+/// What an agent is told.
 fn state(h: &mut Harness<'static, App>) -> serde_json::Value {
     let ctx = egui::Context::default();
-    let ask = Command::RunStatus { run: None };
-    h.state_mut().perform(ask, &ctx).unwrap().value
+    let state = h.state_mut().perform(Command::ProjectState, &ctx);
+    state.unwrap().value
 }
 
 /// Fails unless a second run of the plan is refused in the same words everywhere.
@@ -143,7 +144,8 @@ fn hec_ras_goes_on_in_a_new_window_and_its_results_are_kept() {
     h.get_by_label("Stop HEC-RAS");
     assert!(h.query_by_label(SETTLE).is_none());
     assert_eq!(h.state().make.stage("p07"), Some(true));
-    assert_eq!(state(&mut h)["state"], "running");
+    let now = state(&mut h)["hec_ras_now"].clone();
+    assert!(now.as_str().unwrap().contains("computing p07"), "{now}");
     assert_busy(&mut h, "p07");
     picture(&mut h, "HEC-RAS in a reopened window");
     std::fs::write(beside(&prj).join("go"), "").unwrap();
@@ -172,7 +174,9 @@ fn hec_ras_in_another_window_is_taken_over_when_that_is_gone_and_can_be_stopped(
     wait(&mut h, "stop", |a| !a.make.working());
     assert_eq!(h.state().error(), None);
     let app = h.state();
-    assert!(app.project.as_ref().unwrap().hec_ras_runs.is_empty());
+    let runs = &app.project.as_ref().unwrap().hec_ras_runs;
+    let [run] = &runs[..] else { panic!("{runs:?}") };
+    assert_eq!((&*run.plan, run.status()), ("p07", Status::Cancelled));
     assert!(app.not_now(&[app.plan().unwrap()]).is_none());
     assert_nothing_beside(&prj);
     drop(h);
@@ -222,8 +226,8 @@ fn only_a_person_can_say_that_an_unknown_run_of_hec_ras_is_over() {
     let ctx = egui::Context::default();
     h.state_mut().select(4, &ctx);
     h.run_steps(4);
-    let status = state(&mut h);
-    assert_eq!(status["hec_ras_runs"][0]["status"], "unknown", "{status}");
+    let runs = state(&mut h)["hec_ras_runs"].clone();
+    assert_eq!(runs[0]["status"], "unknown", "{runs}");
     assert_busy(&mut h, SETTLE);
     assert!(h.query_by_label_contains("Under Runs, choose").is_some());
     h.get_by_label_contains("preparing, HEC-RAS 6.6");

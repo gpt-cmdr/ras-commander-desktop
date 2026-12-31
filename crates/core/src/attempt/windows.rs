@@ -118,7 +118,8 @@ fn watch_with(
         Ok((created, ..)) if u64::from(created) == id.created => {
             match p.QueryFullProcessImageName(co::PROCESS_NAME::WIN32) {
                 Ok(path) => Path::new(&path) == id.program,
-                Err(_) if matches!(p.WaitForSingleObject(Some(0)), Ok(co::WAIT::OBJECT_0)) => {
+                // Windows takes the name from one that ends, a moment before it is over.
+                Err(_) if matches!(p.WaitForSingleObject(Some(1000)), Ok(co::WAIT::OBJECT_0)) => {
                     return Ok(EndState::Gone);
                 }
                 Err(co::ERROR::ACCESS_DENIED) => false,
@@ -206,6 +207,24 @@ mod tests {
         });
         assert!(control.denied.load(Ordering::Relaxed));
         assert!(matches!(result, Ok(EndState::Exited(0, false))));
+    }
+
+    #[test]
+    fn caught_while_it_ends() {
+        for _ in 0..20 {
+            let mut child = Command::new("cmd")
+                .args(["/d", "/c", "set /p x="])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let p = open(child.id()).unwrap();
+            let id = identity(&p, child.id()).unwrap();
+            drop(child.stdin.take());
+            while identity(&p, id.pid).is_ok() {}
+            let end = watch(&id, Some(&Control::default()));
+            assert!(matches!(end, Ok(EndState::Gone | EndState::Exited(..))));
+            child.wait().unwrap();
+        }
     }
 
     #[test]
