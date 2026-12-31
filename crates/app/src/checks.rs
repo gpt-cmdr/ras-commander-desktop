@@ -6,6 +6,7 @@ use ras_gui_core::engine::{Feature, Omission};
 use ras_gui_core::native::Task;
 use ras_gui_core::project::Companions;
 use ras_gui_core::refusals;
+use ras_gui_core::stage::contents;
 use ras_gui_core::turns;
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -19,46 +20,137 @@ pub(super) const OFFERED: [Solver; 5] = [
     Solver::GpuAmgVram,
 ];
 
+/// What the engine says of a plan with a solver. An error is no refusal: it says nothing of the plan.
+pub(super) type Said = Result<Assessment, String>;
+
 /// The permission with which a solver would run a plan that it refuses.
 pub(super) fn needs(a: &Assessment) -> Option<&OptIn> {
     a.opt_in.as_ref().filter(|_| !a.supported)
+}
+
+/// What is said by a solver that runs the plan, if need be with a permission.
+pub(super) fn runs(said: &Said) -> Option<&Assessment> {
+    let said = said.as_ref().ok();
+    said.filter(|a| a.supported || a.opt_in.is_some())
+}
+
+/// Whether no solver takes a plan because of the HEC-RAS version that made its files, by what has
+/// been said of it so far.
+pub(super) fn of_version<'a>(by: &str, mut said: impl Iterator<Item = &'a Said> + Clone) -> bool {
+    let of_version = |s: &Said| match s {
+        Ok(a) => refusals::of_version(by, &a.blocking),
+        Err(_) => refusals::too_old(by),
+    };
+    !said.clone().any(|s| runs(s).is_some()) && said.any(of_version)
+}
+
+/// The refusal of a solver that is known not to fit a plan. The engine has no words for it.
+pub(super) fn unfit_answer(detail: String) -> Said {
+    Ok(Assessment::refused(Feature {
+        key: String::new(),
+        detail,
+        support: "refused".into(),
+    }))
+}
+
+/// A solver in a list to pick from, with what to pick it for.
+pub(super) fn solver_text(name: String, solver: Solver) -> (RichText, RichText) {
+    let hint = RichText::new(solver.hint()).small().weak();
+    (RichText::new(name), hint)
+}
+
+/// Plans by number, the first of them when there are many.
+pub(super) fn names(all: &[String]) -> String {
+    match all {
+        [a, b, _, _, _, ..] => format!("{a}, {b} and {} more", all.len() - 2),
+        _ => all.join(", "),
+    }
+}
+
+/// Adds a plan to those of which the same is said.
+pub(super) fn group(groups: &mut Vec<(String, Vec<String>)>, text: String, plan: String) {
+    match groups.iter_mut().find(|(t, _)| *t == text) {
+        Some((_, plans)) if plans.contains(&plan) => {}
+        Some((_, plans)) => plans.push(plan),
+        None => groups.push((text, vec![plan])),
+    }
+}
+
+/// What the permissions these need mean for the results.
+pub(super) fn consequence(needed: &[&Assessment]) -> String {
+    let (mut known, mut unknown): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    for a in needed {
+        for key in needs(a).iter().flat_map(|need| &need.keys) {
+            let found = a.differs.iter().find(|(k, _)| k == key);
+            let found = found.filter(|(_, what)| !what.starts_with("not yet compared"));
+            let (all, text) = match found {
+                Some((_, what)) => (&mut known, what.clone()),
+                None => (&mut unknown, refusals::in_words(std::slice::from_ref(key))),
+            };
+            if !all.contains(&text) {
+                all.push(text);
+            }
+        }
+    }
+    let mut text = "results may differ from HEC-RAS.".to_owned();
+    if !known.is_empty() {
+        text += &format!(" In tests on other models: {}.", known.join("; "));
+    }
+    if !unknown.is_empty() {
+        text += &format!(" Never compared: {}", unknown.join(" "));
+    }
+    text
+}
+
+/// Why plans cannot simply be run, folded: each reason once, with the plans it holds for, and then
+/// the engine's own words. `said` has the plan, or nothing where it is clear, and what comes before
+/// its reasons.
+pub(super) fn why(ui: &mut Ui, titles: &[String], said: &[(String, String, &Said)]) {
+    ui.collapsing("Why?", |ui| {
+        let (mut reasons, mut own) = (Vec::new(), Vec::new());
+        for (plan, with, said) in said {
+            let mut add = |text: String| group(&mut reasons, format!("{with}{text}"), plan.clone());
+            match said {
+                Ok(a) => {
+                    refusals::reasons(&a.blocking).into_iter().for_each(add);
+                    let all = a.blocking.iter().chain(&a.cleared_too);
+                    for f in all.filter(|f| !f.key.is_empty()) {
+                        group(&mut own, format!("{}: {}", f.key, f.detail), plan.clone());
+                    }
+                }
+                Err(e) => add(e.clone()),
+            }
+        }
+        for title in titles {
+            ui.label(title);
+        }
+        let of = |plans: &[String]| match plans.join(", ") {
+            none if none.is_empty() => none,
+            plans => format!(" ({plans})"),
+        };
+        for (text, plans) in reasons {
+            ui.label(format!("• {text}{}", of(&plans)));
+        }
+        for (text, plans) in own {
+            ui.weak(format!("{text}{}", of(&plans)));
+        }
+    });
 }
 
 /// Whether to offer a solver for a plan that the chosen one does not simply run, by what the engine
 /// says of both. Where each needs a permission, one that comes before the chosen one is a help when
 /// its results were found to be otherwise off from those of HEC-RAS.
 pub(super) fn helps(
-    (chosen, said): (Solver, &Result<Assessment, String>),
-    (other, its): (Solver, &Result<Assessment, String>),
+    (chosen, said): (Solver, Option<&Said>),
+    (other, its): (Solver, &Said),
 ) -> bool {
     let Ok(its) = its else { return false };
     let place = |solver| OFFERED.iter().position(|s| *s == solver);
     its.supported
         || needs(its).is_some()
-            && said.as_ref().ok().is_none_or(|a| {
+            && said.and_then(|s| s.as_ref().ok()).is_none_or(|a| {
                 needs(a).is_none() || place(other) < place(chosen) && a.differs != its.differs
             })
-}
-
-/// The list to pick another solver from. What was picked before stays if it is `offered`.
-pub(super) fn solver_list(
-    ui: &mut Ui,
-    id: &str,
-    pick: &mut Solver,
-    offered: &[Solver],
-    text: impl Fn(Solver) -> String,
-) {
-    if !offered.contains(pick) {
-        *pick = offered[0];
-    }
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(text(*pick))
-        .show_ui(ui, |ui| {
-            for s in offered {
-                ui.selectable_value(pick, *s, text(*s))
-                    .on_hover_text(s.label());
-            }
-        });
 }
 
 impl App {
@@ -66,7 +158,7 @@ impl App {
         self.about.as_ref()?.ready()?.as_ref().ok()
     }
 
-    /// The selected plan's input with what is allowed for it.
+    /// The selected plan's input.
     pub(super) fn key(&self) -> Option<Key> {
         self.key_of(self.plan()?)
     }
@@ -78,7 +170,7 @@ impl App {
         Some(Key {
             input: path.clone(),
             read: self.read,
-            allowed: self.allowed.get(&plan.number).cloned().unwrap_or_default(),
+            allowed: OptIn::default(),
             version: self.version_for(plan),
         })
     }
@@ -175,9 +267,7 @@ impl App {
         let Some(key) = self.key_of(plan) else {
             return Vec::new();
         };
-        let Some(chosen) = self.answer(&key, self.solver) else {
-            return Vec::new();
-        };
+        let chosen = self.answer(&key, self.solver);
         let fit = self.fitting(&key).into_iter();
         fit.filter(|s| *s != self.solver)
             .filter_map(|s| {
@@ -188,10 +278,23 @@ impl App {
             .collect()
     }
 
-    /// Whether the engine has said of every solver whether it can run a plan.
-    pub(super) fn all_said(&self, key: &Key) -> bool {
+    /// Whether the engine has refused a plan with every solver that fits it. One that could not be
+    /// checked, or is not yet, may still run it.
+    pub(super) fn none_runs(&self, key: &Key) -> bool {
+        let refuses = |said: &Said| said.is_ok() && runs(said).is_none();
         let mut fit = self.fitting(key).into_iter();
-        fit.all(|s| self.answer(key, s).is_some())
+        fit.all(|s| self.answer(key, s).is_some_and(refuses))
+    }
+
+    /// Whether no solver takes a plan because of the HEC-RAS version that made its files, as far as
+    /// is known.
+    pub(super) fn preprocessed_by_another(&self, plan: &PlanRow) -> bool {
+        let Some(key) = self.key_of(plan) else {
+            return false;
+        };
+        let fit = self.fitting(&key);
+        let said = fit.iter().filter_map(|s| self.answer(&key, *s));
+        of_version(&plan.written_by, said)
     }
 
     /// Takes in what the engine said of the selected plan and the one an agent asks to run. A look at
@@ -248,10 +351,18 @@ impl App {
                 let _turn = turns::LOOKS
                     .turn(first, wanted)
                     .ok_or("nobody waits for this")?;
-                let stage = stage.get_or_init(|| Stage::new(&input, &companions, &dir));
+                // First, so that no answer is about later contents than these.
+                let (seen, stage) = stage.get_or_init(|| {
+                    let seen = contents(&input, &companions);
+                    (seen, Stage::new(&input, &companions, &dir))
+                });
                 let input = stage.as_ref().map_err(Clone::clone)?.input();
                 let wanted = || wanted.strong_count() > 0;
-                engine.assess_solver(input, &about, solver, version, &allowed, &wanted)
+                let said = engine.assess_solver(input, &about, solver, version, &allowed, &wanted);
+                said.map(|a| Assessment {
+                    looked_at: Some(*seen),
+                    ..a
+                })
             });
             drop(stage);
             if new {
@@ -331,7 +442,7 @@ impl App {
         }
     }
 
-    /// The solvers that can run the selected plan as things are.
+    /// The solvers that can run the selected plan, if need be with a permission.
     pub(super) fn able(&self) -> Vec<Solver> {
         // A run belongs to the open project, which is about to be replaced.
         if self.opening.is_some() {
@@ -342,12 +453,12 @@ impl App {
         };
         let able = self.answers(&key).into_iter().flatten();
         able.filter(|(s, _)| self.unfit(*s, self.plan()).is_none())
-            .filter(|(_, a)| a.as_ref().is_ok_and(|a| a.supported))
+            .filter(|(_, said)| runs(said).is_some())
             .map(|(s, _)| s)
             .collect()
     }
 
-    /// Why a solver cannot be used for these plans, known without asking the engine about them.
+    /// Why a solver cannot be used for any of these plans, known without asking the engine about them.
     pub(super) fn unfit<'a>(
         &self,
         solver: Solver,
@@ -359,17 +470,9 @@ impl App {
             return Some("Not in this engine build".into());
         }
         if info.two_d_only {
-            let (mut all, mut without) = (0, 0);
-            for p in plans {
-                all += 1;
-                without += usize::from(p.two_d == Some(false));
-            }
-            if without > 0 {
-                return Some(if without == all {
-                    "Only for 2D flow areas".into()
-                } else {
-                    format!("Only for 2D flow areas, which {without} of these {all} plans lack")
-                });
+            let mut plans = plans.into_iter().peekable();
+            if plans.peek().is_some() && plans.all(|p| p.two_d == Some(false)) {
+                return Some("Only for 2D flow areas".into());
             }
         }
         let problem = about.gpu_plugin_problem.as_ref();
@@ -405,7 +508,8 @@ impl App {
     }
 
     /// A run with the input, version and permissions of `key`, which are the ones that were looked
-    /// at. `None` when the plan has another input by now.
+    /// at, and only if the files still hold what they did then. `None` when the plan has another input
+    /// by now.
     pub(super) fn request(
         &self,
         plan: usize,
@@ -413,6 +517,7 @@ impl App {
         threads: usize,
         follow_ras: bool,
         key: &Key,
+        looked_at: Option<u64>,
     ) -> Option<Request> {
         let project = self.project.as_ref()?;
         let row = project.plans.get(plan)?;
@@ -441,6 +546,7 @@ impl App {
             },
             threads,
             progress: about.progress,
+            looked_at,
         })
     }
 
@@ -528,113 +634,53 @@ impl App {
         }
     }
 
-    /// Why the chosen solver can or cannot run the plan, and what can be done about it.
-    pub(super) fn answer_detail(
+    /// Why the chosen solver cannot simply run the plan, and what a run leaves out.
+    fn answer_detail(
         &mut self,
         ui: &mut Ui,
         key: &Key,
-        answer: Option<&Result<Assessment, String>>,
+        answer: Option<&Said>,
         ctx: &egui::Context,
     ) {
-        let allowed = &key.allowed;
-        let mut set = None;
-        if !allowed.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(warn(ui), "Allowed for this plan, for testing only.")
-                    .on_hover_text(allowed.names().join("\n"));
-                if ui.button("Withdraw").clicked() {
-                    set = Some(OptIn::default());
-                }
-            });
+        let Some(said) = answer else { return };
+        if !said.as_ref().is_ok_and(|a| a.supported) {
+            why(ui, &[], &[(String::new(), String::new(), said)]);
         }
-        let stuck = |a: &Assessment| !a.supported && a.opt_in.is_none();
-        let plan = self.plan().filter(|_| match answer {
-            Some(Ok(a)) => stuck(a),
-            Some(Err(_)) => true,
-            None => false,
-        });
-        let old = plan.and_then(|p| Some((p.clone(), old_files(p)?)));
-        if let Some((plan, why)) = &old {
-            ui.colored_label(bad(ui), why);
-            self.make_button(ui, plan, ctx);
+        let old = self.plan().is_some_and(|p| self.preprocessed_by_another(p));
+        if !old && self.none_runs(key) {
+            self.other_ways(ui, true, ctx);
         }
-        match answer {
-            None => {}
-            Some(Err(e)) if old.is_some() => {
-                ui.collapsing("Details", |ui| ui.label(e));
-            }
-            Some(Err(e)) => {
-                ui.colored_label(bad(ui), e);
-            }
-            Some(Ok(a)) => {
-                if !a.supported {
-                    ui.colored_label(
-                        bad(ui),
-                        if a.opt_in.is_some() {
-                            "This solver needs your permission to run this plan:"
+        let Ok(a) = said else { return };
+        for f in &a.not_compared {
+            let what = refusals::in_words(std::slice::from_ref(&f.key));
+            let text = format!("{what} Results with this: {}.", f.detail);
+            ui.colored_label(warn(ui), text).on_hover_text(&f.key);
+        }
+        left_out(ui, "Will be left out", &a.omitted);
+        ui.collapsing(format!("All {} features checked", a.features.len()), |ui| {
+            egui::Grid::new("features")
+                .num_columns(3)
+                .striped(true)
+                .show(ui, |ui| {
+                    for f in &a.features {
+                        let color = if f.support == "refused" {
+                            bad(ui)
                         } else {
-                            "This solver cannot run this plan:"
-                        },
-                    );
-                    refusal_list(ui, a);
-                }
-                if let Some(need) = &a.opt_in {
-                    ui.label(
-                        "Results with this are not shown to match HEC-RAS. Compare them with HEC-RAS \
-                         before you rely on them.",
-                    );
-                    let button = ui.button("Allow it for this plan");
-                    if button.on_hover_text(need.names().join("\n")).clicked() {
-                        let mut more = allowed.clone();
-                        more.add(need);
-                        set = Some(more);
+                            good(ui)
+                        };
+                        ui.colored_label(color, &f.support);
+                        ui.label(RichText::new(&f.key).monospace());
+                        ui.label(&f.detail);
+                        ui.end_row();
                     }
-                }
-                if stuck(a) {
-                    self.other_ways(ui, old.is_none(), ctx);
-                } else if !a.supported {
-                    self.other_solver(ui, false);
-                }
-                for f in &a.not_compared {
-                    let what = refusals::in_words(std::slice::from_ref(&f.key));
-                    let text = format!("{what} Results with this: {}.", f.detail);
-                    ui.colored_label(warn(ui), text).on_hover_text(&f.key);
-                }
-                left_out(ui, "Will be left out", &a.omitted);
-                ui.collapsing(format!("All {} features checked", a.features.len()), |ui| {
-                    egui::Grid::new("features")
-                        .num_columns(3)
-                        .striped(true)
-                        .show(ui, |ui| {
-                            for f in &a.features {
-                                let color = if f.support == "refused" {
-                                    bad(ui)
-                                } else {
-                                    good(ui)
-                                };
-                                ui.colored_label(color, &f.support);
-                                ui.label(RichText::new(&f.key).monospace());
-                                ui.label(&f.detail);
-                                ui.end_row();
-                            }
-                        });
                 });
-            }
-        }
-        if let Some(set) = set {
-            let plan = self.plan().map(|p| p.number.clone());
-            self.allowed.extend(plan.map(|p| (p, set)));
-            self.check_selected(ctx);
-        }
+        });
     }
 
-    /// Offers what can run the selected plan when the chosen solver cannot. `look` is whether it also
+    /// Offers HEC-RAS for the selected plan when no solver can run it. `look` is whether it also
     /// offers to look for HEC-RAS again, which the offer to prepare the plan does too.
     pub(super) fn other_ways(&mut self, ui: &mut Ui, look: bool, ctx: &egui::Context) {
         let leads = self.plan().is_some_and(|p| self.lead(p) == Lead::Another);
-        if self.other_solver(ui, leads) {
-            return;
-        }
         let hec_ras = self.tools(ctx).map(|t| t.problem(Task::Compute));
         ui.horizontal_wrapped(|ui| match hec_ras {
             Some(None) if !self.hec_ras => {
@@ -650,45 +696,6 @@ impl App {
             _ => {}
         });
     }
-
-    /// Offers the engine's other solvers for the selected plan. Whether there is one.
-    fn other_solver(&mut self, ui: &mut Ui, leads: bool) -> bool {
-        // A choice belongs to the open project, which is about to be replaced.
-        let plan = self.plan().filter(|_| self.opening.is_none());
-        let others = plan.map(|p| self.others(p)).unwrap_or_default();
-        if others.is_empty() {
-            return false;
-        }
-        let (offered, need): (Vec<Solver>, Vec<bool>) =
-            others.iter().map(|(s, a)| (*s, needs(a).is_some())).unzip();
-        ui.horizontal_wrapped(|ui| {
-            let pick = &mut self.instead;
-            let at = offered.iter().position(|s| s == pick).unwrap_or(0);
-            ui.label(if need[at] {
-                "Another solver can run it with your permission:"
-            } else {
-                "Another solver can run it:"
-            });
-            solver_list(ui, "on the page", pick, &offered, |s| s.flag().into());
-            let use_it = button(&format!("Use {}", pick.flag()), leads);
-            if ui.add(use_it).clicked() {
-                self.solver = *pick;
-                self.hec_ras = false;
-            }
-        });
-        true
-    }
-}
-
-/// Explains a refusal or failure when an old HEC-RAS wrote the plan's files.
-pub(super) fn old_files(plan: &PlanRow) -> Option<String> {
-    let by = &plan.written_by;
-    refusals::too_old(by).then(|| {
-        format!(
-            "HEC-RAS {by} wrote this plan's files. The engine needs them from 6.6 or later. Prepare \
-             them again?"
-        )
-    })
 }
 
 /// What stops a plan, or needs a permission, in sentences. The engine's own words are in the
@@ -696,9 +703,6 @@ pub(super) fn old_files(plan: &PlanRow) -> Option<String> {
 pub(super) fn refusal_list(ui: &mut Ui, a: &Assessment) {
     for reason in refusals::reasons(&a.blocking) {
         ui.label(format!("• {reason}"));
-    }
-    for known in &a.differs {
-        ui.colored_label(warn(ui), format!("Compared with HEC-RAS: {known}"));
     }
     let said: Vec<&Feature> = a.blocking.iter().chain(&a.cleared_too).collect();
     details(ui, &said);
@@ -772,7 +776,8 @@ pub(super) struct Key {
     /// Which reading of the project it is about. After another one there can be other files at the
     /// same place.
     pub(super) read: u64,
-    /// The unqualified features allowed for it.
+    /// The unqualified features an agent asks to have allowed. The person allows them in the question
+    /// before a run, for that run only.
     pub(super) allowed: OptIn,
     /// The HEC-RAS version to run it as.
     pub(super) version: Option<Version>,

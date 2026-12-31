@@ -8,7 +8,7 @@ mod recovery;
 use crate::native::read_to_end;
 use crate::project::Companions;
 use crate::refusals;
-use crate::stage::Stage;
+use crate::stage::{Stage, contents};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -203,7 +203,11 @@ impl Engine {
         let supported = match code {
             Some(0 | WITH_OMISSIONS) => true,
             Some(3) => false,
-            _ => return Err(failure_text(&report, &stderr, code)),
+            _ => {
+                let failed = || failure_text(&report, &stderr, code);
+                let version = unknown_version(&report).ok_or_else(failed)?;
+                return Ok(Assessment::refused(version));
+            }
         };
         let mut features = list("features");
         if features.is_empty() {
@@ -226,6 +230,7 @@ impl Engine {
             cleared_too,
             opt_in,
             differs: known(&hint["known_differences"]),
+            looked_at: None,
             not_compared: {
                 let listed = report["run_with_warning"].as_array();
                 let listed = listed.into_iter().flatten();
@@ -270,12 +275,28 @@ fn refused(report: &Value) -> Vec<Feature> {
 }
 
 /// What comparisons with HEC-RAS showed, by permission.
-fn known(value: &Value) -> Vec<String> {
+fn known(value: &Value) -> Vec<(String, String)> {
     let entries = value.as_object().into_iter().flatten();
     entries
-        .filter_map(|(_, what)| what.as_str())
-        .map(Into::into)
+        .filter_map(|(key, what)| Some((key.clone(), what.as_str()?.to_owned())))
         .collect()
+}
+
+/// The failed check of the HEC-RAS version that made a plan's files, when that is why an engine that
+/// is not told a version does not take them.
+fn unknown_version(report: &Value) -> Option<Feature> {
+    let mut checks = report["validation"].as_array()?.iter();
+    let of_version = |c: &&Value| {
+        let item = c["item"].as_str().unwrap_or_default();
+        c["ok"] == false && item.starts_with("root: File Version")
+    };
+    let check = checks.find(of_version)?;
+    let text = |key: &str| check[key].as_str().unwrap_or_default();
+    Some(Feature {
+        key: refusals::FILE_VERSION.into(),
+        detail: format!("{}: {}", text("item"), text("detail")),
+        support: "refused".into(),
+    })
 }
 
 /// The engine's name for the DSS file with a plan's results. HEC-RAS has every plan ask for it.
@@ -564,7 +585,7 @@ pub struct Early {
 }
 
 /// The engine's answer to "can you run this plan?".
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Assessment {
     pub supported: bool,
     pub features: Vec<Feature>,
@@ -575,8 +596,11 @@ pub struct Assessment {
     pub cleared_too: Vec<Feature>,
     /// The permission with which a refused plan would run.
     pub opt_in: Option<OptIn>,
-    /// How far results with that permission were found to be from those of HEC-RAS.
-    pub differs: Vec<String>,
+    /// How far the makers of the engine found results with a permission to be from those of HEC-RAS,
+    /// by its key. That was on models of theirs, not on this one.
+    pub differs: Vec<(String, String)>,
+    /// The [`contents`](crate::stage::contents) of the files it is about, for who asked with them.
+    pub looked_at: Option<u64>,
     /// What runs although it is not qualified against HEC-RAS, and what is known of it.
     pub not_compared: Vec<Feature>,
     /// Outputs the plan asks for that a run would leave out.
@@ -584,6 +608,15 @@ pub struct Assessment {
 }
 
 impl Assessment {
+    /// One that no permission lifts.
+    pub fn refused(why: Feature) -> Self {
+        Self {
+            features: vec![why.clone()],
+            blocking: vec![why],
+            ..Self::default()
+        }
+    }
+
     /// Whether the plan is 1D finite difference only. The engine has one solver for those, and
     /// the choice of linear solver changes nothing.
     pub fn one_solver_only(&self) -> bool {
@@ -672,6 +705,17 @@ impl Solver {
         }
     }
 
+    /// What to pick it for, in a few words beside its name.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Mkl => "slower, closest to HEC-RAS",
+            Self::Faer => "fast, a good choice for most plans",
+            Self::Amg => "experimental, for comparisons",
+            Self::GpuAmg => "experimental, graphics card helps on large 2D areas",
+            Self::GpuAmgVram => "experimental, fastest on very large 2D areas",
+        }
+    }
+
     /// What is true of the solver in every engine version.
     fn known(self) -> SolverInfo {
         let gpu = matches!(self, Self::GpuAmg | Self::GpuAmgVram);
@@ -736,6 +780,9 @@ pub struct Request {
     pub threads: usize,
     /// Whether this engine takes `--progress` ([`Description::progress`]).
     pub progress: bool,
+    /// The [`contents`](crate::stage::contents) of the files the run was agreed to for. It does not
+    /// start with others.
+    pub looked_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -789,6 +836,9 @@ pub struct Record {
     /// What of this record could not be saved, and why.
     #[serde(skip)]
     pub unsaved: Option<String>,
+    /// Whether it did not start because the plan had other files by then.
+    #[serde(skip)]
+    pub changed: bool,
 }
 
 impl Record {
@@ -1207,6 +1257,7 @@ fn begun(req: &Request) -> Record {
         report: Value::Null,
         folder: PathBuf::new(),
         unsaved: None,
+        changed: false,
     }
 }
 
@@ -1249,6 +1300,16 @@ fn solve(
     recovery::inside(folder).map_err(|e| e.to_string())?;
     let partial = folder.join(PARTIAL);
     let stage = Stage::new(&req.input, &req.companions, &folder.join("input"))?;
+    // Size and time can be the same for other contents.
+    let now = || contents(&req.input, &req.companions);
+    if req.looked_at.is_some_and(|seen| seen != now()) {
+        record.changed = true;
+        return Err(
+            "The plan's files changed after the engine looked at them, so it did not start. Run it \
+             again."
+                .into(),
+        );
+    }
     let mut arguments = vec![
         "solve".to_owned(),
         stage.input().display().to_string(),
@@ -1871,6 +1932,7 @@ mod tests {
             report: json!({"engine_report": {"solver": ran}}),
             folder: PathBuf::new(),
             unsaved: None,
+            changed: false,
         };
         let text = |ran| record(ran).solver_text().unwrap();
         assert_eq!(text("gpu-amg"), "gpu-amg");
@@ -1916,6 +1978,13 @@ mod tests {
         // The engine tried nothing: nothing is left out.
         let all = of(&["plan.breach", "geometry.structures", "bc.odd"]);
         assert_eq!(keys(Value::Null), (all, of(&[])));
+    }
+
+    #[test]
+    fn every_solver_has_a_short_hint() {
+        for s in Solver::ALL {
+            assert!((1..=60).contains(&s.hint().chars().count()), "{s:?}");
+        }
     }
 
     #[test]

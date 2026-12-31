@@ -24,7 +24,7 @@ const ERROR: &str = "p01-faer: the run's own record could not be saved, because 
 const NOTICE: &str = "The choices saved at an earlier start could not be read, so the ones the program \
                       comes with are used. The old file was kept beside the new one, with another name.";
 
-fn sized(app: App, size: [f32; 2], pixels: f32) -> Harness<'static, App> {
+pub(super) fn sized(app: App, size: [f32; 2], pixels: f32) -> Harness<'static, App> {
     let harness = Harness::builder().with_size(size);
     harness.with_pixels_per_point(pixels).wgpu().build_ui_state(
         |ui, app: &mut App| {

@@ -10,7 +10,9 @@ another one.
 
 1. `project_state` first. It lists the plans and, for the selected plan, each solver's answer:
    `can_run`, or `refuses` with what blocks the plan and, when a permission would admit it, `needs`.
-   Without `needs`, no permission makes that solver run the plan.
+   Without `needs`, no permission makes that solver run the plan. `known_differences` says how far results
+   with a permission were off in tests of the solver's makers on other models, not on this one. When
+   `can_run` is null, the check failed (`error`): that is no refusal, and the solver may run the plan.
    While `checking` is true, ask again after a second.
    A plan with `cannot_run_even_if_prepared` is not prepared for the engine, and no solver of the engine
    could run it as the HEC-RAS version in `as_hec_ras` if it were. Say so and give the reasons under
@@ -43,8 +45,9 @@ HEC-RAS computes again keeps its earlier results, so check the time of the resul
 
 Choosing a solver: `mkl` and `faer` run 1D and 2D plans. `amg`, `gpu-amg` and `gpu-amg-vram` are
 experimental and run 2D diffusion-wave plans; the last two need an NVIDIA GPU and the CUDA plugin.
-When the solver the person wants cannot run a plan, say why and suggest another from the list whose
-`can_run` is true, `faer` first. Suggest HEC-RAS when none of them can.
+When the solver the person wants cannot run a plan, say why and suggest another from the list, `faer`
+first: one whose `can_run` is true, or else one with `needs`, with that permission and what
+`known_differences` says of it. Suggest HEC-RAS only when every solver refuses the plan without `needs`.
 
 `follow_hec_ras_exactly` decides about 2D time steps that do not converge. Pass true when the run is to be
 compared with HEC-RAS: such steps are kept, as HEC-RAS keeps them. Pass false for the engine's own answer:

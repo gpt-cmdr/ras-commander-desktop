@@ -68,17 +68,6 @@ fn looking(app: &App) -> bool {
     app.before.is_some() && app.question().is_none()
 }
 
-/// Presses the button for the permission the selected solver needs, when it needs one.
-fn allow_what_it_needs(h: &mut Harness<'static, App>) {
-    let app = h.state();
-    let key = app.key().unwrap();
-    let answer = app.answer(&key, app.solver).unwrap().as_ref().unwrap();
-    if answer.opt_in.is_some() {
-        press(h, "Allow it for this plan");
-        wait(h, "assessment", checked);
-    }
-}
-
 pub(super) fn harness(app: App) -> Harness<'static, App> {
     Harness::builder().with_size(SIZE).wgpu().build_ui_state(
         |ui, app: &mut App| {
@@ -569,7 +558,6 @@ fn a_plan_is_opened_run_compared_and_mapped() {
     let mut h = harness(app);
     wait(&mut h, "assessment", checked);
     picture(&mut h, "plan");
-    allow_what_it_needs(&mut h);
     let able = h.state().able();
     println!("solvers that can run it: {able:?}");
     assert!(
@@ -586,6 +574,15 @@ fn a_plan_is_opened_run_compared_and_mapped() {
         press(&mut h, &format!("Run with all {} solvers", able.len()));
     } else {
         press(&mut h, "Run plan");
+    }
+    wait(&mut h, "answers", |a| !looking(a));
+    if h.state().question().is_some() {
+        // For the permission that a plan can need.
+        let button = match able.len() {
+            1 => "Run 1 plan".to_owned(),
+            n => format!("Start {n} runs"),
+        };
+        press(&mut h, &button);
     }
     h.run_steps(8);
     picture(&mut h, "running");
@@ -794,10 +791,6 @@ fn an_agent_runs_a_plan_only_with_approval() {
     wait(&mut h, "check", supported);
     press(&mut h, "Allow this run");
     assert!(!h.state().running.is_empty(), "approval did not start it");
-    assert!(
-        h.state().allowed.is_empty(),
-        "the permission was for one run"
-    );
     let (text, _) = said(&call(&mut h, "run_status", "{}"));
     assert!(text.contains(r#""state":"running""#), "{text}");
     // The solve itself is tested elsewhere.
@@ -867,27 +860,21 @@ fn a_refused_plan_runs_only_with_a_permission_and_can_be_inspected() {
     picture(&mut h, "dark");
     h.set_size(SIZE.into());
     h.run_steps(5);
-    assert!(h.state().able().is_empty());
-    press(&mut h, "Run plan");
-    wait(&mut h, "question", |a| a.before.is_some());
-    wait(&mut h, "answer", |a| !looking(a));
-    picture(&mut h, "before");
-    h.get_by_label("Run them anyway");
-    press(&mut h, "Cancel");
-    assert!(
-        !h.state().busy() && h.state().before.is_none(),
-        "a refused plan was started"
-    );
-    allow_what_it_needs(&mut h);
     let able = h.state().able();
     assert!(
         able.contains(&Solver::Mkl) && able.contains(&Solver::Faer),
         "{able:?}"
     );
-    picture(&mut h, "allowed");
-    press(&mut h, "Withdraw");
-    wait(&mut h, "assessment", checked);
-    assert!(h.state().able().is_empty());
+    press(&mut h, "Run plan");
+    wait(&mut h, "question", |a| a.before.is_some());
+    wait(&mut h, "answer", |a| !looking(a));
+    picture(&mut h, "before");
+    h.get_by_label_contains("results may differ from HEC-RAS");
+    press(&mut h, "Cancel");
+    assert!(
+        !h.state().busy() && h.state().before.is_none(),
+        "a refused plan was started"
+    );
     wait_for_map(&mut h);
     assert_eq!(h.state().map.shown, source, "a refused plan is still drawn");
     picture(&mut h, "refused-map");
@@ -1407,8 +1394,8 @@ fn solvers_that_cannot_apply_are_off_and_missing_inputs_are_listed() {
     assert!(why(&h, Solver::Mkl, &["p03"]).unwrap().contains("build"));
     assert_eq!(why(&h, Solver::Amg, &["p03"]), None);
     assert!(why(&h, Solver::Amg, &["p01"]).unwrap().contains("2D"));
-    let mixed = why(&h, Solver::Amg, &["p01", "p03"]).unwrap();
-    assert!(mixed.contains("1 of these 2"), "{mixed}");
+    // For one of these it is of use. Before they run, it is asked what runs the other.
+    assert_eq!(why(&h, Solver::Amg, &["p01", "p03"]), None);
     assert!(
         why(&h, Solver::GpuAmg, &["p03"])
             .unwrap()
@@ -1474,7 +1461,7 @@ fn a_plan_the_6_6_rules_do_not_cover_is_solved_as_7_0_2() {
     let mut key = app.key_of(&plans[0]).unwrap();
     assert_eq!(key.version, Some(Version::V66));
     key.version = Some(Version::V70);
-    let run = app.request(0, Solver::Faer, 1, false, &key).unwrap();
+    let run = app.request(0, Solver::Faer, 1, false, &key, None).unwrap();
     assert_eq!(run.choice.version, Some(Version::V70));
 
     // An engine without the nearest rules uses those it has, but not for a plan they do not cover.
@@ -1847,7 +1834,10 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     let help = format!("{asks} Answer it in its window, or stop it.");
     assert_eq!(h.query_all_by_label_contains(&help).count(), 1);
     picture(&mut h, "in HEC-RAS");
-    h.get_all_by_label("Stop preparing").next().unwrap().click();
+    h.get_all_by_label("Stop preprocessing")
+        .next()
+        .unwrap()
+        .click();
     wait(&mut h, "stop", |a| !a.make.working());
     assert!(!copies());
     let app = h.state();
@@ -1961,7 +1951,8 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     // What the map says moves the lists.
     wait(&mut h, "map", |a| a.map_job.is_none());
     h.run_steps(2);
-    pick(&mut h, "HEC-RAS", "faer");
+    let faer = format!("faer {}", Solver::Faer.hint());
+    pick(&mut h, "HEC-RAS", &faer);
     assert!(!h.state().hec_ras);
     // Picking a solver of the engine under the plan does the same.
     h.state_mut().hec_ras = true;
@@ -2033,9 +2024,11 @@ fn no_plan_is_started_only_to_be_refused() {
     wait(&mut h, "answers", |a| !looking(a));
     picture(&mut h, "before they run");
     assert!(h.state().running.is_empty(), "it started before the answer");
-    h.get_by_label("1 is ready to run.");
+    h.get_by_label("p01: ready with faer as 6.6");
+    h.get_by_label("p02: needs your permission with faer");
     // HEC-RAS is not started for the refused one unless that is asked for.
-    assert_eq!(h.state().question(), Some([true, true, false]));
+    h.get_by_label("p03: can't run with any solver");
+    h.get_by_label("p03: stays out, can't run with faer");
     press(&mut h, "Run 2 plans");
     wait(&mut h, "runs", |a| !a.busy());
     let mut ran: Vec<_> = h
@@ -2048,11 +2041,10 @@ fn no_plan_is_started_only_to_be_refused() {
     let written = |p: &str| (p.to_owned(), Status::Written);
     assert_eq!(ran, [written("p01"), written("p02")]);
 
-    // What was allowed is remembered, so only the plan the engine cannot run is asked about.
+    // The permission was for that run.
     press(&mut h, "Run 3 ticked plans");
     wait(&mut h, "answers", |a| !looking(a));
-    h.get_by_label("2 are ready to run.");
-    assert!(h.query_by_label("Run them anyway").is_none());
+    h.get_by_label("p02: needs your permission with faer");
     press(&mut h, "Cancel");
     assert!(h.state().before.is_none() && !h.state().busy());
 
@@ -2061,7 +2053,7 @@ fn no_plan_is_started_only_to_be_refused() {
     h.run_steps(2);
     press(&mut h, "Run 1 ticked plan");
     wait(&mut h, "answers", |a| !looking(a));
-    assert_eq!(h.state().question(), Some([true, true, true]));
+    assert!(h.state().question() == Some(super::before::With::HecRas));
     press(&mut h, "Run 1 plan");
     wait(&mut h, "HEC-RAS", |a| !a.make.working());
     let plans = &h.state().project.as_ref().unwrap().plans;
@@ -2081,7 +2073,7 @@ fn a_plan_with_new_files_is_looked_at_again_before_it_runs() {
     h.run_steps(2);
     press(&mut h, "Run 1 ticked plan");
     wait(&mut h, "answers", |a| !looking(a));
-    h.get_by_label("Run them anyway");
+    h.get_by_label("p02: needs your permission with faer");
 
     // HEC-RAS finishes with the plan while the question is open.
     let new = dir.join("M.p02.new.hdf");
@@ -2094,7 +2086,7 @@ fn a_plan_with_new_files_is_looked_at_again_before_it_runs() {
     *path = new;
     press(&mut h, "Run 1 plan");
     wait(&mut h, "answers", |a| !looking(a));
-    h.get_by_label("No solver of the engine can run these:");
+    h.get_by_label("p02: can't run with any solver");
     assert!(!h.state().busy() && h.state().runs.is_empty());
 
     // Opening a project drops what was asked for in the one before.

@@ -6,6 +6,8 @@ use ras_gui_core::engine::{
 };
 use ras_gui_core::native::{HecRas, NativeRun, Order, Release, Said, Task, Work, made};
 use ras_gui_core::project::{Companions, Project};
+use ras_gui_core::refusals;
+use ras_gui_core::stage::contents;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::channel;
@@ -38,6 +40,7 @@ fn request(test: &str, mode: &str) -> Request {
         },
         threads: 1,
         progress: false,
+        looked_at: None,
     }
 }
 
@@ -321,6 +324,11 @@ fn a_refusal_names_the_permission_that_would_admit_the_plan() {
         .unwrap();
     assert!(!a.supported);
     assert_eq!(a.blocking[0].key, "plan.breach");
+    let known = (
+        "plan.breach".to_owned(),
+        "a breach is up to 0.10 ft off".to_owned(),
+    );
+    assert_eq!(a.differs, [known]);
     let need = a.opt_in.unwrap();
     assert_eq!(need.names(), ["plan.breach"]);
     let never = AtomicBool::new(false);
@@ -336,6 +344,60 @@ fn a_refusal_names_the_permission_that_would_admit_the_plan() {
     let ran = run(&req, &never, |_| {});
     assert_eq!(ran.status, Status::Written);
     assert!(ran.arguments.contains(&"plan.breach".to_owned()));
+}
+
+/// The file is replaced by another one of the same size and time.
+#[test]
+fn a_run_starts_only_with_the_contents_that_were_looked_at() {
+    let mut req = request("contents", "breach");
+    req.companions = Companions {
+        boundary: req.input.with_file_name("M.b03"),
+        execution: req.input.with_file_name("M.x01"),
+    };
+    std::fs::write(&req.companions.execution, "one").unwrap();
+    let look = |req: &Request| Some(contents(&req.input, &req.companions));
+    req.looked_at = look(&req);
+    let go = |req: &Request| run(req, &AtomicBool::new(false), |_| {});
+    let same = go(&req);
+    assert!(same.status == Status::Refused && !same.changed);
+
+    let written = std::fs::metadata(&req.input).unwrap().modified().unwrap();
+    std::fs::write(&req.input, "ok    ").unwrap();
+    let file = std::fs::File::options().write(true).open(&req.input);
+    file.unwrap().set_modified(written).unwrap();
+    let other = go(&req);
+    assert!(other.changed && other.status == Status::Failed);
+    let why = other.message.unwrap();
+    assert!(why.contains("changed after"), "{why}");
+    assert!(
+        other.output.is_none() && other.exit_code.is_none(),
+        "it started"
+    );
+
+    req.looked_at = look(&req);
+    assert_eq!(go(&req).status, Status::Written);
+    // A file beside it counts too, also one that was not there.
+    std::fs::write(&req.companions.execution, "two").unwrap();
+    assert!(go(&req).changed);
+    req.looked_at = look(&req);
+    std::fs::write(&req.companions.boundary, "new").unwrap();
+    assert!(go(&req).changed);
+}
+
+/// An engine that is not told a version has no rules for the files of some.
+#[test]
+fn a_version_without_rules_is_a_refusal_and_not_a_failure() {
+    let req = request("version", "no rules");
+    let a = req
+        .engine
+        .assess(&req.input, &req.choice, &|| true)
+        .unwrap();
+    assert!(!a.supported && a.opt_in.is_none());
+    assert!(refusals::of_version("6.4.1", &a.blocking));
+    // Another failed check says nothing about the version.
+    let req = request("version-other", "invalid");
+    let failed = req.engine.assess(&req.input, &req.choice, &|| true);
+    assert_eq!(failed.unwrap_err(), "x-file: missing");
 }
 
 #[test]

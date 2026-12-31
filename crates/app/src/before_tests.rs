@@ -1,33 +1,66 @@
-//! What is offered for plans that the chosen solver cannot run.
+//! The question before a run: what it says of each plan, what the button does, and that both agree.
 
+use super::before::{With, first_reason};
+use super::checks::OFFERED;
 use super::runs_tests::{choose, leading};
+use super::small_window_tests::sized;
 use super::tests::*;
 use super::*;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
-use std::sync::Arc;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use ras_gui_core::commands::{Command, StartRun};
+use ras_gui_core::native::Tools;
+use ras_gui_core::turns;
 
-/// A project whose plans are all 2D and do as told, on a computer with a graphics card and HEC-RAS.
-/// The solver on the card is chosen.
-fn window(name: &str, plans: &[(&str, &str)]) -> (Harness<'static, App>, PathBuf) {
+/// The folder of a project whose plans are all 2D and do as told. Of one that HEC-RAS 6.4.1
+/// preprocessed, `6.4.1` comes first.
+fn project(name: &str, plans: &[(&str, &str)]) -> (App, PathBuf) {
     let (mut app, dir) = with_hec_ras(name);
+    for (geometry, title) in [("M.g01", "Before"), ("M.g02", "After")] {
+        let text = format!("Geom Title={title}\nStorage Area Is2D=-1\n");
+        std::fs::write(dir.join(geometry), text).unwrap();
+    }
+    for plan in ["01", "02", "03"] {
+        does(&dir, plan, "ok");
+    }
+    for (plan, what) in plans {
+        let old = what.strip_prefix("6.4.1 ");
+        does(&dir, plan, old.unwrap_or(what));
+        let boundary = format!("M.b{plan}");
+        std::fs::write(dir.join(&boundary), prepared::boundary(plan)).unwrap();
+        if old.is_some() {
+            for file in [format!("M.p{plan}.tmp.hdf"), boundary, "M.x02".into()] {
+                let mut bytes = std::fs::read(dir.join(&file)).unwrap();
+                if let Some(at) = bytes.windows(10).position(|w| w == b"RAS 6.6 Se") {
+                    bytes[at..at + 10].copy_from_slice(b"RAS 6.4.1 ");
+                    std::fs::write(dir.join(&file), bytes).unwrap();
+                }
+            }
+        }
+    }
+    // On a computer with a graphics card, and with mkl as the engine's default.
     let gpu = dir.join(format!("gpu{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(&app.engine.as_ref().unwrap().exe, &gpu).unwrap();
     app.engine = Some(Engine::new(gpu));
     app.about = None;
-    for (plan, what) in plans {
-        does(&dir, plan, what);
-    }
-    let project = Arc::make_mut(app.project.as_mut().unwrap());
-    project.plans.iter_mut().for_each(|p| p.two_d = Some(true));
-    app.forget_answers();
+    open(&mut app, &dir.join("M.prj"));
+    (app, dir)
+}
+
+/// The window on such a project, with the solver on the card chosen.
+fn window(name: &str, plans: &[(&str, &str)]) -> (Harness<'static, App>, PathBuf) {
+    let (app, dir) = project(name, plans);
     let mut h = harness(app);
-    wait(&mut h, "assessment", checked);
-    wait(&mut h, "map", |a| a.map_job.is_none());
+    on_the_card(&mut h);
+    (h, dir)
+}
+
+fn on_the_card(h: &mut Harness<'static, App>) {
+    wait(h, "assessment", checked);
+    wait(h, "map", |a| a.map_job.is_none());
     h.state_mut().solver = Solver::GpuAmg;
     h.run_steps(3);
     assert_eq!(h.state().solver, Solver::GpuAmg);
-    (h, dir)
 }
 
 fn end(mut h: Harness<'static, App>, dir: &Path) {
@@ -37,20 +70,28 @@ fn end(mut h: Harness<'static, App>, dir: &Path) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Waits for the question. Fails when the runs start without one.
+fn question(h: &mut Harness<'static, App>) {
+    wait(h, "the question", |a| {
+        a.question().is_some() || a.before.is_none() && a.later.is_empty()
+    });
+    assert!(h.state().question().is_some(), "nothing was asked");
+}
+
 /// Asks to run these plans, up to the question.
 fn ask(h: &mut Harness<'static, App>, plans: &[&str]) {
     h.state_mut().ticked = plans.iter().map(|p| (*p).to_owned()).collect();
     h.run_steps(2);
     let s = if plans.len() == 1 { "" } else { "s" };
     press(h, &format!("Run {} ticked plan{s}", plans.len()));
-    wait(h, "question", |a| a.question().is_some());
+    question(h);
 }
 
-/// Presses the button, and returns each run's plan, solver and permission.
-fn run(h: &mut Harness<'static, App>, button: &str) -> Vec<(String, String, bool)> {
-    let before = h.state().runs.len();
-    press(h, button);
-    wait(h, "runs", |a| a.before.is_none() && !a.busy());
+/// Each new run's plan, solver and permission, once none is left.
+fn ran_since(h: &mut Harness<'static, App>, before: usize) -> Vec<(String, String, bool)> {
+    wait(h, "runs", |a| {
+        a.before.is_none() && a.later.is_empty() && !a.make.working() && !a.busy()
+    });
     let runs = &h.state().runs;
     let new = runs[..runs.len() - before].iter().map(|r| {
         assert_eq!(r.status, Status::Written, "{:?}", r.message);
@@ -62,25 +103,64 @@ fn run(h: &mut Harness<'static, App>, button: &str) -> Vec<(String, String, bool
     new
 }
 
+/// Presses the button, and returns what ran.
+fn run(h: &mut Harness<'static, App>, button: &str) -> Vec<(String, String, bool)> {
+    let before = h.state().runs.len();
+    press(h, button);
+    ran_since(h, before)
+}
+
 fn ran(plan: &str, solver: &str, allowed: bool) -> (String, String, bool) {
     (plan.into(), solver.into(), allowed)
 }
 
-const TICK: &str = "Run them with another solver:";
-const HEC_RAS: &str = "Run them in HEC-RAS instead";
+/// A solver in a list, as a screen reader says it.
+fn hinted(solver: Solver) -> String {
+    format!("{} {}", solver.flag(), solver.hint())
+}
+
+/// Writes other contents of the same size and time.
+fn replace(dir: &Path, plan: &str, was: &str, now: &str) {
+    let file = dir.join(format!("M.p{plan}.tmp.hdf"));
+    let about = || std::fs::metadata(&file).unwrap();
+    let before = about();
+    does(dir, plan, &format!("{now:<0$}", was.len()));
+    let opened = std::fs::File::options().write(true).open(&file).unwrap();
+    opened.set_modified(before.modified().unwrap()).unwrap();
+    drop(opened);
+    let same = (about().len(), about().modified().unwrap());
+    assert_eq!(same, (before.len(), before.modified().unwrap()));
+}
+
+fn none(h: &Harness<'static, App>, words: &str) {
+    assert_eq!(h.query_all_by_label_contains(words).count(), 0, "{words}");
+}
 
 #[test]
 fn what_the_graphics_card_cannot_run_goes_to_faer_and_not_to_hec_ras() {
     let _window = one_window();
     let plans = [("01", "not on the gpu"), ("03", "not on the gpu")];
     let (mut h, dir) = window("not-on-gpu", &plans);
+    let default = h.state().description().unwrap().default_solver();
+    assert_eq!(default, Some(Solver::Mkl));
     ask(&mut h, &["p01", "p02", "p03"]);
-    h.get_by_label("1 is ready to run.");
-    h.get_by_label("gpu-amg cannot run these:");
-    h.get_by_label(TICK);
-    h.get(list_that_shows("faer"));
-    assert!(h.query_by_label(HEC_RAS).is_none());
-    picture(&mut h, "another solver");
+    h.get_by_label("Run 3 plans?");
+    h.get_by_label("p01, p03: can't run with gpu-amg");
+    h.get_by_label("p02: ready with gpu-amg as 6.6");
+    h.get_by_label("Run them with");
+    none(&h, "results may differ");
+    none(&h, "Compared with HEC-RAS");
+    picture(&mut h, "question 1 another solver");
+    // The reason is there for whoever wants it, once for both.
+    let reason = "A structure in this plan breaches";
+    none(&h, reason);
+    press(&mut h, "Why?");
+    h.run_steps(20);
+    assert_eq!(h.query_all_by_label_contains(reason).count(), 1);
+    h.get_by_label(&format!("• {reason}. (p01, p03)"));
+    h.get_by_label("plan.breach: breach (p01, p03)");
+    h.get_by_label("p01  Small storm");
+    picture(&mut h, "question 1 why");
     let all = [
         ran("p01", "faer", false),
         ran("p02", "gpu-amg", false),
@@ -88,150 +168,593 @@ fn what_the_graphics_card_cannot_run_goes_to_faer_and_not_to_hec_ras() {
     ];
     assert_eq!(run(&mut h, "Run 3 plans"), all);
     assert_eq!(h.state().solver, Solver::GpuAmg, "the choice changed");
-
-    // Without the tick they are left out.
-    ask(&mut h, &["p01", "p02"]);
-    press(&mut h, TICK);
-    let one = [ran("p02", "gpu-amg", false)];
-    assert_eq!(run(&mut h, "Run 1 plan"), one);
     end(h, &dir);
 }
 
+/// The page of a plan that is open behind the question has nothing to do with it.
 #[test]
-fn another_solver_can_be_picked_and_the_list_says_how_many_plans_it_runs() {
+fn the_question_keeps_what_was_picked_in_it() {
     let _window = one_window();
-    let plans = [("01", "not on the gpu"), ("03", "only amg")];
+    let plans = [
+        ("01", "not on the gpu"),
+        ("02", "only amg"),
+        ("03", "only amg"),
+    ];
     let (mut h, dir) = window("only-amg", &plans);
+    assert_eq!(h.state().plan().unwrap().number, "p02");
     ask(&mut h, &["p01", "p03"]);
-    h.get_by_label("faer cannot run p03.");
+    h.get(list_that_shows("faer, 1 of 2 plans"));
+    h.get_by_label("p03: stays out, can't run with faer");
     h.get_by_label("Run 1 plan");
-    pick(&mut h, "faer, 1 of 2 plans", "amg");
-    assert!(h.query_by_label("faer cannot run p03.").is_none());
-    picture(&mut h, "another solver picked");
+    h.run_steps(5);
+    picture(&mut h, "question 2 one stays out");
+    pick(&mut h, "faer, 1 of 2 plans", &hinted(Solver::Amg));
+    none(&h, "stays out");
+    h.run_steps(5);
     let both = [ran("p01", "amg", false), ran("p03", "amg", false)];
     assert_eq!(run(&mut h, "Run 2 plans"), both);
 
+    // The next question begins anew, and faer stays when it is picked again.
+    ask(&mut h, &["p01"]);
+    pick(&mut h, "faer", &hinted(Solver::Amg));
+    pick(&mut h, "amg", &hinted(Solver::Faer));
+    h.run_steps(5);
+    assert_eq!(run(&mut h, "Run 1 plan"), [ran("p01", "faer", false)]);
+    end(h, &dir);
+}
+
+/// How far the results are off differs from solver to solver.
+#[test]
+fn a_permission_is_for_one_run_with_one_solver() {
+    let _window = one_window();
+    let (mut h, dir) = window("one-permission", &[("01", "breach")]);
+    let off = |by: &str| {
+        format!(
+            "p01: results may differ from HEC-RAS. In tests on other models: a breach is up to {by} \
+             ft off."
+        )
+    };
+    let (cpu, card) = (off("0.10"), off("0.89"));
+    ask(&mut h, &["p01"]);
+    h.get_by_label("p01: needs your permission with gpu-amg");
+    h.get(list_that_shows("faer"));
+    h.get_by_label(&cpu);
+    none(&h, "0.89");
+    picture(&mut h, "question 3 a permission");
+    assert_eq!(run(&mut h, "Run 1 plan"), [ran("p01", "faer", true)]);
+
+    // The yes to faer is none to the card, and none to faer the next time.
+    ask(&mut h, &["p01"]);
+    pick(&mut h, "faer", &hinted(Solver::GpuAmg));
+    h.get_by_label(&card);
+    none(&h, "0.10");
+    assert_eq!(run(&mut h, "Run 1 plan"), [ran("p01", "gpu-amg", true)]);
+    h.state_mut().solver = Solver::Faer;
     ask(&mut h, &["p01"]);
     h.get(list_that_shows("faer"));
+    h.get_by_label(&cpu);
     press(&mut h, "Cancel");
+    assert_eq!(h.state().runs.len(), 2);
     end(h, &dir);
 }
 
-#[test]
-fn another_solver_that_needs_a_permission_says_so() {
-    let _window = one_window();
-    let plans = [("01", "not on the gpu, breach"), ("03", "refuse")];
-    let (mut h, dir) = window("other-permission", &plans);
-    // The list says that a plan can't be run only when no solver can.
-    h.state_mut().ticked = ["p01".to_owned(), "p03".to_owned()].into();
-    let known = |a: &App| a.looks.values().filter(|l| l.job.ready().is_some()).count();
-    wait(&mut h, "looks at the ticked plans", |a| known(a) == 2);
-    h.run_steps(3);
-    h.get_by_label("Small storm Not with gpu-amg");
-    h.get_by_label("Large storm after Not with gpu-amg");
-    ask(&mut h, &["p01", "p03"]);
-    press(&mut h, "Cancel");
-    h.run_steps(3);
-    h.get_by_label("Small storm Not with gpu-amg");
-    h.get_by_label("Large storm after Can't run");
-
-    ask(&mut h, &["p01", "p03"]);
-    h.get_by_label("gpu-amg cannot run these:");
-    h.get_by_label_contains("With faer, these use something whose results are not shown");
-    h.get_by_label("No solver of the engine can run these:");
-    h.get_by_label(HEC_RAS);
-    picture(&mut h, "another solver with permission");
-    assert!(h.state().allowed.is_empty());
-    let one = [ran("p01", "faer", true)];
-    assert_eq!(run(&mut h, "Run 1 plan"), one);
-    end(h, &dir);
-}
-
-/// The card's solver would need a permission for what another one simply runs.
+/// The solver on the card would need a permission for what another one simply runs.
 #[test]
 fn no_permission_is_asked_for_where_another_solver_needs_none() {
     let _window = one_window();
     let (mut h, dir) = window("no-permission", &[("01", "breach on the gpu")]);
     ask(&mut h, &["p01"]);
-    h.get_by_label("gpu-amg cannot run these, or only with your permission:");
-    assert!(h.query_by_label("Run them anyway").is_none());
-    let one = [ran("p01", "faer", false)];
-    assert_eq!(run(&mut h, "Run 1 plan"), one);
-    assert!(h.state().allowed.is_empty());
-
-    // It is there for whoever wants it.
-    ask(&mut h, &["p01"]);
-    assert!(h.query_by_label_contains("With gpu-amg, these").is_none());
-    pick(&mut h, "faer", "gpu-amg");
-    h.get_by_label_contains("With gpu-amg, these use something whose results are not shown");
-    picture(&mut h, "the chosen solver with permission");
-    let one = [ran("p01", "gpu-amg", true)];
-    assert_eq!(run(&mut h, "Run 1 plan"), one);
+    none(&h, "results may differ");
+    assert_eq!(run(&mut h, "Run 1 plan"), [ran("p01", "faer", false)]);
     end(h, &dir);
 }
 
-/// The engine knows how far each solver is off with what the permission is for.
 #[test]
-fn where_each_solver_needs_a_permission_the_one_on_the_card_is_not_the_only_one() {
+fn a_run_starts_only_with_the_files_the_question_was_about() {
     let _window = one_window();
-    let (mut h, dir) = window("each-permission", &[("01", "breach")]);
+    let was = "not on the gpu, breach";
+    let (mut h, dir) = window("other-contents", &[("01", was)]);
     ask(&mut h, &["p01"]);
-    h.get_by_label("gpu-amg cannot run these, or only with your permission:");
-    h.get_by_label("Compared with HEC-RAS: a breach is up to 0.89 ft off");
-    h.get_by_label("Compared with HEC-RAS: a breach is up to 0.10 ft off");
-    picture(&mut h, "each solver with permission");
-    let one = [ran("p01", "faer", true)];
-    assert_eq!(run(&mut h, "Run 1 plan"), one);
+    replace(&dir, "01", was, "ok");
+    press(&mut h, "Run 1 plan");
+    let failed = |h: &mut Harness<'static, App>, n: usize, plan: &str| {
+        wait(h, "the run to end", |a| a.runs.len() == n && !a.busy());
+        let run = &h.state().runs[0];
+        assert_eq!((&*run.plan, run.status), (plan, Status::Failed));
+        let why = run.message.clone().unwrap();
+        assert!(why.contains("changed after the engine looked"), "{why}");
+        assert!(run.output.is_none());
+    };
+    failed(&mut h, 1, "p01");
+    // It was looked at again, and now it simply runs on the card.
+    wait(&mut h, "assessment", checked);
+    let before = h.state().runs.len();
+    h.run_steps(2);
+    press(&mut h, "Run 1 ticked plan");
+    assert_eq!(ran_since(&mut h, before), [ran("p01", "gpu-amg", false)]);
 
-    // Nothing is gained by leaving faer for another solver that is as far off.
-    h.state_mut().allowed.clear();
-    h.state_mut().solver = Solver::Faer;
-    ask(&mut h, &["p01"]);
-    h.get_by_label("Run them anyway");
-    assert!(h.query_by_label(TICK).is_none());
+    // The same for one that waits for another to end.
+    does(&dir, "01", "never ends");
+    does(&dir, "03", "ok    ");
+    read_again(&mut h);
+    wait(&mut h, "assessment", checked);
+    h.state_mut().at_once = 1;
+    h.state_mut().ticked = ["p01", "p03"].map(Into::into).into();
+    h.run_steps(2);
+    press(&mut h, "Run 2 ticked plans");
+    wait(&mut h, "one to run", |a| {
+        a.running.len() == 1 && a.queue.len() == 1
+    });
+    replace(&dir, "03", "ok    ", "refuse");
+    h.state().running[0].run.cancel();
+    failed(&mut h, 4, "p03");
+    // What was known of it is forgotten, so the next question is about the files that are there.
+    ask(&mut h, &["p03"]);
+    h.get_by_label("p03: can't run with any solver");
     press(&mut h, "Cancel");
     end(h, &dir);
 }
 
 #[test]
-fn a_plans_page_offers_the_other_solvers_faer_first() {
+fn a_project_read_again_starts_nothing_while_the_question_is_open() {
     let _window = one_window();
-    let plans = [
-        ("01", "not on the gpu"),
-        ("02", "breach on the gpu"),
-        ("03", "not on the gpu, breach"),
-    ];
-    let (mut h, dir) = window("page", &plans);
-    let page = |h: &mut Harness<'static, App>, plan: usize| {
-        h.state_mut().solver = Solver::GpuAmg;
+    let (mut h, dir) = window("no-yes", &[("01", "not on the gpu, breach")]);
+    ask(&mut h, &["p01", "p02"]);
+    h.get_by_label_contains("p01: results may differ");
+    does(&dir, "01", "ok");
+    read_again(&mut h);
+    question(&mut h);
+    assert!(h.state().runs.is_empty() && !h.state().busy());
+    h.get_by_label("p01, p02: ready with gpu-amg as 6.6");
+    none(&h, "results may differ");
+    let both = [ran("p01", "gpu-amg", false), ran("p02", "gpu-amg", false)];
+    assert_eq!(run(&mut h, "Run 2 plans"), both);
+    end(h, &dir);
+}
+
+#[test]
+fn a_run_keeps_the_solver_and_version_it_was_asked_for_with() {
+    let _window = one_window();
+    let (mut h, dir) = window("frozen", &[("01", "not on the gpu")]);
+    let count = std::sync::Arc::new(());
+    let turn = |_| {
+        let wanted = std::sync::Arc::downgrade(&count);
+        turns::LOOKS.turn(false, &wanted).unwrap()
+    };
+    let held: Vec<_> = (0..turns::LOOKS.at_once).map(turn).collect();
+    h.state_mut().ticked = ["p01".to_owned()].into();
+    h.run_steps(2);
+    let off = |h: &Harness<'static, App>| {
+        let list = h.get(list_that_shows("gpu-amg"));
+        list.accesskit_node().is_disabled()
+    };
+    assert!(!off(&h));
+    press(&mut h, "Run 1 ticked plan");
+    h.run_steps(2);
+    assert!(h.state().question().is_none() && off(&h));
+    // Whoever changes them all the same changes only what is run next.
+    h.state_mut().solver = Solver::Amg;
+    h.state_mut().version = Some(Version::V70);
+    drop(held);
+    question(&mut h);
+    h.get_by_label("p01: can't run with gpu-amg");
+    h.get_by_label("as 6.6");
+    assert_eq!(run(&mut h, "Run 1 plan"), [ran("p01", "faer", false)]);
+    let version = h.state().runs[0].solved_as();
+    assert_eq!(version, Some(Version::V66));
+    end(h, &dir);
+}
+
+#[test]
+fn a_check_that_failed_or_is_not_over_is_no_refusal() {
+    let _window = one_window();
+    let plans = [("01", "error on the gpu"), ("03", "error with faer")];
+    let (mut h, dir) = window("no-refusal", &plans);
+    let page = |h: &mut Harness<'static, App>, plan: usize, row: &str| {
         choose(h, plan);
         wait(h, "assessment", checked);
+        h.run_steps(3);
+        h.get_by_label(row);
+        none(h, "Can't run");
+        none(h, "HEC-RAS can run it");
+        assert_eq!(leading(h), ["Run plan"]);
     };
-    page(&mut h, 0);
-    h.get_by_label("Another solver can run it:");
-    h.get_by_label("Small storm Not with gpu-amg");
-    assert_eq!(leading(&mut h), ["Use faer"]);
-    picture(&mut h, "another solver on the page");
-    pick(&mut h, "faer", "amg");
-    press(&mut h, "Use amg");
-    assert_eq!(h.state().solver, Solver::Amg);
-    assert!(h.query_by_label("Another solver can run it:").is_none());
+    page(&mut h, 0, "Small storm Could not be checked");
+    page(&mut h, 2, "Large storm after Not with gpu-amg");
 
-    // What was picked stays.
-    page(&mut h, 1);
-    h.get_by_label("Allow it for this plan");
-    h.get_by_label("Another solver can run it:");
-    h.get_by_label("Use amg");
+    ask(&mut h, &["p01", "p03"]);
+    h.get_by_label("p01: could not be checked with gpu-amg");
+    h.get_by_label("p03: can't run with gpu-amg");
+    h.get_by_label("p03: stays out, could not be checked with faer");
+    none(&h, "any solver");
+    picture(&mut h, "question a failed check");
+    assert_eq!(run(&mut h, "Run 1 plan"), [ran("p01", "faer", false)]);
 
-    page(&mut h, 2);
-    h.get_by_label("Another solver can run it with your permission:");
-    pick(&mut h, "amg", "faer");
-    press(&mut h, "Use faer");
+    // While only the chosen solver has answered, nothing points to HEC-RAS.
+    does(&dir, "01", "refuse");
+    choose(&mut h, 1);
+    read_again(&mut h);
     wait(&mut h, "assessment", checked);
-    h.get_by_label("Allow it for this plan");
+    h.state_mut().ticked = ["p01".to_owned()].into();
+    wait(&mut h, "the ticked plan", |a| {
+        a.looks.values().any(|l| l.job.ready().is_some())
+    });
+    let count = std::sync::Arc::new(());
+    let turn = |_| {
+        let wanted = std::sync::Arc::downgrade(&count);
+        turns::LOOKS.turn(false, &wanted).unwrap()
+    };
+    let held: Vec<_> = (0..turns::LOOKS.at_once).map(turn).collect();
+    choose(&mut h, 0);
+    h.run_steps(3);
+    h.get_by_label("Small storm Not with gpu-amg");
+    none(&h, "HEC-RAS can run it");
+    assert_eq!(leading(&mut h), ["Run plan"]);
+    drop(held);
+    wait(&mut h, "assessment", checked);
+    h.run_steps(3);
+    h.get_by_label("Small storm Can't run");
+    assert_eq!(leading(&mut h), ["Use HEC-RAS"]);
+    end(h, &dir);
+}
+
+#[test]
+fn plans_with_and_without_2d_areas_can_be_run_together() {
+    let _window = one_window();
+    let (mut h, dir) = window("mixed", &[]);
+    std::fs::write(dir.join("M.g01"), "Geom Title=Before\n").unwrap();
+    choose(&mut h, 2);
+    read_again(&mut h);
+    on_the_card(&mut h);
+    ask(&mut h, &["p01", "p03"]);
+    h.get_by_label("p01: can't run with gpu-amg");
+    h.get_by_label("p03: ready with gpu-amg as 6.6");
+    press(&mut h, "Why?");
+    h.run_steps(20);
+    h.get_by_label("• Only for 2D flow areas (p01)");
+    let both = [ran("p01", "faer", false), ran("p03", "gpu-amg", false)];
+    assert_eq!(run(&mut h, "Run 2 plans"), both);
+    end(h, &dir);
+}
+
+#[test]
+fn what_no_solver_runs_is_offered_to_hec_ras() {
+    let _window = one_window();
+    let (mut h, dir) = window("only-hec-ras", &[("03", "refuse")]);
+    ask(&mut h, &["p02", "p03"]);
+    h.get_by_label("p03: can't run with any solver");
+    h.get(list_that_shows("HEC-RAS 6.4.1"));
+    none(&h, "results may differ");
+    picture(&mut h, "question 4 only HEC-RAS");
+    let one = [ran("p02", "gpu-amg", false)];
+    assert_eq!(run(&mut h, "Run 2 plans"), one);
+    let plans = &h.state().project.as_ref().unwrap().plans;
+    assert!(plans[2].native_results.is_some());
+
+    // Where HEC-RAS is not there either, the others can still be run.
+    h.state_mut().make.tools = Some(Job::Ready(Tools::default()));
+    ask(&mut h, &["p02", "p03"]);
+    assert!(h.state().question() == Some(With::HecRas));
+    assert_eq!(run(&mut h, "Run 1 plan"), one);
+    end(h, &dir);
+}
+
+/// Every list has faer first and HEC-RAS last, and says in a few words what each solver is for.
+#[test]
+fn the_lists_of_solvers_say_what_each_is_for() {
+    let _window = one_window();
+    let (app, dir) = project("hints", &[("01", "not on the gpu"), ("03", "breach")]);
+    let mut h = sized(app, [900.0, 560.0], 1.0);
+    on_the_card(&mut h);
+    let listed = |h: &mut Harness<'static, App>, shows: &str, solvers: &[Solver], last: &str| {
+        h.get(list_that_shows(shows)).click();
+        h.run_steps(5);
+        let mut names: Vec<String> = solvers.iter().map(|s| hinted(*s)).collect();
+        names.push(last.into());
+        let mut above = 0.0;
+        for name in names {
+            let item = h.get_all_by_label(&name).last().unwrap().rect();
+            let all = h.ctx.content_rect();
+            assert!(all.contains_rect(item), "{name} is at {item:?}");
+            assert!(item.top() > above, "{name} is not in its place");
+            above = item.top();
+        }
+    };
+    listed(&mut h, "gpu-amg", &OFFERED, "HEC-RAS");
+    picture(&mut h, "hints in the run bar");
+    h.get_all_by_label(&hinted(Solver::GpuAmg))
+        .last()
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    ask(&mut h, &["p01"]);
+    listed(&mut h, "faer", &OFFERED[..3], "HEC-RAS 6.4.1");
+    picture(&mut h, "hints in the question");
+    end(h, &dir);
+}
+
+/// What is agreed to is beside the button, however small the window is and whatever is above it.
+#[test]
+fn a_permission_is_in_view_in_the_smallest_window_and_with_99_plans() {
+    let _window = one_window();
+    let few = [("01", "breach"), ("02", "only amg"), ("03", "refuse")];
+    let (mut app, dir) = project("in-view", &few);
+    let look = |app: App, pixels: f32, plans: &[String], name: &str| {
+        let mut h = sized(app, [900.0, 560.0], pixels);
+        on_the_card(&mut h);
+        h.state_mut().ticked = plans.iter().cloned().collect();
+        h.run_steps(2);
+        press(&mut h, &format!("Run {} ticked plans", plans.len()));
+        question(&mut h);
+        for open in [false, true] {
+            if open {
+                h.get_all_by_label("Why?").last().unwrap().click();
+                h.run_steps(20);
+            }
+            picture(&mut h, &format!("{name}{}", if open { " why" } else { "" }));
+            let all = h.ctx.content_rect();
+            let permission = h.get_by_label_contains("results may differ").rect();
+            let cancel = h.get_by_label("Cancel").rect();
+            let list = h
+                .get(list_that_shows(&shown(h.state(), plans.len())))
+                .rect();
+            for rect in [list, permission, cancel] {
+                assert!(all.contains_rect(rect), "{name}: {rect:?} in {all:?}");
+            }
+            assert!(list.bottom() <= permission.top(), "{name}");
+            let gap = cancel.top() - permission.bottom();
+            assert!((0.0..40.0).contains(&gap), "{name}: {gap} apart");
+        }
+        press(&mut h, "Cancel");
+        h.run_steps(2);
+        super::early_tests::looked(&mut h);
+    };
+    fn shown(app: &App, plans: usize) -> String {
+        assert!(app.question() == Some(With::Solver(Solver::Faer)));
+        let (some, all) = if plans == 3 { (1, 3) } else { (66, 99) };
+        format!("faer, {some} of {all} plans")
+    }
+    let three = ["p01", "p02", "p03"].map(String::from);
+    let again = || {
+        let mut app = App::new(Settings::default());
+        app.make.tools = Some(Job::Ready(Tools::default()));
+        let gpu = dir.join(format!("gpu{}", std::env::consts::EXE_SUFFIX));
+        app.engine = Some(Engine::new(gpu));
+        open(&mut app, &dir.join("M.prj"));
+        app
+    };
+    app.ticked.clear();
+    look(app, 1.0, &three, "question small");
+    look(again(), 2.0, &three, "question small 200");
+
+    let mut listed = std::fs::read_to_string(dir.join("M.prj")).unwrap();
+    let text = std::fs::read_to_string(dir.join("M.p02")).unwrap();
+    let mut all = Vec::new();
+    for n in 1..100 {
+        let plan = format!("{n:02}");
+        if n > 6 {
+            listed += &format!("Plan File=p{plan}\n");
+            std::fs::write(dir.join(format!("M.p{plan}")), &text).unwrap();
+        }
+        let what = ["breach", "not on the gpu", "only amg"][n % 3];
+        does(&dir, &plan, what);
+        let boundary = dir.join(format!("M.b{plan}"));
+        std::fs::write(boundary, prepared::boundary(&plan)).unwrap();
+        all.push(format!("p{plan}"));
+    }
+    std::fs::write(dir.join("M.prj"), listed).unwrap();
+    look(again(), 1.0, &all, "question 99 plans");
+    look(again(), 2.0, &all, "question 99 plans 200");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_comparison_of_solvers_asks_for_all_its_permissions_at_once() {
+    let _window = one_window();
+    let (mut h, dir) = window("compare", &[("01", "breach")]);
+    choose(&mut h, 0);
+    wait(&mut h, "assessment", checked);
+    h.run_steps(3);
+    press(&mut h, "Run with all 5 solvers");
+    question(&mut h);
+    h.get_by_label("Run p01 with 5 solvers?");
+    let of = h.query_all_by_label_contains(": needs your permission");
+    assert_eq!(of.count(), 1);
+    h.get_by_label_contains("a breach is up to 0.10 ft off; a breach is up to 0.89 ft off");
+    none(&h, "Run them with");
+    picture(&mut h, "question all solvers");
+    let ran = run(&mut h, "Start 5 runs");
+    let mut solvers: Vec<&str> = ran.iter().map(|(_, s, _)| s.as_str()).collect();
+    solvers.sort_unstable();
+    assert_eq!(solvers, ["amg", "faer", "gpu-amg", "gpu-amg-vram", "mkl"]);
+    assert!(ran.iter().all(|(_, _, allowed)| *allowed));
+    end(h, &dir);
+}
+
+/// What another HEC-RAS version preprocessed is said and nothing more, and one press is enough.
+#[test]
+fn plans_of_another_version_are_preprocessed_and_go_on_to_run() {
+    let _window = one_window();
+    let old = [("03", "6.4.1 lacks a table")];
+    let (mut h, dir) = window("other-version", &old);
+    choose(&mut h, 2);
+    wait(&mut h, "assessment", checked);
+    h.run_steps(3);
+    h.get_by_label("Large storm after Preprocessed with 6.4.1");
+    for words in [
+        "Can't run",
+        "HEC-RAS can run it",
+        "Prepare again",
+        "lack a table",
+    ] {
+        none(&h, words);
+    }
+    assert_eq!(leading(&mut h), ["Run plan"]);
+    picture(&mut h, "preprocessed with another version");
+    let file = dir.join("M.p03.tmp.hdf");
+    let own = std::fs::read(&file).unwrap();
+
+    ask(&mut h, &["p02", "p03"]);
+    h.get_by_label("p02: ready with gpu-amg as 6.6");
+    h.get_by_label("p03: preprocessed with 6.4.1");
+    h.get_by_label("Preprocess and run as");
+    h.get(list_that_shows("7.0.2"));
+    none(&h, "Run it with");
+    none(&h, "stays out");
+    picture(&mut h, "question 5 preprocess");
+    press(&mut h, "Run 2 plans");
+    // The one that is ready does not wait for the other.
+    assert!(h.state().busy() && h.state().make.working());
+    let p03 = h.state().project.as_ref().unwrap().plans[2].clone();
+    let not_now = h.state().not_now(&[&p03]);
+    assert!(not_now.is_some(), "it can be started twice");
+    let all = [ran("p02", "gpu-amg", false), ran("p03", "gpu-amg", false)];
+    wait(&mut h, "both runs", |a| {
+        assert!(a.question().is_none(), "it asked again");
+        a.runs.len() == 2 && !a.busy()
+    });
+    assert_eq!(ran_since(&mut h, 0), all);
+    let version = |h: &Harness<'static, App>, plan: &str| {
+        let mut runs = h.state().runs.iter();
+        runs.find(|r| r.plan == plan).unwrap().solved_as()
+    };
+    assert_eq!(version(&h, "p02"), Some(Version::V66));
+    assert_eq!(version(&h, "p03"), Some(Version::V70));
+    assert!(std::fs::read(&file).unwrap() == own, "the model changed");
+    end(h, &dir);
+}
+
+/// The version chosen under "as" comes first. What comes to light only then is asked about.
+#[test]
+fn a_permission_that_comes_up_after_preprocessing_is_asked_for() {
+    let _window = one_window();
+    let (app, dir) = project("then-breach", &[("03", "6.4.1 no rules")]);
+    let text = std::fs::read_to_string(dir.join("M.p03")).unwrap();
+    std::fs::write(dir.join("M.p03"), text + "Then=breach\n").unwrap();
+    let mut h = harness(app);
+    on_the_card(&mut h);
+    h.state_mut().version = Some(Version::V66);
+    ask(&mut h, &["p03"]);
+    h.get_by_label("p03: preprocessed with 6.4.1");
+    h.get(list_that_shows("6.6"));
+    none(&h, "results may differ");
+    press(&mut h, "Run 1 plan");
+    question(&mut h);
+    assert!(h.state().runs.is_empty(), "it ran without the permission");
+    h.get_by_label("p03: needs your permission with gpu-amg");
+    h.get_by_label_contains("p03: results may differ from HEC-RAS.");
+    none(&h, "Preprocess and run as");
+    assert_eq!(run(&mut h, "Run 1 plan"), [ran("p03", "faer", true)]);
+    assert_eq!(h.state().runs[0].solved_as(), Some(Version::V66));
+    end(h, &dir);
+}
+
+#[test]
+fn preprocessing_that_stops_says_why_and_offers_the_rest() {
+    let _window = one_window();
+    let old = [("05", "6.4.1 lacks a table"), ("06", "6.4.1 lacks a table")];
+    let (mut h, dir) = window("stopped", &old);
+    ask(&mut h, &["p05"]);
+    press(&mut h, "Run 1 plan");
+    question(&mut h);
+    h.get_by_label("p05: preprocessing stopped: RAS: Warning in p05");
+    h.get(list_that_shows("HEC-RAS 6.4.1"));
+    none(&h, "Preprocess and run as");
+    picture(&mut h, "question 6 preprocessing stopped");
+    press(&mut h, "Cancel");
+    assert!(h.state().runs.is_empty() && !h.state().busy());
+    choose(&mut h, 4);
+    wait(&mut h, "assessment", checked);
+    h.run_steps(3);
+    h.get_by_label("Preprocessing stopped: RAS: Warning in p05");
+    let row = "Never computed Preprocessed with 6.4.1";
+    assert!(h.query_all_by_label(row).count() > 0);
+    none(&h, "Never computed Failed");
+
+    // With the one that never ends, the person stops it, and then nothing is run.
+    ask(&mut h, &["p06"]);
+    press(&mut h, "Run 1 plan");
+    wait(&mut h, "HEC-RAS", |a| {
+        a.make.now().is_some_and(|now| now.contains("nothing"))
+    });
+    h.run_steps(3);
+    let stop = "Stop preprocessing";
+    h.get_all_by_label(stop).next().unwrap().click();
+    wait(&mut h, "stop", |a| !a.make.working());
+    h.run_steps(5);
+    let app = h.state();
+    assert!(app.later.is_empty() && app.before.is_none() && app.runs.is_empty());
+
+    // Where no version can preprocess it, the question does not say that one could.
+    h.state_mut().make.tools = Some(Job::Ready(Tools::default()));
+    ask(&mut h, &["p05"]);
+    h.get_by_label("p05: preprocessed with 6.4.1");
+    none(&h, "Preprocess and run as");
+    let button = h.get_by_label("Run");
+    assert!(button.accesskit_node().is_disabled());
+    press(&mut h, "Cancel");
+    end(h, &dir);
+}
+
+#[test]
+fn the_first_reason_is_the_one_of_hec_ras() {
+    let says = "\nHEC-RAS says:\nNo boundary at A\nStopped";
+    let made = "HEC-RAS 7.0.2 made no files.";
+    assert_eq!(first_reason(&format!("{made}{says}")), "No boundary at A");
+    let shown = format!("{made}\nIt showed: RAS: The mesh is old.{says}");
+    assert_eq!(first_reason(&shown), "RAS: The mesh is old.");
+    assert_eq!(first_reason("It is gone.\nMore"), "It is gone.");
+}
+
+#[test]
+fn an_agent_hears_of_other_solvers_and_of_a_failed_check() {
+    let _window = one_window();
+    let was = "not on the gpu, breach";
+    let plans = [("02", was), ("03", "error on the gpu")];
+    let (mut h, dir) = window("agent-others", &plans);
+    let ctx = h.ctx.clone();
+    let start = |h: &mut Harness<'static, App>, run: StartRun| {
+        h.state_mut().perform(Command::StartRun(run), &ctx)
+    };
+    let why = start(&mut h, StartRun::default()).err().unwrap();
+    let others =
+        r#"Other solvers that would run it: faer with allow_unqualified ["plan.breach"], mkl"#;
+    assert!(why.contains("refuses") && why.contains(others), "{why}");
+    let of = |h: &mut Harness<'static, App>, solver: &str| {
+        let state = h.state_mut().perform(Command::ProjectState, &ctx);
+        let state = state.unwrap().value;
+        let mut all = state["solvers"].as_array().unwrap().iter();
+        all.find(|s| s["solver"] == solver).unwrap().clone()
+    };
+    let faer = of(&mut h, "faer");
+    assert_eq!(faer["needs"], serde_json::json!(["plan.breach"]));
+    let known = "plan.breach: a breach is up to 0.10 ft off";
+    assert_eq!(faer["known_differences"], serde_json::json!([known]));
+
+    // Its approval holds for the files that were looked at too.
+    let run = StartRun {
+        solver: Some("faer".into()),
+        allow_unqualified: vec!["plan.breach".into()],
+        ..StartRun::default()
+    };
+    start(&mut h, run).unwrap();
+    wait(&mut h, "answer", |a| {
+        let ask = a.agent.ask.as_ref().unwrap();
+        a.answer(&ask.key, ask.solver).is_some()
+    });
+    replace(&dir, "02", was, "ok");
+    press(&mut h, "Allow this run");
+    wait(&mut h, "the run", |a| !a.runs.is_empty() && !a.busy());
+    assert_eq!(h.state().runs[0].status, Status::Failed);
+
+    choose(&mut h, 2);
+    wait(&mut h, "assessment", checked);
+    let card = of(&mut h, "gpu-amg");
+    assert!(card["can_run"].is_null() && card["error"].is_string());
+    let why = start(&mut h, StartRun::default()).err().unwrap();
     assert!(
-        h.query_by_label_contains("Another solver can run it")
-            .is_none()
+        why.contains("could not check") && !why.contains("refuses"),
+        "{why}"
     );
     end(h, &dir);
 }

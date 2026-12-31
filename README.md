@@ -32,12 +32,16 @@ HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you
 - **Plan**: how the selected plan stands, its simulation window, files and intervals, and whether text
   files were edited after HEC-RAS last computed it.
 - **Solvers**: the engine's own answer for this plan from each of its solvers: runs, or what blocks it.
-  What blocks it is said as something in the model; the engine's own words are under **Details**.
-  Before plans run, the engine looks at each of them. When one needs a permission, for a feature that is
-  not shown to match HEC-RAS, or cannot be run with the chosen solver, a question lists it with the
-  reason and what can be done: run it anyway, or pick another solver from a list of those that can run
-  it, `faer` first. HEC-RAS is offered for what no solver can run. Runs with a permission are marked for
-  testing only. Choosing `gpu-amg-vram` is the permission that solver itself needs.
+  What blocks it, and the engine's own words, are under **Why?**. The lists of solvers say in a few words
+  what each is for.
+- **The question before a run**: the engine looks at each plan before it runs. When the chosen solver does
+  not simply run one, a short question says so, with a list of what can run it instead: the other
+  solvers, `faer` first, and HEC-RAS last. For a feature that is not shown to match HEC-RAS, a line beside
+  the button says how far results were off in tests on other models. Pressing the button is the
+  permission, for that run only, and the run is marked for testing only. Choosing `gpu-amg-vram` is the
+  permission that solver itself needs. A run does not start when the plan's files have changed since.
+- **Preprocessed with 6.4.1**: the engine does not take the files that this HEC-RAS version made for the
+  plan. The question then offers to preprocess the plan as 7.0.2 or 6.6, and goes on to run it.
 - **HEC-RAS version**: the list beside the solver picks the version to solve as, 6.6 or 7.0.2, whatever
   version wrote the plan. Until one is picked, each plan is solved as its own version or the nearest to
   it. Plans with cross sections and 2D areas, and finite-volume 1D plans, are solved as 7.0.2 only.

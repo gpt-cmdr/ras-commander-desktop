@@ -21,6 +21,23 @@ const ALSO_2D: [&str; 3] = [
     "geometry.calibration_region_output",
 ];
 
+/// The key of a refusal for the HEC-RAS version that made a plan's files.
+pub(crate) const FILE_VERSION: &str = "root.file_version";
+
+const LACKS_TABLE: &str = "The plan's files lack a table the solver needs.";
+
+fn lacks_table(f: &Feature) -> bool {
+    f.key == "route.model_rejected" && f.detail.contains("missing dataset")
+}
+
+/// Whether a plan that is refused would have to be preprocessed by another HEC-RAS version than the
+/// one that made its files.
+pub fn of_version(written_by: &str, refused: &[Feature]) -> bool {
+    let followed = ["6.6", "7.0"].iter().any(|v| written_by.starts_with(v));
+    let says_so = |f: &Feature| f.key == FILE_VERSION || lacks_table(f);
+    too_old(written_by) || !written_by.is_empty() && !followed && refused.iter().any(says_so)
+}
+
 /// Whether the feature only says that the plan is 2D.
 pub(crate) fn only_2d(f: &Feature) -> bool {
     ONLY_2D.contains(&f.key.as_str())
@@ -29,6 +46,10 @@ pub(crate) fn only_2d(f: &Feature) -> bool {
 /// The refusals as reasons, each once. What only follows from a plan being 2D is left out, unless
 /// there is nothing else.
 pub fn reasons(refused: &[Feature]) -> Vec<String> {
+    // Whatever else is refused then only follows from that.
+    if refused.iter().any(lacks_table) {
+        return vec![LACKS_TABLE.into()];
+    }
     let two_d = refused.iter().any(only_2d);
     let follows = |f: &Feature| only_2d(f) || (two_d && ALSO_2D.contains(&f.key.as_str()));
     let all = refused.iter().all(follows);
@@ -109,6 +130,10 @@ const SENTENCES: &[(&str, &str)] = &[
         "ruleset.*",
         "The engine does not solve this kind of plan as the chosen HEC-RAS version. Choose another \
          under \"as\".",
+    ),
+    (
+        "root.file_version",
+        "The engine has no rules for the HEC-RAS version that made the plan's files.",
     ),
     (
         "event.2d_rainfall*",
@@ -357,6 +382,44 @@ mod tests {
                 assert_eq!(sentence(&refused(key, "")), *text, "{name} in line {i}");
                 assert!(name.contains('.'), "{name:?}");
             }
+        }
+    }
+
+    /// What a missing table brings with it says nothing about the model.
+    #[test]
+    fn a_missing_table_is_the_only_reason() {
+        let rejected = |detail| {
+            texts(&[
+                (
+                    "geometry.calibration_region_output",
+                    "3 calibration region(s)",
+                ),
+                ("route.model_rejected", detail),
+                ("geometry.structures", "a bridge"),
+            ])
+        };
+        let lacks = "2d_diffusion_wave: missing dataset Geometry/Structures/US Cells";
+        assert_eq!(rejected(lacks), [LACKS_TABLE]);
+        assert_eq!(rejected("2d_diffusion_wave: no such start").len(), 3);
+    }
+
+    #[test]
+    fn files_are_refused_for_the_version_that_made_them() {
+        let lacks = [refused(
+            "route.model_rejected",
+            "2d_diffusion_wave: missing dataset Geometry/Structures/US Cells",
+        )];
+        let version = [refused(FILE_VERSION, "root: File Version has a rule set")];
+        let other = [refused("geometry.pipe_networks", "")];
+        for by in ["6.4.1", "6.5", "7.1"] {
+            assert!(of_version(by, &lacks) && of_version(by, &version), "{by}");
+            assert!(!of_version(by, &other), "{by}");
+        }
+        // Whatever these are refused for, the engine was not made for them.
+        assert!(of_version("6.3.1", &other));
+        // Made by a version the engine follows, or nobody knows by which.
+        for by in ["6.6", "7.0.2", ""] {
+            assert!(!of_version(by, &lacks), "{by}");
         }
     }
 

@@ -1,7 +1,7 @@
 //! Looks at plans that are not prepared. HEC-RAS can take hours to prepare a large one, and a plan that
 //! no solver of the engine runs is better known before.
 
-use super::checks::{Look, STOPPED, details, old_files};
+use super::checks::{Look, STOPPED, details};
 use super::make::lacks_files;
 use super::plans::Lead;
 use super::{App, Job, bad, button, warn};
@@ -17,11 +17,6 @@ use std::path::PathBuf;
 type Asked = (PathBuf, Option<Version>);
 /// An answer that could not be had says nothing against a plan.
 type Found = Vec<(Asked, Result<Early, String>)>;
-
-/// Whether HEC-RAS is still to write the files the engine reads for a plan, or to write them again.
-fn unprepared(p: &PlanRow) -> bool {
-    lacks_files(p) || old_files(p).is_some()
-}
 
 fn asked(p: &PlanRow, version: Option<Version>) -> Asked {
     (p.path.clone(), version)
@@ -52,7 +47,7 @@ impl App {
             }
         }
         let mut plans = self.project.iter().flat_map(|p| &p.plans);
-        if !plans.any(unprepared) {
+        if !plans.any(lacks_files) {
             return;
         }
         // No plan of the project may have files, and then nothing else has asked yet.
@@ -63,7 +58,7 @@ impl App {
         };
         let plans = self.project.iter().flat_map(|p| &p.plans);
         let plans = self.plan().into_iter().chain(plans);
-        let plans = plans.filter(|p| unprepared(p));
+        let plans = plans.filter(|p| lacks_files(p));
         let mut new: Vec<Asked> = Vec::new();
         for key in plans.map(|p| self.early_key(p)) {
             if self.early.going.len() + new.len() == turns::LOOKS.at_once {
@@ -118,7 +113,7 @@ impl App {
 
     /// Whether the engine has yet to look at a plan that is not prepared, or to say that it cannot.
     pub(super) fn early_waits(&self, p: &PlanRow) -> bool {
-        if self.engine.is_none() || !unprepared(p) {
+        if self.engine.is_none() || !lacks_files(p) {
             return false;
         }
         match self.about.as_ref().and_then(Job::ready) {
@@ -131,7 +126,7 @@ impl App {
     /// Why no solver runs a plan that is not prepared, when that is known.
     pub(super) fn early(&self, p: &PlanRow) -> Option<&Early> {
         // Once a plan is prepared, the full check has the say.
-        if !unprepared(p) {
+        if !lacks_files(p) {
             return None;
         }
         let found = self.early.found.get(&self.early_key(p))?.as_ref().ok();
@@ -151,7 +146,7 @@ impl App {
 
     /// Why it is of no use to have a plan prepared, and what to do instead. Whether that is so.
     pub(super) fn early_box(&mut self, ui: &mut Ui, p: &PlanRow, ctx: &egui::Context) -> bool {
-        if unprepared(p)
+        if lacks_files(p)
             && let Some(Err(why)) = self.early.found.get(&self.early_key(p))
         {
             ui.weak(format!(

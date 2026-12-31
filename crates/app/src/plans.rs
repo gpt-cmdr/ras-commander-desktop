@@ -1,6 +1,6 @@
 //! The plan list beside the map, the details of the selected plan, and the runs that are going.
 
-use super::checks::{needs, old_files};
+use super::checks::{OFFERED, consequence, needs, solver_text};
 use super::make::lacks_files;
 use super::results_panel::{MADE_AGAIN, OLD_RESULTS, run_name};
 use super::{App, Input, InputKind, Job, bad, button, good, path_label, primary, warn};
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 const COMPARISONS: usize = 4;
 
 /// Among the solvers, HEC-RAS itself.
-const HEC_RAS: &str = "HEC-RAS";
+pub(super) const HEC_RAS: &str = "HEC-RAS";
 
 /// The switch that has runs keep the steps which do not converge.
 pub(super) const FOLLOW: &str = "Follow HEC-RAS exactly";
@@ -103,9 +103,9 @@ pub(super) fn count(n: usize, what: &str) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Lead {
     Run,
-    /// Making the plan's files, for the first time or again.
+    /// Making the files the plan lacks.
     Prepare,
-    /// Another solver, HEC-RAS or another version.
+    /// HEC-RAS or another version.
     Another,
 }
 
@@ -219,6 +219,7 @@ impl App {
             going
         });
         if !ended.is_empty() {
+            let changed = ended.iter().any(|r| r.changed);
             for record in ended {
                 self.finished += 1;
                 if let Some(why) = &record.unsaved {
@@ -231,6 +232,9 @@ impl App {
                 self.runs.insert(0, record);
             }
             self.start_waiting(ctx);
+            if changed {
+                self.look_at_new_files(ctx);
+            }
         }
         for job in self.compared.values_mut() {
             job.poll_doing("Comparing the results with HEC-RAS");
@@ -347,7 +351,7 @@ impl App {
             Some(true) => {
                 let word = match self.make.work.as_ref().map(|w| w.task) {
                     Some(Task::Compute) => "In HEC-RAS",
-                    _ => "Preparing",
+                    _ => "Preprocessing",
                 };
                 return state(word, ui.visuals().hyperlink_color, String::new());
             }
@@ -357,7 +361,10 @@ impl App {
         if let Some(why) = self.make.failed.get(&p.number) {
             return state("Failed", bad(ui), why.clone());
         }
+        // A plain fact and no fault of the plan. A run can still come of it.
+        let old = !self.hec_ras && self.preprocessed_by_another(p);
         let latest = self.latest(&p.number);
+        let latest = latest.filter(|r| !old || r.status != Status::Refused);
         // Why an earlier input was refused or failed does not hold for the present one.
         if let Some(r) = latest.filter(|r| {
             matches!(r.status, Status::Written | Status::Unknown) || p.age_of(r) == Age::Present
@@ -437,6 +444,10 @@ impl App {
                 if p.native_results.is_some() {
                     hint = format!("It has results from HEC-RAS {}. {hint}", p.results_from);
                 }
+                if old {
+                    let word = format!("Preprocessed with {}", p.written_by);
+                    return state(&word, quiet, hint.replace("  ", " "));
+                }
                 let ready = match self.can_run(p) {
                     Can::No(word, why) => return state(&word, warn(ui), format!("{why} {hint}")),
                     Can::Yes => "Ready",
@@ -497,23 +508,27 @@ impl App {
         };
         let assessment = match self.answer(&key, solver) {
             None => return Can::Unknown,
-            Some(Err(why)) => return Can::No("Can't run".into(), why.clone()),
+            Some(Err(why)) => return Can::No("Could not be checked".into(), why.clone()),
             Some(Ok(a)) if a.supported => return Can::Yes,
             Some(Ok(a)) => a,
         };
-        let why = refusals::reasons(&assessment.blocking).join(" ");
-        if assessment.opt_in.is_some() {
-            let what = "It runs only with your permission.";
-            return Can::No("Needs permission".into(), format!("{what} {why}"));
+        if needs(assessment).is_some() {
+            let means = consequence(&[assessment]);
+            return Can::No("Needs permission".into(), format!("With it, {means}"));
         }
         match self.others(p).first() {
             Some((other, a)) => {
                 let with = needs(a).map_or("", |_| " with your permission");
-                let hint = format!("{} can run it{with}. {why}", other.flag());
-                Can::No(not_with(), hint)
+                Can::No(not_with(), format!("{} can run it{with}.", other.flag()))
             }
-            None if self.all_said(&key) => Can::No("Can't run".into(), why),
-            None => Can::No(not_with(), why),
+            None if self.none_runs(&key) => Can::No(
+                "Can't run".into(),
+                "No solver of the engine can run it.".into(),
+            ),
+            None => {
+                let others = "The other solvers are asked before it runs.";
+                Can::No(not_with(), others.into())
+            }
         }
     }
 
@@ -743,7 +758,7 @@ impl App {
             .filter(|p| self.ticked.contains(&p.number))
             .collect();
         let n = ticked.len();
-        let unfit = self.why_not(&ticked, ctx);
+        let unfit = self.why_not_now(&ticked, ctx);
         ui.horizontal_wrapped(|ui| {
             let can = n > 0 && unfit.is_none() && !self.busy();
             let text = match n {
@@ -766,6 +781,10 @@ impl App {
             }
         });
         ui.horizontal_wrapped(|ui| {
+            if self.before.is_some() {
+                // The runs that were asked for keep what was chosen then.
+                ui.disable();
+            }
             // What the choice is for: the ticked plans, or the selected one.
             let selected = self.plan().cloned();
             let plans: Vec<&PlanRow> = if ticked.is_empty() {
@@ -773,7 +792,7 @@ impl App {
             } else {
                 ticked.clone()
             };
-            let choices = Solver::ALL.map(|s| (s, self.unfit(s, plans.iter().copied())));
+            let choices = OFFERED.map(|s| (s, self.unfit(s, plans.iter().copied())));
             let native = match self.tools(ctx) {
                 None => Some("Looking for HEC-RAS".into()),
                 Some(tools) => tools.problem(Task::Compute),
@@ -791,7 +810,7 @@ impl App {
                         ui.add_enabled_ui(why.is_none(), |ui| {
                             let on = !self.hec_ras && self.solver == s;
                             let item = ui
-                                .selectable_label(on, s.flag())
+                                .selectable_label(on, solver_text(s.flag().into(), s))
                                 .on_hover_text(s.label())
                                 .on_disabled_hover_text(why.unwrap_or_default());
                             if item.clicked() {
@@ -1028,21 +1047,13 @@ impl App {
                 None => Lead::Prepare,
             };
         }
-        match self.can_run(p) {
-            Can::No(..) if old_files(p).is_some() => Lead::Prepare,
-            Can::No(..) => Lead::Another,
-            _ => Lead::Run,
+        // Where another solver, a permission or another version is all it takes, a question says so.
+        let none = self.key_of(p).is_some_and(|key| self.none_runs(&key));
+        if none && !self.preprocessed_by_another(p) {
+            Lead::Another
+        } else {
+            Lead::Run
         }
-    }
-
-    /// Why these plans cannot be run with what is chosen, as far as that is known without a look at
-    /// them.
-    fn why_not(&mut self, plans: &[&PlanRow], ctx: &egui::Context) -> Option<String> {
-        let busy = self.why_not_now(plans, ctx);
-        busy.or_else(|| {
-            let engine = !self.hec_ras;
-            engine.then(|| self.unfit(self.solver, plans.iter().copied()))?
-        })
     }
 
     /// Why nothing can be started for these plans now, neither the engine nor HEC-RAS. A plan is
@@ -1056,6 +1067,9 @@ impl App {
         }
         plans.iter().find_map(|p| {
             let n = &p.number;
+            if self.later.iter().any(|b| b.has(n)) {
+                return Some(format!("{n} is run once it is preprocessed"));
+            }
             if let Some(run) = self.runs.iter().find(|r| r.plan == *n && r.unresolved()) {
                 if run.other_window {
                     return Some(format!(
@@ -1080,7 +1094,7 @@ impl App {
         })
     }
 
-    /// The part of `why_not` that is the same with every solver of the engine.
+    /// Why these plans cannot be run now, whatever the engine says of them.
     fn why_not_now(&mut self, plans: &[&PlanRow], ctx: &egui::Context) -> Option<String> {
         if let Some(why) = self.not_now(plans) {
             return Some(why);
@@ -1105,7 +1119,6 @@ impl App {
         let one = self.one_solver_only();
         // The user can know better where a file is, or that the plan does without it.
         let lacks = self.hec_ras && !p.missing_files().is_empty();
-        let unfit = self.why_not(&[p], ctx);
         let not_now = self.why_not_now(&[p], ctx);
         let leads = self.lead(p) == Lead::Run;
         ui.horizontal_wrapped(|ui| {
@@ -1114,8 +1127,8 @@ impl App {
             } else {
                 button("Run plan", leads)
             };
-            let mut run = ui.add_enabled(unfit.is_none(), run);
-            if let Some(why) = &unfit {
+            let mut run = ui.add_enabled(not_now.is_none(), run);
+            if let Some(why) = &not_now {
                 run = run.on_disabled_hover_text(why);
             } else if lacks {
                 run = run.on_hover_text("HEC-RAS needs files that are not there");

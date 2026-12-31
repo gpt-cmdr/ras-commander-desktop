@@ -246,7 +246,7 @@ fn escape_cancels_before_they_run() {
     wait(&mut h, "question", |a| {
         a.question().is_some() || a.before.is_none()
     });
-    h.get_by_label("Before they run");
+    h.get_by_label("Run 1 plan?");
     h.key_press(K::Escape);
     h.step();
     assert!(h.state().before.is_none() && !h.state().busy() && !h.state().make.working());
@@ -454,7 +454,7 @@ fn a_question_that_is_hidden_behind_another_keeps_no_keys() {
         h.step();
         assert!(h.state().offer.is_none());
     };
-    h.get_by_label("Before they run");
+    h.get_by_label("Run 1 plan?");
     offer(&mut h);
     assert!(h.state().before.is_none());
     let run = Command::StartRun(StartRun::default());

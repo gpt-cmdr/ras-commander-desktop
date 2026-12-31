@@ -1,8 +1,10 @@
 //! Has the files a plan lacks made, or a plan computed in HEC-RAS.
 
-use super::plans::Lead;
+use super::before::first_reason;
+use super::plans::{HEC_RAS, Lead};
 use super::{App, Input, Job, bad, button, warn};
 use eframe::egui::{self, Ui};
+use ras_gui_core::engine::Version;
 use ras_gui_core::native::{Order, Said, Task, Tools, Work};
 use ras_gui_core::project::{PlanRow, Project};
 use std::collections::{HashMap, VecDeque};
@@ -20,6 +22,8 @@ pub(super) struct Make {
     orders: VecDeque<Order>,
     /// Why a plan's files could not be made, by plan number.
     pub failed: HashMap<String, String>,
+    /// The same for plans that have files, which another HEC-RAS version was to make again.
+    pub stopped: HashMap<String, String>,
     /// The installed HEC-RAS chosen to run plans. `None` is the one each plan was authored in, or the
     /// nearest to it.
     pub release: Option<String>,
@@ -61,6 +65,11 @@ impl Make {
                 .any(|e| e.eq_ignore_ascii_case(plan))
                 .then_some(false)
         })
+    }
+
+    /// Whether a plan is not in work any more, and the project has been read since.
+    pub fn over(&self, plan: &str) -> bool {
+        self.refresh.is_none() && !self.more && self.stage(plan).is_none()
     }
 
     /// Has the engine, HEC-RAS and Python looked for again, also when nothing was missing.
@@ -122,8 +131,45 @@ impl App {
         let chosen = all.filter(|(i, p)| plans.contains(i) && self.make.stage(&p.number).is_none());
         let chosen: Vec<PlanRow> = chosen.map(|(_, p)| p.clone()).collect();
         if !chosen.is_empty() {
-            self.order(&chosen.iter().collect::<Vec<_>>(), Task::Compute, ctx);
+            self.order(&chosen.iter().collect::<Vec<_>>(), Task::Compute, None, ctx);
         }
+    }
+
+    /// The HEC-RAS that computes these plans, by name, and why it cannot.
+    pub(super) fn native_name(
+        &mut self,
+        plans: &[&PlanRow],
+        ctx: &egui::Context,
+    ) -> (String, Option<String>) {
+        let Some(tools) = self.tools(ctx).cloned() else {
+            return (HEC_RAS.into(), Some("Looking for HEC-RAS".into()));
+        };
+        let own = plans.iter().map(|p| self.release_for(p, Task::Compute));
+        let mut own: Vec<String> = own
+            .filter_map(|name| Some(tools.nearest(&name)?.name.clone()))
+            .collect();
+        own.sort();
+        own.dedup();
+        let name = format!("{HEC_RAS} {}", own.join(", "));
+        (name.trim_end().into(), tools.problem(Task::Compute))
+    }
+
+    /// The HEC-RAS versions here that can preprocess these plans for the engine, the one chosen to
+    /// solve as first.
+    pub(super) fn preprocesses(&mut self, plans: &[&PlanRow], ctx: &egui::Context) -> Vec<Version> {
+        let tools = self.tools(ctx).cloned().unwrap_or_default();
+        if plans.is_empty() || tools.problem(Task::Prepare).is_some() {
+            return Vec::new();
+        }
+        let here = |v: &Version| {
+            let mut releases = tools.releases.iter();
+            tools.precompute.is_some() || releases.any(|r| r.name.starts_with(v.flag()))
+        };
+        let fits = |v: &Version| self.not_as(*v, plans.iter().copied()).is_none();
+        let mut all = vec![Version::V70, Version::V66];
+        all.retain(|v| here(v) && fits(v));
+        all.sort_by_key(|v| Some(*v) != self.version);
+        all
     }
 
     /// The installed HEC-RAS that runs the plans.
@@ -187,7 +233,7 @@ impl App {
         let left = work.left.len() + waiting;
         let seconds = work.started.elapsed().as_secs();
         let (what, stop) = match work.task {
-            Task::Prepare => ("Preparing plans", "Stop preparing"),
+            Task::Prepare => ("Preprocessing plans", "Stop preprocessing"),
             Task::Compute => ("HEC-RAS is working", "Stop HEC-RAS"),
         };
         egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -198,6 +244,7 @@ impl App {
                 ui.label(format!("{}:{:02}", seconds / 60, seconds % 60));
                 if ui.button(stop).clicked() {
                     self.make.stop();
+                    self.later.clear();
                 }
             });
             ui.small(self.make.now().unwrap_or_default());
@@ -207,12 +254,22 @@ impl App {
         });
     }
 
-    pub(super) fn order(&mut self, plans: &[&PlanRow], task: Task, ctx: &egui::Context) {
+    /// Has HEC-RAS prepare or compute plans, as `version` or else the one that goes with each.
+    pub(super) fn order(
+        &mut self,
+        plans: &[&PlanRow],
+        task: Task,
+        version: Option<Version>,
+        ctx: &egui::Context,
+    ) {
         let Some(project) = &self.project else { return };
         let (path, runs_dir) = (project.path.clone(), project.runs_dir());
         let named: Vec<_> = plans
             .iter()
-            .map(|p| (self.release_for(p, task), p))
+            .map(|p| {
+                let given = version.map(|v| v.release().to_owned());
+                (given.unwrap_or_else(|| self.release_for(p, task)), p)
+            })
             .collect();
         let Some(tools) = self.tools(ctx).cloned() else {
             return;
@@ -222,6 +279,7 @@ impl App {
         for (name, plan) in named {
             let hec_ras = tools.hec_ras(&name);
             self.make.failed.remove(&plan.number);
+            self.make.stopped.remove(&plan.number);
             match orders.iter_mut().find(|o| o.hec_ras == hec_ras) {
                 Some(o) => o.plans.push(plan.path.clone()),
                 None => orders.push(Order {
@@ -249,7 +307,16 @@ impl App {
     }
 
     pub(super) fn poll_make(&mut self, ctx: &egui::Context) {
+        let ready = |p: &PlanRow| matches!(p.input, Input::Ready { .. });
         if let Some(work) = &mut self.make.work {
+            let plans = self.project.iter().flat_map(|p| &p.plans);
+            let again = plans.filter(|p| work.task == Task::Prepare && ready(p));
+            let again: Vec<&str> = again.map(|p| p.number.as_str()).collect();
+            let (failed, stopped) = (&mut self.make.failed, &mut self.make.stopped);
+            let mut fail = |plan: String, why: String| match again.contains(&plan.as_str()) {
+                true => stopped.insert(plan, why),
+                false => failed.insert(plan, why),
+            };
             // Asked first, so nothing said before the end is missed.
             let end = work.finished();
             // Something new can be there even if it failed or was stopped, such as the run in the list.
@@ -260,14 +327,16 @@ impl App {
                     Said::Stuck(what, help) => (self.make.doing, self.make.help) = (what, help),
                     Said::Ended(plan, why) => {
                         made = true;
-                        self.make.failed.extend(why.map(|why| (plan, why)));
+                        if let Some(why) = why {
+                            fail(plan, why);
+                        }
                     }
                 }
             }
             if let Some(end) = end {
                 if let Err(e) = end {
                     for plan in std::mem::take(&mut work.left) {
-                        self.make.failed.insert(plan, e.clone());
+                        fail(plan, e.clone());
                     }
                 }
                 self.make.work = None;
@@ -354,6 +423,10 @@ impl App {
             if let Some(why) = self.make.failed.get(&p.number) {
                 ui.colored_label(bad(ui), format!("It could not be done. {why}"));
             }
+            if let Some(why) = self.make.stopped.get(&p.number) {
+                ui.label(format!("Preprocessing stopped: {}", first_reason(why)));
+                ui.push_id("stopped", |ui| ui.collapsing("Details", |ui| ui.label(why)));
+            }
             return false;
         };
         ui.horizontal_wrapped(|ui| {
@@ -374,7 +447,7 @@ impl App {
         self.made(ui, p);
     }
 
-    /// The button that has a plan's files made, for the first time or again.
+    /// The button that has the files made which a plan lacks.
     pub(super) fn make_button(&mut self, ui: &mut Ui, p: &PlanRow, ctx: &egui::Context) {
         let name = self.release_for(p, Task::Prepare);
         let Some(tools) = self.tools(ctx).cloned() else {
@@ -403,11 +476,7 @@ impl App {
             } else if !missing.is_empty() {
                 egui::Button::new("Try it anyway")
             } else {
-                let what = match lacks_files(p) {
-                    true => "Create them",
-                    false => "Prepare again",
-                };
-                button(what, self.lead(p) == Lead::Prepare)
+                button("Create them", self.lead(p) == Lead::Prepare)
             };
             let button = ui.add_enabled(not_now.is_none() && problem.is_none(), button);
             let button = match problem.as_ref().or(not_now.as_ref()) {
@@ -433,7 +502,7 @@ impl App {
                 (None, None) => {}
             }
             if button.clicked() {
-                self.order(&[p], Task::Prepare, ctx);
+                self.order(&[p], Task::Prepare, None, ctx);
             }
         });
         if let Some(why) = &problem {
@@ -519,7 +588,7 @@ impl App {
             .on_disabled_hover_text(problem.unwrap_or_default())
             .clicked()
         {
-            self.order(&lacking, Task::Prepare, ctx);
+            self.order(&lacking, Task::Prepare, None, ctx);
         }
     }
 }
