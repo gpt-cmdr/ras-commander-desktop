@@ -118,9 +118,8 @@ pub struct Counts {
     #[serde(rename = "message_boxes", alias = "boxes")]
     pub boxes: usize,
 }
-#[derive(Default, Clone, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct List {
-    #[serde(flatten)]
     pub counts: Counts,
     reasons: BTreeSet<String>,
     seen: BTreeSet<String>,
@@ -220,29 +219,22 @@ pub fn clean_lines(project: &Path, folders: &[&Path], message: &str) -> Vec<Stri
             let mut text = line.to_owned();
             for (root, label) in &roots {
                 let folder = root.to_string_lossy();
+                let folder = folder.trim_end_matches(['/', '\\']);
                 if !folder.is_empty() {
-                    text = replace_matches(&text, &folder, label, true);
+                    text = replace_matches(&text, folder, label, true);
                 }
             }
-            // A closing quote limits a path containing spaces.
-            let mut result = String::new();
-            for fragment in text.split_inclusive(['"', '\'', '“', '”']) {
-                let body = fragment.trim_end_matches(['"', '\'', '“', '”']);
-                let mut rest = body;
-                while !rest.is_empty() {
-                    let word = rest.trim_start();
-                    result.push_str(&rest[..rest.len() - word.len()]);
-                    let end = word.find(char::is_whitespace).unwrap_or(word.len());
-                    if path(&word[..end]) {
-                        result.push_str(OMIT);
-                        rest = after_path(word);
-                    } else {
-                        result.push_str(&word[..end]);
-                        rest = &word[end..];
-                    }
+            // A space, dot or apostrophe can be part of the folder name.
+            let mut offset = 0;
+            for word in text.split_inclusive(char::is_whitespace) {
+                if let Some(start) = path_start(word.trim_end()) {
+                    text.truncate(offset + start);
+                    text.push_str(OMIT);
+                    break;
                 }
-                result.push_str(&fragment[body.len()..]);
+                offset += word.len();
             }
+            let mut result = text;
             for var in ["USERNAME", "COMPUTERNAME", "USER", "HOSTNAME"] {
                 if let Ok(name) = std::env::var(var)
                     && !name.is_empty()
@@ -257,96 +249,38 @@ pub fn clean_lines(project: &Path, folders: &[&Path], message: &str) -> Vec<Stri
 
 const OMIT: &str = "[path omitted]";
 
-fn after_path(word: &str) -> &str {
-    let end = word.find(['"', '\'', '“', '”']).unwrap_or(word.len());
-    let part = &word[..end];
-    let first = part.find(char::is_whitespace).unwrap_or(end);
-    let token = &part[..first];
-    let has_extension = |s: &str| {
-        s.rsplit(['/', '\\'])
-            .next()
-            .is_some_and(|file| file.contains('.'))
+fn path_start(word: &str) -> Option<usize> {
+    let extension = |name: &str| {
+        name.rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.starts_with(char::is_alphabetic))
     };
-    if has_extension(token) {
-        return &word[first..];
+    let w = word.trim_start_matches(['(', '[', '"', '\'', '“']);
+    let lower = w.to_ascii_lowercase();
+    if lower.contains("file:") || lower.contains("%5c") || lower.contains("%2f") {
+        return Some(0);
     }
-    // A space can be part of a folder. Resume at a file extension or the closing quote.
-    for (at, _) in part.char_indices().filter(|(_, c)| c.is_whitespace()) {
-        if has_extension(&part[..at]) {
-            return &word[at..];
+    for (i, letter) in w.char_indices() {
+        if letter.is_ascii_alphabetic()
+            && let Some(tail) = w[i + 1..].strip_prefix(':')
+            && (tail.starts_with(['/', '\\'])
+                || (!w[..i].ends_with(char::is_alphanumeric)
+                    && (tail.contains(['/', '\\']) || extension(tail.trim_end_matches('.')))))
+        {
+            return Some(i);
         }
     }
-    &word[end..]
-}
-
-fn path(word: &str) -> bool {
-    let lower = word
-        .trim_matches(['(', ')', '[', ']', ',', ';', '.'])
-        .to_lowercase();
-    let w = lower.as_str();
-    if w.contains('\\') || w.starts_with("file:") || w.contains("%5c") || w.contains("%2f") {
-        return true;
-    }
-    if let Some((prefix, suffix)) = w.split_once(':')
-        && prefix.ends_with(|c: char| c.is_ascii_alphabetic())
-        && (prefix.len() == 1 || !prefix[..prefix.len() - 1].ends_with(char::is_alphanumeric))
-        && (suffix.starts_with('/') || suffix.contains('.'))
-    {
-        return true;
-    }
-    let Some((head, tail)) = w.rsplit_once('/') else {
-        return false;
-    };
-    if (w.starts_with('/') || w.starts_with("~/")) && !tail.is_empty() {
-        return true;
-    }
-    if head.contains('/') && head.chars().any(char::is_alphabetic) {
-        let unit = |s: &str| {
-            matches!(
-                s,
-                "m" | "ft"
-                    | "s"
-                    | "hr"
-                    | "in"
-                    | "mm"
-                    | "cm"
-                    | "m3"
-                    | "ft3"
-                    | "m³"
-                    | "ft³"
-                    | "m²"
-                    | "ft²"
-                    | "kg"
-                    | "lb"
-            )
-        };
-        return !w.split('/').all(unit);
-    }
-    tail.rsplit_once('.').is_some_and(|(_, ext)| {
-        matches!(
-            ext,
-            "txt"
-                | "dss"
-                | "hdf"
-                | "h5"
-                | "prj"
-                | "rasmap"
-                | "csv"
-                | "log"
-                | "json"
-                | "xml"
-                | "tif"
-                | "shp"
-                | "dll"
-                | "exe"
-                | "dat"
-                | "zip"
-                | "png"
-                | "pdf"
-        ) || (ext.len() == 3
-            && ext.starts_with(['g', 'p', 'u', 'f'])
-            && ext[1..].bytes().all(|b| b.is_ascii_digit()))
-    })
+    let rooted = ["/", "~/", "./", "../"].iter().any(|p| {
+        w.strip_prefix(p)
+            .is_some_and(|rest| rest.starts_with(char::is_alphabetic))
+    });
+    let relative = w
+        .rsplit_once('/')
+        .and_then(|(_, file)| file.trim_end_matches('.').rsplit_once('.'))
+        .is_some_and(|(_, ext)| ext.chars().any(char::is_alphabetic));
+    let windows = w.contains("\\\\")
+        || w.split_once('\\')
+            .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty());
+    (windows || rooted || relative).then_some(0)
 }
 
 fn without_name(s: &str, name: &str) -> String {
@@ -378,17 +312,18 @@ fn replace_matches(s: &str, name: &str, replacement: &str, folder: bool) -> Stri
             }
             let end = i + j + next.len_utf8();
             let rest = &s[end..];
-            if fold(&s[i..end]) == needle
-                && !rest.starts_with(word)
-                && !(folder && rest.starts_with(['-', '.']))
-            {
+            let boundary = if folder {
+                rest.is_empty() || rest.starts_with(['/', '\\', '"', '\'', '“', '”'])
+            } else {
+                !rest.starts_with(word)
+            };
+            if boundary && fold(&s[i..end]) == needle {
                 out.push_str(&s[from..i]);
                 out.push_str(replacement);
-                from = if folder && rest.starts_with(['/', '\\']) {
-                    s.len() - after_path(rest).len()
-                } else {
-                    end
-                };
+                if folder && rest.starts_with(['/', '\\']) {
+                    return out;
+                }
+                from = end;
             }
             break;
         }
@@ -468,17 +403,14 @@ impl Facts {
 mod tests;
 
 /// Plans started together, across solver slots and HEC-RAS versions.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct Jobs {
     groups: Vec<Group>,
 }
-#[derive(Serialize, Deserialize)]
 struct Group {
     left: BTreeSet<String>,
     list: bool,
     totals: List,
-    started: u64,
-    #[serde(default)]
     episode: u64,
 }
 impl Jobs {
@@ -489,15 +421,8 @@ impl Jobs {
                 left: keys,
                 totals: List::default(),
                 episode: 0,
-                started: now(),
             });
         }
-    }
-    pub fn pending(&self) -> Vec<(String, u64)> {
-        self.groups
-            .iter()
-            .flat_map(|g| g.left.iter().map(|k| (k.clone(), g.started)))
-            .collect()
     }
     /// HEC-RAS started moving again. A later box with the same words is a new one.
     pub fn moving(&mut self, key: &str) {

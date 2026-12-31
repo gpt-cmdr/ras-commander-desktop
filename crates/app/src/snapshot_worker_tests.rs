@@ -35,27 +35,6 @@ fn access_and_project_are_checked_again_before_answering() {
 }
 
 #[test]
-fn earlier_runs_do_not_finish_a_restarted_list() {
-    let _window = one_window();
-    let app = project("snapshot-previous");
-    let (tx, rx) = channel();
-    app.agent.snapshots.send(move |w| {
-        let old = w.project.runs_dir().join("hec-ras/M.p02-10");
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::write(old.join("run.json"), "unreadable").unwrap();
-        for r in &mut w.runs {
-            r.started_unix = 1;
-        }
-        w.jobs.begin(["p01-mkl".into(), native_key("p02")].into());
-        w.recover();
-        let end = w.store.get(w.store.state().0.unwrap()).unwrap();
-        tx.send(end.value["facts"]["counts"]["unknown"].clone())
-            .unwrap();
-    });
-    assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), 2);
-}
-
-#[test]
 fn a_run_with_a_record_also_reports_a_save_failure_immediately() {
     let _window = one_window();
     let app = project("snapshot-notice");

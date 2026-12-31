@@ -82,19 +82,17 @@ impl Service {
         let (project, runs, ctx) = (p.clone(), runs.to_vec(), ctx.clone());
         let shared = Arc::downgrade(&self.0);
         std::thread::spawn(move || {
-            let mut store = Store::open(&project.path);
-            let jobs = store.load_jobs().unwrap_or_default();
+            let store = Store::open(&project.path);
             let mut w = Worker {
                 project,
                 notes,
                 runs,
                 store,
-                jobs,
+                jobs: Jobs::default(),
                 selected,
                 active: BTreeMap::new(),
                 notice: None,
             };
-            w.recover();
             let update = |w: &mut Worker| {
                 let state = w.store.state();
                 if let Some(shared) = shared.upgrade() {
@@ -208,19 +206,7 @@ impl Service {
         });
     }
     pub fn group(&self, keys: BTreeSet<String>) {
-        if keys.is_empty() {
-            return;
-        }
-        self.send(move |w| {
-            if w.jobs.pending().is_empty()
-                && let Some(previous) = w.store.inherited_jobs()
-            {
-                w.jobs = previous;
-                w.recover();
-            }
-            w.jobs.begin(keys);
-            w.keep();
-        });
+        self.send(move |w| w.jobs.begin(keys));
     }
     pub fn stopped(&self, key: String) {
         self.send(move |w| w.missing(&key, Status::Cancelled, "Stopped before the run started."));
@@ -363,7 +349,7 @@ fn solver_name(record: &Record) -> String {
         _ => name.to_owned(),
     }
 }
-fn record_key(r: &Record) -> String {
+pub(super) fn record_key(r: &Record) -> String {
     format!("{}-{}", r.plan, r.asked().unwrap_or("unknown"))
 }
 fn name(folder: &Path) -> String {
@@ -498,12 +484,15 @@ impl Worker {
         f.notes
             .extend(r.prepared.iter().chain(&r.unsaved).map(|s| quoted(s)));
         let mut messages = lines(r.message.as_deref().unwrap_or_default());
-        if matches!(r.status, Status::Failed | Status::Refused) && messages.len() > 1 {
+        if r.status == Status::Failed && messages.len() > 1 {
             f.reason = messages.pop().unwrap();
             f.lines = messages;
         } else {
             f.reason = messages.join(" ");
-            if r.status != Status::Written && !r.folder.as_os_str().is_empty() {
+            if r.status != Status::Written
+                && messages.len() <= 1
+                && !r.folder.as_os_str().is_empty()
+            {
                 f.lines = lines(&tail(&r.folder).join("\n"));
             }
         }
@@ -650,11 +639,6 @@ impl Worker {
         }
     }
 
-    fn keep(&mut self) {
-        if let Err(e) = self.store.keep_jobs(&self.jobs) {
-            eprintln!("Snapshot counts not saved: {}", e.kind());
-        }
-    }
     fn start(&mut self, key: &str, plan: &str, solver: &str, version: &str) {
         self.active.insert(
             key.into(),
@@ -679,7 +663,6 @@ impl Worker {
                 let f = f.clone();
                 self.auto(f, None, None);
             }
-            self.keep();
         }
     }
     fn auto(&mut self, f: Facts, path: Option<PathBuf>, folder: Option<&Path>) {
@@ -734,7 +717,6 @@ impl Worker {
             f.notes.clear();
             self.auto(f, None, folder);
         }
-        self.keep();
     }
     fn engine_end(&mut self, r: Record) {
         let key = record_key(&r);
@@ -781,28 +763,6 @@ impl Worker {
                 None => Status::Unknown,
             };
             self.missing(&key, status, why.unwrap_or("No run record was found."));
-        }
-    }
-    fn recover(&mut self) {
-        for (key, since) in self.jobs.pending() {
-            if let Some(plan) = key.strip_suffix("-hec-ras") {
-                self.native_end(plan, since * 1000, None);
-            } else if let Some(r) = self
-                .runs
-                .iter()
-                .find(|r| record_key(r) == key && r.started_unix >= since)
-                .cloned()
-            {
-                if !r.other_window && r.status != Status::Running {
-                    self.engine_end(r);
-                }
-            } else {
-                self.missing(
-                    &key,
-                    Status::Unknown,
-                    "No run record was found after restarting.",
-                );
-            }
         }
     }
 }

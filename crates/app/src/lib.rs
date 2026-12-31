@@ -672,6 +672,11 @@ impl App {
         #[cfg(windows)]
         for record in self.runs.extract_if(.., |r| r.status == Status::Running) {
             let wake = _ctx.clone();
+            if !record.other_window {
+                self.agent
+                    .snapshots
+                    .group([snapshots::record_key(&record)].into());
+            }
             self.running.push(plans::Active {
                 run: engine::Running::resume_observed(
                     record,

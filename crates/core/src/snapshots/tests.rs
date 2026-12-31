@@ -31,13 +31,10 @@ fn snapshot_command_is_strict() {
 }
 
 #[test]
-fn list_at_restart_and_when_only_the_last_fails() {
+fn counts_for_a_long_list_and_when_only_the_last_fails() {
     let mut list = List::default();
     let mut shots = vec![];
     for i in 0..10_000 {
-        if i == 1500 {
-            list = serde_json::from_value(json!(list)).unwrap();
-        }
         let state = if i < 3000 {
             Status::Failed
         } else {
@@ -64,7 +61,6 @@ fn list_at_restart_and_when_only_the_last_fails() {
 fn a_box_for_an_hour_and_eight_boxes_with_one_failure() {
     let mut list = List::default();
     assert!(list.waiting("box 1"));
-    list = serde_json::from_value(json!(list)).unwrap();
     for _ in 0..3600 {
         assert!(!list.waiting("box 1"));
     }
@@ -203,9 +199,6 @@ fn exactly_one_end_and_a_first_failure_for_each_list() {
     jobs.begin((0..8).map(|i| i.to_string()).collect());
     let mut pictures = 0;
     for n in 0..8 {
-        if n == 4 {
-            jobs = serde_json::from_value(json!(jobs)).unwrap();
-        }
         let key = n.to_string();
         pictures += usize::from(jobs.waiting(&key, "box"));
         assert!(!jobs.waiting(&key, "box"));
@@ -328,16 +321,8 @@ fn no_room_for_a_picture_leaves_the_run_and_its_record_alone() {
     let project = dir.join("a.prj");
     fs::write(&project, "").unwrap();
     let mut store = Store::open(&project);
-    let mut jobs = Jobs::default();
-    jobs.begin(["p01".into(), "p02".into()].into());
-    assert!(jobs.waiting("p01", "question"));
-    store.keep_jobs(&jobs).unwrap();
-    drop(store);
-    let mut store = Store::open(&project);
-    let mut jobs: Jobs = store.load_jobs().unwrap();
-    assert!(!jobs.waiting("p01", "question"));
     let run = dir.join("fast-unsteady-runs/run");
-    fs::create_dir(&run).unwrap();
+    fs::create_dir_all(&run).unwrap();
     fs::write(run.join("run.json"), "completed").unwrap();
     store.limit = 1;
     let why = store.save(1, "details", &json!({}), b"image").unwrap_err();
@@ -406,6 +391,8 @@ fn slashes_in_a_reason_and_paths_on_separate_lines() {
             "Flow did not converge at step 57 in D:/folder",
             "Flow did not converge at step 57 in [path omitted]",
         ),
+        ("Read Client/model.2D", "Read [path omitted]"),
+        ("Read C:private.hdf.", "Read [path omitted]"),
         ("Read Client/model.b01", "Read [path omitted]"),
         ("Read Client/model.x01", "Read [path omitted]"),
         ("Read Client/model.vrt", "Read [path omitted]"),
@@ -725,12 +712,6 @@ fn altered_files_are_not_read_as_ours_or_removed() {
     entry["number"] = json!(2);
     fs::write(file, entry.to_string()).unwrap();
     assert!(s.get(1).is_err());
-    fs::write(history.join("jobs.json"), "unrelated").unwrap();
-    assert!(s.keep_jobs(&Jobs::default()).is_err());
-    assert_eq!(
-        fs::read_to_string(history.join("jobs.json")).unwrap(),
-        "unrelated"
-    );
     assert!(s.save(1, "again", &json!({}), b"x").is_err());
     assert!(
         fs::read_dir(history)
@@ -852,24 +833,6 @@ fn the_directory_reserves_a_number_and_readers_see_new_and_removed_pairs() {
     let n = first.number().unwrap();
     first.save(n, "again", &json!({}), b"again").unwrap();
     drop((first, second));
-    fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn handover_does_not_erase_another_list() {
-    let dir = folder();
-    let p = dir.join("a.prj");
-    let mut first = Store::open(&p);
-    let mut jobs = Jobs::default();
-    jobs.begin(["one".into(), "two".into()].into());
-    first.keep_jobs(&jobs).unwrap();
-    let mut second = Store::open(&p);
-    assert!(second.load_jobs::<Jobs>().is_none());
-    assert!(second.keep_jobs(&Jobs::default()).is_err());
-    drop(first);
-    assert!(second.keep_jobs(&Jobs::default()).is_err());
-    assert_eq!(second.load_jobs::<Jobs>().unwrap().pending().len(), 2);
-    drop(second);
     fs::remove_dir_all(dir).unwrap();
 }
 

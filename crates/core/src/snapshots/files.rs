@@ -22,7 +22,6 @@ pub struct Store {
     entries: BTreeMap<u64, Size>,
     next: u64,
     reserved: Option<u64>,
-    jobs_seen: Option<String>,
     pub(super) limit: u64,
 }
 
@@ -90,7 +89,6 @@ impl Store {
             entries: BTreeMap::new(),
             next: 1,
             reserved: None,
-            jobs_seen: None,
             limit: LIMIT,
         }
     }
@@ -473,39 +471,5 @@ impl Store {
                 clean(&self.dir, &crate::engine::recovery::reason(e))
             )
         })
-    }
-    pub fn load_jobs<T: serde::de::DeserializeOwned>(&mut self) -> Option<T> {
-        self.writer.as_ref()?;
-        for d in self.parents() {
-            inside(d).ok()?;
-        }
-        let bytes = read(&self.dir.join("jobs.json")).ok()?;
-        let jobs = serde_json::from_slice(&bytes).ok()?;
-        self.jobs_seen = Some(digest(&bytes));
-        Some(jobs)
-    }
-    pub fn inherited_jobs(&mut self) -> Option<Jobs> {
-        if self.jobs_seen.is_some() || !self.dir.is_dir() {
-            return None;
-        }
-        self.reserve().ok()?;
-        self.load_jobs()
-    }
-    pub fn keep_jobs(&mut self, lists: &impl Serialize) -> io::Result<()> {
-        let lock = self.lock()?;
-        self.check(&lock)?;
-        let file = self.dir.join("jobs.json");
-        if file.symlink_metadata().is_ok() {
-            inside(&file)?;
-            let bytes = read(&file)?;
-            let other: Jobs = serde_json::from_slice(&bytes)?;
-            if !other.pending().is_empty() && self.jobs_seen.as_ref() != Some(&digest(&bytes)) {
-                return Err(io::Error::other("Another list of runs is still open."));
-            }
-        }
-        let data = serde_json::to_vec_pretty(lists)?;
-        replace_bytes(&file, &data)?;
-        self.jobs_seen = Some(digest(&data));
-        Ok(())
     }
 }

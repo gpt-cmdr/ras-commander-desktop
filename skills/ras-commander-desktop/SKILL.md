@@ -39,6 +39,8 @@ another one.
 6. Send a `snapshot` before asking a question, when work ends, on failure and whenever something unexpected appears.
    Prefer `snapshot` when the person is away or the window is minimized. Use `view_map` to change the window.
    Fetch automatic snapshots of job endings, list summaries and HEC-RAS questions before making a duplicate.
+   Only the window that started a list makes its summary when it ends. After a restart, check the individual
+   runs and request their snapshots. Opening the project elsewhere does not end the list.
    **Always send the text with the picture.** If pictures cannot be shown, send the complete text.
    Keep the warnings, including what was not checked against HEC-RAS on this model.
    Use `kind: "list"` for recent snapshots, newest first. Pass `next_before` as `before` for the next page.
