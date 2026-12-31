@@ -28,6 +28,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       build: ${{ steps.plan.outputs.build }}
+      package: ${{ steps.plan.outputs.package }}
     steps:
       # The change itself, not GitHub's trial merge with main.
       - &change
@@ -46,6 +47,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           build=true
+          package=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD" > "$RUNNER_TEMP/changed"
+            if ! grep -Eq '^([.]github/workflows/checks[.]yml|scripts/(package[.]py|pe[.]py|notices[.]py|test_package[.]py|engines[.]json|START HERE[.]txt|Microsoft[.]txt)|LICENSE)$' "$RUNNER_TEMP/changed"; then
+              package=false
+            fi
+          fi
+          echo "package=$package" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
             # What would be built is GitHub's trial merge, which differs while main is ahead.
             git fetch -q origin "$GITHUB_SHA"
@@ -195,9 +204,99 @@ jobs:
           path: target/release/ras-commander-desktop.exe
           retention-days: 30
 
+  package:
+    name: package for Windows
+    needs: [rules, program]
+    if: ${{ !cancelled() && needs.program.result == 'success' && needs.rules.outputs.package == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: program-without-engines
+          path: input
+      - name: Pack the program with the engines
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio C++ tools were not found.' }
+          $crt = Get-Item "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll" |
+            Sort-Object { $_.VersionInfo.FileVersionRaw } -Descending | Select-Object -First 1
+          if (!$crt) { throw 'The Visual C++ redistributable was not found.' }
+          python scripts/package.py build input/ras-commander-desktop.exe $crt.FullName dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/RAS Commander Desktop.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+  unpack:
+    name: try the zip on a fresh Windows PC
+    needs: package
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: RAS Commander Desktop.zip
+          skip-decompress: true
+          path: input
+      - name: Check the files and start the programs
+        run: |
+          $archive = Get-ChildItem input -File -Recurse
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath 'Rivière test'
+          $folder = Resolve-Path 'Rivière test/RAS Commander Desktop'
+          python scripts/package.py check "$folder"
+          if ($LASTEXITCODE) { throw 'The files or DLLs failed the check.' }
+          $report = & "$folder\fast-unsteady.exe" describe | ConvertFrom-Json
+          if ($LASTEXITCODE -or $report.schema -ne 'fast-unsteady-describe/v1') { throw 'The engine could not describe itself.' }
+          $versions = Get-Content "$folder\versions.json" -Raw | ConvertFrom-Json
+          if ($report.version -ne $versions.'fast-unsteady'.version) { throw 'Wrong engine version.' }
+          $version = & "$folder\fast-precompute.exe" --version
+          $expected = $versions.'fast-precompute'.version
+          if ($LASTEXITCODE -or $version -ne "fast-precompute $expected") { throw 'Wrong precompute version.' }
+          $program = Start-Process "$folder\ras-commander-desktop.exe" -WorkingDirectory "$folder" -PassThru
+          try {
+            foreach ($second in 1..60) {
+              Start-Sleep 1
+              $program.Refresh()
+              if ($program.HasExited) { throw 'The program closed.' }
+              if ($program.MainWindowTitle) { break }
+            }
+            if (!$program.MainWindowTitle) { throw 'No window within a minute.' }
+            Start-Sleep 5
+            $program.Refresh()
+            if ($program.HasExited -or !$program.MainWindowTitle) { throw 'The window closed again.' }
+            Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+            $element = [Windows.Automation.AutomationElement]
+            $window = $element::FromHandle($program.MainWindowHandle)
+            $engine = $null
+            foreach ($try in 1..20) {
+              foreach ($label in ("Engine: $($report.version)", "Engine: fast-unsteady.exe")) {
+                $name = New-Object Windows.Automation.PropertyCondition($element::NameProperty, $label)
+                $engine = $window.FindFirst('Descendants', $name)
+                if ($engine) { break }
+              }
+              if ($engine) { break }
+              Start-Sleep 1
+            }
+            if (!$engine) { throw 'The window did not find the engine.' }
+            $engine.Current.Name
+          } finally {
+            if (!$program.HasExited) { Stop-Process -InputObject $program }
+          }
+
   built:
     name: builds and tests
-    needs: [rules, core, lint, window, program]
+    needs: [rules, core, lint, window, program, unpack]
     if: ${{ !cancelled() && needs.rules.outputs.build != 'false' }}
     runs-on: ubuntu-latest
     steps:
@@ -206,7 +305,10 @@ jobs:
           LINT: ${{ needs.lint.result }}
           WINDOW: ${{ needs.window.result }}
           PROGRAM: ${{ needs.program.result }}
+          PACKAGE: ${{ needs.rules.outputs.package }}
+          UNPACK: ${{ needs.unpack.result }}
         run: |
+          [ "$PACKAGE" = false ] || [ "$UNPACK" = success ] || exit 1
           echo "core: $CORE, lint: $LINT, window: $WINDOW, program: $PROGRAM"
           [ "$CORE" = success ] && [ "$LINT" = success ] && [ "$WINDOW" = success ] && [ "$PROGRAM" = success ]
       # The same commit the builds had: for a pull request GitHub's trial merge with main.
