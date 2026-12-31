@@ -1,8 +1,8 @@
 //! Compare the copied numbers with scripts/table_sample.py. No model data in the checkout.
-use ras_gui_core::tables::{Number, Place::*, open};
+use ras_gui_core::tables::{Number, Place::*, Refusal, open};
 use std::{path::Path, time::Instant};
 
-fn main() -> Result<(), String> {
+fn main() -> Result<(), Refusal> {
     let path = std::env::args_os().nth(1).expect("Give a model file");
     let f = open(Path::new(&path))?;
     if f.unassigned > 0 {
@@ -17,7 +17,7 @@ fn main() -> Result<(), String> {
         }
         return Ok(());
     }
-    let write = |kind: &str, i, p| -> Result<(), String> {
+    let write = |kind: &str, i, p| -> Result<(), Refusal> {
         let c = f.read(p)?.curve?;
         let text = c.copy();
         print!("{kind} {i} {} ", text.lines().count() - 1);

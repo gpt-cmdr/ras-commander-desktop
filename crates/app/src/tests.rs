@@ -1881,7 +1881,7 @@ fn list_that_shows(value: &str) -> By<'_> {
 }
 
 /// Opens a list and picks an item in it.
-fn pick(h: &mut Harness<'static, App>, list: &str, item: &str) {
+pub(super) fn pick(h: &mut Harness<'static, App>, list: &str, item: &str) {
     h.get(list_that_shows(list)).click();
     h.run_steps(3);
     h.get_all_by_label(item).last().unwrap().click();
