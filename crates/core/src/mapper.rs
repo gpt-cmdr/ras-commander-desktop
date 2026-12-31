@@ -58,8 +58,9 @@ pub struct Item {
 pub enum What {
     Geometry(Vec<Part>),
     Results(Vec<Part>),
-    /// Elevations. Without colours RAS Mapper has not chosen any yet.
-    Terrain(Colors),
+    /// Elevations. Without colours RAS Mapper has not chosen any yet. The transparency in
+    /// percent that RAS Mapper chose, when it is not the 255 it writes for "nothing chosen".
+    Terrain(Colors, Option<u8>),
     /// A land cover, soils or infiltration layer.
     Classes(HashMap<i64, Color>),
     /// A shapefile.
@@ -232,9 +233,9 @@ fn item(dir: &Path, layer: Node) -> Option<Item> {
         "RASGeometry" => What::Geometry(geometry_parts(layer)),
         "RASResults" => What::Results(results_parts(layer)),
         "TerrainLayer" => {
-            let mut stops = colors(layer, "SurfaceFill").0;
+            let (mut stops, alpha) = colors(layer, "SurfaceFill");
             stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-            What::Terrain(stops)
+            What::Terrain(stops, terrain_transparency(alpha))
         }
         // HEC-RAS 5 wrote the shorter name.
         "LandCoverLayer" | "LandCover" => {
@@ -253,7 +254,11 @@ fn item(dir: &Path, layer: Node) -> Option<Item> {
         name: layer.attribute("Name").unwrap_or(file).to_owned(),
         on: is(layer, "Checked"),
         open: is(layer, "Expanded"),
-        path: resolve(dir, file),
+        path: if file.trim().is_empty() {
+            PathBuf::new()
+        } else {
+            resolve(dir, file)
+        },
         what,
     })
 }
@@ -359,6 +364,15 @@ fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     node.children().find(|n| n.has_tag_name(name))
 }
 
+/// The transparency in percent of a terrain whose opacity RAS Mapper chose, or none when it
+/// chose none: 255 is what it writes then, and a value it cannot have written counts the same.
+fn terrain_transparency(alpha: Option<u8>) -> Option<u8> {
+    match alpha {
+        Some(255) | None => None,
+        Some(a) => Some(100 - u8::try_from((u16::from(a) * 100 + 127) / 255).unwrap_or(100)),
+    }
+}
+
 /// The colours of a `SurfaceFill` or `ColorByteMap` element by value.
 fn colors(layer: Node, element: &str) -> (Colors, Option<u8>) {
     let node = child(layer, "Symbology")
@@ -375,10 +389,9 @@ fn colors(layer: Node, element: &str) -> (Colors, Option<u8>) {
         })
         .collect();
     let values: Option<Vec<f64>> = list("Values").map(|v| v.parse().ok()).collect();
-    let alpha = node
-        .attribute("Alpha")
-        .or_else(|| node.attribute("AlphaTag"))
-        .and_then(|a| a.parse().ok());
+    let alpha = ["Alpha", "AlphaTag"]
+        .into_iter()
+        .find_map(|key| node.attribute(key)?.trim().parse().ok());
     match (values, colors) {
         (Some(v), Some(c)) if v.len() == c.len() => (v.into_iter().zip(c).collect(), alpha),
         _ => (Vec::new(), alpha),
@@ -649,6 +662,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_empty_alpha_leaves_the_tag_in_charge() {
+        let xml = r#"<Layer><SurfaceFill Alpha="" AlphaTag="128" /></Layer>"#;
+        let d = Document::parse(xml).unwrap();
+        assert_eq!(colors(d.root_element(), "SurfaceFill").1, Some(128));
+    }
+
+    #[test]
     fn colours_are_read_as_ras_mapper_stores_them() {
         let xml = r#"<Layer><Symbology><SurfaceFill Colors="-10039894,-256" Values="898.5,936" AlphaTag="128" /></Symbology></Layer>"#;
         let d = Document::parse(xml).unwrap();
@@ -661,6 +681,44 @@ mod tests {
         // An empty list is how RAS Mapper writes "no colours chosen yet".
         let d = Document::parse(r#"<Layer><ColorByteMap Values="" Colors="" /></Layer>"#).unwrap();
         assert!(colors(d.root_element(), "ColorByteMap").0.is_empty());
+    }
+
+    #[test]
+    fn terrain_transparency_is_read_from_ras_mapper() {
+        let dir = std::env::temp_dir().join(format!("ras-gui-alpha-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let layer = |name: &str, alpha: Option<&str>| {
+            let tag = alpha
+                .map(|a| format!(" AlphaTag=\"{a}\""))
+                .unwrap_or_default();
+            format!(
+                "<Layer Name=\"{name}\" Type=\"TerrainLayer\" Filename=\".\\t.hdf\">\
+                 <Symbology><SurfaceFill Colors=\"\" Values=\"\"{tag} /></Symbology></Layer>"
+            )
+        };
+        let xml = format!(
+            "<RASMapper><Terrains>{}{}{}{}{}{}{}</Terrains></RASMapper>",
+            layer("Half", Some("128")),
+            layer("Full", Some("255")),
+            layer("Unset", None),
+            layer("Text", Some("nonsense")),
+            layer("Low", Some("-3")),
+            layer("High", Some("999")),
+            layer("Clear", Some("0")),
+        );
+        std::fs::write(dir.join("a.rasmap"), xml).unwrap();
+        let m = read(&dir.join("a.prj"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let got: Vec<Option<u8>> = m
+            .groups
+            .iter()
+            .flat_map(|g| &g.items)
+            .map(|i| match &i.what {
+                What::Terrain(_, transparency) => *transparency,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(got, [Some(50), None, None, None, None, None, Some(100)]);
     }
 
     #[test]
