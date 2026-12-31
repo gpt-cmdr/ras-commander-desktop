@@ -1,15 +1,18 @@
 //! Has the engine look at every plan before a run starts, so none is started only to be refused.
 
-use super::checks::{old_files, refusal_list};
+#[cfg(test)]
+use super::Job;
+use super::checks::{STOPPED, old_files, refusal_list};
 use super::{App, Key, Look, bad, primary, warn};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Assessment, OptIn, Request, Solver};
 use ras_gui_core::native::Task;
 use ras_gui_core::project::{Companions, Input, PlanRow};
+use ras_gui_core::turns;
 
 /// What the engine says of one run.
 #[derive(Clone)]
-struct Answer {
+pub(super) struct Answer {
     run: Result<Assessment, String>,
     /// The engine's default solver, when it can run a plan that the chosen one cannot.
     instead: Option<Solver>,
@@ -98,7 +101,7 @@ impl App {
                 continue;
             };
             let now = self.key_of(all[i]);
-            changed |= now.is_none_or(|k| k.input != row.key.input);
+            changed |= now.is_none_or(|k| !k.same_files(&row.key));
             if !plans.contains(&i) {
                 plans.push(i);
             }
@@ -120,14 +123,24 @@ impl App {
             self.before = Some(before);
             return;
         }
+        let mut going = 0;
         for row in before.rows.iter_mut().filter(|r| r.answer.is_none()) {
-            match &mut row.look {
-                None => row.look = self.look_before(row.solver, &row.key, ctx),
-                Some(look) => {
-                    look.job.poll();
-                    row.answer = look.job.ready().cloned();
-                }
+            if row.look.is_none() && going < turns::LOOKS.at_once {
+                row.look = self.look_before(row.solver, &row.key, ctx);
             }
+            let Some(look) = &mut row.look else { continue };
+            look.job.poll_or(|| Answer {
+                run: Err(STOPPED.into()),
+                instead: None,
+            });
+            let Some(answer) = look.job.ready().cloned() else {
+                going += 1;
+                continue;
+            };
+            // The list says it from now on, whatever becomes of the run.
+            let look = Look::done(answer.run.clone(), look.asked);
+            self.keep(row.key.clone(), row.solver, look);
+            row.answer = Some(answer);
         }
         if before.rows.iter().any(|r| r.done().is_none()) {
             self.before = Some(before);
@@ -167,8 +180,9 @@ impl App {
             let Some(now) = self.key_of(p) else {
                 return false;
             };
-            if now.input != row.key.input || companions(p) != row.companions {
-                (row.key.input, row.companions) = (now.input, companions(p));
+            if !now.same_files(&row.key) || companions(p) != row.companions {
+                (row.key.input, row.key.read) = (now.input, now.read);
+                row.companions = companions(p);
                 (row.look, row.answer) = (None, None);
                 again = true;
             }
@@ -219,6 +233,17 @@ impl App {
     #[cfg(test)]
     pub(super) fn question(&self) -> Option<[bool; 3]> {
         self.before.as_ref()?.choice
+    }
+
+    /// The looks at the plans to be run that are not over.
+    #[cfg(test)]
+    pub(super) fn looks_before(&mut self) -> Vec<&mut Job<Answer>> {
+        let rows = self.before.iter_mut().flat_map(|b| &mut b.rows);
+        let looks = rows.filter_map(|r| r.look.as_mut());
+        looks
+            .map(|l| &mut l.job)
+            .filter(|j| j.ready().is_none())
+            .collect()
     }
 
     /// How far the engine is with looking at the plans.

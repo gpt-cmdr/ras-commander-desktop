@@ -277,9 +277,10 @@ impl App {
         let Some(now) = plan.and_then(|p| self.key_of(p)) else {
             return;
         };
-        if now.input != ask.key.input {
+        if !now.same_files(&ask.key) {
             let key = Key {
                 input: now.input,
+                read: now.read,
                 ..ask.key.clone()
             };
             if let Some(ask) = &mut self.agent.ask {
@@ -336,13 +337,11 @@ impl App {
             )
         });
         let plan = plan.number.clone();
-        let input = self
-            .input()
-            .ok_or_else(|| useless.unwrap_or_else(|| "this plan has no input file".into()))?;
         let key = Key {
-            input,
             allowed: permission(&run.allow_unqualified),
-            version: self.plan().and_then(|p| self.version_for(p)),
+            ..self
+                .key()
+                .ok_or_else(|| useless.unwrap_or_else(|| "this plan has no input file".into()))?
         };
         self.check(key.clone(), ctx);
         if let Some(answer) = self.answer(&key, solver) {
@@ -438,7 +437,7 @@ impl App {
         let key = self.key();
         let answers = key.as_ref().and_then(|k| self.answers(k));
         let answer = |solver: Solver| {
-            let (_, answer) = answers?.iter().find(|(s, _)| *s == solver)?;
+            let (_, answer) = answers.as_ref()?.iter().find(|(s, _)| *s == solver)?;
             Some(match answer {
                 Err(e) => json!({"solver": solver.flag(), "can_run": false, "error": e}),
                 Ok(a) => json!({

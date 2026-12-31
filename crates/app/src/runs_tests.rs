@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 /// Writes an earlier run of a plan, whose input was written at `read`, and returns its results.
-fn earlier(prj: &Path, plan: &str, name: &str, status: &str, read: u64) -> PathBuf {
+pub(super) fn earlier(prj: &Path, plan: &str, name: &str, status: &str, read: u64) -> PathBuf {
     let dir = prj.parent().unwrap();
     let folder = dir.join("fast-unsteady-runs").join(name);
     std::fs::create_dir_all(&folder).unwrap();
@@ -32,7 +32,7 @@ fn earlier(prj: &Path, plan: &str, name: &str, status: &str, read: u64) -> PathB
 }
 
 /// When a plan's input was written.
-fn input_of(prj: &Path, plan: &str) -> u64 {
+pub(super) fn input_of(prj: &Path, plan: &str) -> u64 {
     engine::written_ms(&prj.with_file_name(format!("M.{plan}.tmp.hdf"))).unwrap()
 }
 
@@ -58,7 +58,7 @@ fn reading(app: &App) -> &Path {
     &app.map_job.as_ref().unwrap().0
 }
 
-fn choose(h: &mut Harness<'static, App>, plan: usize) {
+pub(super) fn choose(h: &mut Harness<'static, App>, plan: usize) {
     let ctx = h.ctx.clone();
     h.state_mut().select(plan, &ctx);
 }
@@ -295,7 +295,7 @@ fn a_run_of_an_earlier_input_is_not_the_answer_for_the_present_one() {
     };
     row(&h, "Small storm", "Edited since run");
     row(&h, "Large storm", "Done");
-    row(&h, "Large storm after", "Ready");
+    row(&h, "Large storm after", "Prepared");
     let edited = "The plan was edited after this run";
     assert_eq!(
         h.query_all_by_label_contains(edited).count(),
@@ -351,9 +351,9 @@ fn a_few_looks_go_at_once_and_none_for_plans_gone_past() {
     std::fs::copy(&engine.exe, &noting).unwrap();
     let looks = || std::fs::read_to_string(prj.with_file_name("looks.txt")).unwrap_or_default();
     // Others look at plans, as many as may.
-    let count = Arc::new(AtomicUsize::new(turns::AT_ONCE));
-    let held = || turns::turn(false, &Arc::downgrade(&count)).unwrap();
-    let mut held: Vec<_> = (0..turns::AT_ONCE).map(|_| held()).collect();
+    let count = Arc::new(AtomicUsize::new(turns::LOOKS.at_once));
+    let held = || turns::LOOKS.turn(false, &Arc::downgrade(&count)).unwrap();
+    let mut held: Vec<_> = (0..turns::LOOKS.at_once).map(|_| held()).collect();
 
     let mut app = App::new(Settings::default());
     app.engine = Some(Engine::new(noting));
@@ -372,7 +372,7 @@ fn a_few_looks_go_at_once_and_none_for_plans_gone_past() {
     press(&mut h, "Run 1 ticked plan");
     assert!(h.state().before.is_some(), "the run was not asked for");
     // The look for the run gets in line on a thread of its own, late on a busy computer.
-    wait(&mut h, "the look in line", |_| turns::first_in_line() > 0);
+    wait(&mut h, "the look in line", |_| turns::LOOKS.first() > 0);
     assert_eq!(looks(), "", "more looks go than may");
     held.pop();
     wait(&mut h, "looks and the run", |a| {
@@ -380,8 +380,128 @@ fn a_few_looks_go_at_once_and_none_for_plans_gone_past() {
     });
     let looks = looks();
     // The one before a run goes first, and a 2D solver is not asked about a 1D plan.
-    let looks: Vec<&str> = looks.lines().collect();
+    let of_prepared = looks.lines().filter(|l| !l.ends_with(" early"));
+    let looks: Vec<&str> = of_prepared.collect();
     assert_eq!(looks, ["M.p01.tmp.hdf faer", "M.p02.tmp.hdf faer"]);
+    // Windows does not remove a program that still looks at a plan.
+    super::early_tests::looked(&mut h);
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn the_list_says_what_the_engine_said_and_nothing_before_that() {
+    let _window = one_window();
+    let (prj, engine) = small_project("said");
+    let dir = prj.parent().unwrap().to_owned();
+    does(&dir, "01", "refuse");
+    does(&dir, "03", "breach");
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.run_steps(3);
+    h.get_by_label("Large storm Ready");
+    h.get_by_label("Small storm Prepared");
+    h.get_by_label("Large storm after Prepared");
+    assert!(h.state().looks.is_empty(), "nobody has asked about others");
+    picture(&mut h, "nobody has asked");
+
+    press(&mut h, "All");
+    let known = |a: &App| a.looks.values().filter(|l| l.job.ready().is_some()).count();
+    wait(&mut h, "looks at the ticked plans", |a| known(a) == 2);
+    h.run_steps(3);
+    h.get_by_label("Small storm Can't run");
+    h.get_by_label("Large storm Ready");
+    h.get_by_label("Large storm after Needs permission");
+    picture(&mut h, "what the engine said");
+    // HEC-RAS needs nobody's word for it.
+    h.state_mut().hec_ras = true;
+    h.run_steps(3);
+    h.get_by_label("Small storm Ready");
+    h.state_mut().hec_ras = false;
+
+    // What was found before a run stays known when nothing is run.
+    h.state_mut().looks.clear();
+    press(&mut h, "Run 3 ticked plans");
+    wait(&mut h, "question", |a| a.question().is_some());
+    press(&mut h, "Cancel");
+    h.run_steps(3);
+    h.get_by_label("Small storm Can't run");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The small project with more prepared plans than may be looked at at once, and how many more.
+pub(super) fn many_plans(name: &str) -> (PathBuf, Engine, usize) {
+    let (prj, engine) = small_project(name);
+    let dir = prj.parent().unwrap().to_owned();
+    let mut listed = std::fs::read_to_string(&prj).unwrap();
+    let plan = std::fs::read_to_string(dir.join("M.p02")).unwrap();
+    let more = 4 + turns::LOOKS.at_once;
+    for n in (11..11 + more).map(|n| n.to_string()) {
+        listed += &format!("Plan File=p{n}\n");
+        std::fs::write(dir.join(format!("M.p{n}")), &plan).unwrap();
+        std::fs::write(dir.join(format!("M.b{n}")), prepared::boundary(&n)).unwrap();
+        does(&dir, &n, "ok");
+    }
+    std::fs::write(&prj, listed).unwrap();
+    (prj, engine, more)
+}
+
+#[test]
+fn of_many_ticked_plans_a_few_are_looked_at_at_once() {
+    let _window = one_window();
+    let (prj, engine, more) = many_plans("many-looks");
+    let dir = prj.parent().unwrap().to_owned();
+    let line = &turns::LOOKS;
+    let count = Arc::new(AtomicUsize::new(line.at_once));
+    let held = (0..line.at_once).map(|_| line.turn(false, &Arc::downgrade(&count)).unwrap());
+    let held: Vec<_> = held.collect();
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "engine", |a| a.description().is_some());
+    press(&mut h, "All");
+    h.run_steps(5);
+    assert_eq!(
+        h.state().looks.len(),
+        line.at_once,
+        "threads that only wait"
+    );
+    drop(held);
+    // One after the other all get their turn. The selected plan has a look of its own.
+    let known = |a: &App| a.looks.values().filter(|l| l.job.ready().is_some()).count();
+    wait(&mut h, "all looks", |a| known(a) == 2 + more);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_map_nobody_waits_for_any_more_is_not_read() {
+    let _window = one_window();
+    let (prj, _) = small_project("maps");
+    let line = &turns::MAPS;
+    let count = Arc::new(AtomicUsize::new(line.at_once));
+    let held = (0..line.at_once).map(|_| line.turn(false, &Arc::downgrade(&count)).unwrap());
+    let held: Vec<_> = held.collect();
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    choose(&mut h, 0);
+    h.run_steps(2);
+    let past = Arc::downgrade(&h.state().map_wanted);
+    assert_eq!(past.strong_count(), 1);
+    choose(&mut h, 2);
+    h.run_steps(2);
+    assert_eq!(past.strong_count(), 0, "a plan gone past is still read");
+    assert!(h.state().map_job.is_some(), "more are read than may");
+    drop(held);
+    wait(&mut h, "map", |a| a.map_job.is_none());
     drop(h);
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }
@@ -602,6 +722,8 @@ fn a_plan_is_worked_on_in_one_place_at_a_time() {
     picture(&mut h, "not while HEC-RAS has it");
     h.state_mut().make.stop();
     wait(&mut h, "stop again", |a| !a.make.working());
+    // The project was read again, and so is asked about again.
+    wait(&mut h, "assessment", checked);
     h.run_steps(3);
     assert!(enabled(&h, "Allow this run"));
 

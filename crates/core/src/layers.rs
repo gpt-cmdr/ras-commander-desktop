@@ -502,18 +502,24 @@ fn points(name: &str, columns: Vec<(String, Column)>, xy: &[f64]) -> Layer {
 }
 
 /// Every other family of lines, regions and points in the geometry.
-fn families(s: &ReadOnlyHdfSession, out: &mut Layers) -> Result<(), String> {
+fn families(
+    s: &ReadOnlyHdfSession,
+    out: &mut Layers,
+    go_on: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
     let groups = s.group_members("Geometry").map_err(|e| e.to_string())?;
     for group in groups.groups {
         let Some(label) = family(&group) else {
             continue;
         };
+        go_on()?;
         match group_layer(s, &group, label) {
             Ok(Some(layer)) => out.layers.push(layer),
             Ok(None) => {}
             Err(e) => out.notes.push(format!("{label}: {e}")),
         }
     }
+    go_on()?;
     let cells = "Geometry/2D Flow Areas/Cell Points";
     if let Ok(a) = s.read_numeric_bounded(cells, None, VALUE_BYTES) {
         let xy = floats(&a)?;
@@ -523,8 +529,19 @@ fn families(s: &ReadOnlyHdfSession, out: &mut Layers) -> Result<(), String> {
     Ok(())
 }
 
+/// The answer of a reading that nobody waited for any more.
+pub const GIVEN_UP: &str = "nobody waits for this";
+
 /// Reads the layers a file holds. A layer that cannot be read becomes a note.
 pub fn read(path: &Path) -> Result<Layers, String> {
+    read_while(path, &|| true)
+}
+
+/// Reads them as long as somebody wants them. The reading of a large mesh is given up between its
+/// parts, not within one.
+pub fn read_while(path: &Path, wanted: &dyn Fn() -> bool) -> Result<Layers, String> {
+    let go_on = || wanted().then_some(()).ok_or_else(|| GIVEN_UP.to_owned());
+    go_on()?;
     let s = open(path)?;
     let mut out = Layers::default();
     match s.raw_crs_evidence() {
@@ -539,14 +556,19 @@ pub fn read(path: &Path) -> Result<Layers, String> {
     }
     let mut cells = Cells::default();
     for area in areas(&s)? {
+        go_on()?;
         if let Err(e) = cells.add(&s, &area, &mut out.notes) {
             out.notes.push(format!("2D flow area {area}: {e}"));
         }
     }
+    go_on()?;
     out.results = cells.results;
     out.layers.push(cells.layer());
-    if let Err(e) = families(&s, &mut out) {
-        out.notes.push(format!("geometry: {e}"));
+    go_on()?;
+    match families(&s, &mut out, &go_on) {
+        Err(e) if e == GIVEN_UP => return Err(e),
+        Err(e) => out.notes.push(format!("geometry: {e}")),
+        Ok(()) => {}
     }
     if let Ok(attributes) = s.typed_group_attributes("Geometry") {
         for a in attributes {
@@ -555,9 +577,11 @@ pub fn read(path: &Path) -> Result<Layers, String> {
             }
         }
     }
+    go_on()?;
     if let Err(e) = one_d(&s, &mut out) {
         out.notes.push(format!("1D geometry: {e}"));
     }
+    go_on()?;
     if let Err(e) = boundaries(&s, &mut out) {
         out.notes.push(format!("boundary condition lines: {e}"));
     }
@@ -581,6 +605,26 @@ mod tests {
         );
         for bad in [[0, 3, 2, 2], [0, 1, 0, 1], [0, -1, 0, 1], [0, 3, -1, 1]] {
             assert_eq!(packed(&bad, &parts), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn reading_ends_when_nobody_waits_for_it_any_more() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/mesh-2d-no-xs.hdf");
+        let asked = std::cell::Cell::new(0);
+        let count = || asked.set(asked.get() + 1);
+        read_while(&file, &|| (count(), true).1).unwrap();
+        // At the start, for the area, after it, before its lines, for each other family and the
+        // points, and before the 1D geometry and the boundaries.
+        let all = asked.replace(0);
+        assert_eq!(
+            all, 8,
+            "a part is read without asking, or there is a new one"
+        );
+        for most in 0..all {
+            let read = read_while(&file, &|| (count(), asked.get() <= most).1);
+            assert_eq!(read.err().as_deref(), Some(GIVEN_UP));
+            assert_eq!(asked.replace(0), most + 1, "it went on");
         }
     }
 

@@ -55,6 +55,14 @@ pub(super) fn checked(app: &App) -> bool {
     app.key().is_some_and(|k| app.answers(&k).is_some())
 }
 
+/// Reads the project again, as is done when HEC-RAS has made files.
+pub(super) fn read_again(h: &mut Harness<'static, App>) {
+    let ctx = h.ctx.clone();
+    let project = &h.state().project.as_ref().unwrap().path;
+    let project = Project::open(project).unwrap();
+    h.state_mut().refreshed(project, &ctx);
+}
+
 /// Whether the engine still looks at plans that were asked to be run.
 fn looking(app: &App) -> bool {
     app.before.is_some() && app.question().is_none()

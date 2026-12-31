@@ -6,7 +6,7 @@ use ras_gui_core::native::Task;
 use ras_gui_core::project::Companions;
 use ras_gui_core::refusals;
 use ras_gui_core::turns;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 impl App {
     pub(super) fn description(&self) -> Option<&Description> {
@@ -24,6 +24,7 @@ impl App {
         };
         Some(Key {
             input: path.clone(),
+            read: self.read,
             allowed: self.allowed.get(&plan.number).cloned().unwrap_or_default(),
             version: self.version_for(plan),
         })
@@ -66,17 +67,18 @@ impl App {
         }
     }
 
-    /// Forgets what the engine said of files no plan has any more, and asks about those there are now
-    /// for whoever waits for an answer.
+    /// Forgets what the engine said. The project was read again, or the engine is another one.
+    pub(super) fn forget_answers(&mut self) {
+        self.read += 1;
+        self.checks.clear();
+        self.looks.clear();
+        self.forget_early();
+    }
+
+    /// Asks anew for whoever waits for an answer. Whether files are others than before cannot be told
+    /// from their size and time.
     pub(super) fn look_at_new_files(&mut self, ctx: &egui::Context) {
-        let plans = self.project.iter().flat_map(|p| &p.plans);
-        let inputs: Vec<&Path> = plans
-            .filter_map(|p| match &p.input {
-                Input::Ready { path, .. } => Some(path.as_path()),
-                Input::Missing { .. } => None,
-            })
-            .collect();
-        self.checks.retain(|k, _| inputs.contains(&&*k.input));
+        self.forget_answers();
         self.look_again_for_agent(ctx);
         self.look_again_before(ctx);
         self.check_selected(ctx);
@@ -107,7 +109,7 @@ impl App {
                 let ask = &ask;
                 let asked = fit.into_iter().map(|s| (s, scope.spawn(move || ask(s))));
                 let asked: Vec<_> = asked.collect();
-                let failed = |_| Err("the check stopped unexpectedly".into());
+                let failed = |_| Err(STOPPED.into());
                 let answers = asked.into_iter();
                 let answers = answers.map(|(s, t)| (s, t.join().unwrap_or_else(failed)));
                 answers.collect()
@@ -148,17 +150,18 @@ impl App {
             input,
             allowed,
             version,
+            ..
         } = key.clone();
-        let wanted = Arc::new(AtomicUsize::new(most));
-        let waiting = Arc::downgrade(&wanted);
-        let job = Job::start(ctx, move || {
+        Some(Look::start(ctx, most, move |waiting| {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
             let dir = runs.join(format!(".check-{}-{n}", std::process::id()));
             let new = !runs.exists();
             let stage = OnceLock::new();
             let answer = answer(&|solver| {
-                let _turn = turns::turn(first, &waiting).ok_or("nobody waits for this")?;
+                let _turn = turns::LOOKS
+                    .turn(first, waiting)
+                    .ok_or("nobody waits for this")?;
                 let stage = stage.get_or_init(|| Stage::new(&input, &companions, &dir));
                 let input = stage.as_ref().map_err(Clone::clone)?.input();
                 engine.assess_solver(input, &about, solver, version, &allowed)
@@ -169,17 +172,75 @@ impl App {
                 let _ = std::fs::remove_dir(&runs);
             }
             answer
-        });
-        Some(Look { job, wanted })
+        }))
     }
 
-    pub(super) fn answers(&self, key: &Key) -> Option<&Answers> {
-        self.checks.get(key)?.job.ready()
+    /// What holds for each solver, once the engine has looked at a plan with all of them.
+    pub(super) fn answers(&self, key: &Key) -> Option<Vec<(Solver, &Result<Assessment, String>)>> {
+        let all = self.checks.get(key)?.job.ready()?.iter();
+        all.map(|(s, _)| Some((*s, self.answer(key, *s)?)))
+            .collect()
     }
 
+    /// What the engine said of a plan and a solver when it was asked last.
     pub(super) fn answer(&self, key: &Key, solver: Solver) -> Option<&Result<Assessment, String>> {
-        let mut answers = self.answers(key)?.iter();
-        answers.find(|(s, _)| *s == solver).map(|(_, a)| a)
+        let all = self.checks.get(key).and_then(|look| {
+            let mut answers = look.job.ready()?.iter();
+            Some((look.asked, &answers.find(|(s, _)| *s == solver)?.1))
+        });
+        let one = self.looks.get(&(key.clone(), solver));
+        let one = one.and_then(|look| Some((look.asked, look.job.ready()?)));
+        let latest = all.into_iter().chain(one).max_by_key(|(asked, _)| *asked);
+        latest.map(|(_, answer)| answer)
+    }
+
+    /// Keeps what the engine said of a plan and a solver, unless it was asked again since.
+    pub(super) fn keep(
+        &mut self,
+        key: Key,
+        solver: Solver,
+        look: Look<Result<Assessment, String>>,
+    ) {
+        let place = (key, solver);
+        let known = self.looks.get(&place);
+        if known.is_none_or(|known| known.asked < look.asked) {
+            self.looks.insert(place, look);
+        }
+    }
+
+    /// Has the engine look at the ticked plans with the chosen solver, so that the list says which of
+    /// them it can run. Runs that were asked for have looks of their own, which go first.
+    pub(super) fn look_at_ticked(&mut self, ctx: &egui::Context) {
+        for look in self.looks.values_mut() {
+            look.job.poll_or(|| Err(STOPPED.into()));
+        }
+        let solver = self.solver;
+        let mut wanted: Vec<Key> = Vec::new();
+        if !self.hec_ras && self.before.is_none() && self.opening.is_none() {
+            let plans = self.project.iter().flat_map(|p| &p.plans);
+            let plans = plans.filter(|p| self.ticked.contains(&p.number));
+            let plans = plans.filter(|p| self.unfit(solver, [*p]).is_none());
+            wanted.extend(plans.filter_map(|p| self.key_of(p)));
+        }
+        self.looks
+            .retain(|(k, s), look| look.waiting() == 0 || *s == solver && wanted.contains(k));
+        for key in wanted {
+            let going = self.looks.values().filter(|l| l.job.ready().is_none());
+            if going.count() >= turns::LOOKS.at_once {
+                break;
+            }
+            // The selected plan is looked at with every solver anyway.
+            if self.checks.contains_key(&key) || self.answer(&key, solver).is_some() {
+                continue;
+            }
+            self.ask_about(ctx);
+            let place = (key, solver);
+            if !self.looks.contains_key(&place)
+                && let Some(look) = self.look(&place.0, false, 1, ctx, move |ask| ask(solver))
+            {
+                self.looks.insert(place, look);
+            }
+        }
     }
 
     /// The solvers that can run the selected plan as things are.
@@ -188,11 +249,13 @@ impl App {
         if self.opening.is_some() {
             return Vec::new();
         }
-        let answers = self.key().and_then(|k| self.answers(&k));
-        let able = answers.into_iter().flatten();
+        let Some(key) = self.key() else {
+            return Vec::new();
+        };
+        let able = self.answers(&key).into_iter().flatten();
         able.filter(|(s, _)| self.unfit(*s, self.plan()).is_none())
             .filter(|(_, a)| a.as_ref().is_ok_and(|a| a.supported))
-            .map(|(s, _)| *s)
+            .map(|(s, _)| s)
             .collect()
     }
 
@@ -248,8 +311,8 @@ impl App {
     }
 
     pub(super) fn one_solver_only(&self) -> bool {
-        let answers = self.key().and_then(|k| self.answers(&k));
-        let mut answers = answers.into_iter().flatten();
+        let Some(key) = self.key() else { return false };
+        let mut answers = self.answers(&key).into_iter().flatten();
         answers.any(|(_, a)| a.as_ref().is_ok_and(Assessment::one_solver_only))
     }
 
@@ -541,9 +604,34 @@ pub(super) fn details(ui: &mut Ui, said: &[&Feature]) {
 pub(super) struct Look<T> {
     pub(super) job: Job<T>,
     wanted: Arc<AtomicUsize>,
+    /// Which of all looks it is. Of two answers the one that was asked for later holds.
+    pub(super) asked: usize,
 }
 
-impl<T> Look<T> {
+impl<T: Send + 'static> Look<T> {
+    /// Asks away from the window. `most` turns are waited for, with what `ask` is given.
+    pub(super) fn start(
+        ctx: &egui::Context,
+        most: usize,
+        ask: impl FnOnce(&Weak<AtomicUsize>) -> T + Send + 'static,
+    ) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let asked = NEXT.fetch_add(1, Ordering::Relaxed);
+        let wanted = Arc::new(AtomicUsize::new(most));
+        let waiting = Arc::downgrade(&wanted);
+        let job = Job::start(ctx, move || ask(&waiting));
+        Self { job, wanted, asked }
+    }
+
+    /// One that is over.
+    pub(super) fn done(answer: T, asked: usize) -> Self {
+        Self {
+            job: Job::Ready(answer),
+            wanted: Arc::default(),
+            asked,
+        }
+    }
+
     fn waiting(&self) -> usize {
         self.wanted.load(Ordering::Relaxed)
     }
@@ -553,11 +641,23 @@ impl<T> Look<T> {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct Key {
     pub(super) input: PathBuf,
+    /// Which reading of the project it is about. After another one there can be other files at the
+    /// same place.
+    pub(super) read: u64,
     /// The unqualified features allowed for it.
     pub(super) allowed: OptIn,
     /// The HEC-RAS version to run it as.
     pub(super) version: Option<Version>,
 }
+
+impl Key {
+    pub(super) fn same_files(&self, other: &Self) -> bool {
+        (&self.input, self.read) == (&other.input, other.read)
+    }
+}
+
+/// What is said when a look at a plan broke down.
+pub(super) const STOPPED: &str = "the check stopped unexpectedly";
 
 /// Each solver's answer about an input.
 pub(super) type Answers = Vec<(Solver, Result<Assessment, String>)>;

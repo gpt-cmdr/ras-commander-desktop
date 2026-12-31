@@ -6,6 +6,8 @@ use crate::map::Move;
 use crate::results_panel::run_name;
 use crate::tree::{Files, Row};
 use egui::{Popup, PopupCloseBehavior};
+use ras_gui_core::turns;
+use std::sync::Arc;
 
 /// What the user does with a row of the list.
 enum Change {
@@ -78,11 +80,12 @@ impl App {
             unit: unit.into(),
             files: self.map_files(&path),
         };
+        self.map_wanted = Arc::new(AtomicUsize::new(1));
+        let wanted = Arc::downgrade(&self.map_wanted);
         let read = move || {
-            let mapper = project.map(|p| mapper::read(&p)).unwrap_or_default();
-            let any = !file.as_os_str().is_empty();
-            let read = any.then(|| layers::read(&file)).transpose()?;
-            map::make(&file, read, mapper, wish)
+            // Nobody sees the answer of one that is given up.
+            let _turn = turns::MAPS.turn(false, &wanted).ok_or(layers::GIVEN_UP)?;
+            map::read(&file, project, wish, &|| wanted.strong_count() > 0)
         };
         #[cfg(test)]
         if self.hold_maps {

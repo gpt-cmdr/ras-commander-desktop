@@ -284,7 +284,7 @@ impl App {
 
     /// Takes in new files of the open project, and shows nothing any more that was about the old ones.
     /// What the user chose stays.
-    fn refreshed(&mut self, new: Project, ctx: &egui::Context) {
+    pub(super) fn refreshed(&mut self, new: Project, ctx: &egui::Context) {
         let source = self.map_source();
         let Some(old) = self.project.take_if(|p| p.path == new.path) else {
             return;
