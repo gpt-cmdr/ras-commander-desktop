@@ -1003,9 +1003,9 @@ impl App {
                 });
             }
             // Under the buttons, which then stay where they are when the comparison comes in.
-            if (ran_or_ready || self.latest(&p.number).is_some_and(Record::unresolved))
-                && !state.hint.is_empty()
-            {
+            let unresolved = self.latest(&p.number).is_some_and(Record::unresolved)
+                || self.unresolved_in_hec_ras(&p.number).is_some();
+            if (ran_or_ready || unresolved) && !state.hint.is_empty() {
                 ui.label(&state.hint);
             }
         });

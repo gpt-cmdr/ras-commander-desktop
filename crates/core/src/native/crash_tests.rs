@@ -189,10 +189,11 @@ impl Model {
 
     /// Nothing of the job is left beside the project or in the settings.
     fn assert_clean(&self, at: &str) {
-        assert_eq!(self.copies(), [PathBuf::new(); 0], "{at}");
+        let copies = self.copies();
+        assert!(copies.is_empty(), "{at}: {copies:?}");
         let notes = fs::read_dir(self.notes()).into_iter().flatten().flatten();
         let notes: Vec<_> = notes.map(|e| e.path()).collect();
-        assert_eq!(notes, [PathBuf::new(); 0], "{at}");
+        assert!(notes.is_empty(), "{at}: {notes:?}");
     }
 
     /// The results of a plan, with the DSS file as it was after that plan, and nothing twice.
