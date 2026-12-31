@@ -5,7 +5,7 @@
 //! faer or CUDA) without being rebuilt.
 
 mod recovery;
-use crate::attempt::{self, Control, inside, reason};
+use crate::attempt::{self, Control, inside, reason, way};
 use crate::native::read_to_end;
 use crate::project::Companions;
 use crate::refusals;
@@ -1331,9 +1331,7 @@ fn solve(
 // The same report and files decide a run whether we launched the process or found it again.
 fn judge(record: &mut Record, cancelled: bool, end: &str, recovered: bool) -> Result<(), String> {
     let folder = &record.folder;
-    inside(folder.parent().unwrap())
-        .and_then(|_| inside(folder))
-        .map_err(|e| e.to_string())?;
+    way(folder, 2).map_err(|e| e.to_string())?;
     let output = folder.join(output_name(&record.input));
     let partial = folder.join(PARTIAL);
     let report = recovery::read_report(folder);

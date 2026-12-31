@@ -81,6 +81,7 @@ fn button(label: &str, leads: bool) -> egui::Button<'static> {
 const SAVED_WITHIN: Duration = Duration::from_secs(2);
 const COPYING: &str = "Wait for the copy to finish or stop it before opening another project.";
 const OPENING: &str = "A project is already opening.";
+const NOT_UPDATED: &str = "The run could not be updated. Reload the project and try again.";
 
 /// The smallest heights of the map and of the panel below it, in points.
 const MAP: f32 = 160.0;
@@ -558,7 +559,7 @@ impl App {
         let file = path.to_path_buf();
         let notes = self.settings.attempts();
         let job = Job::start(ctx, move || {
-            let (project, left) = make::read(&file, &notes)?;
+            let (project, left) = make::read(&file, &notes, false)?;
             let runs = engine::reopen(&project.runs_dir(), &notes);
             Ok((project, runs, left))
         });
@@ -895,10 +896,7 @@ impl App {
                     }
                     self.watch_runs(ctx);
                 }
-                _ => self.report(
-                    Notice::Project,
-                    "The run could not be updated. Reload the project and try again.".into(),
-                ),
+                _ => self.report(Notice::Project, NOT_UPDATED.into()),
             }
         }
         if let Some(at) = self.check_owners
@@ -1408,6 +1406,7 @@ impl App {
 
     fn can_open(&self) -> bool {
         self.settling.is_none()
+            && self.make.settling.is_none()
             && !self.copying()
             && !self.busy()
             && !self.make.working()

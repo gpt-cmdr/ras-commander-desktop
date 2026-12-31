@@ -126,6 +126,11 @@ pub(crate) fn inside(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The same for a file or folder and those it is in, `deep` of them in all.
+pub(crate) fn way(path: &Path, deep: usize) -> std::io::Result<()> {
+    path.ancestors().take(deep).try_for_each(inside)
+}
+
 pub(crate) fn reason(e: std::io::Error) -> String {
     use std::io::ErrorKind;
     match e.kind() {
@@ -159,10 +164,9 @@ pub(crate) fn replace(path: &Path, data: &impl Serialize) -> std::io::Result<()>
         })
 }
 
-/// Saves the record in an attempt's folder.
-pub(crate) fn save(folder: &Path, record: &impl Serialize) -> Result<(), String> {
-    inside(folder.parent().unwrap())
-        .and_then(|_| inside(folder))
+/// Saves the record in an attempt's folder, which is `deep` folders below the project's.
+pub(crate) fn save(folder: &Path, deep: usize, record: &impl Serialize) -> Result<(), String> {
+    way(folder, deep)
         .and_then(|_| replace(&folder.join("run.json"), record))
         .map_err(|e| format!("The record of this run could not be saved. {}", reason(e)))
 }

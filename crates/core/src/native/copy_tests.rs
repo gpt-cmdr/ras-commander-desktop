@@ -767,7 +767,7 @@ fn kept(order: &Order) -> Vec<String> {
 }
 
 /// Keeps what its copy has, in one folder also the second time.
-fn keep_all(copy: &Path, order: &Order, extras: &mut Extras) -> Result<Option<String>, String> {
+fn keep_all(copy: &Path, order: &Order, extras: &mut Extras) -> Result<Option<String>, NotKept> {
     let to = made_dir(&order.runs_dir).join("M.p02-1");
     let extras = Some((extras, true));
     keep(copy, &order.plans[0], &to, order.task, extras)
@@ -814,11 +814,11 @@ fn results_that_cannot_be_kept_are_no_good_run() {
     let to = made_dir(&order.runs_dir).join("M.p02-1");
     fs::create_dir(&to).unwrap();
     let run = NativeRun::starting(&order.plans[0], "6.6", Task::Compute, "", "");
-    attempt::save(&to, &run).unwrap();
+    attempt::save(&to, DEEP, &run).unwrap();
     let mut held = fs::OpenOptions::new();
     let held = held.read(true).share_mode(0).open(copy.join("M.x04"));
     let kept = keep_all(&copy, &order, &mut extras);
-    assert!(kept.unwrap_err().contains("could not keep the files"));
+    assert!(matches!(kept, Err(NotKept::NotYet(why)) if why.contains("M.x04")));
     let listed = runs(&order.runs_dir, &order.project);
     assert!(listed[0].status() != crate::engine::Status::Written && listed[0].why().is_some());
     drop(held.unwrap());
@@ -902,6 +902,28 @@ fn what_hec_ras_wrote_is_told_from_what_it_only_opened() {
         dss.retain(|f| f.ends_with(".dss") || f.starts_with("2-"));
         assert_eq!(dss, [name]);
     }
+}
+
+/// The window was ended by force when only the first of two files with one name was kept.
+#[test]
+fn files_of_one_name_are_both_kept_after_a_forced_end() {
+    let (model, _, mut extras) = started("ras-gui-one-name", "..\\Shared\\New.dss");
+    let copy = model.dir.0.join("copy");
+    let [first, second] = ["New.dss", "outside-1/New.dss"].map(|f| copy.join(f));
+    fs::write(&first, "first").unwrap();
+    fs::write(&second, "the second").unwrap();
+    let noted = serde_json::to_value(&extras).unwrap();
+    let to = model.dir.0.join("to");
+    fs::create_dir(&to).unwrap();
+    extras.keep(&to, true).unwrap();
+    fs::rename(to.join("2-New.dss"), &second).unwrap();
+    let mut extras: Extras = serde_json::from_value(noted).unwrap();
+    extras.keep(&to, true).unwrap();
+    let kept = |name: &str| fs::read_to_string(to.join(name)).unwrap();
+    assert_eq!(
+        [kept("New.dss"), kept("2-New.dss")],
+        ["first", "the second"]
+    );
 }
 
 /// Git and other programs save texts with other ends of lines. HEC-RAS then finds nothing in them and

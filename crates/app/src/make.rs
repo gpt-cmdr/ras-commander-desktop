@@ -40,9 +40,10 @@ pub(super) struct Make {
 /// A project, and a job of HEC-RAS in it that goes on although its window is gone.
 type Read = Result<(Project, Option<native::Job>), String>;
 
-/// Reads a project. What HEC-RAS left behind in it is brought to its end before.
-pub(super) fn read(file: &Path, notes: &Path) -> Read {
-    let left = native::recover(file, notes);
+/// Reads a project. What HEC-RAS left behind in it is brought to its end before. A window that is `busy`
+/// with HEC-RAS doesn't look after what goes on.
+pub(super) fn read(file: &Path, notes: &Path, busy: bool) -> Read {
+    let left = native::recover(file, notes).filter(|_| !busy);
     let mut project = Project::open(file)?;
     native::look(&mut project.hec_ras_runs, notes);
     Ok((project, left))
@@ -219,7 +220,7 @@ impl App {
                 }
             });
             if self.make.work.as_ref().is_some_and(Work::stop_denied) {
-                let denied = "Windows did not allow HEC-RAS to stop. It is still running.";
+                let denied = "Windows did not allow it to stop. It is still running.";
                 ui.colored_label(warn(ui), denied);
             }
             ui.small(self.make.now().unwrap_or_default());
@@ -308,10 +309,10 @@ impl App {
             .settling
             .take_if(|j| !matches!(j, Job::Working(_)))
         {
-            if let Job::Ready(run) = job
-                && run.unsaved.is_some()
-            {
-                self.make.settled_here.push(run);
+            match job {
+                Job::Ready(run) if run.unsaved.is_some() => self.make.settled_here.push(run),
+                Job::Ready(_) => {}
+                _ => self.report(super::Notice::Project, super::NOT_UPDATED.into()),
             }
             self.make.more = true;
         }
@@ -323,7 +324,8 @@ impl App {
         {
             let path = p.path.clone();
             let notes = self.settings.attempts();
-            self.make.refresh = Some(Job::start(ctx, move || read(&path, &notes)));
+            let busy = self.make.work.is_some();
+            self.make.refresh = Some(Job::start(ctx, move || read(&path, &notes, busy)));
         }
         if let Some(job) = &mut self.make.refresh {
             job.poll_doing("Reading the project again");

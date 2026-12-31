@@ -61,9 +61,10 @@ fn wait_for_go(folder: &std::path::Path) {
 /// Stands in for Python with RAS Commander: has the stand-in for HEC-RAS write what HEC-RAS writes for
 /// a plan, except for plan 05, which fails, plan 06, which never ends, plan 08, which asks something
 /// and ends without results, plan 09, with which it breaks down, and plan 10, before which it does.
-/// Goes on with the next plan when the caller has taken away what this one wrote.
+/// Goes on with the next plan when the caller has taken away what this one wrote, and ends when a file
+/// `nobody` beside the project says that nobody does.
 fn script(args: &[String]) {
-    let [run_py, project, _exe, task, plans @ ..] = args else {
+    let [run_py, _model, project, _exe, task, plans @ ..] = args else {
         panic!("{args:?}")
     };
     let folder = std::path::Path::new(project).parent().unwrap();
@@ -75,6 +76,9 @@ fn script(args: &[String]) {
         for _ in 0..1200 {
             if taken.exists() || plans.last().unwrap() == n {
                 return;
+            }
+            if folder.with_file_name("nobody").exists() {
+                std::process::exit(0);
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }

@@ -1,6 +1,6 @@
 //! Finds a run of the solver again after its window was ended by force.
 use super::*;
-use crate::attempt::{self, Identity, inside, lock, random, reason, replace, save};
+use crate::attempt::{self, Identity, lock, random, reason, replace, save, way};
 #[cfg(windows)]
 use crate::attempt::{EndState, find, watch};
 use std::fs;
@@ -145,7 +145,7 @@ pub(super) fn begin(req: &Request, r: &mut Record) -> Result<PathBuf, String> {
     };
     write().map_err(attempt::not_noted)?;
     r.status = Status::Starting;
-    save(&r.folder, r).inspect_err(|_| {
+    save(&r.folder, 2, r).inspect_err(|_| {
         let _ = fs::remove_file(&path);
         r.owner = None;
         let _ = fs::remove_file(path.with_extension("lock"));
@@ -165,11 +165,11 @@ pub(super) fn remember(r: &mut Record, path: &Path, id: Identity) -> Result<(), 
     r.status = Status::Running;
     note.identity = Some(id);
     replace(path, &note).map_err(reason)?;
-    save(&r.folder, r)
+    save(&r.folder, 2, r)
 }
 
 pub(super) fn finish(r: &mut Record, notes: &Path) {
-    if let Err(e) = save(&r.folder, r) {
+    if let Err(e) = save(&r.folder, 2, r) {
         let why = if r.extra.contains_key("settled_by_person_unix") {
             attempt::this_session_only(&e)
         } else {
@@ -261,8 +261,7 @@ impl Search {
         let path = note_path(r, notes)?;
         let note: Note = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
         let dir = r.folder.parent()?;
-        inside(dir).ok()?;
-        inside(&r.folder).ok()?;
+        way(&r.folder, 2).ok()?;
         if note.folder != r.folder.canonicalize().ok()?
             || note.project != dir.parent()?.canonicalize().ok()?
         {
@@ -341,10 +340,7 @@ fn conclude(r: &mut Record, notes: &Path, stopped: bool, manual: bool) {
     {
         r.wall_seconds = r.exit_code.map(|_| elapsed(r).as_secs_f64());
     }
-    let Some(parent) = r.folder.parent() else {
-        return;
-    };
-    if let Err(e) = inside(parent).and_then(|_| inside(&r.folder)) {
+    if let Err(e) = way(&r.folder, 2) {
         r.unsaved = Some(reason(e));
         return;
     }

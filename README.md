@@ -135,8 +135,12 @@ failed, if it did. **Runs** lists them beside the runs of the engine, a preparat
 succeed.
 
 Closing the window stops HEC-RAS. After an unexpected close it goes on with the plan it is at. When you
-open the project again, the program keeps the results, lets HEC-RAS go on with the plans that are left,
-and removes the copy.
+open the project again, the program keeps the results and removes the copy. HEC-RAS waits an hour for
+that before the next plan. Then it ends, and **Runs** says of the plans that are left that it did not
+begin with them.
+
+Results that can't be kept yet, because another program has them open or the drive is full, stay in the
+copy, and **Runs** says so. Reload the project to try again.
 
 A plan is worked on in one place at a time: while the engine or HEC-RAS has it, or it waits for one of
 them, the buttons that would start it again say so.

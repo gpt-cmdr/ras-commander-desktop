@@ -11,7 +11,8 @@ use crate::project::Companions;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::io::{Read, Write as _};
+use std::fs::File;
+use std::io::{ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -438,6 +439,9 @@ fn plan_number(plan: &Path) -> String {
     extension.to_ascii_lowercase()
 }
 
+/// How many folders below the project's the one of an attempt is.
+const DEEP: usize = 3;
+
 /// Folder of what HEC-RAS made for a project's plans.
 fn made_dir(runs_dir: &Path) -> PathBuf {
     runs_dir.join("hec-ras")
@@ -581,6 +585,14 @@ fn companions(folder: &Path, plan: &Path) -> Result<Companions, String> {
     })
 }
 
+/// Why the files of a plan are not kept.
+#[derive(Debug)]
+enum NotKept {
+    Useless(String),
+    /// They can be good, and stay where they are for now.
+    NotYet(String),
+}
+
 /// Checks what was made for a plan and moves it out of the copy into the folder of its record, with what
 /// else HEC-RAS wrote and whether this was the last plan. Returns what went wrong although the results
 /// are kept. After a window was ended by force on the way, the next one does the rest.
@@ -589,67 +601,109 @@ fn keep(
     plan: &Path,
     to: &Path,
     task: Task,
-    mut extras: Option<(&mut Extras, bool)>,
-) -> Result<Option<String>, String> {
-    let hdf = match task {
-        Task::Prepare => ".tmp.hdf",
-        Task::Compute => ".hdf",
+    extras: Option<(&mut Extras, bool)>,
+) -> Result<Option<String>, NotKept> {
+    let leads = |e| NotKept::NotYet(format!("{}.", attempt::reason(e).trim_end_matches('.')));
+    let not_yet = |p: &Path, e: std::io::Error| {
+        let (file, why) = (outside::shown(p), attempt::reason(e));
+        NotKept::NotYet(format!("{file}: {}.", why.trim_end_matches('.')))
+    };
+    if copy.symlink_metadata().is_ok() {
+        inside(copy).map_err(leads)?;
+    }
+    // Each before the one in it.
+    let folders: Vec<&Path> = to.ancestors().take(DEEP).collect();
+    for dir in folders.into_iter().rev() {
+        std::fs::create_dir_all(dir).map_err(|e| not_yet(dir, e))?;
+        inside(dir).map_err(leads)?;
+    }
+    let read = |p: &Path| {
+        let once = || std::io::copy(&mut File::open(p)?, &mut std::io::sink());
+        match extras::patient(once) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(not_yet(p, e)),
+            _ => Ok(()),
+        }
     };
     let name = plan.file_name().unwrap_or_default().to_string_lossy();
-    let hdf = format!("{name}{hdf}");
-    let (hdf, kept) = (copy.join(&hdf), to.join(&hdf));
-    let there = kept.is_file();
-    if !there && !hdf.is_file() {
-        return Err(with_messages("No plan HDF was written", copy, plan));
-    }
-    let companions = companions(copy, plan)?;
-    let Companions {
-        boundary,
-        execution,
-    } = &companions;
-    let mut more = Ok(());
-    if there {
-        if let Some((extras, _)) = extras {
-            extras.skip();
+    read(&copy.join(&*name))?;
+    let hdf = match task {
+        Task::Prepare => format!("{name}.tmp.hdf"),
+        Task::Compute => format!("{name}.hdf"),
+    };
+    let companions = companions(copy, plan).map_err(NotKept::Useless)?;
+    let companions = [companions.boundary, companions.execution];
+    let companions = companions.map(|p| p.file_name().unwrap_or_default().to_owned());
+    // What is wrong with the files in one of the two folders.
+    let wrong = |folder: &Path| -> Result<Option<String>, NotKept> {
+        let hdf = folder.join(&hdf);
+        let [boundary, execution] = companions.each_ref().map(|name| folder.join(name));
+        let files = [hdf.clone(), boundary.clone(), execution.clone()];
+        for file in files.iter().filter(|f| f.symlink_metadata().is_ok()) {
+            inside(file).map_err(leads)?;
         }
-    } else {
-        let wrong = match task {
-            Task::Prepare => prepared::problem(&hdf, &companions),
-            Task::Compute => prepared::whole(&hdf).err(),
+        let its_own = Companions {
+            boundary,
+            execution,
         };
-        if let Some(e) = wrong {
-            let e = format!("What was made cannot be used: {e}");
-            return Err(with_messages(&e, copy, plan));
+        let look = || {
+            if !hdf.exists() {
+                return Some("No plan HDF was written".to_owned());
+            }
+            let e = match task {
+                Task::Prepare => prepared::problem(&hdf, &its_own),
+                Task::Compute => prepared::whole(&hdf).err(),
+            };
+            e.map(|e| format!("What was made cannot be used: {e}"))
+        };
+        if look().is_none() {
+            return Ok(None);
         }
-        let failed =
-            |e: std::io::Error| format!("could not keep the files in {}: {e}", to.display());
-        std::fs::create_dir_all(to).map_err(failed)?;
-        let hec_ras = to.parent().unwrap_or(to);
-        inside(hec_ras).and_then(|_| inside(to)).map_err(failed)?;
-        for half in std::fs::read_dir(to).map_err(failed)?.flatten() {
+        // Only what can be read to its end is known to be broken.
+        files.iter().try_for_each(|f| read(f))?;
+        Ok(look())
+    };
+    let broken = wrong(copy)?;
+    let mut more = Ok(());
+    if broken.is_none() {
+        for half in std::fs::read_dir(to).into_iter().flatten().flatten() {
             if half.path().extension().is_some_and(|e| e == "part") {
                 let _ = std::fs::remove_file(half.path());
             }
         }
-        more = match (&mut extras, task) {
-            (Some((extras, last)), Task::Compute) => extras.keep(to, *last),
+        more = match (extras, task) {
+            (Some((extras, last)), Task::Compute) => extras.keep(to, last),
             (Some((extras, _)), Task::Prepare) => extras.keep_messages(to),
             (None, _) => Ok(()),
         };
-        for file in [boundary, execution].into_iter().filter(|f| f.is_file()) {
-            let new = to.join(file.file_name().unwrap_or_default());
-            extras::take(file, &new, true).map_err(failed)?;
+        let take = |name: &Path, stays| {
+            let new = to.join(name);
+            extras::take(&copy.join(name), &new, stays).map_err(|e| not_yet(&new, e))
+        };
+        for name in companions.iter().filter(|f| copy.join(f).is_file()) {
+            take(name.as_ref(), true)?;
         }
         #[cfg(all(test, windows))]
         crash_tests::pause("extras", plan);
         // It comes after them: once it is there, so is what belongs to it.
-        extras::take(&hdf, &kept, false).map_err(failed)?;
-        #[cfg(all(test, windows))]
-        crash_tests::pause("results", plan);
+        take(hdf.as_ref(), false)?;
+    } else if let Some((extras, _)) = extras {
+        extras.skip();
+    }
+    #[cfg(all(test, windows))]
+    crash_tests::pause("results", plan);
+    // What lies there counts, also when an earlier window brought it.
+    if let Some(there) = wrong(to)? {
+        return Err(match broken {
+            None => NotKept::NotYet(there),
+            Some(e) => {
+                let e = if copy.join(&hdf).exists() { e } else { there };
+                NotKept::Useless(with_messages(&e, copy, plan))
+            }
+        });
     }
     // HEC-RAS makes its own for the next plan.
-    for file in [boundary, execution] {
-        let _ = std::fs::remove_file(file);
+    for name in &companions {
+        let _ = std::fs::remove_file(copy.join(name));
     }
     Ok(more.err().map(|e| {
         let to = outside::shown(to);
@@ -809,7 +863,7 @@ impl Work {
         let since = Duration::from_millis(runs::now_ms().saturating_sub(job.started_ms()));
         let started = Instant::now();
         let started = started.checked_sub(since).unwrap_or(started);
-        let (number, task, left) = (job.number().to_owned(), job.task(), job.left());
+        let (number, task, left) = (job.number().to_owned(), job.task, job.left());
         Self::with(number, task, left, started, wake, move |control, say| {
             job.go_on(control, say)
         })
@@ -1207,7 +1261,7 @@ mod tests {
         write("fast-unsteady-runs/run.json", "x");
         let to = dir.0.join("copy");
         std::fs::create_dir(&to).unwrap();
-        let mut order = Order {
+        let order = Order {
             project: from.join("M.prj"),
             runs_dir: from.join("fast-unsteady-runs"),
             plans: vec![from.join("M.p02")],
@@ -1236,7 +1290,11 @@ mod tests {
         write("M.p02.tmp.hdf", &made_up::hdf("02", ""));
         write("M.x04", made_up::execution("02").as_bytes());
         write("M.b02", b"HEC-RAS 6.6 Sept");
-        let e = keep(&to, &order.plans[0], &kept, order.task, None).unwrap_err();
+        let useless = |to_keep: &Path, task| match keep(&to, &order.plans[0], to_keep, task, None) {
+            Err(NotKept::Useless(e)) => e,
+            other => panic!("{other:?}"),
+        };
+        let e = useless(&kept, order.task);
         assert!(e.contains("cannot be used: M.b02 is cut off"), "{e}");
         assert!(made(&order.runs_dir, &order.plans[0]).is_empty());
         write("M.b02", made_up::boundary("02").as_bytes());
@@ -1253,8 +1311,7 @@ mod tests {
             name
         });
         assert_ne!(names[0], names[1], "made in the same moment");
-        order.task = Task::Compute;
-        let e = keep(&to, &order.plans[0], &names[0], order.task, None).unwrap_err();
+        let e = useless(&names[0], Task::Compute);
         assert!(e.contains("No plan HDF"), "{e}");
     }
 }

@@ -1,6 +1,6 @@
 //! What HEC-RAS did for this program, as a list of runs.
 
-use super::{STOPPED, Task, extras, made_dir, plan_number};
+use super::{DEEP, STOPPED, Task, companions, extras, made_dir, plan_number};
 use crate::attempt::{self, Identity};
 use crate::engine::{Status, stamp};
 use crate::prepared;
@@ -215,7 +215,15 @@ impl NativeRun {
                 Task::Prepare => there(".tmp.hdf"),
                 Task::Compute => output.clone(),
             };
-            (run.status, run.error) = match made {
+            let good = |made: &PathBuf| match run.task {
+                Task::Prepare => {
+                    let project = folder.ancestors().nth(DEEP);
+                    companions(&folder, &project.unwrap_or(&folder).join(plan))
+                        .is_ok_and(|c| prepared::problem(made, &c).is_none())
+                }
+                Task::Compute => prepared::whole(made).is_ok(),
+            };
+            (run.status, run.error) = match made.filter(good) {
                 Some(_) => (Some(Status::Written), None),
                 None => (Some(Status::Unknown), Some(attempt::UNKNOWN.into())),
             };

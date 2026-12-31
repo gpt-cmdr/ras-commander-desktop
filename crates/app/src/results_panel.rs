@@ -94,7 +94,7 @@ impl App {
     }
 
     /// Whether a plan was edited since HEC-RAS computed it in this run.
-    fn edited_since(&self, run: &NativeRun) -> bool {
+    pub(super) fn edited_since(&self, run: &NativeRun) -> bool {
         let plan = self.plan_named(&run.plan);
         plan.is_some_and(|p| p.edited_ms > Some(run.read_ms))
     }
@@ -339,7 +339,7 @@ impl App {
                 ui.colored_label(warn(ui), why);
             }
             let free = self.settling.is_none() && self.make.settling.is_none();
-            if r.unresolved() && !r.other_window && settle_button(ui, free, "HEC-RAS") {
+            if r.unresolved() && !r.other_window && settle_button(ui, free, "it") {
                 *settle = Some(r.clone());
             }
             results_buttons(ui, &r.plan, r.output.as_deref(), view, show);
@@ -512,10 +512,12 @@ fn settle_button(ui: &mut Ui, free: bool, what: &str) -> bool {
 fn hec_ras_run_name(r: &NativeRun) -> String {
     let hec_ras = format!("HEC-RAS {}", r.hec_ras);
     let what = match r.task {
-        Task::Prepare => "preparing, ",
-        Task::Compute => "",
+        // By the Rust pre-compute program, on a computer without HEC-RAS.
+        Task::Prepare if r.hec_ras.is_empty() => "preparing".into(),
+        Task::Prepare => format!("preparing, {hec_ras}"),
+        Task::Compute => hec_ras,
     };
-    format!("{} ({what}{})", r.name(), hec_ras.trim_end())
+    format!("{} ({})", r.name(), what.trim_end())
 }
 
 pub(super) fn run_name(r: &Record) -> String {

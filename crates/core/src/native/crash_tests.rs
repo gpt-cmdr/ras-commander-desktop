@@ -7,12 +7,17 @@ use crate::project::Project;
 use serde_json::json;
 use std::fs;
 
-/// Holds the window at a step until it is ended by force.
+/// Holds the window at a step until it is ended by force, or a file `release` is beside the project.
 pub(super) fn pause(at: &str, project: &Path) {
     if std::env::var("JOB_TEST").as_deref() == Ok(at) {
         let beside = project.parent().unwrap().parent().unwrap();
         fs::write(beside.join("ready"), at).unwrap();
-        std::thread::sleep(Duration::from_secs(60));
+        for _ in 0..600 {
+            if beside.join("release").exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 
@@ -389,6 +394,11 @@ fn while_the_last_results_are_kept() {
         model.go();
         model.ended_at("compute 07", at);
         wait("the script", || !runs_on(&model.script()));
+        if at == "extras" {
+            // Another program had it open, so that it could only be copied.
+            let [kept, copy] = [&model.folder("p07"), &model.copies()[0]].map(|d| d.join("M.dss"));
+            fs::copy(kept, copy).unwrap();
+        }
         let (job, runs) = model.open();
         assert!(job.is_none() && runs.len() == 1, "{at}: {runs:?}");
         model.assert_results(&runs, "p07", "plan 07\n");
@@ -466,7 +476,7 @@ fn stop_after_the_window_was_ended() {
 /// still in use here, so it isn't touched until it is free.
 #[test]
 fn a_number_that_windows_uses_again() {
-    for (field, by) in [("created", 1), ("created", -1), ("pid", 0)] {
+    for (field, by) in [("created", 1), ("created", -1), ("pid", 0), ("program", 0)] {
         let model = Model::new(&format!("number {field} {by}"));
         model.ended_at("compute 07", "working");
         wait("HEC-RAS", || model.0.join("hec-ras.pid").exists());
@@ -475,6 +485,7 @@ fn a_number_that_windows_uses_again() {
             let id = &mut n["process"]["identity"];
             id[field] = match field {
                 "pid" => json!(std::process::id()),
+                "program" => json!(std::env::current_exe().unwrap()),
                 _ => json!((script.created as i64 + by) as u64),
             };
         });
@@ -754,4 +765,437 @@ fn records_of_the_older_form() {
         runs.iter()
             .all(|r| !r.unresolved() && r.seconds == Some(4.5))
     );
+}
+
+/// A plan that has ended while no window was open.
+fn finished_alone(name: &str) -> Model {
+    let model = Model::new(name);
+    model.go();
+    model.ended_at("compute 07", "ended");
+    wait("the script", || !runs_on(&model.script()));
+    model
+}
+
+fn junction(link: &Path, to: &Path) {
+    let mut c = quiet(Path::new("cmd"));
+    c.args(["/d", "/c", "mklink", "/J"]).arg(link).arg(to);
+    assert!(c.stdout(Stdio::null()).status().unwrap().success());
+}
+
+/// The files in a folder and below, with what is in them. Links are not followed.
+fn contents(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut all = Vec::new();
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            all.extend(contents(&entry.path()));
+        } else if kind.is_file() {
+            all.push((entry.path(), fs::read(entry.path()).unwrap()));
+        }
+    }
+    all.sort();
+    all
+}
+
+/// The files of the project, without what this program keeps there.
+fn own_files(model: &Model) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut all = contents(&model.0.join("model"));
+    all.retain(|(p, _)| !p.to_str().unwrap().contains("fast-unsteady-runs"));
+    all
+}
+
+/// Somebody moved the copy away, and a link into the project has its name.
+#[test]
+fn a_link_in_the_place_of_the_copy() {
+    let model = finished_alone("link for the copy");
+    let own = model.0.join("model");
+    let copy = model.copies().remove(0);
+    for name in ["M.p07.hdf", "M.b07", "M.x02", "M.dss"] {
+        fs::copy(copy.join(name), own.join(name)).unwrap();
+    }
+    fs::rename(&copy, model.0.join("away")).unwrap();
+    junction(&copy, &own);
+    let before = own_files(&model);
+    let (_, runs) = model.open();
+    assert_eq!(own_files(&model), before);
+    let why = runs[0].why().unwrap();
+    assert!(why.contains("leads to another folder"), "{why}");
+    // The real one is back.
+    fs::remove_dir(&copy).unwrap();
+    fs::rename(model.0.join("away"), &copy).unwrap();
+    model.assert_results(&model.open().1, "p07", "plan 07\n");
+    assert_eq!(own_files(&model), before);
+    model.assert_clean("link for the copy");
+}
+
+/// One where a plan writes, and one that nobody knows.
+#[test]
+fn links_in_the_copy() {
+    let model = Model::new("links in the copy");
+    let own = model.0.join("model");
+    fs::create_dir(own.join("out")).unwrap();
+    fs::write(own.join("out").join("M.dss"), "mine").unwrap();
+    let plan = fs::read_to_string(own.join("M.p07")).unwrap();
+    fs::write(own.join("M.p07"), plan.replace("M.dss", r"out\M.dss")).unwrap();
+    model.go();
+    model.ended_at("compute 07", "ended");
+    wait("the script", || !runs_on(&model.script()));
+    let copy = model.copies().remove(0);
+    let _ = fs::remove_dir_all(copy.join("out"));
+    junction(&copy.join("out"), &own.join("out"));
+    junction(&copy.join("back"), &own);
+    fs::write(own.join("out").join("M.dss"), "mine, and newer").unwrap();
+    let before = own_files(&model);
+    let (_, runs) = model.open();
+    assert_eq!(own_files(&model), before);
+    assert_eq!(runs[0].status(), Status::Written, "{runs:?}");
+    let lost = runs[0].not_kept.as_ref().expect("nobody says it");
+    assert!(lost.contains("M.dss") && lost.contains("leads to another folder"));
+    model.assert_clean("links in the copy");
+}
+
+/// The same where the Rust pre-compute program wrote.
+#[test]
+fn a_link_in_the_place_of_prepared_files() {
+    for name in ["files", "copy"] {
+        let model = Model::new(&format!("link for prepared files {name}"));
+        model.ended_at("rust 04", "identified");
+        let own = model.0.join("model");
+        let copy = model.copies().remove(0);
+        let files = copy.join("files");
+        wait("the files", || {
+            fs::read_dir(&files).is_ok_and(|f| f.count() == 3)
+        });
+        let (link, to) = match name {
+            "copy" => (copy, own.join("elsewhere")),
+            _ => (files.clone(), own.clone()),
+        };
+        let shown = if name == "copy" {
+            to.join("files")
+        } else {
+            to.clone()
+        };
+        fs::create_dir_all(&shown).unwrap();
+        for file in fs::read_dir(&files).unwrap().flatten() {
+            fs::copy(file.path(), shown.join(file.file_name())).unwrap();
+        }
+        wait("the program", || {
+            fs::rename(&link, model.0.join("away")).is_ok()
+        });
+        junction(&link, &to);
+        let before = own_files(&model);
+        wait("the end", || model.open().0.is_none());
+        assert_eq!(own_files(&model), before, "{name}");
+    }
+}
+
+/// A link has come into the project since the job began. Nothing goes where it leads.
+#[test]
+fn a_folder_of_the_project_leads_elsewhere_afterwards() {
+    let runs = "model/fast-unsteady-runs";
+    for n in 0..3 {
+        let model = finished_alone(&format!("link in the project {n}"));
+        let link = match n {
+            0 => model.0.join(runs),
+            1 => model.0.join(runs).join("hec-ras"),
+            _ => model.folder("p07"),
+        };
+        let elsewhere = model.0.join("elsewhere");
+        fs::rename(&link, &elsewhere).unwrap();
+        junction(&link, &elsewhere);
+        let before = contents(&elsewhere);
+        let (_, runs) = model.open();
+        assert!(contents(&elsewhere) == before, "{n}");
+        let why = runs[0].why().unwrap();
+        assert!(why.contains("leads to another folder"), "{why}");
+        fs::remove_dir(&link).unwrap();
+        fs::rename(&elsewhere, &link).unwrap();
+        model.assert_results(&model.open().1, "p07", "plan 07\n");
+        model.assert_clean("link in the project");
+    }
+    // Nor is a plan's folder removed there that HEC-RAS did not come to.
+    let model = Model::new("link in the project, not begun");
+    let mut window = model.window("compute 09 04", "working");
+    let (link, elsewhere) = (model.0.join(runs), model.0.join("elsewhere"));
+    fs::rename(&link, &elsewhere).unwrap();
+    junction(&link, &elsewhere);
+    let before = contents(&elsewhere);
+    fs::write(model.0.join("release"), "").unwrap();
+    window.wait().unwrap();
+    assert!(contents(&elsewhere) == before);
+}
+
+/// Neither what looks like a part of a job, nor what another window made meanwhile.
+#[test]
+fn only_what_is_its_own_is_removed() {
+    let model = finished_alone("others");
+    let mut old = model.copies().remove(0).into_os_string();
+    old.push("-old");
+    let others = [PathBuf::from(old), model.notes().join("mine")];
+    for dir in &others {
+        fs::create_dir(dir).unwrap();
+        fs::write(dir.join("mine.txt"), "mine").unwrap();
+    }
+    model.assert_results(&model.open().1, "p07", "plan 07\n");
+    for dir in &others {
+        assert!(dir.join("mine.txt").exists(), "{dir:?}");
+    }
+    let model = Model::new("same folder");
+    let mut window = model.window("compute 07 04", "noted");
+    let folder = read(&model.note())["left"][1]["folder"].clone();
+    let folder = PathBuf::from(folder.as_str().unwrap());
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("M.p04.hdf"), crate::made_up::hdf("04", "ok")).unwrap();
+    fs::write(model.0.join("release"), "").unwrap();
+    window.wait().unwrap();
+    assert_eq!(model.folders(), [folder.clone()]);
+    assert!(folder.join("M.p04.hdf").exists());
+    model.assert_clean("same folder");
+}
+
+/// Opens a file as a program does that lets no other read it.
+fn alone(p: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let mut file = fs::File::options();
+    file.read(true).share_mode(0).open(p).unwrap()
+}
+
+/// Results that can't be taken now are neither lost nor called unusable.
+#[test]
+fn results_that_cannot_be_kept_yet() {
+    for what in ["results", "a part", "plan", "words", "place"] {
+        let model = finished_alone(&format!("held {what}"));
+        let source = model.copies()[0].join("M.p07.hdf");
+        let place = model.folder("p07").join("M.p07.hdf");
+        let held = match what {
+            "results" => Some(alone(&source)),
+            "a part" => {
+                // It can be opened, but not read.
+                let file = fs::File::open(&source).unwrap();
+                file.lock().unwrap();
+                Some(file)
+            }
+            "plan" => Some(alone(&source.with_file_name("M.p07"))),
+            "words" => Some(alone(&model.note().with_file_name("said"))),
+            _ => {
+                fs::create_dir(&place).unwrap();
+                None
+            }
+        };
+        let (job, runs) = model.open();
+        assert!(job.is_none());
+        assert!(runs[0].unresolved() && !runs[0].other_window, "{runs:?}");
+        let why = runs[0].why().unwrap();
+        assert!(
+            why.contains("HEC-RAS has finished") || what == "words",
+            "{why}"
+        );
+        // Nor does a person's word cost them.
+        let settled = runs[0].clone().settle(&model.notes());
+        assert!(!settled.unresolved() && source.exists());
+        drop(held);
+        let _ = fs::remove_dir(&place);
+        model.assert_results(&model.open().1, "p07", "plan 07\n");
+        model.assert_clean(what);
+    }
+}
+
+/// The same in an ordinary run: another program has them for a moment, or for longer.
+#[test]
+fn results_in_use_when_hec_ras_is_done() {
+    for brief in [true, false] {
+        let model = Model::new(&format!("in use {brief}"));
+        model.go();
+        let mut window = model.window("compute 07", "ended");
+        let source = model.copies()[0].join("M.p07.hdf");
+        let held = alone(&source);
+        fs::write(model.0.join("release"), "").unwrap();
+        if brief {
+            std::thread::sleep(Duration::from_millis(800));
+        } else {
+            window.wait().unwrap();
+            assert!(source.exists());
+            assert_eq!(model.records(), ["p07 running"]);
+        }
+        drop(held);
+        window.wait().unwrap();
+        if !brief {
+            model.open();
+        }
+        assert_eq!(model.records(), ["p07 written"], "{brief}");
+        model.assert_clean("in use");
+        model.assert_results(&model.open().1, "p07", "plan 07\n");
+    }
+}
+
+/// The same in the window that gave the order: HEC-RAS doesn't begin with the plan after it.
+#[test]
+fn results_that_cannot_be_kept_yet_in_the_same_window() {
+    let model = Model::new("held here");
+    let work = Work::start(model.order("compute 07 04"), || ());
+    wait("HEC-RAS", || model.0.join("hec-ras.pid").exists());
+    let place = model.folder("p07").join("M.p07.hdf");
+    fs::create_dir(&place).unwrap();
+    model.go();
+    let (end, news) = ended(work);
+    assert_eq!(end, Ok(()));
+    let told = |plan: &str| {
+        let of = |s: &&Said| matches!(s, Said::Ended(p, _) if p == plan);
+        news.iter().find(of).cloned()
+    };
+    assert_eq!(told("p07"), None);
+    let Some(Said::Ended(_, Some(why))) = told("p04") else {
+        panic!("{news:?}")
+    };
+    assert!(why.contains("did not begin"), "{why}");
+    fs::remove_dir(&place).unwrap();
+    let (job, runs) = model.open();
+    assert!(job.is_none() && runs.len() == 1, "{runs:?}");
+    model.assert_results(&runs, "p07", "plan 07\n");
+    model.assert_clean("held here");
+}
+
+/// What has the name of the results doesn't count unless it is the results.
+#[test]
+fn half_of_the_results_are_there() {
+    for n in 0..3 {
+        let model = finished_alone("torn");
+        let whole = fs::read(model.copies()[0].join("M.p07.hdf")).unwrap();
+        let kept = model.folder("p07").join("M.p07.hdf");
+        let there = match n {
+            0 => b"HALF".to_vec(),
+            1 => whole[..whole.len() - 1].to_vec(),
+            _ => crate::made_up::hdf("04", "ok"),
+        };
+        fs::write(&kept, there).unwrap();
+        fs::write(kept.with_file_name("M.b07"), "HALF").unwrap();
+        model.assert_results(&model.open().1, "p07", "plan 07\n");
+        assert!(fs::read(&kept).unwrap() == whole, "{n}");
+        let boundary = fs::read_to_string(kept.with_file_name("M.b07")).unwrap();
+        assert_eq!(boundary, crate::made_up::boundary("07"));
+        model.assert_clean("torn");
+    }
+    // A preparation that is no good would not even be in the list.
+    let model = Model::new("torn preparation");
+    model.go();
+    model.ended_at("prepare 07", "ended");
+    wait("the script", || !runs_on(&model.script()));
+    let source = model.copies()[0].join("M.p07.tmp.hdf");
+    let whole = fs::read(&source).unwrap();
+    let kept = model.folder("p07").join("M.p07.tmp.hdf");
+    fs::write(&kept, b"\x89HDF\r\n\x1a\n\0\0\0\0").unwrap();
+    let listed = || Project::open(&model.project()).unwrap().hec_ras_runs;
+    assert_eq!(listed()[0].status(), Status::Unknown);
+    // As long as it says, and without the files that belong to it.
+    fs::write(&kept, &whole).unwrap();
+    assert_eq!(listed()[0].status(), Status::Unknown);
+    fs::write(&kept, &whole[..12]).unwrap();
+    assert!(model.open().1.is_empty());
+    assert!(fs::read(&kept).unwrap() == whole);
+    for file in ["M.b07", "M.x02"] {
+        assert!(kept.with_file_name(file).exists());
+    }
+    model.assert_clean("torn preparation");
+    // Nor does a record make it more.
+    let model = Model::new("torn alone");
+    model.ended_at("compute 07", "recorded");
+    fs::write(model.folder("p07").join("M.p07.hdf"), "HALF").unwrap();
+    let runs = Project::open(&model.project()).unwrap().hec_ras_runs;
+    assert_eq!(runs[0].status(), Status::Unknown);
+}
+
+/// The script doesn't wait for ever for a window. The next plan was not begun then.
+#[test]
+fn nobody_came_between_two_plans() {
+    let model = Model::new("nobody");
+    fs::write(model.0.join("nobody"), "").unwrap();
+    model.go();
+    model.ended_at("compute 07 04", "ended");
+    wait("the script", || !runs_on(&model.script()));
+    let (job, runs) = model.open();
+    assert!(job.is_none() && runs.len() == 2);
+    model.assert_results(&runs, "p07", "plan 07\n");
+    assert_eq!(runs[1].status(), Status::Failed);
+    assert!(runs[1].why().unwrap().contains("did not begin"), "{runs:?}");
+    model.assert_clean("nobody");
+}
+
+/// The script never hears that it can go on.
+#[test]
+fn the_go_ahead_cannot_be_written() {
+    let model = Model::new("go-ahead");
+    let work = Work::start(model.order("compute 07 04"), || ());
+    wait("HEC-RAS", || model.0.join("hec-ras.pid").exists());
+    let mut c = quiet(Path::new("icacls"));
+    c.arg(model.note().parent().unwrap());
+    // Nobody can make new files there.
+    c.args(["/deny", "*S-1-1-0:(WD)"]).stdout(Stdio::null());
+    assert!(c.status().unwrap().success());
+    model.go();
+    let (end, news) = ended(work);
+    assert_eq!(end, Ok(()));
+    assert!(news.contains(&Said::Ended("p07".into(), None)), "{news:?}");
+    let Some(Said::Ended(plan, Some(why))) = news.last() else {
+        panic!("{news:?}")
+    };
+    assert_eq!(plan, "p04");
+    assert!(
+        why.contains("did not begin") && why.contains("settings"),
+        "{why}"
+    );
+    let (_, runs) = model.open();
+    model.assert_results(&runs, "p07", "plan 07\n");
+    model.assert_clean("go-ahead");
+}
+
+/// A plan's error is that plan's. Those after it were not begun, and say so.
+#[test]
+fn an_error_stays_with_its_plan() {
+    let model = Model::new("error");
+    let (end, news) = ended(Work::start(model.order("compute 09 04"), || ()));
+    assert_eq!(end, Ok(()));
+    let why = |news: &[Said], plan: &str| {
+        let of = |s: &Said| match s {
+            Said::Ended(p, why) if p == plan => Some(why.clone().unwrap_or_default()),
+            _ => None,
+        };
+        news.iter()
+            .find_map(of)
+            .unwrap_or_else(|| panic!("{news:?}"))
+    };
+    assert!(why(&news, "p09").contains("out of memory"), "{news:?}");
+    let next = why(&news, "p04");
+    assert!(
+        next.contains("did not begin") && !next.contains("memory"),
+        "{next}"
+    );
+    model.assert_clean("error");
+    // The same in a window that took it over from another one.
+    let model = Model::new("error taken over");
+    model.ended_at("rust 07 04", "identified");
+    let job = model.open().0.unwrap();
+    model.go();
+    let (end, news) = ended(Work::resume(job, || ()));
+    assert_eq!(end, Ok(()));
+    let first = Said::Doing("Trying the Rust pre-compute program".into());
+    assert_eq!(news.first(), Some(&first));
+    assert_eq!(why(&news, "p07"), "");
+    assert!(why(&news, "p04").contains("did not begin"), "{news:?}");
+    model.assert_clean("error taken over");
+}
+
+/// A person's word is written down as such, also for a job of this computer.
+#[test]
+fn a_person_settles_a_job_of_this_computer() {
+    let model = Model::new("person here");
+    model.ended_at("compute 07", "working");
+    end(&model.script());
+    let run = Project::open(&model.project())
+        .unwrap()
+        .hec_ras_runs
+        .remove(0);
+    let settled = run.settle(&model.notes());
+    assert!(settled.why().unwrap().starts_with("You confirmed"));
+    let record = read(&model.folder("p07").join("run.json"));
+    assert!(record["settled_by_person_unix"].is_u64());
 }

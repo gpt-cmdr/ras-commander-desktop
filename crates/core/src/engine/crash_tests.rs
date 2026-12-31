@@ -549,7 +549,7 @@ fn reader_never_sees_part_of_a_record() {
         start.wait();
         for i in 0..24 {
             r.message = Some("x".repeat(5000 + i));
-            save(&r.folder, &r).unwrap();
+            save(&r.folder, 2, &r).unwrap();
         }
     });
 }

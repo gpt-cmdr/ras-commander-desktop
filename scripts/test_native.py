@@ -1,6 +1,7 @@
 """The part of native.py that looks after HEC-RAS, with made-up processes and a made-up clock."""
 
 import contextlib
+import functools
 import importlib.util
 import io
 import json
@@ -495,33 +496,62 @@ class Working(unittest.TestCase):
 
         self.assertIsNone(self.ended("compute", computes)["error"])
 
-    def test_the_next_plan_waits_until_the_results_are_taken(self):
+    def two_plans(self, meanwhile):
+        """What was told when the script did plans 02 and 03, and how often it slept between them.
+        `meanwhile` does something in each sleep with the folder of the script and that of the model."""
         ras = types.ModuleType("ras_commander")
         ras.RasPrj = object
         ras.init_ras_project = lambda *_, **__: None
         ras.RasPreprocess = None
         native = script([])
-        ras.RasCmdr = types.SimpleNamespace(
-            compute_plan=lambda plan, **_: native.told.append(plan) or True
-        )
+        ras.RasCmdr = types.SimpleNamespace(compute_plan=lambda plan, **_: True)
+        sleeps = []
         with tempfile.TemporaryDirectory() as folder:
-            native.__file__ = str(Path(folder) / "run.py")
-            sleeps = []
+            here, model = Path(folder) / "note", Path(folder) / "model"
+            here.mkdir()
+            model.mkdir()
+            native.__file__ = str(here / "run.py")
+            Path(native.__file__).touch()
 
             def sleep(_):
-                sleeps.append(list(native.told))
-                if len(sleeps) == 3:
-                    (Path(folder) / "02.taken").touch()
+                sleeps.append(1)
+                self.assertLess(len(sleeps), 99_999)
+                meanwhile(len(sleeps), here, model)
 
             native.time = types.SimpleNamespace(sleep=sleep, strftime=time.strftime)
+            wait = functools.partial(native.wait_until_taken, str(model))
             with mock.patch.dict(sys.modules, {"ras_commander": ras}):
-                native.work(
-                    str(Path(folder) / "M.prj"), "", "compute", ["02", "03"], native.wait_until_taken
-                )
+                native.work(str(Path(folder) / "copy/M.prj"), "", "compute", ["02", "03"], wait)
+        started = [t["started"] for t in native.told if "started" in t]
+        return started, len(sleeps)
+
+    def test_the_next_plan_waits_until_the_results_are_taken(self):
+        def taken(sleeps, here, _):
+            if sleeps == 3:
+                (here / "02.taken").touch()
+
         # Nobody has to be there after the last one.
-        self.assertEqual(len(sleeps), 3)
-        self.assertEqual([t for t in sleeps[-1] if t in ("02", "03")], ["02"])
-        self.assertEqual([t for t in native.told if t in ("02", "03")], ["02", "03"])
+        self.assertEqual(self.two_plans(taken), (["02", "03"], 3))
+
+    def test_it_does_not_wait_for_ever_for_a_window(self):
+        def nothing(*_):
+            pass
+
+        def no_note(sleeps, here, _):
+            if sleeps == 3:
+                (here / "run.py").unlink()
+
+        def no_model(sleeps, _, model):
+            if sleeps == 3:
+                model.rmdir()
+
+        for meanwhile, wanted in [(nothing, 18_000), (no_note, 3), (no_model, 3)]:
+            looks = []
+            with self.assertRaises(SystemExit, msg=meanwhile.__name__) as end:
+                self.two_plans(lambda n, *folders: looks.append(n) or meanwhile(n, *folders))
+            # Which is no failure.
+            self.assertIsNone(end.exception.code)
+            self.assertEqual(len(looks), wanted, meanwhile.__name__)
 
 
 @unittest.skipUnless(sys.platform == "win32", "HEC-RAS runs on Windows")

@@ -5,18 +5,18 @@
 //! The script reports through files in the folder of the note, so it needs no window: it writes what it
 //! says into `said`, and `04.taken` tells it that the results of plan 04 are out of its way.
 
-use super::extras::Extras;
+use super::extras::{Extras, patient};
 use super::runs::{NativeRun, now_ms, record};
 use super::{
-    HecRas, Order, SCRIPT, STOPPED, Said, Task, copy_project, declined, keep, made_dir, new_name,
-    plan_number, quiet, with_messages,
+    DEEP, HecRas, NotKept, Order, SCRIPT, STOPPED, Said, Task, copy_project, declined, keep,
+    made_dir, new_name, outside, plan_number, quiet, with_messages,
 };
-use crate::attempt::{self, Control, EndState, Identity, inside, lock};
+use crate::attempt::{self, Control, EndState, Identity, inside, lock, way};
 use crate::engine::Status;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs::{self, File};
-use std::io::Read as _;
+use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
@@ -26,6 +26,9 @@ use std::time::Duration;
 const MARK: &str = "RAS-GUI ";
 const NOTE: &str = "job.json";
 const NOT_BEGUN: &str = "HEC-RAS did not begin with this plan. Start it again if you need it";
+/// Behind the name of a folder that is being removed.
+const REMOVING: &str = "-being-removed";
+const RUST: &str = "Trying the Rust pre-compute program";
 const STILL: &str = "HEC-RAS is still working on this plan. This window will look after it as soon as \
                      its own work with HEC-RAS is done.";
 /// For a program that was just stopped and holds a file for a moment.
@@ -36,11 +39,13 @@ pub struct Job {
     computer: String,
     /// Its real place.
     project: PathBuf,
-    task: Task,
+    pub(super) task: Task,
     /// The version.
     hec_ras: String,
     /// The plans that have not ended yet. HEC-RAS works on the first.
     left: Vec<Attempt>,
+    /// Why what HEC-RAS made for the first can't be kept yet. It stays in the copy until it can.
+    waits: Option<String>,
     /// Records that could not be saved, and why.
     unsaved: Vec<(PathBuf, NativeRun, String)>,
     /// What was made beside the project and has to go.
@@ -57,6 +62,12 @@ pub struct Job {
     /// Whether another window began it.
     #[serde(skip)]
     taken_over: bool,
+    /// Whether the script is done with a plan and has not begun with the next.
+    #[serde(skip)]
+    between: bool,
+    /// Why the script can't begin with the next.
+    #[serde(skip)]
+    stuck: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -64,6 +75,12 @@ struct Attempt {
     plan: PathBuf,
     /// Where its record is, and later its results.
     folder: PathBuf,
+}
+
+impl Attempt {
+    fn number(&self) -> String {
+        plan_number(&self.plan)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -95,6 +112,7 @@ impl Job {
                 Err(_) => String::new(),
             },
             left: Vec::new(),
+            waits: None,
             unsaved: Vec::new(),
             copies: Vec::new(),
             process: None,
@@ -102,6 +120,8 @@ impl Job {
             owner: Some(lock(&place).map_err(|_| attempt::NO_LOCK)?),
             place,
             taken_over: false,
+            between: false,
+            stuck: None,
         };
         match job.note(order) {
             Ok(()) => Ok(job),
@@ -126,8 +146,14 @@ impl Job {
         fs::create_dir(&self.place).map_err(attempt::not_noted)?;
         self.save()?;
         self.pause("noted");
-        for a in &self.left {
-            fs::create_dir(&a.folder).map_err(|e| failed(&a.folder, e))?;
+        for n in 0..self.left.len() {
+            let a = &self.left[n];
+            if let Err(e) = fs::create_dir(&a.folder) {
+                let why = failed(&a.folder, e);
+                // Another window can have made it since. It isn't of this job.
+                self.left.truncate(n);
+                return Err(why);
+            }
             self.write(a, |_| ()).1?;
         }
         self.pause("recorded");
@@ -146,12 +172,8 @@ impl Job {
         name.to_str().unwrap_or_default()
     }
 
-    pub(super) fn task(&self) -> Task {
-        self.task
-    }
-
     pub(super) fn left(&self) -> Vec<String> {
-        self.left.iter().map(|a| plan_number(&a.plan)).collect()
+        self.left.iter().map(Attempt::number).collect()
     }
 
     /// When HEC-RAS began with the plan it is at.
@@ -160,12 +182,24 @@ impl Job {
         run.map_or_else(now_ms, |r| r.started_ms)
     }
 
+    /// Whether a folder is the one of a plan that has not ended.
+    fn has(&self, folder: &Path) -> bool {
+        let same = |a: &Attempt| same_place(&a.folder, folder);
+        self.left.iter().any(same)
+    }
+
     fn at(&self, plan: &str) -> Option<usize> {
-        self.left.iter().position(|a| plan_number(&a.plan) == plan)
+        self.left.iter().position(|a| a.number() == plan)
     }
 
     fn save(&self) -> Result<(), String> {
         attempt::replace(&self.place.join(NOTE), self).map_err(attempt::not_noted)
+    }
+
+    /// What a program wrote into a file of this note.
+    fn text(&self, name: &str) -> String {
+        let bytes = fs::read(self.place.join(name)).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 
     /// Changes the record of an attempt, and says whether that was saved.
@@ -175,18 +209,21 @@ impl Job {
         how: impl FnOnce(&mut NativeRun),
     ) -> (NativeRun, Result<(), String>) {
         let mut run = record(&a.folder).unwrap_or_else(|| {
-            let attempt = format!("{}-{}", self.number(), plan_number(&a.plan));
+            let attempt = format!("{}-{}", self.number(), a.number());
             NativeRun::starting(&a.plan, &self.hec_ras, self.task, &attempt, &self.computer)
         });
         how(&mut run);
-        let saved = attempt::save(&a.folder, &run);
+        let saved = attempt::save(&a.folder, DEEP, &run);
         (run, saved)
     }
 
     /// Writes down how a plan ended, and when.
     fn end(&mut self, at: usize, status: Status, why: Option<&str>, ms: Option<u64>) {
         let a = self.left.remove(at);
-        let (run, saved) = self.write(&a, |r| r.end(status, why, ms));
+        let (run, saved) = self.write(&a, |r| match why {
+            Some(attempt::SETTLED) => r.settled(),
+            _ => r.end(status, why, ms),
+        });
         self.pause("written");
         if let Err(e) = saved
             && a.folder.is_dir()
@@ -215,7 +252,7 @@ impl Job {
             && let Some(exe) = &order.precompute
         {
             for plan in &order.plans {
-                say(Said::Doing("Trying the Rust pre-compute program".into()));
+                say(Said::Doing(RUST.into()));
                 let n = plan_number(plan);
                 // It does not write into the project's folder.
                 let out =
@@ -229,7 +266,7 @@ impl Job {
                         let end = self.follow(Some(child), control, say);
                         let end = end.unwrap_or(EndState::Gone);
                         if matches!(end, EndState::Exited(_, true)) {
-                            return self.over(end, false);
+                            return self.over(end, false, say);
                         }
                         self.precomputed(&n, &end)
                     }
@@ -265,6 +302,7 @@ impl Job {
         let mut command = quiet(python);
         // In its own folder, so no file of the project can stand in for a Python module.
         command.current_dir(&self.place).arg(&run_py);
+        command.arg(self.project.parent().unwrap_or(&self.project));
         let project = copy.join(order.project.file_name().unwrap_or_default());
         command.arg(std::path::absolute(&project).unwrap_or(project));
         command.arg(&release.exe);
@@ -278,17 +316,20 @@ impl Job {
             .launch(command, &run_py, None)
             .map_err(|e| format!("could not start {}: {e}", python.display()))?;
         let end = self.follow(Some(child), control, say);
-        self.over(end.unwrap_or(EndState::Gone), false)
+        self.over(end.unwrap_or(EndState::Gone), false, say)
     }
 
     /// Looks after what another window started, until it ends.
     pub(super) fn go_on(mut self, control: &Control, say: &dyn Fn(Said)) -> Result<(), String> {
+        if self.process.as_ref().is_some_and(|p| p.rust.is_some()) {
+            say(Said::Doing(RUST.into()));
+        }
         let Some(end) = self.follow(None, control, say) else {
             return Err(attempt::LOST.into());
         };
-        let result = self.over(end, false);
+        let result = self.over(end, false, say);
         // Whoever stops it knows that the plans after this one don't come.
-        self.taken_over &= !result.as_ref().is_err_and(|e| e == STOPPED);
+        self.taken_over &= result.is_ok();
         self.close(PATIENT);
         result
     }
@@ -299,7 +340,11 @@ impl Job {
         let dir = beside.join(name);
         self.copies.push(dir.clone());
         self.save()?;
-        fs::create_dir(&dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+        fs::create_dir(&dir).map_err(|e| {
+            // Then it isn't of this job.
+            self.copies.pop();
+            format!("could not create {}: {e}", dir.display())
+        })?;
         Ok(dir)
     }
 
@@ -339,7 +384,7 @@ impl Job {
             return;
         };
         let _ = self.save();
-        let of = |a: &&Attempt| rust.as_ref().is_none_or(|n| plan_number(&a.plan) == *n);
+        let of = |a: &&Attempt| rust.as_ref().is_none_or(|n| a.number() == *n);
         for a in self.left.iter().filter(of) {
             let _ = self.write(a, |r| r.process(id));
         }
@@ -349,44 +394,46 @@ impl Job {
     /// it. Nothing when it can neither be stopped nor watched.
     fn follow(
         &mut self,
-        child: Option<Child>,
+        mut child: Option<Child>,
         control: &Control,
         say: &dyn Fn(Said),
     ) -> Option<EndState> {
         let found = self.process.as_ref().and_then(|p| p.identity.clone());
-        let mut said = Words::new(&self.place);
+        let mut said = Words::new(&self.place).ok()?;
         std::thread::scope(|scope| {
-            let mut end: Box<dyn FnMut() -> Option<Result<EndState, ()>>> = match (child, found) {
-                (Some(mut child), _) => Box::new(move || {
-                    if control.stop.load(Ordering::Relaxed) {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Some(Ok(EndState::Exited(1, true)));
-                    }
-                    let status = child.try_wait().transpose()?;
-                    let code = status.ok().and_then(|s| s.code());
-                    Some(Ok(EndState::Exited(code.unwrap_or(-1), false)))
-                }),
-                (None, Some(id)) => {
-                    let watch = scope.spawn(move || attempt::watch(&id, Some(control)));
-                    let mut watch = Some(watch);
-                    Box::new(move || {
-                        let watch = watch.take_if(|w| w.is_finished())?;
-                        Some(watch.join().unwrap_or(Err(())))
-                    })
+            let mut watch = match &child {
+                Some(_) => None,
+                None => {
+                    let id = found?;
+                    Some(scope.spawn(move || attempt::watch(&id, Some(control))))
                 }
-                (None, None) => return None,
             };
             loop {
                 // Asked first, so that nothing said before the end is missed.
-                let end = end();
+                let end = match &mut child {
+                    Some(child) if control.stop.load(Ordering::Relaxed) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        Some(Ok(EndState::Exited(1, true)))
+                    }
+                    Some(child) => child.try_wait().transpose().map(|status| {
+                        let code = status.ok().and_then(|s| s.code());
+                        Ok(EndState::Exited(code.unwrap_or(-1), false))
+                    }),
+                    None => watch
+                        .take_if(|w| w.is_finished())
+                        .map(|w| w.join().unwrap_or(Err(()))),
+                };
                 for line in said.lines() {
                     self.hear(&line, &mut said.now, say);
                 }
-                match end {
-                    Some(end) => return end.ok(),
-                    None => std::thread::sleep(Duration::from_millis(100)),
+                if let Some(end) = end {
+                    return end.ok();
                 }
+                if self.waits.is_some() || self.stuck.is_some() {
+                    control.stop.store(true, Ordering::Relaxed);
+                }
+                std::thread::sleep(Duration::from_millis(100));
             }
         })
     }
@@ -401,6 +448,7 @@ impl Job {
         if let Some(n) = said["started"].as_str()
             && let Some(at) = self.at(&format!("p{n}"))
         {
+            self.between = false;
             let doing = match self.task {
                 Task::Prepare => "preparing",
                 Task::Compute => "computing",
@@ -428,11 +476,20 @@ impl Job {
         }
         if let Some(n) = said["ended"].as_str() {
             self.pause("ended");
+            self.between = true;
             if let Some(at) = self.at(&format!("p{n}")) {
                 self.take(at, &said, ms, say);
             }
             // The script waits for this with the next plan, which can write into the same files.
-            let _ = File::create(self.place.join(format!("{n}.taken")));
+            if self.waits.is_none()
+                && let Err(e) = File::create(self.place.join(format!("{n}.taken")))
+            {
+                let why = attempt::reason(e);
+                self.stuck = Some(format!(
+                    "HEC-RAS did not begin with this plan, because this program could not write into \
+                     your settings. {why}"
+                ));
+            }
             self.pause("taken");
         }
     }
@@ -446,11 +503,23 @@ impl Job {
         let shown = self.extras.messages.iter();
         let shown: String = shown.map(|m| format!("\nIt showed: {m}")).collect();
         let copy = self.extras.copy.clone();
+        self.waits = None;
         let kept = match said["error"].as_str() {
             Some(e) => Err(with_messages(&format!("{e}{shown}"), &copy, &plan)),
             None => {
                 let extras = Some((&mut self.extras, self.left.len() == 1));
-                keep(&copy, &plan, &folder, self.task, extras).map_err(|e| e + &shown)
+                match keep(&copy, &plan, &folder, self.task, extras) {
+                    Err(NotKept::NotYet(why)) => {
+                        self.waits = Some(format!(
+                            "HEC-RAS has finished this plan, but what it made could not be kept yet. \
+                             {why} It is still in {}. Reload the project to try again.",
+                            outside::shown(&copy)
+                        ));
+                        return;
+                    }
+                    Err(NotKept::Useless(e)) => Err(e + &shown),
+                    Ok(more) => Ok(more),
+                }
             }
         };
         match &kept {
@@ -465,8 +534,7 @@ impl Job {
 
     /// Why the Rust pre-compute program doesn't take the plan, if it said so.
     fn declined(&self) -> Option<String> {
-        let report = fs::read(self.place.join("said")).unwrap_or_default();
-        declined(&String::from_utf8_lossy(&report))
+        declined(&self.text("said"))
     }
 
     /// Keeps what the Rust pre-compute program made for a plan, or says why there is nothing.
@@ -475,43 +543,71 @@ impl Job {
         if let EndState::Exited(code, _) = end
             && *code != 0
         {
-            let log = fs::read(self.place.join("log")).unwrap_or_default();
-            let log = String::from_utf8_lossy(&log);
-            let why = self.declined().or(log.lines().next().map(str::to_owned));
+            let why = self.declined();
+            let why = why.or(self.text("log").lines().next().map(str::to_owned));
             return Some(why.unwrap_or_else(|| format!("exit code {code}")));
         }
         let a = &self.left[at];
-        if let Err(why) = keep(out, &a.plan, &a.folder, Task::Prepare, None) {
+        // The copy that `out` is in can have become a link as well.
+        if let Err(e) = inside(out.parent()?) {
+            return Some(e.to_string());
+        }
+        if let Err(NotKept::Useless(why) | NotKept::NotYet(why)) =
+            keep(out, &a.plan, &a.folder, Task::Prepare, None)
+        {
             return Some(why);
         }
         self.end(at, Status::Written, None, Some(now_ms()));
         None
     }
 
-    /// Settles the plan it was at, once nothing goes on any more. `settled` when only a person says so.
-    fn over(&mut self, end: EndState, settled: bool) -> Result<(), String> {
+    /// Settles the plan it was at, once nothing goes on any more, and says of those after it that they
+    /// were not begun. `settled` when only a person says that it is over.
+    fn over(&mut self, end: EndState, settled: bool, say: &dyn Fn(Said)) -> Result<(), String> {
         let rust = self.process.as_ref().and_then(|p| p.rust.clone());
-        let mut why = None;
-        let at = match &rust {
-            Some(n) => {
-                let Some(at) = self.at(n) else { return Ok(()) };
-                why = self.precomputed(n, &end);
-                if why.is_none() {
-                    return Ok(());
-                }
-                at
-            }
+        let ended_here = self.waits.is_some() || self.stuck.is_some();
+        let at = match (&rust, &end) {
+            (Some(n), _) => self.at(n),
             // What was never started is left to `close`.
-            None if self.left.is_empty() || self.process.is_none() => return Ok(()),
-            None => 0,
+            _ if self.left.is_empty() || self.process.is_none() || ended_here => None,
+            (_, EndState::Exited(0, false) | EndState::Gone) if self.between => None,
+            _ => Some(0),
         };
-        let log = fs::read(self.place.join("log")).unwrap_or_default();
-        let log = String::from_utf8_lossy(&log);
+        if matches!(end, EndState::Exited(_, true)) && !ended_here {
+            if let Some(at) = at {
+                self.end(at, Status::Cancelled, Some(STOPPED), Some(now_ms()));
+            }
+            return Err(STOPPED.into());
+        }
+        if let Some(at) = at {
+            let plan = self.left[at].number();
+            match rust.map(|n| self.precomputed(&n, &end)) {
+                Some(None) => say(Said::Ended(plan, None)),
+                declined => {
+                    let (status, why) = self.how(end, declined.flatten(), settled);
+                    let ms = (status != Status::Unknown).then(now_ms);
+                    self.end(at, status, Some(&why), ms);
+                    // The list of runs says the rest.
+                    if status == Status::Failed {
+                        say(Said::Ended(plan, Some(why)));
+                    }
+                }
+            }
+        }
+        for a in self.left.iter().skip(self.waits.is_some().into()) {
+            say(Said::Ended(a.number(), Some(self.not_begun())));
+        }
+        Ok(())
+    }
+
+    /// How a plan ended that has no results, and why. `declined` is what `precomputed` says.
+    fn how(&self, end: EndState, declined: Option<String>, settled: bool) -> (Status, String) {
+        let log = self.text("log");
         // RAS Commander logs there too.
         let error = |l: &&str| !l.trim().is_empty() && !l.contains(" - INFO - ");
-        let last = log.lines().rev().find(error).filter(|_| rust.is_none());
-        let (status, why) = match (end, why) {
-            (EndState::Exited(_, true), _) => (Status::Cancelled, STOPPED.to_owned()),
+        let last = log.lines().rev().find(error);
+        let last = last.filter(|_| declined.is_none());
+        match (end, declined) {
             (EndState::Exited(..), Some(why)) => (Status::Failed, needs_hec_ras(NOT_BEGUN, &why)),
             (_, Some(_)) if let Some(why) = self.declined() => {
                 (Status::Failed, needs_hec_ras(NOT_BEGUN, &why))
@@ -528,46 +624,41 @@ impl Job {
                     attempt::UNKNOWN.to_owned() + &last.unwrap_or_default(),
                 )
             }
-        };
-        let ms = (status != Status::Unknown).then(now_ms);
-        self.end(at, status, Some(&why), ms);
-        match status {
-            Status::Unknown => Ok(()),
-            _ => Err(why),
         }
+    }
+
+    fn not_begun(&self) -> String {
+        let why = self.stuck.clone();
+        why.unwrap_or_else(|| format!("{NOT_BEGUN}."))
     }
 
     /// Clears up when nothing goes on any more. What can't be done now is done when the project is
     /// opened again.
     pub(super) fn close(mut self, tries: u32) {
-        while let Some(a) = self.left.first() {
+        let first = self.waits.is_some().into();
+        while let Some(a) = self.left.get(first) {
             // Nobody was told about these, unlike in the window that gave the order.
             if self.taken_over {
-                self.end(0, Status::Failed, Some(&format!("{NOT_BEGUN}.")), None);
+                self.end(first, Status::Failed, Some(&self.not_begun()), None);
                 continue;
             }
-            if inside(&a.folder).is_ok() {
+            if way(&a.folder, DEEP).is_ok() {
                 let _ = fs::remove_dir_all(&a.folder);
             }
-            self.left.remove(0);
+            self.left.remove(first);
         }
         self.unsaved
-            .retain(|(folder, run, _)| attempt::save(folder, run).is_err());
+            .retain(|(folder, run, _)| attempt::save(folder, DEEP, run).is_err());
         let _ = self.save();
         self.pause("clearing");
-        self.copies.retain(|c| !cleared(c, tries));
+        if self.waits.is_none() {
+            self.copies.retain(|c| !cleared(c, tries));
+        }
         self.pause("cleared");
         if self.unsaved.is_empty() && self.copies.is_empty() {
-            self.forget(tries);
+            forget(&self.place, self.owner.take(), tries);
         } else {
             let _ = self.save();
-        }
-    }
-
-    fn forget(&mut self, tries: u32) {
-        if cleared(&self.place, tries) {
-            self.owner = None;
-            let _ = fs::remove_file(self.place.with_extension("lock"));
         }
     }
 
@@ -600,46 +691,52 @@ impl Job {
             process.identity = attempt::find(&list, &[path], None).ok()?;
         }
         match &process.identity {
-            Some(id) => Some(matches!(attempt::watch(id, None), Ok(EndState::Live))),
+            Some(id) => {
+                let end = attempt::watch(id, None).ok()?;
+                Some(matches!(end, EndState::Live))
+            }
             None => Some(false),
         }
     }
 
     /// Brings a job to its end that no longer goes on.
     fn conclude(mut self, settled: bool) {
-        let mut said = Words::new(&self.place);
-        for line in said.lines() {
-            self.hear(&line, &mut said.now, &|_| ());
+        match Words::new(&self.place) {
+            Ok(mut said) => {
+                for line in said.lines() {
+                    self.hear(&line, &mut said.now, &|_| ());
+                }
+            }
+            // It was never started.
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            // Another program has it open. It can speak of results.
+            Err(_) => return,
         }
-        // The folder can't be removed while it is open.
-        drop(said);
-        let _ = self.over(EndState::Gone, settled);
+        let _ = self.over(EndState::Gone, settled, &|_| ());
         self.close(1);
     }
 }
 
 /// What the script says, line by line.
 struct Words {
-    file: Option<File>,
+    file: File,
     rest: Vec<u8>,
     /// What HEC-RAS is doing, in words.
     now: String,
 }
 
 impl Words {
-    fn new(place: &Path) -> Self {
-        Self {
-            file: File::open(place.join("said")).ok(),
+    fn new(place: &Path) -> std::io::Result<Self> {
+        Ok(Self {
+            file: patient(|| File::open(place.join("said")))?,
             rest: Vec::new(),
             now: String::new(),
-        }
+        })
     }
 
     /// The whole lines since the last time.
     fn lines(&mut self) -> Vec<String> {
-        if let Some(file) = &mut self.file {
-            let _ = file.read_to_end(&mut self.rest);
-        }
+        let _ = self.file.read_to_end(&mut self.rest);
         let whole = self.rest.iter().rposition(|b| *b == b'\n');
         let whole: Vec<u8> = self.rest.drain(..whole.map_or(0, |n| n + 1)).collect();
         let text = String::from_utf8_lossy(&whole);
@@ -658,7 +755,7 @@ fn needs_hec_ras(missing: &str, why: &str) -> String {
 /// from a program that still works there.
 fn cleared(dir: &Path, tries: u32) -> bool {
     let mut old = dir.as_os_str().to_owned();
-    old.push("-old");
+    old.push(REMOVING);
     let old = PathBuf::from(old);
     for n in 0..tries {
         if n > 0 {
@@ -668,7 +765,7 @@ fn cleared(dir: &Path, tries: u32) -> bool {
         if !dir.parent().is_some_and(Path::is_dir) {
             return false;
         }
-        if dir.exists() && inside(dir).is_ok() {
+        if inside(dir).is_ok() {
             let _ = fs::rename(dir, &old);
         }
         if old.exists() {
@@ -681,27 +778,33 @@ fn cleared(dir: &Path, tries: u32) -> bool {
     false
 }
 
+/// Removes the note of a job, which `owner` holds.
+fn forget(place: &Path, owner: Option<Arc<File>>, tries: u32) {
+    if cleared(place, tries) {
+        drop(owner);
+        let _ = fs::remove_file(place.with_extension("lock"));
+    }
+}
+
 /// Looks after the jobs of a project whose window is gone. Those that are over are brought to their end,
 /// before the project is read. One that still goes on is returned for [`super::Work::resume`].
 pub fn recover(project: &Path, notes: &Path) -> Option<Job> {
     let project = project.canonicalize().ok()?;
-    let host = attempt::host()?;
     let mut going = None;
-    for place in fs::read_dir(notes).ok()?.flatten().map(|e| e.path()) {
-        if !place.is_dir() {
-            continue;
-        }
-        if !place.join(NOTE).exists() {
+    for entry in fs::read_dir(notes).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let number = name.strip_suffix(REMOVING).unwrap_or(&name);
+        // Other things there are none of a job.
+        let place = attempt::note_path(number, notes).filter(|_| entry.path().is_dir());
+        let Some(place) = place else { continue };
+        if number != name || !place.join(NOTE).exists() {
             // The window was ended while it made or removed this folder.
-            if let Ok(owner) = lock(&place)
-                && cleared(&place, 1)
-            {
-                drop(owner);
-                let _ = fs::remove_file(place.with_extension("lock"));
+            if let Ok(owner) = lock(&place) {
+                forget(&place, Some(owner), 1);
             }
             continue;
         }
-        let ours = |j: &Job| j.project == project && j.computer.eq_ignore_ascii_case(&host);
+        let ours = |j: &Job| j.project == project && here(&j.computer);
         let Some(mut job) = Job::hold(&place, ours) else {
             continue;
         };
@@ -734,9 +837,12 @@ fn same_place(a: &Path, b: &Path) -> bool {
         .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
 }
 
+/// Whether this is the computer with that name.
+fn here(computer: &str) -> bool {
+    attempt::host().is_some_and(|h| h.eq_ignore_ascii_case(computer))
+}
+
 fn look_at(run: &mut NativeRun, notes: &Path) {
-    let host = attempt::host().unwrap_or_default();
-    let here = |computer: &str| computer.eq_ignore_ascii_case(&host);
     let told = |run: &mut NativeRun, why: &str| run.error = Some(why.into());
     run.other_window = false;
     if let Some(computer) = run.computer().filter(|c| !here(c)) {
@@ -757,7 +863,7 @@ fn look_at(run: &mut NativeRun, notes: &Path) {
         (run.folder, run.unsaved) = (folder, Some(why.clone()));
         return;
     }
-    if !job.left.iter().any(|a| same_place(&a.folder, &run.folder)) {
+    if !job.has(&run.folder) {
         run.extra.insert("ended".into(), json!(true));
         return told(run, attempt::OTHER_COPY);
     }
@@ -771,7 +877,7 @@ fn look_at(run: &mut NativeRun, notes: &Path) {
             run.other_window = true;
             told(run, STILL);
         }
-        Ok(_) => {}
+        Ok(_) => told(run, job.waits.as_deref().unwrap_or(attempt::UNCONFIRMED)),
     }
 }
 
@@ -793,10 +899,7 @@ impl NativeRun {
         if !run.unresolved() || run.other_window {
             return run;
         }
-        let ours = |j: &Job| {
-            attempt::host().is_some_and(|h| j.computer.eq_ignore_ascii_case(&h))
-                && j.left.iter().any(|a| same_place(&a.folder, &run.folder))
-        };
+        let ours = |j: &Job| here(&j.computer) && j.has(&run.folder);
         if let Some(job) = place(&run, notes).and_then(|p| Job::hold(&p, ours)) {
             job.conclude(true);
             if let Some(now) = run.again().filter(|r| !r.unresolved()) {
@@ -804,7 +907,7 @@ impl NativeRun {
             }
         }
         run.settled();
-        if let Err(e) = attempt::save(&run.folder, &run) {
+        if let Err(e) = attempt::save(&run.folder, DEEP, &run) {
             run.unsaved = Some(attempt::this_session_only(&e));
         }
         run

@@ -1,4 +1,5 @@
-"""Has HEC-RAS prepare or compute plans, through RAS Commander: run.py <prj> <Ras.exe> <task> <plan>...
+"""Has HEC-RAS prepare or compute plans, through RAS Commander:
+run.py <folder of the project> <prj of its copy> <Ras.exe> <task> <plan>...
 
 It goes on when the window that started it is ended by force. A later one reads what it said and tells it
 by files beside this one when to go on."""
@@ -16,6 +17,8 @@ import psutil
 # After so many looks without any progress, about one a second, the window says so. Some models take
 # hours, but they move.
 QUIET = 20 * 60
+# So many looks, five a second, for a window that takes the results of a plan: an hour.
+ALONE = 5 * 60 * 60
 NO_TEXT = "a message without a text"
 
 
@@ -389,7 +392,7 @@ def work(project, exe, task, plans, taken):
         own = "dialog_watchdog" in inspect.signature(function).parameters
         return {"dialog_watchdog": False} if own else {}
 
-    for plan in plans:
+    for n, plan in enumerate(plans, 1):
         say(started=plan, at=now())
         error = None
         with Watch(Path(project), plan) as watch:
@@ -428,16 +431,22 @@ def work(project, exe, task, plans, taken):
             about = "HEC-RAS found errors in the model's data and did not go on"
             error = f"{about if watch.stopped else error}:\n{wrong}"
         say(ended=plan, error=error, messages=watch.messages(), at=now())
-        if plan != plans[-1]:
+        if n < len(plans):
             taken(plan)
 
 
-def wait_until_taken(plan):
-    # Without a window this can take until somebody opens the project again.
-    while not Path(__file__).with_name(f"{plan}.taken").exists():
+def wait_until_taken(project, plan):
+    """Ends the script when no window comes. The next one finds the results in the copy, and the plans
+    after this one were not begun then."""
+    for _ in range(ALONE):
+        if Path(__file__).with_name(f"{plan}.taken").exists():
+            return
+        if not (Path(__file__).exists() and Path(project).exists()):
+            break
         time.sleep(0.2)
+    sys.exit()
 
 
 if __name__ == "__main__":
     hold_together()
-    work(*sys.argv[1:4], sys.argv[4:], wait_until_taken)
+    work(*sys.argv[2:5], sys.argv[5:], functools.partial(wait_until_taken, sys.argv[1]))

@@ -528,6 +528,9 @@ impl App {
         let about = self.description();
         let tools = self.make.tools.as_ref().and_then(Job::ready);
         let hec_ras = tools.map(|t| t.problem(Task::Compute));
+        // Those that keep a plan from being started come first.
+        let mut hec_ras_runs: Vec<_> = project.hec_ras_runs.iter().collect();
+        hec_ras_runs.sort_by_key(|r| !r.unresolved());
         json!({
             "project": project.title,
             "error": self.error(),
@@ -556,7 +559,7 @@ impl App {
                 "status": status(r.status), "message": r.message, "plan": r.plan,
                 "solver": r.solver(), "has_results": r.output.is_some(),
             })).collect::<Vec<_>>(),
-            "hec_ras_runs": project.hec_ras_runs.iter().take(20).map(|r| json!({
+            "hec_ras_runs": hec_ras_runs.iter().take(20).map(|r| json!({
                 "run": hec_ras_name(r), "status": status(r.status()), "plan": r.plan,
                 "task": r.task, "hec_ras": r.hec_ras,
                 "has_results": r.output.is_some(), "message": r.why(),

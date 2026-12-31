@@ -157,6 +157,37 @@ fn hec_ras_goes_on_in_a_new_window_and_its_results_are_kept() {
     std::fs::remove_dir_all(beside(&prj)).unwrap();
 }
 
+/// Something is in the way of finished results. The window names it and says where they are.
+#[test]
+fn results_that_cannot_be_kept_yet_wait_for_a_reload() {
+    let _window = one_window();
+    let (mut child, app, prj) = elsewhere("hec-ras-results-wait");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let mut h = look_at(app, &prj);
+    taken_over(&mut h);
+    let run = &h.state().project.as_ref().unwrap().hec_ras_runs[0];
+    let in_the_way = run.folder.join("M.p07.hdf");
+    std::fs::create_dir(&in_the_way).unwrap();
+    std::fs::write(beside(&prj).join("go"), "").unwrap();
+    wait(&mut h, "its end", |a| !a.make.working());
+    let run = &h.state().project.as_ref().unwrap().hec_ras_runs[0];
+    assert_eq!(run.status(), Status::Unknown);
+    let why = run.why().unwrap().to_owned();
+    assert!(why.contains("could not be kept yet") && why.contains("M.p07.hdf"));
+    assert!(h.query_all_by_label_contains(&why).count() > 0);
+    picture(&mut h, "HEC-RAS results that wait");
+    std::fs::remove_dir(&in_the_way).unwrap();
+    press(&mut h, "Reload");
+    wait(&mut h, "the results", |a| {
+        let runs = &a.project.as_ref().unwrap().hec_ras_runs;
+        runs.iter().any(|r| r.status() == Status::Written)
+    });
+    assert_finished(&h, &prj);
+    drop(h);
+    std::fs::remove_dir_all(beside(&prj)).unwrap();
+}
+
 #[test]
 fn hec_ras_in_another_window_is_taken_over_when_that_is_gone_and_can_be_stopped() {
     let _window = one_window();
@@ -260,6 +291,175 @@ fn only_a_person_can_say_that_an_unknown_run_of_hec_ras_is_over() {
     wait(&mut h, "both", |a| !a.make.working() && unresolved(a) == 0);
     let app = h.state();
     assert!(app.not_now(&[app.plan().unwrap()]).is_none());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Writes the record of a run of HEC-RAS that began now, or at another time.
+fn record(dir: &Path, plan: &str, more: serde_json::Value) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let ms = more["started_ms"]
+        .as_u64()
+        .unwrap_or(now.unwrap().as_millis() as u64);
+    let mut record = json!({
+        "schema": "ras-commander-desktop-hec-ras-run/v1", "plan": plan, "hec_ras": "6.6",
+        "started_ms": ms, "read_ms": ms, "attempt": format!("{}-{plan}", "a".repeat(32)),
+        "computer": "elsewhere"
+    });
+    let fields = more.as_object().unwrap().clone();
+    record.as_object_mut().unwrap().extend(fields);
+    let folder = dir.join(format!("fast-unsteady-runs/hec-ras/M.{plan}-{ms}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("run.json"), record.to_string()).unwrap();
+}
+
+#[test]
+fn a_run_of_hec_ras_without_results_is_not_hidden_by_older_results() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("hec-ras-hidden");
+    let prj = dir.join("M.prj");
+    let mut h = harness(app);
+    let ctx = egui::Context::default();
+    let compute = |h: &mut Harness<'static, App>| {
+        h.state_mut().select(3, &ctx);
+        h.state_mut().run_in_hec_ras(&[3], &ctx);
+        wait(h, "HEC-RAS", |a| !a.make.working());
+        h.run_steps(3);
+        assert_eq!(h.query_all_by_label("HEC-RAS results").count(), 1);
+    };
+    let reopen = |h: &mut Harness<'static, App>, plan: usize| {
+        open(h.state_mut(), &prj);
+        h.state_mut().select(plan, &ctx);
+        h.state_mut().below = None;
+        h.run_steps(4);
+    };
+    // In the list and on the plan's page.
+    let seen = |h: &Harness<'static, App>, word: &str| h.query_all_by_label_contains(word).count();
+    compute(&mut h);
+    let why = "The program ended while this was running. How it ended isn't known.";
+    let unknown = json!({"status": "unknown", "error": why, "ended": true});
+    record(&dir, "p04", unknown);
+    reopen(&mut h, 3);
+    assert_eq!((seen(&h, "Unknown"), seen(&h, why)), (2, 1));
+    assert_eq!(seen(&h, SETTLE), 0);
+    assert!(h.query_by_label("HEC-RAS results").is_none());
+    h.get_by_label("View HEC-RAS results");
+    picture(&mut h, "HEC-RAS run that was lost");
+    // Newer results count.
+    compute(&mut h);
+    assert_eq!(seen(&h, "Unknown"), 0);
+    let failed = json!({"status": "failed", "error": "No boundary at A", "ended": true});
+    for (plan, i) in [("p04", 3), ("p05", 4)] {
+        record(&dir, plan, failed.clone());
+        reopen(&mut h, i);
+        assert_eq!(seen(&h, "No boundary at A"), 1, "{plan}");
+        assert!(seen(&h, "Failed") >= 2, "{plan}");
+    }
+    picture(&mut h, "HEC-RAS run that failed before");
+    // It says nothing about the plan as it is now.
+    std::thread::sleep(Duration::from_millis(20));
+    let text = std::fs::read_to_string(dir.join("M.p04")).unwrap();
+    std::fs::write(dir.join("M.p04"), text + "Description=edited\n").unwrap();
+    reopen(&mut h, 3);
+    assert_eq!(seen(&h, "No boundary at A"), 0);
+
+    // A plan that cannot be started because of its run is told before others, and who prepared it.
+    let old = json!({"status": "running", "started_ms": 1, "task": "prepare", "hec_ras": ""});
+    record(&dir, "p06", old);
+    reopen(&mut h, 5);
+    let runs = state(&mut h)["hec_ras_runs"].clone();
+    assert_eq!(runs[0]["plan"], "p06", "{runs}");
+    h.state_mut().below = Some(Tab::Runs);
+    h.run_steps(3);
+    h.get_by_label_contains("(preparing)");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_plan_that_hec_ras_did_not_begin_does_not_have_the_error_of_another() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("hec-ras-error");
+    let prj = dir.join("M.prj");
+    let listed = std::fs::read_to_string(&prj).unwrap();
+    let listed = listed.replace("Plan File=p04\n", "Plan File=p09\nPlan File=p04\n");
+    std::fs::write(&prj, listed).unwrap();
+    let text = std::fs::read_to_string(dir.join("M.p04")).unwrap();
+    std::fs::write(dir.join("M.p09"), text.replace("04", "09")).unwrap();
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    let ctx = egui::Context::default();
+    h.state_mut().select(4, &ctx);
+    h.state_mut().run_in_hec_ras(&[3, 4], &ctx);
+    wait(&mut h, "HEC-RAS", |a| !a.make.working());
+    h.run_steps(3);
+    let app = h.state();
+    assert_eq!(app.plan().unwrap().number, "p04");
+    assert!(app.make.failed["p09"].contains("out of memory"));
+    let why = &app.make.failed["p04"];
+    assert!(why.contains("did not begin with this plan"), "{why}");
+    assert!(!why.contains("memory"), "{why}");
+    h.get_by_label_contains("It could not be done. HEC-RAS did not begin");
+    picture(&mut h, "plan that HEC-RAS did not begin");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A run without a window waits for this one, which has other work with HEC-RAS.
+#[test]
+fn a_window_with_work_of_its_own_takes_over_afterwards() {
+    let _window = one_window();
+    let (mut child, app, prj) = elsewhere("hec-ras-busy");
+    let mut h = look_at(app, &prj);
+    let ctx = egui::Context::default();
+    // The one that never ends.
+    h.state_mut().run_in_hec_ras(&[5], &ctx);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    h.state_mut().make.more = true;
+    let run = |a: &App| {
+        let runs = &a.project.as_ref().unwrap().hec_ras_runs;
+        runs.iter().find(|r| r.plan == "p07").cloned()
+    };
+    let start = Instant::now();
+    wait(&mut h, "the run without a window", |a| {
+        assert!(start.elapsed().as_secs() < 20, "{:?}", run(a));
+        let this = "This window will look after it";
+        run(a).is_some_and(|r| r.why().unwrap().contains(this))
+    });
+    h.run_steps(3);
+    assert_eq!(h.state().make.stage("p06"), Some(true));
+    let words = "as soon as its own work with HEC-RAS is done";
+    assert_busy(&mut h, words);
+    assert!(h.query_all_by_label_contains(words).count() > 0);
+    picture(&mut h, "HEC-RAS waits for this window");
+    h.state_mut().make.stop();
+    let start = Instant::now();
+    wait(&mut h, "the takeover", |a| {
+        assert!(start.elapsed().as_secs() < 30, "no takeover");
+        a.make.stage("p07") == Some(true)
+    });
+    std::fs::write(beside(&prj).join("go"), "").unwrap();
+    wait(&mut h, "its end", |a| !a.make.working());
+    assert_eq!(run(h.state()).unwrap().status(), Status::Written);
+    assert_nothing_beside(&prj);
+    drop(h);
+    std::fs::remove_dir_all(beside(&prj)).unwrap();
+}
+
+#[test]
+fn a_run_that_could_not_be_settled_says_so() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("hec-ras-settling");
+    let mut h = harness(app);
+    let ctx = egui::Context::default();
+    h.state_mut().make.settling = Some(Job::start(&ctx, || {
+        std::thread::sleep(Duration::from_millis(300));
+        panic!("made up")
+    }));
+    assert!(!h.state().can_open());
+    wait(&mut h, "the end", |a| a.make.settling.is_none());
+    assert!(h.state().error().unwrap().contains("could not be updated"));
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
