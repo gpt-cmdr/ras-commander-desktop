@@ -214,7 +214,7 @@ jobs:
   package:
     name: package for Windows
     needs: [rules, program]
-    if: ${{ !cancelled() && needs.program.result == 'success' && needs.rules.outputs.package == 'true' && needs.rules.outputs.sign != 'true' }}
+    if: ${{ !cancelled() && needs.program.result == 'success' && needs.rules.outputs.package == 'true' && needs.rules.outputs.sign == 'false' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -310,7 +310,7 @@ jobs:
           $folder = Resolve-Path 'Rivière test/RAS Commander Desktop'
           python scripts/package.py check "$folder"
           if ($LASTEXITCODE) { throw 'The files or DLLs failed the check.' }
-          if ('${{ needs.rules.outputs.sign }}' -eq 'true') { scripts/signatures.ps1 "$folder" }
+          if ("$env:GITHUB_REPOSITORY $env:GITHUB_REF" -ceq 'gpt-cmdr/ras-commander-desktop refs/heads/main') { scripts/signatures.ps1 "$folder" }
           $report = & "$folder\fast-unsteady.exe" describe | ConvertFrom-Json
           if ($LASTEXITCODE -or $report.schema -ne 'fast-unsteady-describe/v1') { throw 'The engine could not describe itself.' }
           $versions = Get-Content "$folder\versions.json" -Raw | ConvertFrom-Json
@@ -349,7 +349,8 @@ jobs:
                 $all = $window.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)
                 $said = @($all | ForEach-Object { "$($_.Current.Name)" })
               } catch { continue } # something went away while it was read
-              $engine = $said[[array]::IndexOf($said, 'Engine') + 1]
+              $at = [array]::IndexOf($said, 'Engine')
+              $engine = if ($at -ge 0) { $said[$at + 1] }
               $right = $engine -cmatch "^$([regex]::Escape($report.version))(,|$)"
               if ($right) { break }
             }

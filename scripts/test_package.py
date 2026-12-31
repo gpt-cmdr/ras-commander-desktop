@@ -132,17 +132,13 @@ class Package(unittest.TestCase):
         with patch.object(zipfile.ZipFile, "_open_to_write", side_effect=OSError("disk full")):
             self.assertRaisesRegex(OSError, "disk full", package.signed, self.out)
         self.assertEqual((archive.read_bytes(), checksums.read_bytes()), (unsigned, before))
-        # Cut off after the zip: it is whole, and the same command ends the work.
-        def only_the_zip(source, target):
-            if source.suffix != ".zip":
-                raise KeyboardInterrupt
-            os.replace(source, target)
-        with patch.object(Path, "replace", only_the_zip):
-            self.assertRaises(KeyboardInterrupt, package.signed, self.out)
-        self.assertNotEqual(archive.read_bytes(), unsigned)
-        self.assertEqual(checksums.read_bytes(), before)
+        with patch.object(Path, "replace", side_effect=PermissionError("in use")):
+            self.assertRaisesRegex(OSError, "in use", package.signed, self.out)
+        self.assertEqual((archive.read_bytes(), checksums.read_bytes()), (unsigned, before))
         package.signed(self.out)
-        package.verify(folder)
+        once = archive.read_bytes()
+        package.signed(self.out)
+        self.assertEqual(archive.read_bytes(), once)
         self.assertEqual({p.name for p in self.out.iterdir()}, {folder.name, archive.name})
         with zipfile.ZipFile(archive) as z:
             z.extractall(self.root)
@@ -305,7 +301,8 @@ class Package(unittest.TestCase):
         top, jobs = workflow.split("\njobs:\n")
         jobs = {job.split(":")[0]: job for job in re.split(r"(?m)^  (?=\w+:$)", jobs)[1:]}
         self.assertIn("= 'gpt-cmdr/ras-commander-desktop refs/heads/main' ]; then sign=true; fi", jobs["rules"])
-        self.assertIn("needs.rules.outputs.sign != 'true'", jobs["package"].split("steps:")[0])
+        self.assertIn("needs.rules.outputs.sign == 'false'", jobs["package"].split("steps:")[0])
+        self.assertIn("sign: ${{ steps.plan.outputs.sign }}", jobs["rules"])
         self.assertIn("needs.rules.outputs.sign == 'true'", jobs["signed"].split("steps:")[0])
         for word in ("id-token", "AZURE_", "Azure/"):
             self.assertEqual([name for name, job in jobs.items() if word in job], ["signed"], word)
@@ -319,6 +316,7 @@ class Package(unittest.TestCase):
         self.assertEqual(found, sorted(found))
         # On the other PC they are looked at before one of them is started.
         self.assertLess(jobs["unpack"].index("signatures.ps1"), jobs["unpack"].index("fast-unsteady.exe"))
+        self.assertIn("-ceq 'gpt-cmdr/ras-commander-desktop refs/heads/main') { scripts/signatures.ps1", jobs["unpack"])
         check = (package.HERE / "signatures.ps1").read_text(encoding="utf-8")
         for text in ("'Valid'", "CN=CLB Engineering Corporation,", "TimeStamperCertificate"):
             self.assertIn(text, check)
