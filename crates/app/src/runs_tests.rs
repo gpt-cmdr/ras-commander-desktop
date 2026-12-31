@@ -9,6 +9,7 @@ use ras_gui_core::layers::Layers;
 use ras_gui_core::mapper::Mapper;
 use ras_gui_core::native::Tools;
 use ras_gui_core::turns;
+use rustgis_engine::geom::Extent;
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -46,12 +47,21 @@ fn hold_map(app: &mut App) -> Sender<Drawn> {
 }
 
 fn drawn(app: &App) -> Drawn {
+    drawn_from(reading(app))
+}
+
+fn drawn_from(file: &Path) -> Drawn {
+    let line = line_layer("Cross sections", &[[0.0, 0.0], [100.0, 50.0]]);
+    drawn_with(file, vec![line])
+}
+
+fn drawn_with(file: &Path, layers: Vec<layers::Layer>) -> Drawn {
     let layers = Layers {
-        layers: vec![line_layer("Cross sections", &[[0.0, 0.0], [100.0, 50.0]])],
+        layers,
         ..Layers::default()
     };
     let mapper = Mapper::default();
-    map::make(reading(app), Some(layers), mapper, wish("", "ft"))
+    map::make(file, Some(layers), mapper, wish("", "ft"))
 }
 
 fn reading(app: &App) -> &Path {
@@ -214,16 +224,21 @@ fn an_agent_gets_the_map_it_asked_for_or_none() {
     wait(&mut h, "map", |a| a.map_job.is_none());
     h.state_mut().hold_maps = true;
     let run = r#"{"run":"p01-faer"}"#;
-    let mut done = false;
-    let answer = call_while(&mut h, "view_map", run, |h| {
-        if !done && h.state().map_job.is_some() {
-            done = true;
-            assert_eq!(h.state().plan().unwrap().number, "p01");
-            assert_eq!(reading(h.state()), of_p01);
-            let send = hold_map(h.state_mut());
-            send.send(drawn(h.state())).unwrap();
-        }
-    });
+    let ask = |h: &mut Harness<'static, App>| {
+        let mut done = false;
+        let answer = call_while(h, "view_map", run, |h| {
+            if !done && h.state().map_job.is_some() {
+                done = true;
+                assert_eq!(h.state().plan().unwrap().number, "p01");
+                assert_eq!(reading(h.state()), of_p01);
+                let send = hold_map(h.state_mut());
+                send.send(drawn(h.state())).unwrap();
+            }
+        });
+        assert!(done);
+        answer
+    };
+    let answer = ask(&mut h);
     let (text, error) = said(&answer);
     let shown: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert!(!error, "{text}");
@@ -231,6 +246,34 @@ fn an_agent_gets_the_map_it_asked_for_or_none() {
         (&shown["plan"], &shown["is"]),
         (&json!("p01"), &json!("p01-faer"))
     );
+    // Its picture shows the whole model, wherever the user is on the map, and they stay there.
+    let whole = answer["content"][1]["data"].clone();
+    assert!(whole.as_str().unwrap().len() > 1000);
+    h.run_steps(10);
+    let before = h.state().map.camera();
+    let [west, south, east, north] = h.state().map.extent();
+    let near = Extent {
+        min_x: west,
+        min_y: south,
+        max_x: west + (east - west) / 9.0,
+        max_y: south + (north - south) / 9.0,
+    };
+    h.state_mut().map.zoom(near).unwrap();
+    let there = h.state().map.camera();
+    assert_ne!(there, before);
+    let again = ask(&mut h);
+    assert_eq!(again["content"][1]["data"], whole);
+    h.run_steps(10);
+    assert_eq!(h.state().map.camera(), there);
+    // Also when the file is read again before the map has settled from the time before.
+    for _ in 0..3 {
+        let map = &mut h.state_mut().map;
+        map.show(of_p01.clone(), drawn_from(&of_p01).unwrap())
+            .unwrap();
+        h.step();
+    }
+    h.run_steps(10);
+    assert_eq!(h.state().map.camera(), there);
 
     // The user goes to a plan with nothing to draw before the map is there.
     let mut done = false;
@@ -243,6 +286,136 @@ fn an_agent_gets_the_map_it_asked_for_or_none() {
     });
     let (text, error) = said(&answer);
     assert!(error && text.contains("something else"), "{text}");
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn an_agent_is_told_why_it_gets_no_picture() {
+    let _window = one_window();
+    let (prj, _) = small_project("agentnomap");
+    let of_p01 = earlier(&prj, "p01", "p01-faer", "written", input_of(&prj, "p01"));
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    open(&mut app, &prj);
+    app.set_agent_access(true, &egui::Context::default());
+    let mut h = harness(app);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.state_mut().hold_maps = true;
+    let run = r#"{"run":"p01-faer"}"#;
+    let server = h.state().agent.server.as_ref().unwrap();
+    let (url, token) = (server.url(), server.token().to_owned());
+
+    // A second one asks before the first has its picture.
+    let first = std::thread::spawn(move || agent_call(&url, &token, "view_map", run));
+    wait(&mut h, "the first request", |a| a.map_job.is_some());
+    let mut sent = false;
+    let answer = call_while(&mut h, "view_map", run, |h| {
+        if !sent && first.is_finished() {
+            sent = true;
+            let send = hold_map(h.state_mut());
+            send.send(drawn(h.state())).unwrap();
+        }
+    });
+    let (text, error) = said(&first.join().unwrap());
+    assert!(
+        error && text.contains("another map was asked for"),
+        "{text}"
+    );
+    let (text, error) = said(&answer);
+    assert!(!error, "{text}");
+    let shown: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(shown["layers"], json!(["Cross sections"]));
+
+    // One picture is drawn at a time, and a drawing that breaks down is no silence.
+    let show = |h: &mut Harness<'static, App>| {
+        let send = hold_map(h.state_mut());
+        send.send(drawn_from(&of_p01)).unwrap();
+    };
+    let busy = h.state().agent.drawing.clone();
+    wait(&mut h, "the picture", |a| {
+        !a.agent.drawing.load(Ordering::Relaxed)
+    });
+    busy.store(true, Ordering::Relaxed);
+    let (mut sent, mut frames) = (false, 0);
+    let answer = call_while(&mut h, "view_map", run, |h| {
+        if !sent && h.state().map_job.is_some() {
+            sent = true;
+            show(h);
+        }
+        if sent && h.state().map_job.is_none() {
+            frames += 1;
+            if frames == 30 {
+                busy.store(false, Ordering::Relaxed);
+            }
+        }
+    });
+    assert!(frames >= 30 && !said(&answer).1, "{frames}");
+    assert!(
+        agent::drawn(|| panic!("on purpose"))
+            .unwrap_err()
+            .contains("broke down")
+    );
+
+    // Nothing of the run shows: a picture of the empty map would pass for the run's.
+    let ask = |h: &mut Harness<'static, App>, layers: &dyn Fn() -> Vec<layers::Layer>| {
+        let mut sent = false;
+        let answer = call_while(h, "view_map", run, |h| {
+            if !sent && h.state().map_job.is_some() {
+                sent = true;
+                let send = hold_map(h.state_mut());
+                send.send(drawn_with(&of_p01, layers())).unwrap();
+            }
+        });
+        said(&answer)
+    };
+    let line = || vec![line_layer("Cross sections", &[[0.0, 0.0], [100.0, 50.0]])];
+    let i = h.state().map.row("Cross sections");
+    h.state_mut().map.turn(i, false);
+    let (text, error) = ask(&mut h, &line);
+    assert!(error && text.contains("switched off"), "{text}");
+    h.state_mut().map.turn(i, true);
+    h.state_mut().map.see_through(i, 100);
+    let (text, error) = ask(&mut h, &line);
+    assert!(error && text.contains("can be seen"), "{text}");
+    h.state_mut().map.see_through(i, 99);
+    let (text, error) = ask(&mut h, &line);
+    assert!(!error, "{text}");
+    // Cells that are too fine to be drawn with the whole model in view.
+    let cells = |side: f64, columns: Vec<(String, layers::Column)>| {
+        let mut shapes = layers::Shapes::default();
+        for i in 0..1000 {
+            let at = f64::from(i);
+            shapes.push([[
+                [at, at],
+                [at + side, at],
+                [at + side, at + side],
+                [at, at + side],
+            ]]);
+        }
+        vec![layers::Layer {
+            name: "Cell Faces".into(),
+            kind: layers::LayerKind::Cells,
+            columns,
+            shapes,
+        }]
+    };
+    let (text, error) = ask(&mut h, &|| cells(0.1, vec![]));
+    assert!(error && text.contains("can be seen"), "{text}");
+    let i = h.state().map.row("Cell Faces");
+    assert!(h.state().map.too_small(i));
+    h.state_mut().map.turn(i, false);
+    let depths = || {
+        let depths = layers::Column::Number(vec![Some(2.0); 1000]);
+        cells(1.0, vec![("max_depth".into(), depths)])
+    };
+    let (text, error) = ask(&mut h, &depths);
+    assert!(!error, "{text}");
+    let shown: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(shown["layers"], json!(["Depth (Max)"]));
+    assert_eq!(shown["drawn_around_it"], json!([]));
+    assert_eq!(shown["left_out"], json!([]));
+    assert_eq!(shown["max_depth_classes"][0]["layer"], "Depth (Max)");
     drop(h);
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }
