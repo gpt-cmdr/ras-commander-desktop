@@ -1618,3 +1618,6 @@ mod small_window_tests;
 mod tests;
 #[cfg(test)]
 mod waits_tests;
+
+#[cfg(test)]
+mod copy_tests;
