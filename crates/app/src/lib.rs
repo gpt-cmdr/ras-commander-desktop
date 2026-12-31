@@ -6,7 +6,6 @@ mod agent;
 mod before;
 mod checks;
 mod choices;
-mod consent;
 mod copy;
 mod early;
 mod frame;
@@ -463,10 +462,9 @@ impl App {
         let log = settings.file.as_ref();
         let agent = agent::Agent::new(log.map(|f| f.with_file_name("agent-log.jsonl")));
         let below = settings.drawer.as_deref().and_then(Tab::named);
-        let (mut map, mut make) = (Map::default(), make::Make::default());
+        let mut make = make::Make::default();
         let chosen = &settings.choices;
         let (solver, version) = (chosen.solver().unwrap_or_default(), chosen.solve_as());
-        map.streets = consent::STREET_MAP.is_on(&settings);
         let (at_once, threads) = choices::cores(chosen);
         make.release = chosen.hec_ras_version.clone();
         Self {
@@ -515,7 +513,7 @@ impl App {
             check_owners: None,
             settled_here: Vec::new(),
             viewed: None,
-            map,
+            map: Map::default(),
             map_job: None,
             map_wanted: Arc::default(),
             #[cfg(test)]

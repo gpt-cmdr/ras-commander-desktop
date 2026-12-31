@@ -1713,7 +1713,6 @@ fn started(dir: &Path) -> Harness<'static, App> {
         hec_ras_runs: vec![],
     };
     let ctx = egui::Context::default();
-    app.start_agent_access(&ctx);
     app.opened(&dir.join("a.prj"), Ok((project, vec![])), &ctx);
     app.map_job = None;
     let model = Some(results([1.0, 2.0, 3.0]));
@@ -1740,7 +1739,7 @@ fn ticked(h: &Harness<'static, App>) -> bool {
     row.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
 
-/// They asked in another way, and its tiles tell another server where the model is.
+/// In this window nobody has turned it on yet, and its tiles tell another server where the model is.
 #[test]
 fn no_start_asks_for_street_tiles_whatever_an_earlier_version_saved() {
     let _window = one_window();
@@ -1765,149 +1764,53 @@ fn no_start_asks_for_street_tiles_whatever_an_earlier_version_saved() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Clicks both switches.
-fn switches(h: &mut Harness<'static, App>) {
-    press(h, "Street map");
-    h.state_mut().agent.shown = true;
-    h.run_steps(3);
-    press(h, "Allow an agent to use this window");
-    h.state_mut().agent.shown = false;
-    h.run_steps(2);
-}
-
-/// Whether the street map and agent access are on.
-fn both(h: &Harness<'static, App>) -> (bool, bool) {
-    (ticked(h), h.state().agent.server.is_some())
-}
-
-const ON: (bool, bool) = (true, true);
-const OFF: (bool, bool) = (false, false);
-
-fn notices(h: &Harness<'static, App>, words: &str) -> usize {
-    let all = &h.state().notices;
-    all.iter().filter(|(_, said)| said.contains(words)).count()
-}
-
-fn read_only(file: &Path, on: bool) {
-    let mut marks = std::fs::metadata(file).unwrap().permissions();
-    marks.set_readonly(on);
-    std::fs::set_permissions(file, marks).unwrap();
-}
-
 #[test]
-fn nothing_but_a_click_turns_agent_access_or_the_street_map_on() {
+fn a_street_map_that_was_on_is_off_at_the_next_start() {
     let _window = one_window();
     let asked = Asked::new();
-    let dir = folder("switches");
-    let own = dir.join("choices/ras-commander-desktop");
-    let file = own.join("settings.json");
-    let next = || {
-        let (h, tiles) = asked.during(|| started(&dir));
-        assert_eq!(tiles > 0, ticked(&h));
-        both(&h)
+    let dir = folder("streets again");
+    let saved = || {
+        let files = std::fs::read_dir(dir.join("choices/ras-commander-desktop")).unwrap();
+        let mut files: Vec<_> = files.map(|f| f.unwrap().path()).collect();
+        files.sort();
+        files
+            .into_iter()
+            .map(|f| (std::fs::read(&f).unwrap(), f))
+            .collect::<Vec<_>>()
     };
-    // Another choice, which saves the settings.
-    let theme = |h: &mut Harness<'static, App>| {
-        let settings = &mut h.state_mut().settings;
-        settings.dark = !settings.dark;
-        settings.save().unwrap();
-    };
-    // Nothing can be made in this folder, which is a file.
-    std::fs::create_dir_all(&own).unwrap();
-    std::fs::write(own.join("on"), "").unwrap();
-    let mut a = started(&dir);
-    switches(&mut a);
-    assert_eq!(both(&a), ON);
-    assert_eq!(notices(&a, "will be off at the next start"), 2);
-    std::fs::remove_file(own.join("on")).unwrap();
-    theme(&mut a);
-    assert_eq!(next(), OFF);
-
-    let mut b = started(&dir);
-    switches(&mut b);
-    let mut c = started(&dir);
-    assert_eq!((both(&b), both(&c)), (ON, ON));
-    switches(&mut b);
-    // Each window stays as it is, and the last click counts for the next one.
-    assert_eq!((both(&b), both(&c), next()), (OFF, ON, OFF));
-    std::fs::write(&file, "{").unwrap();
-    assert_eq!(next(), OFF);
-    theme(&mut c);
-    assert_eq!(next(), OFF);
-    std::fs::remove_file(&file).unwrap();
-    theme(&mut c);
-    assert_eq!(next(), OFF);
-
-    switches(&mut b);
-    read_only(&file, true);
-    switches(&mut b);
-    assert_eq!(next(), OFF);
-    read_only(&file, false);
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[cfg(windows)]
-#[test]
-fn an_off_that_cannot_be_kept_names_the_file_to_delete() {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    let _window = one_window();
-    let _asked = Asked::new();
-    let dir = folder("switches held");
+    drop(started(&dir));
+    let before = saved();
     let mut h = started(&dir);
-    let settings = h.state().settings.file.clone().unwrap();
-    let file = settings.with_file_name("on").join("street-map");
-    switches(&mut h);
-    read_only(&file, true);
-    switches(&mut h);
-    assert_eq!((both(&h), both(&started(&dir))), (OFF, OFF));
-    switches(&mut h);
-    assert_eq!(notices(&h, "next start"), 0);
-    let mut alone = std::fs::File::options();
-    let held = alone.read(true).share_mode(1).open(&file).unwrap();
-    switches(&mut h);
-    let named = format!("delete the file {}", file.display());
-    assert_eq!((both(&h), notices(&h, &named)), (OFF, 1));
-    drop(held);
-    assert_eq!(both(&started(&dir)), (true, false), "as it said");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// The window that is ended in the next test, in a process of its own.
-#[test]
-fn a_window_is_ended_by_force_right_after_an_off() {
-    let Some(dir) = std::env::var_os("DESKTOP_SWITCHES_TEST").map(PathBuf::from) else {
-        return;
-    };
-    let _asked = Asked::new();
-    let mut h = started(&dir);
-    assert_eq!(both(&h), ON);
-    switches(&mut h);
-    std::fs::write(dir.join("ended"), "").unwrap();
-    std::process::abort();
-}
-
-#[test]
-fn an_off_counts_although_the_window_is_ended_while_the_settings_are_held() {
-    let _window = one_window();
-    let asked = Asked::new();
-    let dir = folder("switches ended");
-    let mut h = started(&dir);
-    switches(&mut h);
-    let settings = h.state().settings.file.clone().unwrap();
+    press(&mut h, "Street map");
+    let ((), tiles) = asked.during(|| settle(&mut h));
+    assert!(tiles > 0 && ticked(&h), "the test sees no tiles at all");
     drop(h);
-    let mut lock = std::fs::File::options();
-    let lock = lock.write(true).create(true).truncate(false);
-    let lock = lock.open(settings.with_extension("lock")).unwrap();
-    lock.lock().unwrap();
-    let ended = "map_tests::a_window_is_ended_by_force_right_after_an_off";
-    let ended = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", ended])
-        .env("DESKTOP_SWITCHES_TEST", &dir)
-        .status();
-    assert!(!ended.unwrap().success() && dir.join("ended").exists());
-    drop(lock);
     let (h, tiles) = asked.during(|| started(&dir));
-    assert_eq!((tiles, both(&h)), (0, OFF));
+    assert_eq!((tiles, ticked(&h)), (0, false));
+    drop(h);
+    assert!(saved() == before, "something of it was saved");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_street_map_is_on_in_the_window_where_it_was_turned_on_and_in_no_other() {
+    let _window = one_window();
+    let asked = Asked::new();
+    let dir = folder("streets twice");
+    let (mut other, mut h) = (started(&dir), started(&dir));
+    press(&mut h, "Street map");
+    let ((), tiles) = asked.during(|| settle(&mut h));
+    assert!(tiles > 0 && ticked(&h), "the test sees no tiles at all");
+    let ((), tiles) = asked.during(|| settle(&mut other));
+    assert_eq!((tiles, ticked(&other)), (0, false));
+    let (next, tiles) = asked.during(|| started(&dir));
+    assert_eq!((tiles, ticked(&next)), (0, false));
+    // The other windows change nothing here, until it is turned off here.
+    let ((), tiles) = asked.during(|| settle(&mut h));
+    assert!(tiles > 0 && ticked(&h));
+    press(&mut h, "Street map");
+    let ((), tiles) = asked.during(|| settle(&mut h));
+    assert_eq!((tiles, ticked(&h)), (0, false));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

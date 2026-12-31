@@ -280,7 +280,7 @@ fn escape_closes_only_the_front_window() {
     let _window = one_window();
     // A line of each window that lies free of the other one.
     let lines = [
-        ("Stays on until you turn it off", false),
+        ("Off each time the program starts", false),
         ("The fast-unsteady program.", true),
     ];
     for (front, agent_stays) in lines {

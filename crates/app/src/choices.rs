@@ -1,7 +1,6 @@
 //! What a person chose in the window, kept for the next start.
 
 use super::App;
-use super::consent;
 use super::plans;
 use super::settings::{Choices, Settings};
 use eframe::egui::{Context, Rect, Vec2, ViewportBuilder, ViewportCommand, vec2};
@@ -43,13 +42,6 @@ pub(super) struct Seen {
 }
 
 impl App {
-    /// Agent access as it was left, on before anything else goes on.
-    pub fn start_agent_access(&mut self, ctx: &Context) {
-        if consent::AGENT_ACCESS.is_on(&self.settings) {
-            self.set_agent_access(true, ctx);
-        }
-    }
-
     /// Takes the chosen solver and version to solve as, or the usual where those can't run the selected
     /// plan. A solver that isn't there any more stays, and nothing runs in its place.
     pub(super) fn fit_solver(&mut self) {

@@ -4,7 +4,6 @@
 //! allows it in the window, and every call is shown and logged.
 
 use super::checks::refusal_list;
-use super::consent;
 use super::frame;
 use super::look::{self, Tone};
 use super::{App, Job, Key, Writes};
@@ -775,12 +774,7 @@ impl App {
             .default_width(560.0)
             .show(ctx, |ui| self.agent_panel(ui, &mut on));
         self.agent.shown = shown;
-        if on != self.agent.server.is_some() {
-            self.consents(consent::AGENT_ACCESS, on, |app| {
-                app.set_agent_access(on, ctx);
-                app.agent.server.is_some()
-            });
-        }
+        self.set_agent_access(on, ctx);
     }
 
     fn agent_panel(&self, ui: &mut Ui, on: &mut bool) {
@@ -791,7 +785,7 @@ impl App {
         );
         ui.checkbox(on, "Allow an agent to use this window");
         ui.small(
-            "Stays on until you turn it off. The address and the token are new at every start.",
+            "Off each time the program starts. A new token is made each time it is switched on.",
         );
         if let Some(server) = &self.agent.server {
             ui.separator();

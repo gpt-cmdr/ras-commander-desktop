@@ -20,7 +20,6 @@ fn start(dir: &Path, engine: &Engine) -> Harness<'static, App> {
     let mut app = App::new(saved(dir));
     app.engine = Some(engine.clone());
     app.hold_maps = true;
-    app.start_agent_access(&egui::Context::default());
     let mut h = harness(app);
     h.run_steps(3);
     h
@@ -59,15 +58,6 @@ fn what_was_chosen_is_there_at_the_next_start() {
     h.run_steps(2);
     press(&mut h, "Layers");
     press(&mut h, "Plan");
-    press(&mut h, "Agent access: off");
-    press(&mut h, "Allow an agent to use this window");
-    h.get_by_label_contains("Stays on until you turn it off.");
-    picture(&mut h, "agent access stays on");
-    let token = |h: &Harness<'static, App>| {
-        let server = h.state().agent.server.as_ref();
-        server.map(|s| s.token().to_owned())
-    };
-    let old = token(&h);
     // The program takes another solver for a plan without a 2D area. Nobody chose that.
     let ctx = h.ctx.clone();
     h.state_mut().select(2, &ctx);
@@ -77,19 +67,12 @@ fn what_was_chosen_is_there_at_the_next_start() {
     drop(h);
 
     let mut h = start(dir, &engine);
-    h.get_by_label("Agent access: on");
-    assert!(token(&h).is_some() && token(&h) != old);
-    picture(&mut h, "agent access on from the start");
     opens(&mut h, dir);
     let a = h.state();
     assert_eq!((a.solver, a.version), (Solver::Amg, Some(Version::V70)));
     assert_eq!((a.follow_ras, a.at_once, a.threads), (true, 1, 3));
     assert!(!a.plan_panel && !a.layer_panel && !a.hec_ras);
     picture(&mut h, "started again");
-    press(&mut h, "Agent access: on");
-    press(&mut h, "Allow an agent to use this window");
-    // No waiting and no closing: it counts with the click.
-    assert_eq!(token(&start(dir, &engine)), None);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
