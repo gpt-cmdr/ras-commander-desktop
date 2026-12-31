@@ -1,0 +1,168 @@
+{
+  "schema": 1,
+  "pull_request": 117,
+  "reviewed_commit": "82f4950f1dbd363084b8f228202ec56a5f73fff5",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the packaging tests on the change and on the code from before each repair: they fail there",
+        "the checksums of all 27 files in a zip made again, by its own count",
+        "the choice of who signs with six inputs: only main of this repository",
+        "the signature check on real files: no program, an unsigned one and one signed by Microsoft are refused"
+      ],
+      "tried_to_break": [
+        "the zip and the checksums held open by another program while the zip is made again: the old zip stays, and the command can be repeated",
+        "a library exchanged for one of the same length while the zip is made: accepted at first, refused now",
+        "the decision to sign taken out: an unsigned zip was built at first, none now",
+        "a page of About without the word Engine: the first text was taken for the version at first, not now"
+      ]
+    },
+    {
+      "lane": "second reader",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "all 27 packaging tests",
+        "the reading of the engine version with seven kinds of pages",
+        "the comparison of repository and branch with main, Main, a fork and a pull request",
+        "the trial runs on GitHub, read only: missing engine, broken engine, unsigned zip, a program left out and one without a time stamp are refused"
+      ],
+      "tried_to_break": [
+        "a zip with a program too many, one too few, a changed text, and without checksums: refused",
+        "an altered copy of a signed program: refused as altered"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A fork, or a branch named \"Main\", got to the signing steps.",
+      "at": ".github/workflows/checks.yml",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The job that packs pull requests had the right to ask for a sign-in.",
+      "at": ".github/workflows/checks.yml",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "With skipped signing steps an unsigned zip could be downloaded from main.",
+      "at": ".github/workflows/checks.yml",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "An interruption or a full disk could damage the old checksums.",
+      "at": "scripts/package.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A library changed while the zip was made again got into it.",
+      "at": "scripts/package.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Several jobs could read more of GitHub than they need.",
+      "at": ".github/workflows/checks.yml",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "second reader",
+      "severity": "major",
+      "summary": "The version of the program could be taken for the version of the engine.",
+      "at": ".github/workflows/checks.yml",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "second reader",
+      "severity": "major",
+      "summary": "A window that changed while it was read ended the trial.",
+      "at": ".github/workflows/checks.yml",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "second reader",
+      "severity": "minor",
+      "summary": "The trial waited 19 seconds, the engine may take 30.",
+      "at": ".github/workflows/checks.yml",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "second reader",
+      "severity": "minor",
+      "summary": "The quick test did not ask for the press of the button.",
+      "at": "scripts/test_package.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A checksum file that could not be replaced left a new zip beside old checksums.",
+      "at": "scripts/package.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A lost decision led to an unsigned zip.",
+      "at": ".github/workflows/checks.yml",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Without the word Engine the first text of the window was compared.",
+      "at": ".github/workflows/checks.yml",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "second reader",
+      "severity": "major",
+      "summary": "A manual run on main is signed too.",
+      "at": ".github/workflows/checks.yml",
+      "outcome": "withdrawn",
+      "why": "It was asked for by mistake in the brief. A manual run builds the reviewed commit of main and needs the right to write here."
+    },
+    {
+      "lane": "second reader",
+      "severity": "minor",
+      "summary": "The search for the button About is not repeated when the window changes meanwhile.",
+      "at": ".github/workflows/checks.yml",
+      "outcome": "later",
+      "why": "It can only end the trial by chance, never let a bad zip through.",
+      "issue": 121
+    }
+  ],
+  "files_reviewed": [
+    ".github/workflows/checks.yml",
+    "changelog.d/117.md",
+    "docs/development.md",
+    "scripts/START HERE.txt",
+    "scripts/package.py",
+    "scripts/signatures.ps1",
+    "scripts/test_package.py"
+  ],
+  "not_checked": "The sign-in at Azure and a real signature: only main may sign, so they run for the first time after the merge. What SmartScreen says on a PC that has not seen the program."
+}
