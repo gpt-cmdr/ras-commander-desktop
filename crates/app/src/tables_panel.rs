@@ -450,7 +450,8 @@ impl App {
         if let Some(why) = &t.wrong {
             let copy = shown.is_some_and(|s| s.table.is_ok());
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(if copy { warn(ui) } else { bad(ui) }, format!("{why}."));
+                let tone = if copy { Tone::Warn } else { Tone::Bad };
+                look::says(ui, tone, format!("{why}."));
                 if copy {
                     ui.label("Copy is off until it is read again.");
                 }
@@ -609,7 +610,7 @@ impl Answer {
             _ => {
                 ui.label("Click a cell, a face, a cross section or a storage area on the map.");
                 if let Some(why) = c.no_tables() {
-                    ui.colored_label(warn(ui), format!("This file has no tables: {why}."));
+                    look::says(ui, Tone::Warn, format!("This file has no tables: {why}."));
                 }
             }
         }
@@ -669,7 +670,7 @@ impl Shown {
             }
         });
         if self.table.is_ok() && self.mark.is_none() {
-            ui.colored_label(warn(ui), "The map doesn't show this place.");
+            look::says(ui, Tone::Warn, "The map doesn't show this place.");
         }
         zoom
     }

@@ -2,7 +2,6 @@
 
 use super::plans::Lead;
 use super::*;
-use look::Tone;
 use ras_gui_core::engine::{Feature, Omission};
 use ras_gui_core::native::Task;
 use ras_gui_core::project::Companions;
@@ -369,11 +368,14 @@ impl App {
     /// What the engine says about this plan: for the chosen solver, then for each of them.
     pub(super) fn solvers(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         if self.engine.is_none() {
-            ui.label("The fast-unsteady engine was not found. Press “Engine not found” at the top to choose it.");
+            // Whoever runs plans with HEC-RAS needs none, and the button at the top names HEC-RAS.
+            if !self.hec_ras {
+                ui.label("The fast-unsteady engine was not found. Press “Engine not found” at the top to choose it.");
+            }
             return;
         }
         if let Some(Err(e)) = self.about.as_ref().and_then(Job::ready) {
-            ui.colored_label(bad(ui), e);
+            look::says(ui, Tone::Bad, e);
             return;
         }
         let Some(key) = self.key() else { return };
@@ -462,7 +464,7 @@ impl App {
         let mut set = None;
         if !allowed.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(warn(ui), "Allowed for this plan, for testing only.")
+                look::says(ui, Tone::Warn, "Allowed for this plan, for testing only.")
                     .on_hover_text(allowed.names().join("\n"));
                 if ui.button("Withdraw").clicked() {
                     set = Some(OptIn::default());
@@ -477,7 +479,7 @@ impl App {
         });
         let old = plan.and_then(|p| Some((p.clone(), old_files(p)?)));
         if let Some((plan, why)) = &old {
-            ui.colored_label(bad(ui), why);
+            look::says(ui, Tone::Bad, why);
             self.make_button(ui, plan, ctx);
         }
         match answer {
@@ -486,18 +488,18 @@ impl App {
                 ui.collapsing("Details", |ui| ui.label(e));
             }
             Some(Err(e)) => {
-                ui.colored_label(bad(ui), e);
+                look::says(ui, Tone::Bad, e);
             }
             Some(Ok(a)) => {
                 if !a.supported {
-                    ui.colored_label(
-                        bad(ui),
-                        if a.opt_in.is_some() {
-                            "This solver needs your permission to run this plan:"
-                        } else {
-                            "This solver cannot run this plan:"
-                        },
-                    );
+                    let (tone, text) = match a.opt_in {
+                        Some(_) => (
+                            Tone::Warn,
+                            "This solver needs your permission to run this plan:",
+                        ),
+                        None => (Tone::Bad, "This solver cannot run this plan:"),
+                    };
+                    look::says(ui, tone, text);
                     refusal_list(ui, a);
                 }
                 if let Some(need) = &a.opt_in {
@@ -518,7 +520,7 @@ impl App {
                 for f in &a.not_compared {
                     let what = refusals::in_words(std::slice::from_ref(&f.key));
                     let text = format!("{what} Results with this: {}.", f.detail);
-                    ui.colored_label(warn(ui), text).on_hover_text(&f.key);
+                    look::says(ui, Tone::Warn, text).on_hover_text(&f.key);
                 }
                 left_out(ui, "Will be left out", &a.omitted);
                 ui.collapsing(format!("All {} features checked", a.features.len()), |ui| {
@@ -556,15 +558,15 @@ impl App {
         ui.horizontal_wrapped(|ui| match (able, hec_ras) {
             (Some(solver), _) => {
                 ui.label(format!("{} can run it.", solver.flag()));
-                let use_it = button(ui, &format!("Use {}", solver.flag()), leads);
-                if ui.add(use_it).clicked() {
+                let use_it = format!("Use {}", solver.flag());
+                if button(ui, true, &use_it, leads).clicked() {
                     self.solver = solver;
                     self.hec_ras = false;
                 }
             }
             (None, Some(None)) if !self.hec_ras => {
                 ui.label("HEC-RAS can run it.");
-                self.hec_ras = ui.add(button(ui, "Use HEC-RAS", leads)).clicked();
+                self.hec_ras = button(ui, true, "Use HEC-RAS", leads).clicked();
             }
             (None, Some(Some(why))) => {
                 ui.label(format!("Only HEC-RAS can run it. {why}."));
@@ -595,7 +597,7 @@ pub(super) fn refusal_list(ui: &mut Ui, a: &Assessment) {
         ui.label(format!("• {reason}"));
     }
     for known in &a.differs {
-        ui.colored_label(warn(ui), format!("Compared with HEC-RAS: {known}"));
+        look::says(ui, Tone::Warn, format!("Compared with HEC-RAS: {known}"));
     }
     let said: Vec<&Feature> = a.blocking.iter().chain(&a.cleared_too).collect();
     details(ui, &said);
@@ -608,7 +610,7 @@ pub(super) fn left_out(ui: &mut Ui, how: &str, omitted: &[Omission]) {
         let label = if o.usual {
             ui.small(text)
         } else {
-            ui.colored_label(warn(ui), text)
+            look::says(ui, Tone::Warn, text)
         };
         if !o.detail.is_empty() {
             label.on_hover_text(&o.detail);

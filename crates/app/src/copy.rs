@@ -177,13 +177,8 @@ impl App {
                 ));
                 ui.add(egui::Label::new(folder.display().to_string()).wrap());
                 ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            self.can_open() && !self.make.working(),
-                            primary(ui, "Open the copy"),
-                        )
-                        .clicked()
-                    {
+                    let can = self.can_open() && !self.make.working();
+                    if primary(ui, can, "Open the copy").clicked() {
                         self.open_project(&done.project, ctx);
                         close = true;
                     }
@@ -200,7 +195,7 @@ impl App {
                     close |= ui.button("Close").clicked();
                 });
                 if let Some(e) = &d.error {
-                    ui.colored_label(warn(ui), e);
+                    look::says(ui, Tone::Warn, e);
                 }
                 scroll(ui, 265.0, |ui| {
                     report(ui, &done.inventory, d.full);
@@ -240,15 +235,16 @@ impl App {
                 }
                 ui.separator();
                 if d.changed {
-                    ui.colored_label(
-                        warn(ui),
+                    look::says(
+                        ui,
+                        Tone::Warn,
                         "The list has changed since you saw it. Review it again before copying.",
                     );
                 }
                 let height = if d.changed { 114.0 } else { 138.0 };
                 scroll(ui, height, |ui| {
                     if let Some(e) = &d.error {
-                        ui.colored_label(warn(ui), e);
+                        look::says(ui, Tone::Warn, e);
                     } else if let Some(i) = &d.inventory {
                         report(ui, i, d.full);
                         if !i.warnings.is_empty() {
@@ -277,14 +273,10 @@ impl App {
                         } else {
                             "Make it anyway"
                         };
-                        if ui
-                            .add_enabled(
-                                d.choosing.is_none()
-                                    && self.opening.is_none()
-                                    && !d.folder.trim().is_empty(),
-                                primary(ui, action),
-                            )
-                            .clicked()
+                        let can = d.choosing.is_none()
+                            && self.opening.is_none()
+                            && !d.folder.trim().is_empty();
+                        if primary(ui, can, action).clicked()
                             && let Some(tools) = self.tools(ctx)
                         {
                             d.begin(tools, true);
@@ -305,7 +297,9 @@ impl Dialog {
     fn begin(&mut self, tools: &Tools, copying: bool) {
         let Some(python) = tools.python.clone() else {
             let why = tools.python_unusable();
-            let why = why.unwrap_or("Choose a Python with RAS Commander in Engine files".into());
+            let choose = "Choose a Python with RAS Commander in Engine files (at the top, left of \
+                          Agent access)";
+            let why = why.unwrap_or(choose.into());
             self.error = Some(format!("{why}."));
             return;
         };

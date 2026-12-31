@@ -166,7 +166,7 @@ impl Tools {
         let broken = self.python_broken.as_ref()?;
         Some(format!(
             "Python at {} ended without an answer when it was asked for RAS Commander. Repair it, or \
-             choose another one in Engine files",
+             choose another one in Engine files (at the top, left of Agent access)",
             broken.display()
         ))
     }

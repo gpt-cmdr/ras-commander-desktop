@@ -53,7 +53,7 @@ pub(super) const LIGHT: Colors = Colors {
     subtle: hex(0xEBF0F5),
     selected: hex(0xDCEBFA),
     line: hex(0xD5DCE4),
-    edge: hex(0x9AA8B8),
+    edge: hex(0x7B8B9D),
     text: hex(0x0F1E2E),
     second: hex(0x47586B),
     primary: hex(0x1B5E96),
@@ -72,7 +72,7 @@ const DARK: Colors = Colors {
     subtle: hex(0x1E2936),
     selected: hex(0x1B3A57),
     line: hex(0x2B3847),
-    edge: hex(0x4B5F75),
+    edge: hex(0x5F768F),
     text: hex(0xEDF2F7),
     second: hex(0xA6B5C6),
     primary: hex(0x6BB4EE),
@@ -123,14 +123,6 @@ fn colors(dark: bool) -> &'static Colors {
     if dark { &DARK } else { &LIGHT }
 }
 
-pub(super) fn warn(ui: &Ui) -> Color32 {
-    of(ui).warn.text
-}
-
-pub(super) fn bad(ui: &Ui) -> Color32 {
-    of(ui).bad.text
-}
-
 /// How something stands. Each has a sign that goes before its word, for whom the colours look alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tone {
@@ -148,7 +140,7 @@ impl Tone {
             Self::Good => "✔",
             Self::Warn => "▲",
             Self::Bad => "✖",
-            Self::Going => "◌",
+            Self::Going => "●",
             Self::Agent => "◆",
             Self::Idle => "○",
         }
@@ -178,7 +170,8 @@ pub(super) fn read_as(label: &Response, words: &str) {
 }
 
 /// A state in a sentence.
-pub(super) fn says(ui: &mut Ui, tone: Tone, words: &str) -> Response {
+pub(super) fn says(ui: &mut Ui, tone: Tone, words: impl AsRef<str>) -> Response {
+    let words = words.as_ref();
     let label = ui.label(tone.text(ui, words));
     read_as(&label, words);
     label
@@ -196,29 +189,51 @@ pub(super) fn state(ui: &mut Ui, tone: Tone, word: &str) -> Response {
     label.inner
 }
 
-fn semibold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("semibold".into()))
+/// The font of the headings comes with RustGIS. Should it be missing, they have that of the rest.
+fn heading(ctx: &egui::Context) -> FontId {
+    let own = FontFamily::Name("semibold".into());
+    let there = ctx.fonts(|f| f.definitions().families.contains_key(&own));
+    let family = if there { own } else { FontFamily::Proportional };
+    FontId::new(TITLE, family)
 }
 
 /// The heading of a part of the window.
-pub(super) fn header(text: &str) -> RichText {
-    RichText::new(text).font(semibold(HEADER))
+pub(super) fn header(ui: &Ui, text: &str) -> RichText {
+    let family = TextStyle::Heading.resolve(ui.style()).family;
+    RichText::new(text).font(FontId::new(HEADER, family))
 }
 
-/// The button that leads on.
-pub(super) fn primary(ui: &Ui, label: &str) -> egui::Button<'static> {
+/// The button that leads on. While it cannot be pressed it looks like the others: faded words could
+/// not be read on its colour.
+pub(super) fn primary(ui: &mut Ui, enabled: bool, label: &str) -> Response {
     let c = of(ui);
-    egui::Button::new(RichText::new(label).color(c.on_primary))
-        .fill(c.primary)
-        .min_size(vec2(96.0, CONTROL))
+    let text = RichText::new(label);
+    let button = match enabled {
+        true => egui::Button::new(text.color(c.on_primary)).fill(c.primary),
+        false => egui::Button::new(text),
+    };
+    ui.add_enabled(enabled, button.min_size(vec2(96.0, CONTROL)))
 }
 
 /// A button that stands out if it is the one that leads on.
-pub(super) fn button(ui: &Ui, label: &str, leads: bool) -> egui::Button<'static> {
+pub(super) fn button(ui: &mut Ui, enabled: bool, label: &str, leads: bool) -> Response {
     match leads {
-        true => primary(ui, label),
-        false => egui::Button::new(label.to_owned()),
+        true => primary(ui, enabled, label),
+        false => ui.add_enabled(enabled, egui::Button::new(label)),
     }
+}
+
+/// What the window is used for. It is underlined when it is on, and so looks like no switch.
+pub(super) fn mode(ui: &mut Ui, on: bool, name: &str) -> Response {
+    let button = ui.add(egui::Button::new(name).frame_when_inactive(false));
+    button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+    if on {
+        let line = Stroke::new(2.0, of(ui).primary);
+        let rect = button.rect;
+        ui.painter()
+            .hline(rect.x_range(), rect.bottom() - 1.0, line);
+    }
+    button
 }
 
 /// How far something is, from 0 to 1. What it means stands beside it in words.
@@ -301,11 +316,23 @@ pub(super) fn picture(ctx: &egui::Context, png: &'static [u8]) -> egui::Image<'s
     egui::Image::new((texture.id(), texture.resolution_vec2() / 2.0))
 }
 
+/// A picture beside words that say the same. A screen reader leaves it out.
+pub(super) fn decoration(ui: &mut Ui, png: &'static [u8]) {
+    let image = picture(ui.ctx(), png);
+    let size = image.size().unwrap_or_default();
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    image.paint_at(ui, rect);
+}
+
 /// Gives the window this look. The map library gives it another one when it starts.
 pub(super) fn apply(ctx: &egui::Context, dark: bool) {
     let c = colors(dark);
     let now = ctx.global_style();
-    if now.visuals.dark_mode == dark && now.visuals.panel_fill == c.canvas {
+    let heading = heading(ctx);
+    if now.visuals.dark_mode == dark
+        && now.visuals.panel_fill == c.canvas
+        && now.text_styles.get(&TextStyle::Heading) == Some(&heading)
+    {
         return;
     }
     ctx.set_theme(if dark { Theme::Dark } else { Theme::Light });
@@ -321,7 +348,7 @@ pub(super) fn apply(ctx: &egui::Context, dark: bool) {
             (TextStyle::Body, FontId::proportional(BODY)),
             (TextStyle::Button, FontId::proportional(BODY)),
             (TextStyle::Small, FontId::proportional(DENSE)),
-            (TextStyle::Heading, semibold(TITLE)),
+            (TextStyle::Heading, heading),
             (TextStyle::Monospace, FontId::monospace(DENSE)),
         ] {
             s.text_styles.insert(style, font);
@@ -379,11 +406,49 @@ fn visuals(c: &Colors, dark: bool) -> egui::Visuals {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use egui::epaint::{ClippedShape, Shape, TextShape};
+
+    /// The texts that were drawn, each with its colour.
+    pub(crate) fn texts(shapes: &[ClippedShape]) -> Vec<(&TextShape, Color32)> {
+        fn add<'a>(shape: &'a Shape, all: &mut Vec<(&'a TextShape, Color32)>) {
+            match shape {
+                Shape::Vec(shapes) => shapes.iter().for_each(|s| add(s, all)),
+                Shape::Text(t) => {
+                    let mut glyphs = t.galley.rows.iter().flat_map(|r| &r.visuals.mesh.vertices);
+                    let own = t.override_text_color.or(glyphs.next().map(|v| v.color));
+                    let own = own.filter(|c| *c != Color32::PLACEHOLDER);
+                    all.push((t, own.unwrap_or(t.fallback_color)));
+                }
+                _ => {}
+            }
+        }
+        let mut all = Vec::new();
+        shapes.iter().for_each(|s| add(&s.shape, &mut all));
+        all
+    }
+
+    /// The texts whose colour alone says how something stands.
+    pub(crate) fn without_a_sign(dark: bool, shapes: &[ClippedShape]) -> Vec<&str> {
+        let c = colors(dark);
+        let tones = [
+            (c.good, Tone::Good),
+            (c.warn, Tone::Warn),
+            (c.bad, Tone::Bad),
+            (c.agent, Tone::Agent),
+        ];
+        let texts = texts(shapes).into_iter();
+        let texts = texts.map(|(t, color)| (t.galley.text(), color));
+        let alone = texts.filter(|(text, color)| {
+            let mut tones = tones.iter();
+            tones.any(|(pair, tone)| pair.text == *color && !text.starts_with(tone.sign()))
+        });
+        alone.map(|(text, _)| text).collect()
+    }
 
     /// The contrast of two colours as WCAG 2 defines it.
-    fn contrast(a: Color32, b: Color32) -> f32 {
+    pub(crate) fn contrast(a: Color32, b: Color32) -> f32 {
         let light = |c: Color32| {
             let [r, g, b] = [c.r(), c.g(), c.b()].map(egui::ecolor::linear_f32_from_gamma_u8);
             0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
@@ -407,6 +472,14 @@ mod tests {
                 assert!(
                     found >= 4.5,
                     "{theme}: {word:?} on {ground:?} has {found:.2}"
+                );
+            }
+            // What shows that something can be pressed.
+            for ground in [c.canvas, c.surface, c.subtle] {
+                let found = contrast(c.edge, ground);
+                assert!(
+                    found >= 3.0,
+                    "{theme}: an edge on {ground:?} has {found:.2}"
                 );
             }
         }

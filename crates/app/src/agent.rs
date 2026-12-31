@@ -6,7 +6,7 @@
 use super::checks::refusal_list;
 use super::frame;
 use super::look::{self, Tone};
-use super::{App, Job, Key, Writes, bad, warn};
+use super::{App, Job, Key, Writes};
 use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
@@ -682,8 +682,9 @@ impl App {
             }
             if !ask.key.allowed.is_empty() {
                 let what = refusals::in_words(&ask.key.allowed.keys);
-                ui.colored_label(
-                    warn(ui),
+                look::says(
+                    ui,
+                    Tone::Warn,
                     format!(
                         "It also asks to allow what is not shown to match HEC-RAS. {what} The \
                          results would be for testing only."
@@ -699,7 +700,7 @@ impl App {
                     });
                 }
                 Some(Err(e)) => {
-                    ui.colored_label(bad(ui), e);
+                    look::says(ui, Tone::Bad, e);
                 }
                 Some(Ok(a)) if a.supported => {
                     look::says(ui, Tone::Good, "The engine can run this plan.");

@@ -218,7 +218,11 @@ fn a_large_mesh_leaves_the_window_free() {
     picture(&mut h, "mesh-near");
 }
 
+/// Saves what is in the window, which has a sign wherever a colour says something.
 pub(super) fn picture(h: &mut Harness<'static, App>, name: &str) {
+    let dark = h.ctx.global_style().visuals.dark_mode;
+    let alone = look::tests::without_a_sign(dark, &h.output().shapes);
+    assert!(alone.is_empty(), "{name}: no sign before {alone:?}");
     if let Some(dir) = std::env::var_os("RAS_GUI_TEST_PICTURES") {
         let image = h.render().unwrap();
         image
@@ -233,6 +237,7 @@ fn without_a_project_the_window_offers_to_open_one() {
     let mut h = harness(App::new(Settings::default()));
     h.run_steps(4);
     h.get_by_label("Open a HEC-RAS project");
+    h.get_by_label("Inspect its plans and run them with HEC-RAS or the fast-unsteady engine.");
     picture(&mut h, "welcome");
     h.set_size(egui::vec2(900.0, 560.0));
     h.state_mut().report(
@@ -1199,7 +1204,7 @@ fn a_search_that_breaks_down_does_not_say_that_hec_ras_is_missing() {
     for task in [native::Task::Prepare, native::Task::Compute] {
         let why = app.tools(&ctx).unwrap().problem(task).unwrap();
         assert!(
-            why.ends_with("stopped unexpectedly. Reload searches again"),
+            why.ends_with("stopped unexpectedly. Press F5 to search again"),
             "{why}"
         );
     }
@@ -1812,7 +1817,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     h.run_steps(3);
     let error = h.state().error().unwrap();
     assert!(
-        error.contains("in use") && error.contains("Reload"),
+        error.contains("in use") && error.contains("Press F5"),
         "{error}"
     );
     assert!(!h.state().make.working());

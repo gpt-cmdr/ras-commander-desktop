@@ -2,9 +2,10 @@
 //! no solver of the engine runs is better known before.
 
 use super::checks::{Look, STOPPED, details, old_files};
+use super::look::{self, Tone, button};
 use super::make::lacks_files;
 use super::plans::Lead;
-use super::{App, Job, bad, button, warn};
+use super::{App, Job};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Description, Early, Engine, Version};
 use ras_gui_core::project::PlanRow;
@@ -155,7 +156,7 @@ impl App {
             && let Some(Err(why)) = self.early.found.get(&self.early_key(p))
         {
             ui.weak(format!(
-                "The engine could not say yet whether it can run this plan: {why}. Reload asks it again."
+                "The engine could not say yet whether it can run this plan: {why}. Press F5 to ask it again."
             ));
         }
         let Some(early) = self.early(p).cloned() else {
@@ -167,7 +168,7 @@ impl App {
             (Some(v), Some(_)) => format!("No solver of the engine can run this plan as {v}:"),
             _ => "Preparing this plan would not help. No solver of the engine can run it:".into(),
         };
-        ui.colored_label(bad(ui), text);
+        look::says(ui, Tone::Bad, text);
         for reason in refusals::reasons(&early.refusals) {
             ui.label(format!("• {reason}"));
         }
@@ -175,8 +176,9 @@ impl App {
             details(ui, &early.refusals.iter().collect::<Vec<_>>());
         });
         if early.geometry_edited_since {
-            ui.colored_label(
-                warn(ui),
+            look::says(
+                ui,
+                Tone::Warn,
                 "The geometry was edited after RAS Mapper last wrote its HDF file, which is what was \
                  looked at. Open the geometry in RAS Mapper and press F5 to have it looked at as \
                  it is now.",
@@ -187,7 +189,7 @@ impl App {
                 let name = other.release();
                 ui.label(format!("Nothing was found against running it as {name}."));
                 let leads = self.lead(p) == Lead::Another;
-                let button = ui.add(button(ui, &format!("Run as {name}"), leads));
+                let button = button(ui, true, &format!("Run as {name}"), leads);
                 let hint = "The engine then solves every plan by the rules of that HEC-RAS version";
                 if button.on_hover_text(hint).clicked() {
                     self.version = Some(other);

@@ -172,13 +172,13 @@ impl App {
         }
         // Where there is no map, there is room for the first of these below.
         let mut notes = if nothing { Vec::new() } else { self.undrawn() };
-        let color = if !notes.is_empty() && self.map_error.is_some() {
-            bad(ui)
+        let tone = if !notes.is_empty() && self.map_error.is_some() {
+            Tone::Bad
         } else {
-            warn(ui)
+            Tone::Warn
         };
         notes.extend(self.map.notes.iter().cloned());
-        short(ui, &notes, color);
+        short(ui, &notes, tone);
         // Also after a system was entered, so that a wrong one can be corrected.
         if self.map.waits_for_a_place() || !nothing && !self.map.placed || !self.crs.is_empty() {
             ui.horizontal_wrapped(|ui| self.coordinate_system(ui, ctx));
@@ -187,14 +187,13 @@ impl App {
 
     pub(super) fn map_view(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         if self.nothing_drawn() {
-            let color = match self.map_error {
-                Some(_) => bad(ui),
-                None => ui.visuals().text_color(),
-            };
             look::panel(ui).show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for line in self.undrawn() {
-                        ui.colored_label(color, line);
+                        match self.map_error {
+                            Some(_) => look::says(ui, Tone::Bad, line),
+                            None => ui.label(line),
+                        };
                     }
                 });
             });
@@ -261,6 +260,7 @@ impl App {
 
     /// The map's layers as RAS Mapper lists them.
     pub(super) fn layer_list(&mut self, ui: &mut Ui) {
+        ui.label(look::header(ui, "Layers"));
         egui::ScrollArea::vertical()
             .id_salt("layers")
             .auto_shrink([false, false])
@@ -375,15 +375,17 @@ impl App {
                 change = Some(c);
             }
         });
-        let color = warn(ui);
+        let problem = row.problem.as_ref().filter(|_| !row.dead);
+        let problem = problem.map(|why| (Tone::Warn.text(ui, why), why));
         let mut below = |text: RichText| {
-            ui.horizontal(|ui| {
+            let line = ui.horizontal(|ui| {
                 ui.add_space(indent + FOLD + ui.spacing().item_spacing.x);
-                ui.add(egui::Label::new(text.small()).wrap());
+                ui.add(egui::Label::new(text.small()).wrap())
             });
+            line.inner
         };
-        if let Some(why) = row.problem.as_ref().filter(|_| !row.dead) {
-            below(RichText::new(why).color(color));
+        if let Some((text, why)) = problem {
+            look::read_as(&below(text), why);
         }
         for note in row.notes.iter().filter(|_| row.on) {
             below(RichText::new(note));
@@ -394,7 +396,18 @@ impl App {
     /// The menu of a layer, with RAS Mapper's names for what is in it.
     fn layer_menu(&self, label: &egui::Response, i: usize, row: &Row) -> Option<Change> {
         let mut change = None;
-        Popup::context_menu(label)
+        let (ctx, id) = (&label.ctx, Popup::default_response_id(label));
+        let keys = |i: &egui::InputState| {
+            i.key_pressed(egui::Key::Menu) || i.modifiers.shift && i.key_pressed(egui::Key::F10)
+        };
+        if label.has_focus() && ctx.input(keys) {
+            Popup::open_id(ctx, id);
+        }
+        let menu = Popup::context_menu(label);
+        // Opened with the keyboard it is below the name, for there it has no place of its own.
+        let placed = !Popup::is_id_open(ctx, id) || Popup::position_of_id(ctx, id).is_some();
+        let menu = if placed { menu } else { menu.anchor(label) };
+        menu
             // The slider is dragged inside it.
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {

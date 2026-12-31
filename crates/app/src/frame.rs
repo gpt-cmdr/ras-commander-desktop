@@ -4,7 +4,6 @@
 use super::*;
 use egui::AtomExt as _;
 use egui::containers::menu::MenuButton;
-use look::Tone;
 use ras_gui_core::native::Task;
 
 const MARK: &[u8] = include_bytes!("../assets/mark-small.png");
@@ -110,10 +109,12 @@ impl App {
     pub(super) fn top_bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             let named = ui.available_width() >= NAMED;
-            ui.add(look::picture(ctx, MARK));
             if named {
-                ui.label(look::header("RAS Commander Desktop"));
+                look::decoration(ui, MARK);
+                ui.label(look::header(ui, "RAS Commander Desktop"));
                 ui.separator();
+            } else {
+                ui.add(look::picture(ctx, MARK).alt_text("RAS Commander Desktop"));
             }
             let gaps = 2.0 * ui.spacing().item_spacing.x;
             let room = ui.available_width() - width_of(ui, "modes") - width_of(ui, "switches");
@@ -121,7 +122,9 @@ impl App {
             if self.project.is_some() {
                 measured(ui, "modes", |ui| {
                     for (mode, name) in MODES {
-                        ui.selectable_value(&mut self.mode, mode, name);
+                        if look::mode(ui, self.mode == mode, name).clicked() {
+                            self.mode = mode;
+                        }
                     }
                 });
             }
@@ -140,7 +143,7 @@ impl App {
             }
             return;
         };
-        let title = look::header(&project.title).atom_shrink(true);
+        let title = look::header(ui, &project.title).atom_shrink(true);
         let button = egui::Button::new((title, "⏷")).truncate();
         let (button, _) = MenuButton::from_button(button).ui(ui, |ui| {
             let item = |ui: &mut Ui, name: &str, key: &str| {
@@ -150,6 +153,10 @@ impl App {
             };
             let open = item(ui, OPEN, "Ctrl+O");
             let reload = item(ui, "Reload", "F5");
+            if open || reload {
+                // A click does that by itself, a key does not.
+                ui.close();
+            }
             if open {
                 self.start_pick(Pick::Project, ctx);
             } else if reload {
@@ -161,13 +168,17 @@ impl App {
             .accessible_name(format!("Project: {}", project.title));
     }
 
-    /// Whether there is an engine that starts, in a few words, and what to know about it.
+    /// What runs the plans and whether it can, in a few words, and what to know about it.
     pub(super) fn engine_state(&self) -> (Tone, String, String) {
+        if self.hec_ras {
+            return self.hec_ras_state();
+        }
         let Some(engine) = &self.engine else {
             let hint = "The fast-unsteady program was not found.";
             return (Tone::Bad, "Engine not found".into(), hint.into());
         };
         let path = engine.exe.display().to_string();
+        let solver = self.solver.flag();
         match self.about.as_ref().and_then(Job::ready) {
             Some(Err(e)) => (
                 Tone::Bad,
@@ -175,10 +186,10 @@ impl App {
                 format!("{e}\n{path}"),
             ),
             Some(Ok(d)) if !d.version.is_empty() => {
-                (Tone::Good, format!("Engine {}", d.version), path)
+                (Tone::Good, format!("Engine {}, {solver}", d.version), path)
             }
             // It has not been asked yet, or is too old to say.
-            _ => (Tone::Idle, "Engine found".into(), path),
+            _ => (Tone::Idle, format!("Engine found, {solver}"), path),
         }
     }
 
@@ -189,15 +200,12 @@ impl App {
         if engine.accessible_name(word).clicked() {
             self.engine_files = !self.engine_files;
         }
-        let (word, text) = if self.agent.server.is_some() {
-            let word = "Agent access: on";
-            (word, Tone::Agent.text(ui, word))
-        } else {
-            let word = "Agent access: off";
-            (word, RichText::new(word))
+        let (tone, word) = match self.agent.server {
+            Some(_) => (Tone::Agent, "Agent access: on"),
+            None => (Tone::Idle, "Agent access: off"),
         };
         let agent = ui
-            .button(text)
+            .button(tone.text(ui, word))
             .on_hover_text("Let an AI agent on this computer use this window.");
         if agent.accessible_name(word).clicked() {
             self.agent.shown = !self.agent.shown;
@@ -207,10 +215,9 @@ impl App {
             self.panel_switches(ui, ctx);
         }
         ui.separator();
-        let dark = ui
-            .selectable_label(self.settings.dark, "🌙")
-            .on_hover_text("Dark colours");
-        if dark.accessible_name("Dark").clicked() {
+        let name = "Dark colours";
+        let dark = ui.selectable_label(self.settings.dark, "🌙");
+        if dark.on_hover_text(name).accessible_name(name).clicked() {
             self.settings.dark = !self.settings.dark;
             self.save_settings(ctx);
         }

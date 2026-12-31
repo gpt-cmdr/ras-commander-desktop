@@ -3,7 +3,8 @@
 #[cfg(test)]
 use super::Job;
 use super::checks::{STOPPED, old_files, refusal_list};
-use super::{App, Key, Look, bad, look, primary, warn};
+use super::look::{self, Tone, primary};
+use super::{App, Key, Look};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Assessment, OptIn, Request, Solver};
 use ras_gui_core::native::Task;
@@ -304,8 +305,7 @@ impl App {
                     }
                     if !need.is_empty() {
                         ui.add_space(6.0);
-                        ui.colored_label(
-                            warn(ui),
+                        look::says(ui, Tone::Warn,
                             "These use something whose results are not shown to match HEC-RAS. Compare \
                              them with HEC-RAS before you rely on them:",
                         );
@@ -317,8 +317,7 @@ impl App {
                     if let Some(solver) = instead.first().and_then(|r| r.instead()) {
                         ui.add_space(6.0);
                         let with = rows[0].solver.flag();
-                        ui.colored_label(
-                            bad(ui),
+                        look::says(ui, Tone::Bad,
                             if several {
                                 "The chosen solver cannot run these:".into()
                             } else {
@@ -333,7 +332,7 @@ impl App {
                     }
                     if !never.is_empty() {
                         ui.add_space(6.0);
-                        ui.colored_label(bad(ui), "The engine cannot run these:");
+                        look::says(ui, Tone::Bad, "The engine cannot run these:");
                         for r in &never {
                             reasons(ui, r, several);
                         }
@@ -359,7 +358,7 @@ impl App {
                     _ if several => format!("Start {n} runs"),
                     _ => format!("Run {n} plans"),
                 };
-                run = ui.add_enabled(n > 0, primary(ui, &text)).clicked();
+                run = primary(ui, n > 0, &text).clicked();
                 cancel = ui.button("Cancel").on_hover_text("Esc").clicked();
             });
         });

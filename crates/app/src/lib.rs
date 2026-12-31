@@ -28,7 +28,7 @@ use checks::{Answers, Key, Look};
 use eframe::egui::{self, Color32, RichText, Ui};
 use eframe::egui_wgpu::RenderState;
 use frame::{Mode, Tab};
-use look::{bad, button, primary, warn};
+use look::{Tone, button, primary};
 use map::{Map, Prepared};
 use ras_gui_core::engine::{
     self, Assessment, Choice, Description, Engine, OptIn, Record, Request, Solver, Status, Version,
@@ -56,33 +56,35 @@ const BETWEEN: f32 = 330.0;
 
 /// The notes above the map: one line of them in a small window, two in others. A screen reader has
 /// all of it. Where that is not all, a button opens the whole list.
-fn short(ui: &mut Ui, notes: &[String], color: Color32) {
+fn short(ui: &mut Ui, notes: &[String], tone: Tone) {
     if notes.is_empty() {
         return;
     }
-    let text = notes.join("\n");
-    let text = match notes.len() {
-        1 => text,
-        n => format!("{n} notes: {text}"),
+    let words = notes.join("\n");
+    let words = match notes.len() {
+        1 => words,
+        n => format!("{n} notes: {words}"),
     };
+    let text = format!("{} {words}", tone.sign());
+    let color = tone.colors(ui).text;
     let font = egui::TextStyle::Body.resolve(ui.style());
     let mut job = egui::text::LayoutJob::simple(text, font, color, ui.available_width());
     let small = ui.ctx().content_rect().height() < 760.0;
     job.wrap.max_rows = if small { 1 } else { 2 };
     let label = egui::Label::new(job.clone()).wrap();
     if !ui.painter().layout_job(job).elided {
-        ui.add(label);
+        look::read_as(&ui.add(label), &words);
         return;
     }
     ui.horizontal_top(|ui| {
-        let button = ui.small_button("Show all");
+        let button = ui.button("Show all");
         egui::Popup::menu(&button)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_width(460.0);
-                all_of(ui, notes, color);
+                all_of(ui, notes, tone);
             });
-        ui.add(label);
+        look::read_as(&ui.add(label), &words);
     });
 }
 
@@ -117,14 +119,14 @@ fn scroll_keys(ui: &mut Ui, height: f32) {
 }
 
 /// A list that can be longer than the window. Page Up, Page Down, Home and End go through it too.
-fn all_of(ui: &mut Ui, notes: &[String], color: Color32) {
+fn all_of(ui: &mut Ui, notes: &[String], tone: Tone) {
     let height = ui.ctx().content_rect().height() * 0.6;
     egui::ScrollArea::vertical()
         .max_height(height)
         .show(ui, |ui| {
             scroll_keys(ui, height);
             for note in notes {
-                ui.add(egui::Label::new(RichText::new(note).color(color)).wrap());
+                look::says(ui, tone, note);
             }
         });
 }
@@ -873,7 +875,7 @@ impl App {
                 }
                 _ => self.report(
                     Notice::Project,
-                    "The run could not be updated. Reload the project and try again.".into(),
+                    "The run could not be updated. Press F5 and try again.".into(),
                 ),
             }
         }
@@ -1032,7 +1034,9 @@ impl App {
     /// The selected plan or a place's tables, and the map's layers below.
     fn right_side(&mut self, ui: &mut Ui, height: f32, ctx: &egui::Context) {
         if !self.plan_panel && self.tables.is_none() {
-            self.layer_list(ui);
+            let ground = look::panel(ui);
+            let panel = egui::CentralPanel::default().frame(ground);
+            panel.show(ui, |ui| self.layer_list(ui));
             return;
         }
         if self.layer_panel {
@@ -1394,7 +1398,10 @@ impl App {
     }
 
     fn open_button(&self, ui: &mut Ui, button: egui::Button<'_>) -> egui::Response {
-        let response = ui.add_enabled(self.can_open(), button);
+        self.why_not_open(ui.add_enabled(self.can_open(), button))
+    }
+
+    fn why_not_open(&self, response: egui::Response) -> egui::Response {
         if self.copying() {
             response.on_disabled_hover_text(COPYING)
         } else if self.opening.is_some() {
@@ -1467,7 +1474,7 @@ impl App {
                 }
                 ui.small("The Python with RAS Commander that runs HEC-RAS.");
                 if let Some(problem) = &python_problem {
-                    ui.colored_label(warn(ui), problem);
+                    look::says(ui, Tone::Warn, problem);
                 }
                 ui.separator();
                 if ui
@@ -1484,23 +1491,22 @@ impl App {
                 match said {
                     None => {}
                     Some(Err(e)) => {
-                        ui.colored_label(bad(ui), e);
+                        look::says(ui, Tone::Bad, e);
                     }
                     Some(Ok(d)) => {
                         if d.version.is_empty() {
-                            ui.colored_label(
-                                warn(ui),
+                            look::says(
+                                ui,
+                                Tone::Warn,
                                 "This engine is too old to say which solvers it has. Each is tried \
                                  instead.",
                             );
                         }
-                        match &d.gpu_plugin_problem {
-                            Some(e) => ui.colored_label(warn(ui), format!("GPU solvers: {e}")),
-                            None if !d.version.is_empty() => {
-                                look::says(ui, look::Tone::Good, "The CUDA plugin loads.")
-                            }
-                            None => ui.label(""),
-                        };
+                        if let Some(e) = &d.gpu_plugin_problem {
+                            look::says(ui, Tone::Warn, format!("GPU solvers: {e}"));
+                        } else if d.gpu_plugin_loads {
+                            look::says(ui, Tone::Good, "The CUDA plugin loads.");
+                        }
                     }
                 }
             });
@@ -1546,16 +1552,13 @@ impl App {
     fn welcome(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.add_space(ui.available_height() * 0.16);
         ui.vertical_centered(|ui| {
-            ui.add(look::picture(ctx, about::MARK));
+            look::decoration(ui, about::MARK);
             ui.add_space(8.0);
             ui.heading(RichText::new("Open a HEC-RAS project").size(look::ALONE));
-            ui.label("Inspect its plans and run them with the fast-unsteady engine.");
+            ui.label("Inspect its plans and run them with HEC-RAS or the fast-unsteady engine.");
             ui.add_space(12.0);
-            if self
-                .open_button(ui, primary(ui, "Choose a .prj file…"))
-                .on_hover_text("Ctrl+O")
-                .clicked()
-            {
+            let choose = primary(ui, self.can_open(), "Choose a .prj file…");
+            if self.why_not_open(choose).on_hover_text("Ctrl+O").clicked() {
                 self.start_pick(Pick::Project, ctx);
             }
             ui.label("or drop its folder or .prj file here");

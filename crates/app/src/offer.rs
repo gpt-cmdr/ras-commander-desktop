@@ -81,7 +81,7 @@ impl App {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if let [one] = found.as_slice()
-                    && ui.add_enabled(idle, primary(ui, "Open")).clicked()
+                    && primary(ui, idle, "Open").clicked()
                 {
                     chosen = Some(one.path.clone());
                 }

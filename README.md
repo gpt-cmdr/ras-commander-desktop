@@ -60,10 +60,10 @@ HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you
   from another run.
 - **The window**: the plans are on the left, the map in the middle, and the selected plan and the layers
   on the right. **Runs** and **Results** are tabs in a drawer below the map, which can be enlarged over the
-  map and is as you left it at the next start. The switches at the top right open and close all of these,
-  and dragging an edge resizes them. The project's name at the top holds **Open project…** and **Reload**,
-  and the moon at the end of that line switches to dark colours. The line at the bottom says what is going
-  on, with its **Stop**.
+  map. Its tab and its height are as you left them at the next start. The switches at the top right open and
+  close **Plan**, **Runs and results**, **Layers** and **Tables**, and dragging an edge resizes them. The
+  project's name at the top holds **Open project…** and **Reload**, and the moon at the end of that line
+  switches to dark colours. The line at the bottom says what is going on, with its **Stop**.
 - **Map**: opens on the project's current plan. It is drawn by an embedded
   [RustGIS](https://github.com/opengeos/RustGIS). The scale bar is in feet for US customary models.
 - **Layers**: the project's layers as RAS Mapper lists them, with its names, order and colours:
@@ -93,7 +93,8 @@ HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you
 `amg` and the GPU solvers are experimental in the engine. 1D finite-difference plans always use the
 engine's own solver, whichever is asked for, and `gpu-amg` solves small systems on the CPU.
 The engine, oneMKL and the CUDA plugin are found on their own when they are beside this program.
-When one is missing or does not load, press the button at the top right that begins with **Engine**. It opens **Engine files**, which sets where they are. The engine's release archives
+When one is missing or does not load, press the button at the top that names what runs the plans, left of
+**Agent access**. It opens **Engine files**, which sets where they are. The engine's release archives
 hold no CUDA plugin; it is built from the engine source, `crates/fast-unsteady-gpu-dw-cuda/cuda`. A plugin that loads can still lack
 code for the installed card. The engine finds that out when the run starts, and the run then fails
 with the engine's message.
@@ -194,7 +195,7 @@ A project can also be opened by dropping its folder or its `.prj` file on the wi
 asks first, and asks which one when a folder holds several.
 
 The engine is a separate program. It is looked for in `FAST_UNSTEADY_EXE`, then beside this program,
-then on `PATH`; **Choose engine…** overrides that.
+then on `PATH`; **Choose…** in **Engine files** overrides that.
 
 On Windows the window uses DirectX 12, which opens much faster than Vulkan did in testing. Set
 `WGPU_BACKEND` (`dx12`, `vulkan` or `gl`) to choose another.

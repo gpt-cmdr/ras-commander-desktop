@@ -53,10 +53,14 @@ impl App {
             (_, Some(Ok(d))) if d.version.is_empty() => {
                 "found, and too old to say its version".into()
             }
-            (_, Some(Ok(d))) => match d.gpu_plugin_problem {
-                Some(_) => format!("{}, without the GPU solvers", d.version),
-                None => format!("{}, with the GPU solvers", d.version),
-            },
+            (_, Some(Ok(d))) => {
+                let gpu = match d.gpu_plugin_problem {
+                    Some(_) => ", without the GPU solvers",
+                    None if d.gpu_plugin_loads => ", with the GPU solvers",
+                    None => "",
+                };
+                format!("{}{gpu}", d.version)
+            }
         };
         facts.push(("Engine", engine));
         let tools = self.tools(ctx).cloned();
@@ -118,7 +122,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_width(440.0);
                 ui.horizontal(|ui| {
-                    ui.add(look::picture(ctx, MARK));
+                    look::decoration(ui, MARK);
                     ui.vertical(|ui| {
                         ui.add_space(8.0);
                         ui.heading("RAS Commander Desktop");
@@ -145,16 +149,23 @@ impl App {
                     ui.checkbox(&mut self.about_window.paths, "Include file paths")
                         .on_hover_text("They can name you or your computer.");
                 });
-                egui::Grid::new("facts").num_columns(2).show(ui, |ui| {
-                    for (name, value) in &facts {
-                        ui.weak(*name);
-                        ui.add(egui::Label::new(value).wrap());
-                        ui.end_row();
-                    }
-                });
-                ui.separator();
-                ui.label(NOT_HEC);
-                ui.label(LICENCES);
+                // What the engine said can be longer than the window can be high.
+                let room = ui.available_height();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        scroll_keys(ui, room);
+                        egui::Grid::new("facts").num_columns(2).show(ui, |ui| {
+                            for (name, value) in &facts {
+                                ui.weak(*name);
+                                ui.add(egui::Label::new(value).wrap());
+                                ui.end_row();
+                            }
+                        });
+                        ui.separator();
+                        ui.label(NOT_HEC);
+                        ui.label(LICENCES);
+                    });
             });
         self.about_window.shown = shown;
     }

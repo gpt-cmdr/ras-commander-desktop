@@ -3,7 +3,6 @@
 use super::runs_tests::{earlier, input_of};
 use super::tests::*;
 use super::*;
-use egui::epaint::Shape;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
 use ras_gui_core::layers::Layers;
@@ -158,7 +157,7 @@ fn click(h: &mut Harness<'static, App>, label: &str) {
     h.run_steps(2);
 }
 
-fn wheel(h: &mut Harness<'static, App>, at: egui::Pos2, by: f32) {
+pub(super) fn wheel(h: &mut Harness<'static, App>, at: egui::Pos2, by: f32) {
     h.hover_at(at);
     h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
@@ -263,6 +262,8 @@ fn every_note_can_be_brought_into_view() {
     notes.push(last.into());
     h.run_steps(5);
     map_in_view(&h, "many notes");
+    let height = |name: &str| h.get_by_label(name).rect().height();
+    assert_eq!(height("Show all"), height("Full extent"));
     click(&mut h, "Show all");
     h.run_steps(5);
     picture(&mut h, "all notes, open");
@@ -454,25 +455,10 @@ fn a_plan_that_is_not_prepared_has_one_button_for_that() {
 
 /// The colour and size of the text on the screen that holds these words.
 fn looks(h: &Harness<'static, App>, words: &str) -> (Color32, f32) {
-    fn find(shape: &Shape, words: &str) -> Option<(Color32, f32)> {
-        match shape {
-            Shape::Vec(all) => all.iter().find_map(|s| find(s, words)),
-            Shape::Text(t) if t.galley.text().contains(words) => {
-                let format = &t.galley.job.sections[0].format;
-                let own = t.override_text_color.unwrap_or(format.color);
-                let color = if own == Color32::PLACEHOLDER {
-                    t.fallback_color
-                } else {
-                    own
-                };
-                Some((color, format.font_id.size))
-            }
-            _ => None,
-        }
-    }
-    let mut shapes = h.output().shapes.iter();
-    let found = shapes.find_map(|s| find(&s.shape, words));
-    found.unwrap_or_else(|| panic!("{words:?} is not on the screen"))
+    let texts = look::tests::texts(&h.output().shapes);
+    let found = texts.iter().find(|(t, _)| t.galley.text().contains(words));
+    let (t, color) = found.unwrap_or_else(|| panic!("{words:?} is not on the screen"));
+    (*color, t.galley.job.sections[0].format.font_id.size)
 }
 
 #[test]

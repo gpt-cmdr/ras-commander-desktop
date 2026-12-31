@@ -1,7 +1,8 @@
 //! Has the files a plan lacks made, or a plan computed in HEC-RAS.
 
-use super::plans::Lead;
-use super::{App, Input, Job, bad, button, look, warn};
+use super::look::{self, Tone, button};
+use super::plans::{HEC_RAS, ITSELF, Lead};
+use super::{App, Input, Job};
 use eframe::egui::{self, Ui};
 use ras_gui_core::native::{Order, Said, Task, Tools, Work};
 use ras_gui_core::project::{PlanRow, Project};
@@ -32,6 +33,16 @@ pub(super) struct Make {
 
 /// The search that found nothing because it broke down.
 pub(super) const BROKEN: &str = "The search for HEC-RAS and Python stopped unexpectedly";
+
+/// Stands for a release where not all plans have the same.
+const EACH: &str = "Each plan's version";
+
+/// The installed HEC-RAS that runs these plans, when it is the same for all of them.
+fn common(tools: &Tools, plans: &[&PlanRow]) -> Option<String> {
+    let mut own = plans.iter().filter_map(|p| tools.nearest(&p.authored_in));
+    let first = &own.next()?.name;
+    own.all(|r| r.name == *first).then(|| first.clone())
+}
 
 impl Make {
     /// What HEC-RAS or the pre-compute program is doing, while one of them works.
@@ -95,7 +106,7 @@ impl App {
         let job = tools
             .get_or_insert_with(|| Job::start(ctx, move || Tools::find_with(chosen.as_deref())));
         job.poll_or(|| Tools {
-            broken: Some(format!("{BROKEN}. Reload searches again")),
+            broken: Some(format!("{BROKEN}. Press F5 to search again")),
             ..Tools::default()
         });
         job.ready()
@@ -126,24 +137,30 @@ impl App {
         }
     }
 
+    /// Whether HEC-RAS can run plans, in a few words, and what to know about it.
+    pub(super) fn hec_ras_state(&self) -> (Tone, String, String) {
+        let Some(tools) = self.make.tools.as_ref().and_then(Job::ready) else {
+            return (Tone::Idle, HEC_RAS.into(), "Looking for HEC-RAS".into());
+        };
+        if let Some(why) = tools.problem(Task::Compute) {
+            return (Tone::Bad, "HEC-RAS not ready".into(), why);
+        }
+        let plans = self.project.as_ref().map(|p| self.chosen_for(&p.plans));
+        let chosen = self.make.release.clone();
+        match chosen.or_else(|| common(tools, &plans.unwrap_or_default())) {
+            Some(release) => (Tone::Good, format!("{HEC_RAS} {release}"), ITSELF.into()),
+            None => (Tone::Good, HEC_RAS.into(), EACH.into()),
+        }
+    }
+
     /// The installed HEC-RAS that runs the plans.
     pub(super) fn release_choice(&mut self, ui: &mut Ui, ctx: &egui::Context, plans: &[&PlanRow]) {
         let Some(tools) = self.tools(ctx).cloned() else {
             return;
         };
-        let own: Vec<String> = plans
-            .iter()
-            .filter_map(|p| tools.nearest(&p.authored_in))
-            .map(|r| r.name.clone())
-            .collect();
-        let alike = own.windows(2).all(|w| w[0] == w[1]);
-        let each = "Each plan's version";
-        let shown = match (&self.make.release, own.first()) {
-            (Some(chosen), _) => chosen.as_str(),
-            (None, Some(first)) if alike => first,
-            _ => each,
-        }
-        .to_owned();
+        let common = common(&tools, plans);
+        let shown = self.make.release.clone().or(common.clone());
+        let shown = shown.unwrap_or(EACH.into());
         // The one it was authored in may not be installed.
         let authored = plans.iter().map(|p| p.authored_in.as_str());
         let absent = authored
@@ -160,8 +177,8 @@ impl App {
             .width(70.0)
             .selected_text(&shown)
             .show_ui(ui, |ui| {
-                if !alike {
-                    ui.selectable_value(&mut self.make.release, None, each);
+                if common.is_none() {
+                    ui.selectable_value(&mut self.make.release, None, EACH);
                 }
                 for r in tools.releases.iter().rev() {
                     if ui.selectable_label(r.name == shown, &r.name).clicked() {
@@ -294,7 +311,7 @@ impl App {
                     super::Notice::Rereading,
                     format!(
                         "The files were made, but the project could not be read again: {e}. Press \
-                         Reload to use them."
+                         F5 to use them."
                     ),
                 );
             }
@@ -351,7 +368,7 @@ impl App {
     pub(super) fn made(&mut self, ui: &mut Ui, p: &PlanRow) -> bool {
         let Some(now) = self.make.stage(&p.number) else {
             if let Some(why) = self.make.failed.get(&p.number) {
-                ui.colored_label(bad(ui), format!("It could not be done. {why}"));
+                look::says(ui, Tone::Bad, format!("It could not be done. {why}"));
             }
             return false;
         };
@@ -392,23 +409,24 @@ impl App {
                  cannot be prepared without them.",
                 missing.join(", ")
             );
-            ui.colored_label(warn(ui), text);
+            look::says(ui, Tone::Warn, text);
         }
         let useless = self.early_box(ui, p, ctx);
         ui.horizontal_wrapped(|ui| {
             let not_now = self.not_now(&[p]);
-            let button = if useless {
-                egui::Button::new("Prepare it anyway")
+            let (what, leads) = if useless {
+                ("Prepare it anyway", false)
             } else if !missing.is_empty() {
-                egui::Button::new("Try it anyway")
+                ("Try it anyway", false)
             } else {
                 let what = match lacks_files(p) {
                     true => "Create them",
                     false => "Prepare again",
                 };
-                button(ui, what, self.lead(p) == Lead::Prepare)
+                (what, self.lead(p) == Lead::Prepare)
             };
-            let button = ui.add_enabled(not_now.is_none() && problem.is_none(), button);
+            let can = not_now.is_none() && problem.is_none();
+            let button = button(ui, can, what, leads);
             let button = match problem.as_ref().or(not_now.as_ref()) {
                 Some(why) => button.on_disabled_hover_text(why),
                 None => button,
@@ -486,8 +504,7 @@ impl App {
                     numbers.len()
                 ),
             };
-            ui.colored_label(warn(ui), text)
-                .on_hover_text(numbers.join(", "));
+            look::says(ui, Tone::Warn, text).on_hover_text(numbers.join(", "));
             let text = match useless.len() {
                 1 => "Prepare it all the same".into(),
                 n => format!("Prepare those {n} all the same"),

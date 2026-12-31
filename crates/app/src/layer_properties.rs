@@ -388,7 +388,7 @@ impl Properties {
         if let Some(problem) = &self.problem
             && !(matches!(info, Some(Ok(Some(_)))) && problem.ends_with(" is missing"))
         {
-            ui.colored_label(warn(ui), problem);
+            look::says(ui, Tone::Warn, problem);
         }
         for note in &self.notes {
             ui.label(note);

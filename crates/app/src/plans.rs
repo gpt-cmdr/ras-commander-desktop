@@ -1,10 +1,10 @@
 //! The plan list beside the map, the details of the selected plan, and the runs that are going.
 
 use super::checks::old_files;
-use super::look::{self, Tone};
+use super::look::{self, Tone, button, primary};
 use super::make::lacks_files;
 use super::results_panel::{MADE_AGAIN, OLD_RESULTS, run_name};
-use super::{App, Input, InputKind, Job, bad, button, path_label, primary, warn};
+use super::{App, Input, InputKind, Job, path_label};
 use eframe::egui::{self, Atom, AtomExt as _, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
 use ras_gui_core::engine::{
@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 const COMPARISONS: usize = 4;
 
 /// Among the solvers, HEC-RAS itself.
-const HEC_RAS: &str = "HEC-RAS";
+pub(super) const HEC_RAS: &str = "HEC-RAS";
+pub(super) const ITSELF: &str = "HEC-RAS itself, as installed on this computer";
 
 /// The switch that has runs keep the steps which do not converge.
 pub(super) const FOLLOW: &str = "Follow HEC-RAS exactly";
@@ -43,8 +44,9 @@ impl Active {
 
     pub fn bar(&self, ui: &mut Ui) {
         if self.run.stop_denied() {
-            ui.colored_label(
-                warn(ui),
+            look::says(
+                ui,
+                Tone::Warn,
                 "Windows did not allow this solver to stop. It is still running.",
             );
         }
@@ -135,6 +137,17 @@ impl App {
             can_be_computed(p) && p.missing_files().is_empty()
         } else {
             matches!(p.input, Input::Ready { .. })
+        }
+    }
+
+    /// What the choice of a solver is for: the ticked plans, or the selected one.
+    pub(super) fn chosen_for<'a>(&self, plans: &'a [PlanRow]) -> Vec<&'a PlanRow> {
+        let ticked = plans.iter().filter(|p| self.can_tick(p));
+        let ticked: Vec<_> = ticked.filter(|p| self.ticked.contains(&p.number)).collect();
+        if ticked.is_empty() {
+            plans.get(self.selected).into_iter().collect()
+        } else {
+            ticked
         }
     }
 
@@ -539,7 +552,7 @@ impl App {
                 .on_hover_text(path.display().to_string());
         });
         for note in &project.notes {
-            ui.colored_label(warn(ui), note);
+            look::says(ui, Tone::Warn, note);
         }
         let plans = &project.plans;
         self.run_bar(ui, ctx, plans);
@@ -751,7 +764,7 @@ impl App {
                 0 => "Run ticked plans".into(),
                 n => format!("Run {}", count(n, "ticked plan")),
             };
-            let run = ui.add_enabled(can, primary(ui, &text));
+            let run = primary(ui, can, &text);
             let run = match &unfit {
                 Some(why) => run.on_disabled_hover_text(why),
                 None => run,
@@ -767,13 +780,7 @@ impl App {
             }
         });
         let row = ui.horizontal_wrapped(|ui| {
-            // What the choice is for: the ticked plans, or the selected one.
-            let selected = self.plan().cloned();
-            let plans: Vec<&PlanRow> = if ticked.is_empty() {
-                selected.iter().collect()
-            } else {
-                ticked.clone()
-            };
+            let plans = self.chosen_for(plans);
             let choices = Solver::ALL.map(|s| (s, self.unfit(s, plans.iter().copied())));
             let native = match self.tools(ctx) {
                 None => Some("Looking for HEC-RAS".into()),
@@ -804,7 +811,7 @@ impl App {
                     ui.separator();
                     ui.add_enabled_ui(native.is_none(), |ui| {
                         ui.selectable_value(&mut self.hec_ras, true, HEC_RAS)
-                            .on_hover_text("HEC-RAS itself, as installed on this computer")
+                            .on_hover_text(ITSELF)
                             .on_disabled_hover_text(native.unwrap_or_default());
                     });
                 })
@@ -895,7 +902,7 @@ impl App {
                 ui.small(format!("{}  •  {geometry}", p.number));
                 ui.heading(&p.title);
                 if let Some(e) = &p.error {
-                    ui.colored_label(bad(ui), e);
+                    look::says(ui, Tone::Bad, e);
                     return;
                 }
                 if !p.window.is_empty() {
@@ -923,13 +930,14 @@ impl App {
                 } = &p.input
                 {
                     let used = path.file_name().unwrap_or_default().to_string_lossy();
-                    ui.colored_label(warn(ui), format!("{why}. {used} is used instead."));
+                    look::says(ui, Tone::Warn, format!("{why}. {used} is used instead."));
                 }
                 if let Input::Ready { newer_sources, .. } = &p.input
                     && !newer_sources.is_empty()
                 {
-                    ui.colored_label(
-                        warn(ui),
+                    look::says(
+                        ui,
+                        Tone::Warn,
                         format!(
                             "Edited after HEC-RAS last computed this plan: {}. The engine does not \
                              see those edits until HEC-RAS computes the plan again.",
@@ -1119,12 +1127,11 @@ impl App {
         let not_now = self.why_not_now(&[p], ctx);
         let leads = self.lead(p) == Lead::Run;
         ui.horizontal_wrapped(|ui| {
-            let run = if lacks {
-                egui::Button::new("Run it anyway")
-            } else {
-                button(ui, "Run plan", leads)
+            let (what, leads) = match lacks {
+                true => ("Run it anyway", false),
+                false => ("Run plan", leads),
             };
-            let mut run = ui.add_enabled(unfit.is_none(), run);
+            let mut run = button(ui, unfit.is_none(), what, leads);
             if let Some(why) = &unfit {
                 run = run.on_disabled_hover_text(why);
             } else if lacks {
@@ -1224,7 +1231,7 @@ fn problems(p: &PlanRow) -> String {
 /// What HEC-RAS said and wrote beside the plan's files and results. It can be long, so it is below what
 /// can be done with the plan.
 fn what_hec_ras_said(ui: &mut Ui, p: &PlanRow) {
-    let mut say = |text: String| ui.colored_label(warn(ui), text);
+    let mut say = |text: String| look::says(ui, Tone::Warn, text);
     if let Some(messages) = &p.input_messages {
         say(format!(
             "While HEC-RAS made the plan's files, it showed this, and nobody saw it:\n{messages}"
@@ -1260,11 +1267,7 @@ fn missing_inputs(ui: &mut Ui, p: &PlanRow) {
     }
     ui.add_space(4.0);
     look::card(ui, |ui| {
-        ui.label(
-            RichText::new("Missing from this project")
-                .strong()
-                .color(warn(ui)),
-        );
+        look::says(ui, Tone::Warn, "Missing from this project");
         for x in &p.problems {
             ui.label(format!("{}:", x.what));
             ui.indent(&x.what, |ui| ui.monospace(&x.detail));

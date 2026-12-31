@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+
+type Fields = serde_json::Map<String, serde_json::Value>;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -28,7 +31,7 @@ pub struct Settings {
     pub drawer_height: Option<f32>,
     /// Fields from a newer version of the program, kept as they are.
     #[serde(flatten)]
-    pub extra: serde_json::Map<String, serde_json::Value>,
+    pub extra: Fields,
     /// Where these are kept; `None` keeps them in memory only.
     #[serde(skip)]
     pub file: Option<PathBuf>,
@@ -38,6 +41,9 @@ pub struct Settings {
     /// The damaged file could not be kept, so nothing is saved this time.
     #[serde(skip)]
     pub save_blocked: bool,
+    /// What this window read or saved last. Whatever differs from it was chosen here since.
+    #[serde(skip)]
+    pub known: Arc<Mutex<Fields>>,
 }
 
 const NAME: &str = "ras-commander-desktop";
@@ -60,7 +66,16 @@ pub fn load() -> Settings {
     load_from(base())
 }
 
-fn load_from(base: Option<PathBuf>) -> Settings {
+pub(crate) fn load_from(base: Option<PathBuf>) -> Settings {
+    let settings = read_from(base);
+    let known = settings.fields().unwrap_or_default();
+    Settings {
+        known: Arc::new(Mutex::new(known)),
+        ..settings
+    }
+}
+
+fn read_from(base: Option<PathBuf>) -> Settings {
     let of = |name| base.as_ref().map(|b| b.join(name).join("settings.json"));
     let file = of(NAME);
     let Some(own_file) = file.clone() else {
@@ -233,6 +248,16 @@ fn keep_damaged(source: &Path, bytes: &[u8]) -> Kept {
 }
 
 impl Settings {
+    fn fields(&self) -> Result<Fields, String> {
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::Object(fields)) => Ok(fields),
+            Ok(_) => unreachable!("settings have fields"),
+            Err(e) => Err(format!("settings were not saved: {e}")),
+        }
+    }
+
+    /// Puts what was chosen in this window into the file as it is now, where another window can have
+    /// saved its own choices meanwhile.
     pub fn save(&self) -> Result<(), String> {
         if self.save_blocked {
             return Err(
@@ -245,13 +270,43 @@ impl Settings {
             return Ok(());
         };
         let failed = |e: std::io::Error| format!("settings were not saved: {e}");
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let own = self.fields()?;
         let dir = path.parent().unwrap_or(Path::new("."));
         if !dir.as_os_str().is_empty() {
             std::fs::create_dir_all(dir).map_err(failed)?;
         }
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        // One window after the other, from reading to writing. Windows lets go of it by itself when a
+        // window ends.
+        let turn = std::fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.with_extension("lock"))
+            .map_err(failed)?;
+        turn.lock().map_err(failed)?;
+        let mut all = if path.try_exists().map_err(failed)? {
+            let bytes = read_again(path).map_err(failed)?;
+            match serde_json::from_slice::<Settings>(&bytes) {
+                Ok(newest) => newest.fields()?,
+                Err(_) => match keep_damaged(path, &bytes) {
+                    Kept::Already => own.clone(),
+                    _ => {
+                        return Err(
+                            "settings were not saved: the file they are in could not be read"
+                                .into(),
+                        );
+                    }
+                },
+            }
+        } else {
+            own.clone()
+        };
+        let chosen = own.iter().filter(|(name, v)| known.get(*name) != Some(v));
+        all.extend(chosen.map(|(name, v)| (name.clone(), v.clone())));
+        let text = serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?;
         // Written beside the old file first, and put in its place only when whole, so a
-        // stopped write and two windows saving at once can never leave a mixed file.
+        // stopped write can never leave half a file, and one that starts meanwhile reads it whole.
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let (mut tmp, tmp_path) = loop {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -276,6 +331,7 @@ impl Settings {
             let _ = std::fs::remove_file(&tmp_path);
             return Err(failed(e));
         }
+        *known = own;
         Ok(())
     }
 }
@@ -470,9 +526,8 @@ mod tests {
     fn saves_at_the_same_time_leave_one_whole_file() {
         let base = folder("race", &[("ras-commander-desktop", "{}")]);
         let dir = base.join("ras-commander-desktop");
-        let one = load_from(Some(base.clone()));
-        let mut two = one.clone();
-        let mut first = one;
+        let mut first = load_from(Some(base.clone()));
+        let mut two = load_from(Some(base.clone()));
         // A long value makes an in-place write take long enough to be seen half done.
         first.last_project = Some("a".repeat(300_000).into());
         two.last_project = Some("b".repeat(300_000).into());
@@ -506,6 +561,108 @@ mod tests {
             project == a.last_project.unwrap().to_string_lossy()
                 || project == b.last_project.unwrap().to_string_lossy()
         );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// An older window saved everything it knew, and with it turned the street map on again.
+    #[test]
+    fn a_window_saves_only_what_was_chosen_in_it() {
+        for order in [[0, 1], [1, 0]] {
+            let text = r#"{"street_map":true,"engine":"a.exe","later":1}"#;
+            let base = folder("chosen", &[("ras-commander-desktop", text)]);
+            let mut windows = [(); 2].map(|()| load_from(Some(base.clone())));
+            windows[0].street_map = false;
+            windows[0].dark = true;
+            windows[1].drawer = Some("Runs".into());
+            windows[1].drawer_height = Some(310.625);
+            for i in order {
+                windows[i].save().unwrap();
+            }
+            // And once more, now that both have saved.
+            windows[1].drawer = Some("Results".into());
+            windows[1].save().unwrap();
+            windows[0].python = Some("p.exe".into());
+            windows[0].save().unwrap();
+            let now = load_from(Some(base.clone()));
+            assert!(!now.street_map && now.dark, "{order:?}: {now:?}");
+            assert_eq!(now.drawer.as_deref(), Some("Results"), "{order:?}");
+            assert_eq!(now.drawer_height, Some(310.625), "{order:?}");
+            assert_eq!(now.python, Some("p.exe".into()), "{order:?}");
+            assert_eq!(now.engine, Some("a.exe".into()), "{order:?}");
+            assert_eq!(now.extra["later"], 1, "{order:?}");
+            std::fs::remove_dir_all(base).unwrap();
+        }
+    }
+
+    #[test]
+    fn windows_that_save_at_the_same_time_lose_nothing() {
+        let base = folder("together", &[("ras-commander-desktop", "{}")]);
+        let window = |choose: fn(&mut Settings, u8), kept: fn(&Settings, u8) -> bool| {
+            let base = base.clone();
+            std::thread::spawn(move || {
+                let load = || load_from(Some(base.clone()));
+                let mut own = load();
+                let mut lost = 0;
+                for n in 0..60 {
+                    choose(&mut own, n);
+                    own.save().unwrap();
+                    // The other one goes on, and must not take this back.
+                    lost += (0..3).filter(|_| !kept(&load(), n)).count();
+                }
+                lost
+            })
+        };
+        let windows = [
+            window(
+                |s, n| s.engine = Some(n.to_string().into()),
+                |s, n| s.engine == Some(n.to_string().into()),
+            ),
+            window(
+                |s, n| s.drawer_height = Some(n.into()),
+                |s, n| s.drawer_height == Some(n.into()),
+            ),
+        ];
+        assert_eq!(windows.map(|w| w.join().unwrap()), [0, 0]);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn what_could_not_be_saved_is_saved_with_the_next_choice() {
+        let text = r#"{"engine":"a.exe"}"#;
+        let base = folder("next", &[("ras-commander-desktop", text)]);
+        let file = base.join("ras-commander-desktop").join("settings.json");
+        let mut s = load_from(Some(base.clone()));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        s.dark = true;
+        assert!(s.save().is_err());
+        std::fs::remove_dir(&file).unwrap();
+        // Another window's choice, meanwhile.
+        std::fs::write(&file, r#"{"engine":"b.exe"}"#).unwrap();
+        s.drawer = Some("Runs".into());
+        s.save().unwrap();
+        let now = load_from(Some(base.clone()));
+        assert!(now.dark);
+        assert_eq!(now.engine, Some("b.exe".into()));
+        assert_eq!(now.drawer.as_deref(), Some("Runs"));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_file_damaged_since_the_start_is_kept_before_it_is_written_over() {
+        let text = r#"{"engine":"a.exe"}"#;
+        let base = folder("since", &[("ras-commander-desktop", text)]);
+        let dir = base.join("ras-commander-desktop");
+        let mut s = load_from(Some(base.clone()));
+        std::fs::write(dir.join("settings.json"), "junk").unwrap();
+        s.dark = true;
+        // It is said once, and nothing is lost by the next choice.
+        assert!(s.save().unwrap_err().contains("could not be read"));
+        let kept = std::fs::read_to_string(dir.join("settings damaged.json"));
+        assert_eq!(kept.unwrap(), "junk");
+        s.save().unwrap();
+        let now = load_from(Some(base.clone()));
+        assert!(now.dark && now.engine == Some("a.exe".into()), "{now:?}");
         std::fs::remove_dir_all(base).unwrap();
     }
 
@@ -655,6 +812,7 @@ mod tests {
             .unwrap()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "settings.lock")
             .collect();
         assert_eq!(left, ["settings.json"], "no half-written file is left");
         std::fs::remove_dir_all(base).unwrap();
