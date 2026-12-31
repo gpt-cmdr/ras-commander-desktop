@@ -102,7 +102,7 @@ pub(crate) fn note_path(key: &str, notes: &Path) -> Option<PathBuf> {
         .then(|| notes.join(key))
 }
 
-/// Refuses a folder that a link or junction leads out of its parent.
+/// Refuses a file or folder that a link or junction leads out of its parent.
 pub(crate) fn inside(dir: &Path) -> std::io::Result<()> {
     let real = dir.canonicalize()?;
     let parent = dir
@@ -113,7 +113,8 @@ pub(crate) fn inside(dir: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     let linked = {
         use std::os::windows::fs::MetadataExt;
-        entry.file_attributes() & 0x400 != 0
+        // A file server marks the files it stores in a shorter form in the same way.
+        entry.is_symlink() || entry.is_dir() && entry.file_attributes() & 0x400 != 0
     };
     #[cfg(not(windows))]
     let linked = entry.is_symlink();
@@ -126,7 +127,7 @@ pub(crate) fn inside(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The same for a file or folder and those it is in, `deep` of them in all.
+/// The same for this one and those it is in, `deep` of them in all.
 pub(crate) fn way(path: &Path, deep: usize) -> std::io::Result<()> {
     path.ancestors().take(deep).try_for_each(inside)
 }
