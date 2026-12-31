@@ -658,11 +658,9 @@ impl Worker {
         } else {
             outcome(Status::Running).into()
         };
-        if waiting {
-            if self.jobs.waiting(key, text) {
-                let f = f.clone();
-                self.auto(f, None, None);
-            }
+        if waiting && self.jobs.waiting(key, text) {
+            let f = f.clone();
+            self.auto(f, None, None);
         }
     }
     fn auto(&mut self, f: Facts, path: Option<PathBuf>, folder: Option<&Path>) {
