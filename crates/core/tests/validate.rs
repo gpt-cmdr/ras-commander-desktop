@@ -25,6 +25,7 @@ const HIGHEST_LEVEL: &str = "Maximum Water Surface";
 const SPEED: &str = "Face Velocity";
 const HIGHEST_SPEED: &str = "Maximum Face Velocity";
 const STAMPS: &str = "Time Date Stamp (ms)";
+const ONE_ONLY: &str = "wet in one result only (dry, or without a water surface, in the other)";
 
 /// A path below the values that are written over time.
 fn time(rest: &str) -> String {
@@ -328,11 +329,10 @@ fn word(c: &Comparison, quantity: Quantity, kind: &Kind) -> Option<Word> {
 /// Place, time and the values of a row's largest difference.
 fn largest(row: &Row) -> (Place, Option<String>, [f64; 2]) {
     let l = differences(row).largest.as_ref().unwrap();
-    assert_eq!(
-        l.difference,
-        l.values[1] - l.values[0],
-        "second minus first"
-    );
+    // Of the highest velocities only the sizes are compared.
+    let by_size = row.quantity == HighestVelocity;
+    let [a, b] = l.values.map(|v| if by_size { v.abs() } else { v });
+    assert_eq!(l.difference, b - a, "second minus first");
     (l.place.clone(), l.times[1].map(|t| t.to_string()), l.values)
 }
 
@@ -453,7 +453,7 @@ fn each_row_finds_exactly_its_own_change_in_the_order_of_the_table() {
             HighestVelocity,
             faces("North"),
             1,
-            (n(2), end.clone(), [1.625, 2.0]),
+            (n(2), end.clone(), [-1.625, 2.0]),
         ),
         (
             HighestVelocity,
@@ -1827,7 +1827,7 @@ fn what_stands_at_a_face_that_is_dry_in_one_result_is_counted_and_not_compared()
             if std::ptr::eq(first, &dry) || std::ptr::eq(second, &dry) {
                 let expected = (0, 0, 4 * times, Some(NotCompared));
                 assert_eq!(found, expected, "{quantity}");
-                assert_eq!(reason(row), "Every place is wet in one result only.");
+                assert_eq!(reason(row), format!("Every place is {ONE_ONLY}."));
             } else {
                 // All that is compared is equal, and yet the two aren't identical.
                 let expected = (2 * times, 2 * times, 2 * times, Some(WithinTolerance));
@@ -1889,14 +1889,14 @@ fn a_velocity_counts_only_where_the_face_itself_is_under_water() {
     let c = both(&dam, &over(1));
     let highest = row(&c, HighestVelocity, &faces("Area"));
     assert_eq!(highest.word, Some(NotCompared));
-    let why = "Every place is too shallow in both results or wet in one result only.";
+    let why = format!("Every place is too shallow in both results or {ONE_ONLY}.");
     assert_eq!(reason(highest), why);
     let c = both(&dam, &dam);
     for quantity in [HighestVelocity, Velocity] {
         let row = row(&c, quantity, &faces("Area"));
         assert_eq!(row.word, Some(NotCompared));
         assert!(
-            reason(row).contains("The water at every face is at most 0.1 ft deep in both"),
+            reason(row).contains("At every face the water is at most 0.1 ft deep in both"),
             "{}",
             reason(row)
         );
@@ -1937,7 +1937,8 @@ fn a_highest_velocity_that_points_the_other_way_is_counted_beside_its_size() {
     let c = both(&a, &b);
     assert_eq!(find(&c), expected);
     let most = largest(row(&c, HighestVelocity, &faces("Area")));
-    assert_eq!((most.0, most.2), (Place::Number(2), [1.625, 1.6875]));
+    // Both are shown as the files keep them.
+    assert_eq!((most.0, most.2), (Place::Number(2), [-1.625, 1.6875]));
     assert_eq!(find(&both(&b, &a)), expected);
     b.set(&path, [0, 0], -2.0);
     let c = both(&a, &b);
@@ -2439,6 +2440,61 @@ fn a_difference_as_large_as_the_tolerance_is_inside_however_the_file_rounds_it()
         assert_eq!(word, Some(WithinTolerance), "{quantity}");
     }
     assert_eq!(flooded(&c, "Area").within, 1);
+}
+
+/// There is no next number after it to say how it was rounded.
+#[test]
+fn the_largest_number_there_is_is_not_close_to_a_small_one() {
+    let path = high("Cross Sections/Maximum Water Surface");
+    let of = |values: Values| {
+        let mut f = river(&TIMES, "02Jan2024 01:00:00", &[[1.0; 2]; 4]);
+        f.put(&path, &[2, 2], values);
+        f
+    };
+    let small = of(Values::F32(vec![2.0, 2.0, 0.0, 0.0]));
+    for largest in [
+        Values::F32(vec![2.0, f32::MAX, 0.0, 0.0]),
+        Values::F32(vec![2.0, f32::MIN, 0.0, 0.0]),
+        Values::F64(vec![2.0, f64::MAX, 0.0, 0.0]),
+        Values::F64(vec![2.0, f64::MIN, 0.0, 0.0]),
+    ] {
+        let large = of(largest);
+        for (a, b) in [(&small, &large), (&large, &small)] {
+            let c = both(a, b);
+            let row = row(&c, HighestWaterSurface, &Kind::CrossSections);
+            assert_eq!((differences(row).outside, row.word), (1, Some(Differs)));
+        }
+        let c = both(&large, &large);
+        assert_eq!(
+            word(&c, HighestWaterSurface, &Kind::CrossSections),
+            Some(Identical)
+        );
+    }
+}
+
+#[test]
+fn with_no_tolerance_at_all_only_equal_numbers_are_inside() {
+    let [a, b] = [16.0, 16.0_f32.next_down()].map(|level| {
+        let mut f = pure([1.0; 3]);
+        f.set(&time(&area("Area", LEVEL)), [0, 1], level.into());
+        f.set(&high(&area("Area", HIGHEST_LEVEL)), [0, 1], level.into());
+        f
+    });
+    for (tolerance, expected) in [(0.0, Differs), (1e-9, WithinTolerance)] {
+        let set = Settings {
+            water_surface: tolerance,
+            ..Settings::of("ft")
+        };
+        let c = tried(&a, &b, Some(set)).unwrap();
+        for quantity in [WaterSurface, HighestWaterSurface] {
+            let row = row(&c, quantity, &cells("Area"));
+            let outside = u64::from(tolerance == 0.0);
+            assert_eq!(differences(row).outside, outside, "{quantity}");
+            assert_eq!(row.word, Some(expected), "{quantity}");
+        }
+        let c = tried(&a, &a, Some(set)).unwrap();
+        assert!(not_identical(&c).is_empty());
+    }
 }
 
 #[test]
@@ -3284,6 +3340,12 @@ fn what_was_never_written_is_missing_and_not_zero() {
         // The velocities were written, but nobody knows whether there was water.
         let speeds = differences(row(&c, Velocity, &faces("Area")));
         assert_eq!(speeds.missing, [0; 2]);
+        if cells_gone == 12 {
+            // Without any water surface nobody can say how deep it is.
+            let why = "At every face the water is at most 0.1 ft deep in both results, or has no \
+                       water surface.";
+            assert_eq!(reason(row(&c, Velocity, &faces("Area"))), why);
+        }
     }
     // The same for what a mesh is made of.
     let mut b = pure([1.0; 3]);

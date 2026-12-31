@@ -463,7 +463,7 @@ impl<'a> Job<'a> {
     ) -> Got<Numbers> {
         let n = places.names.len();
         let times = self.both_times()?;
-        let mut tally = Tally::new(n, times.ms.len());
+        let mut tally = Tally::with(n, times.ms.len(), self.sizes);
         let tolerance = self.counted_against(quantity)?;
         let tolerance = |i| tolerance.at(largest.map_or([0.0; 2], |l| l.values[i]));
         let tolerances: Vec<_> = (0..n).map(tolerance).collect();

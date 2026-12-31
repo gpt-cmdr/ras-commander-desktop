@@ -35,24 +35,26 @@ pub(super) fn levels(
 
 /// Whether the difference of two numbers is inside a tolerance. A file rounds every number it
 /// keeps by up to half its last digit, so a difference that is over by less than both of these
-/// together can be one that was inside.
+/// together can be one that was inside. Without any tolerance only equal numbers are inside.
 pub(super) fn inside(values: [f64; 2], single: [bool; 2], tolerance: f64) -> bool {
     let over = (values[1] - values[0]).abs() - tolerance;
     let half = |f: usize| {
         let size = values[f].abs();
+        // The largest number there is has none after it.
         let next = match single[f] {
-            true => f64::from((size as f32).next_up()),
-            false => size.next_up(),
+            true => f64::from((size as f32).next_up().min(f32::MAX)),
+            false => size.next_up().min(f64::MAX),
         };
         (next - size) / 2.0
     };
-    over <= 0.0 || over < half(0) + half(1)
+    over <= 0.0 || tolerance > 0.0 && over < half(0) + half(1)
 }
 
 /// The largest difference so far. The earliest of several, and at the first place, whatever the
 /// order in which they come.
 struct Most {
     size: f64,
+    difference: f64,
     time: usize,
     place: usize,
     values: [f64; 2],
@@ -93,6 +95,8 @@ pub(super) struct Tally {
     sizes: Sizes,
     /// The numbers of the row are known after going through them once.
     again: bool,
+    /// Nothing is left to find, also if another row is still gone through with this one.
+    finished: bool,
 }
 
 impl Tally {
@@ -101,7 +105,7 @@ impl Tally {
     }
 
     /// With room for so many bytes of sizes.
-    fn with(places: usize, times: usize, room: usize) -> Self {
+    pub fn with(places: usize, times: usize, room: usize) -> Self {
         let enough = places.saturating_mul(times) / 100 + 1;
         // A quarter more, so that they needn't be sorted out each time.
         let sizes = match enough.saturating_mul(10) <= room {
@@ -124,10 +128,14 @@ impl Tally {
             most: None,
             sizes,
             again: false,
+            finished: false,
         }
     }
 
     pub fn see(&mut self, time: usize, place: usize, seen: Seen, tolerance: f64) {
+        if self.finished {
+            return;
+        }
         let (values, single) = match seen {
             Seen::Values(values, single) => (values, single),
             _ if self.again => return,
@@ -157,6 +165,7 @@ impl Tally {
             if self.most.as_ref().is_none_or(larger) {
                 self.most = Some(Most {
                     size,
+                    difference,
                     time,
                     place,
                     values,
@@ -207,6 +216,10 @@ impl Tally {
             Seen::Values(values.map(f64::abs), single),
             tolerance,
         );
+        // It is shown as the files keep it.
+        if let Some(most) = self.most.as_mut().filter(|most| most.place == place) {
+            most.values = values;
+        }
         let [a, b] = values;
         if a.is_finite() && b.is_finite() && (a < 0.0 && b > 0.0 || a > 0.0 && b < 0.0) {
             self.row.other_way += 1;
@@ -216,6 +229,11 @@ impl Tally {
 
     /// Whether everything has to be gone through once more. Asked after each time.
     pub fn more(&mut self) -> bool {
+        self.finished = self.finished || !self.next();
+        !self.finished
+    }
+
+    fn next(&mut self) -> bool {
         let first = !self.again;
         self.again = true;
         let Sizes::Counts {
@@ -230,7 +248,7 @@ impl Tally {
         if first {
             *rank = (99 * self.row.values).div_ceil(100);
         }
-        if *left == 0 || self.row.values == 0 {
+        if self.row.values == 0 {
             return false;
         }
         let mut next = 0;
@@ -267,7 +285,7 @@ impl Tally {
             place: place(most.place),
             times: when.map(|ms| ms.map(Moment)),
             values: most.values,
-            difference: most.values[1] - most.values[0],
+            difference: most.difference,
             tolerance: most.tolerance,
         });
         Numbers::Differences(self.row)
@@ -324,6 +342,30 @@ mod tests {
             let mut tally = Tally::with(5, 1, room);
             assert!(!tally.more());
             assert_eq!(done(tally).size_99, None);
+        }
+    }
+
+    /// The water surfaces of an area can fit where its velocities, of which there are more, don't.
+    #[test]
+    fn a_finished_row_counts_nothing_that_another_one_sees_again() {
+        let mut both = [SIZES, 0].map(|room| Tally::with(1000, 1, room));
+        let mut gone = 0;
+        loop {
+            for tally in &mut both {
+                for i in 0..1000 {
+                    let to = (i + 1) as f64;
+                    tally.see(0, i, Seen::Values([0.0, to], [false; 2]), 1.0);
+                }
+            }
+            gone += 1;
+            if !both.each_mut().map(Tally::more).contains(&true) {
+                break;
+            }
+        }
+        assert_eq!(gone, 3);
+        for tally in both {
+            let row = done(tally);
+            assert_eq!((row.values, row.size_99), (1000, Some(990.0)));
         }
     }
 

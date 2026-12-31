@@ -5,7 +5,7 @@ use super::read::{File, Times, bad, broken, last_part, moment, number, texts, th
 use super::table::{Holds, Side, Table};
 use super::{
     AREA, BLOCKS, Kind, Lack, LeftOut, Moment, NAMES, Numbers, Place, Quantity, RESULTS, Refused,
-    Row, Settings, TIME, Tolerance, Volume, WSE, Why, Window, Word,
+    Row, SIZES, Settings, TIME, Tolerance, Volume, WSE, Why, Window, Word,
 };
 use std::array::from_fn;
 use std::cell::Cell;
@@ -168,6 +168,8 @@ pub(super) struct Job<'a> {
     /// Values compared so far, and those there are.
     done: Cell<usize>,
     total: usize,
+    /// How many bytes of the largest differences a row over time may hold.
+    pub(super) sizes: usize,
     pub(super) times_left_out: [Vec<Moment>; 2],
     pub(super) rows: Vec<Row>,
     pub(super) not_in_model: Vec<String>,
@@ -192,6 +194,7 @@ impl<'a> Job<'a> {
             say,
             done: Cell::new(0),
             total: 1,
+            sizes: SIZES,
             times_left_out: Default::default(),
             rows: Vec::new(),
             not_in_model: Vec::new(),
@@ -476,14 +479,18 @@ impl<'a> Job<'a> {
         let why = [
             (d.dry_in_both, "dry in both results"),
             (d.too_shallow, "too shallow in both results"),
-            (d.wet_in_one, "wet in one result only"),
+            (
+                d.wet_in_one,
+                "wet in one result only (dry, or without a water surface, in the other)",
+            ),
             (d.missing_in_both, "without a number in both results"),
         ];
         let why: Vec<_> = why.iter().filter(|(n, _)| *n > 0).map(|w| w.1).collect();
         match why[..] {
             [] => "No place is left that both results have.".into(),
             [_] if d.too_shallow > 0 => format!(
-                "The water at every face is at most {} {} deep in both results.",
+                "At every face the water is at most {} {} deep in both results, or has no water \
+                 surface.",
                 self.set.wet_depth, self.unit
             ),
             _ => format!("Every place is {}.", why.join(" or ")),
@@ -577,5 +584,95 @@ impl<'a> Job<'a> {
         let none = "How long a mapping output interval is isn't known, so there is no tolerance.";
         let (_, tolerance) = self.tolerance(quantity);
         tolerance.ok_or_else(|| none.to_owned().into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::read::made_up::{self, Values};
+    use super::*;
+    use crate::results::AREAS;
+
+    /// Three cells in a row and the four faces between and beside them, at 216 times. All stand
+    /// 1000 ft deep in water, and each number of the second file is off by more than the one before.
+    fn made(off: f32) -> made_up::File {
+        const T: usize = 216;
+        let mut f = made_up::File::default();
+        let mesh = |name: &str| format!("{AREAS}/Area/{name}");
+        let time = |name: &str| format!("{TIME}/{AREA}/Area/{name}");
+        let list = vec![0, 2, 2, 2, 4, 2, 6, 1, 7, 1];
+        f.put(
+            &mesh("Cells Face and Orientation Info"),
+            &[5, 2],
+            Values::I32(list),
+        );
+        let beside = vec![3, 0, 0, 1, 1, 2, 2, 4];
+        f.put(&mesh("Faces Cell Indexes"), &[4, 2], Values::I32(beside));
+        let ends = vec![0, 1, 2, 3, 4, 5, 6, 7];
+        f.put(&mesh("Faces FacePoint Indexes"), &[4, 2], Values::I32(ends));
+        f.put(
+            &mesh("FacePoints Coordinate"),
+            &[8, 2],
+            Values::F64(vec![1.0; 16]),
+        );
+        f.put(
+            &mesh("Cells Minimum Elevation"),
+            &[5],
+            Values::F32(vec![0.0; 5]),
+        );
+        f.put(
+            &mesh("Faces Minimum Elevation"),
+            &[4],
+            Values::F32(vec![0.0; 4]),
+        );
+        let at = |t| format!("{:02}JAN2024 {:02}:00:00:000", 1 + t / 24, t % 24);
+        let stamps: Vec<_> = (0..T).map(at).collect();
+        f.put(
+            &format!("{TIME}/Time Date Stamp (ms)"),
+            &[T],
+            Values::Text(stamps),
+        );
+        for (name, columns, all) in [(WSE, 5, 3), ("Face Velocity", 4, 4)] {
+            let number = |i: usize| {
+                let (row, column) = (i / columns, i % columns);
+                1000.0 + off * (row * all + column + 1) as f32
+            };
+            let numbers = (0..T * columns).map(number).collect();
+            f.put(&time(name), &[T, columns], Values::F32(numbers));
+        }
+        f
+    }
+
+    /// The water surfaces of an area have room for their largest differences and the velocities, of
+    /// which there are more, haven't. Then these are gone through three times, and those once.
+    #[test]
+    fn a_water_surface_is_counted_once_beside_velocities_that_are_counted_again() {
+        let paths = [0.0, 1.0].map(|off| {
+            let name = format!("validate-room-{}-{off}.hdf", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            std::fs::write(&path, made(off).bytes()).unwrap();
+            path
+        });
+        let go = AtomicBool::new(false);
+        let files = File::both(paths.each_ref().map(|p| &**p), &go).unwrap();
+        // Of 648 and of 864 differences, 7 and 9 have to be held, with 10 bytes for each.
+        for sizes in [super::super::SIZES, 80, 0] {
+            let mut job = Job::new(&files, "ft", Settings::of("ft"), &go, &|_| {});
+            job.sizes = sizes;
+            job.run().unwrap();
+            let size = |quantity| {
+                let row = job.rows.iter().find(|r| r.quantity == quantity).unwrap();
+                match &row.numbers {
+                    Some(Numbers::Differences(d)) => (d.values, d.size_99),
+                    other => panic!("{other:?} {:?}", row.reason),
+                }
+            };
+            assert_eq!(size(Quantity::WaterSurface), (648, Some(642.0)), "{sizes}");
+            assert_eq!(size(Quantity::Velocity), (864, Some(856.0)), "{sizes}");
+        }
+        drop(files);
+        for path in paths {
+            std::fs::remove_file(path).unwrap();
+        }
     }
 }

@@ -479,7 +479,7 @@ impl<'a> Job<'a> {
         };
         let mut speed = speed.and_then(|speed| {
             faces.as_ref().map_err(Clone::clone)?;
-            let tally = Tally::new(mesh.faces, times.ms.len());
+            let tally = Tally::with(mesh.faces, times.ms.len(), self.sizes);
             Ok((speed, tally))
         });
         // As many times as the largest chunks hold, if there is room: a cut chunk is unpacked twice.
@@ -489,7 +489,7 @@ impl<'a> Job<'a> {
         });
         let most = (WET * 4 / mesh.faces.max(1)).min(chunk[0].max(chunk[1]).max(32));
         let bands = Side::Of(&times.rows).pieces(chunk, most);
-        let mut tally = Tally::new(mesh.cells, times.ms.len());
+        let mut tally = Tally::with(mesh.cells, times.ms.len(), self.sizes);
         let single = level.each_ref().map(|t| t.single);
         let depth = self.set.wet_depth;
         loop {
