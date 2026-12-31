@@ -517,12 +517,11 @@ impl App {
             self.later.push(later);
         }
         natives.retain(|p| self.make.stage(&p.number).is_none());
+        let later = before.of(to_compute);
+        self.enqueue(requests, &natives, &later.texts(), ctx);
         if !natives.is_empty() {
-            let later = before.of(to_compute);
-            self.order(&natives, Task::Compute, None, &later.texts(), ctx);
             self.later.push(later);
         }
-        self.enqueue(requests, ctx);
         self.check_selected(ctx);
     }
 

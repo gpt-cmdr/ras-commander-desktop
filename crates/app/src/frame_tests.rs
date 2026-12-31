@@ -979,6 +979,63 @@ fn the_line_at_the_bottom_stops_hec_ras_too() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// It is said above the map, and with the run that it is of. The second size is what 1920 x 1080 leaves
+/// at 200 %.
+#[test]
+fn a_snapshot_that_cannot_be_saved_is_said_where_it_can_be_read() {
+    let _window = one_window();
+    for (size, pixels) in [([900.0, 560.0], 1.0), ([960.0, 480.0], 2.0)] {
+        let (mut app, dir) = with_hec_ras(&format!("snapshot notice {pixels}"));
+        app.hold_maps = true;
+        // Something else has the name of their folder.
+        let runs = app.project.as_ref().unwrap().runs_dir();
+        std::fs::create_dir_all(&runs).unwrap();
+        std::fs::write(runs.join("snapshots"), "").unwrap();
+        let mut h = sized(app, size, pixels);
+        let ctx = h.ctx.clone();
+        // The stand-in never ends with this plan.
+        h.state_mut().run_in_hec_ras(&[5], &ctx);
+        wait(&mut h, "HEC-RAS", |a| {
+            a.make.now().is_some_and(|now| now.contains("nothing"))
+        });
+        h.state_mut().make.stop();
+        let said = "Snapshot: not saved — the snapshot folder is unavailable or in use.";
+        wait(&mut h, "the notice", |a| {
+            !a.make.working() && a.notices.iter().any(|(_, text)| text == said)
+        });
+        h.run_steps(5);
+        let window = h.ctx.content_rect();
+        let notice = h.get_by_label(said).rect();
+        assert!(window.contains_rect(notice), "{notice:?} of {window:?}");
+        assert!(window.contains_rect(h.get_by_label("Dismiss").rect()));
+        picture(&mut h, &format!("snapshot notice, {pixels}"));
+        press(&mut h, "Project: Small");
+        press(&mut h, "Reload");
+        wait(&mut h, "reload", |a| a.opening.is_none());
+        press(&mut h, DRAWER);
+        h.run_steps(3);
+        let with_run = |h: &Harness<'static, App>| {
+            let all = h.get_all_by_label(said).map(|n| n.rect());
+            all.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap()
+        };
+        assert_eq!(h.query_all_by_label(said).count(), 2);
+        h.get_all_by_label(said).last().unwrap().scroll_to_me();
+        h.run_steps(5);
+        let (line, end) = (with_run(&h), h.get_by_label(ABOUT).rect().top());
+        let start = h.get_by_label("Close runs and results").rect().bottom();
+        assert!(
+            start <= line.top() && line.bottom() <= end && line.right() <= window.right(),
+            "{line:?} between {start} and {end}"
+        );
+        picture(&mut h, &format!("snapshot notice with the run, {pixels}"));
+        press(&mut h, "Dismiss");
+        h.run_steps(3);
+        assert_eq!(h.query_all_by_label(said).count(), 1);
+        drop(h);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 /// What the button copies.
 fn copied(h: &mut Harness<'static, App>) -> String {
     // The window can have more lines than before.

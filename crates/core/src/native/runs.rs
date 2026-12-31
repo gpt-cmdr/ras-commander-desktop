@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const FILE: &str = extras::RUN;
-const SCHEMA: &str = "ras-commander-desktop-hec-ras-run/v1";
 
 /// A plan that HEC-RAS computed, or failed to. Kept as `run.json` beside the results.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,6 +23,10 @@ pub struct NativeRun {
     /// When the project was copied for it: milliseconds since 1970. Later edits are not in it.
     pub read_ms: u64,
     pub seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_sha256: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_hash_issue: Option<crate::validate::HashIssue>,
     /// Why it made no results.
     error: Option<String>,
     /// Its results file, when all of it is there.
@@ -38,6 +41,8 @@ pub struct NativeRun {
     /// What else it wrote that could not be kept, one in a line.
     #[serde(skip)]
     pub not_kept: Option<String>,
+    #[serde(skip)]
+    pub snapshot_error: Option<String>,
     #[serde(skip)]
     pub folder: PathBuf,
 }
@@ -58,17 +63,20 @@ impl Going {
     pub fn new(plan: &Path, hec_ras: &str, read_ms: u64) -> Self {
         Self {
             run: NativeRun {
-                schema: SCHEMA.into(),
+                schema: NativeRun::SCHEMA.into(),
                 plan: plan_number(plan),
                 hec_ras: hec_ras.into(),
                 started_ms: now_ms(),
                 read_ms,
                 seconds: None,
+                result_sha256: None,
+                result_hash_issue: None,
                 error: None,
                 output: None,
                 not_read: None,
                 messages: None,
                 not_kept: None,
+                snapshot_error: None,
                 folder: PathBuf::new(),
             },
             plan: plan.to_owned(),
@@ -80,28 +88,43 @@ impl Going {
     pub fn failed(&self, runs_dir: &Path, why: &str) {
         let folder = new_name(runs_dir, &self.plan);
         if std::fs::create_dir(&folder).is_ok() {
-            self.note(&folder, Some(why));
+            let mut run = self.run.clone();
+            run.error = Some(why.into());
+            run.seconds = Some(self.since.elapsed().as_secs_f64());
+            run.note(&folder);
         }
     }
 
-    /// Writes down how it ended. The results count without this too, so it never fails a run.
-    pub fn note(&self, folder: &Path, error: Option<&str>) {
-        let run = NativeRun {
-            seconds: Some(self.since.elapsed().as_secs_f64()),
-            error: error.map(Into::into),
-            ..self.run.clone()
-        };
+    pub fn finished(&self, path: &Path, cancel: &std::sync::atomic::AtomicBool) -> NativeRun {
+        let mut run = self.run.clone();
+        run.seconds = Some(self.since.elapsed().as_secs_f64());
+        match crate::validate::result_hash(path, cancel) {
+            Ok(digest) => run.result_sha256 = Some(digest),
+            Err(issue) => run.result_hash_issue = Some(issue),
+        }
+        run
+    }
+}
+
+impl NativeRun {
+    pub(crate) const SCHEMA: &str = "ras-commander-desktop-hec-ras-run/v1";
+
+    /// The results count without a record too, so a write failure never fails a run.
+    pub(super) fn note(&self, folder: &Path) {
         // Under another name first, so that there is never half a record.
         let part = folder.join("run.json.part");
-        if let Ok(text) = serde_json::to_string_pretty(&run)
+        if let Ok(text) = serde_json::to_string_pretty(self)
             && std::fs::write(&part, text).is_ok()
         {
             let _ = std::fs::rename(&part, folder.join(FILE));
         }
     }
-}
 
-impl NativeRun {
+    pub(crate) fn parse(bytes: &[u8]) -> Option<Self> {
+        let run: Self = serde_json::from_slice(bytes).ok()?;
+        (run.schema == Self::SCHEMA).then_some(run)
+    }
+
     /// `p04-20261230T172912.867Z`. A plan is computed once at a time, so no two have the same.
     pub fn name(&self) -> String {
         let (second, ms) = (self.started_ms / 1000, self.started_ms % 1000);
@@ -137,9 +160,8 @@ impl NativeRun {
         }
         let output = Some(folder.join(format!("{plan}.hdf"))).filter(|p| p.is_file());
         let record = folder.join(FILE);
-        let text = std::fs::read_to_string(&record).ok();
-        let kept = text.and_then(|t| serde_json::from_str::<Self>(&t).ok());
-        let mut run = match kept.filter(|r| r.schema == SCHEMA) {
+        let bytes = crate::engine::run_bytes(&record).ok();
+        let mut run = match bytes.and_then(|b| Self::parse(&b)) {
             Some(run) => run,
             // Results from before this was kept, or a record that can't be read. Prepared files are no run.
             None if output.is_some() || record.exists() => {
@@ -161,13 +183,14 @@ impl NativeRun {
         run.plan = plan_number(Path::new(plan));
         run.not_read = output.as_deref().and_then(|p| prepared::whole(p).err());
         run.output = output.filter(|_| run.not_read.is_none());
+        run.snapshot_error = crate::snapshots::Store::problem_in(&folder);
         run.folder = folder;
         Some(run)
     }
 }
 
 /// What HEC-RAS computed for a project through this program, newest first.
-pub(crate) fn runs(runs_dir: &Path, project: &Path) -> Vec<NativeRun> {
+pub fn runs(runs_dir: &Path, project: &Path) -> Vec<NativeRun> {
     let stem = project.file_stem().unwrap_or_default();
     let folders = std::fs::read_dir(made_dir(runs_dir)).into_iter().flatten();
     let folders = folders.flatten().map(|e| e.path());

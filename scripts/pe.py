@@ -12,6 +12,10 @@ WINDOWS.update(("api-ms-win-core-synch-l1-2-0", "api-ms-win-core-winrt-l1-1-0"))
 WINDOWS.update(f"api-ms-win-crt-{part}-l1-1-0" for part in
                "convert environment filesystem heap locale math multibyte private process runtime stdio string time utility".split())
 
+# Microsoft lets only Visual Studio licensees hand this file on, so the zip leaves it out.
+# HEC-RAS needs it too. START HERE.txt says where others get it.
+RUNTIME = "vcruntime140.dll"
+
 
 def imports(path):
     data = path.read_bytes()
@@ -59,9 +63,11 @@ def imports(path):
 
 def check_dlls(folder):
     files = {p.name.lower(): p for p in folder.iterdir() if p.is_file()}
+    if RUNTIME in files:
+        raise ValueError(f"{RUNTIME} must not be in the zip.")
     for name, path in files.items():
         if name.endswith((".exe", ".dll")):
             for dll in imports(path):
-                if dll in files or (dll.endswith(".dll") and dll[:-4] in WINDOWS):
+                if dll in files or dll == RUNTIME or (dll.endswith(".dll") and dll[:-4] in WINDOWS):
                     continue
                 raise ValueError(f"{path.name} needs {dll} beside it.")

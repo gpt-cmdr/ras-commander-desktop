@@ -8,7 +8,7 @@ use super::{App, Input, InputKind, Job, path_label};
 use eframe::egui::{self, Atom, AtomExt as _, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
 use ras_gui_core::engine::{self, Progress, Record, Request, Running, Solver, Status, Version};
-use ras_gui_core::native::Task;
+use ras_gui_core::native::{Task, Texts};
 use ras_gui_core::project::{Age, PlanRow};
 use ras_gui_core::refusals;
 use ras_gui_core::results::{self, Difference};
@@ -35,6 +35,10 @@ pub(super) struct Active {
     pub log: VecDeque<String>,
 }
 
+pub(super) fn progress_text(p: &Progress) -> String {
+    format!("{:.1} of {:.1} simulated hours", p.sim_hours, p.total_hours)
+}
+
 impl Active {
     fn elapsed(&self) -> String {
         format!("{:.0} s", self.run.started.elapsed().as_secs_f64())
@@ -50,10 +54,7 @@ impl Active {
         }
         match &self.progress {
             Some(p) => {
-                ui.label(format!(
-                    "{:.1} of {:.1} simulated hours",
-                    p.sim_hours, p.total_hours
-                ));
+                ui.label(progress_text(p));
                 look::progress(ui, p.fraction() as f32);
             }
             None => {
@@ -174,13 +175,28 @@ impl App {
         self.run_chosen(&ticked, ctx);
     }
 
+    /// One action can feed both queues. Count the jobs that will actually start.
     pub(super) fn enqueue(
         &mut self,
         requests: impl IntoIterator<Item = Request>,
+        native: &[&PlanRow],
+        texts: &Texts,
         ctx: &egui::Context,
     ) {
         if !self.busy() {
             self.finished = 0;
+        }
+        let requests: Vec<_> = requests.into_iter().collect();
+        let mut native = native.to_vec();
+        native.retain(|p| self.make.stage(&p.number).is_none());
+        let keys = requests.iter().map(super::snapshots::key).chain(
+            native
+                .iter()
+                .map(|p| super::snapshots::native_key(&p.number)),
+        );
+        self.agent.snapshots.group(keys.collect());
+        if !native.is_empty() {
+            self.order(&native, Task::Compute, None, texts, ctx);
         }
         self.queue.extend(requests);
         self.start_waiting(ctx);
@@ -211,9 +227,12 @@ impl App {
                 return;
             };
             self.make.failed.remove(&request.plan);
-            let wake = ctx.clone();
+            let version = self
+                .description()
+                .map(|d| d.version.clone())
+                .unwrap_or_default();
             self.running.push(Active {
-                run: Running::start(request, move || wake.request_repaint()),
+                run: self.agent.snapshots.engine(request, version, ctx),
                 progress: None,
                 log: VecDeque::new(),
             });
@@ -221,7 +240,9 @@ impl App {
     }
 
     pub(super) fn stop_all(&mut self) {
-        self.queue.clear();
+        for r in self.queue.drain(..) {
+            self.agent.snapshots.stopped(super::snapshots::key(&r));
+        }
         for a in &self.running {
             a.run.cancel();
         }
@@ -1050,6 +1071,9 @@ impl App {
             }
         });
         if stop {
+            for r in self.queue.iter().filter(|r| r.plan == p.number) {
+                self.agent.snapshots.stopped(super::snapshots::key(r));
+            }
             self.queue.retain(|r| r.plan != p.number);
             if let Some(a) = self.active(&p.number) {
                 a.run.cancel();

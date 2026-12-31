@@ -21,8 +21,6 @@ class Package(unittest.TestCase):
         self.root = Path(temp.name)
         self.exe = self.root / package.PROGRAM
         self.exe.write_bytes(b"program")
-        self.crt = self.root / "vcruntime140.dll"
-        self.crt.write_bytes(b"runtime")
         self.pins = {}
         self.data = {}
         for part in package.FILES:
@@ -45,7 +43,7 @@ class Package(unittest.TestCase):
                                sha256=hashlib.sha256(self.data[url]).hexdigest())
 
     def build(self):
-        package.build(self.exe, self.crt, self.out, self.pins, "abc")
+        package.build(self.exe, self.out, self.pins, "abc")
 
     def fails(self, why):
         with self.assertRaisesRegex(ValueError, why):
@@ -84,7 +82,6 @@ class Package(unittest.TestCase):
         self.build()
         archive = self.out / (package.NAME + ".zip")
         os.utime(self.exe, (1000000000, 1000000000))
-        os.utime(self.crt, (1100000000, 1100000000))
         self.out = self.root / "again"
         self.build()
         self.assertEqual(archive.read_bytes(), (self.out / archive.name).read_bytes())
@@ -102,7 +99,7 @@ class Package(unittest.TestCase):
         (folder / package.PROGRAM).write_bytes(b"Program")
         self.assertRaisesRegex(ValueError, "SHA-256", package.verify, folder)
 
-    def image(self, delay=False, length=40):
+    def image(self, delay=False, length=40, dll=b"MSVCP140.dll\0"):
         pe = bytearray(1024)
         pe[:2] = b"MZ"
         struct.pack_into("<I", pe, 60, 64)
@@ -111,13 +108,18 @@ class Package(unittest.TestCase):
         struct.pack_into("<II", pe, 88 + (216 if delay else 120), 4096, length)
         struct.pack_into("<IIII", pe, 328 + 8, 512, 4096, 512, 512)
         struct.pack_into("<I", pe, 512 + (4 if delay else 12), 4096 + 64)
-        pe[576:593] = b"VCRUNTIME140.dll\0"
-        self.crt.unlink()
+        pe[576:576 + len(dll)] = dll
         return pe
 
     def test_missing_dll(self):
         self.exe.write_bytes(self.image())
-        self.assertRaisesRegex(ValueError, "vcruntime140", package.check_dlls, self.root)
+        self.assertRaisesRegex(ValueError, "msvcp140", package.check_dlls, self.root)
+
+    def test_microsoft_runtime_stays_out(self):
+        self.exe.write_bytes(self.image(dll=b"VCRUNTIME140.dll\0"))
+        package.check_dlls(self.root)
+        (self.root / "VCRuntime140.dll").write_bytes(self.exe.read_bytes())
+        self.assertRaisesRegex(ValueError, "must not be in the zip", package.check_dlls, self.root)
 
     def test_missing_license(self):
         crate = dict(name="example", version="1", manifest_path=str(self.root / "Cargo.toml"),
@@ -144,11 +146,11 @@ class Package(unittest.TestCase):
 
     def test_delay_load(self):
         self.exe.write_bytes(self.image(delay=True, length=64))
-        self.assertRaisesRegex(ValueError, "vcruntime140", package.check_dlls, self.root)
+        self.assertRaisesRegex(ValueError, "msvcp140", package.check_dlls, self.root)
 
     def test_zero_size(self):
         self.exe.write_bytes(self.image(length=0))
-        self.assertRaisesRegex(ValueError, "vcruntime140", package.check_dlls, self.root)
+        self.assertRaisesRegex(ValueError, "msvcp140", package.check_dlls, self.root)
 
     def test_32_bit(self):
         pe = self.image()
@@ -220,15 +222,17 @@ class Package(unittest.TestCase):
             self.assertRaises(FileNotFoundError, notices.license_files, crate)
 
     def test_instructions(self):
-        for path in (package.HERE / "Microsoft.txt", package.HERE.parent / "docs/development.md"):
-            self.assertIn("releases/2026/redistribution", path.read_text(encoding="utf-8"))
-        self.assertIn("fast-precompute", (package.HERE / "START HERE.txt").read_text(encoding="utf-8"))
+        start = (package.HERE / "START HERE.txt").read_text(encoding="utf-8")
+        self.assertIn("fast-precompute", start)
+        for text in (start, (package.HERE.parent / "README.md").read_text(encoding="utf-8")):
+            self.assertIn("VCRUNTIME140.dll", text)
+            self.assertIn("https://aka.ms/vc14/vc_redist.x64.exe", text)
 
     def test_workflow(self):
         workflow = (package.HERE.parent / ".github/workflows/checks.yml").read_text(encoding="utf-8")
         pattern = re.search("grep -Eq '([^']+)'", workflow)[1]
         for path in ("package.py", "pe.py", "notices.py", "test_package.py", "engines.json",
-                     "START HERE.txt", "Microsoft.txt"):
+                     "START HERE.txt"):
             self.assertRegex("scripts/" + path, pattern)
             self.assertNotRegex("scripts/" + path.replace(".", "-"), pattern)
         smoke = workflow.split("  unpack:\n")[1].split("  built:\n")[0]

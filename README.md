@@ -19,6 +19,10 @@ Keep the files together. Work in a copy of your project.
 The zip includes the Fast Unsteady Engine, oneMKL and fast-precompute. It leaves out the CUDA plugin,
 HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you need them.
 
+If Windows says that `VCRUNTIME140.dll` was not found, install Microsoft's free
+[Visual C++ runtime](https://aka.ms/vc14/vc_redist.x64.exe). HEC-RAS 6.6 and 7.0.2 need it too, so
+most PCs with HEC-RAS have it.
+
 ## What it does
 
 - **Plans**: the project's plans in a list beside the map, grouped by geometry. Tick the ones to run

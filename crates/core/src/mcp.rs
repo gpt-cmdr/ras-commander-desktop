@@ -198,6 +198,15 @@ pub struct Server {
 impl Server {
     /// Starts on a free port; `wake` is called when there is a message to take, and at the end.
     pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
+        Self::routed(wake, |_| false)
+    }
+
+    /// A call answered by a worker does not have to wait for another frame.
+    pub fn routed(
+        wake: impl Fn() + Send + Sync + 'static,
+        route: impl Fn(&Message) -> bool + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        let route = Arc::new(route);
         let failed = |e: &dyn std::fmt::Display| format!("agent access could not start: {e}");
         let http = tiny_http::Server::http((Ipv4Addr::LOCALHOST, 0)).map_err(|e| failed(&e))?;
         let port = http.server_addr().to_ip().map_or(0, |a| a.port());
@@ -224,11 +233,14 @@ impl Server {
                     let _ = request.respond(Response::empty(503));
                     continue;
                 }
+                let route = route.clone();
                 let (busy, secret) = (busy.clone(), secret.clone());
                 let (tx, wake) = (tx.clone(), wake.clone());
                 std::thread::spawn(move || {
                     answer(request, port, &secret, &|message| {
-                        let _ = tx.send(message);
+                        if !route(&message) {
+                            let _ = tx.send(message);
+                        }
                         wake();
                     });
                     busy.fetch_sub(1, Ordering::Relaxed);

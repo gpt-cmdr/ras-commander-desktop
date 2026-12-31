@@ -11,7 +11,7 @@ use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
-use ras_gui_core::native::NativeRun;
+use ras_gui_core::native::{NativeRun, Texts};
 use ras_gui_core::project::Input;
 use ras_gui_core::refusals;
 use serde_json::{Value, json};
@@ -50,6 +50,7 @@ struct Entry {
 
 #[derive(Default)]
 pub(super) struct Agent {
+    pub snapshots: super::snapshots::Service,
     pub server: Option<Server>,
     pub ask: Option<Ask>,
     pub shown: bool,
@@ -180,6 +181,7 @@ fn hec_ras_json(r: &NativeRun) -> Value {
         "results": r.output,
         "message": r.why(),
         "hec_ras_messages": r.messages,
+        "snapshot_error": r.snapshot_error,
         "hec_ras_wrote_but_not_kept": r.not_kept,
         "wall_seconds": r.seconds,
         "folder": r.folder,
@@ -193,7 +195,7 @@ impl App {
         }
         if on {
             let ctx = ctx.clone();
-            match Server::start(move || ctx.request_repaint()) {
+            match Server::routed(move || ctx.request_repaint(), self.agent.snapshots.route()) {
                 Ok(server) => self.agent.server = Some(server),
                 Err(e) => self.report(super::Notice::General, e),
             }
@@ -211,6 +213,7 @@ impl App {
 
     /// Lets go of the calls that still wait for an answer.
     pub(super) fn forget_calls(&mut self) {
+        self.agent.snapshots.disconnect();
         self.agent.ask = None;
         self.agent.map = None;
         self.agent.loaded = None;
@@ -231,6 +234,14 @@ impl App {
             self.agent.log_file = None;
             self.agent.writing = None;
             self.report(super::Notice::General, e);
+        }
+        for (what, outcome) in self.agent.snapshots.reports() {
+            if what == "automatic snapshot"
+                && let Err(why) = &outcome
+            {
+                self.report(super::Notice::Project, why.clone());
+            }
+            self.agent.record(ctx, what, &outcome);
         }
         let messages = self.agent.server.as_ref().map(Server::messages);
         for message in messages.unwrap_or_default() {
@@ -294,7 +305,7 @@ impl App {
                 Ok(run.into())
             }
             Command::RunStatus { run: None } => Ok(self.status_json().into()),
-            Command::ViewMap { .. } => Err("not here".into()),
+            Command::Snapshot(_) | Command::ViewMap { .. } => Err("not here".into()),
         }
     }
 
@@ -560,6 +571,7 @@ impl App {
         let hec_ras = tools.map(|_| self.native_problem());
         json!({
             "project": project.title,
+            "snapshots":self.agent.snapshots.state(),
             "error": self.error(),
             "errors": self.notices.iter().map(|(_, text)| text).collect::<Vec<_>>(),
             "path": project.path,
@@ -753,7 +765,7 @@ impl App {
             });
             let started = match request {
                 Some(request) => {
-                    self.enqueue([request], ctx);
+                    self.enqueue([request], &[], &Texts::default(), ctx);
                     Ok(())
                 }
                 None => {

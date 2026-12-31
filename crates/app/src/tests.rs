@@ -1293,6 +1293,8 @@ fn stopping_to_close_draws_stopping_and_then_closes_without_a_child() {
         h.step();
         frames += 1;
     }
+    // The first frame of a box only measures it, so the word may first stand in the last one.
+    said |= h.query_by_label("Stopping…").is_some();
     // When all has ended by the next frame, there is nothing to say.
     assert!(
         said || frames == 1,
