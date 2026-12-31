@@ -2,7 +2,7 @@
 
 use super::{STOPPED, extras, made_dir, new_name, plan_number};
 use crate::engine::{Status, stamp};
-use crate::sources::Reader;
+use crate::prepared;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -127,7 +127,7 @@ impl NativeRun {
 
     /// The run in a folder, when it is of the project with the file name `stem`: several can be in one
     /// folder, and their runs too.
-    fn read(folder: PathBuf, stem: &OsStr, reader: &mut Reader) -> Option<Self> {
+    fn read(folder: PathBuf, stem: &OsStr) -> Option<Self> {
         let name = folder.file_name()?.to_str()?.to_owned();
         // `M.p04-1798649210867`
         let (plan, ms) = name.rsplit_once('-')?;
@@ -159,7 +159,7 @@ impl NativeRun {
         }
         // What the files are named after counts, whatever the record says.
         run.plan = plan_number(Path::new(plan));
-        run.not_read = output.as_deref().and_then(|p| reader.whole(p).err());
+        run.not_read = output.as_deref().and_then(|p| prepared::whole(p).err());
         run.output = output.filter(|_| run.not_read.is_none());
         run.folder = folder;
         Some(run)
@@ -167,12 +167,11 @@ impl NativeRun {
 }
 
 /// What HEC-RAS computed for a project through this program, newest first.
-pub(crate) fn runs(runs_dir: &Path, project: &Path, reader: &mut Reader) -> Vec<NativeRun> {
+pub(crate) fn runs(runs_dir: &Path, project: &Path) -> Vec<NativeRun> {
     let stem = project.file_stem().unwrap_or_default();
     let folders = std::fs::read_dir(made_dir(runs_dir)).into_iter().flatten();
     let folders = folders.flatten().map(|e| e.path());
-    let runs = folders.filter_map(|f| NativeRun::read(f, stem, reader));
-    let mut runs: Vec<NativeRun> = runs.collect();
+    let mut runs: Vec<NativeRun> = folders.filter_map(|f| NativeRun::read(f, stem)).collect();
     runs.sort_by(|a, b| b.folder.cmp(&a.folder));
     runs.sort_by_key(|r| std::cmp::Reverse(r.started_ms));
     runs

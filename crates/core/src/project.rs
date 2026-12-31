@@ -160,7 +160,7 @@ impl Project {
                 .iter()
                 .map(|d| format!("{d:?}"))
                 .collect(),
-            hec_ras_runs: crate::native::runs(&runs_dir(folder), &catalog.source.path, &mut reader),
+            hec_ras_runs: crate::native::runs(&runs_dir(folder), &catalog.source.path),
         })
     }
 
@@ -320,7 +320,7 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
     completed.sort_by_cached_key(|p| std::cmp::Reverse(modified(p)));
     let (mut native_results, mut results_not_read) = (None, Vec::new());
     for file in &completed {
-        match reader.whole(file) {
+        match prepared::whole(file) {
             Ok(()) => {
                 native_results = Some(file.clone());
                 break;
@@ -912,14 +912,6 @@ mod tests {
         let runs = Project::open(&dir.join("a.prj")).unwrap().hec_ras_runs;
         let runs: Vec<_> = runs.iter().map(|r| (r.output.clone(), r.why())).collect();
         assert_eq!(runs, [(None, Some(cut)), (Some(dir.join(own)), None)]);
-
-        // The plan and the list of runs go by one look at a file, whatever happens to it between them.
-        let mut reader = Reader::default();
-        assert_eq!(reader.whole(&dir.join(own)), Ok(()));
-        write(own, &whole[..1000], 150);
-        let listed = crate::native::runs(&runs_dir(&dir), &dir.join("a.prj"), &mut reader);
-        assert_eq!(listed[1].output, Some(dir.join(own)));
-        write(own, &whole, 150);
 
         // Of files with the same date the project's own counts, and then the latest run.
         write(own_cut, &whole, 150);
