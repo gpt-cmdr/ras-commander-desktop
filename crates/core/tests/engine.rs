@@ -6,6 +6,7 @@ use ras_gui_core::engine::{
 };
 use ras_gui_core::native::{HecRas, NativeRun, Order, Release, Said, Task, Work, made};
 use ras_gui_core::project::{Companions, Project};
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::channel;
@@ -69,6 +70,10 @@ fn a_finished_run_has_a_named_output_and_a_record() {
     assert_eq!(runs.len(), 2);
     assert!(runs.iter().all(|r| r.output.is_some()));
     assert_eq!(runs[0].report["engine_report"]["solver"], "faer");
+    assert_eq!(
+        runs[0].result_sha256,
+        Some(Sha256::digest(b"results").into())
+    );
     assert_eq!(std::fs::read_to_string(&req.input).unwrap(), "ok");
 }
 
@@ -606,6 +611,11 @@ fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
     for r in &runs {
         assert!(r.hec_ras == "6.6" && r.seconds.is_some() && r.read_ms <= r.started_ms);
         assert_eq!(r.output.is_some(), r.plan != "p05");
+        let digest = r
+            .output
+            .as_ref()
+            .map(|p| Sha256::digest(std::fs::read(p).unwrap()).into());
+        assert_eq!(r.result_sha256, digest);
         assert_eq!(r.messages.is_some(), r.output.is_some());
     }
     assert!(runs[2].why().unwrap().contains("No boundary at A"));

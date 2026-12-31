@@ -1,0 +1,260 @@
+{
+  "schema": 1,
+  "pull_request": 100,
+  "reviewed_commit": "c6d4961f01a983a816e815213770ac2beadd0038",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "anthropic",
+      "model": "claude-opus-5-6",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "438 core tests, 1 ignored",
+        "739 result files beside its own reading with h5py, 530 of them real results of HEC-RAS 5.0.6 to 7.0.2 and of the solvers: none is described wrongly",
+        "the SHA-256 of 122 files up to 1.38 GB, compared with Python: all equal",
+        "17 safeguards taken out one at a time in the last round, 11 noticed by a test; the other six are in issue 110"
+      ],
+      "tried_to_break": [
+        "files that grow, are replaced or are cut off while they are read: 1,300 readings, only whole files were described",
+        "runs over midnight, New Year and the change to summer time",
+        "records of another file, of a newer form, and none at all",
+        "logs in several parts, cut off, and with an instability in the middle"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "The largest water surface error of 2D plans was said to be 0.",
+      "at": "crates/core/src/validate/origin.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A solver's own largest error was called not recorded.",
+      "at": "crates/core/src/validate/origin.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Results of HEC-RAS 5.0.6 and 6.1 had no version, and their repeats were left out.",
+      "at": "crates/core/src/validate/origin.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A finished result repeated a refusal and gave advice.",
+      "at": "crates/core/src/validate/origin.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "\"Not recorded\" stood for what the file or the record states.",
+      "at": "crates/core/src/validate/origin.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "After an instability the steps at the limit were no longer counted.",
+      "at": "crates/core/src/validate/origin/messages.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Most permissions were called unrecognised.",
+      "at": "crates/core/src/validate/origin.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The time for the hash counted as part of the run.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "File and record seemed to disagree about start and duration.",
+      "at": "crates/core/src/validate/origin.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Numbers had too many digits and no units.",
+      "at": "crates/core/src/validate/origin.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The words for a result without a matching record were untrue.",
+      "at": "crates/core/src/validate/origin.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The changelog promised something nobody can see yet.",
+      "at": "changelog.d/100.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Nine safeguards had no test.",
+      "at": "crates/core/tests/validate.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Some reading errors were swallowed.",
+      "at": "crates/core/src/validate/read.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Stop was not heard while a result was hashed.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The code was longer than needed.",
+      "at": "crates/core/src/validate/origin.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "\"The log names none\" stood for what a plan does not have.",
+      "at": "crates/core/src/validate/origin/messages.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A record of a newer form was called unreadable.",
+      "at": "crates/core/src/validate/origin/record.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The duration was an hour off over a change of summer time.",
+      "at": "crates/core/src/validate/origin.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A number without a unit was called unknown.",
+      "at": "crates/core/src/validate/origin/messages.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A log that is cut off gave sure numbers.",
+      "at": "crates/core/src/validate/origin/messages.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A comment and the text of the pull request were out of date.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Corrections and assumption switches of a solver are not described.",
+      "at": "crates/core/src/validate/origin.rs",
+      "outcome": "later",
+      "why": "They are empty in every real file.",
+      "issue": 110
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "An instability in other words counts as none.",
+      "at": "crates/core/src/validate/origin/messages.rs",
+      "outcome": "later",
+      "why": "No real log has such a line.",
+      "issue": 110
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The number of steps at the limit is not known for HEC-RAS 7.0 although the log has it.",
+      "at": "crates/core/src/validate/origin/messages.rs",
+      "outcome": "later",
+      "why": "It says that it is not known, which is not wrong.",
+      "issue": 110
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Steps of discarded optimisation trials may be counted.",
+      "at": "crates/core/src/validate/origin/messages.rs",
+      "outcome": "later",
+      "why": "Only made-up files showed it.",
+      "issue": 110
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "One new permission without a dot hides the others.",
+      "at": "crates/core/src/validate/origin.rs",
+      "outcome": "later",
+      "why": "No engine writes one.",
+      "issue": 110
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Six safeguards have no test.",
+      "at": "crates/core/tests/validate.rs",
+      "outcome": "later",
+      "why": "The code itself was checked and is right.",
+      "issue": 110
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/100.md",
+    "crates/core/src/engine.rs",
+    "crates/core/src/engine/crash_tests.rs",
+    "crates/core/src/native.rs",
+    "crates/core/src/native/copy_tests.rs",
+    "crates/core/src/native/runs.rs",
+    "crates/core/src/solvers.rs",
+    "crates/core/src/validate.rs",
+    "crates/core/src/validate/identity.rs",
+    "crates/core/src/validate/origin.rs",
+    "crates/core/src/validate/origin/messages.rs",
+    "crates/core/src/validate/origin/record.rs",
+    "crates/core/src/validate/read.rs",
+    "crates/core/tests/data/origins.rs",
+    "crates/core/tests/engine.rs",
+    "crates/core/tests/validate.rs"
+  ],
+  "not_checked": "A run that HEC-RAS itself calls unstable, results in SI units, 2D results of 7.0.1 or 7.0.2 with a table of steps, a network drive and a full disk. The window does not use it yet."
+}

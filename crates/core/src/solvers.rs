@@ -177,7 +177,7 @@ pub struct Comparison {
 // Warm the files before timing, then check the same bytes before and after each run.
 fn hash(path: &Path, stop: &AtomicBool) -> Result<String, String> {
     let file = fs::File::open(path).map_err(engine::reason)?;
-    let bytes = validate::hash(file, stop).map_err(|e| {
+    let bytes = validate::hash(file, stop, None).map_err(|e| {
         if e.kind() == std::io::ErrorKind::Interrupted {
             "Stopped.".into()
         } else {
