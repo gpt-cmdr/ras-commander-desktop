@@ -222,18 +222,18 @@ impl fmt::Display for Word {
 
 /// Why a file has no numbers for a row, in the words of rule 1.19. The others need a proof that
 /// nothing here has yet: our mark in the file, or the plan's settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Why {
     /// The geometry has no such place.
     NotInModel,
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Lack {
     /// 0 for the first result, 1 for the second. So it is with every pair here.
     pub file: usize,
-    /// The series as the file names it, or the kind of place.
+    /// The series as the file names it, the kind of place, or the row and the place.
     pub what: String,
     pub why: Why,
 }
@@ -269,8 +269,9 @@ pub struct Largest {
     pub place: Place,
     /// When each file has its value. The same time in both for a row over time.
     pub times: [Option<Moment>; 2],
+    /// As the files keep them.
     pub values: [f64; 2],
-    /// Second minus first.
+    /// Second minus first, of highest velocities without their signs.
     pub difference: f64,
     /// What this difference is counted against.
     pub tolerance: f64,
@@ -465,6 +466,7 @@ fn side_by_side(
     let set = settings.unwrap_or(Settings::of(unit));
     let mut job = Job::new(&files, unit, set, cancel, say);
     job.run()?;
+    from_each::<_, 2>(|i| files[i].unchanged())?;
     // The sort is stable, so the kinds of places stay in the order of the table too.
     job.rows.sort_by_key(|r| r.quantity);
     Ok(Comparison {

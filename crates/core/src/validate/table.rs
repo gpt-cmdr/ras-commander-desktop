@@ -3,7 +3,7 @@
 //! stopped, and what a file never wrote is no number.
 
 use super::TILES;
-use super::job::{Got, Job, from_each, stopped};
+use super::job::{Got, Job, Not, from_each, stopped};
 use super::read::{File, bad, broken, last_part, there};
 use ras_commander_fast_hdf::hdf::{NumericKind, NumericValues, Slice};
 use std::array::from_fn;
@@ -31,7 +31,7 @@ pub(super) enum Holds {
 /// A table with rows and columns, or a list, which has one column. Nothing of it is held.
 #[derive(Clone)]
 pub(super) struct Table<'a> {
-    file: &'a File,
+    pub file: &'a File,
     path: String,
     pub rows: usize,
     pub columns: usize,
@@ -42,6 +42,8 @@ pub(super) struct Table<'a> {
     wide: usize,
     /// Rows and columns of a chunk. A file can only be unpacked one chunk at a time.
     chunk: Option<[usize; 2]>,
+    /// It is stored in one piece, which was never written.
+    unwritten: bool,
 }
 
 impl<'a> Table<'a> {
@@ -96,11 +98,17 @@ impl<'a> Table<'a> {
             single: about.kind == Some(NumericKind::F32),
             wide,
             chunk,
+            unwritten: chunk.is_none() && !file.stored(path)?,
         }))
     }
 
     pub fn name(&self) -> &str {
         last_part(&self.path)
+    }
+
+    /// Says what is wrong with it.
+    pub fn bad(&self, why: &str) -> Not {
+        bad(self.file, self.name(), why)
     }
 
     /// An error unless it has as many rows or columns, `what`, as one of these.
@@ -111,7 +119,7 @@ impl<'a> Table<'a> {
         let mut wanted: Vec<_> = wanted.iter().map(ToString::to_string).collect();
         wanted.dedup();
         let why = format!("has {found} {what} instead of {}", wanted.join(" or "));
-        Err(bad(self.file, self.name(), &why))
+        Err(self.bad(&why))
     }
 
     /// Bytes of a number once it is read. Whole numbers are held as decimals of 64 bits.
@@ -137,6 +145,10 @@ impl<'a> Table<'a> {
 
     /// The numbers of these rows and columns. `go_on` is an error once it is stopped.
     fn read(&self, part: [Range<usize>; 2], go_on: &impl Fn() -> Got<()>) -> Got<Held> {
+        if self.unwritten {
+            let all = part[0].len() * part[1].len();
+            return Ok(Held::new(self.single, all, f64::NAN));
+        }
         let Some([high, across]) = self.chunk else {
             return self.take(&part, go_on);
         };
@@ -433,7 +445,7 @@ fn cut<const N: usize>(tables: &[&Table; N], sides: [Side<N>; 2], room: usize) -
             "is stored in chunks of {} MB, more than this program unpacks",
             bytes(largest) >> 20
         );
-        return Err(bad(tables[largest].file, tables[largest].name(), &why));
+        return Err(tables[largest].bad(&why));
     }
     // One chunk of the file with the larger ones, or as much of it as there is room for.
     let largest = [0, 1].map(|side| chunk.iter().map(|c| c[side]).max().unwrap_or(1));

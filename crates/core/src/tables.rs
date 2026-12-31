@@ -206,14 +206,14 @@ impl Curve {
 }
 
 #[derive(Debug, PartialEq)]
-struct Stamp {
+pub(crate) struct Stamp {
     length: u64,
     modified: SystemTime,
     created: Option<SystemTime>,
     #[cfg(unix)]
     inode: u64,
 }
-fn stamp(path: &Path) -> Answer<Stamp> {
+pub(crate) fn stamp(path: &Path) -> Answer<Stamp> {
     let m = path.metadata().map_err(|e| e.to_string())?;
     Ok(Stamp {
         length: m.len(),

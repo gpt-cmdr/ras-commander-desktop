@@ -1567,6 +1567,20 @@ fn a_damaged_cell_list_hides_no_difference() {
     }
 }
 
+/// So that a face whose cells aren't there isn't counted by accident.
+#[test]
+fn a_face_beside_a_cell_that_is_not_there_is_refused() {
+    for nowhere in [-1.0, 5.0] {
+        let mut f = pure([1.0; 3]);
+        f.set(&mesh("Area", "Faces Cell Indexes"), [3, 1], nowhere);
+        let c = both(&f, &f);
+        let speeds = [HighestVelocity, Velocity].map(|q| (q, faces("Area")));
+        assert_eq!(not_identical(&c), speeds);
+        let row = row(&c, Velocity, &faces("Area"));
+        assert!(reason(row).contains("face 3"), "{}", reason(row));
+    }
+}
+
 /// One of the programs may write more of the empty cells than the other, or none.
 #[test]
 fn another_number_of_ghost_cells_changes_nothing() {
@@ -1618,20 +1632,6 @@ fn faces_of_another_height_are_said() {
         "{}",
         reason(row)
     );
-}
-
-/// So that a face whose cells aren't there isn't counted by accident.
-#[test]
-fn a_face_beside_a_cell_that_is_not_there_is_refused() {
-    for nowhere in [-1.0, 5.0] {
-        let mut f = pure([1.0; 3]);
-        f.set(&mesh("Area", "Faces Cell Indexes"), [3, 1], nowhere);
-        let c = both(&f, &f);
-        let speeds = [HighestVelocity, Velocity].map(|q| (q, faces("Area")));
-        assert_eq!(not_identical(&c), speeds);
-        let row = row(&c, Velocity, &faces("Area"));
-        assert!(reason(row).contains("face 3"), "{}", reason(row));
-    }
 }
 
 // 2.3: dry cells
@@ -2112,6 +2112,8 @@ fn flows(a: &[f64], b: &[f64], least: f64) -> Row {
     let of = |flows: &[f64]| {
         let pairs: Vec<_> = flows.iter().map(|f| [*f, 0.0]).collect();
         let mut f = river(&times, "02Jan2024 01:00:00", &pairs);
+        let start = Values::Text(texts(&["01Jan2024 00:00:00"]));
+        f.say(PLAN, "Simulation Start Time", &[], start);
         f.tables
             .retain(|path, _| !path.contains("Series/Cross Sections/V"));
         f
@@ -2223,7 +2225,7 @@ fn one_value_and_none_at_all() {
     // The other section has no number at any time in either result.
     let of = |first: &[f64]| {
         let pairs: Vec<_> = first.iter().map(|f| [*f, f64::NAN]).collect();
-        river(&TIMES[..first.len()], "01Jan2024 22:00:00", &pairs)
+        river(&TIMES[..first.len()], "02Jan2024 01:00:00", &pairs)
     };
     let c = both(&of(&[4.0]), &of(&[6.0]));
     let row = row(&c, Flow, &Kind::CrossSections);
@@ -3013,6 +3015,49 @@ fn a_file_that_is_cut_off_is_not_compared_in_part() {
     assert!(why.starts_with(&files.0[1].display().to_string()), "{why}");
 }
 
+/// The newer versions of the format say so at the beginning of the file.
+#[test]
+fn a_file_that_a_program_has_open_is_not_compared() {
+    let files = written(&mixed(), &mixed());
+    let go = AtomicBool::new(false);
+    let found = |first: u8, second: u8| {
+        for (path, open) in files.0.iter().zip([first, second]) {
+            std::fs::write(path, mixed().newer(open)).unwrap();
+        }
+        compare(&files.0[0], &files.0[1], None, &go, &|_| {})
+    };
+    let c = found(0, 0).unwrap().unwrap();
+    assert!(not_identical(&c).is_empty());
+    for open in [hdf::OPEN, 1, 4] {
+        for (first, second) in [(open, 0), (0, open)] {
+            let why = found(first, second).unwrap_err().reason;
+            assert!(why.ends_with("is cut off or still being written."), "{why}");
+        }
+    }
+}
+
+/// The older versions of the format, which HEC-RAS writes, don't say whether it goes on writing.
+#[test]
+fn a_file_that_changes_while_it_is_compared_is_refused() {
+    use std::io::Write;
+    for file in [0, 1] {
+        let files = written(&mixed(), &mixed());
+        let go = AtomicBool::new(false);
+        let once = AtomicBool::new(false);
+        let found = compare(&files.0[0], &files.0[1], None, &go, &|_| {
+            if !once.swap(true, Ordering::Relaxed) {
+                let more = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&files.0[file]);
+                more.unwrap().write_all(b"more").unwrap();
+            }
+        });
+        let why = found.unwrap_err().reason;
+        let name = files.0[file].display().to_string();
+        assert_eq!(why, format!("{name} changed while it was compared."));
+    }
+}
+
 #[test]
 fn a_file_that_does_not_say_its_times_keeps_its_rows() {
     let mut b = mixed();
@@ -3252,6 +3297,66 @@ fn what_was_never_written_is_missing_and_not_zero() {
     }
 }
 
+/// HEC-RAS 6.6 leaves such tables in one piece: named, with a size, and with no place in the file.
+#[test]
+fn a_table_in_one_piece_that_was_never_written_is_missing_and_not_zero() {
+    let (n, s) = (cells("North"), faces("North"));
+    let (sections, ponds) = (Kind::CrossSections, Kind::StorageAreas);
+    let (lines, bounds) = (Kind::ReferenceLines, Kind::BoundaryLines);
+    let inflow = time(&area("North", "Boundary Conditions/Inflow"));
+    let highest = high(&area("North", HIGHEST_LEVEL));
+    for (path, quantity, kind, numbers) in [
+        (time(&area("North", LEVEL)), WaterSurface, &n, 12),
+        (highest, HighestWaterSurface, &n, 3),
+        (time(&area("North", SPEED)), Velocity, &s, 16),
+        (high(&area("North", HIGHEST_SPEED)), HighestVelocity, &s, 4),
+        (time("Cross Sections/Flow"), Flow, &sections, 8),
+        (
+            high("Cross Sections/Maximum Flow"),
+            HighestFlow,
+            &sections,
+            2,
+        ),
+        (time("Storage Areas/Water Surface"), WaterSurface, &ponds, 8),
+        (time("Reference Lines/Flow"), Flow, &lines, 8),
+        (inflow, Flow, &bounds, 4),
+    ] {
+        let mut less = mixed();
+        less.table(&path).unwritten = true;
+        for file in [0, 1] {
+            let c = match file {
+                0 => both(&less, &mixed()),
+                _ => both(&mixed(), &less),
+            };
+            let row = row(&c, quantity, kind);
+            let mut missing = [0; 2];
+            missing[file] = numbers;
+            let d = differences(row);
+            assert_eq!((d.missing, d.outside), (missing, 0), "{path}");
+            assert_eq!(row.word, Some(Differs), "{path}");
+            assert!(row.lacks.iter().all(|l| l.file == file), "{path}");
+        }
+        let c = both(&less, &less);
+        let d = differences(row(&c, quantity, kind));
+        assert_eq!((d.missing_in_both, d.missing), (numbers, [0; 2]), "{path}");
+    }
+    // What a mesh is made of, the names and the times.
+    for path in [
+        mesh("North", "Cells Face and Orientation Info"),
+        mesh("North", "Faces Cell Indexes"),
+        mesh("North", "Cells Minimum Elevation"),
+        time(STAMPS),
+    ] {
+        let mut less = mixed();
+        let names = Values::Columns(vec![("Name", texts(&["North", "South"]))]);
+        less.put("Geometry/2D Flow Areas/Attributes", &[2], names);
+        less.table(&path).unwritten = true;
+        for c in [both(&less, &less), both(&mixed(), &less)] {
+            assert_eq!(word(&c, WaterSurface, &n), Some(NotCompared), "{path}");
+        }
+    }
+}
+
 #[test]
 fn a_velocity_that_cannot_be_read_leaves_the_water_surface() {
     let mut b = pure([1.0; 3]);
@@ -3418,6 +3523,38 @@ fn a_run_that_ends_before_it_starts_covers_no_time() {
             );
             if !over_time {
                 assert!(reason(r).contains("before"), "{}", reason(r));
+            }
+        }
+    }
+}
+
+/// The largest flow out there would decide what 1 % is.
+#[test]
+fn times_outside_of_the_run_are_refused() {
+    let flows = |last: f64| [[1000.0, 5.0], [1010.0, 5.0], [1000.0, 5.0], [last, 5.0]];
+    let of = |start: &str, end: &str, last: f64| {
+        let mut f = river(&TIMES, end, &flows(last));
+        f.say(
+            PLAN,
+            "Simulation Start Time",
+            &[],
+            Values::Text(texts(&[start])),
+        );
+        f
+    };
+    let (start, end) = ("01Jan2024 22:00:00", "02Jan2024 01:00:00");
+    let good = of(start, end, 1e6);
+    assert!(not_identical(&both(&good, &good)).is_empty());
+    for (start, end) in [
+        (start, "02Jan2024 00:00:00"),
+        ("01Jan2024 22:30:00", end),
+        ("01Jan2024 12:00:00", "01Jan2024 13:00:00"),
+    ] {
+        let bad = of(start, end, 1e6);
+        for c in [both(&bad, &bad), both(&good, &bad), both(&bad, &good)] {
+            for r in c.rows.iter() {
+                assert_eq!(r.numbers, None, "{} with {start} to {end}", r.quantity);
+                assert!(reason(r).contains("outside of its run"), "{}", reason(r));
             }
         }
     }

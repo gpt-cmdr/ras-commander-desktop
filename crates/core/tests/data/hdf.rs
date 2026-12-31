@@ -22,6 +22,8 @@ pub struct Table {
     pub size: Vec<usize>,
     pub values: Values,
     pub chunks: Option<Chunks>,
+    /// Its place in the file was never given out. Only for one that isn't in chunks.
+    pub unwritten: bool,
 }
 
 /// How a table is cut up in the file.
@@ -33,6 +35,10 @@ pub struct Chunks {
     /// The number of one that the file promises behind its own end.
     pub lost: Option<usize>,
 }
+
+/// A program that has a file open for writing says so with this in the newer versions of the
+/// format, here one that lets others read it meanwhile.
+pub const OPEN: u8 = 5;
 
 /// What a file holds, by path. The groups are those the paths name.
 #[derive(Debug, Clone, Default)]
@@ -51,6 +57,7 @@ impl File {
             size: size.to_vec(),
             values,
             chunks: None,
+            unwritten: false,
         };
         self.tables.insert(path.into(), table);
     }
@@ -75,6 +82,7 @@ impl File {
             size: size.to_vec(),
             values,
             chunks: None,
+            unwritten: false,
         };
         self.attributes.insert((path.into(), name.into()), value);
     }
@@ -128,9 +136,15 @@ impl File {
                     Some(chunks) => in_chunks(&mut out, &table.size, &data, chunks),
                     None => {
                         let mut layout = vec![3, 1];
-                        layout.extend((out.len() as u64).to_le_bytes());
+                        let at = match table.unwritten {
+                            true => u64::MAX,
+                            false => out.len() as u64,
+                        };
+                        layout.extend(at.to_le_bytes());
                         layout.extend((data.len() as u64).to_le_bytes());
-                        out.extend(data);
+                        if !table.unwritten {
+                            out.extend(data);
+                        }
                         layout
                     }
                 };
@@ -181,6 +195,21 @@ impl File {
         for number in [0, u64::MAX, out.len() as u64, u64::MAX, 0, at[""]] {
             head.extend(number.to_le_bytes());
         }
+        out[..head.len()].copy_from_slice(&head);
+        out
+    }
+
+    /// The same in version 3 of the format, which says whether a program has it open.
+    pub fn newer(&self, open: u8) -> Vec<u8> {
+        let mut out = self.bytes();
+        let mut head = b"\x89HDF\r\n\x1a\n\x03\x08\x08".to_vec();
+        head.push(open);
+        head.extend(0_u64.to_le_bytes());
+        head.extend(u64::MAX.to_le_bytes());
+        head.extend((out.len() as u64).to_le_bytes());
+        // Where the first group is.
+        head.extend(&out[64..72]);
+        head.extend(hdf5_reader::checksum::jenkins_lookup3(&head).to_le_bytes());
         out[..head.len()].copy_from_slice(&head);
         out
     }

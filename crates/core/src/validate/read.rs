@@ -3,6 +3,11 @@
 use super::job::{Got, Not, from_each, stopped};
 use super::{HIGHEST, Moment, NAMES, RESULTS, ROOM, TIME, Window};
 use crate::META_BYTES;
+use crate::tables::{Stamp, stamp};
+use hdf5_reader::Hdf5File;
+use hdf5_reader::io::Cursor;
+use hdf5_reader::messages::HdfMessage;
+use hdf5_reader::messages::layout::DataLayout;
 use ras_commander_fast_hdf::hdf::metadata::{MetadataValue, TypedAttribute};
 use ras_commander_fast_hdf::hdf::time::{parse_hec_ms_stamp, parse_hec_stamp};
 use ras_commander_fast_hdf::hdf::{DecodeBudget, ReadOnlyHdfSession};
@@ -66,8 +71,9 @@ pub(super) struct Times {
 }
 
 impl Times {
-    /// The reason of an error goes on after "The times can't be used:".
-    fn read(file: &File) -> Got<Self> {
+    /// Those of a run that was planned from `start` to `end`, if the file says so. The reason of an
+    /// error goes on after "The times can't be used:".
+    fn read(file: &File, planned: &Got<[i64; 2]>) -> Got<Self> {
         let exact = file.list(&format!("{TIME}/Time Date Stamp (ms)"))?;
         let parse = match exact {
             Some(_) => parse_hec_ms_stamp,
@@ -98,6 +104,12 @@ impl Times {
         if !all.is_sorted_by(|a, b| a < b) {
             return Err("they don't follow each other".to_owned().into());
         }
+        if let Ok([start, end]) = *planned
+            && (all[0] < start || all[all.len() - 1] > end)
+        {
+            let (start, end) = (Moment(start), Moment(end));
+            return Err(format!("some lie outside of its run, {start} to {end}").into());
+        }
         Ok(Self { all, rows })
     }
 
@@ -117,6 +129,10 @@ pub(super) struct File {
     pub which: usize,
     pub times: Got<Times>,
     pub window: Got<Window>,
+    /// The library's own reader. It knows where in the file a table is.
+    places: Hdf5File,
+    /// What the file was before anything was read.
+    before: Stamp,
 }
 
 impl File {
@@ -138,6 +154,7 @@ impl File {
             ..Not::from(format!("{} {why}.", path.display()))
         };
         let unread = |detail: String| refused("can't be read", Some(detail));
+        let before = stamp(path).map_err(unread)?;
         // Every chunk is needed once, so none is kept. But with a place to keep them the library
         // counts those that it unpacks, and that shows which ones were never written.
         let s = ReadOnlyHdfSession::with_cache_options(path, 1, false, 1, 1);
@@ -159,10 +176,35 @@ impl File {
             which,
             times: Err(Not::default()),
             window: Err(Not::default()),
+            places: Hdf5File::open(path).map_err(|e| unread(e.to_string()))?,
+            before,
         };
-        file.times = Times::read(&file);
-        file.window = window(&file);
+        let planned = planned(&file);
+        file.times = Times::read(&file, &planned);
+        file.window = window(&file, planned);
         Ok(file)
+    }
+
+    /// An error if somebody wrote to it since it was opened.
+    pub fn unchanged(&self) -> Got<()> {
+        let path = self.s.path();
+        match stamp(path) {
+            Ok(now) if now == self.before => Ok(()),
+            _ => Err(format!("{} changed while it was compared.", path.display()).into()),
+        }
+    }
+
+    /// Whether a table that is stored in one piece has a place in the file. One that was never
+    /// written has none, and the library gives zeros for it.
+    pub fn stored(&self, path: &str) -> Got<bool> {
+        let table = self.places.dataset(path);
+        let about = table.and_then(|t| self.places.get_or_parse_header(t.address()));
+        let about = about.map_err(|e| broken(self, last_part(path), &e.to_string()))?;
+        let wide = self.places.superblock().offset_size;
+        Ok(!about.messages.iter().any(|message| {
+            matches!(message, HdfMessage::DataLayout(l) if matches!(l.layout,
+                DataLayout::Contiguous { address, .. } if Cursor::is_undefined_offset(address, wide)))
+        }))
     }
 
     /// The groups below a path. Empty if it isn't there.
@@ -221,16 +263,15 @@ impl File {
     }
 }
 
-/// The reason of an error goes on after "Which time it covers isn't known:".
-fn window(file: &File) -> Got<Window> {
-    let times = file.times.as_ref().map_err(Clone::clone)?;
-    let last = times.all[times.all.len() - 1];
-    let attributes = |path: &str| {
-        let read = there(file.s.typed_group_attributes(path));
-        let read = read.map_err(|e| broken(file, last_part(path), &e))?;
-        Ok::<_, Not>(read.unwrap_or_default())
-    };
-    let plan = attributes("Plan Data/Plan Information")?;
+fn attributes(file: &File, path: &str) -> Got<Vec<TypedAttribute>> {
+    let read = there(file.s.typed_group_attributes(path));
+    let read = read.map_err(|e| broken(file, last_part(path), &e))?;
+    Ok(read.unwrap_or_default())
+}
+
+/// The start and the end that a run was to have.
+fn planned(file: &File) -> Got<[i64; 2]> {
+    let plan = attributes(file, "Plan Data/Plan Information")?;
     let planned = |name: &str| {
         let text = texts(&plan, name).first();
         let text = text.ok_or_else(|| Not::from(format!("it has no \"{name}\"")))?;
@@ -247,7 +288,15 @@ fn window(file: &File) -> Got<Window> {
     if end < start {
         return Err("its planned end lies before its start".to_owned().into());
     }
-    let summary = attributes(&format!("{RESULTS}/Summary"))?;
+    Ok([start, end])
+}
+
+/// The reason of an error goes on after "Which time it covers isn't known:".
+fn window(file: &File, planned: Got<[i64; 2]>) -> Got<Window> {
+    let times = file.times.as_ref().map_err(Clone::clone)?;
+    let last = times.all[times.all.len() - 1];
+    let [start, end] = planned?;
+    let summary = attributes(file, &format!("{RESULTS}/Summary"))?;
     let solution = texts(&summary, "Solution").first();
     let failed = solution.is_some_and(|s| !s.contains("Successfully"));
     // The planned end can lie between two outputs. Then the last one before it is no early end.
