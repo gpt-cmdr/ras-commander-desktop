@@ -341,6 +341,94 @@ fn no_room_for_a_picture_leaves_the_run_and_its_record_alone() {
 fn slashes_in_a_reason_and_paths_on_separate_lines() {
     let project = Path::new(r"D:\Hidden Site\Project");
     for (input, expected) in [
+        ("“x=D:/Private”", "[path omitted]"),
+        (r"(error:D:\Private Site\M.p01.hdf)", "[path omitted]"),
+        (r"(path=D:\Private Site\M.p01.hdf)", "[path omitted]"),
+        (r"“error:D:\Private”", "[path omitted]"),
+        (
+            "Cannot open //server/Secret Share/Site's Dam",
+            "Cannot open [path omitted]",
+        ),
+        (
+            "Cannot open //server/share/Client Project",
+            "Cannot open [path omitted]",
+        ),
+        ("Cannot open //server/share", "Cannot open [path omitted]"),
+        (
+            "Cannot open //192.0.2.5/PrivateShare",
+            "Cannot open [path omitted]",
+        ),
+        (
+            r"Cannot open \Users\user\Private Model",
+            "Cannot open [path omitted]",
+        ),
+        (
+            r"Cannot open \PrivateClient\Subfolder",
+            "Cannot open [path omitted]",
+        ),
+        ("path=/home/user/Secret Project", "[path omitted]"),
+        (r#"path="/home/user/Secret""#, "[path omitted]"),
+        ("dir=~/Private Client/model", "[path omitted]"),
+        ("dir=../Private Client/model", "[path omitted]"),
+        ("unc=//server/share/Private", "[path omitted]"),
+        (
+            "Cannot open ../../Private Client/plan",
+            "Cannot open [path omitted]",
+        ),
+        (
+            "Cannot open ./../Private Client/plan",
+            "Cannot open [path omitted]",
+        ),
+        (
+            "Cannot open /2026_client/model",
+            "Cannot open [path omitted]",
+        ),
+        ("Cannot open /.hidden/secret", "Cannot open [path omitted]"),
+        ("error:/mnt/2026 client/secret", "[path omitted]"),
+        (
+            r"Cannot open \\?\C:\Site's Private\Model.p01.hdf",
+            "Cannot open [path omitted]",
+        ),
+        (r"In D:\Hidden Site\Project' - Secret", "In [path omitted]"),
+        (
+            r"In 'D:\Hidden Site\Project' now",
+            "In 'the project's folder' now",
+        ),
+        ("file: M.dss", "file: M.dss"),
+        (
+            "Error in file: Example.p01.hdf",
+            "Error in file: Example.p01.hdf",
+        ),
+        ("dss_file:Example.dss", "dss_file:Example.dss"),
+        ("profile:abc 1file:abc", "profile:abc 1file:abc"),
+        ("Read FiLe:Secret", "Read [path omitted]"),
+        ("Read x%5cy", "Read [path omitted]"),
+        ("Read x%2fy", "Read [path omitted]"),
+        (
+            "dt=0.5s/0.25s reduced at step 42",
+            "dt=0.5s/0.25s reduced at step 42",
+        ),
+        (
+            "Slope 0.01ft/1.0ft at cell 12",
+            "Slope 0.01ft/1.0ft at cell 12",
+        ),
+        (
+            "HEC-RAS 6.5/6.6beta or v1.0/v2.0a",
+            "HEC-RAS 6.5/6.6beta or v1.0/v2.0a",
+        ),
+        (
+            "Depth/WSE (0.5/100.5ft) at cell 4",
+            "Depth/WSE (0.5/100.5ft) at cell 4",
+        ),
+        ("ft³/s SA/2D +/- 1D/2D", "ft³/s SA/2D +/- 1D/2D"),
+        ("Read C:private.2D", "Read C:private.2D"),
+        ("Read key=C:private.hdf", "Read [path omitted]"),
+        ("Read PlanC:private.hdf", "Read PlanC:private.hdf"),
+        ("Read Client/plan.hdf", "Read [path omitted]"),
+        (
+            "Step 57  path=/hidden folder\nNext line",
+            "Step 57  [path omitted] Next line",
+        ),
         (
             r"Cannot open D:\Site's Private Floodplain",
             "Cannot open [path omitted]",
@@ -379,14 +467,14 @@ fn slashes_in_a_reason_and_paths_on_separate_lines() {
         ),
         (
             "Cannot open D:PrivateFolder/sub",
-            "Cannot open [path omitted]",
+            "Cannot open D:PrivateFolder/sub",
         ),
         (
             r"Cannot open D:\Hidden Site\Project's Private",
             "Cannot open [path omitted]",
         ),
         ("url=file:C:SecretFolder", "[path omitted]"),
-        ("error:D:/Hidden Site/M.p01.hdf", "error:[path omitted]"),
+        ("error:D:/Hidden Site/M.p01.hdf", "[path omitted]"),
         (
             "Failed in D:/Hidden Site/Project/model.prj",
             "Failed in the project's folder",
@@ -395,8 +483,8 @@ fn slashes_in_a_reason_and_paths_on_separate_lines() {
             "Flow did not converge at step 57 in D:/folder",
             "Flow did not converge at step 57 in [path omitted]",
         ),
-        ("Read Client/model.2D", "Read [path omitted]"),
-        ("Read C:private.hdf.", "Read [path omitted]"),
+        ("Read Client/model.2D", "Read Client/model.2D"),
+        ("Read C:private.hdf.", "Read C:private.hdf."),
         ("Read Client/model.b01", "Read [path omitted]"),
         ("Read Client/model.x01", "Read [path omitted]"),
         ("Read Client/model.vrt", "Read [path omitted]"),
@@ -574,6 +662,27 @@ fn slashes_in_a_reason_and_paths_on_separate_lines() {
             expected,
             "{input}"
         );
+    }
+    for mark in "=:([{<|,;\"'“”‘’~³🗺".chars() {
+        for path in [
+            format!("{mark}x=D:/Private"),
+            format!("D:/Pri{mark}vate"),
+            format!("D:/Private{mark}"),
+        ] {
+            assert_eq!(
+                clean(project, &format!("Read {path} now")),
+                "Read [path omitted]",
+                "{path}"
+            );
+        }
+    }
+    for mark in "=:([{<|,;\"'“”‘’~".chars() {
+        for path in ["/Private", "./Private", "../Private", "C:private.hdf"] {
+            assert_eq!(
+                clean(project, &format!("key{mark}{path}")),
+                "[path omitted]"
+            );
+        }
     }
     assert_eq!(
         without_name("User Straße failed; STRASSE", "Straße"),
