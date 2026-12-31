@@ -1,0 +1,262 @@
+{
+  "schema": 1,
+  "pull_request": 85,
+  "reviewed_commit": "04ebc8d36e0647e529ddc8c341e4cfd2b71eb4d4",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra"
+  },
+  "reviewers": [
+    {
+      "lane": "numbers and words",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "144 comparison tests and 19 unit tests of the comparison: all passed",
+        "17 made-up cases of its own in the second round, written with h5py, and Muncie with a real HEC-RAS and a real solver result",
+        "four safeguards of the repairs taken out one at a time, all noticed by tests",
+        "round 1: a comparison of its own in Python, written from the rules before reading the code"
+      ],
+      "tried_to_break": [
+        "copies of either result and of a repeat, and two files that differ in the last bit of one value",
+        "equal distances in tables that are packed in three ways",
+        "peak times outside of the run, missing fields, missing boundary lines, names of areas that contain words of the messages"
+      ]
+    },
+    {
+      "lane": "code, files and speed",
+      "family": "anthropic",
+      "model": "claude-opus-5-6",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "144 comparison tests and 19 unit tests of the comparison: all passed",
+        "the rule written a second time from its words and compared on random files: 930 comparisons, 5,580 rows, 5,505 distances, all agree",
+        "20 safeguards taken out one at a time, 19 noticed; the last is part of issue 99",
+        "every table damaged in up to six ways, 666 cases; one bit changed at 152 places of a repeat",
+        "19 real files of HEC-RAS 6.3.1 to 7.0.2, and Muncie checked with h5py",
+        "speed and memory before and after the repairs with files of 17 MB: no difference that matters"
+      ],
+      "tried_to_break": [
+        "a wrong \"Same as HEC-RAS repeats itself\"",
+        "near-copies, large files, the same path twice",
+        "Stop at each of ten reported steps",
+        "times outside of the run in every table of highest values"
+      ]
+    }
+  ],
+  "rounds": 2,
+  "findings": [
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "A peak time outside of the run still gave results for flooded cells and highest velocity.",
+      "at": "crates/core/src/validate/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "A cell within the tolerance kept Flooded cells from being called the same as the repeats.",
+      "at": "crates/core/src/validate/area.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "Messages about a repeat said \"in the second\" or showed raw text.",
+      "at": "crates/core/src/validate/repeats.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "Flooded cells showed the distance of a cell that is flooded in every run.",
+      "at": "crates/core/src/validate/area.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "A field missing in the first result took the repeats from every row.",
+      "at": "crates/core/src/validate/repeats.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "A boundary line missing in the second result had no spread over time.",
+      "at": "crates/core/src/validate/places.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "A result of the Rust solver is accepted as a repeat.",
+      "at": "crates/core/src/validate.rs",
+      "outcome": "withdrawn",
+      "why": "The caller supplies HEC-RAS results, and the documentation says so. Who wrote a file is checked with rule 2.8, a later piece."
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "One weak 2D area took the repeats from every row. Missing numbers are settled; damaged tables are left.",
+      "at": "crates/core/src/validate/area.rs",
+      "outcome": "later",
+      "why": "Only with a damaged first result, and no number is wrong.",
+      "issue": 99
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "Six safeguards of the repeats had no test.",
+      "at": "crates/core/src/validate/repeats.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "Progress stands still for part of the time.",
+      "at": "crates/core/src/validate.rs",
+      "outcome": "later",
+      "why": "Speed and progress are one piece of work before the page is built.",
+      "issue": 91
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "A repeat that breaks late costs nearly a second comparison.",
+      "at": "crates/core/src/validate.rs",
+      "outcome": "later",
+      "why": "The result is right, it only takes longer.",
+      "issue": 91
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "A repeat packed in columns is slow.",
+      "at": "crates/core/src/validate/repeats.rs",
+      "outcome": "later",
+      "why": "The result is right, it only takes longer.",
+      "issue": 91
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "With equal distances, the place depended on how the file is packed.",
+      "at": "crates/core/src/validate/repeats.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "Words were replaced inside names of the model.",
+      "at": "crates/core/src/validate/repeats.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "The same file counted as a repeat.",
+      "at": "crates/core/src/validate.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "A highest velocity far outside of the run was compared.",
+      "at": "crates/core/src/validate/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "The check by contents cannot be stopped.",
+      "at": "crates/core/src/validate/identity.rs",
+      "outcome": "later",
+      "why": "Nothing in the window uses it yet.",
+      "issue": 91
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "Texts on hashing and on the order of runs.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "A negative surface area in one area takes the repeats from the whole model.",
+      "at": "crates/core/src/validate/area.rs",
+      "outcome": "later",
+      "why": "Only with a damaged mesh, and no number is wrong.",
+      "issue": 99
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "A boundary line that only the first result lacks has no spread over time.",
+      "at": "crates/core/src/validate/places.rs",
+      "outcome": "later",
+      "why": "Rare, and no number is wrong.",
+      "issue": 99
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "Rule 2.7a is wider than the code for highest values and for flooded cells.",
+      "at": "docs/rules.md",
+      "outcome": "later",
+      "why": "A matter of wording.",
+      "issue": 99
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "Unreadable peak times and repeats that disagree leave out the flooded row.",
+      "at": "crates/core/src/validate/area.rs",
+      "outcome": "later",
+      "why": "Only with a damaged file.",
+      "issue": 99
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "A sound copy is lost when its original drops out later.",
+      "at": "crates/core/src/validate.rs",
+      "outcome": "later",
+      "why": "Only when a file changes during the comparison; both files are named.",
+      "issue": 99
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "A path given twice is said to equal itself, and the order for flooded cells has no test.",
+      "at": "crates/core/src/validate.rs",
+      "outcome": "later",
+      "why": "Wording, and a test for behaviour that is right.",
+      "issue": 99
+    }
+  ],
+  "files_reviewed": [
+    "Cargo.lock",
+    "changelog.d/85.md",
+    "crates/core/Cargo.toml",
+    "crates/core/src/tables.rs",
+    "crates/core/src/validate.rs",
+    "crates/core/src/validate/area.rs",
+    "crates/core/src/validate/identity.rs",
+    "crates/core/src/validate/job.rs",
+    "crates/core/src/validate/places.rs",
+    "crates/core/src/validate/read.rs",
+    "crates/core/src/validate/repeats.rs",
+    "crates/core/src/validate/table.rs",
+    "crates/core/src/validate/tally.rs",
+    "crates/core/tests/validate.rs",
+    "docs/rules.md"
+  ],
+  "not_checked": "Independent repeats of HEC-RAS itself; a second result of the solver stood in for them. Speed and memory with files of several hundred megabytes after the repairs. Nothing in the window uses the comparison with repeats yet."
+}
