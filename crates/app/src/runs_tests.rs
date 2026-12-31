@@ -415,6 +415,7 @@ fn an_agent_is_told_why_it_gets_no_picture() {
     assert_eq!(shown["layers"], json!(["Depth (Max)"]));
     assert_eq!(shown["drawn_around_it"], json!([]));
     assert_eq!(shown["left_out"], json!([]));
+    assert_eq!(shown["layer_notes"], json!([]));
     assert_eq!(shown["max_depth_classes"][0]["layer"], "Depth (Max)");
     drop(h);
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();

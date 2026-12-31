@@ -529,20 +529,23 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_file_that_can_be_read_again_a_moment_later_is_read() {
-        let base = folder("again", &[("ras-commander-desktop", "{}")]);
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let text = r#"{"engine":"back.exe"}"#;
+        let base = folder("again", &[("ras-commander-desktop", text)]);
         let file = base.join("ras-commander-desktop").join("settings.json");
-        std::fs::remove_file(&file).unwrap();
-        std::fs::create_dir(&file).unwrap();
-        let back = file.clone();
-        let writer = std::thread::spawn(move || {
+        // Another program keeps it to itself for a moment. It is there all the time.
+        let mut alone = std::fs::OpenOptions::new();
+        let held = alone.read(true).share_mode(0).open(&file).unwrap();
+        assert!(std::fs::read(&file).is_err());
+        let other = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(200));
-            std::fs::remove_dir(&back).unwrap();
-            std::fs::write(&back, r#"{"engine":"back.exe"}"#).unwrap();
+            drop(held);
         });
         let s = load_from(Some(base.clone()));
-        writer.join().unwrap();
+        other.join().unwrap();
         assert_eq!(s.engine, Some("back.exe".into()));
         assert!(s.notice.is_none(), "{:?}", s.notice);
         assert!(!s.save_blocked);

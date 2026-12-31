@@ -22,18 +22,20 @@ pub fn folder_command(path: &Path) -> Result<Command, String> {
 
 fn ordinary_path(text: &str) -> Result<String, String> {
     let mut path = text.replace('/', r"\");
+    let refused = "Explorer needs a drive letter or a network share for this path.";
     if let Some(rest) = path.strip_prefix(r"\\?\") {
         path = match rest.split_once('\\') {
             Some((prefix, tail)) if prefix.eq_ignore_ascii_case("UNC") => format!(r"\\{tail}"),
             _ if matches!(rest.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()) => {
                 rest.to_owned()
             }
-            _ => {
-                return Err(
-                    "Explorer needs a drive letter or a network share for this path.".into(),
-                );
-            }
+            _ => return Err(refused.into()),
         };
+    }
+    // `\\.\` and `\\?\` lead to devices, and neither `..` nor `C:` is a computer.
+    let server = path.strip_prefix(r"\\").and_then(|p| p.split('\\').next());
+    if server.is_some_and(|s| matches!(s, "" | "." | ".." | "?") || s.contains(':')) {
+        return Err(refused.into());
     }
     Ok(path)
 }
@@ -41,7 +43,7 @@ fn ordinary_path(text: &str) -> Result<String, String> {
 pub(super) fn computer(path: &Path) -> Option<String> {
     let path = ordinary_path(&path.to_string_lossy()).ok()?;
     let name = path.strip_prefix(r"\\")?.split('\\').next()?;
-    (!name.is_empty() && name != ".").then(|| name.to_owned())
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 #[cfg(windows)]
@@ -219,8 +221,11 @@ fn coordinate_unit<'a>(own: Option<&str>, place: &'a Place) -> &'a str {
         return "";
     };
     if crs.is_geographic() {
-        return if (crs.degrees_per_unit() - 1.).abs() < 1e-9 {
+        let degrees = crs.degrees_per_unit();
+        return if (degrees - 1.).abs() < 1e-9 {
             "degrees"
+        } else if (degrees - 0.9).abs() < 1e-9 {
+            "grads"
         } else {
             ""
         };
@@ -251,7 +256,7 @@ fn extent_text(extent: Extent, unit: &str) -> String {
         unit
     };
     let number = |v: f64| {
-        if unit == "degrees" {
+        if matches!(unit, "degrees" | "grads") {
             return format!("{v:.5}");
         }
         if v == v.trunc() {
@@ -271,10 +276,33 @@ fn extent_text(extent: Extent, unit: &str) -> String {
 
 #[cfg(test)]
 #[test]
+fn only_a_computer_has_a_network_name() {
+    let name = |path: &str| computer(Path::new(path));
+    assert_eq!(name(r"\\server\share\a.hdf").as_deref(), Some("server"));
+    for path in [
+        r"\\.\C:\ground.tif",
+        r"\\?\UNC\.\C:\ground.tif",
+        r"\\?\UNC\?\C:\ground.tif",
+        r"\\?\UNC\..\server\share\a.hdf",
+        r"\\?\UNC\\share\a.hdf",
+        r"\\?\UNC\C:\ground.tif",
+        r"\\C:\ground.tif",
+    ] {
+        assert_eq!(name(path), None, "{path}");
+        assert!(ordinary_path(path).is_err(), "{path}");
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn degrees_keep_five_decimals() {
     assert_eq!(
         coordinate_unit(Some("EPSG:4326"), &Place::default()),
         "degrees"
+    );
+    assert_eq!(
+        coordinate_unit(Some("EPSG:4807"), &Place::default()),
+        "grads"
     );
     let extent = Extent {
         min_x: -85.39123,
@@ -332,7 +360,7 @@ impl Properties {
                 };
                 row("Kind", &self.kind);
                 match (&self.file, info) {
-                    (None, _) => row("File", "No file of its own."),
+                    (None, _) => row("File", tree::NO_FILE),
                     (Some(_), None) => row("File is there", "Reading…"),
                     (Some(_), Some(Err(e))) => row("File is there", e),
                     (Some(_), Some(Ok(None))) => row("File is there", "No"),
@@ -385,6 +413,9 @@ impl App {
         let own = row.crs.as_deref().filter(|s| !s.trim().is_empty());
         let system = match own {
             Some(text) => plain_system(text).to_owned(),
+            None if row.what.is_some() && row.problem.is_none() => {
+                "Known once the layer is switched on".into()
+            }
             None if place.placed => format!("{} (of the project)", plain_system(&place.crs)),
             None => "Not known".into(),
         };
@@ -404,7 +435,8 @@ impl App {
             extent: (!row.native.is_empty())
                 .then(|| extent_text(row.native, coordinate_unit(own, place))),
             notes: row.notes.clone(),
-            problem: row.problem.clone(),
+            // The row for the file says this already.
+            problem: row.problem.clone().filter(|p| p != tree::NO_FILE),
             info,
         });
     }
