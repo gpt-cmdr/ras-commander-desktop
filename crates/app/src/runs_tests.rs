@@ -1015,6 +1015,19 @@ fn a_plan_with_half_its_files_is_not_offered_as_ready() {
             Some(own.join("M.p01-1").join("M.p01.hdf"))
         );
         assert_eq!(plan.results_not_read, [cut]);
+        // The run whose results are cut off is listed, but not offered as one with results.
+        let others = h.state().other_hec_ras_results(h.state().plan().unwrap());
+        assert!(others.is_empty(), "{others:?}");
+        let state = h
+            .state_mut()
+            .perform(Command::ProjectState, &egui::Context::default());
+        let runs = state.unwrap().value["hec_ras_runs"].clone();
+        let runs = runs.as_array().unwrap().iter();
+        let runs: Vec<_> = runs
+            .map(|r| (r["has_results"].clone(), r["message"].clone()))
+            .collect();
+        let whole = (json!(true), json!(null));
+        assert_eq!(runs, [(json!(false), json!(cut)), whole]);
         let said = h.get_by_label_contains(cut).accesskit_node().value();
         let said = said.unwrap_or_default();
         assert_eq!(said.matches(cut).count(), 1, "{said}");

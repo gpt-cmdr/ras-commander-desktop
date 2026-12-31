@@ -533,7 +533,7 @@ impl App {
             })).collect::<Vec<_>>(),
             "hec_ras_runs": project.hec_ras_runs.iter().take(20).map(|r| json!({
                 "run": hec_ras_name(r), "plan": r.plan, "hec_ras": r.hec_ras,
-                "has_results": r.output.is_some(),
+                "has_results": r.output.is_some(), "message": r.why(),
             })).collect::<Vec<_>>(),
         })
     }

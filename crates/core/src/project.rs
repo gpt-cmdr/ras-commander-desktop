@@ -316,7 +316,8 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         .into_iter()
         .chain(made_results)
         .collect();
-    completed.sort_by_key(|p| std::cmp::Reverse(modified(p)));
+    // Of files with the same date the project's own comes first, and then the latest run.
+    completed.sort_by_cached_key(|p| std::cmp::Reverse(modified(p)));
     let (mut native_results, mut results_not_read) = (None, Vec::new());
     for file in &completed {
         match prepared::whole(file) {
@@ -899,11 +900,25 @@ mod tests {
 
         // Older results that are whole count, and newer ones hide what is wrong with older ones.
         let own = "fast-unsteady-runs/hec-ras/a.p01-1/a.p01.hdf";
+        // The same is said once, however many files it is true of.
+        let own_cut = "fast-unsteady-runs/hec-ras/a.p01-3/a.p01.hdf";
+        write(own_cut, &whole[..1000], 90);
         for (second, said) in [(50, cut), (150, "")] {
             write(own, &whole, second);
             let (found, why, _) = results(&dir);
             assert_eq!((found, &*why), (Some(dir.join(own)), said));
         }
+        // A run whose results are cut off is not offered as one with results.
+        let runs = Project::open(&dir.join("a.prj")).unwrap().hec_ras_runs;
+        let runs: Vec<_> = runs.iter().map(|r| (r.output.clone(), r.why())).collect();
+        assert_eq!(runs, [(None, Some(cut)), (Some(dir.join(own)), None)]);
+
+        // Of files with the same date the project's own counts, and then the latest run.
+        write(own_cut, &whole, 150);
+        assert_eq!(results(&dir).0, Some(dir.join(own_cut)));
+        write("a.p01.hdf", &whole, 150);
+        assert_eq!(results(&dir).0, Some(dir.join("a.p01.hdf")));
+        write("a.p01.hdf", &whole[..whole.len() / 2], 100);
 
         // The engine has no use for a steady plan. Its results are looked at all the same.
         std::fs::remove_dir_all(dir.join("fast-unsteady-runs")).unwrap();

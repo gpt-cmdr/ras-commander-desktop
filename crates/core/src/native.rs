@@ -383,14 +383,18 @@ pub fn made(runs_dir: &Path, plan: &Path) -> Vec<PathBuf> {
         let folder = p.file_name().unwrap_or_default().to_string_lossy();
         folder.to_ascii_lowercase().starts_with(&start)
     });
-    mine.flat_map(|p| {
-        [
-            p.join(format!("{name}.tmp.hdf")),
-            p.join(format!("{name}.hdf")),
-        ]
-    })
-    .filter(|p| p.is_file())
-    .collect()
+    // Their names end with the time. The latest comes first.
+    let mut mine: Vec<PathBuf> = mine.collect();
+    mine.sort_by(|a, b| b.cmp(a));
+    mine.into_iter()
+        .flat_map(|p| {
+            [
+                p.join(format!("{name}.tmp.hdf")),
+                p.join(format!("{name}.hdf")),
+            ]
+        })
+        .filter(|p| p.is_file())
+        .collect()
 }
 
 /// Removed with everything in it when dropped.
