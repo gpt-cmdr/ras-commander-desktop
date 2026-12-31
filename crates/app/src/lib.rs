@@ -592,6 +592,7 @@ impl App {
                     // Another project's plans have the same numbers.
                     self.make.failed.clear();
                     self.make.stopped.clear();
+                    self.make.changed.clear();
                     self.make.release = None;
                     self.make.all_the_same = false;
                 }

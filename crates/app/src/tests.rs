@@ -2032,6 +2032,17 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     assert_eq!(h.query_all_by_label_contains(old).count(), 2);
     h.get_by_label_contains(&format!("{reference}: {old}"));
     picture(&mut h, "two old HEC-RAS runs");
+    // Its list closes too when the choice is made with the keyboard.
+    h.get(list_that_shows(&reference)).focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    for key in [egui::Key::ArrowDown, egui::Key::Enter] {
+        h.key_press(key);
+        h.run_steps(3);
+    }
+    assert!(!egui::Popup::is_any_open(&h.ctx), "the list stays open");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -2080,7 +2091,7 @@ fn no_plan_is_started_only_to_be_refused() {
     h.get_by_label("p03: can't run with any solver");
     h.get_by_label("p03: left out, can't run with the Pure Rust solver");
     press(&mut h, "Run 2 plans");
-    wait(&mut h, "runs", |a| !a.busy());
+    wait(&mut h, "runs", |a| a.before.is_none() && !a.busy());
     let mut ran: Vec<_> = h
         .state()
         .runs
@@ -2105,7 +2116,9 @@ fn no_plan_is_started_only_to_be_refused() {
     wait(&mut h, "answers", |a| !looking(a));
     assert!(h.state().question() == Some(super::before::With::HecRas));
     press(&mut h, "Run 1 plan");
-    wait(&mut h, "HEC-RAS", |a| !a.make.working());
+    wait(&mut h, "HEC-RAS", |a| {
+        a.before.is_none() && a.later.is_empty() && !a.make.working()
+    });
     let plans = &h.state().project.as_ref().unwrap().plans;
     assert!(plans[2].native_results.is_some());
     drop(h);

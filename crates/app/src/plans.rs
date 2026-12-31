@@ -534,7 +534,7 @@ impl App {
             Some(Ok(a)) => a,
         };
         if needs(assessment).is_some() {
-            let means = consequence(&[assessment]);
+            let means = consequence(assessment);
             return Can::No("Needs permission".into(), format!("With it, {means}"));
         }
         match self.others(p).first() {
@@ -822,8 +822,7 @@ impl App {
                     for (s, why) in choices {
                         ui.add_enabled_ui(why.is_none(), |ui| {
                             let on = !self.hec_ras && self.solver == s;
-                            let item = ui
-                                .selectable_label(on, solver_text(s.label().into(), s))
+                            let item = look::choice(ui, on, solver_text(s.label().into(), s))
                                 .on_hover_text(s.about())
                                 .on_disabled_hover_text(why.unwrap_or_default());
                             if item.clicked() {
@@ -834,7 +833,7 @@ impl App {
                     }
                     ui.separator();
                     ui.add_enabled_ui(native.is_none(), |ui| {
-                        ui.selectable_value(&mut self.hec_ras, true, HEC_RAS)
+                        look::choose(ui, &mut self.hec_ras, true, HEC_RAS)
                             .on_hover_text(ITSELF)
                             .on_disabled_hover_text(native.unwrap_or_default());
                     });
@@ -892,12 +891,17 @@ impl App {
             .width(70.0)
             .selected_text(shown.map_or_else(|| "as authored".into(), name))
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.version, None, "Nearest to each plan's version");
+                look::choose(
+                    ui,
+                    &mut self.version,
+                    None,
+                    "Nearest to each plan's version",
+                );
                 for v in known {
                     let why = self.not_as(v, plans.iter().copied());
                     ui.add_enabled_ui(why.is_none(), |ui| {
                         let text = format!("HEC-RAS {}", v.release());
-                        ui.selectable_value(&mut self.version, Some(v), text)
+                        look::choose(ui, &mut self.version, Some(v), text)
                             .on_disabled_hover_text(why.unwrap_or_default());
                     });
                 }
@@ -1093,7 +1097,7 @@ impl App {
         }
         plans.iter().find_map(|p| {
             let n = &p.number;
-            if self.later.iter().any(|b| b.has(n)) {
+            if self.later.iter().any(|b| b.runs_later(n)) {
                 return Some(format!("{n} is run once it is preprocessed"));
             }
             if let Some(run) = self.runs.iter().find(|r| r.plan == *n && r.unresolved()) {

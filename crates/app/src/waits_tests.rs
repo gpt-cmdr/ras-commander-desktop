@@ -735,7 +735,7 @@ fn reload_takes_away_that_the_project_could_not_be_read_again() {
     for by_key in [true, false] {
         h.state_mut().make.refresh = Some(Job::Ready(Err("In use".into())));
         h.run_steps(3);
-        h.get_by_label_contains("the project could not be read again: In use.");
+        h.get_by_label_contains("The project could not be read again: In use.");
         if by_key {
             h.key_press(K::F5);
         } else {

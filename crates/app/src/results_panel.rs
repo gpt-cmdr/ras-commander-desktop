@@ -377,7 +377,7 @@ impl App {
                         .show_ui(ui, |ui| {
                             for r in &references {
                                 let on = v.reference.as_ref() == Some(r);
-                                if ui.selectable_label(on, &r.0).clicked() {
+                                if look::choice(ui, on, &r.0).clicked() {
                                     against = Some((v.path.clone(), r.clone()));
                                 }
                             }

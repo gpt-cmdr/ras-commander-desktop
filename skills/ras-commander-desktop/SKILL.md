@@ -55,7 +55,9 @@ The window names the solvers in its own words. Pass `solver`, and say `solver_na
 
 When the solver the person wants cannot run a plan, say why and suggest another from the list, `faer`
 first: one whose `can_run` is true, or else one with `needs`, with that permission and what
-`known_differences` says of it. Suggest HEC-RAS only when every solver refuses the plan without `needs`.
+`known_differences` says of it. Stay with the solver the person wants when it only needs a permission and
+no other needs none or was closer to HEC-RAS. Suggest HEC-RAS only when every solver refuses the plan
+without `needs`.
 
 `follow_hec_ras_exactly` decides about 2D time steps that do not converge. Pass true when the run is to be
 compared with HEC-RAS: such steps are kept, as HEC-RAS keeps them. Pass false for the engine's own answer:

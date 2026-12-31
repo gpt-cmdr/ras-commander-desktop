@@ -6,7 +6,7 @@
 //! the copy is removed. The project's own files stay as they are.
 
 use crate::prepared;
-use crate::project::Companions;
+use crate::project::{Companions, hdf_version};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader, Read, Write as _};
@@ -21,12 +21,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod extras;
 mod outside;
 mod runs;
+mod texts;
 
 use extras::Extras;
 pub(crate) use extras::{beside, messages, not_kept};
 pub use runs::NativeRun;
 pub(crate) use runs::runs;
 use runs::{Going, now_ms};
+pub use texts::Texts;
+use texts::named;
 
 const SCRIPT: &str = include_str!("native.py");
 const MARK: &str = "RAS-GUI ";
@@ -156,6 +159,19 @@ impl Tools {
                 )
             })?,
         })
+    }
+
+    /// Whether this very release is installed.
+    pub fn has(&self, name: &str) -> bool {
+        self.releases.iter().any(|r| r.name == name)
+    }
+
+    /// The HEC-RAS of this very name, or what is missing, in words.
+    pub fn exactly(&self, name: &str) -> Result<HecRas, String> {
+        match self.hec_ras(name) {
+            Ok(_) if !self.has(name) => Err(format!("HEC-RAS {name} is not installed")),
+            found => found,
+        }
     }
 
     /// What is wrong with a Python that is there, when nothing has to be installed.
@@ -416,6 +432,20 @@ pub struct Order {
     pub hec_ras: Result<HecRas, String>,
     /// Tried before HEC-RAS when plans are to be prepared.
     pub precompute: Option<PathBuf>,
+    /// The release a person named to prepare the plans, such as `7.0.2`. What the pre-compute program
+    /// makes for another one is not taken then.
+    pub named: Option<String>,
+    /// What a person was asked about. Nothing starts once these hold something else.
+    pub texts: Texts,
+}
+
+impl Order {
+    fn unchanged(&self) -> Result<(), String> {
+        match self.texts.changed() {
+            true => Err(CHANGED.into()),
+            false => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -493,6 +523,9 @@ impl Drop for Temporary {
 
 const STOPPED: &str = "stopped";
 
+/// The end of an order whose [`Order::texts`] hold something else by now.
+pub const CHANGED: &str = "The model was changed meanwhile";
+
 fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(), String> {
     std::fs::create_dir_all(made_dir(&order.runs_dir))
         .map_err(|e| format!("could not create {}: {e}", order.runs_dir.display()))?;
@@ -502,6 +535,7 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
         .ok_or("the project's folder has no parent")?;
     let stem = order.project.file_stem().unwrap_or_default();
     let stem = stem.to_string_lossy();
+    order.unchanged()?;
     let mut left = Vec::new();
     for plan in &order.plans {
         if order.task == Task::Prepare
@@ -534,6 +568,8 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
     let read_ms = now_ms();
     let stopped = || cancel.load(Ordering::Relaxed);
     let written = copy_project(order, folder, &copy.0, &stopped, say)?;
+    // A large project takes a while. From here on HEC-RAS sees only the copy.
+    order.unchanged()?;
     let mut extras = Extras::new(&copy.0, written);
 
     let script = Temporary::new(&std::env::temp_dir(), "ras-gui-native")?;
@@ -566,7 +602,7 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
 }
 
 /// Has the Rust pre-compute program make the plan's files, and says why it did not. Being stopped is
-/// an error, so that HEC-RAS is not tried next.
+/// an error, so that HEC-RAS is not tried next, and so is a model that changed meanwhile.
 fn with_rust(
     exe: &Path,
     plan: &Path,
@@ -590,7 +626,9 @@ fn with_rust(
         }
         match child.try_wait() {
             Ok(Some(status)) if status.success() => {
-                return Ok(keep(out, plan, order, None).err());
+                order.unchanged()?;
+                let of_another = of_another_release(out, plan, order);
+                return Ok(of_another.or_else(|| keep(out, plan, order, None).err()));
             }
             Ok(Some(status)) => {
                 let error = error.join().unwrap_or_default();
@@ -605,6 +643,15 @@ fn with_rust(
             }
         }
     }
+}
+
+/// What is against files that are not of the release a person named. They say themselves whose they are.
+fn of_another_release(folder: &Path, plan: &Path, order: &Order) -> Option<String> {
+    let wanted = order.named.as_ref()?;
+    let name = plan.file_name()?.to_string_lossy();
+    let is = hdf_version(&folder.join(format!("{name}.tmp.hdf")));
+    let is = is.unwrap_or_else(|| "an unknown version".into());
+    (is != *wanted).then(|| format!("it makes the files of {is}, not of {wanted}"))
 }
 
 /// Why the pre-compute program does not take a plan, from its report.
@@ -863,12 +910,8 @@ fn keep(
 
 /// `04` from the plan's `Geom File=g04`.
 fn geometry_number(plan: &Path) -> Option<String> {
-    let bytes = outside::whole_lines(std::fs::read(plan).ok()?);
-    let text = String::from_utf8_lossy(&bytes);
-    let mut lines = text.lines().filter_map(|l| l.split_once('='));
-    let (_, name) = lines.find(|(key, _)| key.trim().eq_ignore_ascii_case("geom file"))?;
-    let number = name.trim().strip_prefix(['g', 'G'])?;
-    Some(number.to_owned())
+    let name = named(plan, "geom file")?;
+    Some(name.strip_prefix(['g', 'G'])?.to_owned())
 }
 
 /// The project's files, without earlier results the plans do not name. Returns where in the copy the
@@ -1126,6 +1169,26 @@ mod tests {
         assert_eq!(pythons(places.into_iter()).collect::<Vec<_>>(), [exe]);
     }
 
+    /// Where none is named, the nearest one does.
+    #[test]
+    fn a_release_that_is_named_is_that_very_one() {
+        let releases = ["6.6", "7.0"].map(|name| Release {
+            name: name.into(),
+            exe: PathBuf::new(),
+        });
+        let tools = Tools {
+            releases: releases.into(),
+            python: Some("python".into()),
+            ..Tools::default()
+        };
+        for (name, nearest) in [("6.5", "6.6"), ("7.0.2", "7.0")] {
+            assert_eq!(tools.hec_ras(name).unwrap().release.name, nearest);
+            let why = tools.exactly(name).unwrap_err();
+            assert_eq!(why, format!("HEC-RAS {name} is not installed"));
+        }
+        assert_eq!(tools.exactly("6.6").unwrap().release.name, "6.6");
+    }
+
     #[test]
     fn a_python_that_was_too_slow_is_not_called_missing() {
         use PythonCheck::{Has, NoAnswer, NoRas, TooSlow};
@@ -1375,6 +1438,8 @@ mod tests {
             task: Task::Prepare,
             hec_ras: Err(String::new()),
             precompute: None,
+            named: None,
+            texts: Texts::default(),
         };
         copy_project(&order, &from, &to, &|| false, &|_| ()).unwrap();
         for (name, there) in [

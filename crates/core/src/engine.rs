@@ -312,14 +312,43 @@ pub struct Omission {
     pub usual: bool,
 }
 
+/// What most plans do without: how the engine's sentence begins, and what it is, before a run and after.
+const OFTEN_LEFT_OUT: [(&str, &str); 3] = [
+    (
+        "fast-unsteady does not write the project DSS output file",
+        "the project's DSS file",
+    ),
+    (
+        "fast-unsteady did not write every record of the project DSS output file",
+        "some records of the project's DSS file",
+    ),
+    (
+        "fast-unsteady does not produce the detailed computation output",
+        "the detailed computation output",
+    ),
+];
+
 fn omissions(report: &Value) -> impl Iterator<Item = Omission> {
     let entries = report["omitted_outputs"]["entries"].as_array();
-    entries.into_iter().flatten().filter_map(|e| {
-        let what = e["reason"].as_str().or_else(|| e["output"].as_str())?;
+    let entries = entries.into_iter().flatten();
+    let reason = |e: &Value| e["reason"].as_str().map(str::to_owned);
+    // Another output that is left out can be one of those in the HDF.
+    let mut reasons = entries.clone().map(reason);
+    let whole = |r: Option<String>| r.is_some_and(|r| r.contains("results HDF is not affected"));
+    let whole = reasons.all(whole);
+    entries.filter_map(move |e| {
+        let what = reason(e).or_else(|| e["output"].as_str().map(str::to_owned))?;
+        let often = OFTEN_LEFT_OUT
+            .iter()
+            .find(|(says, _)| what.starts_with(says));
         let detail = strings(&e["detail"]);
         Some(Omission {
-            // The field is in the engine's report, which nobody sees here.
-            what: what.replace("; `detail` names what is missing", ""),
+            what: match often {
+                Some((_, own)) if whole => format!("{own}. The results HDF is complete."),
+                Some((_, own)) => format!("{own}."),
+                // The field is in the engine's report, which nobody sees here.
+                None => what.replace("; `detail` names what is missing", ""),
+            },
             detail: detail.join("\n"),
             usual: e["output"] == DSS_FILE,
         })
@@ -743,11 +772,11 @@ impl Solver {
     /// What to pick it for, in a few words beside its name.
     pub fn hint(self) -> &'static str {
         match self {
-            Self::Mkl => "slower, closest to HEC-RAS",
+            Self::Mkl => "closest to HEC-RAS in our tests, often slower",
             Self::Faer => "fast, a good choice for most plans",
             Self::Amg => "experimental, for comparisons",
-            Self::GpuAmg => "experimental, helps on large 2D areas",
-            Self::GpuAmgVram => "experimental, fastest on very large 2D areas",
+            Self::GpuAmg => "experimental, for large 2D areas",
+            Self::GpuAmgVram => "experimental, for very large 2D areas",
         }
     }
 
@@ -1788,6 +1817,41 @@ mod tests {
         assert_eq!((&*left_out[1].what, &*left_out[1].detail), ("restart", ""));
     }
 
+    /// The engine's sentences as it says them. Before a run "did not write" would be the wrong tense.
+    #[test]
+    fn what_is_often_left_out_is_said_in_our_own_words() {
+        let say = |reasons: &[&str]| {
+            let entries: Vec<Value> = reasons.iter().map(|r| json!({"reason": r})).collect();
+            let report = json!({"omitted_outputs": {"entries": entries}});
+            omissions(&report).map(|o| o.what).collect::<Vec<_>>()
+        };
+        let whole = "The results HDF is not affected.";
+        let some = format!(
+            "fast-unsteady did not write every record of the project DSS output file this plan \
+             requests; `detail` names what is missing. {whole}"
+        );
+        let none = format!(
+            "fast-unsteady does not write the project DSS output file this plan requests. {whole}"
+        );
+        let detailed = format!(
+            "fast-unsteady does not produce the detailed computation output this plan requests. {whole}"
+        );
+        let all = say(&[&some, &none, &detailed]);
+        let complete = "The results HDF is complete.";
+        assert_eq!(
+            all,
+            [
+                format!("some records of the project's DSS file. {complete}"),
+                format!("the project's DSS file. {complete}"),
+                format!("the detailed computation output. {complete}"),
+            ]
+        );
+        // Not when something of the HDF is left out too, and what is not known stays as it is.
+        let other = "fast-unsteady does not write the additional output variables of this plan.";
+        let two = say(&[&some, other]);
+        assert_eq!(two, ["some records of the project's DSS file.", other]);
+    }
+
     const PROGRESS: &str = r#"{"schema":"fast-unsteady-progress/v1","sim_hours":3,"total_hours":6,"steps":90,"step_seconds":120,"wall_seconds":1.5,"done":false}"#;
 
     /// A file that takes this many bytes.
@@ -2018,8 +2082,15 @@ mod tests {
 
     #[test]
     fn every_solver_has_a_name_a_short_hint_and_its_command_line_word_under_the_pointer() {
-        for s in Solver::ALL {
-            assert!((1..=60).contains(&s.hint().chars().count()), "{s:?}");
+        let hints = [
+            (Solver::Faer, "fast, a good choice for most plans"),
+            (Solver::Mkl, "closest to HEC-RAS in our tests, often slower"),
+            (Solver::Amg, "experimental, for comparisons"),
+            (Solver::GpuAmg, "experimental, for large 2D areas"),
+            (Solver::GpuAmgVram, "experimental, for very large 2D areas"),
+        ];
+        for (s, hint) in hints {
+            assert_eq!(s.hint(), hint);
             assert!(Solver::from_flag(s.label()).is_none(), "{s:?}");
             assert!(s.about().ends_with(&format!(". ({})", s.flag())), "{s:?}");
         }

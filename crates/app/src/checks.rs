@@ -76,20 +76,18 @@ pub(super) fn group(groups: &mut Vec<(String, Vec<String>)>, text: String, plan:
     }
 }
 
-/// What the permissions these need mean for the results.
-pub(super) fn consequence(needed: &[&Assessment]) -> String {
+/// What the permission that a plan needs means for its results.
+pub(super) fn consequence(a: &Assessment) -> String {
     let (mut known, mut unknown): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
-    for a in needed {
-        for key in needs(a).iter().flat_map(|need| &need.keys) {
-            let found = a.differs.iter().find(|(k, _)| k == key);
-            let found = found.filter(|(_, what)| !what.starts_with("not yet compared"));
-            let (all, text) = match found {
-                Some((_, what)) => (&mut known, what.clone()),
-                None => (&mut unknown, refusals::in_words(std::slice::from_ref(key))),
-            };
-            if !all.contains(&text) {
-                all.push(text);
-            }
+    for key in needs(a).iter().flat_map(|need| &need.keys) {
+        let found = a.differs.iter().find(|(k, _)| k == key);
+        let found = found.filter(|(_, what)| !what.starts_with("not yet compared"));
+        let (all, text) = match found {
+            Some((_, what)) => (&mut known, what.clone()),
+            None => (&mut unknown, refusals::in_words(std::slice::from_ref(key))),
+        };
+        if !all.contains(&text) {
+            all.push(text);
         }
     }
     let mut text = "results may differ from HEC-RAS.".to_owned();

@@ -23,6 +23,8 @@ fn main() -> Result<(), String> {
         },
         hec_ras: tools.hec_ras(release),
         precompute: tools.precompute,
+        named: None,
+        texts: ras_gui_core::native::Texts::default(),
     };
     let mut work = Work::start(order, || ());
     loop {
