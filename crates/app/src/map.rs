@@ -7,12 +7,14 @@ use crate::{Job, shapes};
 use eframe::{egui, egui_wgpu};
 use ras_gui_core::layers::{self, Layers};
 use ras_gui_core::mapper::{self, Colors, Mapper, What};
+use rustgis_engine::cmd::share::map_png;
 use rustgis_engine::data::raster::Crs;
 use rustgis_engine::geom::Extent;
 use rustgis_engine::{Project, Session};
 use rustgis_ui_egui::RustGisApp;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 const STREETS: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
@@ -20,6 +22,11 @@ const STREETS: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const LOCAL: &str = "ENGINEERING";
 pub(crate) const METRES_PER_FOOT: f64 = 0.3048;
 const STREETS_NAME: &str = "OpenStreetMap";
+const SWITCHED_OFF: &str = "all its layers are switched off in the window, so a picture would not \
+                            show it. Ask the person at the window to switch one on";
+const UNSEEN: &str = "nothing of it can be seen in a picture of the whole model: the layers that are \
+                      switched on are transparent, too fine or covered there, or have no values. \
+                      Ask the person at the window to switch another one on";
 const UNPLACED: &str = "enter the model's coordinate system first";
 
 /// Colour, lower bound and upper bound.
@@ -756,36 +763,33 @@ impl Map {
         zoom(&mut self.gis.session, e)
     }
 
-    /// The names of the layers that show.
-    pub fn showing(&self) -> Vec<&str> {
-        let rows = self.rows.iter().zip(tree::showing(&self.rows));
-        let rows = rows.filter(|(r, on)| *on && r.draws());
-        rows.map(|(r, _)| r.name.as_str()).collect()
-    }
-
-    /// Why nothing can be seen of the file that is on the map.
-    fn hidden(&self) -> Option<&'static str> {
+    /// The rows of the file that is on the map.
+    fn own(&self) -> Option<Range<usize>> {
         let main = self.main.as_ref()?;
         let i = self.rows.iter().position(|r| r.key == *main)?;
-        let own = i..tree::end(&self.rows, i);
-        if !self.rows[own.clone()].iter().any(Row::draws) {
-            return Some("nothing of it can be drawn");
-        }
-        let on: Vec<bool> = tree::showing(&self.rows).collect();
-        let seen = |k: usize| on[k] && self.rows[k].draws();
-        (!own.into_iter().any(seen)).then_some(
-            "all its layers are switched off in the window, so a picture would not show it. Ask \
-             the person at the window to switch one on",
-        )
+        Some(i..tree::end(&self.rows, i))
     }
 
-    /// Gives what draws the whole model as a PNG image. That can take seconds, so it is not for the
-    /// window's thread. The window goes on showing what the user looks at.
+    /// Gives the names of the layers in a picture of the whole model, and what draws it as a PNG
+    /// image. That can take seconds, so it is not for the window's thread. The window goes on
+    /// showing what the user looks at. There is no picture without the file on it.
     pub fn picture(
         &mut self,
-    ) -> Result<impl FnOnce() -> Result<Vec<u8>, String> + Send + use<>, String> {
-        if let Some(why) = self.hidden() {
-            return Err(why.into());
+    ) -> Result<
+        (
+            Vec<String>,
+            impl FnOnce() -> Result<Vec<u8>, String> + Send + use<>,
+        ),
+        String,
+    > {
+        let own = self.own().unwrap_or(0..self.rows.len());
+        let rows = self.rows.iter().zip(tree::showing(&self.rows));
+        let mut rows = rows.skip(own.start).take(own.len());
+        if !rows.any(|(r, on)| on && r.draws()) {
+            return Err(match self.rows[own].iter().any(Row::draws) {
+                true => SWITCHED_OFF.into(),
+                false => "nothing of it can be drawn".into(),
+            });
         }
         if self.fit > 0 {
             // New layers get there when the window draws them, and it zooms to them then.
@@ -794,15 +798,34 @@ impl Map {
                 self.zoom_full()?;
             }
         }
-        let shown = &self.gis.session;
-        let (map, size, model) = (shown.map().clone(), shown.view_size, self.model);
-        Ok(move || {
-            let mut own = Session::new(Project::default());
-            own.view_size = size;
-            *own.map_mut() = map;
-            zoom(&mut own, model)?;
-            rustgis_engine::cmd::share::map_png(&mut own, None, None, Some(96.0))
-        })
+        let own = self.rows[own].iter().flat_map(|r| r.ids.iter().copied());
+        let own: Vec<u32> = own.collect();
+        let mut copy = Session::new(Project::default());
+        copy.view_size = self.gis.session.view_size;
+        *copy.map_mut() = self.gis.session.map().clone();
+        zoom(&mut copy, self.model)?;
+        let map = copy.map();
+        let drawn = |id: &u32| {
+            let layer = map.layer(*id);
+            layer.is_some_and(|l| map.draws_at(l, map.scale()) && l.transparency < 100.0)
+        };
+        let names = self.rows.iter().filter(|r| r.ids.iter().any(drawn));
+        let names = names.map(|r| r.name.clone()).collect();
+        let draw = |of: &mut Session| map_png(of, None, None, Some(96.0));
+        Ok((names, move || {
+            let picture = draw(&mut copy)?;
+            // A layer that is switched on can have no values, or lie below another one. Only a
+            // picture without the file tells whether anything of it is seen.
+            for id in own {
+                if let Some(layer) = copy.map_mut().layer_mut(id) {
+                    layer.visible = false;
+                }
+            }
+            if draw(&mut copy)? == picture {
+                return Err(UNSEEN.into());
+            }
+            Ok(picture)
+        }))
     }
 
     /// The depth layers that show, with the colours of their depths.

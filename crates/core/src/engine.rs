@@ -951,11 +951,14 @@ struct End {
     start: String,
     rest: VecDeque<char>,
     cut: bool,
+    /// Whether there is more on it than blanks, also in what was left out.
+    says: bool,
 }
 
 impl End {
     /// Adds to the last line.
     fn add(&mut self, text: &str) {
+        self.says |= !text.trim().is_empty();
         let room = WHY_CHARS.saturating_sub(self.start.chars().count());
         let mut text = text.chars();
         self.start.extend(text.by_ref().take(room));
@@ -975,7 +978,7 @@ impl End {
             line.push_str(" [...] ");
         }
         line.extend(self.rest.drain(..));
-        if line.trim().is_empty() {
+        if !std::mem::take(&mut self.says) {
             return;
         }
         if self.lines.len() == WHY_LINES {
@@ -1014,12 +1017,19 @@ fn listen(
     loop {
         let shown = bytes.len();
         let mut rest = reader.by_ref().take((LINE_BYTES - shown) as u64);
-        let broken = rest.read_until(b'\n', &mut bytes).err();
-        let full = bytes.len() == LINE_BYTES;
+        let mut broken = rest.read_until(b'\n', &mut bytes).err();
         let ended = bytes.ends_with(b"\n");
-        let last = broken.is_some() || !(ended || full);
-        let whole = !part && broken.is_none() && (ended || !full);
-        if whole
+        let mut last = broken.is_some() || !ended && bytes.len() < LINE_BYTES;
+        if !ended && !last && !part {
+            // Only what comes next tells whether this is the whole line.
+            match reader.fill_buf() {
+                Ok(more) => last = more.is_empty(),
+                Err(e) => (last, broken) = (true, Some(e)),
+            }
+        }
+        if !part
+            && broken.is_none()
+            && (ended || last)
             && let Ok(line) = std::str::from_utf8(&bytes)
             && let Some(progress) = Progress::parse(line)
         {
@@ -1031,9 +1041,11 @@ fn listen(
         {
             file = Err(e);
         }
-        // The next part begins with the character that this one ends in the middle of.
+        // The next part begins with the character or the line end that this one ends in the middle
+        // of.
         let next = match ended || last {
             true => Vec::new(),
+            false if bytes.ends_with(b"\r") => bytes.split_off(bytes.len() - 1),
             false => bytes.split_off(bytes.len() - unfinished(&bytes)),
         };
         if !bytes.is_empty() {
@@ -1045,7 +1057,9 @@ fn listen(
             if ended {
                 end.line();
             }
-            event(Event::Line(text));
+            if !(part && text.is_empty()) {
+                event(Event::Line(text));
+            }
         }
         part = !ended;
         bytes = next;
@@ -1469,6 +1483,8 @@ mod tests {
         let (_, _, _, end, _) = heard(many.as_bytes());
         assert_eq!(end.lines().next(), Some("line 8"));
         assert_eq!(end.lines().count(), WHY_LINES);
+        let blank = format!("{why}\n{}", format!("{}\n", " ".repeat(9000)).repeat(13));
+        assert_eq!(heard(blank.as_bytes()).3, why);
         // A line that is not cut is given as it is.
         let line = "y".repeat(2 * WHY_CHARS);
         assert_eq!(heard(line.as_bytes()).3, line);
@@ -1490,6 +1506,31 @@ mod tests {
         }
         // What a broken pipe leaves of a line may be only a part of it.
         assert_eq!(heard(Breaks(PROGRESS.as_bytes())).2, 0);
+        // As long as a line may be, and longer. Its end is not part of what is said.
+        let blank = " ".repeat(LINE_BYTES - PROGRESS.len());
+        let most = format!("{PROGRESS}{blank}");
+        assert_eq!(heard(most.as_bytes()).2, 1);
+        assert_eq!(heard(Breaks(most.as_bytes())).2, 0);
+        let (saved, lines, progress, ..) = heard(format!("{most} ").as_bytes());
+        assert_eq!((saved.len(), progress), (LINE_BYTES + 1, 0));
+        assert_eq!(lines.concat(), format!("{most} "));
+    }
+
+    #[test]
+    fn a_line_end_at_the_limit_is_no_line_of_its_own() {
+        for length in LINE_BYTES - 3..LINE_BYTES + 2 {
+            for end in ["\n", "\r\n"] {
+                let line = "x".repeat(length);
+                let said = format!("{line}{end}next{end}");
+                let (saved, lines, ..) = heard(said.as_bytes());
+                assert!(saved == said.as_bytes());
+                assert_eq!(lines.concat(), format!("{line}next"), "{length} {end:?}");
+                assert!(!lines.iter().any(String::is_empty), "{length} {end:?}");
+            }
+        }
+        // One that ends no line is kept.
+        let said = format!("{}\rnext", "x".repeat(LINE_BYTES - 1));
+        assert_eq!(heard(said.as_bytes()).1.concat(), said);
     }
 
     #[test]

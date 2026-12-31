@@ -51,8 +51,13 @@ fn drawn(app: &App) -> Drawn {
 }
 
 fn drawn_from(file: &Path) -> Drawn {
+    let line = line_layer("Cross sections", &[[0.0, 0.0], [100.0, 50.0]]);
+    drawn_with(file, vec![line])
+}
+
+fn drawn_with(file: &Path, layers: Vec<layers::Layer>) -> Drawn {
     let layers = Layers {
-        layers: vec![line_layer("Cross sections", &[[0.0, 0.0], [100.0, 50.0]])],
+        layers,
         ..Layers::default()
     };
     let mapper = Mapper::default();
@@ -353,17 +358,64 @@ fn an_agent_is_told_why_it_gets_no_picture() {
     );
 
     // Nothing of the run shows: a picture of the empty map would pass for the run's.
+    let mut ask = |h: &mut Harness<'static, App>, layers: &dyn Fn() -> Vec<layers::Layer>| {
+        let mut sent = false;
+        let answer = call_while(h, "view_map", run, |h| {
+            if !sent && h.state().map_job.is_some() {
+                sent = true;
+                let send = hold_map(h.state_mut());
+                send.send(drawn_with(&of_p01, layers())).unwrap();
+            }
+        });
+        said(&answer)
+    };
+    let line = || vec![line_layer("Cross sections", &[[0.0, 0.0], [100.0, 50.0]])];
     let i = h.state().map.row("Cross sections");
     h.state_mut().map.turn(i, false);
-    let mut sent = false;
-    let answer = call_while(&mut h, "view_map", run, |h| {
-        if !sent && h.state().map_job.is_some() {
-            sent = true;
-            show(h);
-        }
-    });
-    let (text, error) = said(&answer);
+    let (text, error) = ask(&mut h, &line);
     assert!(error && text.contains("switched off"), "{text}");
+    h.state_mut().map.turn(i, true);
+    h.state_mut().map.see_through(i, 100);
+    let (text, error) = ask(&mut h, &line);
+    assert!(error && text.contains("can be seen"), "{text}");
+    h.state_mut().map.see_through(i, 99);
+    let (text, error) = ask(&mut h, &line);
+    assert!(!error, "{text}");
+    // Cells that are too fine to be drawn with the whole model in view, and dry ones.
+    let cells = |side: f64, columns: Vec<(String, layers::Column)>| {
+        let mut shapes = layers::Shapes::default();
+        for i in 0..1000 {
+            let at = f64::from(i);
+            shapes.push([[
+                [at, at],
+                [at + side, at],
+                [at + side, at + side],
+                [at, at + side],
+            ]]);
+        }
+        vec![layers::Layer {
+            name: "Cell Faces".into(),
+            kind: layers::LayerKind::Cells,
+            columns,
+            shapes,
+        }]
+    };
+    let (text, error) = ask(&mut h, &|| cells(0.1, vec![]));
+    assert!(error && text.contains("can be seen"), "{text}");
+    let i = h.state().map.row("Cell Faces");
+    assert!(h.state().map.too_small(i));
+    h.state_mut().map.turn(i, false);
+    let depths = |depth: Option<f64>| {
+        let depths = layers::Column::Number(vec![depth; 1000]);
+        cells(1.0, vec![("max_depth".into(), depths)])
+    };
+    let (text, error) = ask(&mut h, &|| depths(None));
+    assert!(error && text.contains("can be seen"), "{text}");
+    let (text, error) = ask(&mut h, &|| depths(Some(2.0)));
+    assert!(!error, "{text}");
+    let shown: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(shown["layers"], json!(["Depth (Max)"]));
+    assert_eq!(shown["max_depth_classes"][0]["layer"], "Depth (Max)");
     drop(h);
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }

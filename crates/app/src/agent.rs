@@ -578,8 +578,8 @@ impl App {
             }
             _ => self.map.picture(),
         };
-        let draw = match answer {
-            Ok(draw) => draw,
+        let (layers, draw) = match answer {
+            Ok(picture) => picture,
             Err(e) => {
                 let _ = reply.send(Err(e));
                 return;
@@ -590,9 +590,10 @@ impl App {
             "plan": self.what_is(&file).map(|(plan, _)| plan),
             "is": self.what_is(&file).map(|(_, what)| what),
             "notes": self.map.notes,
-            "layers": self.map.showing(),
+            "layers": layers,
             "has_real_position": self.map.placed,
-            "max_depth_classes": self.map.depth_classes().iter().map(|(name, classes)| {
+            "max_depth_classes": self.map.depth_classes().iter()
+                .filter(|(name, _)| layers.contains(name)).map(|(name, classes)| {
                 let ranges: Vec<_> = classes.iter().map(|(_, a, b)| [a, b]).collect();
                 json!({"layer": name, "ranges": ranges})
             }).collect::<Vec<_>>(),
