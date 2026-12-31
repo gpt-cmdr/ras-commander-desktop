@@ -274,6 +274,18 @@ impl Settings {
     }
 }
 
+impl Settings {
+    pub(crate) fn attempts(&self) -> PathBuf {
+        if let Some(dir) = self.file.as_deref().and_then(Path::parent) {
+            return dir.join("attempts");
+        }
+        #[cfg(test)]
+        return std::env::temp_dir().join(format!("desktop-attempts-{}", std::process::id()));
+        #[cfg(not(test))]
+        PathBuf::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

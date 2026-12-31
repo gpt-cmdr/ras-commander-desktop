@@ -1284,3 +1284,256 @@ fn closing_lets_go_of_agents_and_maps() {
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn interrupted_runs_are_never_results() {
+    let _window = one_window();
+    let (prj, engine) = small_project("interrupted");
+    earlier(&prj, "p01", "interrupted", "running", input_of(&prj, "p01"));
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    assert!(app.running.is_empty());
+    assert_eq!(app.runs[0].status, Status::Unknown);
+    assert!(app.runs[0].output.is_none());
+    let status = app
+        .perform(Command::RunStatus { run: None }, &egui::Context::default())
+        .unwrap()
+        .value;
+    assert_eq!(status["state"], "unknown");
+    assert_eq!(status["latest"]["has_results"], false);
+    app.below = Some(Tab::Runs);
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(
+        h.query_all_by_label_contains("How it ended isn't known")
+            .next()
+            .is_some()
+    );
+    assert!(h.query_by_label("1.0 s in total").is_none());
+    picture(&mut h, "interrupted run");
+}
+
+#[cfg(windows)]
+#[test]
+fn start_in_another_process() {
+    let Some(root) = std::env::var_os("DESKTOP_RUN_TEST") else {
+        return;
+    };
+    let dir = PathBuf::from(root);
+    let exe = std::env::current_exe().unwrap();
+    let req = Request {
+        engine: Engine::new(
+            exe.parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("examples/fake_engine.exe"),
+        ),
+        input: dir.join("M.p02.tmp.hdf"),
+        companions: Default::default(),
+        runs_dir: dir.join("fast-unsteady-runs"),
+        notes: dir.join("settings/attempts"),
+        plan: "p02".into(),
+        choice: Choice {
+            solver: Solver::Faer,
+            version: None,
+            opt_in: OptIn::default(),
+            follow_ras: false,
+        },
+        threads: 1,
+        progress: false,
+    };
+    engine::run(&req, &std::sync::atomic::AtomicBool::new(false), |_| {});
+}
+#[cfg(windows)]
+#[test]
+fn reopen_a_running_plan() {
+    takeover(false);
+}
+#[cfg(windows)]
+#[test]
+fn another_window_finished() {
+    takeover(true);
+}
+#[cfg(windows)]
+fn takeover(finish: bool) {
+    let _window = one_window();
+    let (prj, engine) = small_project(if finish { "elsewhere" } else { "return" });
+    let dir = prj.parent().unwrap();
+    does(dir, "02", "hold");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "runs_tests::start_in_another_process"])
+        .env("DESKTOP_RUN_TEST", dir)
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    loop {
+        if std::fs::read_dir(dir.join("fast-unsteady-runs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| e.path().join("engine.log").exists())
+        {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 20);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let mut second = App::new(Settings {
+        file: Some(dir.join("settings/settings.json")),
+        ..Settings::default()
+    });
+    second.engine = Some(engine.clone());
+    open(&mut second, &prj);
+    assert!(second.running.is_empty());
+    assert!(second.not_now(&[second.plan().unwrap()]).is_some());
+    second.below = Some(Tab::Runs);
+    let mut h = harness(second);
+    h.run_steps(4);
+    assert!(h.query_by_label(SETTLE).is_none() && h.query_by_label("Stop").is_none());
+    assert!(
+        h.query_all_by_label_contains("another window")
+            .next()
+            .is_some()
+    );
+    if finish {
+        let folder = h.state().runs[0].folder.clone();
+        std::fs::write(folder.join("go"), "").unwrap();
+        assert!(child.wait().unwrap().success());
+        let start = std::time::Instant::now();
+        wait(&mut h, "result from other window", |a| {
+            assert!(start.elapsed().as_secs() < 15);
+            a.runs.first().is_some_and(|r| r.status == Status::Written)
+        });
+        assert!(h.state().runs[0].output.as_ref().unwrap().is_file());
+        picture(&mut h, "finished in another window");
+        return;
+    }
+    picture(&mut h, "run in another window");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let start = std::time::Instant::now();
+    wait(&mut h, "automatic takeover", |a| {
+        assert!(start.elapsed().as_secs() < 15, "no automatic takeover");
+        !a.running.is_empty()
+    });
+    let app = h.state_mut();
+    assert_eq!(app.running.len(), 1);
+    assert!(
+        app.not_now(&[app.plan().unwrap()])
+            .unwrap()
+            .contains("running")
+    );
+    let status = app
+        .perform(Command::RunStatus { run: None }, &egui::Context::default())
+        .unwrap()
+        .value;
+    assert_eq!(status["state"], "running");
+    assert_eq!(status["runs"][0]["has_results"], false);
+    h.run_steps(4);
+    picture(&mut h, "reopened running plan");
+    press(&mut h, "Stop");
+    wait(&mut h, "stop", |a| !a.busy());
+    assert_eq!(h.state().runs[0].status, Status::Cancelled);
+}
+
+const SETTLE: &str = "It isn't running any more";
+
+fn unresolved_run(prj: &Path, plan: &str) -> PathBuf {
+    let file = earlier(prj, plan, "other", "running", 1).with_file_name("run.json");
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    v["attempt"] = json!("a".repeat(32));
+    v["computer"] = json!("elsewhere");
+    v["later"] = json!(42);
+    std::fs::write(&file, v.to_string()).unwrap();
+    file
+}
+
+#[test]
+fn only_the_person_can_free_an_unresolved_plan() {
+    let _window = one_window();
+    let (prj, engine) = small_project("settle");
+    let file = unresolved_run(&prj, "p02");
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    app.below = Some(Tab::Runs);
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    h.run_steps(3);
+    assert!(h.state().not_now(&[h.state().plan().unwrap()]).is_some());
+    assert!(h.get_by_label("Run plan").accesskit_node().is_disabled());
+    let ask = Command::StartRun(StartRun {
+        plan: Some("p02".into()),
+        ..Default::default()
+    });
+    let err = h
+        .state_mut()
+        .perform(ask, &egui::Context::default())
+        .err()
+        .unwrap();
+    assert!(err.contains(SETTLE), "{err}");
+    assert!(
+        h.query_by_label_contains("Run it again for results")
+            .is_none()
+    );
+    assert!(h.query_by_label_contains("Under Runs, choose").is_some());
+    picture(&mut h, "unresolved plan");
+    press(&mut h, SETTLE);
+    wait(&mut h, "settled", |a| !a.runs[0].unresolved());
+    assert!(h.state().not_now(&[h.state().plan().unwrap()]).is_none());
+    assert!(h.state().runs[0].output.is_none());
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert_eq!(v["status"], "unknown");
+    assert_eq!(v["later"], 42);
+    assert!(v["settled_by_person_unix"].is_u64());
+}
+
+#[test]
+fn prepare_all_checks_each_plan() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("prepare-unresolved");
+    let path = dir.join("M.prj");
+    unresolved_run(&path, "p06");
+    open(&mut app, &path);
+    let mut h = harness(app);
+    choose(&mut h, 4);
+    super::early_tests::looked(&mut h);
+    h.run_steps(3);
+    assert!(
+        h.get_by_label("Create the files of 3 plans")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn read_only_confirmation_survives_reload() {
+    let _window = one_window();
+    let (prj, engine) = small_project("settle-session");
+    let file = unresolved_run(&prj, "p02");
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    app.below = Some(Tab::Runs);
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    h.run_steps(3);
+    let old = std::fs::metadata(&file).unwrap().permissions();
+    let mut ro = old.clone();
+    ro.set_readonly(true);
+    std::fs::set_permissions(&file, ro).unwrap();
+    press(&mut h, SETTLE);
+    wait(&mut h, "confirmed", |a| !a.runs[0].unresolved());
+    std::fs::set_permissions(&file, old).unwrap();
+    open(h.state_mut(), &prj);
+    assert!(!h.state().runs[0].unresolved());
+    assert!(
+        h.state().runs[0]
+            .unsaved
+            .as_deref()
+            .unwrap()
+            .contains("this session")
+    );
+}

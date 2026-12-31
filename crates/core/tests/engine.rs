@@ -28,6 +28,7 @@ fn request(test: &str, mode: &str) -> Request {
         input,
         companions: Companions::default(),
         runs_dir: dir.join("runs"),
+        notes: dir.join("notes"),
         plan: "p03".into(),
         choice: Choice {
             solver: Solver::Faer,
