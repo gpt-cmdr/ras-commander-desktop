@@ -7,14 +7,12 @@ use crate::{Job, shapes};
 use eframe::{egui, egui_wgpu};
 use ras_gui_core::layers::{self, Layers};
 use ras_gui_core::mapper::{self, Colors, Mapper, What};
-use rustgis_engine::cmd::share::map_png;
 use rustgis_engine::data::raster::Crs;
 use rustgis_engine::geom::Extent;
 use rustgis_engine::{Project, Session};
 use rustgis_ui_egui::RustGisApp;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 const STREETS: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
@@ -22,11 +20,6 @@ const STREETS: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const LOCAL: &str = "ENGINEERING";
 pub(crate) const METRES_PER_FOOT: f64 = 0.3048;
 const STREETS_NAME: &str = "OpenStreetMap";
-const SWITCHED_OFF: &str = "all its layers are switched off in the window, so a picture would not \
-                            show it. Ask the person at the window to switch one on";
-const UNSEEN: &str = "nothing of it can be seen in a picture of the whole model: the layers that are \
-                      switched on are transparent, too fine or covered there, or have no values. \
-                      Ask the person at the window to switch another one on";
 const UNPLACED: &str = "enter the model's coordinate system first";
 
 /// Colour, lower bound and upper bound.
@@ -100,8 +93,6 @@ pub struct Map {
     reading: Option<(String, Job<Result<Drawn, String>>)>,
     /// Frames left before the layers are put on the map ([`Map::land`]).
     fit: u8,
-    /// Whether they leave the user where they are on the map: it showed the same file before.
-    stays: bool,
     /// Maps that were replaced ([`Map::free`]).
     old: Vec<Project>,
 }
@@ -146,7 +137,6 @@ impl Default for Map {
             legend: true,
             reading: None,
             fit: 0,
-            stays: false,
             old: Vec::new(),
         }
     }
@@ -385,16 +375,6 @@ fn ground(rows: &mut [Row], sources: &[String], geometry: bool) {
     }
 }
 
-fn zoom(session: &mut Session, e: Extent) -> Result<(), String> {
-    if e.min_x < e.max_x && e.min_y < e.max_y {
-        let extent = [e.min_x, e.min_y, e.max_x, e.max_y];
-        session.run("map.zoomToExtent", &json!({"extent": extent}))
-    } else {
-        session.run("map.zoomFull", &json!({}))
-    }
-    .map(|_| ())
-}
-
 impl Map {
     /// RustGIS's own per-frame work, with the graphics card it may draw on.
     pub fn logic(&mut self, ctx: &egui::Context, render: Option<egui_wgpu::RenderState>) {
@@ -463,13 +443,7 @@ impl Map {
     pub fn show(&mut self, file: PathBuf, made: Prepared) -> Result<(), String> {
         let other = self.shown.as_ref() != Some(&file);
         let before = self.main.take();
-        // Also when the map has not settled since it was read again a moment ago.
-        self.stays = !other && self.model == made.model && (self.fit == 0 || self.stays);
-        let there = self.gis.session.map().camera;
         self.clear()?;
-        if self.stays {
-            self.gis.session.map_mut().camera = there;
-        }
         self.placed = made.place.placed;
         self.place = made.place;
         self.gis.ui.measurement_imperial = self.place.unit == "ft";
@@ -617,7 +591,6 @@ impl Map {
             // There was nothing to zoom to.
             self.model = drawn.extent;
             self.fit = EMPTY_FRAMES;
-            self.stays = false;
         }
         if let Some(range) = drawn.wse {
             self.ramps[2].fit(range);
@@ -760,71 +733,20 @@ impl Map {
     }
 
     pub fn zoom(&mut self, e: Extent) -> Result<(), String> {
-        zoom(&mut self.gis.session, e)
+        if e.min_x < e.max_x && e.min_y < e.max_y {
+            let extent = [e.min_x, e.min_y, e.max_x, e.max_y];
+            self.run("map.zoomToExtent", json!({"extent": extent}))
+        } else {
+            self.run("map.zoomFull", json!({}))
+        }
+        .map(|_| ())
     }
 
-    /// The rows of the file that is on the map.
-    fn own(&self) -> Option<Range<usize>> {
-        let main = self.main.as_ref()?;
-        let i = self.rows.iter().position(|r| r.key == *main)?;
-        Some(i..tree::end(&self.rows, i))
-    }
-
-    /// Gives the names of the layers in a picture of the whole model, and what draws it as a PNG
-    /// image. That can take seconds, so it is not for the window's thread. The window goes on
-    /// showing what the user looks at. There is no picture without the file on it.
-    pub fn picture(
-        &mut self,
-    ) -> Result<
-        (
-            Vec<String>,
-            impl FnOnce() -> Result<Vec<u8>, String> + Send + use<>,
-        ),
-        String,
-    > {
-        let own = self.own().unwrap_or(0..self.rows.len());
-        let on: Vec<bool> = tree::showing(&self.rows).collect();
-        if !own.clone().any(|i| on[i] && self.rows[i].draws()) {
-            return Err(match self.rows[own].iter().any(Row::draws) {
-                true => SWITCHED_OFF.into(),
-                false => "nothing of it can be drawn".into(),
-            });
-        }
-        if self.fit > 0 {
-            // New layers get there when the window draws them, and it zooms to them then.
-            self.land();
-            if !self.stays {
-                self.zoom_full()?;
-            }
-        }
-        let own = self.rows[own].iter().flat_map(|r| r.ids.iter().copied());
-        let own: Vec<u32> = own.collect();
-        let mut copy = Session::new(Project::default());
-        copy.view_size = self.gis.session.view_size;
-        *copy.map_mut() = self.gis.session.map().clone();
-        zoom(&mut copy, self.model)?;
-        let map = copy.map();
-        let drawn = |id: &u32| {
-            let layer = map.layer(*id);
-            layer.is_some_and(|l| map.draws_at(l, map.scale()) && l.transparency < 100.0)
-        };
-        let names = self.rows.iter().filter(|r| r.ids.iter().any(drawn));
-        let names = names.map(|r| r.name.clone()).collect();
-        let draw = |of: &mut Session| map_png(of, None, None, Some(96.0));
-        Ok((names, move || {
-            let picture = draw(&mut copy)?;
-            // A layer that is switched on can have no values, or lie below another one. Only a
-            // picture without the file tells whether anything of it is seen.
-            for id in own {
-                if let Some(layer) = copy.map_mut().layer_mut(id) {
-                    layer.visible = false;
-                }
-            }
-            if draw(&mut copy)? == picture {
-                return Err(UNSEEN.into());
-            }
-            Ok(picture)
-        }))
+    /// The whole map as a PNG image.
+    pub fn picture(&mut self) -> Result<Vec<u8>, String> {
+        self.land();
+        self.zoom_full()?;
+        rustgis_engine::cmd::share::map_png(&mut self.gis.session, None, None, Some(96.0))
     }
 
     /// The depth layers that show, with the colours of their depths.
@@ -841,13 +763,13 @@ impl Map {
             .collect()
     }
 
+    /// Whether anything can be seen on the map.
     /// Whether a layer can be drawn only once the model's coordinate system is known.
     pub fn waits_for_a_place(&self) -> bool {
         let mut problems = self.rows.iter().filter_map(|r| r.problem.as_deref());
         problems.any(|p| p == UNPLACED)
     }
 
-    /// Whether there is nothing to draw on the map.
     pub fn empty(&self) -> bool {
         !self.rows.iter().any(Row::draws)
     }
@@ -857,7 +779,6 @@ impl Map {
         if self.fit > 0 {
             self.fit -= 1;
             if self.fit > 1
-                && !self.stays
                 && let Err(e) = self.zoom_full()
             {
                 self.notes.push(e);
@@ -881,12 +802,6 @@ impl Map {
     pub(crate) fn row(&self, name: &str) -> usize {
         let at = self.rows.iter().position(|r| r.name == name);
         at.unwrap_or_else(|| panic!("no {name}"))
-    }
-
-    /// Where the user is on the map.
-    #[cfg(test)]
-    pub(crate) fn camera(&self) -> impl PartialEq + std::fmt::Debug + use<> {
-        self.gis.session.map().camera
     }
 
     #[cfg(test)]

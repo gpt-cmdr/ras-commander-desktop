@@ -660,7 +660,7 @@ impl App {
             self.map_changed(&path, shown);
         }
         self.answer_agent(ctx);
-        self.answer_map(ctx);
+        self.answer_map();
         self.poll_early(ctx);
         self.poll_before(ctx);
         self.look_at_ticked(ctx);

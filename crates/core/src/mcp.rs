@@ -13,7 +13,7 @@ use std::io::Read as _;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use tiny_http::{Header, Method, Request, Response};
@@ -167,14 +167,8 @@ fn answer(mut request: Request, port: u16, token: &str, window: &dyn Fn(Message)
             name: name.into(),
             reply,
         });
-        answered.recv_timeout(WINDOW_TIMEOUT).unwrap_or_else(|e| {
-            Err(match e {
-                RecvTimeoutError::Timeout => "the window did not answer in time".into(),
-                RecvTimeoutError::Disconnected => {
-                    "the window gave this up without an answer".into()
-                }
-            })
-        })
+        let late = |_| Err("the window did not answer in time".into());
+        answered.recv_timeout(WINDOW_TIMEOUT).unwrap_or_else(late)
     });
     let _ = match reply {
         None => request.respond(Response::empty(202)),
@@ -391,11 +385,6 @@ mod tests {
             );
             reply.send(Ok(json!({"selected": "p04"}).into())).unwrap();
             assert!(client.join().unwrap().contains("selected"));
-            // One that is dropped is told at once, and not that the time is up.
-            let client = scope.spawn(move || send(port, headers, call));
-            let message = server.messages.recv_timeout(Duration::from_secs(20));
-            drop(message.unwrap());
-            assert!(client.join().unwrap().contains("without an answer"));
         });
     }
 }
