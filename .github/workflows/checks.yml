@@ -271,19 +271,24 @@ jobs:
             Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
             $element = [Windows.Automation.AutomationElement]
             $window = $element::FromHandle($program.MainWindowHandle)
-            # The names come from engine_state in frame.rs. The window looks for the engine and asks it
-            # for its version while it is open already, so the good name has to stay for a while.
-            $button = New-Object Windows.Automation.PropertyCondition($element::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
-            $good = 0
-            foreach ($try in 1..30) {
-              $names = $window.FindAll('Descendants', $button) | ForEach-Object { $_.Current.Name }
-              $engine = $names -match '^(Fast Unsteady|Engine not found$|Engine does not start$)'
-              $good = if ("$engine" -like 'Fast Unsteady*') { $good + 1 } else { 0 }
-              if ($good -eq 8) { break }
+            # About asks the engine beside the program for its version, which nothing else does without a project.
+            $names = { $window.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } }
+            $about = New-Object Windows.Automation.PropertyCondition($element::NameProperty, 'CLB Engineering, about this program')
+            foreach ($try in 1..20) {
+              $button = $window.FindFirst('Descendants', $about)
+              if ($button) { break }
               Start-Sleep 1
             }
-            if ($good -ne 8) { throw "The window has no working engine. It says: '$engine'" }
-            "$engine"
+            if (!$button) { throw 'The window has no button for About.' }
+            $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            foreach ($try in 1..20) {
+              $said = & $names
+              $engine = $said -match "^$([regex]::Escape($report.version))(,|$)"
+              if ($engine) { break }
+              Start-Sleep 1
+            }
+            if (!$engine) { throw "The window does not say the engine's version. It says: $($said -join ' | ')" }
+            "Engine: $engine"
           } finally {
             if (!$program.HasExited) { Stop-Process -InputObject $program }
           }

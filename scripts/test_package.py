@@ -239,9 +239,8 @@ class Package(unittest.TestCase):
         for check in ("$report.version", ".'fast-unsteady'.version", "Start-Sleep 5",
                       "FindAll", "MainWindowHandle"):
             self.assertIn(check, smoke)
-        # The trial knows the engine's button by its name, and runs only when these files change.
+        # The trial presses this button, and runs only when these files change.
+        about = "CLB Engineering, about this program"
+        self.assertIn(f"'{about}'", smoke)
         frame = (package.HERE.parent / "crates/app/src/frame.rs").read_text(encoding="utf-8")
-        names = frame.split("fn engine_state(")[1].split("\n    }\n")[0]
-        for name in ("Fast Unsteady", "Engine not found", "Engine does not start"):
-            self.assertIn(name, smoke)
-            self.assertIn('"' + name, names)
+        self.assertIn(f'let name = "{about}";', frame)
