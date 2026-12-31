@@ -794,7 +794,16 @@ pub struct Record {
 impl Record {
     /// Only the person at the window can confirm an unaccounted-for run has ended.
     pub fn settle(mut self, notes: &Path) -> Self {
-        recovery::settle(&mut self, notes);
+        if self.unresolved() && !self.other_window {
+            recovery::refresh(&mut self, notes, true);
+        }
+        self
+    }
+    /// Revisit just this attempt on a worker after another window held its lock.
+    pub fn recheck(mut self, notes: &Path) -> Self {
+        if self.other_window {
+            recovery::refresh(&mut self, notes, false);
+        }
         self
     }
     pub fn same_attempt(&self, other: &Self) -> bool {
@@ -994,7 +1003,7 @@ fn failure_text(report: &Value, end: &str, code: Option<i32>) -> String {
     }
 }
 
-/// The most lines of a running engine's log that are kept in memory. The run's folder has them all.
+/// The most lines of a running solver's log that are kept in memory. The run's folder has them all.
 pub const LOG_LINES: usize = 2000;
 /// A longer line is shown in parts.
 const LINE_BYTES: usize = 8 << 10;
@@ -1126,12 +1135,12 @@ fn listen(
         if last {
             let unsaved = file.err().map(|e| {
                 format!(
-                    "The engine's log could not be saved. {}",
+                    "The solver's log could not be saved. {}",
                     recovery::reason(e)
                 )
             });
             let unheard = broken.map(|e| {
-                format!("The engine's log is not whole, because it could not be read on: {e}")
+                format!("The solver's log is not whole, because it could not be read on: {e}")
             });
             return (end.text(), both(unsaved, unheard));
         }
@@ -1257,21 +1266,21 @@ fn solve(
     let _path = recovery::begin(req, record)?;
     #[cfg(all(test, windows))]
     crash_tests::pause("starting", req);
-    let create = |name: &str| {
+    let create = |name: &str, what: &str| {
         std::fs::File::create_new(folder.join(name)).map_err(|e| {
             format!(
-                "The solver's report could not be saved. {}",
+                "The solver's {what} could not be saved. {}",
                 recovery::reason(e)
             )
         })
     };
-    let stderr = create("engine.stderr")?;
+    let stderr = create("engine.stderr", "log")?;
     let reader = std::fs::File::open(folder.join("engine.stderr")).map_err(recovery::reason)?;
     let mut child = req
         .engine
         .command()
         .args(&record.arguments)
-        .stdout(create("report.json")?)
+        .stdout(create("report.json", "report")?)
         .stderr(stderr)
         .spawn()
         .map_err(|e| format!("could not start {}: {e}", req.engine.exe.display()))?;
@@ -1314,7 +1323,7 @@ fn solve(
     let (end, unsaved) = match log.join() {
         Ok(heard) => heard,
         Err(_) => {
-            let why = "The engine's log is not whole, because reading it broke down.";
+            let why = "The solver's log is not whole, because reading it broke down.";
             (String::new(), Some(why.into()))
         }
     };
@@ -1407,6 +1416,26 @@ fn save(record: &Record) -> Result<(), String> {
         })
 }
 
+fn read_record(folder: &Path) -> Option<Record> {
+    let text = std::fs::read_to_string(folder.join("run.json")).ok()?;
+    let mut record: Record = serde_json::from_str(&text).ok()?;
+    // The project may have moved since: the output is in this folder.
+    record.output = record
+        .output
+        .and_then(|p| Some(folder.join(p.file_name()?)))
+        .filter(|p| p.is_file());
+    record.folder = folder.to_owned();
+    if record.status == Status::Unknown {
+        record.wall_seconds = None;
+        record.output = None;
+        record
+            .message
+            .get_or_insert_with(|| "This version cannot tell how the run ended.".into());
+    }
+
+    Some(record)
+}
+
 /// The runs recorded for a project, newest first. Folders without a readable record are left out.
 pub fn history(runs_dir: &Path) -> Vec<Record> {
     reopen(runs_dir, Path::new(""))
@@ -1422,32 +1451,12 @@ pub fn reopen(runs_dir: &Path, _notes: &Path) -> Vec<Record> {
         .map(|entry| entry.path())
         .collect();
     let read = |folder: &PathBuf| {
-        let text = std::fs::read_to_string(folder.join("run.json")).ok()?;
-        let mut record: Record = serde_json::from_str(&text).ok()?;
-        // The project may have moved since: the output is in this folder.
-        record.output = record
-            .output
-            .and_then(|p| Some(folder.join(p.file_name()?)))
-            .filter(|p| p.is_file());
-        record.folder = folder.clone();
-        match record.status {
-            Status::Starting | Status::Running => {
-                #[cfg(windows)]
-                search.recover(&mut record, _notes, None);
-                if record.status != Status::Running {
-                    record.owner = None;
-                }
-                #[cfg(not(windows))]
-                recovery::unknown(&mut record);
-            }
-            Status::Unknown => {
-                record.wall_seconds = None;
-                record.output = None;
-                record
-                    .message
-                    .get_or_insert_with(|| "This version cannot tell how the run ended.".into());
-            }
-            _ => {}
+        let mut record = read_record(folder)?;
+        if matches!(record.status, Status::Starting | Status::Running) {
+            #[cfg(windows)]
+            search.recover(&mut record, _notes, None);
+            #[cfg(not(windows))]
+            recovery::unknown(&mut record);
         }
         Some(record)
     };
@@ -1823,6 +1832,7 @@ mod tests {
         assert_eq!(saved, b"fatal\nmore");
         assert_eq!((lines.len(), end.as_str()), (2, "fatal\nmore"));
         let unsaved = unsaved.unwrap();
+        assert!(unsaved.starts_with("The solver's log"), "{unsaved}");
         assert!(unsaved.contains("the pipe broke"), "{unsaved}");
         // Nor can the file take it, and what was said is heard all the same.
         let mut disk = Disk(Vec::new(), 6);

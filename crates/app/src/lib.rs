@@ -396,7 +396,8 @@ pub struct App {
     make: make::Make,
     copy: Option<copy::Dialog>,
     runs: Vec<Record>,
-    settling: Option<Job<Record>>,
+    settling: Option<Job<Vec<Record>>>,
+    check_owners: Option<Instant>,
     settled_here: Vec<Record>,
     viewed: Option<Viewed>,
     map: Map,
@@ -517,6 +518,7 @@ impl App {
             copy: None,
             runs: Vec::new(),
             settling: None,
+            check_owners: None,
             settled_here: Vec::new(),
             viewed: None,
             map,
@@ -606,18 +608,8 @@ impl App {
                 };
                 self.compared.clear();
                 self.to_compare.clear();
-                #[cfg(windows)]
-                for record in runs.extract_if(.., |r| r.status == Status::Running) {
-                    let wake = ctx.clone();
-                    self.running.push(plans::Active {
-                        run: engine::Running::resume(record, self.settings.attempts(), move || {
-                            wake.request_repaint()
-                        }),
-                        progress: None,
-                        log: VecDeque::new(),
-                    });
-                }
                 self.runs = runs;
+                self.watch_runs(ctx);
                 if !same {
                     // Another project's plans have the same numbers.
                     self.make.failed.clear();
@@ -658,6 +650,25 @@ impl App {
                 format!("Could not open {}: {e}", path.display()),
             ),
         }
+    }
+
+    fn watch_runs(&mut self, _ctx: &egui::Context) {
+        #[cfg(windows)]
+        for record in self.runs.extract_if(.., |r| r.status == Status::Running) {
+            let wake = _ctx.clone();
+            self.running.push(plans::Active {
+                run: engine::Running::resume(record, self.settings.attempts(), move || {
+                    wake.request_repaint()
+                }),
+                progress: None,
+                log: VecDeque::new(),
+            });
+        }
+        self.check_owners = self
+            .runs
+            .iter()
+            .any(|r| r.other_window)
+            .then(|| Instant::now() + Duration::from_secs(1));
     }
 
     fn save_settings(&mut self, ctx: &egui::Context) {
@@ -745,7 +756,7 @@ impl App {
     /// Stops everything, and then closes the window.
     fn stop_and_close(&mut self, ctx: &egui::Context) {
         self.closing = true;
-        self.stop_all();
+        self.queue.clear();
         self.make.stop();
         self.dismiss_copy();
         let runs = std::mem::take(&mut self.running).into_iter();
@@ -862,18 +873,49 @@ impl App {
         }
         if let Some(result) = self.settling.take_if(|j| !matches!(j, Job::Working(_))) {
             match result {
-                Job::Ready(record) => {
-                    if !record.unresolved() && record.unsaved.is_some() {
-                        self.settled_here.push(record.clone());
+                Job::Ready(records) => {
+                    for record in records {
+                        let Some(i) = self.runs.iter().position(|r| r.same_attempt(&record)) else {
+                            continue;
+                        };
+                        if record.status == Status::Running {
+                            if let Some(message) = &record.message {
+                                self.report(Notice::Project, message.clone());
+                            }
+                        } else if !record.unresolved() && record.unsaved.is_some() {
+                            self.settled_here.push(record.clone());
+                        }
+                        if record.status == Status::Written {
+                            self.compare_with_native(&record);
+                        }
+                        self.runs[i] = record;
                     }
-                    if let Some(row) = self.runs.iter_mut().find(|r| r.folder == record.folder) {
-                        *row = record;
-                    }
+                    self.watch_runs(ctx);
                 }
                 _ => self.report(
                     Notice::Project,
                     "The run could not be updated. Reload the project and try again.".into(),
                 ),
+            }
+        }
+        if let Some(at) = self.check_owners
+            && self.settling.is_none()
+            && self.opening.is_none()
+        {
+            let left = at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                let held: Vec<_> = self
+                    .runs
+                    .iter()
+                    .filter(|r| r.other_window)
+                    .cloned()
+                    .collect();
+                let notes = self.settings.attempts();
+                self.settling = Some(Job::start(ctx, move || {
+                    held.into_iter().map(|r| r.recheck(&notes)).collect()
+                }));
+            } else {
+                ctx.request_repaint_after(left);
             }
         }
         self.poll_runs(ctx);

@@ -1349,8 +1349,17 @@ fn start_in_another_process() {
 #[cfg(windows)]
 #[test]
 fn reopen_a_running_plan() {
+    takeover(false);
+}
+#[cfg(windows)]
+#[test]
+fn another_window_finished() {
+    takeover(true);
+}
+#[cfg(windows)]
+fn takeover(finish: bool) {
     let _window = one_window();
-    let (prj, engine) = small_project("return");
+    let (prj, engine) = small_project(if finish { "elsewhere" } else { "return" });
     let dir = prj.parent().unwrap();
     does(dir, "02", "hold");
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1377,31 +1386,39 @@ fn reopen_a_running_plan() {
     });
     second.engine = Some(engine.clone());
     open(&mut second, &prj);
-    let watching = second.running.is_empty();
-    if watching {
-        assert!(second.not_now(&[second.plan().unwrap()]).is_some());
-        second.below = Some(Tab::Runs);
-        let mut h = harness(second);
-        h.run_steps(4);
-        assert!(h.query_by_label(SETTLE).is_none() && h.query_by_label("Stop").is_none());
-        assert!(
-            h.query_all_by_label_contains("another window")
-                .next()
-                .is_some()
-        );
-        picture(&mut h, "run in another window");
-    } else {
-        drop(second);
+    assert!(second.running.is_empty());
+    assert!(second.not_now(&[second.plan().unwrap()]).is_some());
+    second.below = Some(Tab::Runs);
+    let mut h = harness(second);
+    h.run_steps(4);
+    assert!(h.query_by_label(SETTLE).is_none() && h.query_by_label("Stop").is_none());
+    assert!(
+        h.query_all_by_label_contains("another window")
+            .next()
+            .is_some()
+    );
+    if finish {
+        let folder = h.state().runs[0].folder.clone();
+        std::fs::write(folder.join("go"), "").unwrap();
+        assert!(child.wait().unwrap().success());
+        let start = std::time::Instant::now();
+        wait(&mut h, "result from other window", |a| {
+            assert!(start.elapsed().as_secs() < 15);
+            a.runs.first().is_some_and(|r| r.status == Status::Written)
+        });
+        assert!(h.state().runs[0].output.as_ref().unwrap().is_file());
+        picture(&mut h, "finished in another window");
+        return;
     }
+    picture(&mut h, "run in another window");
     child.kill().unwrap();
     child.wait().unwrap();
-    assert!(watching, "second window took over a live solver");
-    let mut app = App::new(Settings {
-        file: Some(dir.join("settings/settings.json")),
-        ..Settings::default()
+    let start = std::time::Instant::now();
+    wait(&mut h, "automatic takeover", |a| {
+        assert!(start.elapsed().as_secs() < 15, "no automatic takeover");
+        !a.running.is_empty()
     });
-    app.engine = Some(engine);
-    open(&mut app, &prj);
+    let app = h.state_mut();
     assert_eq!(app.running.len(), 1);
     assert!(
         app.not_now(&[app.plan().unwrap()])
@@ -1414,8 +1431,6 @@ fn reopen_a_running_plan() {
         .value;
     assert_eq!(status["state"], "running");
     assert_eq!(status["runs"][0]["has_results"], false);
-    app.below = Some(Tab::Runs);
-    let mut h = harness(app);
     h.run_steps(4);
     picture(&mut h, "reopened running plan");
     press(&mut h, "Stop");
@@ -1463,6 +1478,7 @@ fn only_the_person_can_free_an_unresolved_plan() {
         h.query_by_label_contains("Run it again for results")
             .is_none()
     );
+    assert!(h.query_by_label_contains("Under Runs, choose").is_some());
     picture(&mut h, "unresolved plan");
     press(&mut h, SETTLE);
     wait(&mut h, "settled", |a| !a.runs[0].unresolved());

@@ -26,7 +26,10 @@ another one.
    `declined` is true then when the answer was no. Do not ask again after a no. An answer that starts with
    "not now" is no refusal: the plan is being run, or HEC-RAS is working on it. Ask again when that has
    ended. After an unexpected close, `unknown` means the outcome could not be established. Tell the
-   person what the message says. There are no results to map or compare for that run.
+   person what the message says. There are no results to map or compare while it is unknown.
+   A run in another window updates automatically. Only the person can choose **It isn't running
+   any more** under **Runs** after checking that the solver has stopped. Ask for status again
+   afterwards because complete results may have been recovered.
 4. `run_status` of a finished run gives the results HDF path. Read numbers from that file with code
    (RAS Commander, h5py), not from the map picture.
 5. `view_map` shows the run in the window and returns a picture of the whole model with it. Other runs and

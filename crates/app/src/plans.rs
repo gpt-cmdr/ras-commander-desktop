@@ -267,7 +267,7 @@ impl App {
     }
 
     /// Notes a finished run to be compared with the HEC-RAS results of its plan.
-    fn compare_with_native(&mut self, record: &Record) {
+    pub(super) fn compare_with_native(&mut self, record: &Record) {
         let mut plans = self.project.iter().flat_map(|p| &p.plans);
         let native = plans
             .find(|p| p.number == record.plan)
@@ -382,7 +382,11 @@ impl App {
             };
             return match r.status {
                 Status::Unknown | Status::Starting | Status::Running => {
-                    state("Unknown", warn(ui), message())
+                    let mut text = message();
+                    if r.unresolved() && !r.other_window {
+                        text.push_str("\nUnder Runs, choose “It isn't running any more” only if you know it has stopped.");
+                    }
+                    state("Unknown", warn(ui), text)
                 }
                 Status::Refused => state("Can't run", warn(ui), message()),
                 Status::Failed => state("Failed", bad(ui), message()),
@@ -994,7 +998,9 @@ impl App {
                 });
             }
             // Under the buttons, which then stay where they are when the comparison comes in.
-            if ran_or_ready && !state.hint.is_empty() {
+            if (ran_or_ready || self.latest(&p.number).is_some_and(Record::unresolved))
+                && !state.hint.is_empty()
+            {
                 ui.label(&state.hint);
             }
         });
@@ -1056,7 +1062,7 @@ impl App {
             if let Some(run) = self.runs.iter().find(|r| r.plan == *n && r.unresolved()) {
                 if run.other_window {
                     return Some(format!(
-                        "{n} is open in another window. Reload after it closes."
+                        "{n} is open in another window and will appear here when it closes."
                     ));
                 }
                 return Some(format!(

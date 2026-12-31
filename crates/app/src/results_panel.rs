@@ -293,7 +293,7 @@ impl App {
         });
         if let Some(record) = settle {
             let notes = self.settings.attempts();
-            self.settling = Some(Job::start(ctx, move || record.settle(&notes)));
+            self.settling = Some(Job::start(ctx, move || vec![record.settle(&notes)]));
         }
         if let Some((plan, out)) = view {
             // A run may be of a plan other than the selected one: compare it with its own.

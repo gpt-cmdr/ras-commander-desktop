@@ -44,9 +44,8 @@ fn claim(r: &mut Record, path: &Path) -> Option<()> {
         }
         Err(std::fs::TryLockError::WouldBlock) => {
             r.other_window = true;
-            r.message = Some(
-                "This run is open in another window. Reload here after that window closes.".into(),
-            );
+            r.message =
+                Some("This run is in another window and will appear here when it closes.".into());
             None
         }
         Err(std::fs::TryLockError::Error(e)) => {
@@ -56,67 +55,44 @@ fn claim(r: &mut Record, path: &Path) -> Option<()> {
     }
 }
 
-pub(super) fn settle(r: &mut Record, notes: &Path) {
-    if !r.unresolved() || r.other_window {
-        return;
-    }
-    let mut can_write = true;
-    if let Some(path) = note_path(r, notes)
-        && (path.exists() || path.with_extension("lock").exists())
-    {
-        can_write = claim(r, &path).is_some();
-        if r.other_window {
-            return;
-        }
-    }
-    let file = r.folder.join("run.json");
-    let current = fs::read(file)
-        .ok()
-        .and_then(|data| serde_json::from_slice::<Record>(&data).ok());
-    let readable = current.is_some();
-    if let Some(mut current) = current {
-        if current.extra.get("attempt") != r.extra.get("attempt")
-            || !matches!(
-                current.status,
-                Status::Running | Status::Starting | Status::Unknown
-            )
-        {
-            r.unsaved = Some("The run changed. Reload to see how it ended.".into());
-            r.owner = None;
-            return;
-        }
-        current.folder = r.folder.clone();
-        current.owner = r.owner.take();
-        *r = current;
-    }
-    unknown(r);
-    r.extra.insert("ended".into(), json!(true));
-    r.extra.insert(
-        "settled_by_person_unix".into(),
-        json!(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs()
-        ),
-    );
-    r.message = Some("You confirmed that this run has stopped. How it ended isn't known.".into());
-    let saved = if !can_write {
-        Err("The run could not be reserved in your settings.".into())
-    } else if readable {
-        save(r)
-    } else {
-        Err("The record could not be read again.".into())
+// Read the latest record under the lock. Never carry an old decision across attempts.
+fn current(r: &mut Record) -> Option<()> {
+    let Some(mut disk) = read_record(&r.folder).filter(|disk| disk.same_attempt(r)) else {
+        r.unsaved = Some("The run changed. Reload to see how it ended.".into());
+        return None;
     };
-    if let Err(why) = saved {
-        r.unsaved = Some(format!(
-            "The plan is free to run for this session only. {why}"
-        ));
+    if !matches!(disk.status, Status::Running | Status::Starting) {
+        *r = disk;
+        return None;
     }
-    r.owner = None;
+    disk.owner = r.owner.take();
+    *r = disk;
+    Some(())
 }
 
-#[cfg(windows)]
+pub(super) fn refresh(r: &mut Record, notes: &Path, manual: bool) {
+    if let Some(path) = note_path(r, notes)
+        && (path.exists() || path.with_extension("lock").exists())
+        && claim(r, &path).is_none()
+    {
+        return;
+    }
+    if current(r).is_some() {
+        #[cfg(windows)]
+        Search::default().check(r, notes, None, manual);
+        #[cfg(not(windows))]
+        {
+            unknown(r);
+            if manual {
+                conclude(r, Path::new(""), false, true);
+            }
+        }
+    }
+    if r.status != Status::Running {
+        r.owner = None;
+    }
+}
+
 fn restore_log(folder: &Path) -> (String, Option<String>) {
     let source = folder.join("engine.stderr");
     let input = match fs::File::open(&source) {
@@ -129,7 +105,10 @@ fn restore_log(folder: &Path) -> (String, Option<String>) {
             );
         }
     };
-    let temp = folder.join("engine.log.recovering");
+    let temp = folder.join(format!(
+        "engine.log.{:032x}.recovering",
+        random().unwrap_or_default()
+    ));
     let file = fs::File::create_new(&temp);
     let made = file.is_ok();
     let (end, mut error) = listen(input, file, |_| {});
@@ -254,6 +233,8 @@ pub(super) fn begin(req: &Request, r: &mut Record) -> Result<PathBuf, String> {
     r.status = Status::Starting;
     save(r).inspect_err(|_| {
         let _ = fs::remove_file(&path);
+        r.owner = None;
+        let _ = fs::remove_file(path.with_extension("lock"));
     })?;
     Ok(path)
 }
@@ -275,7 +256,12 @@ pub(super) fn remember(r: &mut Record, path: &Path, id: Identity) -> Result<(), 
 
 pub(super) fn finish(r: &mut Record, notes: &Path) {
     if let Err(e) = save(r) {
-        r.unsaved = both(r.unsaved.take(), Some(e));
+        let why = if r.extra.contains_key("settled_by_person_unix") {
+            format!("The plan is free to run for this session only. {e}")
+        } else {
+            e
+        };
+        r.unsaved = both(r.unsaved.take(), Some(why));
     } else {
         if let Some(path) = note_path(r, notes)
             && let Err(e) = fs::remove_file(path)
@@ -292,6 +278,7 @@ pub(super) fn finish(r: &mut Record, notes: &Path) {
         if let Some(path) = note_path(r, notes)
             && r.owner.is_some()
         {
+            r.owner = None;
             let _ = fs::remove_file(path.with_extension("lock"));
         }
         if r.status == Status::Unknown {
@@ -308,9 +295,19 @@ pub(super) fn finish(r: &mut Record, notes: &Path) {
 
 const UNKNOWN: &str = "The program ended while this was running. How it ended isn't known.";
 pub(super) fn unknown(r: &mut Record) {
+    clear_result(r, UNKNOWN);
+}
+#[cfg(windows)]
+fn unconfirmed(r: &mut Record) {
+    clear_result(
+        r,
+        "The program cannot tell whether this run is still going. How it ended isn't known here.",
+    );
+}
+fn clear_result(r: &mut Record, message: &str) {
     r.status = Status::Unknown;
     r.wall_seconds = None;
-    r.message = Some(UNKNOWN.into());
+    r.message = Some(message.into());
     r.output = None;
     r.exit_code = None;
 }
@@ -328,17 +325,30 @@ pub(super) struct Search(std::sync::OnceLock<Option<Vec<windows::Candidate>>>);
 
 #[cfg(windows)]
 impl Search {
-    pub(super) fn recover(
-        &self,
-        r: &mut Record,
-        notes: &Path,
-        cancel: Option<&Control>,
-    ) -> Option<()> {
-        let starting = r.status == Status::Starting;
-        unknown(r);
-        r.message = Some(
-            "The program cannot tell whether this run is still going. How it ended isn't known here.".into(),
-        );
+    pub(super) fn recover(&self, r: &mut Record, notes: &Path, cancel: Option<&Control>) {
+        self.check(r, notes, cancel, false);
+    }
+    fn check(&self, r: &mut Record, notes: &Path, cancel: Option<&Control>, manual: bool) {
+        if let Some(stopped) = self.observe(r, notes, cancel) {
+            conclude(r, notes, stopped, manual);
+        } else if manual && r.status == Status::Running {
+            r.message = Some("This solver is still running.".into());
+        } else if manual && r.unresolved() && !r.other_window {
+            let local = r.owner.is_some()
+                && note_path(r, notes)
+                    .and_then(|p| fs::read(p).ok())
+                    .and_then(|b| serde_json::from_slice::<Note>(&b).ok())
+                    .is_some_and(|note| Some(note.folder) == r.folder.canonicalize().ok());
+            conclude(r, if local { notes } else { Path::new("") }, false, true);
+        }
+        if r.status != Status::Running {
+            r.owner = None;
+        }
+    }
+
+    fn observe(&self, r: &mut Record, notes: &Path, cancel: Option<&Control>) -> Option<bool> {
+        let mut starting = r.status == Status::Starting;
+        unconfirmed(r);
         let host = windows::host()?;
         let other = r.extra.get("computer")?.as_str()?;
         if !other.eq_ignore_ascii_case(&host) {
@@ -364,13 +374,17 @@ impl Search {
         }
         if r.owner.is_none() {
             claim(r, &path)?;
-            // The first window may have finished between reading the record and acquiring the lock.
-            if !path.is_file() {
-                r.message = Some("This run changed. Reload to see how it ended.".into());
-                return None;
-            }
+            current(r)?;
+            starting = r.status == Status::Starting;
+            unconfirmed(r);
         }
-        if note.computer != host
+
+        if !r
+            .extra
+            .get("computer")?
+            .as_str()?
+            .eq_ignore_ascii_case(&host)
+            || note.computer != host
             || note.plan != r.plan
             || note.input != r.input
             || note.arguments != r.arguments
@@ -406,7 +420,7 @@ impl Search {
                 }
                 r.status = Status::Running;
                 r.message = None;
-                return Some(());
+                return None;
             }
             EndState::Exited(code, stopped) => {
                 r.exit_code = Some(code);
@@ -414,19 +428,44 @@ impl Search {
             }
             EndState::Gone => false,
         };
-        r.wall_seconds = r.exit_code.map(|_| elapsed(r).as_secs_f64());
-        inside(r.folder.parent()?).ok()?;
-        inside(&r.folder).ok()?;
-        let (tail, problem) = restore_log(&r.folder);
-        r.unsaved = both(r.unsaved.take(), problem);
-        if let Err(why) = judge(r, stopped, &tail, true) {
-            r.unsaved = Some(why);
-            return None;
-        }
-        r.extra.insert("ended".into(), json!(true));
-        finish(r, notes);
-        Some(())
+
+        Some(stopped)
     }
+}
+
+fn conclude(r: &mut Record, notes: &Path, stopped: bool, manual: bool) {
+    #[cfg(windows)]
+    {
+        r.wall_seconds = r.exit_code.map(|_| elapsed(r).as_secs_f64());
+    }
+    let Some(parent) = r.folder.parent() else {
+        return;
+    };
+    if let Err(e) = inside(parent).and_then(|_| inside(&r.folder)) {
+        r.unsaved = Some(reason(e));
+        return;
+    }
+    let (tail, problem) = restore_log(&r.folder);
+    r.unsaved = both(r.unsaved.take(), problem);
+    if let Err(why) = judge(r, stopped, &tail, true) {
+        r.unsaved = Some(why);
+        return;
+    }
+    r.extra.insert("ended".into(), json!(true));
+    if manual && r.status == Status::Unknown {
+        r.extra.insert(
+            "settled_by_person_unix".into(),
+            json!(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs()
+            ),
+        );
+        r.message =
+            Some("You confirmed that this run has stopped. How it ended isn't known.".into());
+    }
+    finish(r, notes);
 }
 
 #[cfg(windows)]

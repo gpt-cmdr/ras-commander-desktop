@@ -394,6 +394,7 @@ fn casing_and_short_name() {
     req.runs_dir = mixed.with_file_name("fast-unsteady-runs");
     let record = run(&req, &AtomicBool::new(false), |_| {});
     assert_eq!(record.status, Status::Written, "{:?}", record.message);
+
     let short = Command::new("cmd")
         .current_dir(mixed.parent().unwrap())
         .args(["/d", "/c", "for %I in (Fast-Unsteady-Runs) do @echo %~snxI"])
@@ -443,15 +444,19 @@ fn one_owner_until_the_window_dies() {
     child.wait().unwrap();
     assert_ne!(other.status, Status::Running);
     assert!(other.unresolved());
-    assert!(other.message.unwrap().contains("another window"));
+    assert!(other.message.as_deref().unwrap().contains("another window"));
     assert_eq!(fs::read(&path).unwrap(), before);
-    let r = reopen(&req.runs_dir, &req.notes).pop().unwrap();
+    let r = other.recheck(&req.notes);
     assert_eq!(r.status, Status::Running);
     let mut owner = Running::resume(r, req.notes.clone(), || {});
-    assert_eq!(state(&req)["status"], "unknown");
+    let waiting = reopen(&req.runs_dir, &req.notes).pop().unwrap();
+    assert!(waiting.other_window);
     fs::write(folder(&req).join("go"), "").unwrap();
     wait(|| owner.is_done());
     assert_eq!(owner.finished().unwrap().status, Status::Written);
+    let finished = waiting.recheck(&req.notes);
+    assert_eq!(finished.status, Status::Written);
+    assert!(finished.output.unwrap().is_file());
 }
 #[test]
 fn resumed_error_and_log() {
@@ -501,7 +506,7 @@ fn a_running_record_cannot_offer_output() {
     assert!(record.output.is_none());
 }
 #[test]
-fn an_engine_in_a_deep_folder_can_start() {
+fn a_deep_engine_path_starts_without_process_identification() {
     let mut req = setup("deep");
     let dir = req
         .input
@@ -513,9 +518,11 @@ fn an_engine_in_a_deep_folder_can_start() {
     let exe = dir.join("fake_engine.exe");
     fs::copy(&req.engine.exe, &exe).unwrap();
     req.engine.exe = exe;
+    let record = run(&req, &AtomicBool::new(false), |_| {});
+    assert_eq!(record.status, Status::Written);
     assert_eq!(
-        run(&req, &AtomicBool::new(false), |_| {}).status,
-        Status::Written
+        record.unsaved.as_deref(),
+        Some("Windows could not identify the solver. Keep the window open until the run ends.")
     );
 }
 #[test]
@@ -542,6 +549,7 @@ fn reader_never_sees_part_of_a_record() {
 #[test]
 fn settlement_when_read_only_lasts_for_this_session() {
     let req = interrupted("complete-settle");
+    fs::remove_file(folder(&req).join("report.json")).unwrap();
     let path = folder(&req).join("run.json");
     let record = history(&req.runs_dir).pop().unwrap();
     assert!(record.unresolved());
@@ -561,6 +569,7 @@ fn settlement_when_read_only_lasts_for_this_session() {
     assert_eq!(saved["status"], "unknown");
     assert!(saved["settled_by_person_unix"].as_u64().unwrap() > 0);
     assert!(!reopen(&req.runs_dir, &req.notes)[0].unresolved());
+    assert_eq!(fs::read_dir(&req.notes).unwrap().count(), 0);
 }
 
 #[test]
@@ -578,4 +587,91 @@ fn resumed_threads_and_lost_watcher() {
     let lost = run.finished().unwrap();
     assert_eq!(lost.status, Status::Unknown);
     assert!(lost.wall_seconds.is_none());
+}
+
+#[test]
+fn settle_live() {
+    let req = interrupted("spawned-confirm");
+    let r = history(&req.runs_dir).pop().unwrap().settle(&req.notes);
+    fs::write(folder(&req).join("go"), "").unwrap();
+    assert_eq!(r.status, Status::Running);
+    assert!(r.message.unwrap().contains("still running"));
+}
+#[test]
+fn settle_results() {
+    for local in [true, false] {
+        let req = interrupted(if local {
+            "reported-local"
+        } else {
+            "reported-away"
+        });
+        let notes = if local {
+            req.notes.clone()
+        } else {
+            req.notes.with_file_name("elsewhere")
+        };
+        let r = history(&req.runs_dir).pop().unwrap().settle(&notes);
+        assert_eq!(r.status, Status::Written);
+        assert!(r.output.unwrap().exists());
+        if local {
+            assert_eq!(fs::read_dir(req.notes).unwrap().count(), 0);
+        }
+    }
+}
+#[test]
+fn settle_locked() {
+    let req = interrupted("complete-locked");
+    let r = history(&req.runs_dir).pop().unwrap();
+    let lock = fs::File::open(
+        recovery::note_path(&r, &req.notes)
+            .unwrap()
+            .with_extension("lock"),
+    )
+    .unwrap();
+    lock.try_lock().unwrap();
+    assert!(r.settle(&req.notes).other_window);
+}
+#[test]
+fn settle_changed() {
+    let req = interrupted("reported-changed");
+    let r = history(&req.runs_dir).pop().unwrap();
+    let path = folder(&req).join("run.json");
+    let mut data = read(&path);
+    data["attempt"] = json!("0".repeat(32));
+    fs::write(&path, data.to_string()).unwrap();
+    assert!(r.settle(&req.notes).unresolved());
+    assert_eq!(read(&path), data);
+}
+#[test]
+fn held_note() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let req = interrupted("reported-held");
+    let path = folder(&req).join("run.json");
+    let mut stale: Record = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    stale.folder = folder(&req);
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(recovery::note_path(&stale, &req.notes).unwrap())
+        .unwrap();
+    assert_eq!(state(&req)["status"], "written");
+    recovery::Search::default().recover(&mut stale, &req.notes, None);
+    assert_eq!(read(&path)["status"], "written");
+}
+#[test]
+fn stale_log() {
+    let req = interrupted("reported-log");
+    fs::write(folder(&req).join("engine.log.recovering"), "half").unwrap();
+    assert!(reopen(&req.runs_dir, &req.notes)[0].unsaved.is_none());
+}
+
+#[test]
+fn settle_after_finish() {
+    let req = interrupted("reported-already");
+    let stale = history(&req.runs_dir).pop().unwrap();
+    assert_eq!(state(&req)["status"], "written");
+    let path = folder(&req).join("run.json");
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(stale.settle(&req.notes).status, Status::Written);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
 }
