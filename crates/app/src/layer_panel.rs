@@ -295,8 +295,7 @@ impl App {
                 ui.add_space(FOLD + ui.spacing().item_spacing.x);
                 ui.vertical(|ui| {
                     let row = ui.checkbox(&mut streets, RichText::new("Street map").strong());
-                    let from = RichText::new("from openstreetmap.org").small();
-                    ui.add(egui::Label::new(from).wrap()).on_hover_text(hint);
+                    ui.small("from openstreetmap.org").on_hover_text(hint);
                     row.on_hover_text(hint)
                 })
             });
