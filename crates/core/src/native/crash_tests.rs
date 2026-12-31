@@ -948,7 +948,7 @@ fn only_what_is_its_own_is_removed() {
     fs::write(folder.join("M.p04.hdf"), crate::made_up::hdf("04", "ok")).unwrap();
     fs::write(model.0.join("release"), "").unwrap();
     window.wait().unwrap();
-    assert_eq!(model.folders(), [folder.clone()]);
+    assert_eq!(model.folders(), std::slice::from_ref(&folder));
     assert!(folder.join("M.p04.hdf").exists());
     model.assert_clean("same folder");
 }
