@@ -134,11 +134,11 @@ impl Page {
                         (a, b) = (c, d);
                     }
                     crossings.sort_unstable_by(f32::total_cmp);
-                    for pair in crossings.chunks_exact(2) {
+                    for pair in crossings.as_chunks::<2>().0 {
                         let col = |x: f32| (x - 0.5).ceil().clamp(0., 720.) as usize;
                         let first = 4 * (j * 720 + col(pair[0]));
                         let end = 4 * (j * 720 + col(pair[1]));
-                        for pixel in panel.data_mut()[first..end].chunks_exact_mut(4) {
+                        for pixel in panel.data_mut()[first..end].as_chunks_mut::<4>().0 {
                             pixel.copy_from_slice(&ink);
                         }
                     }
@@ -194,8 +194,10 @@ impl Page {
         }
         if panel
             .data()
-            .chunks_exact(4)
-            .all(|p| p == PAPER || p == GREY)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&p| p == PAPER || p == GREY)
         {
             return Err("No result can be seen at this scale.".into());
         }
