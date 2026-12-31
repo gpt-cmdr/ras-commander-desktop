@@ -9,6 +9,7 @@ pub(super) struct Dialog {
     ticked: Vec<String>,
     all: bool,
     full: bool,
+    snapshots: bool,
     folder: String,
     choosing: Option<Job<Option<PathBuf>>>,
     work: Option<Work>,
@@ -61,6 +62,7 @@ impl App {
             all: ticked.is_empty(),
             ticked,
             full: false,
+            snapshots: false,
             folder: String::new(),
             choosing: Some(Job::start(ctx, move || Some(beside(&path)))),
             work: None,
@@ -304,7 +306,7 @@ impl Dialog {
             return;
         };
         self.changed = false;
-        self.work = Some(Work::start(
+        self.work = Some(Work::including_snapshots(
             python,
             Request {
                 project: self.project.clone(),
@@ -318,6 +320,7 @@ impl Dialog {
                         .as_ref()
                         .is_some_and(|i| !i.blocked.is_empty()),
             },
+            self.snapshots,
         ));
     }
 
@@ -346,6 +349,14 @@ impl Dialog {
                 ui.label(size(i.sizes.full));
             }
         });
+        if let Some(i) = &self.inventory
+            && i.snapshot_bytes > 0
+        {
+            ui.checkbox(
+                &mut self.snapshots,
+                format!("Include snapshots ({})", size(i.snapshot_bytes)),
+            );
+        }
         ui.label("HEC-RAS will prepare all plans again.");
         ui.label("With None, you won’t see differences from HEC-RAS until it has run in the copy.");
         ui.horizontal(|ui| {

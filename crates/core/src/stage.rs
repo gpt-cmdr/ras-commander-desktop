@@ -98,15 +98,10 @@ impl Stage {
 /// Tells what the files of a plan hold from anything else they could hold, as long as this program
 /// runs. It reads them whole, as the engine does.
 pub fn contents(input: &Path, companions: &Companions) -> u64 {
-    held([input, &companions.boundary, &companions.execution])
-}
-
-/// The same for any files.
-pub(crate) fn held<'a>(files: impl IntoIterator<Item = &'a Path>) -> u64 {
     static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
     let mut all = KEY.build_hasher();
     let mut part = vec![0; 1 << 20];
-    for path in files {
+    for path in [input, &companions.boundary, &companions.execution] {
         let mut length = 0;
         let mut read = || -> std::io::Result<()> {
             let mut file = std::fs::File::open(path)?;

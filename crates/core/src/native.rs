@@ -33,9 +33,8 @@ use extras::Extras;
 pub(crate) use extras::{beside, messages, not_kept};
 pub use job::{Job, look, recover};
 pub use runs::NativeRun;
-pub(crate) use runs::runs;
+pub use runs::runs;
 pub use texts::Texts;
-use texts::named;
 
 const SCRIPT: &str = include_str!("native.py");
 
@@ -459,6 +458,9 @@ impl Order {
     }
 }
 
+/// Only an actual message box, not a period with no progress, needs an answer.
+pub const ANSWER_BOX: &str = "Answer it in its window, or stop it. Your project stays as it is.";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Said {
     /// What is being done now.
@@ -535,7 +537,7 @@ impl Drop for Temporary {
     }
 }
 
-const STOPPED: &str = "stopped";
+pub const STOPPED: &str = "stopped";
 
 /// The end of an order whose [`Order::texts`] hold something else by now.
 pub const CHANGED: &str = "The model was changed meanwhile";
@@ -775,8 +777,9 @@ fn keep(
 
 /// `04` from the plan's `Geom File=g04`.
 fn geometry_number(plan: &Path) -> Option<String> {
-    let name = named(plan, "geom file")?;
-    Some(name.strip_prefix(['g', 'G'])?.to_owned())
+    let keys = outside::keys(plan, std::fs::read(plan).ok()?).ok()?;
+    let name = keys.values("Geom File").next()?;
+    name.strip_prefix(['g', 'G']).map(Into::into)
 }
 
 /// The project's files, without earlier results the plans do not name. Returns where in the copy the
@@ -792,7 +795,9 @@ fn copy_project(
     // The copy itself is gone by the time somebody reads this.
     let full = |p: &Path, e: std::io::Error| {
         let (file, copy) = (outside::shown(p), outside::shown(to));
-        format!("{file} could not be copied to {copy}, so HEC-RAS was not started: {e}")
+        format!(
+            "HEC-RAS was not started because a file could not be copied. ({e})\nFrom: {file}\nTo: {copy}"
+        )
     };
     let mut files = Vec::new();
     let mut folders = vec![(from.to_owned(), to.to_owned())];
@@ -907,13 +912,28 @@ pub struct Work {
 
 impl Work {
     pub fn start(order: Order, wake: impl Fn() + Clone + Send + 'static) -> Self {
+        Self::observed(order, wake, |_| {}, |_| {})
+    }
+
+    pub fn observed(
+        order: Order,
+        wake: impl Fn() + Clone + Send + 'static,
+        report: impl Fn(&Said) + Send + 'static,
+        ended: impl FnOnce(&Result<(), String>) + Send + 'static,
+    ) -> Self {
         let left = order.plans.iter().map(|p| plan_number(p)).collect();
         let number = attempt::new_key();
         let own = number.clone().unwrap_or_default();
         let (task, now) = (order.task, Instant::now());
         Self::with(own, task, left, now, wake, move |control, say| {
-            let _job = crate::solvers::ordinary_job()?;
-            carry_out(&order, &number?, control, say)
+            let result = crate::solvers::ordinary_job().and_then(|_job| {
+                carry_out(&order, &number?, control, &|s| {
+                    report(&s);
+                    say(s);
+                })
+            });
+            ended(&result);
+            result
         })
     }
 
