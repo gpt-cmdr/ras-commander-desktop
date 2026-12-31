@@ -89,6 +89,7 @@ impl Work {
         let unfinished = Arc::new(AtomicBool::new(false));
         let left = unfinished.clone();
         let thread = thread::spawn(move || {
+            let _job = crate::solvers::ordinary_job()?;
             let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-copy")
                 .map_err(|_| "Check that you can write to your temporary folder.")?;
             // An argument can be too short for all the reasons in a large project.
