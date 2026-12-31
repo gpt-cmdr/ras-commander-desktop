@@ -300,6 +300,30 @@ fn a_kept_choice_that_nobody_knows_stops_every_run_until_there_is_another() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// One after the other, with the keyboard only.
+#[test]
+fn a_solver_and_a_version_that_nobody_knows_can_both_be_replaced() {
+    let _window = one_window();
+    let (runs, dir) = with_2d("choices both gone");
+    save(&dir, r#"{"solver":"future","solve_as":"9.9"}"#);
+    let mut h = start(&dir, &runs);
+    opens(&mut h, &dir);
+    h.run_steps(3);
+    nothing_runs(&mut h, "saved solver future");
+    pick_by_keys(&mut h, "future", &hinted(Solver::Faer), K::Tab);
+    nothing_runs(&mut h, "version 9.9 is not");
+    let nearest = "Nearest to each plan's version";
+    pick_by_keys(&mut h, "as 9.9", nearest, K::Tab);
+    assert!(enabled(&h, "Run plan") && enabled(&h, "Run 1 ticked plan"));
+    wait(&mut h, "the answer", |a| {
+        let answer = a.answer(&a.key().unwrap(), a.solver);
+        answer.is_some_and(|a| a.as_ref().is_ok_and(|a| a.supported))
+    });
+    super::early_tests::looked(&mut h);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Neither the solver that stands in for one run nor the yes to that run is kept.
 #[test]
 fn a_solver_that_is_not_here_any_more_stays_chosen_when_another_one_runs_a_plan() {

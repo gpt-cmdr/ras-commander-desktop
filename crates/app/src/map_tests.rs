@@ -4,7 +4,7 @@ use super::tests::*;
 use super::*;
 use crate::legend::Legend;
 use crate::tree::Files;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{Harness, HarnessBuilder, kittest::Queryable};
 use ras_gui_core::layers::Layers;
 use ras_gui_core::mapper::{self, Mapper};
 use rustgis_engine::data::raster::{self, ColorHint, Crs, GeoTransform, geotiff};
@@ -12,7 +12,7 @@ use rustgis_engine::render::rustgis_tiles::cache;
 use std::time::Instant;
 
 /// A folder of this test's own.
-fn folder(name: &str) -> PathBuf {
+pub(super) fn folder(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ras-gui-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1669,10 +1669,10 @@ fn a_picture_asks_for_no_tiles_once_the_street_map_was_turned_off() {
 
 /// Counts what the tile server would be asked. The other tests get their tiles as before, also when
 /// this one fails.
-struct Asked(std::sync::mpsc::Receiver<String>);
+pub(super) struct Asked(std::sync::mpsc::Receiver<String>);
 
 impl Asked {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let (asked, asks) = std::sync::mpsc::channel();
         cache::set_fetcher(move |url, done| {
             let _ = asked.send(url);
@@ -1682,7 +1682,7 @@ impl Asked {
     }
 
     /// How many tiles are asked for meanwhile, when there are none from before.
-    fn during<T>(&self, does: impl FnOnce() -> T) -> (T, usize) {
+    pub(super) fn during<T>(&self, does: impl FnOnce() -> T) -> (T, usize) {
         cache::clear();
         self.0.try_iter().count();
         let done = does();
@@ -1697,9 +1697,14 @@ impl Drop for Asked {
     }
 }
 
-/// The program started with the choices kept in this folder, on a model with a real position.
-fn started(dir: &Path) -> Harness<'static, App> {
-    let mut app = App::new(settings::load_from(Some(dir.join("choices"))));
+/// The program started with what is kept in this folder, on a model with a real position.
+pub(super) fn started(dir: &Path) -> Harness<'static, App> {
+    // Two windows are open at once in some tests, and none of them is looked at.
+    started_in(Harness::builder(), dir)
+}
+
+pub(super) fn started_in(window: HarnessBuilder<App>, dir: &Path) -> Harness<'static, App> {
+    let mut app = App::new(super::consent_tests::settings_in(dir));
     app.engine = None;
     app.hold_maps = true;
     // The box is in reach then.
@@ -1713,14 +1718,14 @@ fn started(dir: &Path) -> Harness<'static, App> {
         hec_ras_runs: vec![],
     };
     let ctx = egui::Context::default();
+    app.start_agent_access(&ctx);
     app.opened(&dir.join("a.prj"), Ok((project, vec![])), &ctx);
     app.map_job = None;
     let model = Some(results([1.0, 2.0, 3.0]));
     let file = dir.join("a.p01.hdf");
     let made = map::make(&file, model, Mapper::default(), wish("EPSG:2965", "ft"));
     app.map.show(file, made.unwrap()).unwrap();
-    // Two windows are open at once here, and none of them is looked at.
-    let mut h = Harness::builder().with_size(SIZE).build_ui_state(
+    let mut h = window.with_size(SIZE).build_ui_state(
         |ui, app: &mut App| {
             let ctx = ui.ctx().clone();
             app.logic(&ctx, None);
@@ -1733,13 +1738,13 @@ fn started(dir: &Path) -> Harness<'static, App> {
     h
 }
 
-fn ticked(h: &Harness<'static, App>) -> bool {
+pub(super) fn ticked(h: &Harness<'static, App>) -> bool {
     use egui_kittest::kittest::NodeT as _;
     let row = h.get_by_label("Street map");
     row.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
 
-/// In this window nobody has turned it on yet, and its tiles tell another server where the model is.
+/// Nobody has turned it on in this version yet, and its tiles tell another server where the model is.
 #[test]
 fn no_start_asks_for_street_tiles_whatever_an_earlier_version_saved() {
     let _window = one_window();
@@ -1761,56 +1766,6 @@ fn no_start_asks_for_street_tiles_whatever_an_earlier_version_saved() {
             assert_eq!((tiles, ticked(&h)), (0, false), "{program}: {old}");
         }
     }
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn a_street_map_that_was_on_is_off_at_the_next_start() {
-    let _window = one_window();
-    let asked = Asked::new();
-    let dir = folder("streets again");
-    let saved = || {
-        let files = std::fs::read_dir(dir.join("choices/ras-commander-desktop")).unwrap();
-        let mut files: Vec<_> = files.map(|f| f.unwrap().path()).collect();
-        files.sort();
-        files
-            .into_iter()
-            .map(|f| (std::fs::read(&f).unwrap(), f))
-            .collect::<Vec<_>>()
-    };
-    drop(started(&dir));
-    let before = saved();
-    let mut h = started(&dir);
-    press(&mut h, "Street map");
-    let ((), tiles) = asked.during(|| settle(&mut h));
-    assert!(tiles > 0 && ticked(&h), "the test sees no tiles at all");
-    drop(h);
-    let (h, tiles) = asked.during(|| started(&dir));
-    assert_eq!((tiles, ticked(&h)), (0, false));
-    drop(h);
-    assert!(saved() == before, "something of it was saved");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn a_street_map_is_on_in_the_window_where_it_was_turned_on_and_in_no_other() {
-    let _window = one_window();
-    let asked = Asked::new();
-    let dir = folder("streets twice");
-    let (mut other, mut h) = (started(&dir), started(&dir));
-    press(&mut h, "Street map");
-    let ((), tiles) = asked.during(|| settle(&mut h));
-    assert!(tiles > 0 && ticked(&h), "the test sees no tiles at all");
-    let ((), tiles) = asked.during(|| settle(&mut other));
-    assert_eq!((tiles, ticked(&other)), (0, false));
-    let (next, tiles) = asked.during(|| started(&dir));
-    assert_eq!((tiles, ticked(&next)), (0, false));
-    // The other windows change nothing here, until it is turned off here.
-    let ((), tiles) = asked.during(|| settle(&mut h));
-    assert!(tiles > 0 && ticked(&h));
-    press(&mut h, "Street map");
-    let ((), tiles) = asked.during(|| settle(&mut h));
-    assert_eq!((tiles, ticked(&h)), (0, false));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

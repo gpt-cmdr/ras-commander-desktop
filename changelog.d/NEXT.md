@@ -1,0 +1,1 @@
+**Agent access** and the street map now stay as you leave them, for your Windows user on this computer only. Both are off until you turn them on yourself. While the street map is on, the line at the bottom says so and turns it off, also before a project is open. Each run an agent asks for still needs your click.

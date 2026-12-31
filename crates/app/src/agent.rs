@@ -4,6 +4,7 @@
 //! allows it in the window, and every call is shown and logged.
 
 use super::checks::{OFFERED, needs, refusal_list, runs};
+use super::consent::Consent;
 use super::frame;
 use super::look::{self, Tone};
 use super::{App, Job, Key, Writes};
@@ -191,15 +192,16 @@ fn hec_ras_json(r: &NativeRun) -> Value {
 }
 
 impl App {
-    pub(super) fn set_agent_access(&mut self, on: bool, ctx: &egui::Context) {
+    pub(super) fn set_agent_access(&mut self, on: bool, ctx: &egui::Context) -> Result<(), String> {
         if on == self.agent.server.is_some() {
-            return;
+            return Ok(());
         }
+        let mut done = Ok(());
         if on {
             let ctx = ctx.clone();
             match Server::routed(move || ctx.request_repaint(), self.agent.snapshots.route()) {
                 Ok(server) => self.agent.server = Some(server),
-                Err(e) => self.report(super::Notice::General, e),
+                Err(e) => done = Err(e),
             }
         } else if let Some(server) = self.agent.server.take() {
             self.stop_server(server);
@@ -210,7 +212,8 @@ impl App {
         } else {
             "access switched off"
         };
-        self.agent.record(ctx, what.into(), &Ok(()));
+        self.agent.record(ctx, what.into(), &done);
+        done
     }
 
     /// Lets go of the calls that still wait for an answer.
@@ -226,10 +229,8 @@ impl App {
             // It ended without being switched off.
             self.agent.server = None;
             self.forget_calls();
-            self.report(
-                super::Notice::General,
-                "Agent access stopped unexpectedly. Switch it on again to retry.".into(),
-            );
+            let said = "Agent access stopped unexpectedly. Switch it on again to retry.";
+            self.say_of(Consent::AgentAccess, said.into(), None);
             return;
         }
         if let Some(e) = Writes::error(&mut self.agent.writing) {
@@ -817,7 +818,11 @@ impl App {
             .default_width(560.0)
             .show(ctx, |ui| self.agent_panel(ui, &mut on));
         self.agent.shown = shown;
-        self.set_agent_access(on, ctx);
+        if on != self.agent.server.is_some() {
+            self.decide(Consent::AgentAccess, on, |app| {
+                app.set_agent_access(on, ctx)
+            });
+        }
     }
 
     fn agent_panel(&self, ui: &mut Ui, on: &mut bool) {
@@ -828,7 +833,8 @@ impl App {
         );
         ui.checkbox(on, "Allow an agent to use this window");
         ui.small(
-            "Off each time the program starts. A new token is made each time it is switched on.",
+            "Stays on until you turn it off, also after a restart. The address and the token are new \
+             each time.",
         );
         if let Some(server) = &self.agent.server {
             ui.separator();

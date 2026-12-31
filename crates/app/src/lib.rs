@@ -6,6 +6,7 @@ mod agent;
 mod before;
 mod checks;
 mod choices;
+mod consent;
 mod copy;
 mod early;
 mod frame;
@@ -32,6 +33,7 @@ mod tree;
 use checks::{Answers, Key, Look};
 use choices::Chosen;
 pub use choices::viewport;
+use consent::Consent;
 use eframe::egui::{self, Color32, RichText, Ui};
 use eframe::egui_wgpu::RenderState;
 use frame::{Mode, Tab};
@@ -312,6 +314,8 @@ enum Notice {
     Rereading,
     Project,
     Map,
+    /// The last click on one of the two switches, with what is under **Details**.
+    Consent(Consent, String),
 }
 
 pub struct App {
@@ -461,11 +465,12 @@ impl App {
         let log = settings.file.as_ref();
         let agent = agent::Agent::new(log.map(|f| f.with_file_name("agent-log.jsonl")));
         let below = settings.drawer.as_deref().and_then(Tab::named);
-        let mut make = make::Make::default();
+        let (mut make, mut map) = (make::Make::default(), Map::default());
         let chosen = &settings.choices;
         let (solver, version) = (chosen.solver().unwrap_or_default(), chosen.solve_as());
         let (at_once, threads) = choices::cores(chosen);
         make.release = chosen.hec_ras_version.clone();
+        map.streets = Consent::StreetMap.is_on(&settings);
         Self {
             plan_panel: !chosen.no_plan,
             layer_panel: !chosen.no_layers,
@@ -511,7 +516,7 @@ impl App {
             check_owners: None,
             settled_here: Vec::new(),
             viewed: None,
-            map: Map::default(),
+            map,
             map_job: None,
             map_wanted: Arc::default(),
             #[cfg(test)]
@@ -1683,6 +1688,8 @@ fn path_label(ui: &mut Ui, path: &Path) {
 mod before_tests;
 #[cfg(test)]
 mod choices_tests;
+#[cfg(test)]
+mod consent_tests;
 #[cfg(test)]
 mod early_tests;
 #[cfg(test)]

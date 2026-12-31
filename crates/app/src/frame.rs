@@ -275,6 +275,18 @@ impl App {
                     if ui.button("Dismiss").clicked() {
                         dismissed = Some(i);
                     }
+                    if let Notice::Consent(_, details) = kind
+                        && !details.is_empty()
+                    {
+                        ui.menu_button("Details", |ui| {
+                            ui.set_max_width(500.0);
+                            ui.label(details);
+                            if ui.button("Copy").clicked() {
+                                ui.ctx().copy_text(details.clone());
+                                ui.close();
+                            }
+                        });
+                    }
                     let label = ui.add(egui::Label::new(tone.text(ui, text)).truncate());
                     look::read_as(&label, text);
                 });
@@ -408,7 +420,8 @@ impl App {
         let waits = self.waits_now(ui);
         let parts = going.len() + usize::from(!waits.is_empty());
         // Together they leave room for the rest of the line, however much goes on.
-        let each = 0.42 * width / parts.max(1) as f32;
+        let share = if self.map.streets { 0.26 } else { 0.42 };
+        let each = share * width / parts.max(1) as f32;
         for (text, name, stop) in going {
             within(ui, each - 50.0, |ui| {
                 let label = ui.add(egui::Label::new(Tone::Going.text(ui, &text)).truncate());
@@ -422,6 +435,10 @@ impl App {
             within(ui, each, |ui| self.wait_label(ui, &waits));
         }
         if parts > 0 {
+            ui.separator();
+        }
+        if self.map.streets {
+            self.street_sign(ui);
             ui.separator();
         }
         if !self.map.empty() {

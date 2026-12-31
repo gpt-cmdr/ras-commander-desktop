@@ -951,6 +951,13 @@ fn the_line_at_the_bottom_says_what_goes_on_and_stops_it() {
     h.run_steps(3);
     picture(&mut h, "bottom line, runs, small");
     in_one_line(&h, &["Stop the runs", ABOUT]);
+    h.state_mut().map.streets = true;
+    h.run_steps(3);
+    picture(&mut h, "bottom line, runs, street map, small");
+    in_one_line(&h, &["Stop the runs", "Street map: on", ABOUT]);
+    let warning = h.get_by_label(EXPERIMENTAL).rect();
+    assert!(warning.right() <= h.get_by_label(going).rect().left());
+    h.state_mut().map.streets = false;
     press(&mut h, "Stop the runs");
     wait(&mut h, "stop", |a| !a.busy());
     h.run_steps(2);

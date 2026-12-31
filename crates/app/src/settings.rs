@@ -1,5 +1,6 @@
 //! The few things remembered between launches.
 
+use ras_gui_core::consents::Consents;
 use ras_gui_core::engine::{Solver, Version};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -41,6 +42,9 @@ pub struct Settings {
     /// Where these are kept; `None` keeps them in memory only.
     #[serde(skip)]
     pub file: Option<PathBuf>,
+    /// What the user left on, which is kept elsewhere. `None` where it can't be kept.
+    #[serde(skip)]
+    pub consents: Option<Consents>,
     /// Why the saved choices could not be read, in words for the window.
     #[serde(skip)]
     pub notice: Option<String>,
@@ -116,7 +120,10 @@ fn base() -> Option<PathBuf> {
 
 /// Saved settings, or the defaults when there are none or they cannot be read.
 pub fn load() -> Settings {
-    load_from(base())
+    Settings {
+        consents: Consents::of_this_user(),
+        ..load_from(base())
+    }
 }
 
 pub(crate) fn load_from(base: Option<PathBuf>) -> Settings {
