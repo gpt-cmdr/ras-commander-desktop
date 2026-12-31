@@ -1,0 +1,202 @@
+{
+  "schema": 1,
+  "pull_request": 46,
+  "reviewed_commit": "03d32473ee673105fa8308212e848f33bcd3b36b",
+  "builder": {
+    "family": "meta",
+    "model": "muse-wonder-1.0, then claude-opus-5-6; repaired by gpt-6.3-astra"
+  },
+  "reviewers": [
+    {
+      "lane": "program",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "its own tests on GitHub in every round, six of them in the third: layers in feet, metres and degrees, with and without a place on the earth",
+        "the repairs taken back on branches of its own in every round: the tests for them fail",
+        "the real Explorer once, with the order the program builds, for files of its own with hard names (round 1)",
+        "after the cut: the difference to the third round, the text, the changelog, issue 62 and the checks on GitHub"
+      ],
+      "tried_to_break": [
+        "a slash, a relative path, quotes, device paths, names that end in a dot or a space, a file on another computer",
+        "a terrain whose tiles are in another coordinate system than its description; results that name a system that cannot be read; a shapefile in metres in a project in feet",
+        "two entries for one file, a layer without a file, a transparency changed in RAS Mapper after and before the user chose one",
+        "Escape with a text field in use, with a menu open, with an agent's question in front, and before the first frame",
+        "an agent's picture while Properties is open"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "program",
+      "severity": "blocker",
+      "summary": "The extent was in degrees and called feet or metres.",
+      "at": "crates/app/src/layer_properties.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "blocker",
+      "summary": "The test of the order to Explorer passed with an order that Explorer does not understand.",
+      "at": "crates/app/src/map_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "With a slash or a relative path Explorer opened another folder.",
+      "at": "crates/app/src/layer_properties.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A layer's file on another computer was asked for without saying so first.",
+      "at": "crates/app/src/layer_properties.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Properties of the old project stayed open when another one was opened.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "The coordinate system shown was the project's, also when the layer has its own, or raw text of many lines.",
+      "at": "crates/app/src/layer_properties.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Land cover of HEC-RAS 5 without its .tif could not be shown in its folder.",
+      "at": "crates/app/src/tree.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A file that came back was still called missing.",
+      "at": "crates/app/src/layer_properties.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Escape closed Properties while a menu was open.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "An empty Alpha hid the transparency in AlphaTag.",
+      "at": "crates/core/src/mapper.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A layer without a file name had the project's folder for its file.",
+      "at": "crates/core/src/mapper.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A reason was missing in the menu, a heading stood twice, and one picture overwrote another.",
+      "at": "crates/app/src/layer_properties.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "The text claimed more for the test with a started child than it did.",
+      "at": "crates/app/src/layer_properties.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A terrain's extent was given in the unit of its description when its tiles are in another system.",
+      "at": "crates/app/src/rasters.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Results with a coordinate system that cannot be read got the wrong unit.",
+      "at": "crates/app/src/shapes.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Device paths and names ending in a dot or a space made Explorer show another file.",
+      "at": "crates/app/src/layer_properties.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Older projection texts, turned rasters, and Escape before the first frame.",
+      "at": "crates/app/src/rasters.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A shapefile in another system than the project showed its extent in the wrong unit.",
+      "at": "crates/app/src/shapes.rs",
+      "outcome": "withdrawn",
+      "why": "The extent of shapefiles was cut out after the third round. Issue 62 has it, with the wrong place of such shapefiles on the map, which was so before this change."
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A path that begins with \\\\.\\ is passed on to Explorer.",
+      "at": "crates/app/src/layer_properties.rs",
+      "outcome": "later",
+      "why": "Only a file that exists gets that far, so no device or pipe is opened.",
+      "issue": 62
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "The text said that two entries for one file share their choices, which is no longer so.",
+      "at": "the text of the pull request",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Properties of a layer without a file says so twice.",
+      "at": "crates/app/src/layer_properties.rs",
+      "outcome": "later",
+      "why": "Nothing in it is wrong.",
+      "issue": 62
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/46.md",
+    "crates/app/src/layer_panel.rs",
+    "crates/app/src/layer_properties.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/map.rs",
+    "crates/app/src/map_tests.rs",
+    "crates/app/src/rasters.rs",
+    "crates/app/src/shapes.rs",
+    "crates/app/src/tests.rs",
+    "crates/app/src/tree.rs",
+    "crates/core/src/engine.rs",
+    "crates/core/src/mapper.rs"
+  ],
+  "not_checked": "Real models of HEC-RAS, real network shares, paths longer than 260 characters, the real Explorer after round 1, and a Linux desktop."
+}
