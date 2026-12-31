@@ -7,6 +7,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
+import notices
 import package
 
 
@@ -72,7 +73,7 @@ class Package(unittest.TestCase):
         self.fails("duplicate")
 
     def test_interrupted(self):
-        with patch.object(zipfile.ZipFile, "open", side_effect=KeyboardInterrupt):
+        with patch.object(zipfile.ZipFile, "_open_to_write", side_effect=KeyboardInterrupt):
             self.assertRaises(KeyboardInterrupt, self.build)
         self.assertEqual(list(self.out.iterdir()), [])
 
@@ -107,4 +108,22 @@ class Package(unittest.TestCase):
     def test_missing_license(self):
         crate = dict(name="example", version="1", manifest_path=str(self.root / "Cargo.toml"),
                      license="MIT", license_file=None, source="registry")
-        self.assertRaisesRegex(ValueError, "example", package.license_files, crate)
+        self.assertRaisesRegex(ValueError, "example", notices.license_files, crate)
+
+    def test_only_normal_dependencies(self):
+        def dep(name, kind):
+            return {"pkg": name, "dep_kinds": [{"kind": kind}]}
+
+        nodes = [{"id": "app", "deps": [dep("lib", None), dep("test", "dev"), dep("tool", "build")]},
+                 {"id": "lib", "deps": [dep("nested", "normal")]}, {"id": "nested", "deps": []}]
+        packages = [{"id": name, "source": "registry"} for name in ("lib", "nested", "test", "tool")]
+        meta = {"packages": packages, "resolve": {"nodes": nodes}}
+        self.assertEqual(notices.linked(meta, "app"), packages[:2])
+
+    def test_vendored_licence(self):
+        vendor = self.root / "vendor"
+        vendor.mkdir()
+        (vendor / "LICENSE").write_text("Additional terms")
+        (self.root / "LICENSE").write_text("Main terms")
+        crate = dict(name="example", manifest_path=str(self.root / "Cargo.toml"), license_file=None)
+        self.assertIn("Additional terms", notices.license_files(crate))
