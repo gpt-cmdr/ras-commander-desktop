@@ -163,7 +163,10 @@ fn hec_ras(project: &str, exe: &str, task: &str, n: &str) {
         let beside = folder.parent().unwrap();
         let mut half = std::fs::File::create(folder.join("half.hdf")).unwrap();
         writeln!(half, "half").unwrap();
-        std::fs::write(beside.join("hec-ras.pid"), std::process::id().to_string()).unwrap();
+        // A test reads it as soon as it is there.
+        let part = beside.join("hec-ras.part");
+        std::fs::write(&part, std::process::id().to_string()).unwrap();
+        std::fs::rename(part, beside.join("hec-ras.pid")).unwrap();
         wait_for_go(beside);
     }
     if task == "geometry" {
