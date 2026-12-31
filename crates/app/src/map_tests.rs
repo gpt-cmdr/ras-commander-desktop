@@ -522,6 +522,9 @@ fn explorer_does_not_substitute_a_different_file() {
     for path in [
         r"\\?\Volume{1234}\ground.tif",
         r"\\?\C:\ground.tif.",
+        r"\\.\C:\ground.tif",
+        "//./C:/ground.tif",
+        r"\\?\UNC\.\C:\ground.tif",
         r"C:\ground.tif ",
         r"C:\data.\ground.tif",
     ] {
@@ -1402,6 +1405,41 @@ fn the_list_and_the_legend_are_used_in_the_window() {
     press(&mut h, "Legend");
     assert!(h.query_by_label("Class 9").is_none());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_layer_without_a_file_says_so_once() {
+    let _window = one_window();
+    let layer = |name: &str, what| mapper::Item {
+        name: name.into(),
+        on: false,
+        open: false,
+        path: PathBuf::new(),
+        what,
+    };
+    let mut mapper = Mapper::default();
+    mapper.group("Map Layers").items = vec![
+        layer("Unnamed", mapper::What::Shapes(None)),
+        layer("From the web", mapper::What::Other("Not drawn here.")),
+    ];
+    let made = map::make(Path::new(""), None, mapper, wish("EPSG:2965", "ft")).unwrap();
+    let mut app = App::new(Settings::default());
+    app.map.streets = false;
+    app.map.show("".into(), made).unwrap();
+    let mut h = harness(app);
+    let ctx = h.ctx.clone();
+    for (name, more) in [("Unnamed", None), ("From the web", Some("Not drawn here."))] {
+        let rows = &h.state().map.rows;
+        let i = rows.iter().position(|r| r.name == name).unwrap();
+        h.state_mut().open_properties(i, &ctx);
+        h.run_steps(3);
+        // Fails when it is there twice.
+        h.get_by_label("No file of its own.");
+        assert_eq!(
+            h.query_by_label("Not drawn here.").is_some(),
+            more.is_some()
+        );
+    }
 }
 
 /// Hundreds of layers, none of which is turned on, are neither read nor slow to list.

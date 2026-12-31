@@ -1,0 +1,1 @@
+Shapefiles are drawn with the coordinate system of their `.prj` file. Before, one in another system than the project was drawn in the wrong place. Without a `.prj` file that can be used, the project's system is taken and the layer says so.

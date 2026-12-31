@@ -6,7 +6,7 @@ use crate::map::{METRES_PER_FOOT, Place};
 use crate::tree::{Drawn, Row};
 use eframe::egui::Color32;
 use ras_gui_core::layers::{self, Column, LayerKind, Layers};
-use ras_gui_core::mapper::{Part, Pen};
+use ras_gui_core::mapper::{self, Part, Pen};
 use rustgis_engine::data::raster::Crs;
 use rustgis_engine::data::{Dataset, Feature, Field, FieldType, Geometry, GeometryType, value};
 use rustgis_engine::geom::{Coord, Extent};
@@ -269,13 +269,114 @@ const HINTS: [&str; 3] = [
     "The highest water surface of each cell.",
 ];
 
-/// Reads a shapefile.
+#[cfg(test)]
+#[test]
+fn a_shapefile_is_drawn_with_the_coordinate_system_of_its_prj_file() {
+    let dir = std::env::temp_dir().join(format!("ras-gui-shapefile-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("line.shp");
+    let projection = path.with_extension("prj");
+    let place = Place {
+        placed: true,
+        crs: "EPSG:2965".into(),
+        unit: "ft".into(),
+    };
+    let write = |system: u16, line: &[[f64; 2]]| {
+        let crs = Crs::Epsg(system);
+        let data = dataset(crate::tests::line_layer("Line", line), crs);
+        let (parts, _) = rustgis_engine::data::io::shapefile_parts_in(&data, crs).unwrap();
+        for (ending, bytes) in parts {
+            std::fs::write(path.with_extension(ending.trim_start_matches('.')), bytes).unwrap();
+        }
+    };
+    let read = || file(&path, "Line", None, &place).unwrap();
+    let near = |a: Extent, b: Extent, by: f64| {
+        let sides = |e: Extent| [e.min_x, e.min_y, e.max_x, e.max_y];
+        let mut sides = sides(a).into_iter().zip(sides(b));
+        assert!(sides.all(|(a, b)| (a - b).abs() < by), "{a:?}, {b:?}");
+    };
+    // One line in the project's feet, in metres and in degrees.
+    let feet = [[404000., 1799900.], [405000., 1801000.]];
+    let metres = [[636631.4139, 4450042.2429], [636931.1013, 4450382.0153]];
+    let degrees = [[-85.394931355, 40.189651880], [-85.391339794, 40.192662994]];
+    write(2965, &feet);
+    let right = read().extent;
+    for (system, line, small) in [
+        (2965, feet, 1e-6),
+        (26916, metres, 1e-6),
+        (4326, degrees, 1e-9),
+    ] {
+        write(system, &line);
+        let drawn = read();
+        assert!(drawn.notes.is_empty(), "{system}: {:?}", drawn.notes);
+        near(drawn.extent, right, 1e-6);
+        let own = Extent::new(line[0][0], line[0][1], line[1][0], line[1][1]);
+        near(drawn.native, own, small);
+        let named = Crs::parse(&drawn.crs.unwrap()).unwrap();
+        assert_eq!(named, Crs::parse(&format!("EPSG:{system}")).unwrap());
+    }
+    // One that names no system that can be used is drawn with the project's, and says so.
+    write(2965, &feet);
+    for (text, why) in [
+        (None, "is missing"),
+        (Some(" "), "is empty"),
+        (
+            Some("nonsense"),
+            "names a coordinate system this program doesn't know",
+        ),
+    ] {
+        match text {
+            Some(text) => std::fs::write(&projection, text).unwrap(),
+            None => std::fs::remove_file(&projection).unwrap(),
+        }
+        let drawn = read();
+        let said =
+            format!("line.prj {why}. The layer is drawn with the project's coordinate system.");
+        assert_eq!(drawn.notes, [said]);
+        near(drawn.extent, right, 1e-6);
+        near(
+            drawn.native,
+            Extent::new(404000., 1799900., 405000., 1801000.),
+            1e-6,
+        );
+        assert_eq!(drawn.crs, None);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Reads a shapefile. It is drawn with the coordinate system its `.prj` file names. When that names
+/// none that can be used, it is drawn with the project's, and the layer says so.
 pub fn file(path: &Path, name: &str, pen: Option<Pen>, place: &Place) -> Result<Drawn, String> {
+    let known = |text: String| match Crs::parse(&text) {
+        Ok(_) => Ok(text),
+        Err(_) => Err("names a coordinate system this program doesn't know".to_owned()),
+    };
+    let projection = path.with_extension("prj");
+    let own = mapper::projection(&projection).and_then(known);
+    let mut out = Drawn::default();
+    if let Err(why) = &own {
+        let file = projection.file_name().unwrap_or_default();
+        out.notes.push(format!(
+            "{} {why}. The layer is drawn with the project's coordinate system.",
+            file.to_string_lossy()
+        ));
+    }
+    let own = own.ok();
     let mut s = Session::new(Project::default());
-    let source = json!({"path": path, "name": name, "crs": place.crs, "zoom": false});
+    // RustGIS takes a system it is given in place of the one in the `.prj` file.
+    let crs = own.as_deref().unwrap_or(&place.crs);
+    let source = json!({"path": path, "name": name, "crs": crs, "zoom": false});
     s.run("layer.addData", &source)?;
     let mut layers = std::mem::take(&mut s.project.map_mut().layers);
-    let mut out = Drawn::default();
+    if let [layer] = layers.as_slice() {
+        let data = &layer.dataset;
+        // In the file's own numbers only when they are kept as they were read, and all of them.
+        let kept = Crs::parse(crs).is_ok_and(|crs| crs == data.coord_crs());
+        if kept && !data.windowed && !data.crs_incomplete {
+            out.native = data.extent();
+        }
+    }
+    out.crs = own;
     for layer in &mut layers {
         out.color = Some(paint(layer, name, pen));
         out.extent = out.extent.union(&layer.extent());

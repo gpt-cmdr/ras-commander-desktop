@@ -22,18 +22,18 @@ pub fn folder_command(path: &Path) -> Result<Command, String> {
 
 fn ordinary_path(text: &str) -> Result<String, String> {
     let mut path = text.replace('/', r"\");
+    let refused = "Explorer needs a drive letter or a network share for this path.";
     if let Some(rest) = path.strip_prefix(r"\\?\") {
         path = match rest.split_once('\\') {
             Some((prefix, tail)) if prefix.eq_ignore_ascii_case("UNC") => format!(r"\\{tail}"),
             _ if matches!(rest.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()) => {
                 rest.to_owned()
             }
-            _ => {
-                return Err(
-                    "Explorer needs a drive letter or a network share for this path.".into(),
-                );
-            }
+            _ => return Err(refused.into()),
         };
+    }
+    if path.starts_with(r"\\.\") {
+        return Err(refused.into());
     }
     Ok(path)
 }
@@ -41,7 +41,7 @@ fn ordinary_path(text: &str) -> Result<String, String> {
 pub(super) fn computer(path: &Path) -> Option<String> {
     let path = ordinary_path(&path.to_string_lossy()).ok()?;
     let name = path.strip_prefix(r"\\")?.split('\\').next()?;
-    (!name.is_empty() && name != ".").then(|| name.to_owned())
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 #[cfg(windows)]
@@ -332,7 +332,7 @@ impl Properties {
                 };
                 row("Kind", &self.kind);
                 match (&self.file, info) {
-                    (None, _) => row("File", "No file of its own."),
+                    (None, _) => row("File", tree::NO_FILE),
                     (Some(_), None) => row("File is there", "Reading…"),
                     (Some(_), Some(Err(e))) => row("File is there", e),
                     (Some(_), Some(Ok(None))) => row("File is there", "No"),
@@ -404,7 +404,8 @@ impl App {
             extent: (!row.native.is_empty())
                 .then(|| extent_text(row.native, coordinate_unit(own, place))),
             notes: row.notes.clone(),
-            problem: row.problem.clone(),
+            // The row for the file says this already.
+            problem: row.problem.clone().filter(|p| p != tree::NO_FILE),
             info,
         });
     }
