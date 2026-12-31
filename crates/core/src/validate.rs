@@ -27,8 +27,8 @@ const WSE: &str = "Water Surface";
 const AREA: &str = "2D Flow Areas";
 
 /// How much of both files is held at a time, all threads together: 512 MB. A model with a million
-/// cells and 289 times needs less than half of it. The parts of it are below; each has to fit into
-/// its own, or is cut, or is refused with a reason.
+/// cells and 289 times needed 150 to 320 MB, depending on how its tables were packed. The parts of
+/// it are below; each has to fit into its own, or is cut, or is refused with a reason.
 const ROOM: usize = 512 << 20;
 /// What the rows of a 2D area need of its mesh. That is enough for four million cells.
 const MESH: usize = 5 * ROOM / 16;
