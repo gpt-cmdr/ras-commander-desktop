@@ -165,7 +165,6 @@ fn a_large_mesh_leaves_the_window_free() {
     let ctx = h.ctx.clone();
     let project = Project::open(&small_project("mesh").0).unwrap();
     h.state_mut().project = Some(Arc::new(project));
-    h.state_mut().map.streets = false;
     h.state_mut().load_map(file.into(), &ctx);
     let start = std::time::Instant::now();
     let frame = |h: &mut Harness<'static, App>, what: &str, n: usize| {
@@ -989,8 +988,6 @@ fn ras_mapper_layers_turn_on_and_off() {
     h.state_mut().map_selected(&ctx);
     wait_for_map(&mut h);
     assert!(!terrains(&h).contains(&true));
-    // Tiles arrive at any time, so pictures are compared without them.
-    h.state_mut().map.set_streets(false).unwrap();
     let extent = h.state().map.extent();
     let rasters = |h: &Harness<'static, App>| -> Vec<usize> {
         let rows = h.state().map.rows.iter().enumerate();
@@ -1884,7 +1881,7 @@ fn list_that_shows(value: &str) -> By<'_> {
 }
 
 /// Opens a list and picks an item in it.
-fn pick(h: &mut Harness<'static, App>, list: &str, item: &str) {
+pub(super) fn pick(h: &mut Harness<'static, App>, list: &str, item: &str) {
     h.get(list_that_shows(list)).click();
     h.run_steps(3);
     h.get_all_by_label(item).last().unwrap().click();

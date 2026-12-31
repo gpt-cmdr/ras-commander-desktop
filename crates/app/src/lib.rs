@@ -18,6 +18,7 @@ mod rasters;
 mod results_panel;
 pub mod settings;
 mod shapes;
+mod tables_panel;
 mod tree;
 
 use checks::{Answers, Key, Look};
@@ -143,6 +144,7 @@ fn folder_name(project: &Path) -> String {
         .into_owned()
 }
 
+/// Scrolls what `ui` is in with the keys for that.
 fn scroll_keys(ui: &mut Ui, height: f32) {
     let step = ui.input(|i| {
         let by = |key, step| if i.key_pressed(key) { step } else { 0.0 };
@@ -360,6 +362,8 @@ pub struct App {
     /// The panels around the map. `below` is the one under it.
     plan_panel: bool,
     layer_panel: bool,
+    /// Shown in place of the plan while it is open.
+    tables: Option<tables_panel::Tables>,
     below: Option<Tab>,
     checks: HashMap<Key, Look<Answers>>,
     /// What one solver said of a plan that was ticked or was to be run.
@@ -478,7 +482,7 @@ impl App {
             .map(|s| (Notice::Settings, s.clone()))
             .collect();
         let mut map = Map::default();
-        map.streets = !settings.no_street_map;
+        map.streets = settings.street_map;
         let log = settings.file.as_ref();
         let agent = agent::Agent::new(log.map(|f| f.with_file_name("agent-log.jsonl")));
         Self {
@@ -494,6 +498,7 @@ impl App {
             selected: 0,
             plan_panel: true,
             layer_panel: true,
+            tables: None,
             below: None,
             checks: HashMap::new(),
             looks: HashMap::new(),
@@ -627,6 +632,7 @@ impl App {
                 self.viewed = None;
                 self.properties = None;
                 self.folder_job = None;
+                self.close_tables();
                 self.forget_map_error();
                 self.notices
                     .retain(|(kind, _)| !matches!(kind, Notice::Opening | Notice::Rereading));
@@ -701,6 +707,7 @@ impl App {
         if other {
             self.selected = i;
             self.viewed = None;
+            self.close_tables();
             self.forget_map_error();
             self.fit_solver();
         }
@@ -862,7 +869,9 @@ impl App {
                 }
             }
             self.map_changed(&path, shown);
+            self.mark_again(ctx);
         }
+        self.poll_tables(ctx);
         self.answer_agent(ctx);
         self.answer_map(ctx);
         self.poll_early(ctx);
@@ -973,7 +982,7 @@ impl App {
             .min_size(200.0)
             .max_size((width * 0.5).min(width - 200.0 - BETWEEN).max(200.0))
             .show(ui, |ui| self.plan_list(ui, &ctx));
-        if self.plan_panel || self.layer_panel {
+        if self.plan_panel || self.layer_panel || self.tables.is_some() {
             egui::Panel::right("plan")
                 .resizable(true)
                 .default_size((width * 0.23).clamp(230.0, 320.0))
@@ -1047,22 +1056,41 @@ impl App {
         }
     }
 
-    /// The selected plan, and the map's layers below it.
+    /// The selected plan or a place's tables, and the map's layers below.
     fn right_side(&mut self, ui: &mut Ui, height: f32, ctx: &egui::Context) {
-        if !self.plan_panel {
+        if !self.plan_panel && self.tables.is_none() {
             self.layer_list(ui);
             return;
         }
         if self.layer_panel {
-            egui::Panel::bottom("layers")
+            // A table needs more height than the plan.
+            let (id, part) = match self.tables {
+                Some(_) => ("layers below tables", 0.3),
+                None => ("layers", 0.45),
+            };
+            egui::Panel::bottom(id)
                 .resizable(true)
-                .default_size(height * 0.45)
+                .default_size(height * part)
                 .min_size(90.0)
                 // The plan's state and the button for it stay in view.
                 .max_size((height - 260.0).max(90.0))
                 .show(ui, |ui| self.layer_list(ui));
         }
-        self.plan_details(ui, ctx);
+        if self.tables.is_some() {
+            self.tables_panel(ui, ctx);
+        } else {
+            self.plan_details(ui, ctx);
+        }
+    }
+
+    fn plan_shown(&self) -> bool {
+        self.plan_panel && self.tables.is_none()
+    }
+
+    /// Shows the plan, also where the tables are now, or closes it.
+    fn toggle_plan(&mut self) {
+        self.plan_panel = !self.plan_shown();
+        self.close_tables();
     }
 
     /// The buttons that open and close the panels around the map.
@@ -1072,8 +1100,10 @@ impl App {
                 .format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key))
         };
         let hint = key(ui, egui::Key::Num1);
-        ui.toggle_value(&mut self.plan_panel, "Plan")
-            .on_hover_text(hint);
+        let plan = ui.selectable_label(self.plan_shown(), "Plan");
+        if plan.on_hover_text(hint).clicked() {
+            self.toggle_plan();
+        }
         for (tab, name, k) in [
             (Tab::Runs, "Runs", egui::Key::Num2),
             (Tab::Results, "Results", egui::Key::Num3),
@@ -1087,6 +1117,11 @@ impl App {
         let hint = key(ui, egui::Key::Num4);
         ui.toggle_value(&mut self.layer_panel, "Layers")
             .on_hover_text(hint);
+        let hint = key(ui, egui::Key::Num5);
+        let tables = ui.selectable_label(self.tables.is_some(), "Tables");
+        if tables.on_hover_text(hint).clicked() {
+            self.toggle_tables(ui.ctx());
+        }
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -1183,7 +1218,14 @@ impl App {
             return;
         }
         if pressed(egui::Key::Num1) {
-            self.plan_panel = !self.plan_panel;
+            self.toggle_plan();
+        }
+        if pressed(egui::Key::Num5) {
+            self.toggle_tables(ctx);
+        } else if self.map.popup_is_seen() && escape() {
+            self.map.close_popup();
+        } else if self.tables.is_some() && escape() {
+            self.close_tables();
         }
         for (key, tab) in [
             (egui::Key::Num2, Tab::Runs),
@@ -1836,6 +1878,8 @@ mod map_tests;
 mod runs_tests;
 #[cfg(test)]
 mod small_window_tests;
+#[cfg(test)]
+mod tables_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

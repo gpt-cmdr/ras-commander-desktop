@@ -1,0 +1,276 @@
+{
+  "schema": 1,
+  "pull_request": 77,
+  "reviewed_commit": "034f5fbd2a291cccac49762ccc4cfbf265df5c2e",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "the window",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "round 1: eleven trial branches on GitHub with window probes of its own, and five safeguards taken out one at a time",
+        "round 2: nine safeguards taken out one at a time, all noticed by tests; 9,000 clicks near a cross section on turned and tilted maps",
+        "round 3: twelve trial branches with eleven new window probes, nine repairs taken back one at a time, eight noticed; the ninth has a test now",
+        "the last commit alone: 27 tests of the tables and seven probes of its own on faces that name a cell twice, none or a wrong one; GitHub results of this commit: 310 core and 262 window tests",
+        "a made-up grid of a million cells in round 1: the table 6 to 69 ms after the click, longest frame 65 ms"
+      ],
+      "tried_to_break": [
+        "another mesh, renumbered faces, damaged references, after Read again, another file and a reload of the map",
+        "files replaced, cut off, deleted or locked while they are shown or read",
+        "quick clicks on a slow file, double clicks, keyboard only at 900 x 600 and 150 %",
+        "a project that is read again after its plan got other files"
+      ]
+    },
+    {
+      "lane": "places and numbers",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "accepted the commit before the last one (0238a357); the last commit repairs two findings of the other lane and was checked by that lane only",
+        "3,247,952 faces of 74 real files of HEC-RAS 5.0.3 to 7.0.2: none refused by the check of neighbours",
+        "47,838 cells, 328 faces, 1,932 cross sections and 29 storage areas of 30 real files: the lines on the map equal those in the file",
+        "71 real tables, 52,772 values, against a reader of its own with h5py: no bit differs",
+        "three window probes of its own in the last round, five safeguards taken out in the first"
+      ],
+      "tried_to_break": [
+        "models in feet, metres and degrees, turned and tilted, with lines behind the camera",
+        "storage areas of several parts, islands, sections without length, names that end with a space",
+        "files that contradict themselves, ghost cells, another mesh"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "the window",
+      "severity": "blocker",
+      "summary": "After Read again, another file, a reload of the map or a typed name the table could come from another mesh.",
+      "at": "crates/app/src/tables_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "the window",
+      "severity": "blocker",
+      "summary": "The test for cells that are too small passed with its protection taken out.",
+      "at": "crates/app/src/tables_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "the window",
+      "severity": "major",
+      "summary": "The sentence that a file has changed scrolled away while Copy stayed.",
+      "at": "crates/app/src/tables_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "the window",
+      "severity": "major",
+      "summary": "Reads nobody waited for any more piled up.",
+      "at": "crates/app/src/tables_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "the window",
+      "severity": "major",
+      "summary": "A double click changed the table that was open.",
+      "at": "crates/app/src/tables_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "the window",
+      "severity": "major",
+      "summary": "The right columns could not be reached with the keyboard.",
+      "at": "crates/app/src/tables_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "the window",
+      "severity": "minor",
+      "summary": "Errors of files showed technical words, and not all offered Read again.",
+      "at": "crates/app/src/tables_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "the window",
+      "severity": "minor",
+      "summary": "A search with several answers took the first one, or showed one twice.",
+      "at": "crates/app/src/tables_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "the window",
+      "severity": "minor",
+      "summary": "What the map says about a feature had gone.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "places and numbers",
+      "severity": "blocker",
+      "summary": "The comparison of shapes was left out by Find, after a choice from a list, and for sections and storage areas.",
+      "at": "crates/app/src/tables_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "places and numbers",
+      "severity": "major",
+      "summary": "Zoom to it went to the wrong place in models with a coordinate system and in small local ones.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "places and numbers",
+      "severity": "major",
+      "summary": "In a tilted view a click on a long line missed it when one end lay behind the camera.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "places and numbers",
+      "severity": "minor",
+      "summary": "Only corners were compared, not sides.",
+      "at": "crates/app/src/tables_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "places and numbers",
+      "severity": "minor",
+      "summary": "Tests did not notice a Copy without all digits, and never clicked a face of the second area.",
+      "at": "crates/app/src/tables_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "places and numbers",
+      "severity": "minor",
+      "summary": "A cell across the 180th meridian is drawn across the whole map.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "later",
+      "why": "The map draws every layer like that, not only the tables.",
+      "issue": 81
+    },
+    {
+      "lane": "places and numbers",
+      "severity": "minor",
+      "summary": "Small cases of units and scale.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "the window",
+      "severity": "blocker",
+      "summary": "Read again could move the chosen face to another side of the same cell.",
+      "at": "crates/app/src/tables_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "the window",
+      "severity": "major",
+      "summary": "A wrong neighbour in the file got past the comparison of the mesh.",
+      "at": "crates/core/src/tables.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "the window",
+      "severity": "minor",
+      "summary": "Zoom to it on a section whose ends are one point gave an empty map.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "the window",
+      "severity": "minor",
+      "summary": "Escape left what the map says over the map.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "places and numbers",
+      "severity": "major",
+      "summary": "A storage area of several parts was refused on its own file.",
+      "at": "crates/core/src/layers.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "places and numbers",
+      "severity": "minor",
+      "summary": "A 2D area with a space after its name was not found on the map.",
+      "at": "crates/core/src/layers.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "places and numbers",
+      "severity": "minor",
+      "summary": "A popup opened beside the sentence that the cells are too small.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "the window",
+      "severity": "major",
+      "summary": "A project that is read again could leave a table of a file that is no longer the plan's.",
+      "at": "crates/app/src/make.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "the window",
+      "severity": "major",
+      "summary": "The same cell could stand on both sides of a face.",
+      "at": "crates/core/src/tables.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "the window",
+      "severity": "minor",
+      "summary": "No test covered a Find that still runs while the map is loaded again.",
+      "at": "crates/app/src/tables_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "places and numbers",
+      "severity": "minor",
+      "summary": "The volume curve of a storage area cannot be read from files of HEC-RAS 5.0.7.",
+      "at": "crates/core/src/tables.rs",
+      "outcome": "later",
+      "why": "No number is shown, with a reason. The reading came with an earlier change.",
+      "issue": 92
+    }
+  ],
+  "files_reviewed": [
+    "README.md",
+    "changelog.d/77.md",
+    "crates/app/src/layer_panel.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/map.rs",
+    "crates/app/src/shapes.rs",
+    "crates/app/src/small_window_tests.rs",
+    "crates/app/src/tables_panel.rs",
+    "crates/app/src/tables_tests.rs",
+    "crates/app/src/tests.rs",
+    "crates/app/src/tree.rs",
+    "crates/core/examples/table_sample.rs",
+    "crates/core/src/layers.rs",
+    "crates/core/src/tables.rs",
+    "crates/core/src/turns.rs",
+    "crates/core/tests/data/places-damaged.hdf",
+    "crates/core/tests/data/places-degrees.hdf",
+    "crates/core/tests/data/places-exchanged.hdf",
+    "crates/core/tests/data/places-metric.hdf",
+    "crates/core/tests/data/places-moved.hdf",
+    "crates/core/tests/data/places-no-tables.hdf",
+    "crates/core/tests/data/places-point.hdf",
+    "crates/core/tests/data/places-several.hdf",
+    "crates/core/tests/data/places.hdf",
+    "crates/core/tests/data/tables.py",
+    "crates/core/tests/tables.rs"
+  ],
+  "not_checked": "In the window: real files of HEC-RAS 5.0.7, a real model in degrees, a screen reader, a remote session, and unresponsive network drives. Removing a plan and another order of its files were checked by reading. A file replaced by one of the same size and time is not noticed."
+}

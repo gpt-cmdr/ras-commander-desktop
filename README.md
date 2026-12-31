@@ -66,6 +66,13 @@ HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you
   and water surface), map layers and terrains. Runs are listed with the results. Right-click a layer
   to zoom to it, make it transparent or move it. A layer whose file is missing is grey and says so.
   The selected plan and the terrain its geometry names are on at first.
+- **Geometry tables**: click a cell, a cell face, a cross section or a storage area on the map to see
+  its table and curve at the right, with the file they come from. **Tables** (Ctrl+5) finds the same
+  places by number or name: `west 12` lists the cell and the face 12 of the 2D area West to choose from.
+  Cells and faces are numbered as in the file, from 0. With the keyboard, Tab goes to the table and the
+  left and right arrows show its other columns. **Zoom to it** puts the place in the middle of the map,
+  and **Copy** takes all digits. When preparing or HEC-RAS gives the plan other files, the panel is
+  empty again.
 - **Legend**: in a corner of the map, for the coloured layer on top. Every plan and run is drawn with
   the same colours, so that you can compare two of them. **Range…** changes the values.
 
@@ -155,8 +162,8 @@ can't be answered, the window says so; whether to stop it is up to you.
 - Engines before `describe` and `--progress` were added (2026-12-25) work, but show elapsed time only.
 - Cell faces and computation points are drawn once the map is close enough to tell them apart. The
   layer list says **zoom in to see** until then.
-- The street map downloads tiles from openstreetmap.org, which shows that server the area on screen.
-  **Street map** turns it off, and it stays off until you turn it on again.
+- The street map is off until you tick **Street map** under the layers. Its tiles come from
+  openstreetmap.org, which then sees the area on your screen. Your choice is kept.
 - Terrain modifications are not drawn: the terrain is shown as it was before them.
 - Event conditions and web maps are listed but not drawn. Of a plan's results, only the highest values
   are mapped.
