@@ -1879,12 +1879,12 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-fn list_that_shows(value: &str) -> By<'_> {
+pub(super) fn list_that_shows(value: &str) -> By<'_> {
     By::new().role(egui::accesskit::Role::ComboBox).value(value)
 }
 
 /// Opens a list and picks an item in it.
-fn pick(h: &mut Harness<'static, App>, list: &str, item: &str) {
+pub(super) fn pick(h: &mut Harness<'static, App>, list: &str, item: &str) {
     h.get(list_that_shows(list)).click();
     h.run_steps(3);
     h.get_all_by_label(item).last().unwrap().click();
@@ -2097,7 +2097,7 @@ fn a_plan_with_new_files_is_looked_at_again_before_it_runs() {
     *path = new;
     press(&mut h, "Run 1 plan");
     wait(&mut h, "answers", |a| !looking(a));
-    h.get_by_label("The engine cannot run these:");
+    h.get_by_label("No solver of the engine can run these:");
     assert!(!h.state().busy() && h.state().runs.is_empty());
 
     // Opening a project drops what was asked for in the one before.

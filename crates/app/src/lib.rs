@@ -371,6 +371,8 @@ pub struct App {
     /// Unqualified features the user has allowed, by plan number, until the project is reopened.
     allowed: HashMap<String, OptIn>,
     solver: Solver,
+    /// The one picked last where another can run a plan in its place.
+    instead: Solver,
     /// Whether HEC-RAS itself runs plans, in place of the engine.
     hec_ras: bool,
     /// Runs that wait for the engine to look at their plans.
@@ -501,6 +503,7 @@ impl App {
             early: early::EarlyLooks::default(),
             allowed: HashMap::new(),
             solver: Solver::default(),
+            instead: checks::OFFERED[0],
             hec_ras: false,
             before: None,
             version: None,
@@ -1826,6 +1829,8 @@ fn path_label(ui: &mut Ui, path: &Path) {
         .on_hover_text(path.display().to_string());
 }
 
+#[cfg(test)]
+mod before_tests;
 #[cfg(test)]
 mod early_tests;
 #[cfg(test)]

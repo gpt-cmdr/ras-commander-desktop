@@ -1,14 +1,12 @@
 //! The plan list beside the map, the details of the selected plan, and the runs that are going.
 
-use super::checks::old_files;
+use super::checks::{needs, old_files};
 use super::make::lacks_files;
 use super::results_panel::{MADE_AGAIN, OLD_RESULTS, run_name};
 use super::{App, Input, InputKind, Job, bad, button, good, path_label, primary, warn};
 use eframe::egui::{self, Atom, AtomExt as _, Color32, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
-use ras_gui_core::engine::{
-    self, Assessment, Progress, Record, Request, Running, Solver, Status, Version,
-};
+use ras_gui_core::engine::{self, Progress, Record, Request, Running, Solver, Status, Version};
 use ras_gui_core::native::Task;
 use ras_gui_core::project::{Age, PlanRow};
 use ras_gui_core::refusals;
@@ -508,15 +506,14 @@ impl App {
             let what = "It runs only with your permission.";
             return Can::No("Needs permission".into(), format!("{what} {why}"));
         }
-        let runs = |(s, a): &(Solver, &Result<Assessment, String>)| {
-            a.as_ref().is_ok_and(|a| a.supported) && self.unfit(*s, [p]).is_none()
-        };
-        match self
-            .answers(&key)
-            .and_then(|all| all.into_iter().find(runs))
-        {
-            Some((other, _)) => Can::No(not_with(), format!("{} can run it. {why}", other.flag())),
-            None => Can::No("Can't run".into(), why),
+        match self.others(p).first() {
+            Some((other, a)) => {
+                let with = needs(a).map_or("", |_| " with your permission");
+                let hint = format!("{} can run it{with}. {why}", other.flag());
+                Can::No(not_with(), hint)
+            }
+            None if self.all_said(&key) => Can::No("Can't run".into(), why),
+            None => Can::No(not_with(), why),
         }
     }
 

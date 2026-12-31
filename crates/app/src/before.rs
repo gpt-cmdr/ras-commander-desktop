@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 use super::Job;
-use super::checks::{STOPPED, old_files, refusal_list};
+use super::checks::{OFFERED, STOPPED, helps, needs, old_files, refusal_list, solver_list};
 use super::{App, Key, Look, bad, primary, warn};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Assessment, OptIn, Request, Solver};
@@ -14,8 +14,8 @@ use ras_gui_core::turns;
 #[derive(Clone)]
 pub(super) struct Answer {
     run: Result<Assessment, String>,
-    /// The engine's default solver, when it can run a plan that the chosen one cannot.
-    instead: Option<Solver>,
+    /// What it says of its other solvers, when the chosen one does not simply run the plan.
+    others: Vec<(Solver, Result<Assessment, String>)>,
 }
 
 struct Row {
@@ -35,10 +35,10 @@ impl Row {
         self.answer.as_ref()
     }
 
-    /// The permission it needs, when that is all it needs.
+    /// The permission it needs, when there is no other way to run it.
     fn need(&self) -> Option<&OptIn> {
-        let a = self.done()?.run.as_ref().ok()?;
-        a.opt_in.as_ref().filter(|_| !a.supported)
+        let answer = self.done().filter(|_| !self.others())?;
+        needs(answer.run.as_ref().ok()?)
     }
 
     fn supported(&self) -> bool {
@@ -46,8 +46,22 @@ impl Row {
             .is_some_and(|a| a.run.as_ref().is_ok_and(|a| a.supported))
     }
 
-    fn instead(&self) -> Option<Solver> {
-        self.done()?.instead
+    /// Whether another solver can run it.
+    fn others(&self) -> bool {
+        self.done()
+            .is_some_and(|a| a.others.iter().any(|(_, other)| helps(&a.run, other)))
+    }
+
+    /// What the engine says of it with a solver that can run it in place of the chosen one. That one is
+    /// among them when a permission is all it needs.
+    fn with(&self, solver: Solver) -> Option<&Assessment> {
+        let answer = self.done().filter(|_| self.others())?;
+        if solver == self.solver {
+            let run = answer.run.as_ref().ok();
+            return run.filter(|a| needs(a).is_some());
+        }
+        let (_, other) = answer.others.iter().find(|(s, _)| *s == solver)?;
+        other.as_ref().ok().filter(|_| helps(&answer.run, other))
     }
 }
 
@@ -80,7 +94,10 @@ impl App {
                     key: key.clone(),
                     companions: companions(p),
                     look: None,
-                    answer: known.map(|run| Answer { run, instead: None }),
+                    answer: known.map(|run| Answer {
+                        run,
+                        others: Vec::new(),
+                    }),
                 });
             }
         }
@@ -124,22 +141,27 @@ impl App {
             return;
         }
         let mut going = 0;
+        // Several solvers were asked for to compare them. None stands in for another then.
+        let several = several(&before.rows);
         for row in before.rows.iter_mut().filter(|r| r.answer.is_none()) {
             if row.look.is_none() && going < turns::LOOKS.at_once {
-                row.look = self.look_before(row.solver, &row.key, ctx);
+                row.look = self.look_before(row.solver, !several, &row.key, ctx);
             }
             let Some(look) = &mut row.look else { continue };
             look.job.poll_or(|| Answer {
                 run: Err(STOPPED.into()),
-                instead: None,
+                others: Vec::new(),
             });
             let Some(answer) = look.job.ready().cloned() else {
                 going += 1;
                 continue;
             };
             // The list says it from now on, whatever becomes of the run.
-            let look = Look::done(answer.run.clone(), look.asked);
-            self.keep(row.key.clone(), row.solver, look);
+            let asked = look.asked;
+            let all = answer.others.iter().cloned();
+            for (solver, run) in all.chain([(row.solver, answer.run.clone())]) {
+                self.keep(row.key.clone(), solver, Look::done(run, asked));
+            }
             row.answer = Some(answer);
         }
         if before.rows.iter().any(|r| r.done().is_none()) {
@@ -147,24 +169,33 @@ impl App {
         } else if before.rows.iter().all(Row::supported) {
             self.start_asked(before.rows, [false; 3], ctx);
         } else {
-            let runs = |r: &Row| r.supported() || r.need().is_some() || r.instead().is_some();
+            let runs = |r: &Row| r.supported() || r.need().is_some() || r.others();
             // Offered as the one thing left to do. Next to other runs it is easily overlooked.
             let only_hec_ras = !before.rows.iter().any(runs);
             before.choice = Some([true, true, only_hec_ras]);
+            self.instead = OFFERED[0];
             self.before = Some(before);
         }
     }
 
-    fn look_before(&self, solver: Solver, key: &Key, ctx: &egui::Context) -> Option<Look<Answer>> {
-        let default = self.description()?.default_solver();
-        let default = default.filter(|d| *d != solver);
+    /// Has the engine look at a plan with a solver, and `or_others` with the others if that one does
+    /// not simply run it.
+    fn look_before(
+        &self,
+        solver: Solver,
+        or_others: bool,
+        key: &Key,
+        ctx: &egui::Context,
+    ) -> Option<Look<Answer>> {
+        let mut fit = self.fitting(key);
+        fit.retain(|s| or_others && *s != solver);
         self.look(key, true, ctx, move |ask| {
             let run = ask(solver);
-            let stuck = !run
-                .as_ref()
-                .is_ok_and(|a| a.supported || a.opt_in.is_some());
-            let instead = default.filter(|d| stuck && ask(*d).is_ok_and(|a| a.supported));
-            Answer { run, instead }
+            if run.as_ref().is_ok_and(|a| a.supported) {
+                fit.clear();
+            }
+            let others = fit.into_iter().map(|s| (s, ask(s))).collect();
+            Answer { run, others }
         })
     }
 
@@ -211,11 +242,15 @@ impl App {
                 }
                 key.allowed.add(need);
                 self.allowed.insert(row.plan.clone(), key.allowed.clone());
-            } else if let Some(instead) = row.instead() {
-                if !other {
+            } else if row.others() {
+                let Some(a) = row.with(self.instead).filter(|_| other) else {
                     continue;
+                };
+                solver = self.instead;
+                if let Some(need) = needs(a) {
+                    key.allowed.add(need);
+                    self.allowed.insert(row.plan.clone(), key.allowed.clone());
                 }
-                solver = instead;
             } else if !row.supported() {
                 if hec_ras && !natives.contains(&i) {
                     natives.push(i);
@@ -278,13 +313,16 @@ impl App {
         };
         let (mut run, mut cancel) = (false, false);
         let rows = &before.rows;
-        let several = rows.iter().any(|r| r.solver != rows[0].solver);
+        let several = several(rows);
         let group = |test: &dyn Fn(&Row) -> bool| rows.iter().filter(|r| test(r)).collect();
         let ready: Vec<&Row> = group(&Row::supported);
         let need: Vec<&Row> = group(&|r| r.need().is_some());
-        let instead: Vec<&Row> = group(&|r| r.instead().is_some());
-        let never: Vec<&Row> =
-            group(&|r| !r.supported() && r.need().is_none() && r.instead().is_none());
+        let others: Vec<&Row> = group(&Row::others);
+        let never: Vec<&Row> = group(&|r| !r.supported() && r.need().is_none() && !r.others());
+        let can = |solver| others.iter().filter(move |r| r.with(solver).is_some());
+        let offered = OFFERED.into_iter().filter(|s| can(*s).count() > 0);
+        let offered: Vec<Solver> = offered.collect();
+        let instead = &mut self.instead;
         // The plans, not the runs: HEC-RAS computes a plan once.
         let mut natives: Vec<&str> = never.iter().map(|r| r.plan.as_str()).collect();
         natives.dedup();
@@ -304,36 +342,64 @@ impl App {
                     }
                     if !need.is_empty() {
                         ui.add_space(6.0);
-                        ui.colored_label(
-                            warn(ui),
-                            "These use something whose results are not shown to match HEC-RAS. Compare \
-                             them with HEC-RAS before you rely on them:",
-                        );
+                        ui.colored_label(warn(ui), format!("These use {UNMATCHED}"));
                         for r in &need {
                             reasons(ui, r, several);
                         }
                         ui.checkbox(&mut choice[0], "Run them anyway");
                     }
-                    if let Some(solver) = instead.first().and_then(|r| r.instead()) {
+                    if !others.is_empty() {
                         ui.add_space(6.0);
-                        let with = rows[0].solver.flag();
-                        ui.colored_label(
-                            bad(ui),
-                            if several {
-                                "The chosen solver cannot run these:".into()
-                            } else {
-                                format!("{with} cannot run these:")
-                            },
-                        );
-                        for r in &instead {
-                            reasons(ui, r, several);
+                        let chosen = rows[0].solver;
+                        // It is among those offered where a permission is all it needs.
+                        let or = if offered.contains(&chosen) {
+                            ", or only with your permission"
+                        } else {
+                            ""
+                        };
+                        let text = format!("{} cannot run these{or}:", chosen.flag());
+                        ui.colored_label(bad(ui), text);
+                        for r in &others {
+                            reasons(ui, r, false);
                         }
-                        let text = format!("Run them with {} instead", solver.flag());
-                        ui.checkbox(&mut choice[1], text);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut choice[1], "Run them with another solver:");
+                            solver_list(ui, "in the question", instead, &offered, |s| {
+                                let (n, all) = (can(s).count(), others.len());
+                                match n < all {
+                                    true => format!("{}, {n} of {all} plans", s.flag()),
+                                    false => s.flag().into(),
+                                }
+                            });
+                        });
+                        for r in others.iter().filter(|r| r.with(*instead).is_none()) {
+                            ui.label(format!("{} cannot run {}.", instead.flag(), r.plan));
+                        }
+                        let need = can(*instead).filter_map(|r| {
+                            let a = r.with(*instead)?;
+                            needs(a).map(|_| (r, a))
+                        });
+                        let need: Vec<_> = need.collect();
+                        if !need.is_empty() {
+                            let with = instead.flag();
+                            let text = format!("With {with}, these use {UNMATCHED}");
+                            ui.colored_label(warn(ui), text);
+                        }
+                        for (r, a) in need {
+                            ui.strong(format!("{}  {}", r.plan, r.title));
+                            ui.indent((&r.plan, "instead"), |ui| refusal_list(ui, a));
+                        }
                     }
                     if !never.is_empty() {
                         ui.add_space(6.0);
-                        ui.colored_label(bad(ui), "The engine cannot run these:");
+                        ui.colored_label(
+                            bad(ui),
+                            if several {
+                                "The engine cannot run these:"
+                            } else {
+                                "No solver of the engine can run these:"
+                            },
+                        );
                         for r in &never {
                             reasons(ui, r, several);
                         }
@@ -342,7 +408,9 @@ impl App {
                         ui.add_enabled_ui(on, |ui| {
                             let why = hec_ras.clone().flatten();
                             ui.checkbox(&mut choice[2], "Run them in HEC-RAS instead")
-                                .on_disabled_hover_text(why.unwrap_or("Looking for HEC-RAS".into()));
+                                .on_disabled_hover_text(
+                                    why.unwrap_or("Looking for HEC-RAS".into()),
+                                );
                         });
                     }
                 });
@@ -350,7 +418,7 @@ impl App {
             let chosen = |on: bool, n: usize| if on { n } else { 0 };
             let n = ready.len()
                 + chosen(choice[0], need.len())
-                + chosen(choice[1], instead.len())
+                + chosen(choice[1], can(*instead).count())
                 + chosen(choice[2] && on, natives.len());
             ui.horizontal(|ui| {
                 let text = match n {
@@ -374,6 +442,15 @@ impl App {
             self.before = None;
         }
     }
+}
+
+/// Why a permission is needed, before the list of what needs it.
+const UNMATCHED: &str = "something whose results are not shown to match HEC-RAS. Compare them with \
+                         HEC-RAS before you rely on them:";
+
+/// Whether these runs are not all of one solver.
+fn several(rows: &[Row]) -> bool {
+    rows.iter().any(|r| r.solver != rows[0].solver)
 }
 
 /// The other files the engine reads with a plan's own.

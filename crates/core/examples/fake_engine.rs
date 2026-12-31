@@ -1,7 +1,8 @@
 //! A stand-in for `fast-unsteady` that the tests run. The last line of the input file picks what it does.
 //! For a plan that is not prepared, a line of its text file does: `Fake=never runs` or `Fake=not as 6.6`.
 //! A copy named `old…` behaves like an engine from before `describe`. One named `noting…` writes down
-//! each look it takes at a plan, in `looks.txt` beside it, also at one that is not prepared.
+//! each look it takes at a plan, in `looks.txt` beside it, also at one that is not prepared. One named
+//! `gpu…` finds a graphics card.
 
 use std::io::Write as _;
 
@@ -156,12 +157,25 @@ fn main() {
             eprintln!("unknown command");
             std::process::exit(2);
         }
-        println!("{DESCRIBE}");
+        let card = name.starts_with("gpu");
+        let loads = format!(r#""loads":{card}"#);
+        println!("{}", DESCRIBE.replace(r#""loads":false"#, &loads));
         return;
     }
     let input = std::fs::read(&args[1]).unwrap_or_default();
     let input = String::from_utf8_lossy(&input);
     let mode = input.lines().last().unwrap_or_default().trim();
+    let solver = args.iter().position(|a| a == "--solver");
+    let solver = solver.map_or("", |i| args[i + 1].as_str());
+    // What only some of the solvers run.
+    let mode = match (mode, solver.starts_with("gpu")) {
+        ("not on the gpu" | "not on the gpu, breach", true) => "refuse",
+        ("breach on the gpu", true) | ("not on the gpu, breach", false) => "breach",
+        ("not on the gpu" | "breach on the gpu", false) => "ok",
+        ("only amg", _) if solver == "amg" => "ok",
+        ("only amg", _) => "refuse",
+        _ => mode,
+    };
     let note = |what: &str| {
         if name.starts_with("noting") {
             let input = std::path::Path::new(&args[1]).file_name().unwrap();

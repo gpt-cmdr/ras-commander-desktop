@@ -43,6 +43,8 @@ HEC-RAS computes again keeps its earlier results, so check the time of the resul
 
 Choosing a solver: `mkl` and `faer` run 1D and 2D plans. `amg`, `gpu-amg` and `gpu-amg-vram` are
 experimental and run 2D diffusion-wave plans; the last two need an NVIDIA GPU and the CUDA plugin.
+When the solver the person wants cannot run a plan, say why and suggest another from the list whose
+`can_run` is true, `faer` first. Suggest HEC-RAS when none of them can.
 
 `follow_hec_ras_exactly` decides about 2D time steps that do not converge. Pass true when the run is to be
 compared with HEC-RAS: such steps are kept, as HEC-RAS keeps them. Pass false for the engine's own answer:

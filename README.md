@@ -35,8 +35,9 @@ HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you
   What blocks it is said as something in the model; the engine's own words are under **Details**.
   Before plans run, the engine looks at each of them. When one needs a permission, for a feature that is
   not shown to match HEC-RAS, or cannot be run with the chosen solver, a question lists it with the
-  reason and what can be done: run it anyway, use another solver, or use HEC-RAS. Runs with a permission
-  are marked for testing only. Choosing `gpu-amg-vram` is the permission that solver itself needs.
+  reason and what can be done: run it anyway, or pick another solver from a list of those that can run
+  it, `faer` first. HEC-RAS is offered for what no solver can run. Runs with a permission are marked for
+  testing only. Choosing `gpu-amg-vram` is the permission that solver itself needs.
 - **HEC-RAS version**: the list beside the solver picks the version to solve as, 6.6 or 7.0.2, whatever
   version wrote the plan. Until one is picked, each plan is solved as its own version or the nearest to
   it. Plans with cross sections and 2D areas, and finite-volume 1D plans, are solved as 7.0.2 only.

@@ -9,6 +9,52 @@ use ras_gui_core::refusals;
 use ras_gui_core::turns;
 use std::sync::{Arc, OnceLock, Weak};
 
+/// The solvers in the order in which they are offered in place of another: faer is quick with most
+/// plans and runs on every computer.
+pub(super) const OFFERED: [Solver; 5] = [
+    Solver::Faer,
+    Solver::Mkl,
+    Solver::Amg,
+    Solver::GpuAmg,
+    Solver::GpuAmgVram,
+];
+
+/// The permission with which a solver would run a plan that it refuses.
+pub(super) fn needs(a: &Assessment) -> Option<&OptIn> {
+    a.opt_in.as_ref().filter(|_| !a.supported)
+}
+
+/// Whether to offer a solver for a plan, by what the engine says of it and of the chosen one. Where a
+/// permission is all that the chosen one needs, another that needs one is no help.
+pub(super) fn helps(
+    chosen: &Result<Assessment, String>,
+    other: &Result<Assessment, String>,
+) -> bool {
+    let need = |a: &Result<Assessment, String>| a.as_ref().is_ok_and(|a| needs(a).is_some());
+    other.as_ref().is_ok_and(|a| a.supported) || need(other) && !need(chosen)
+}
+
+/// The list to pick another solver from. What was picked before stays if it is `offered`.
+pub(super) fn solver_list(
+    ui: &mut Ui,
+    id: &str,
+    pick: &mut Solver,
+    offered: &[Solver],
+    text: impl Fn(Solver) -> String,
+) {
+    if !offered.contains(pick) {
+        *pick = offered[0];
+    }
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(text(*pick))
+        .show_ui(ui, |ui| {
+            for s in offered {
+                ui.selectable_value(pick, *s, text(*s))
+                    .on_hover_text(s.label());
+            }
+        });
+}
+
 impl App {
     pub(super) fn description(&self) -> Option<&Description> {
         self.about.as_ref()?.ready()?.as_ref().ok()
@@ -93,11 +139,7 @@ impl App {
         if self.checks.contains_key(&key) {
             return;
         }
-        let plan = self.plan_of(&key);
-        let fit = Solver::ALL
-            .into_iter()
-            .filter(|s| self.unfit(*s, plan).is_none());
-        let fit: Vec<Solver> = fit.collect();
+        let fit = self.fitting(&key);
         // Without the description there is no job yet, and `poll` comes back here when it is in.
         let look = self.look(&key, false, ctx, move |ask| {
             std::thread::scope(|scope| {
@@ -113,6 +155,36 @@ impl App {
         if let Some(look) = look {
             self.checks.insert(key, look);
         }
+    }
+
+    /// The solvers that the engine is asked about for a plan, in the order in which they are offered.
+    pub(super) fn fitting(&self, key: &Key) -> Vec<Solver> {
+        let plan = self.plan_of(key);
+        let fit = OFFERED.into_iter();
+        fit.filter(|s| self.unfit(*s, plan).is_none()).collect()
+    }
+
+    /// The other solvers that help with a plan which the chosen one does not simply run.
+    pub(super) fn others(&self, plan: &PlanRow) -> Vec<(Solver, &Assessment)> {
+        let Some(key) = self.key_of(plan) else {
+            return Vec::new();
+        };
+        let Some(chosen) = self.answer(&key, self.solver) else {
+            return Vec::new();
+        };
+        let fit = self.fitting(&key).into_iter();
+        fit.filter(|s| *s != self.solver)
+            .filter_map(|s| {
+                let other = self.answer(&key, s).filter(|a| helps(chosen, a))?;
+                Some((s, other.as_ref().ok()?))
+            })
+            .collect()
+    }
+
+    /// Whether the engine has said of every solver whether it can run a plan.
+    pub(super) fn all_said(&self, key: &Key) -> bool {
+        let mut fit = self.fitting(key).into_iter();
+        fit.all(|s| self.answer(key, s).is_some())
     }
 
     /// Takes in what the engine said of the selected plan and the one an agent asks to run. A look at
@@ -513,6 +585,8 @@ impl App {
                 }
                 if stuck(a) {
                     self.other_ways(ui, old.is_none(), ctx);
+                } else if !a.supported {
+                    self.other_solver(ui, false);
                 }
                 for f in &a.not_compared {
                     let what = refusals::in_words(std::slice::from_ref(&f.key));
@@ -550,23 +624,17 @@ impl App {
     /// Offers what can run the selected plan when the chosen solver cannot. `look` is whether it also
     /// offers to look for HEC-RAS again, which the offer to prepare the plan does too.
     pub(super) fn other_ways(&mut self, ui: &mut Ui, look: bool, ctx: &egui::Context) {
-        let able = self.able().first().copied();
         let leads = self.plan().is_some_and(|p| self.lead(p) == Lead::Another);
+        if self.other_solver(ui, leads) {
+            return;
+        }
         let hec_ras = self.tools(ctx).map(|t| t.problem(Task::Compute));
-        ui.horizontal_wrapped(|ui| match (able, hec_ras) {
-            (Some(solver), _) => {
-                ui.label(format!("{} can run it.", solver.flag()));
-                let use_it = button(&format!("Use {}", solver.flag()), leads);
-                if ui.add(use_it).clicked() {
-                    self.solver = solver;
-                    self.hec_ras = false;
-                }
-            }
-            (None, Some(None)) if !self.hec_ras => {
+        ui.horizontal_wrapped(|ui| match hec_ras {
+            Some(None) if !self.hec_ras => {
                 ui.label("HEC-RAS can run it.");
                 self.hec_ras = ui.add(button("Use HEC-RAS", leads)).clicked();
             }
-            (None, Some(Some(why))) => {
+            Some(Some(why)) => {
                 ui.label(format!("Only HEC-RAS can run it. {why}."));
                 if look && ui.button("Look for HEC-RAS again").clicked() {
                     self.make.look_again();
@@ -574,6 +642,34 @@ impl App {
             }
             _ => {}
         });
+    }
+
+    /// Offers the engine's other solvers for the selected plan. Whether there is one.
+    fn other_solver(&mut self, ui: &mut Ui, leads: bool) -> bool {
+        // A choice belongs to the open project, which is about to be replaced.
+        let plan = self.plan().filter(|_| self.opening.is_none());
+        let others = plan.map(|p| self.others(p)).unwrap_or_default();
+        if others.is_empty() {
+            return false;
+        }
+        let (offered, need): (Vec<Solver>, Vec<bool>) =
+            others.iter().map(|(s, a)| (*s, needs(a).is_some())).unzip();
+        ui.horizontal_wrapped(|ui| {
+            let pick = &mut self.instead;
+            let at = offered.iter().position(|s| s == pick).unwrap_or(0);
+            ui.label(if need[at] {
+                "Another solver can run it with your permission:"
+            } else {
+                "Another solver can run it:"
+            });
+            solver_list(ui, "on the page", pick, &offered, |s| s.flag().into());
+            let use_it = button(&format!("Use {}", pick.flag()), leads);
+            if ui.add(use_it).clicked() {
+                self.solver = *pick;
+                self.hec_ras = false;
+            }
+        });
+        true
     }
 }
 
