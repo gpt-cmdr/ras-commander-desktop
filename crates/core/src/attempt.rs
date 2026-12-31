@@ -142,13 +142,16 @@ pub(crate) fn reason(e: std::io::Error) -> String {
 
 /// Writes a file under another name first, so that there is never half of it.
 pub(crate) fn replace(path: &Path, data: &impl Serialize) -> std::io::Result<()> {
+    replace_bytes(path, &serde_json::to_vec_pretty(data)?)
+}
+
+pub(crate) fn replace_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let part = path.with_extension(format!(
         "{:032x}.part",
         random().map_err(|e| std::io::Error::other(e.to_string()))?
     ));
-    let bytes = serde_json::to_vec_pretty(data)?;
     let mut file = fs::File::create_new(&part)?;
-    let result = file.write_all(&bytes).and_then(|()| file.sync_all());
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     result
         .and_then(|_| fs::rename(&part, path))

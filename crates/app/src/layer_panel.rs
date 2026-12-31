@@ -316,10 +316,6 @@ impl App {
             });
             if row.inner.inner.changed() {
                 result = self.map.set_streets(streets);
-                if result.is_ok() {
-                    self.settings.street_map = streets;
-                    self.save_settings(ui.ctx());
-                }
             }
         }
         if let Err(e) = result {

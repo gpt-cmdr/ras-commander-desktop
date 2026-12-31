@@ -21,8 +21,6 @@ pub struct Settings {
     /// The Python with RAS Commander the user chose; otherwise it is searched for.
     pub python: Option<PathBuf>,
     pub last_project: Option<PathBuf>,
-    /// The user has turned the street map on, whose tiles are downloaded for the area on screen.
-    pub street_map: bool,
     /// Whether the window has dark colours.
     pub dark: bool,
     /// What is open below the map, by its name in the window.
@@ -371,8 +369,6 @@ mod tests {
         let mut s = load_from(Some(base.clone()));
         assert_eq!(s.engine, Some("old.exe".into()));
         assert_eq!(s.last_project, Some("a.prj".into()));
-        // On from the start then, unless turned off. Now it is only on once it was turned on.
-        assert!(!s.street_map);
         s.engine = Some("new.exe".into());
         s.save().unwrap();
         let new = base.join("ras-commander-desktop").join("settings.json");
@@ -381,31 +377,6 @@ mod tests {
         // The earlier program still works beside this one.
         let old = base.join("ras-commander-fast-gui").join("settings.json");
         assert_eq!(std::fs::read_to_string(old).unwrap(), OLD);
-        std::fs::remove_dir_all(base).unwrap();
-    }
-
-    /// Its tiles tell another server where the model is.
-    #[test]
-    fn the_street_map_stays_off_unless_it_was_turned_on_and_saved() {
-        for text in [
-            "{}",
-            r#"{"no_street_map":false}"#,
-            r#"{"no_street_map":true}"#,
-            r#"{"street_map":true,"engine":5}"#,
-            r#"{"street_map":true,"#,
-        ] {
-            for program in ["ras-commander-desktop", "ras-commander-fast-gui"] {
-                let base = folder("streets", &[(program, text)]);
-                assert!(!load_from(Some(base)).street_map, "{program} {text}");
-            }
-        }
-        let base = folder("streets", &[("ras-commander-desktop", "{}")]);
-        for on in [true, false] {
-            let mut s = load_from(Some(base.clone()));
-            s.street_map = on;
-            s.save().unwrap();
-            assert_eq!(load_from(Some(base.clone())).street_map, on);
-        }
         std::fs::remove_dir_all(base).unwrap();
     }
 
@@ -564,14 +535,13 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
-    /// An older window saved everything it knew, and with it turned the street map on again.
+    /// An older window saved everything it knew, and with it took back what another one had chosen.
     #[test]
     fn a_window_saves_only_what_was_chosen_in_it() {
         for order in [[0, 1], [1, 0]] {
-            let text = r#"{"street_map":true,"engine":"a.exe","later":1}"#;
+            let text = r#"{"engine":"a.exe","later":1}"#;
             let base = folder("chosen", &[("ras-commander-desktop", text)]);
             let mut windows = [(); 2].map(|()| load_from(Some(base.clone())));
-            windows[0].street_map = false;
             windows[0].dark = true;
             windows[1].drawer = Some("Runs".into());
             windows[1].drawer_height = Some(310.625);
@@ -584,7 +554,7 @@ mod tests {
             windows[0].python = Some("p.exe".into());
             windows[0].save().unwrap();
             let now = load_from(Some(base.clone()));
-            assert!(!now.street_map && now.dark, "{order:?}: {now:?}");
+            assert!(now.dark, "{order:?}: {now:?}");
             assert_eq!(now.drawer.as_deref(), Some("Results"), "{order:?}");
             assert_eq!(now.drawer_height, Some(310.625), "{order:?}");
             assert_eq!(now.python, Some("p.exe".into()), "{order:?}");

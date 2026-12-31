@@ -1,0 +1,252 @@
+{
+  "schema": 1,
+  "pull_request": 87,
+  "reviewed_commit": "9040ddac9a0fe32cb8b3258ead403fba5156d588",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the core and window tests of each round, and its own cases in a separate checkout",
+        "changes of the project, plan, geometry and flow file after the question, on the three ways to a run: nothing starts and nothing is kept",
+        "the new tests on the code from before each repair: they fail there",
+        "the question with one solver, with none, with 99 plans and in the smallest window, as pictures",
+        "steady, quasi-unsteady and flowless plans, four kinds of line ends, a byte order mark and names in another case: all run"
+      ],
+      "tried_to_break": [
+        "a file exchanged for one of the same size and date while the question was open or while the copy was made",
+        "safeguards taken out one at a time in every round: a test fails each time, or got one",
+        "the solver, the count and the HEC-RAS version changed behind an open question",
+        "a flow file named u1 or u100, and a file line inside a description: a change went unnoticed or the wrong file was used at first, not now"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A permission for Pure Rust also held for the graphics card, where the known difference is larger.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A model that was changed while the question was open ran without being asked about again.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "Reading the project again started plans while a person was still deciding.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The open plan could change the solver and the number of runs of the question.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A plan could run with another HEC-RAS version than the one shown.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A check that failed or was not finished looked like a refusal.",
+      "at": "crates/app/src/checks.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Plans with 1D and plans with 2D ticked together got no other solver offered.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A permission could be given below the visible part of the question.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The guide for agents left out solvers that need a permission.",
+      "at": "skills/ras-commander-desktop/SKILL.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "No test had an engine whose own first choice is Intel MKL.",
+      "at": "crates/core/examples/fake_engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "Another geometry chosen in the plan while the question was open still ran.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "\"Preprocess as 7.0.2\" could be done by another installed version.",
+      "at": "crates/app/src/make.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Pure Rust stood first in the list but was not always picked.",
+      "at": "crates/app/src/checks.rs",
+      "outcome": "withdrawn",
+      "why": "When several solvers need the same permission, the one a person had chosen stays. That was decided so."
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "An engine that knows only one set of rules lost the chosen one.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Two hints beside the solvers promised more than was measured.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Different permissions could stand under every plan.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A change that was taken back during the copy could become the model that ran.",
+      "at": "crates/core/src/native/texts.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Another solver counts as better when its measured difference is only written differently.",
+      "at": "crates/app/src/checks.rs",
+      "outcome": "later",
+      "why": "The engine has not been seen to do that, and the person still decides.",
+      "issue": 109
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The table that compares solvers prints an internal name.",
+      "at": "crates/core/tests/validate/solvers.rs",
+      "outcome": "later",
+      "why": "The table is not in the window yet.",
+      "issue": 109
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "The plan was read twice, and a change between the two readings went unnoticed.",
+      "at": "crates/core/src/native/texts.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A byte order mark hid the flow file named in the first line.",
+      "at": "crates/core/src/native/outside.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A flow file named with another number of digits was never compared.",
+      "at": "crates/core/src/native/outside.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A file line inside a description could choose the wrong file to keep.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A delayed snapshot could count a repeated run twice.",
+      "at": "crates/app/src/snapshots.rs",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    "README.md",
+    "changelog.d/87.md",
+    "crates/app/src/about.rs",
+    "crates/app/src/agent.rs",
+    "crates/app/src/before.rs",
+    "crates/app/src/before_tests.rs",
+    "crates/app/src/checks.rs",
+    "crates/app/src/early.rs",
+    "crates/app/src/early_tests.rs",
+    "crates/app/src/frame.rs",
+    "crates/app/src/frame_tests.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/look.rs",
+    "crates/app/src/looks_tests.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/app/src/small_window_tests.rs",
+    "crates/app/src/snapshot_tests.rs",
+    "crates/app/src/snapshot_worker_tests.rs",
+    "crates/app/src/snapshots.rs",
+    "crates/app/src/tables_panel.rs",
+    "crates/app/src/tests.rs",
+    "crates/app/src/waits_tests.rs",
+    "crates/core/examples/compare_solvers.rs",
+    "crates/core/examples/fake_engine.rs",
+    "crates/core/examples/native.rs",
+    "crates/core/src/engine.rs",
+    "crates/core/src/engine/crash_tests.rs",
+    "crates/core/src/native.rs",
+    "crates/core/src/native/copy_tests.rs",
+    "crates/core/src/native/outside.rs",
+    "crates/core/src/native/texts.rs",
+    "crates/core/src/project.rs",
+    "crates/core/src/refusals.rs",
+    "crates/core/src/snapshots.rs",
+    "crates/core/src/snapshots/tests.rs",
+    "crates/core/src/stage.rs",
+    "crates/core/tests/engine.rs",
+    "crates/core/tests/validate/solvers.rs",
+    "skills/ras-commander-desktop/SKILL.md"
+  ],
+  "not_checked": "A run on a real graphics card. Which odd names of flow files HEC-RAS itself takes. Files other than the project, plan, geometry and flow file, such as terrain or DSS, are not compared with what the question was about."
+}

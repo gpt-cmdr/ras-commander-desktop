@@ -8,6 +8,7 @@ use egui_kittest::{Harness, kittest::Queryable};
 use ras_gui_core::layers::Layers;
 use ras_gui_core::mapper::{self, Mapper};
 use rustgis_engine::data::raster::{self, ColorHint, Crs, GeoTransform, geotiff};
+use rustgis_engine::render::rustgis_tiles::cache;
 use std::time::Instant;
 
 /// A folder of this test's own.
@@ -1600,14 +1601,16 @@ fn the_street_map_is_only_there_once_it_was_turned_on() {
     h.get_by_label("Street map").click();
     h.run_steps(3);
     assert_eq!(tiles(h.state()), 1);
-    // Remembered for the next project and the next start, until it is turned off.
-    let mut next = App::new(h.state().settings.clone());
-    next.map.show("".into(), made().unwrap()).unwrap();
-    assert_eq!(tiles(&next), 1);
+    // It stays for another project in this window, until it is turned off.
+    let app = h.state_mut();
+    app.map.forget(false).unwrap();
+    assert_eq!((tiles(app), app.map.placed), (0, false));
+    app.map.show("".into(), made().unwrap()).unwrap();
+    assert_eq!(tiles(app), 1);
+    h.run_steps(3);
     h.get_by_label("Street map").click();
     h.run_steps(3);
     assert_eq!(tiles(h.state()), 0);
-    assert!(!h.state().settings.street_map);
 }
 
 /// The person has to see where the tiles come from before ticking it.
@@ -1651,36 +1654,168 @@ fn the_street_map_says_where_it_comes_from_in_a_narrow_list_and_with_large_text(
 /// A picture for an agent takes seconds, and its tiles are asked for last.
 #[test]
 fn a_picture_asks_for_no_tiles_once_the_street_map_was_turned_off() {
-    use rustgis_engine::render::rustgis_tiles::cache;
-    /// The other tests get their tiles as before, also when this one fails.
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            cache::clear_fetcher();
-            cache::clear();
-        }
-    }
     let _window = one_window();
-    let _restore = Restore;
+    let asked = Asked::new();
     let dir = mapped("street map off");
     let mut map = Map::default();
     show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
     read_all(&mut map);
     map.set_streets(true).unwrap();
-    let (asked, asks) = std::sync::mpsc::channel();
-    cache::clear();
-    cache::set_fetcher(move |url, done| {
-        let _ = asked.send(url);
-        done(Err("no tiles in tests".into()));
-    });
     let (stays, off) = (map.picture().unwrap(), map.picture().unwrap());
-    let with = stays.draw().map(|_| asks.try_iter().count());
-    cache::clear();
+    let (with, tiles) = asked.during(|| stays.draw());
     map.set_streets(false).unwrap();
-    let without = off.draw().map(|_| asks.try_iter().count());
+    let (without, none) = asked.during(|| off.draw());
     std::fs::remove_dir_all(&dir).unwrap();
-    assert!(with.unwrap() > 0, "the test sees no tiles at all");
-    assert_eq!(without.unwrap(), 0);
+    assert!(with.is_ok() && without.is_ok());
+    assert!(tiles > 0, "the test sees no tiles at all");
+    assert_eq!(none, 0);
+}
+
+/// Counts what the tile server would be asked. The other tests get their tiles as before, also when
+/// this one fails.
+struct Asked(std::sync::mpsc::Receiver<String>);
+
+impl Asked {
+    fn new() -> Self {
+        let (asked, asks) = std::sync::mpsc::channel();
+        cache::set_fetcher(move |url, done| {
+            let _ = asked.send(url);
+            done(Err("no tiles in tests".into()));
+        });
+        Self(asks)
+    }
+
+    /// How many tiles are asked for meanwhile, when there are none from before.
+    fn during<T>(&self, does: impl FnOnce() -> T) -> (T, usize) {
+        cache::clear();
+        self.0.try_iter().count();
+        let done = does();
+        (done, self.0.try_iter().count())
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        cache::clear_fetcher();
+        cache::clear();
+    }
+}
+
+/// The program started with the choices kept in this folder, on a model with a real position.
+fn started(dir: &Path) -> Harness<'static, App> {
+    let mut app = App::new(settings::load_from(Some(dir.join("choices"))));
+    app.engine = None;
+    app.hold_maps = true;
+    // The box is in reach then.
+    app.plan_panel = false;
+    let project = Project {
+        path: dir.join("a.prj"),
+        title: "Streets".into(),
+        units: "US customary",
+        plans: vec![],
+        notes: vec![],
+        hec_ras_runs: vec![],
+    };
+    let ctx = egui::Context::default();
+    app.opened(&dir.join("a.prj"), Ok((project, vec![], None)), &ctx);
+    app.map_job = None;
+    let model = Some(results([1.0, 2.0, 3.0]));
+    let file = dir.join("a.p01.hdf");
+    let made = map::make(&file, model, Mapper::default(), wish("EPSG:2965", "ft"));
+    app.map.show(file, made.unwrap()).unwrap();
+    // Two windows are open at once here, and none of them is looked at.
+    let mut h = Harness::builder().with_size(SIZE).build_ui_state(
+        |ui, app: &mut App| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx, None);
+            app.ui(ui);
+        },
+        app,
+    );
+    wait(&mut h, "the map", |a| !a.map.busy());
+    settle(&mut h);
+    h
+}
+
+fn ticked(h: &Harness<'static, App>) -> bool {
+    use egui_kittest::kittest::NodeT as _;
+    let row = h.get_by_label("Street map");
+    row.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+/// In this window nobody has turned it on yet, and its tiles tell another server where the model is.
+#[test]
+fn no_start_asks_for_street_tiles_whatever_an_earlier_version_saved() {
+    let _window = one_window();
+    let asked = Asked::new();
+    let dir = folder("streets before");
+    for old in [
+        r#"{"street_map":true}"#,
+        r#"{"street_map":false}"#,
+        r#"{"no_street_map":true}"#,
+        r#"{"no_street_map":false}"#,
+        r#"{"street_map":true,"engine":5}"#,
+    ] {
+        for program in ["ras-commander-desktop", "ras-commander-fast-gui"] {
+            let choices = dir.join("choices");
+            let _ = std::fs::remove_dir_all(&choices);
+            std::fs::create_dir_all(choices.join(program)).unwrap();
+            std::fs::write(choices.join(program).join("settings.json"), old).unwrap();
+            let (h, tiles) = asked.during(|| started(&dir));
+            assert_eq!((tiles, ticked(&h)), (0, false), "{program}: {old}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_street_map_that_was_on_is_off_at_the_next_start() {
+    let _window = one_window();
+    let asked = Asked::new();
+    let dir = folder("streets again");
+    let saved = || {
+        let files = std::fs::read_dir(dir.join("choices/ras-commander-desktop")).unwrap();
+        let mut files: Vec<_> = files.map(|f| f.unwrap().path()).collect();
+        files.sort();
+        files
+            .into_iter()
+            .map(|f| (std::fs::read(&f).unwrap(), f))
+            .collect::<Vec<_>>()
+    };
+    drop(started(&dir));
+    let before = saved();
+    let mut h = started(&dir);
+    press(&mut h, "Street map");
+    let ((), tiles) = asked.during(|| settle(&mut h));
+    assert!(tiles > 0 && ticked(&h), "the test sees no tiles at all");
+    drop(h);
+    let (h, tiles) = asked.during(|| started(&dir));
+    assert_eq!((tiles, ticked(&h)), (0, false));
+    drop(h);
+    assert!(saved() == before, "something of it was saved");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_street_map_is_on_in_the_window_where_it_was_turned_on_and_in_no_other() {
+    let _window = one_window();
+    let asked = Asked::new();
+    let dir = folder("streets twice");
+    let (mut other, mut h) = (started(&dir), started(&dir));
+    press(&mut h, "Street map");
+    let ((), tiles) = asked.during(|| settle(&mut h));
+    assert!(tiles > 0 && ticked(&h), "the test sees no tiles at all");
+    let ((), tiles) = asked.during(|| settle(&mut other));
+    assert_eq!((tiles, ticked(&other)), (0, false));
+    let (next, tiles) = asked.during(|| started(&dir));
+    assert_eq!((tiles, ticked(&next)), (0, false));
+    // The other windows change nothing here, until it is turned off here.
+    let ((), tiles) = asked.during(|| settle(&mut h));
+    assert!(tiles > 0 && ticked(&h));
+    press(&mut h, "Street map");
+    let ((), tiles) = asked.during(|| settle(&mut h));
+    assert_eq!((tiles, ticked(&h)), (0, false));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Hundreds of layers, none of which is turned on, are neither read nor slow to list.

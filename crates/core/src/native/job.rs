@@ -8,11 +8,12 @@
 use super::extras::{Extras, patient};
 use super::runs::{NativeRun, now_ms, record};
 use super::{
-    DEEP, HecRas, NotKept, Order, SCRIPT, STOPPED, Said, Task, copy_project, declined, keep,
-    made_dir, new_name, of_another_release, outside, plan_number, quiet, with_messages,
+    ANSWER_BOX, DEEP, HecRas, NotKept, Order, SCRIPT, STOPPED, Said, Task, copy_project, declined,
+    keep, made_dir, new_name, of_another_release, outside, plan_number, quiet, with_messages,
 };
 use crate::attempt::{self, Control, EndState, Identity, inside, lock, way};
 use crate::engine::Status;
+use crate::validate::result_hash;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs::{self, File};
@@ -20,7 +21,7 @@ use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const MARK: &str = "RAS-GUI ";
@@ -54,7 +55,7 @@ pub struct Job {
     copies: Vec<PathBuf>,
     /// What was started last.
     process: Option<Process>,
-    extras: Extras,
+    pub(super) extras: Extras,
     /// The folder of this note, named by the number of the job.
     #[serde(skip)]
     place: PathBuf,
@@ -226,11 +227,15 @@ impl Job {
 
     /// Writes down how a plan ended, and when.
     fn end(&mut self, at: usize, status: Status, why: Option<&str>, ms: Option<u64>) {
-        let a = self.left.remove(at);
-        let (run, saved) = self.write(&a, |r| match why {
+        self.end_as(at, |r| match why {
             Some(attempt::SETTLED) => r.settled(),
             _ => r.end(status, why, ms),
         });
+    }
+
+    fn end_as(&mut self, at: usize, how: impl FnOnce(&mut NativeRun)) {
+        let a = self.left.remove(at);
+        let (run, saved) = self.write(&a, how);
         self.pause("written");
         if let Err(e) = saved
             && a.folder.is_dir()
@@ -255,18 +260,31 @@ impl Job {
             .ok_or("the project's folder has no parent")?;
         let stem = order.project.file_stem().unwrap_or_default();
         let stem = stem.to_string_lossy();
-        if order.task == Task::Prepare
-            && let Some(exe) = &order.precompute
-        {
+        let copied = |job: &mut Self| {
+            let copy = job.new_copy(beside, &format!(".hec-ras-copy-of-{stem}"), "")?;
+            let stopped = || control.stop.load(Ordering::Relaxed);
+            let written = copy_project(order, folder, &copy, &stopped, say)?;
+            // It has the texts that a person was asked about. What was copied after them can be newer.
+            order.unchanged()?;
+            job.extras = Extras::new(&copy, written);
+            job.pause("copied");
+            Ok::<_, String>(copy)
+        };
+        let rust = order.precompute.as_ref();
+        let rust = rust.filter(|_| order.task == Task::Prepare);
+        // It does not write into the project's folder, so it works there when nobody was asked.
+        let asked = rust.is_some() && !order.texts.is_empty();
+        let copy = asked.then(|| copied(self)).transpose()?;
+        if let Some(exe) = rust {
             for plan in &order.plans {
                 say(Said::Doing(RUST.into()));
                 let n = plan_number(plan);
-                // It does not write into the project's folder.
-                let out =
+                let made =
                     self.new_copy(beside, &format!(".pre-compute-of-{stem}"), &format!("-{n}"))?;
-                let out = out.join("files");
+                let out = made.join("files");
                 let mut c = quiet(exe);
-                c.arg("build").arg(plan).arg("--out").arg(&out);
+                c.arg("build").arg(self.read_by_rust(plan));
+                c.arg("--out").arg(&out);
                 let why = match self.launch(c, &out, Some(&n)) {
                     Err(e) => Some(format!("it did not start: {e}")),
                     Ok(child) => {
@@ -275,13 +293,11 @@ impl Job {
                         if matches!(end, EndState::Exited(_, true)) {
                             return self.over(end, false, say);
                         }
-                        // The person is asked again before HEC-RAS is tried.
-                        order.unchanged()?;
                         self.precomputed(&n, &end)
                     }
                 };
                 self.process = None;
-                self.copies.retain(|c| !cleared(c, PATIENT));
+                self.copies.retain(|c| *c != made || !cleared(c, PATIENT));
                 match (why, &order.hec_ras) {
                     (None, _) => say(Said::Ended(n, None)),
                     // HEC-RAS does it below.
@@ -300,13 +316,7 @@ impl Job {
             return Ok(());
         }
         let HecRas { release, python } = order.hec_ras.as_ref().map_err(Clone::clone)?;
-        let copy = self.new_copy(beside, &format!(".hec-ras-copy-of-{stem}"), "")?;
-        let stopped = || control.stop.load(Ordering::Relaxed);
-        let written = copy_project(order, folder, &copy, &stopped, say)?;
-        // A large project takes a while. From here on HEC-RAS sees only the copy.
-        order.unchanged()?;
-        self.extras = Extras::new(&copy, written);
-        self.pause("copied");
+        let copy = copy.map_or_else(|| copied(self), Ok)?;
 
         let run_py = self.place.join("run.py");
         fs::write(&run_py, SCRIPT).map_err(|e| format!("{}: {e}", run_py.display()))?;
@@ -436,7 +446,7 @@ impl Job {
                         .map(|w| w.join().unwrap_or(Err(()))),
                 };
                 for line in said.lines() {
-                    self.hear(&line, &mut said.now, say);
+                    self.hear(&line, &mut said.now, Some(&control.stop), say);
                 }
                 if let Some(end) = end {
                     return end.ok();
@@ -449,8 +459,15 @@ impl Job {
         })
     }
 
-    /// Takes in a line of the script. What was taken in by an earlier window is passed over.
-    fn hear(&mut self, line: &str, now: &mut String, say: &dyn Fn(Said)) {
+    /// Takes in a line of the script. What was taken in by an earlier window is passed over. `stop` when
+    /// this window looks after the script.
+    pub(super) fn hear(
+        &mut self,
+        line: &str,
+        now: &mut String,
+        stop: Option<&AtomicBool>,
+        say: &dyn Fn(Said),
+    ) {
         let said = line.strip_prefix(MARK);
         let Some(said) = said.and_then(|l| serde_json::from_str::<Value>(l).ok()) else {
             return;
@@ -479,7 +496,7 @@ impl Job {
         if let Some(what) = said["asks"].as_str() {
             say(Said::Stuck(
                 format!("{now}, but it shows a message that this program can't answer: {what}"),
-                "Answer it in its window, or stop it. Your project stays as it is.",
+                ANSWER_BOX,
             ));
         }
         if said["moving"] == true {
@@ -489,10 +506,11 @@ impl Job {
             self.pause("ended");
             self.between = true;
             if let Some(at) = self.at(&format!("p{n}")) {
-                self.take(at, &said, ms, say);
+                self.take(at, &said, ms, stop, say);
             }
             // The script waits for this with the next plan, which can write into the same files.
             if self.waits.is_none()
+                && !stop.is_some_and(|stop| stop.load(Ordering::Relaxed))
                 && let Err(e) = File::create(self.place.join(format!("{n}.taken")))
             {
                 let why = attempt::reason(e);
@@ -506,7 +524,14 @@ impl Job {
     }
 
     /// Keeps what HEC-RAS made for a plan.
-    fn take(&mut self, at: usize, said: &Value, ms: u64, say: &dyn Fn(Said)) {
+    fn take(
+        &mut self,
+        at: usize,
+        said: &Value,
+        ms: u64,
+        stop: Option<&AtomicBool>,
+        say: &dyn Fn(Said),
+    ) {
         let Attempt { plan, folder } = self.left[at].clone();
         let messages = said["messages"].as_array().into_iter().flatten();
         let messages = messages.filter_map(Value::as_str).map(str::to_owned);
@@ -534,13 +559,31 @@ impl Job {
             }
         };
         match &kept {
-            Ok(_) => self.end(at, Status::Written, None, Some(ms)),
+            Ok(_) => {
+                // It reads all of the results, so not while a project is opened.
+                let stop = stop.filter(|_| self.task == Task::Compute);
+                let results = folder
+                    .join(plan.file_name().unwrap_or_default())
+                    .with_added_extension("hdf");
+                let hash = stop.map(|stop| result_hash(&results, stop)).transpose();
+                self.end_as(at, |r| {
+                    r.end(Status::Written, None, Some(ms));
+                    (r.result_hash_issue, r.result_sha256) = (hash.err(), hash.ok().flatten());
+                });
+            }
             Err(why) => {
                 self.extras.skip();
                 self.end(at, Status::Failed, Some(why), Some(ms));
             }
         }
         say(Said::Ended(plan_number(&plan), kept.unwrap_or_else(Some)));
+    }
+
+    /// The plan that the Rust pre-compute program reads: the one in the copy, when there is one by then.
+    fn read_by_rust(&self, plan: &Path) -> PathBuf {
+        let copy = Some(&self.extras.copy).filter(|c| !c.as_os_str().is_empty());
+        let name = plan.file_name().unwrap_or_default();
+        copy.map_or_else(|| plan.to_owned(), |copy| copy.join(name))
     }
 
     /// Why the Rust pre-compute program doesn't take the plan, if it said so.
@@ -559,16 +602,17 @@ impl Job {
             return Some(why.unwrap_or_else(|| format!("exit code {code}")));
         }
         let a = &self.left[at];
+        let read = self.read_by_rust(&a.plan);
         // The copy that `out` is in can have become a link as well.
         if let Err(e) = inside(out.parent()?) {
             return Some(e.to_string());
         }
         let wanted = self.named.as_ref();
-        if let Some(why) = wanted.and_then(|w| of_another_release(out, &a.plan, w)) {
+        if let Some(why) = wanted.and_then(|w| of_another_release(out, &read, w)) {
             return Some(why);
         }
         if let Err(NotKept::Useless(why) | NotKept::NotYet(why)) =
-            keep(out, &a.plan, &a.folder, Task::Prepare, None)
+            keep(out, &read, &a.folder, Task::Prepare, None)
         {
             return Some(why);
         }
@@ -719,7 +763,7 @@ impl Job {
         match Words::new(&self.place) {
             Ok(mut said) => {
                 for line in said.lines() {
-                    self.hear(&line, &mut said.now, &|_| ());
+                    self.hear(&line, &mut said.now, None, &|_| ());
                 }
             }
             // It was never started.

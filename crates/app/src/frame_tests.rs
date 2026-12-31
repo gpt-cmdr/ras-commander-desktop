@@ -50,7 +50,6 @@ fn window(prj: &Path, settings: Settings, size: [f32; 2]) -> Harness<'static, Ap
     open(&mut app, prj);
     let mut h = sized(app, size, 1.0);
     let app = h.state_mut();
-    app.map.streets = false;
     let layers = Layers {
         layers: vec![line_layer("Cross sections", &[[0.0, 0.0], [100.0, 50.0]])],
         ..Layers::default()
@@ -446,7 +445,6 @@ fn what_is_open_and_how_high_is_kept_for_the_next_start() {
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }
 
-/// Tiles tell another server where the model is, so what was turned off has to stay off.
 #[test]
 fn a_change_of_the_drawer_takes_back_nothing_of_another_window() {
     let _window = one_window();
@@ -454,11 +452,10 @@ fn a_change_of_the_drawer_takes_back_nothing_of_another_window() {
     let base = prj.parent().unwrap().to_owned();
     let saved = || settings::load_from(Some(base.clone()));
     let mut other = saved();
-    other.street_map = true;
+    other.mkl_dir = Some("before".into());
     other.save().unwrap();
     let mut h = window(&prj, saved(), SIZE);
-    assert!(h.state().settings.street_map);
-    other.street_map = false;
+    other.mkl_dir = None;
     other.dark = true;
     other.save().unwrap();
 
@@ -469,7 +466,7 @@ fn a_change_of_the_drawer_takes_back_nothing_of_another_window() {
     assert!(height.is_some());
     wait(&mut h, "saving", |_| saved().drawer_height == height);
     let now = saved();
-    assert_eq!((now.street_map, now.dark), (false, true));
+    assert_eq!((now.mkl_dir, now.dark), (None, true));
     assert_eq!(now.drawer.as_deref(), Some("Results"));
 
     // Nor does the other one take back what was chosen here.
@@ -483,7 +480,7 @@ fn a_change_of_the_drawer_takes_back_nothing_of_another_window() {
         saved().drawer.as_deref() == Some("Runs")
     });
     let now = saved();
-    assert_eq!((now.street_map, now.dark), (false, true));
+    assert_eq!((now.mkl_dir, now.dark), (None, true));
     assert_eq!(now.python, Some("chosen-python.exe".into()));
     end(h, &prj);
 }
@@ -755,16 +752,13 @@ fn a_chosen_version_that_is_gone_is_not_replaced() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The street map turned off is the choice that must not get lost: tiles tell another server where the
-/// model is.
 #[test]
 fn a_choice_made_just_before_closing_is_saved_however_long_another_window_saves() {
     let _window = one_window();
     let prj = titled("closing", "Small");
     let base = prj.parent().unwrap().to_owned();
     let saved = || settings::load_from(Some(base.clone()));
-    let mut first = saved();
-    first.street_map = true;
+    let first = saved();
     first.save().unwrap();
     let mut h = window(&prj, saved(), SIZE);
     wait(&mut h, "saving", |_| saved().last_project.is_some());
@@ -776,14 +770,14 @@ fn a_choice_made_just_before_closing_is_saved_however_long_another_window_saves(
         drop(lock);
     });
     let ctx = h.ctx.clone();
-    h.state_mut().settings.street_map = false;
+    h.state_mut().settings.dark = true;
     h.state_mut().save_settings(&ctx);
     assert!(closes(&mut h));
     let commands = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
     let hidden = egui::ViewportCommand::Visible(false);
     assert!(commands.contains(&hidden), "it would stand still meanwhile");
     drop(h);
-    assert!(!saved().street_map, "it is on again at the next start");
+    assert!(saved().dark, "it is light again at the next start");
     other.join().unwrap();
     std::fs::remove_dir_all(base).unwrap();
 }
@@ -983,6 +977,63 @@ fn the_line_at_the_bottom_stops_hec_ras_too() {
     wait(&mut h, "stop", |a| !a.make.working());
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// It is said above the map, and with the run that it is of. The second size is what 1920 x 1080 leaves
+/// at 200 %.
+#[test]
+fn a_snapshot_that_cannot_be_saved_is_said_where_it_can_be_read() {
+    let _window = one_window();
+    for (size, pixels) in [([900.0, 560.0], 1.0), ([960.0, 480.0], 2.0)] {
+        let (mut app, dir) = with_hec_ras(&format!("snapshot notice {pixels}"));
+        app.hold_maps = true;
+        // Something else has the name of their folder.
+        let runs = app.project.as_ref().unwrap().runs_dir();
+        std::fs::create_dir_all(&runs).unwrap();
+        std::fs::write(runs.join("snapshots"), "").unwrap();
+        let mut h = sized(app, size, pixels);
+        let ctx = h.ctx.clone();
+        // The stand-in never ends with this plan.
+        h.state_mut().run_in_hec_ras(&[5], &ctx);
+        wait(&mut h, "HEC-RAS", |a| {
+            a.make.now().is_some_and(|now| now.contains("nothing"))
+        });
+        h.state_mut().make.stop();
+        let said = "Snapshot: not saved — the snapshot folder is unavailable or in use.";
+        wait(&mut h, "the notice", |a| {
+            !a.make.working() && a.notices.iter().any(|(_, text)| text == said)
+        });
+        h.run_steps(5);
+        let window = h.ctx.content_rect();
+        let notice = h.get_by_label(said).rect();
+        assert!(window.contains_rect(notice), "{notice:?} of {window:?}");
+        assert!(window.contains_rect(h.get_by_label("Dismiss").rect()));
+        picture(&mut h, &format!("snapshot notice, {pixels}"));
+        press(&mut h, "Project: Small");
+        press(&mut h, "Reload");
+        wait(&mut h, "reload", |a| a.opening.is_none());
+        press(&mut h, DRAWER);
+        h.run_steps(3);
+        let with_run = |h: &Harness<'static, App>| {
+            let all = h.get_all_by_label(said).map(|n| n.rect());
+            all.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap()
+        };
+        assert_eq!(h.query_all_by_label(said).count(), 2);
+        h.get_all_by_label(said).last().unwrap().scroll_to_me();
+        h.run_steps(5);
+        let (line, end) = (with_run(&h), h.get_by_label(ABOUT).rect().top());
+        let start = h.get_by_label("Close runs and results").rect().bottom();
+        assert!(
+            start <= line.top() && line.bottom() <= end && line.right() <= window.right(),
+            "{line:?} between {start} and {end}"
+        );
+        picture(&mut h, &format!("snapshot notice with the run, {pixels}"));
+        press(&mut h, "Dismiss");
+        h.run_steps(3);
+        assert_eq!(h.query_all_by_label(said).count(), 1);
+        drop(h);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 /// What the button copies.
