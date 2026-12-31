@@ -284,6 +284,7 @@ fn copying_keeps_only_this_projects_listed_pairs() {
     fs::write(&file, "").unwrap();
     assert_eq!(Store::size(&file), 0);
     Store::copy_to(&src, &file).unwrap();
+    assert!(Store::copy_to(&src, &file).is_err());
     let copy = Store::open(&file);
     assert_eq!(copy.get(1).unwrap().value["facts"]["plan"], "p01");
     drop((store, copy));
@@ -341,5 +342,181 @@ fn no_room_for_a_picture_leaves_the_run_and_its_record_alone() {
     );
     assert_eq!(store.state(), (None, 0));
     drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn slashes_in_a_reason_and_paths_on_separate_lines() {
+    let project = Path::new(r"D:\Hidden Site\Project");
+    for (input, expected) in [
+        (
+            "An SA/2D connection has a weir, gate or culvert.\nA structure breaches.",
+            "An SA/2D connection has a weir, gate or culvert. A structure breaches.",
+        ),
+        ("rates in ft/s or m/s", "rates in ft/s or m/s"),
+        (
+            "Rust pow/powf\nerror at step 57",
+            "Rust pow/powf error at step 57",
+        ),
+        (
+            "Failed in D:/Hidden Site/Project/file\nLast error",
+            "Failed in the project's folder Last error",
+        ),
+        (r"Read D:\Hidden Site\plan", "Read [file name omitted]"),
+        ("Read /hidden/site/file", "Read [file name omitted]"),
+        ("Read ../hidden/plan", "Read [file name omitted]"),
+        ("Read hidden/file.txt", "Read [file name omitted]"),
+        ("Read hidden/file", "Read [file name omitted]"),
+        (
+            &format!(
+                r"Open {}hidden\share\plan",
+                std::path::MAIN_SEPARATOR_STR.repeat(2)
+            ),
+            "Open [file name omitted]",
+        ),
+    ] {
+        assert_eq!(clean(project, input), expected);
+    }
+    assert_eq!(visible("a\n\u{202e}b"), r"a\u{a}\u{202e}b");
+}
+
+#[test]
+fn a_list_of_one_gets_the_finished_map() {
+    let mut jobs = Jobs::default();
+    jobs.begin(["single".into()].into(), true);
+    let (one, end) = jobs.finish("single", Status::Written, "");
+    assert!(one && end.is_none());
+}
+fn history_path(s: &Store) -> PathBuf {
+    PathBuf::from(s.get(1).unwrap().value["text_file"].as_str().unwrap())
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned()
+}
+#[test]
+fn a_long_history_is_read_once() {
+    let dir = folder();
+    let p = dir.join("a.prj");
+    let mut s = Store::open(&p);
+    s.save(1, "text", &json!({}), b"png").unwrap();
+    let history = history_path(&s);
+    drop(s);
+    for n in 2..=2000 {
+        let d = history.join(n.to_string());
+        fs::create_dir(&d).unwrap();
+        fs::write(d.join(format!("{n}.txt")), "text").unwrap();
+        fs::write(
+            d.join("snapshot.json"),
+            json!({"number":n,"text":digest(b"text"),"picture":null,"facts":{}}).to_string(),
+        )
+        .unwrap();
+    }
+    let mut s = Store::open(&p);
+    files::READS.set(0);
+    assert_eq!(s.state(), (Some(2000), 2000));
+    assert_eq!(s.list(None).unwrap().value["left"], 1980);
+    let n = s.number();
+    s.save(n, "next", &json!({}), b"png").unwrap();
+    assert_eq!(s.state(), (Some(2001), 2001));
+    s.get(n).unwrap();
+    let reads = files::READS.get();
+    drop(s);
+    fs::remove_dir_all(dir).unwrap();
+    assert!(reads <= 25, "{reads} reads after opening");
+}
+
+#[test]
+fn another_writer_can_take_over_and_numbers_skip_broken_pairs() {
+    let dir = folder();
+    let p = dir.join("a.prj");
+    let mut first = Store::open(&p);
+    first.save(1, "first", &json!({}), b"png").unwrap();
+    let mut second = Store::open(&p);
+    first.save(2, "next", &json!({}), b"png").unwrap();
+    let history = history_path(&first);
+    drop(first);
+    let n = second.number();
+    assert_eq!(n, 3);
+    second.save(n, "third", &json!({}), b"png").unwrap();
+    fs::remove_file(history.join("3/3.png")).unwrap();
+    drop(second);
+    let mut s = Store::open(&p);
+    assert_eq!(s.number(), 4);
+    let moved = dir.with_extension("moved");
+    fs::rename(&dir, &moved).unwrap();
+    drop(s);
+    fs::remove_dir_all(moved).unwrap();
+}
+#[test]
+fn a_blocked_history_still_records_a_runs_problem() {
+    let dir = folder();
+    let run = dir.join("fast-unsteady-runs/run");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(dir.join("fast-unsteady-runs/snapshots"), "unrelated").unwrap();
+    let s = Store::open(&dir.join("a.prj"));
+    assert!(s.problem(Some(&dir), "wrong").is_err());
+    s.problem(Some(&run), "blocked").unwrap();
+    assert!(Store::problem_in(&run).unwrap().contains("blocked"));
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn interrupted_eviction_is_readable_and_can_finish() {
+    let dir = folder();
+    let p = dir.join("a.prj");
+    let mut s = Store::open(&p);
+    let png = vec![0; 6000];
+    s.save(1, "one", &json!({}), &png).unwrap();
+    let history = history_path(&s);
+    drop(s);
+    fs::write(
+        history.join("1/1.txt"),
+        "one\nThe picture is no longer kept.",
+    )
+    .unwrap();
+    let mut s = Store::open(&p);
+    s.limit = 10000;
+    s.get(1).unwrap();
+    s.save(2, "two", &json!({}), &png).unwrap();
+    assert!(!history.join("1/1.png").exists());
+    assert!(s.get(1).unwrap().png.is_none());
+    drop(s);
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn altered_files_are_not_read_as_ours_or_removed() {
+    let dir = folder();
+    let p = dir.join("a.prj");
+    let mut s = Store::open(&p);
+    s.limit = 10000;
+    let png = vec![0; 6000];
+    s.save(1, "first", &json!({}), &png).unwrap();
+    let history = history_path(&s);
+    let image = history.join("1/1.png");
+    fs::write(&image, vec![1; 6000]).unwrap();
+    assert!(s.get(1).is_err());
+    assert!(s.save(2, "second", &json!({}), &png).is_err());
+    assert_eq!(fs::read(&image).unwrap(), vec![1; 6000]);
+    fs::write(image, png).unwrap();
+    let file = history.join("1/snapshot.json");
+    let mut entry: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    entry["number"] = json!(2);
+    fs::write(file, entry.to_string()).unwrap();
+    assert!(s.get(1).is_err());
+    fs::write(history.join("jobs.json"), "unrelated").unwrap();
+    assert!(s.keep_jobs(&Jobs::default()).is_err());
+    assert_eq!(
+        fs::read_to_string(history.join("jobs.json")).unwrap(),
+        "unrelated"
+    );
+    assert!(s.save(1, "again", &json!({}), b"x").is_err());
+    assert!(
+        fs::read_dir(history)
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().ends_with(".part"))
+    );
+    drop(s);
     fs::remove_dir_all(dir).unwrap();
 }

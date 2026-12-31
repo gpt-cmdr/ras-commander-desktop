@@ -745,3 +745,7 @@ impl Worker {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "snapshot_worker_tests.rs"]
+mod tests;

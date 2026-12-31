@@ -35,7 +35,11 @@ fn ensure(dir: &Path) -> io::Result<()> {
     }
     inside(dir)
 }
+#[cfg(test)]
+thread_local!(pub(super) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 fn read(path: &Path) -> io::Result<Vec<u8>> {
+    #[cfg(test)]
+    READS.set(READS.get() + 1);
     inside(path)?;
     if path.metadata()?.len() > LIMIT {
         return Err(io::ErrorKind::InvalidData.into());

@@ -3,7 +3,7 @@ use super::*;
 use serde_json::{Value, json};
 use std::fs;
 
-fn project(label: &str) -> App {
+pub(super) fn project(label: &str) -> App {
     let (file, _) = small_project(label);
     let dir = file.parent().unwrap().join("fast-unsteady-runs");
     for name in [
@@ -311,7 +311,7 @@ fn minimised_from_the_first_call_through_the_automatic_picture() {
 }
 
 #[test]
-fn a_second_window_can_answer_and_a_replaced_result_is_named() {
+fn a_second_window_can_answer_and_take_over_without_reusing_a_number() {
     let _window = one_window();
     let first = project("snapshot-read-only");
     let p = first.project.as_ref().unwrap();
@@ -326,7 +326,9 @@ fn a_second_window_can_answer_and_a_replaced_result_is_named() {
     let mut second = App::new(Settings::default());
     open(&mut second, &p.path);
     second.set_agent_access(true, &egui::Context::default());
+    let changed_first = ask(&first);
     let unsaved = ask(&second);
+    assert_ne!(unsaved["number"], changed_first["number"]);
     assert!(unsaved["text"].as_str().unwrap().contains("not saved"));
     assert!(unsaved["picture_file"].is_null() && unsaved["text_file"].is_null());
     let result = p.runs_dir().join("turned/output.hdf");
@@ -335,7 +337,7 @@ fn a_second_window_can_answer_and_a_replaced_result_is_named() {
     assert_ne!(old["number"], changed["number"]);
     assert_ne!(old["facts"]["map"]["at"], changed["facts"]["map"]["at"]);
     assert!(
-        changed["text"]
+        !changed["text"]
             .as_str()
             .unwrap()
             .contains("results file has changed")
@@ -345,9 +347,13 @@ fn a_second_window_can_answer_and_a_replaced_result_is_named() {
             .join()
             .unwrap(),
     );
-    assert_eq!(before["items"].as_array().unwrap().len(), 1);
-    assert_eq!(before["items"][0]["number"], old["number"]);
-    assert_eq!(first.agent.snapshots.state()["count"], 2);
+    assert_eq!(before["items"].as_array().unwrap().len(), 2);
+    assert_eq!(before["items"][1]["number"], old["number"]);
+    assert_eq!(first.agent.snapshots.state()["count"], 3);
+    drop(first);
+    let next = ask(&second);
+    assert_eq!(next["number"], 4, "{next}");
+    assert!(next["text_file"].is_string());
 }
 
 #[test]
@@ -438,4 +444,53 @@ fn hec_ras_keeps_the_question_and_the_failure_without_an_agent() {
     assert_eq!(end["facts"]["plan"], "p08");
     drop(app);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_settled_record_reaches_the_snapshot_worker() {
+    let _window = one_window();
+    let mut app = project("snapshot-settled");
+    let mut settled = app
+        .runs
+        .iter()
+        .find(|r| r.folder.ends_with("failure"))
+        .unwrap()
+        .clone();
+    settled.message = Some("The solver failed at step 57.".into());
+    app.settling = Some(Job::Ready(vec![settled]));
+    app.poll(&egui::Context::default());
+    let data = success(
+        request(&app, json!({"kind":"run","run":"failure"}))
+            .join()
+            .unwrap(),
+    );
+    assert_eq!(data["facts"]["reason"], "The solver failed at step 57.");
+    assert_eq!(app.agent.snapshots.state()["count"], 1);
+}
+#[test]
+fn the_latest_hec_ras_output_is_not_compared_to_the_first_snapshot() {
+    let _window = one_window();
+    let (prj, _) = small_project("snapshot-new-native");
+    let result = prj.with_extension("p04.hdf");
+    let mut app = App::new(Settings::default());
+    for name in ["turned", "shifted"] {
+        fs::copy(format!("../core/tests/data/{name}.hdf"), &result).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&result)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now())
+            .unwrap();
+        open(&mut app, &prj);
+        app.set_agent_access(true, &egui::Context::default());
+        let data = success(
+            request(&app, json!({"kind":"map","plan":"p04"}))
+                .join()
+                .unwrap(),
+        );
+        assert!(
+            !data["text"].as_str().unwrap().contains("Out of date"),
+            "{data}"
+        );
+    }
 }
