@@ -4,6 +4,7 @@ use egui::Key as K;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ras_gui_core::commands::{Command, StartRun};
+use ras_gui_core::find::Found;
 use ras_gui_core::native::Tools;
 
 fn window(name: &str) -> Harness<'static, App> {
@@ -148,6 +149,26 @@ fn the_other_waits_are_on_hover() {
 }
 
 #[test]
+fn a_shortened_wait_says_everything_on_hover() {
+    let _window = one_window();
+    let mut h = harness(App::new(Settings::default()));
+    let long = format!("{}.prj", "Stream with a very long name ".repeat(12));
+    let path = PathBuf::from("models").join(&long);
+    let (_send, rx) = channel();
+    let (_sent, searched) = channel();
+    h.state_mut().opening = Some((path.clone(), Job::Working(rx)));
+    h.state_mut().offer = Some(Job::Working(searched));
+    h.run_steps(4);
+    let line = format!("Opening {long}…");
+    h.get_by_label(&line).hover();
+    h.run_steps(5);
+    picture(&mut h, "long-wait");
+    h.get_by_label(&path.display().to_string());
+    h.get_by_label("Searching the folder…");
+    assert_eq!(h.query_all_by_label(&line).count(), 1, "two hovers");
+}
+
+#[test]
 fn escape_keeps_the_window_open() {
     let _window = one_window();
     let mut h = window("stay");
@@ -257,15 +278,199 @@ fn escape_closes_agent_access_without_turning_it_on() {
 #[test]
 fn escape_closes_only_the_front_window() {
     let _window = one_window();
-    let mut h = window("front");
-    press(&mut h, "Engine files…");
-    h.state_mut().agent.shown = true;
-    h.run_steps(3);
-    assert!(h.state().engine_files && h.state().agent.shown);
-    picture(&mut h, "front");
+    // A line of each window that lies free of the other one.
+    let lines = [
+        ("Off each time the program starts", false),
+        ("The fast-unsteady program.", true),
+    ];
+    for (front, agent_stays) in lines {
+        let mut h = window("front");
+        press(&mut h, "Engine files…");
+        h.state_mut().agent.shown = true;
+        h.run_steps(3);
+        assert!(h.state().engine_files && h.state().agent.shown);
+        h.get_by_label_contains(front).click();
+        h.run_steps(2);
+        // The map legend is at the same level and may lie above both.
+        let legend = egui::Id::unique("legend");
+        h.ctx
+            .move_to_top(egui::LayerId::new(egui::Order::Middle, legend));
+        h.step();
+        picture(
+            &mut h,
+            if agent_stays {
+                "front-engine"
+            } else {
+                "front-agent"
+            },
+        );
+        h.key_press(K::Escape);
+        h.step();
+        let left = (h.state().agent.shown, h.state().engine_files);
+        assert_eq!(left, (agent_stays, !agent_stays), "{front} was in front");
+    }
+}
+
+#[test]
+fn escape_in_a_text_field_only_leaves_the_field() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("escape-field");
+    app.map_job = None;
+    app.crs = "123".into();
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    let ask = Command::StartRun(StartRun::default());
+    let into_the_field = |h: &mut Harness<'static, App>| {
+        h.get_by_role_and_label(egui::Role::TextInput, "Coordinate system")
+            .focus();
+        h.run_steps(2);
+        assert!(h.ctx.text_edit_focused());
+    };
+    into_the_field(&mut h);
+    let ctx = egui::Context::default();
+    h.state_mut().perform(ask, &ctx).unwrap();
+    h.step();
     h.key_press(K::Escape);
     h.step();
-    assert!(h.state().engine_files && !h.state().agent.shown);
+    assert!(!h.ctx.text_edit_focused());
+    assert!(h.state().agent.ask.is_some(), "the run was declined too");
+    h.key_press(K::Escape);
+    h.step();
+    assert!(h.state().agent.ask.is_none());
+    h.state_mut().engine_files = true;
+    into_the_field(&mut h);
+    for open in [true, false] {
+        h.key_press(K::Escape);
+        h.step();
+        assert_eq!(h.state().engine_files, open);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_field_that_goes_away_leaves_the_next_escape_to_the_window() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("escape-gone");
+    app.map_job = None;
+    app.crs = "1".into();
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    h.state_mut().engine_files = true;
+    // Emptied, it is not asked for any more.
+    h.get_by_role_and_label(egui::Role::TextInput, "Coordinate system")
+        .focus();
+    h.run_steps(2);
+    assert!(h.ctx.text_edit_focused());
+    h.key_press(K::End);
+    h.key_press(K::Backspace);
+    // The very next frame after it went: the window may draw no other one until a key comes.
+    while h.query_by_label("Coordinate system").is_some() {
+        h.step();
+    }
+    h.key_press(K::Escape);
+    h.step();
+    assert!(!h.state().engine_files, "of the text field");
+
+    // HEC-RAS has no such number.
+    h.get_by_role_and_label(egui::Role::SpinButton, "At once")
+        .focus();
+    h.run_steps(2);
+    assert!(h.ctx.text_edit_focused());
+    h.state_mut().engine_files = true;
+    h.state_mut().hec_ras = true;
+    h.step();
+    assert!(h.query_by_label("At once").is_none());
+    h.key_press(K::Escape);
+    h.step();
+    assert!(!h.state().engine_files, "of the number");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_open_list_takes_the_keys_before_the_window() {
+    let _window = one_window();
+    let mut h = window("list-open");
+    let found = Found {
+        path: "Other.prj".into(),
+        title: "Other".into(),
+    };
+    for offered in [false, true] {
+        h.query_all_by(|n| n.role() == egui::Role::ComboBox)
+            .next()
+            .unwrap()
+            .click();
+        h.run_steps(2);
+        assert!(egui::Popup::is_any_open(&h.ctx));
+        h.state_mut().engine_files = true;
+        h.step();
+        if offered {
+            h.state_mut().offer = Some(Job::Ready(Ok(vec![found.clone()])));
+        }
+        h.key_press_modifiers(egui::Modifiers::COMMAND, K::O);
+        h.key_press(K::F5);
+        h.step();
+        assert!(h.state().pick.is_none() && h.state().opening.is_none());
+        assert!(egui::Popup::is_any_open(&h.ctx));
+        h.key_press(K::Escape);
+        h.step();
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+        assert_eq!(h.state().offer.is_some(), offered);
+        if offered {
+            h.key_press(K::Escape);
+            h.step();
+            assert!(h.state().offer.is_none());
+        }
+        assert!(h.state().engine_files);
+        h.key_press(K::Escape);
+        h.step();
+        assert!(!h.state().engine_files);
+    }
+}
+
+#[test]
+fn a_question_that_is_hidden_behind_another_keeps_no_keys() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("hidden-offer");
+    does(&dir, "03", "refuse");
+    app.ticked = ["p03".to_owned()].into();
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    press(&mut h, "Run 1 ticked plan");
+    wait(&mut h, "question", |a| a.question().is_some());
+    let offer = |h: &mut Harness<'static, App>| {
+        h.state_mut().offer = Some(Job::Ready(Ok(vec![Found {
+            path: "Other.prj".into(),
+            title: "Other".into(),
+        }])));
+        h.step();
+        assert!(!h.state().offer_is_shown());
+        h.key_press(K::Escape);
+        h.run_steps(2);
+        assert!(h.state().offer_is_shown());
+        h.get_by_label("Cancel").hover();
+        h.run_steps(5);
+        h.get_by_label("Esc");
+        h.key_press(K::Escape);
+        h.step();
+        assert!(h.state().offer.is_none());
+    };
+    h.get_by_label("Before they run");
+    offer(&mut h);
+    assert!(h.state().before.is_none());
+    let run = Command::StartRun(StartRun::default());
+    let ctx = egui::Context::default();
+    h.state_mut().perform(run, &ctx).unwrap();
+    offer(&mut h);
+    assert!(h.state().agent.ask.is_none());
+    // The question before closing goes by itself when nothing runs.
+    let app = h.state_mut();
+    app.offer = Some(Job::Ready(Ok(Vec::new())));
+    assert!(app.offer_is_shown());
+    app.confirm_close = true;
+    assert!(!app.offer_is_shown());
+    (app.confirm_close, app.closing) = (false, true);
+    assert!(!app.offer_is_shown());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -324,6 +529,20 @@ fn a_slow_settings_write_does_not_hold_up_the_window_or_pass_a_later_write() {
     assert!(received.recv_timeout(Duration::from_secs(5)).unwrap());
     h.run_steps(2);
     h.get_by_label_contains("Your choices will not be saved");
+}
+
+#[test]
+fn a_writer_that_dies_has_the_window_look() {
+    let ctx = egui::Context::default();
+    let (woke, wakes) = channel();
+    ctx.set_request_repaint_callback(move |_| {
+        let _ = woke.send(());
+    });
+    let mut writes = Some(Writes::new(&ctx, |()| panic!("on purpose")));
+    writes.as_ref().unwrap().queue.send(()).unwrap();
+    wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+    let said = Writes::error(&mut writes);
+    assert_eq!(said.as_deref(), Some("Saving stopped unexpectedly."));
 }
 
 #[test]
@@ -481,5 +700,53 @@ fn changing_projects_removes_only_the_old_projects_messages() {
     h.run_steps(3);
     assert!(h.query_by_label("No projection.").is_none());
     h.get_by_label("No projects found.");
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_project_that_opens_takes_away_that_another_one_could_not() {
+    let _window = one_window();
+    let mut h = window("could-not-open");
+    let (file, _) = small_project("could-open");
+    let text = "Could not open Gone.prj: It is not there.";
+    // The second time it is the project that is open already.
+    for _ in 0..2 {
+        let gone = PathBuf::from("Gone.prj");
+        h.state_mut().opening = Some((gone, Job::Ready(Err("It is not there.".into()))));
+        h.run_steps(3);
+        h.get_by_label(text);
+        let project = Project::open(&file).unwrap();
+        h.state_mut().opening = Some((file.clone(), Job::Ready(Ok((project, Vec::new())))));
+        h.run_steps(3);
+        assert!(h.query_by_label(text).is_none());
+    }
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn reload_takes_away_that_the_project_could_not_be_read_again() {
+    let _window = one_window();
+    let (file, _) = small_project("read-again");
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    app.hold_maps = true;
+    app.project = Some(Arc::new(Project::open(&file).unwrap()));
+    let mut h = harness(app);
+    for by_key in [true, false] {
+        h.state_mut().make.refresh = Some(Job::Ready(Err("In use".into())));
+        h.run_steps(3);
+        h.get_by_label_contains("the project could not be read again: In use.");
+        if by_key {
+            h.key_press(K::F5);
+        } else {
+            // By itself, when it can be read again.
+            let new = Project::open(&file).unwrap();
+            h.state_mut().refreshed(new, &egui::Context::default());
+        }
+        h.step();
+        wait(&mut h, "reload", |a| a.opening.is_none());
+        h.run_steps(2);
+        assert!(h.state().error().is_none(), "{:?}", h.state().error());
+    }
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }

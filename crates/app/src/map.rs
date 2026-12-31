@@ -93,8 +93,6 @@ pub struct Map {
     reading: Option<(String, Job<Result<Drawn, String>>)>,
     /// Frames left before the layers are put on the map ([`Map::land`]).
     fit: u8,
-    /// Whether they leave the user where they are on the map: it showed the same file before.
-    stays: bool,
     /// Maps that were replaced ([`Map::free`]).
     old: Vec<Project>,
 }
@@ -139,7 +137,6 @@ impl Default for Map {
             legend: true,
             reading: None,
             fit: 0,
-            stays: false,
             old: Vec::new(),
         }
     }
@@ -382,16 +379,6 @@ fn ground(rows: &mut [Row], sources: &[String], geometry: bool) {
     }
 }
 
-fn zoom(session: &mut Session, e: Extent) -> Result<(), String> {
-    if e.min_x < e.max_x && e.min_y < e.max_y {
-        let extent = [e.min_x, e.min_y, e.max_x, e.max_y];
-        session.run("map.zoomToExtent", &json!({"extent": extent}))
-    } else {
-        session.run("map.zoomFull", &json!({}))
-    }
-    .map(|_| ())
-}
-
 impl Map {
     /// RustGIS's own per-frame work, with the graphics card it may draw on.
     pub fn logic(&mut self, ctx: &egui::Context, render: Option<egui_wgpu::RenderState>) {
@@ -465,12 +452,7 @@ impl Map {
     pub fn show(&mut self, file: PathBuf, made: Prepared) -> Result<(), String> {
         let other = self.shown.as_ref() != Some(&file);
         let before = self.main.take();
-        self.stays = !other && self.fit == 0 && self.model == made.model;
-        let there = self.gis.session.map().camera;
         self.clear()?;
-        if self.stays {
-            self.gis.session.map_mut().camera = there;
-        }
         self.placed = made.place.placed;
         self.place = made.place;
         self.gis.ui.measurement_imperial = self.place.unit == "ft";
@@ -620,7 +602,6 @@ impl Map {
             // There was nothing to zoom to.
             self.model = drawn.extent;
             self.fit = EMPTY_FRAMES;
-            self.stays = false;
         }
         if let Some(range) = drawn.wse {
             self.ramps[2].fit(range);
@@ -763,30 +744,20 @@ impl Map {
     }
 
     pub fn zoom(&mut self, e: Extent) -> Result<(), String> {
-        zoom(&mut self.gis.session, e)
+        if e.min_x < e.max_x && e.min_y < e.max_y {
+            let extent = [e.min_x, e.min_y, e.max_x, e.max_y];
+            self.run("map.zoomToExtent", json!({"extent": extent}))
+        } else {
+            self.run("map.zoomFull", json!({}))
+        }
+        .map(|_| ())
     }
 
-    /// Gives what draws the whole model as a PNG image. That can take seconds, so it is not for the
-    /// window's thread. The window goes on showing what the user looks at.
-    pub fn picture(
-        &mut self,
-    ) -> Result<impl FnOnce() -> Result<Vec<u8>, String> + Send + use<>, String> {
-        if self.fit > 0 {
-            // New layers get there when the window draws them, and it zooms to them then.
-            self.land();
-            if !self.stays {
-                self.zoom_full()?;
-            }
-        }
-        let shown = &self.gis.session;
-        let (map, size, model) = (shown.map().clone(), shown.view_size, self.model);
-        Ok(move || {
-            let mut own = Session::new(Project::default());
-            own.view_size = size;
-            *own.map_mut() = map;
-            zoom(&mut own, model)?;
-            rustgis_engine::cmd::share::map_png(&mut own, None, None, Some(96.0))
-        })
+    /// The whole map as a PNG image.
+    pub fn picture(&mut self) -> Result<Vec<u8>, String> {
+        self.land();
+        self.zoom_full()?;
+        rustgis_engine::cmd::share::map_png(&mut self.gis.session, None, None, Some(96.0))
     }
 
     /// The depth layers that show, with the colours of their depths.
@@ -819,7 +790,6 @@ impl Map {
         if self.fit > 0 {
             self.fit -= 1;
             if self.fit > 1
-                && !self.stays
                 && let Err(e) = self.zoom_full()
             {
                 self.notes.push(e);
@@ -843,12 +813,6 @@ impl Map {
     pub(crate) fn row(&self, name: &str) -> usize {
         let at = self.rows.iter().position(|r| r.name == name);
         at.unwrap_or_else(|| panic!("no {name}"))
-    }
-
-    /// Where the user is on the map.
-    #[cfg(test)]
-    pub(crate) fn camera(&self) -> impl PartialEq + std::fmt::Debug + use<> {
-        self.gis.session.map().camera
     }
 
     /// Where the map was last drawn, and in which frame.

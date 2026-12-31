@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "pull_request": 45,
+  "reviewed_commit": "5e5b5fdfb464706296e7d2e9c7bb11b62effc1ac",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "program",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the window tests on GitHub in both rounds, with tests of its own beside them; the new tests against the old display, where they fail as expected",
+        "after the second round, the merge with pull requests 42 to 44: the accepted lines compared one by one, then 108 tests of core and 157 window tests on GitHub",
+        "the pictures of a small window with notes, both closing notices, an approval and a long log"
+      ],
+      "tried_to_break": [
+        "39 sizes of the window at 200 % scale, with heights on both sides of the limit",
+        "34 notes replaced while the project was read again at 125 %",
+        "Home, End, Page Up and Page Down over the open list of notes, with the map and the results below it",
+        "an agent's question that comes while the notes are open, and Escape twice",
+        "23 notes and the line about waiting at 900 by 560",
+        "a log of 300 lines in the panel below the map while two plans run"
+      ]
+    }
+  ],
+  "rounds": 2,
+  "findings": [
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "With 20 notes in a small window the last warnings could not be reached.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "The empty map spoke of a file format instead of saying that there is no map yet.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/45.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/checks.rs",
+    "crates/app/src/early_tests.rs",
+    "crates/app/src/layer_panel.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/map.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/app/src/small_window_tests.rs",
+    "crates/app/src/tests.rs",
+    "crates/app/src/waits_tests.rs",
+    "crates/core/examples/fake_engine.rs",
+    "crates/core/src/engine.rs",
+    "crates/core/tests/engine.rs"
+  ],
+  "not_checked": "Real displays, a real screen reader, the five window tests that need real projects, HEC-RAS itself, and a very large project."
+}

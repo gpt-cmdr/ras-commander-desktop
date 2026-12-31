@@ -1,0 +1,166 @@
+{
+  "schema": 1,
+  "pull_request": 47,
+  "reviewed_commit": "33c324880647d0e297ef8f5cc2edfacd5e892560",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "rules",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "a prototype of the rules, written from the text alone, on real results of HEC-RAS 6.6 and 7.0.2 and on made-up pairs",
+        "the names of the rules' table against result files and against the solver that writes them"
+      ],
+      "tried_to_break": [
+        "a repeat of HEC-RAS that is dry where the solver is wet, with leftover memory as its velocity",
+        "numbers missing in one file, in the other and in both",
+        "flow that turns its direction",
+        "different time windows, 24:00 and 0:00",
+        "for each test: a wrong program that still passes it"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "rules",
+      "severity": "blocker",
+      "summary": "The first draft gave one row to cells and cross sections together, so thousands of dry cells hid what the sections showed.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "blocker",
+      "summary": "A result that ends early could be called Identical.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "blocker",
+      "summary": "A missing number in a cell was taken for a dry cell and hidden behind the ground elevation.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "blocker",
+      "summary": "A repeat of HEC-RAS that is dry at a face could excuse any velocity of the solver.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "blocker",
+      "summary": "Signs, the 99 % size, the edge of the tolerance, how times are matched, and the tolerance for flow were left to the builder.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "A number missing on one side could become \"Same as HEC-RAS repeats itself\".",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "A test asked for \"Identical\" in a 2D area that is dry in both results.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "Boundary lines and velocities in cells were named differently from the result files.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "1 % of the highest flow was unclear where the flow turns its direction.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "Steps 1 and 2 contradicted each other about hashes of the inputs, and a word was overwritten by \"Out of date\".",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "The mesh check left out the ground, so two terrains would have been compared unnoticed.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "How a run went, such as unstable or ended early, was not shown beside its numbers.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "The wet depth was not said to be shown and changeable.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "Several tests passed with the central part of their rule broken.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "minor",
+      "summary": "Volume error, windows that end at 24:00, and numbers missing in both files were unclear.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "minor",
+      "summary": "Three tests that a wrong program could pass.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "minor",
+      "summary": "A test still names the velocities of dry cells, which are not compared yet.",
+      "at": "docs/rules.md",
+      "outcome": "later",
+      "why": "Harmless wording; put right with the piece that builds it.",
+      "issue": 50
+    },
+    {
+      "lane": "rules",
+      "severity": "minor",
+      "summary": "Flooded cells without any number in both files would be called Identical.",
+      "at": "docs/rules.md",
+      "outcome": "later",
+      "why": "No program writes such a file; put right with the piece that builds it.",
+      "issue": 50
+    }
+  ],
+  "files_reviewed": [
+    "docs/rules.md"
+  ],
+  "not_checked": "Result files with reference lines, boundary lines, storage areas or wet 2D cells, in metres, or of a Rust solver, and repeats of HEC-RAS that differ from each other. Time and memory with a million cells."
+}

@@ -179,9 +179,7 @@ impl App {
             }
         } else if let Some(server) = self.agent.server.take() {
             self.stop_server(server);
-            self.agent.ask = None;
-            self.agent.map = None;
-            self.agent.loaded = None;
+            self.forget_calls();
         }
         let what = if on {
             "access switched on"
@@ -191,13 +189,18 @@ impl App {
         self.agent.record(ctx, what.into(), &Ok(()));
     }
 
+    /// Lets go of the calls that still wait for an answer.
+    pub(super) fn forget_calls(&mut self) {
+        self.agent.ask = None;
+        self.agent.map = None;
+        self.agent.loaded = None;
+    }
+
     pub(super) fn answer_agent(&mut self, ctx: &egui::Context) {
         if self.agent.server.as_ref().is_some_and(Server::is_done) {
             // It ended without being switched off.
             self.agent.server = None;
-            self.agent.ask = None;
-            self.agent.map = None;
-            self.agent.loaded = None;
+            self.forget_calls();
             self.report(
                 super::Notice::General,
                 "Agent access stopped unexpectedly. Switch it on again to retry.".into(),
@@ -302,7 +305,7 @@ impl App {
         if !now.same_files(&ask.key) {
             let key = Key {
                 input: now.input,
-                files: now.files,
+                read: now.read,
                 ..ask.key.clone()
             };
             if let Some(ask) = &mut self.agent.ask {
@@ -459,7 +462,7 @@ impl App {
         let key = self.key();
         let answers = key.as_ref().and_then(|k| self.answers(k));
         let answer = |solver: Solver| {
-            let (_, answer) = answers?.iter().find(|(s, _)| *s == solver)?;
+            let (_, answer) = answers.as_ref()?.iter().find(|(s, _)| *s == solver)?;
             Some(match answer {
                 Err(e) => json!({"solver": solver.flag(), "can_run": false, "error": e}),
                 Ok(a) => json!({
@@ -560,33 +563,22 @@ impl App {
             _ if self.map.shown.as_ref() != Some(&file) => {
                 Err("the window went on to show something else; ask for the map again".into())
             }
-            _ => self.map.picture(),
-        };
-        let draw = match answer {
-            Ok(draw) => draw,
-            Err(e) => {
-                let _ = reply.send(Err(e));
-                return;
-            }
-        };
-        let value = json!({
-            "shown": file,
-            "plan": self.what_is(&file).map(|(plan, _)| plan),
-            "is": self.what_is(&file).map(|(_, what)| what),
-            "notes": self.map.notes,
-            "has_real_position": self.map.placed,
-            "max_depth_classes": self.map.depth_classes().iter().map(|(name, classes)| {
-                let ranges: Vec<_> = classes.iter().map(|(_, a, b)| [a, b]).collect();
-                json!({"layer": name, "ranges": ranges})
-            }).collect::<Vec<_>>(),
-        });
-        std::thread::spawn(move || {
-            let drawn = draw().map(|png| Reply {
-                value,
+            _ => self.map.picture().map(|png| Reply {
+                value: json!({
+                    "shown": file,
+                    "plan": self.what_is(&file).map(|(plan, _)| plan),
+                    "is": self.what_is(&file).map(|(_, what)| what),
+                    "notes": self.map.notes,
+                    "has_real_position": self.map.placed,
+                    "max_depth_classes": self.map.depth_classes().iter().map(|(name, classes)| {
+                        let ranges: Vec<_> = classes.iter().map(|(_, a, b)| [a, b]).collect();
+                        json!({"layer": name, "ranges": ranges})
+                    }).collect::<Vec<_>>(),
+                }),
                 png: Some(png),
-            });
-            let _ = reply.send(drawn);
-        });
+            }),
+        };
+        let _ = reply.send(answer);
     }
 
     /// Asks the user about a run the agent wants.
