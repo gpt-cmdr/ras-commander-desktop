@@ -170,7 +170,6 @@ fn layers_are_read_once_turned_on_and_away_from_the_windows_thread() {
     let _window = one_window();
     let dir = mapped("rasters");
     let mut map = Map::default();
-    map.streets = false;
     show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
     // The terrain is wanted, and it is another thread that reads it.
     map.logic(&egui::Context::default(), None);
@@ -300,7 +299,6 @@ fn a_chosen_terrain_transparency_wins_over_ras_mappers() {
     )
     .unwrap();
     let mut map = Map::default();
-    map.streets = false;
     show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
     assert_eq!(map.rows[map.row("Ground")].transparency, 50);
     map.see_through(map.row("Ground"), 10);
@@ -389,10 +387,7 @@ fn explorer_rejects_unsafe_file_names() {
 
 fn layer_window(name: &str) -> (PathBuf, Harness<'static, App>) {
     let dir = mapped(name);
-    let mut app = App::new(Settings {
-        no_street_map: true,
-        ..Settings::default()
-    });
+    let mut app = App::new(Settings::default());
     let (prj, _) = small_project(&format!("window-{name}"));
     open(&mut app, &prj);
     let mut h = harness(app);
@@ -711,10 +706,7 @@ fn the_layer_menu_opens_a_folder_and_shows_properties() {
     use egui_kittest::kittest::NodeT as _;
     let _window = one_window();
     let dir = mapped("layermenu");
-    let mut app = App::new(Settings {
-        no_street_map: true,
-        ..Settings::default()
-    });
+    let mut app = App::new(Settings::default());
     let (prj, _) = small_project("menuapp");
     open(&mut app, &prj);
     let mut h = harness(app);
@@ -786,7 +778,6 @@ fn the_layer_menu_opens_a_folder_and_shows_properties() {
 fn a_box_turns_everything_below_it_off_and_everything_above_it_on() {
     let dir = mapped("boxes");
     let mut map = Map::default();
-    map.streets = false;
     show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
     turn(&mut map, "Results", false);
     assert!(showing(&map).is_empty());
@@ -822,7 +813,6 @@ fn add_results_at(map: &mut Map, i: usize, depths: [f64; 3]) {
 fn a_picture_holds_the_results_that_were_asked_for_and_no_others() {
     let dir = mapped("picture");
     let mut map = Map::default();
-    map.streets = false;
     show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
     read_all(&mut map);
     let alone = map.picture().unwrap();
@@ -896,7 +886,6 @@ fn other_results_stay_out_of_a_picture_wherever_they_are_listed() {
            </Features>"#,
     );
     let mut map = Map::default();
-    map.streets = false;
     show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
     read_all(&mut map);
     let alone = map.picture().unwrap().draw().unwrap();
@@ -943,7 +932,6 @@ fn other_results_stay_out_of_a_picture_wherever_they_are_listed() {
 fn what_shows_stays_when_the_same_file_is_read_again() {
     let dir = mapped("again");
     let mut map = Map::default();
-    map.streets = false;
     show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
     add_results(&mut map, "Before", [8.0; 3]);
     let own = map.row("a.p02.hdf");
@@ -1019,7 +1007,6 @@ fn a_file_that_is_listed_twice_is_read_for_both() {
            <Layer Name="Second" Type="RASGeometry" Filename=".\A.g01.hdf" />"#,
     );
     let mut map = Map::default();
-    map.streets = false;
     show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
     for name in ["Second", "First"] {
         turn(&mut map, name, true);
@@ -1044,7 +1031,6 @@ fn a_file_that_is_listed_twice_is_read_for_both() {
 fn a_layer_moves_among_those_beside_it() {
     let dir = mapped("order");
     let mut map = Map::default();
-    map.streets = false;
     show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
     turn(&mut map, "WSE (Max)", true);
     let wse = map.row("WSE (Max)");
@@ -1062,7 +1048,6 @@ fn a_layer_moves_among_those_beside_it() {
 fn plans_are_drawn_with_the_same_colours_until_the_user_changes_them() {
     let dir = mapped("colours");
     let mut map = Map::default();
-    map.streets = false;
     let highest = |map: &Map| map.depth_classes().last().unwrap().2;
     show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
     assert_eq!(highest(&map), 8.0, "RAS Mapper's own");
@@ -1090,10 +1075,7 @@ fn reloading_keeps_what_was_chosen_for_the_map_and_another_project_does_not() {
     };
     let dir = mapped("reload");
     let ctx = egui::Context::default();
-    let mut app = App::new(Settings {
-        no_street_map: true,
-        ..Settings::default()
-    });
+    let mut app = App::new(Settings::default());
     let open = |app: &mut App, name: &str| {
         app.opened(Path::new(name), Ok((project(name), vec![])), &ctx);
         show_now(&mut app.map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
@@ -1138,7 +1120,6 @@ fn reloading_keeps_what_was_chosen_for_the_map_and_another_project_does_not() {
 fn the_selected_plan_shows_however_its_box_was_left() {
     let dir = mapped("selected");
     let mut map = Map::default();
-    map.streets = false;
     let plans = ["a.p01.hdf", "a.p02.hdf"];
     show_now(&mut map, &dir, plans[0], [1.0, 2.0, 3.0]);
     let all = showing(&map).len();
@@ -1206,10 +1187,7 @@ fn the_coordinate_system_can_be_entered_where_only_a_terrain_waits_for_it() {
         notes: vec![],
         hec_ras_runs: vec![],
     };
-    let mut app = App::new(Settings {
-        no_street_map: true,
-        ..Settings::default()
-    });
+    let mut app = App::new(Settings::default());
     let path = dir.join("a.prj");
     app.opened(
         &path,
@@ -1249,7 +1227,6 @@ fn without_a_projection_file_the_terrains_coordinate_system_is_used() {
     let dir = mapped("projection");
     std::fs::remove_file(dir.join("a.prj")).unwrap();
     let mut map = Map::default();
-    map.streets = false;
     show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
     assert!(!map.placed, "a position was guessed");
     let missing = "The project's projection file a.prj is missing.";
@@ -1274,7 +1251,6 @@ fn a_project_with_a_local_system_has_no_position() {
     let local = r#"LOCAL_CS["Local",UNIT["metre",1]]"#;
     std::fs::write(dir.join("a.prj"), local).unwrap();
     let mut map = Map::default();
-    map.streets = false;
     show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
     assert!(!map.placed, "it lies in Africa: {:?}", map.extent());
     let why = "The project's projection file names a coordinate system without a place on a map of \
@@ -1431,10 +1407,7 @@ fn small_cells_have_the_colours_of_the_legend() {
 fn the_list_and_the_legend_are_used_in_the_window() {
     let _window = one_window();
     let dir = mapped("window");
-    let mut app = App::new(Settings {
-        no_street_map: true,
-        ..Settings::default()
-    });
+    let mut app = App::new(Settings::default());
     let (prj, _) = small_project("layers");
     open(&mut app, &prj);
     let mut h = harness(app);
@@ -1507,7 +1480,6 @@ fn a_layer_without_a_file_says_so_once() {
     ];
     let made = map::make(Path::new(""), None, mapper, wish("EPSG:2965", "ft")).unwrap();
     let mut app = App::new(Settings::default());
-    app.map.streets = false;
     app.map.show("".into(), made).unwrap();
     let mut h = harness(app);
     let ctx = h.ctx.clone();
@@ -1523,6 +1495,40 @@ fn a_layer_without_a_file_says_so_once() {
             more.is_some()
         );
     }
+}
+
+/// Its tiles tell another server where the model is.
+#[test]
+fn the_street_map_is_only_there_once_it_was_turned_on() {
+    let _window = one_window();
+    let made = || {
+        map::make(
+            Path::new(""),
+            None,
+            Mapper::default(),
+            wish("EPSG:2965", "ft"),
+        )
+    };
+    let mut app = App::new(Settings::default());
+    app.map.show("".into(), made().unwrap()).unwrap();
+    let mut h = Harness::builder()
+        .with_size([300.0, 700.0])
+        .build_ui_state(|ui, app: &mut App| app.layer_list(ui), app);
+    h.run_steps(3);
+    let tiles = |app: &App| app.map.tile_sources();
+    assert_eq!(tiles(h.state()), 0);
+    h.get_by_label("from openstreetmap.org");
+    h.get_by_label("Street map").click();
+    h.run_steps(3);
+    assert_eq!(tiles(h.state()), 1);
+    // Remembered for the next project and the next start, until it is turned off.
+    let mut next = App::new(h.state().settings.clone());
+    next.map.show("".into(), made().unwrap()).unwrap();
+    assert_eq!(tiles(&next), 1);
+    h.get_by_label("Street map").click();
+    h.run_steps(3);
+    assert_eq!(tiles(h.state()), 0);
+    assert!(!h.state().settings.street_map);
 }
 
 /// Hundreds of layers, none of which is turned on, are neither read nor slow to list.
@@ -1545,7 +1551,6 @@ fn a_long_list_stays_quick() {
     mapper.group("Map Layers").items = (0..500).map(layer).collect();
     let made = map::make(Path::new(""), None, mapper, wish("EPSG:2965", "ft")).unwrap();
     let mut app = App::new(Settings::default());
-    app.map.streets = false;
     app.map.show("".into(), made).unwrap();
     let mut h = Harness::builder()
         .with_size([300.0, 700.0])
@@ -1578,7 +1583,6 @@ fn a_large_project_opens_without_a_long_frame() {
     h.state_mut().open_project(Path::new(&prj), &ctx);
     let mut frames = Frames::new();
     frames.of(&mut h, "opening", |a| a.opening.is_some());
-    h.state_mut().map.streets = false;
     frames.of(&mut h, "reading layers", |a| a.map_job.is_some());
     let rasters = |a: &App| a.map.busy();
     frames.of(&mut h, "reading rasters", rasters);
@@ -1587,7 +1591,6 @@ fn a_large_project_opens_without_a_long_frame() {
     // The whole map is replaced.
     h.state_mut().open_project(Path::new(&prj), &ctx);
     frames.of(&mut h, "reloading", |a| a.opening.is_some());
-    h.state_mut().map.streets = false;
     frames.of(&mut h, "reading layers again", |a| a.map_job.is_some());
     frames.of(&mut h, "reading rasters again", rasters);
     frames.count(&mut h, "drawing again", 100);
