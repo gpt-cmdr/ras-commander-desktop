@@ -89,6 +89,7 @@ impl Model {
                 .collect(),
             task: match task {
                 "compute" => Task::Compute,
+                "geometry" => Task::Geometry,
                 _ => Task::Prepare,
             },
             hec_ras: Ok(HecRas {
@@ -1409,4 +1410,241 @@ fn a_person_settles_a_job_of_this_computer() {
     assert!(settled.why().unwrap().starts_with("You confirmed"));
     let record = read(&model.folder("p07").join("run.json"));
     assert!(record["settled_by_person_unix"].is_u64());
+}
+
+fn originals(model: &Model) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    let mut before = std::collections::BTreeMap::new();
+    let mut dirs = vec![model.0.join("model")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.ends_with("fast-unsteady-runs") {
+                continue;
+            }
+            if path.is_dir() {
+                dirs.push(path.clone());
+                before.insert(path, vec![]);
+            } else {
+                let hash = Sha256::digest(fs::read(&path).unwrap());
+                before.insert(path, hash.to_vec());
+            }
+        }
+    }
+    before
+}
+
+fn terrain_model(name: &str) -> Model {
+    let m = Model::new(name);
+    let root = m.0.join("model");
+    fs::create_dir(root.join("Terrain")).unwrap();
+    fs::write(root.join("Terrain/t.tif"), "ground").unwrap();
+    fs::write(root.join("cover.tif"), "cover").unwrap();
+    fs::write(root.join("M.rasmap"),r#"<RASMapper><Layer Type="TerrainLayer" Filename="Terrain/t.tif"/><Layer Type="LandCover" Filename="cover.tif"/></RASMapper>"#).unwrap();
+    fs::write(
+        root.join("M.g02.hdf"),
+        include_bytes!("../../tests/data/places-no-tables.hdf"),
+    )
+    .unwrap();
+    fs::write(root.join("M.c02"), "old").unwrap();
+    m
+}
+
+#[test]
+fn geometry_once_for_two_plans_and_used_for_pre_compute() {
+    let m = terrain_model("shared geometry");
+    let before = originals(&m);
+    let order = m.order("geometry 04 07");
+    let plan = order.plans[1].clone();
+    let dir = order.runs_dir.clone();
+    assert!(GeometryFiles::new(&dir).for_plan(&plan).unwrap().is_empty());
+    let (end, _) = ended(Work::start(order, || ()));
+    end.unwrap();
+    assert_eq!(m.records(), ["p04 written"]);
+    let folder = m.folder("p04");
+    let record = read(&folder.join("run.json"));
+    assert_eq!(record["task"], "geometry");
+    assert_eq!(record["hec_ras"], "6.6");
+    assert_eq!(
+        record["geometry"]["inputs"]["cover.tif"]["sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert_eq!(fs::read(folder.join("M.c02")).unwrap(), b"new");
+    let files = GeometryFiles::new(&dir).for_plan(&plan).unwrap();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].description.contains("6.6"));
+    assert!(files[0].matches(&plan, &Default::default()).unwrap());
+    assert_eq!(files[0].path, folder.join("M.g02.hdf"));
+    assert!(
+        crate::tables::open(&files[0].path)
+            .unwrap()
+            .no_tables()
+            .is_none()
+    );
+    assert!(
+        files[0]
+            .messages
+            .as_deref()
+            .unwrap()
+            .contains("Warning in p04")
+    );
+    assert_eq!(before, originals(&m));
+    let mut order = m.order("rust 04");
+    order.hec_ras = Err("No HEC-RAS".into());
+    ended(Work::start(order, || ())).0.unwrap();
+    let records: Vec<_> = m
+        .folders()
+        .iter()
+        .map(|p| read(&p.join("run.json")))
+        .collect();
+    assert!(
+        records
+            .iter()
+            .any(|r| r["geometry_used"]["attempt"] == record["attempt"]
+                && r["geometry_used"]["attempt"].is_string()
+                && r["status"] == "written"),
+        "{records:?}"
+    );
+    assert_eq!(before, originals(&m));
+    for path in [
+        plan.with_extension("g02"),
+        dir.with_file_name("cover.tif"),
+        dir.with_file_name("Terrain").join("t.tif"),
+        files[0].path.clone(),
+    ] {
+        let date = path.metadata().unwrap().modified().unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let mut changed = bytes.clone();
+        changed[0] ^= 1;
+        fs::write(&path, changed).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(date)
+            .unwrap();
+        assert!(
+            !files[0]
+                .matches(&plan, &Default::default())
+                .unwrap_or(false),
+            "{path:?}"
+        );
+        fs::write(&path, &bytes).unwrap();
+    }
+    m.assert_clean("geometry");
+}
+
+#[test]
+fn geometry_refusal_and_box_keep_the_words() {
+    for n in ["05", "08"] {
+        let m = terrain_model(&format!("geometry {n}"));
+        if n == "08" {
+            fs::copy(
+                m.project().with_extension("p04"),
+                m.project().with_extension("p08"),
+            )
+            .unwrap();
+        }
+        let before = originals(&m);
+        let (end, news) = ended(Work::start(m.order(&format!("geometry {n}")), || ()));
+        end.unwrap();
+        if n == "05" {
+            assert!(m.list()[0].why().unwrap().contains("No boundary at A"));
+        } else {
+            assert!(
+                news.iter()
+                    .any(|s| matches!(s,Said::Stuck(what,_) if what.contains("Which one?")))
+            );
+            assert_eq!(m.records(), ["p08 written"]);
+        }
+        assert_eq!(before, originals(&m));
+    }
+}
+
+#[test]
+fn geometry_taken_over_stopped_or_changed() {
+    for case in ["resume", "stop", "edit"] {
+        let m = terrain_model(&format!("geometry {case}"));
+        let before = originals(&m);
+        m.ended_at("geometry 07", "working");
+        wait("geometry", || m.0.join("hec-ras.pid").exists());
+        let work = Work::resume(m.open().0.unwrap(), || ());
+        let g = m.project().with_extension("g02");
+        if case == "edit" {
+            fs::write(&g, "Geom Title=Other\n").unwrap();
+        }
+        if case == "stop" {
+            work.cancel()
+        } else {
+            m.go()
+        }
+        ended(work).0.unwrap();
+        if case == "edit" {
+            fs::write(g, "Geom Title=G\n").unwrap();
+        }
+        let expected = match case {
+            "resume" => "p07 written",
+            "stop" => "p07 cancelled",
+            _ => "p07 failed",
+        };
+        assert_eq!(m.records(), [expected]);
+        assert_eq!(before, originals(&m));
+        m.assert_clean(case);
+    }
+}
+
+#[test]
+fn geometry_cannot_write_the_project() {
+    let m = terrain_model("geometry no writing");
+    let order = m.order("geometry 04");
+    fs::write(&order.runs_dir, "blocked").unwrap();
+    let before = originals(&m);
+    assert!(ended(Work::start(order, || ())).0.is_err());
+    assert_eq!(before, originals(&m));
+    assert_eq!(
+        fs::read(m.order("geometry 04").runs_dir).unwrap(),
+        b"blocked"
+    );
+}
+
+#[test]
+fn geometry_as_found_and_newer_text() {
+    let m = terrain_model("as found");
+    let order = m.order("geometry 04 07");
+    let path = m.project().with_extension("g02.hdf");
+    fs::write(&path, include_bytes!("../../tests/data/tables.hdf")).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    let before = originals(&m);
+    let mut files = GeometryFiles::new(&order.runs_dir);
+    for plan in &order.plans {
+        let choices = files.for_plan(plan).unwrap();
+        assert_eq!(choices.len(), 1);
+        let f = &choices[0];
+        assert_eq!(f.path, path);
+        assert!(f.description.contains("newer (by date only)") && f.changed);
+        assert!(f.version.is_some() && f.computed.is_some());
+        assert!(!f.matches(plan, &Default::default()).unwrap());
+    }
+    assert_eq!(before, originals(&m));
+}
+
+#[test]
+fn geometry_missing_terrain_keeps_the_name() {
+    let m = terrain_model("missing terrain");
+    fs::remove_file(m.0.join("model/Terrain/t.tif")).unwrap();
+    let before = originals(&m);
+    let (result, _) = ended(Work::start(m.order("geometry 04"), || ()));
+    assert!(result.unwrap_err().contains("t.tif"));
+    assert_eq!(m.records(), ["p04 failed"]);
+    assert!(m.list()[0].why().unwrap().contains("t.tif"));
+    assert_eq!(before, originals(&m));
+    m.assert_clean("missing terrain");
 }

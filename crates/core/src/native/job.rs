@@ -6,6 +6,7 @@
 //! says into `said`, and `04.taken` tells it that the results of plan 04 are out of its way.
 
 use super::extras::{Extras, patient};
+use super::geometry::{self, GeometryFiles, Proof};
 use super::runs::{NativeRun, now_ms, record};
 use super::{
     DEEP, HecRas, NotKept, Order, SCRIPT, STOPPED, Said, Task, copy_project, declined, keep,
@@ -75,6 +76,8 @@ pub struct Job {
 #[derive(Clone, Serialize, Deserialize)]
 struct Attempt {
     plan: PathBuf,
+    #[serde(default)]
+    geometry: Option<Proof>,
     /// Where its record is, and later its results.
     folder: PathBuf,
 }
@@ -143,9 +146,15 @@ impl Job {
         }
         let attempts = order.plans.iter().map(|plan| Attempt {
             plan: plan.clone(),
+            geometry: None,
             folder: new_name(&order.runs_dir, plan),
         });
-        self.left = attempts.collect();
+        let mut seen = std::collections::HashSet::new();
+        for a in attempts {
+            if order.task != Task::Geometry || seen.insert(geometry::text(&a.plan)?) {
+                self.left.push(a);
+            }
+        }
         fs::create_dir(&self.place).map_err(attempt::not_noted)?;
         self.save()?;
         self.pause("noted");
@@ -242,6 +251,19 @@ impl Job {
         self.pause("settled");
     }
 
+    pub(super) fn before_launch_failed(&mut self, why: &str) {
+        if self.process.is_none() {
+            while !self.left.is_empty() {
+                let status = if why == STOPPED {
+                    Status::Cancelled
+                } else {
+                    Status::Failed
+                };
+                self.end(0, status, Some(why), Some(now_ms()));
+            }
+        }
+    }
+
     /// Carries out what was noted.
     pub(super) fn work(
         &mut self,
@@ -258,12 +280,24 @@ impl Job {
         if order.task == Task::Prepare
             && let Some(exe) = &order.precompute
         {
+            let mut tables = GeometryFiles::new(&order.runs_dir);
             for plan in &order.plans {
                 say(Said::Doing(RUST.into()));
                 let n = plan_number(plan);
                 // It does not write into the project's folder.
                 let out =
                     self.new_copy(beside, &format!(".pre-compute-of-{stem}"), &format!("-{n}"))?;
+                let staged = tables.stage(order, plan, &out.join("model"), &control.stop, say)?;
+                let plan = if let Some((local, source)) = &staged {
+                    let a = &self.left[self.at(&n).unwrap()];
+                    self.write(a, |r| {
+                        r.extra.insert("geometry_used".into(), source.clone());
+                    })
+                    .1?;
+                    local
+                } else {
+                    plan
+                };
                 let out = out.join("files");
                 let mut c = quiet(exe);
                 c.arg("build").arg(plan).arg("--out").arg(&out);
@@ -285,7 +319,14 @@ impl Job {
                 match (why, &order.hec_ras) {
                     (None, _) => say(Said::Ended(n, None)),
                     // HEC-RAS does it below.
-                    (Some(_), Ok(_)) => {}
+                    (Some(why), Ok(_)) => {
+                        let a = &self.left[self.at(&n).unwrap()];
+                        self.write(a, |r| {
+                            r.extra.remove("geometry_used");
+                            r.extra.insert("precompute_refusal".into(), json!(why));
+                        })
+                        .1?;
+                    }
                     (Some(why), Err(missing)) => {
                         let why = needs_hec_ras(missing, &why);
                         if let Some(at) = self.at(&n) {
@@ -302,7 +343,23 @@ impl Job {
         let HecRas { release, python } = order.hec_ras.as_ref().map_err(Clone::clone)?;
         let copy = self.new_copy(beside, &format!(".hec-ras-copy-of-{stem}"), "")?;
         let stopped = || control.stop.load(Ordering::Relaxed);
+        if self.task == Task::Geometry {
+            for a in &mut self.left {
+                a.geometry = Some(Proof::begin(&a.plan, &release.exe, &control.stop)?);
+            }
+            self.save()?;
+        }
         let written = copy_project(order, folder, &copy, &stopped, say)?;
+        for a in &self.left {
+            if let Some(proof) = &a.geometry {
+                proof.copied(&a.plan, &copy, &control.stop)?;
+                proof.clear_companion(&copy)?;
+                self.write(a, |r| {
+                    r.extra.insert("geometry".into(), json!(proof));
+                })
+                .1?;
+            }
+        }
         // A large project takes a while. From here on HEC-RAS sees only the copy.
         order.unchanged()?;
         self.extras = Extras::new(&copy, written);
@@ -318,6 +375,7 @@ impl Job {
         command.arg(std::path::absolute(&project).unwrap_or(project));
         command.arg(&release.exe);
         command.arg(match order.task {
+            Task::Geometry => "geometry",
             Task::Prepare => "prepare",
             Task::Compute => "compute",
         });
@@ -436,7 +494,7 @@ impl Job {
                         .map(|w| w.join().unwrap_or(Err(()))),
                 };
                 for line in said.lines() {
-                    self.hear(&line, &mut said.now, say);
+                    self.hear(&line, &mut said.now, say, &control.stop);
                 }
                 if let Some(end) = end {
                     return end.ok();
@@ -450,7 +508,13 @@ impl Job {
     }
 
     /// Takes in a line of the script. What was taken in by an earlier window is passed over.
-    fn hear(&mut self, line: &str, now: &mut String, say: &dyn Fn(Said)) {
+    fn hear(
+        &mut self,
+        line: &str,
+        now: &mut String,
+        say: &dyn Fn(Said),
+        stop: &std::sync::atomic::AtomicBool,
+    ) {
         let said = line.strip_prefix(MARK);
         let Some(said) = said.and_then(|l| serde_json::from_str::<Value>(l).ok()) else {
             return;
@@ -461,6 +525,7 @@ impl Job {
         {
             self.between = false;
             let doing = match self.task {
+                Task::Geometry => "making geometry tables for",
                 Task::Prepare => "preparing",
                 Task::Compute => "computing",
             };
@@ -489,7 +554,7 @@ impl Job {
             self.pause("ended");
             self.between = true;
             if let Some(at) = self.at(&format!("p{n}")) {
-                self.take(at, &said, ms, say);
+                self.take(at, &said, ms, say, stop);
             }
             // The script waits for this with the next plan, which can write into the same files.
             if self.waits.is_none()
@@ -506,8 +571,19 @@ impl Job {
     }
 
     /// Keeps what HEC-RAS made for a plan.
-    fn take(&mut self, at: usize, said: &Value, ms: u64, say: &dyn Fn(Said)) {
-        let Attempt { plan, folder } = self.left[at].clone();
+    fn take(
+        &mut self,
+        at: usize,
+        said: &Value,
+        ms: u64,
+        say: &dyn Fn(Said),
+        stop: &std::sync::atomic::AtomicBool,
+    ) {
+        let Attempt {
+            plan,
+            folder,
+            geometry,
+        } = self.left[at].clone();
         let messages = said["messages"].as_array().into_iter().flatten();
         let messages = messages.filter_map(Value::as_str).map(str::to_owned);
         self.extras.messages = messages.collect();
@@ -518,8 +594,28 @@ impl Job {
         let kept = match said["error"].as_str() {
             Some(e) => Err(with_messages(&format!("{e}{shown}"), &copy, &plan)),
             None => {
-                let extras = Some((&mut self.extras, self.left.len() == 1));
-                match keep(&copy, &plan, &folder, self.task, extras) {
+                let saved = if self.task == Task::Geometry {
+                    let save = || {
+                        let proof = geometry.ok_or_else(|| {
+                            NotKept::Useless("No record of the geometry inputs.".into())
+                        })?;
+                        let made = proof.publish(&plan, &copy, &folder, stop)?;
+                        self.extras
+                            .keep_messages(&folder)
+                            .map_err(|e| NotKept::NotYet(attempt::reason(e)))?;
+                        self.write(&self.left[at], |run| {
+                            run.extra.insert("geometry".into(), json!(made));
+                        })
+                        .1
+                        .map_err(NotKept::NotYet)?;
+                        Ok(None)
+                    };
+                    save()
+                } else {
+                    let extras = Some((&mut self.extras, self.left.len() == 1));
+                    keep(&copy, &plan, &folder, self.task, extras)
+                };
+                match saved {
                     Err(NotKept::NotYet(why)) => {
                         self.waits = Some(format!(
                             "HEC-RAS has finished this plan, but the files it made could not be kept \
@@ -533,6 +629,10 @@ impl Job {
                 }
             }
         };
+        if self.task == Task::Geometry && stop.load(Ordering::Relaxed) {
+            self.end(at, Status::Cancelled, Some(STOPPED), Some(ms));
+            return;
+        }
         match &kept {
             Ok(_) => self.end(at, Status::Written, None, Some(ms)),
             Err(why) => {
@@ -719,7 +819,7 @@ impl Job {
         match Words::new(&self.place) {
             Ok(mut said) => {
                 for line in said.lines() {
-                    self.hear(&line, &mut said.now, &|_| ());
+                    self.hear(&line, &mut said.now, &|_| (), &Default::default());
                 }
             }
             // It was never started.

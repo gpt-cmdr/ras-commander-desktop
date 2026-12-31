@@ -182,7 +182,7 @@ impl App {
                 let version = self.version_for(p).unwrap_or_else(|| p.nearest());
                 version.release().into()
             }
-            Task::Compute => {
+            Task::Geometry | Task::Compute => {
                 let chosen = self.make.release.as_ref();
                 chosen.unwrap_or(&p.authored_in).clone()
             }
@@ -345,6 +345,7 @@ impl App {
         let left = work.left.len() + waiting;
         let seconds = work.started.elapsed().as_secs();
         let (what, stop) = match work.task {
+            Task::Geometry => ("Making geometry tables", "Stop HEC-RAS"),
             Task::Prepare => ("Preprocessing plans", "Stop preprocessing"),
             Task::Compute => ("HEC-RAS is working", "Stop HEC-RAS"),
         };

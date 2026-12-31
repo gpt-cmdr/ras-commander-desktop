@@ -73,6 +73,32 @@ def script(processes):
     return module
 
 
+class Geometry(unittest.TestCase):
+    def test_only_geometry_and_all_its_warnings(self):
+        native = script([])
+        calls = []
+        ras = types.ModuleType("ras_commander")
+        ras.RasPrj = object
+        ras.init_ras_project = lambda *_, **__: ras
+        ras.RasCmdr = ras.RasPreprocess = None
+
+        def run(plan, ras_object, geometry_only, max_wait, dialog_watchdog=True):
+            calls.append((plan, ras_object, geometry_only, max_wait, dialog_watchdog))
+            messages = project.with_suffix(".p02.comp_msgs.txt")
+            messages.write_text("Warning at station 123")
+            project.with_suffix(".p02.data_warnings.txt").write_text("Check mesh 10")
+            return types.SimpleNamespace(warnings=["Check face 9"], compute_message_paths=[messages])
+
+        ras.GeomPreprocessor = types.SimpleNamespace(run_geometry_preprocessor=run)
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder) / "M.prj"
+            with mock.patch.dict(sys.modules, {"ras_commander": ras}):
+                native.work(str(project), "", "geometry", ["02"], None)
+        self.assertEqual(calls, [("02", ras, True, 7 * 86400, False)])
+        for line in ("Check face 9", "Warning at station 123", "Check mesh 10"):
+            self.assertIn(line, native.told[-1]["messages"])
+
+
 class Watching(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

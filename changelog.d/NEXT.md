@@ -1,0 +1,1 @@
+The core can ask HEC-RAS to make geometry tables separately and keep them with their source files’ hashes. Fast-precompute can reuse matching tables in a copy. The window does not offer the new step yet.

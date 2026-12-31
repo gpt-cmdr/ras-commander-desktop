@@ -22,6 +22,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod extras;
+mod geometry;
+pub use geometry::{GeometryFile, GeometryFiles};
 mod job;
 mod outside;
 mod runs;
@@ -43,6 +45,8 @@ pub const PYTHON_ENV: &str = "RAS_COMMANDER_PYTHON";
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Task {
+    /// Builds a geometry's property tables without running the plan.
+    Geometry,
     /// Writes what the engine reads, and stops before the solve.
     Prepare,
     /// Computes the plan in HEC-RAS.
@@ -545,6 +549,11 @@ fn carry_out(
     order.unchanged()?;
     let mut job = Job::begin(order, number)?;
     let result = job.work(order, control, say);
+    if order.task == Task::Geometry
+        && let Err(why) = &result
+    {
+        job.before_launch_failed(why);
+    }
     job.close(job::PATIENT);
     result
 }
@@ -675,6 +684,7 @@ fn keep(
     let name = plan.file_name().unwrap_or_default().to_string_lossy();
     read(&copy.join(&*name))?;
     let hdf = match task {
+        Task::Geometry => unreachable!("geometry files are kept separately"),
         Task::Prepare => format!("{name}.tmp.hdf"),
         Task::Compute => format!("{name}.hdf"),
     };
@@ -703,7 +713,7 @@ fn keep(
             }
             let e = match task {
                 Task::Prepare => prepared::problem(&hdf, &its_own),
-                Task::Compute => prepared::whole(&hdf).err(),
+                Task::Compute | Task::Geometry => prepared::whole(&hdf).err(),
             };
             e.map(|e| format!("What was made cannot be used: {e}"))
         };
@@ -724,7 +734,7 @@ fn keep(
         }
         more = match (extras, task) {
             (Some((extras, last)), Task::Compute) => extras.keep(to, last),
-            (Some((extras, _)), Task::Prepare) => extras.keep_messages(to),
+            (Some((extras, _)), Task::Prepare | Task::Geometry) => extras.keep_messages(to),
             (None, _) => Ok(()),
         };
         let take = |name: &Path, stays| {
@@ -976,6 +986,7 @@ impl Work {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Err(match self.task {
+                Task::Geometry => "Making the geometry tables stopped unexpectedly.".into(),
                 Task::Prepare => "Preparing the plans stopped unexpectedly. Try again.".into(),
                 Task::Compute => {
                     "Computing the plans in HEC-RAS stopped unexpectedly. Try again.".into()

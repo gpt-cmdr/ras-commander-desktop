@@ -114,6 +114,9 @@ fn script(args: &[String]) {
             }
             "08" => {
                 println!(r#"RAS-GUI {{"asks": "RAS: Which one?"}}"#);
+                if task == "geometry" {
+                    geometry(folder);
+                }
                 ended(n, "null");
                 continue;
             }
@@ -153,10 +156,24 @@ fn hec_ras(project: &str, exe: &str, task: &str, n: &str) {
         std::fs::write(beside.join("hec-ras.pid"), std::process::id().to_string()).unwrap();
         wait_for_go(beside);
     }
+    if task == "geometry" {
+        geometry(folder);
+        return;
+    }
     made(folder, n, task == "prepare", exe);
     if task == "compute" {
         write_more(folder, n);
     }
+}
+
+fn geometry(folder: &std::path::Path) {
+    assert!(!folder.join("M.c02").exists());
+    std::fs::write(
+        folder.join("M.g02.hdf"),
+        include_bytes!("../tests/data/tables.hdf"),
+    )
+    .unwrap();
+    std::fs::write(folder.join("M.c02"), "new").unwrap();
 }
 
 /// Stands in for the Rust pre-compute program: makes a plan's files, except for plan 05, which it does
@@ -176,6 +193,12 @@ fn pre_compute(plan: &str, out: &str) {
     std::fs::create_dir(out).unwrap();
     if n == "07" {
         wait_for_go(out.parent().unwrap().parent().unwrap());
+    }
+    if plan.with_file_name("cover.tif").exists() {
+        assert_eq!(
+            std::fs::read(plan.with_extension("g02.hdf")).unwrap(),
+            include_bytes!("../tests/data/tables.hdf")
+        );
     }
     made(out, n, true, "");
     let text = std::fs::read_to_string(plan).unwrap_or_default();
