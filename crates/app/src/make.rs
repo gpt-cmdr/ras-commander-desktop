@@ -1,7 +1,8 @@
 //! Has the files a plan lacks made, or a plan computed in HEC-RAS.
 
-use super::plans::Lead;
-use super::{App, Input, Job, bad, button, warn};
+use super::look::{self, Tone, button};
+use super::plans::{HEC_RAS, ITSELF, Lead};
+use super::{App, Input, Job};
 use eframe::egui::{self, Ui};
 use ras_gui_core::native::{Order, Said, Task, Tools, Work};
 use ras_gui_core::project::{PlanRow, Project};
@@ -34,7 +35,43 @@ pub(super) struct Make {
 /// The search that found nothing because it broke down.
 pub(super) const BROKEN: &str = "The search for HEC-RAS and Python stopped unexpectedly";
 
+/// Stands for a release where not all plans have the same.
+const EACH: &str = "Each plan's version";
+
+/// The installed HEC-RAS that runs these plans, when it is the same for all of them.
+fn common(tools: &Tools, plans: &[&PlanRow]) -> Option<String> {
+    let mut own = plans.iter().filter_map(|p| tools.nearest(&p.authored_in));
+    let first = &own.next()?.name;
+    own.all(|r| r.name == *first).then(|| first.clone())
+}
+
+/// Which plans each installed HEC-RAS runs, where not all have the same.
+fn by_version(tools: &Tools, plans: &[&PlanRow]) -> String {
+    let mut all: Vec<_> = tools.releases.iter().map(|r| (r, Vec::new())).collect();
+    for p in plans {
+        let own = tools.nearest(&p.authored_in);
+        let own = all.iter_mut().find(|(r, _)| Some(*r) == own);
+        own.into_iter().for_each(|(_, l)| l.push(p.number.as_str()));
+    }
+    all.retain(|(_, plans)| !plans.is_empty());
+    let lines = all.iter();
+    let lines = lines.map(|(r, plans)| format!("\n{}: {}", r.name, plans.join(", ")));
+    EACH.to_owned() + &lines.collect::<String>()
+}
+
 impl Make {
+    /// The version the user chose, once a search does not find it any more.
+    fn gone(&self, tools: &Tools) -> Option<&str> {
+        let chosen = self.release.as_deref()?;
+        let mut releases = tools.releases.iter();
+        (!releases.any(|r| r.name == chosen)).then_some(chosen)
+    }
+
+    /// The installed HEC-RAS that runs these plans, when it is the same for all of them.
+    fn release_of(&self, tools: &Tools, plans: &[&PlanRow]) -> Option<String> {
+        self.release.clone().or_else(|| common(tools, plans))
+    }
+
     /// What HEC-RAS or the pre-compute program is doing, while one of them works.
     pub fn now(&self) -> Option<String> {
         self.work.as_ref()?;
@@ -102,7 +139,7 @@ impl App {
         let job = tools
             .get_or_insert_with(|| Job::start(ctx, move || Tools::find_with(chosen.as_deref())));
         job.poll_or(|| Tools {
-            broken: Some(format!("{BROKEN}. Reload searches again")),
+            broken: Some(format!("{BROKEN}. Press F5 to search again")),
             ..Tools::default()
         });
         job.ready()
@@ -128,24 +165,61 @@ impl App {
         self.enqueue([], plans, ctx);
     }
 
+    /// Why HEC-RAS cannot run plans now. Another version than the one the user chose never does.
+    pub(super) fn native_problem(&self) -> Option<String> {
+        let Some(tools) = self.make.tools.as_ref().and_then(Job::ready) else {
+            return Some("Looking for HEC-RAS".into());
+        };
+        let gone = |v| format!("HEC-RAS {v} is not found any more. Choose another version");
+        let problem = tools.problem(Task::Compute);
+        problem.or_else(|| self.make.gone(tools).map(gone))
+    }
+
+    /// Whether HEC-RAS can run plans, in a few words, and what to know about it. A version is named
+    /// only when everything that can be started now runs as that one.
+    pub(super) fn hec_ras_state(&self) -> (Tone, String, String) {
+        let Some(tools) = self.make.tools.as_ref().and_then(Job::ready) else {
+            return (Tone::Idle, HEC_RAS.into(), "Looking for HEC-RAS".into());
+        };
+        if let Some(why) = self.native_problem() {
+            return (Tone::Bad, "HEC-RAS not ready".into(), why);
+        }
+        let plans = self.startable();
+        match self.make.release_of(tools, &plans) {
+            Some(release) => (Tone::Good, format!("{HEC_RAS} {release}"), ITSELF.into()),
+            None => (Tone::Good, HEC_RAS.into(), by_version(tools, &plans)),
+        }
+    }
+
+    /// The version the selected plan runs as, when that is not what the list for the ticked plans
+    /// shows.
+    pub(super) fn own_version(&self, p: &PlanRow) -> Option<String> {
+        let version = |p: &PlanRow| {
+            if !self.hec_ras {
+                return Some(format!("as {}", self.version_for(p)?.release()));
+            }
+            let tools = self.make.tools.as_ref()?.ready()?;
+            let release = self.make.release_of(tools, &[p])?;
+            Some(format!("{HEC_RAS} {release}"))
+        };
+        let own = version(p);
+        let listed = self.chosen_for(&self.project.as_ref()?.plans);
+        let same = listed.iter().all(|p| version(p) == own);
+        own.filter(|_| !same)
+    }
+
     /// The installed HEC-RAS that runs the plans.
     pub(super) fn release_choice(&mut self, ui: &mut Ui, ctx: &egui::Context, plans: &[&PlanRow]) {
         let Some(tools) = self.tools(ctx).cloned() else {
             return;
         };
-        let own: Vec<String> = plans
-            .iter()
-            .filter_map(|p| tools.nearest(&p.authored_in))
-            .map(|r| r.name.clone())
-            .collect();
-        let alike = own.windows(2).all(|w| w[0] == w[1]);
-        let each = "Each plan's version";
-        let shown = match (&self.make.release, own.first()) {
-            (Some(chosen), _) => chosen.as_str(),
-            (None, Some(first)) if alike => first,
-            _ => each,
-        }
-        .to_owned();
+        let common = common(&tools, plans);
+        let shown = self.make.release.clone().or(common.clone());
+        let shown = shown.unwrap_or(EACH.into());
+        let shown = match self.make.gone(&tools) {
+            Some(gone) => format!("{gone}, not found"),
+            None => shown,
+        };
         // The one it was authored in may not be installed.
         let authored = plans.iter().map(|p| p.authored_in.as_str());
         let absent = authored
@@ -158,12 +232,16 @@ impl App {
             ),
             None => "The installed HEC-RAS that runs the plans".into(),
         };
+        let hint = match shown == EACH {
+            true => format!("{hint}\n{}", by_version(&tools, plans)),
+            false => hint,
+        };
         egui::ComboBox::from_id_salt("HEC-RAS release")
             .width(70.0)
             .selected_text(&shown)
             .show_ui(ui, |ui| {
-                if !alike {
-                    ui.selectable_value(&mut self.make.release, None, each);
+                if common.is_none() {
+                    ui.selectable_value(&mut self.make.release, None, EACH);
                 }
                 for r in tools.releases.iter().rev() {
                     if ui.selectable_label(r.name == shown, &r.name).clicked() {
@@ -192,8 +270,7 @@ impl App {
             Task::Prepare => ("Preparing plans", "Stop preparing"),
             Task::Compute => ("HEC-RAS is working", "Stop HEC-RAS"),
         };
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        look::card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spinner();
                 ui.strong(what);
@@ -219,10 +296,14 @@ impl App {
         let Some(tools) = self.tools(ctx).cloned() else {
             return;
         };
+        let problem = self.native_problem().filter(|_| task == Task::Compute);
         // The plans of one version share a copy of the project.
         let mut orders: Vec<Order> = Vec::new();
         for (name, plan) in named {
-            let hec_ras = tools.hec_ras(&name);
+            let hec_ras = match &problem {
+                Some(why) => Err(why.clone()),
+                None => tools.hec_ras(&name),
+            };
             self.make.failed.remove(&plan.number);
             match orders.iter_mut().find(|o| o.hec_ras == hec_ras) {
                 Some(o) => o.plans.push(plan.path.clone()),
@@ -299,7 +380,7 @@ impl App {
                     super::Notice::Rereading,
                     format!(
                         "The files were made, but the project could not be read again: {e}. Press \
-                         Reload to use them."
+                         F5 to use them."
                     ),
                 );
             }
@@ -364,7 +445,7 @@ impl App {
     pub(super) fn made(&mut self, ui: &mut Ui, p: &PlanRow) -> bool {
         let Some(now) = self.make.stage(&p.number) else {
             if let Some(why) = self.make.failed.get(&p.number) {
-                ui.colored_label(bad(ui), format!("It could not be done. {why}"));
+                look::says(ui, Tone::Bad, format!("It could not be done. {why}"));
             }
             return false;
         };
@@ -401,27 +482,28 @@ impl App {
         let missing = p.missing_files();
         if !missing.is_empty() {
             let text = format!(
-                "Files this plan names are not there: {}. Put them in place and press Reload. The plan \
+                "Files this plan names are not there: {}. Put them in place and press F5. The plan \
                  cannot be prepared without them.",
                 missing.join(", ")
             );
-            ui.colored_label(warn(ui), text);
+            look::says(ui, Tone::Warn, text);
         }
         let useless = self.early_box(ui, p, ctx);
         ui.horizontal_wrapped(|ui| {
             let not_now = self.not_now(&[p]);
-            let button = if useless {
-                egui::Button::new("Prepare it anyway")
+            let (what, leads) = if useless {
+                ("Prepare it anyway", false)
             } else if !missing.is_empty() {
-                egui::Button::new("Try it anyway")
+                ("Try it anyway", false)
             } else {
                 let what = match lacks_files(p) {
                     true => "Create them",
                     false => "Prepare again",
                 };
-                button(what, self.lead(p) == Lead::Prepare)
+                (what, self.lead(p) == Lead::Prepare)
             };
-            let button = ui.add_enabled(not_now.is_none() && problem.is_none(), button);
+            let can = not_now.is_none() && problem.is_none();
+            let button = button(ui, can, what, leads);
             let button = match problem.as_ref().or(not_now.as_ref()) {
                 Some(why) => button.on_disabled_hover_text(why),
                 None => button,
@@ -499,8 +581,7 @@ impl App {
                     numbers.len()
                 ),
             };
-            ui.colored_label(warn(ui), text)
-                .on_hover_text(numbers.join(", "));
+            look::says(ui, Tone::Warn, text).on_hover_text(numbers.join(", "));
             let text = match useless.len() {
                 1 => "Prepare it all the same".into(),
                 n => format!("Prepare those {n} all the same"),

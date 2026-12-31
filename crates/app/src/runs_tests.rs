@@ -697,11 +697,19 @@ pub(super) fn leading(h: &mut Harness<'static, App>) -> Vec<String> {
         "Allow it for this plan",
         "Look for HEC-RAS again",
     ];
-    let tall = |name: &&str| {
-        let mut all = h.query_all_by_label(name);
-        all.any(|b| b.rect().height() >= 28.0 && !b.accesskit_node().is_disabled())
+    // What is drawn in the colour of the button that leads on.
+    let shapes = h.output().shapes.iter();
+    let filled: Vec<egui::Rect> = shapes
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == look::LIGHT.primary => Some(r.rect),
+            _ => None,
+        })
+        .collect();
+    let leads = |name: &&str| {
+        let mut all = h.query_all_by_label(name).map(|b| b.rect());
+        all.any(|b| filled.iter().any(|f| f.center().distance(b.center()) < 1.0))
     };
-    names.into_iter().filter(tall).map(String::from).collect()
+    names.into_iter().filter(leads).map(String::from).collect()
 }
 
 /// Two blue buttons, or a blue one that leads nowhere, were on some of these pages.

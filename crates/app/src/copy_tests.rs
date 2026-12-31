@@ -83,6 +83,39 @@ fn all_forty_reasons_fit_above_the_decision() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// With all that can be above the decision. The second size is what 1920 x 1080 leaves at 200 %.
+#[test]
+fn the_box_for_snapshots_leaves_the_decision_in_view() {
+    let _window = one_window();
+    let (mut h, dir) = dialog("blocked");
+    let mut outside = Vec::new();
+    for size in [[900.0, 560.0], [960.0, 480.0]] {
+        for changed in [false, true] {
+            let copy = h.state_mut().copy.as_mut().unwrap();
+            copy.inventory.as_mut().unwrap().snapshot_bytes = 12_000_000;
+            copy.changed = changed;
+            h.set_size(size.into());
+            h.run_steps(4);
+            let window = h.ctx.content_rect().shrink(4.0);
+            for label in [
+                "Make a copy",
+                "Include snapshots (12.0 MB)",
+                "Make it anyway",
+                "Cancel",
+            ] {
+                let at = h.get_by_label(label).rect();
+                if !window.contains_rect(at) {
+                    outside.push(format!("{size:?}, changed {changed}: {label} at {at:?}"));
+                }
+            }
+            let more = if changed { ", changed" } else { "" };
+            picture(&mut h, &format!("copy with snapshots, {}{more}", size[1]));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(outside.is_empty(), "{outside:#?}");
+}
+
 #[test]
 fn an_older_library_explains_what_to_update() {
     let _window = one_window();
@@ -377,6 +410,28 @@ fn review_opening_another_project_while_copy_is_hidden() {
     wait(&mut h, "stopped", |a| !a.copying());
     std::fs::remove_file(marker).unwrap();
     std::fs::remove_dir_all(other_dir).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_hidden_copy_is_stopped_in_the_line_at_the_bottom() {
+    let _window = one_window();
+    let (mut h, dir) = dialog("stop");
+    let marker = dir.with_extension("stopped");
+    h.state_mut().copy.as_mut().unwrap().folder = marker.display().to_string();
+    press(&mut h, "Copy");
+    wait(&mut h, "copy started", |a| {
+        let work = a.copy.as_ref().unwrap().work.as_ref();
+        work.is_some_and(|w| w.doing() == "Copying terrain…")
+    });
+    assert!(h.query_by_label("Stop the copy").is_none());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    h.get_by_label("A copy is being made");
+    picture(&mut h, "frame, a copy is being made");
+    press(&mut h, "Stop the copy");
+    wait(&mut h, "stopped", |a| !a.copying());
+    std::fs::remove_file(marker).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
 

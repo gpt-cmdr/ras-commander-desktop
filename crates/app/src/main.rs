@@ -30,6 +30,7 @@ fn main() -> eframe::Result {
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("RAS Commander Desktop")
+            .with_icon(ras_commander_desktop::icon())
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()

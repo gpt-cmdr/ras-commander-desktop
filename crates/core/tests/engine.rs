@@ -7,7 +7,7 @@ use ras_gui_core::engine::{
 use ras_gui_core::native::{HecRas, NativeRun, Order, Release, Said, Task, Work, made};
 use ras_gui_core::project::{Companions, Project};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
@@ -208,6 +208,55 @@ fn cancel_stops_the_engine_and_removes_its_partial_file() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(running.finished().is_none(), "a second end");
+}
+
+/// It takes the place of the record. Without an end it would hold up every test after it.
+#[test]
+fn the_stand_in_ends_when_it_cannot_take_the_place_of_the_record() {
+    let ends = |test: &str, taken: &dyn Fn(&Path) -> Option<std::fs::File>| {
+        let req = request(test, "no record");
+        let dir = req.input.parent().unwrap();
+        let _held = taken(&dir.join("run.json"));
+        let mut run = std::process::Command::new(fake())
+            .arg("solve")
+            .arg(&req.input)
+            .arg("--out")
+            .arg(dir.join("out.hdf"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        loop {
+            if let Some(end) = run.try_wait().unwrap() {
+                return end.success();
+            }
+            if start.elapsed() > Duration::from_secs(20) {
+                run.kill().unwrap();
+                run.wait().unwrap();
+                panic!("{test}: it goes on for ever");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let there = |p: &Path| {
+        std::fs::create_dir(p).unwrap();
+        None
+    };
+    assert!(ends("taken", &there), "a folder of that name does as well");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let held = |p: &Path| {
+            let mut file = std::fs::File::options();
+            let file = file.write(true).create(true).truncate(true);
+            Some(file.share_mode(0).open(p).unwrap())
+        };
+        assert!(
+            !ends("held", &held),
+            "nobody would see that it did not work"
+        );
+    }
 }
 
 #[test]
