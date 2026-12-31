@@ -257,6 +257,94 @@ fn a_box_turns_everything_below_it_off_and_everything_above_it_on() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Puts results from RAS Mapper's list on the map, as if they had been read from their file.
+fn add_results(map: &mut Map, name: &str, depths: [f64; 3]) {
+    let i = map.row(name);
+    let place = map::Place {
+        crs: "EPSG:2965".into(),
+        unit: "ft".into(),
+        placed: true,
+    };
+    let read = shapes::rows(results(depths), &[], &map.rows[i], &place).unwrap();
+    let row = &mut map.rows[i];
+    (row.dead, row.problem, row.what) = (false, None, None);
+    map.rows.splice(i + 1..i + 1, read.rows);
+    map.turn(i, true);
+}
+
+#[test]
+fn a_picture_holds_the_results_that_were_asked_for_and_no_others() {
+    let dir = mapped("picture");
+    let mut map = Map::default();
+    map.streets = false;
+    show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
+    read_all(&mut map);
+    let alone = map.picture().unwrap();
+    let layers = ["Cross Sections", "Cell Faces", "Depth (Max)"];
+    assert_eq!(alone.layers, layers);
+    assert_eq!(alone.around, ["Terrains: Ground"]);
+    assert!(alone.left_out.is_empty());
+    assert_eq!(alone.depths.as_ref().unwrap().0, "Depth (Max)");
+    let alone = alone.draw().unwrap();
+
+    // Another plan's depths have the same name, and would lie in the same place.
+    add_results(&mut map, "Before", [8.0; 3]);
+    let shown: Vec<String> = showing(&map).into_iter().map(Into::into).collect();
+    assert_eq!(shown.iter().filter(|n| *n == "Depth (Max)").count(), 2);
+    let picture = map.picture().unwrap();
+    assert_eq!(picture.layers, layers);
+    assert_eq!(picture.left_out, ["Results: Before"]);
+    assert!(picture.draw().unwrap() == alone, "the other results show");
+    assert_eq!(showing(&map), shown, "the window changed");
+
+    // Without its own depths, there are none to explain.
+    let own = map.row("a.p02.hdf");
+    let depth = own
+        + map.rows[own..]
+            .iter()
+            .position(|r| r.map == Some(0))
+            .unwrap();
+    map.turn(depth, false);
+    let picture = map.picture().unwrap();
+    assert_eq!(picture.layers, layers[..2]);
+    assert!(picture.depths.is_none());
+    assert!(picture.draw().unwrap() != alone);
+
+    // The street map under it all does not pass for it either.
+    map.set_streets(true).unwrap();
+    assert!(map.picture().unwrap().draw().is_ok());
+    for name in &layers[..2] {
+        let row = map.rows[own..].iter().position(|r| r.name == *name);
+        map.see_through(own + row.unwrap(), 100);
+    }
+    let picture = map.picture().unwrap();
+    assert!(picture.layers.is_empty());
+    assert!(picture.draw().unwrap_err().contains("can be seen"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_mesh_that_stayed_dry_has_no_depths_to_show() {
+    let mut dry = results([0.0; 3]);
+    for (_, column) in &mut dry.layers[1].columns {
+        *column = layers::Column::Number(vec![None; 3]);
+    }
+    let made = map::make(
+        Path::new("a.p01.hdf"),
+        Some(dry),
+        Mapper::default(),
+        wish("", "ft"),
+    );
+    let mut map = Map::default();
+    map.streets = false;
+    map.show("a.p01.hdf".into(), made.unwrap()).unwrap();
+    map.land();
+    assert!(map.rows.iter().all(|r| r.map.is_none()));
+    let picture = map.picture().unwrap();
+    assert!(picture.depths.is_none() && !picture.layers.contains(&"Depth (Max)".into()));
+    assert!(picture.draw().is_ok());
+}
+
 #[test]
 fn a_layer_moves_among_those_beside_it() {
     let dir = mapped("order");

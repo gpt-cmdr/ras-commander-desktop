@@ -17,7 +17,11 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+#[cfg(not(test))]
 const STREETS: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+/// Tests ask nobody.
+#[cfg(test)]
+const STREETS: &str = "http://127.0.0.1:9/{z}/{x}/{y}.png";
 /// RustGIS's name for a drawing in its own coordinates.
 const LOCAL: &str = "ENGINEERING";
 pub(crate) const METRES_PER_FOOT: f64 = 0.3048;
@@ -92,11 +96,7 @@ impl Picture {
         if png(&mut plain)? == with {
             return Err(UNSEEN.into());
         }
-        if streets {
-            png(&mut whole)
-        } else {
-            Ok(with)
-        }
+        if streets { png(&mut whole) } else { Ok(with) }
     }
 }
 
