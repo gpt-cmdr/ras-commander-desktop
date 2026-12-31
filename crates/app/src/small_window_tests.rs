@@ -53,7 +53,6 @@ fn compared(name: &str, size: [f32; 2], pixels: f32) -> (Harness<'static, App>, 
     let mut h = sized(app, size, pixels);
     let ctx = h.ctx.clone();
     let app = h.state_mut();
-    app.map.streets = false;
     let layers = Layers {
         layers: vec![line_layer("Cross sections", &[[0.0, 0.0], [100.0, 50.0]])],
         ..Layers::default()

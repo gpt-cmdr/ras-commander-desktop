@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(not(test))]
 const STREETS: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
@@ -120,6 +122,8 @@ pub struct Picture {
     pub depths: Option<(String, Vec<DepthClass>)>,
     own: Vec<u32>,
     session: Session,
+    /// [`Map::fetch`].
+    fetch: Arc<AtomicBool>,
 }
 
 impl Picture {
@@ -139,7 +143,12 @@ impl Picture {
         if png(&mut plain)? == with {
             return Err(UNSEEN.into());
         }
-        if streets { png(&mut whole) } else { Ok(with) }
+        // It can have been turned off while the others were drawn.
+        if streets && self.fetch.load(Ordering::Relaxed) {
+            png(&mut whole)
+        } else {
+            Ok(with)
+        }
     }
 }
 
@@ -340,6 +349,8 @@ pub struct Map {
     pub notes: Vec<String>,
     /// Whether the street map is wanted. It is drawn when the layers have a real position.
     pub streets: bool,
+    /// Whether tiles may be asked for, for the pictures that are being drawn elsewhere.
+    fetch: Arc<AtomicBool>,
     /// Whether the layers have a real position.
     pub placed: bool,
     /// The colours of [`layers::MAPS`].
@@ -393,7 +404,8 @@ impl Default for Map {
             shown: None,
             main: None,
             notes: Vec::new(),
-            streets: true,
+            streets: false,
+            fetch: Arc::default(),
             placed: false,
             ramps: Ramp::defaults(false),
             legend: true,
@@ -980,7 +992,7 @@ impl Map {
     }
 
     /// Empties the map for another project, which starts with its own layers turned on. The street
-    /// map stays off once it was turned off: its tiles tell another server where the model is.
+    /// map stays as the user left it: its tiles tell another server where the model is.
     pub fn forget(&mut self, metric: bool) -> Result<(), String> {
         self.kept.clear();
         self.order.clear();
@@ -1025,6 +1037,7 @@ impl Map {
         } else {
             self.run("map.removeTiles", json!({"name": STREETS_NAME}))?;
         }
+        self.fetch.store(on, Ordering::Relaxed);
         self.streets = on;
         Ok(())
     }
@@ -1210,6 +1223,7 @@ impl Map {
             depths,
             own: ids,
             session,
+            fetch: self.fetch.clone(),
         })
     }
 
@@ -1387,6 +1401,12 @@ impl Map {
         let maps = self.gis.session.project.maps.iter();
         maps.flat_map(|m| m.layers.iter().map(|l| l.name.clone()))
             .collect()
+    }
+
+    /// How many places the map gets tiles from.
+    #[cfg(test)]
+    pub(crate) fn tile_sources(&self) -> usize {
+        self.gis.session.project.map().tiles.len()
     }
 
     /// The row with this name.
