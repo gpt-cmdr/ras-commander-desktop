@@ -107,6 +107,19 @@ pub(super) fn include(
             bytes = whole_lines(bytes);
         }
         let plan = ext.starts_with('p') && ext != "prj";
+        let named = if plan { beside(&bytes) } else { vec![] };
+        for name in named {
+            match name.as_bytes()[0] {
+                // Flow, geometry, sediment and water quality.
+                b'u' | b'f' | b'q' | b'g' | b's' | b'w' => wanted.push(name),
+                // A plan whose results this one starts from.
+                b'p' => {
+                    let stem = stem.to_string_lossy().to_ascii_lowercase();
+                    mentioned.push_str(&format!("{stem}.{name}.hdf\n"));
+                }
+                _ => {}
+            }
+        }
         let mut names_dss = false;
         for line in bytes.split(|&b| b == b'\n') {
             if !plan && !line.contains(&b'H') && !line.contains(&b'h') {
@@ -115,22 +128,6 @@ pub(super) fn include(
             let text = String::from_utf8_lossy(line).to_ascii_lowercase();
             names_dss |=
                 plan && text.trim_start().starts_with("dss file") && in_line(line, true).is_some();
-            if plan
-                && let Some((key, value)) = text.split_once('=')
-                && key.trim().ends_with(" file")
-                && let [kind, b'0'..=b'9', b'0'..=b'9'] = value.trim().as_bytes()
-            {
-                match kind {
-                    // Flow, geometry, sediment and water quality.
-                    b'u' | b'f' | b'q' | b'g' | b's' | b'w' => wanted.push(value.trim().to_owned()),
-                    // A plan whose results this one starts from.
-                    b'p' => {
-                        let stem = stem.to_string_lossy().to_ascii_lowercase();
-                        mentioned.push_str(&format!("{stem}.{}.hdf\n", value.trim()));
-                    }
-                    _ => {}
-                }
-            }
             if text.contains(".hdf") {
                 mentioned.push_str(&text);
                 mentioned.push('\n');
@@ -178,6 +175,19 @@ pub(super) fn include(
         texts,
         written: outside.written,
     })
+}
+
+/// The files beside it that a plan names, such as `g04` for `Geom File=g04`. Only the end of the key
+/// counts, so the mark that UTF-8 can begin with hides none.
+pub(super) fn beside(plan: &[u8]) -> Vec<String> {
+    let lines = plan.split(|b| matches!(b, b'\r' | b'\n'));
+    let named = lines.filter_map(|line| {
+        let text = String::from_utf8_lossy(line).to_ascii_lowercase();
+        let (key, name) = text.split_once('=')?;
+        let numbered = matches!(name.trim().as_bytes(), [_, b'0'..=b'9', b'0'..=b'9']);
+        (key.trim().ends_with(" file") && numbered).then(|| name.trim().to_owned())
+    });
+    named.collect()
 }
 
 /// A path as people write it. Windows itself puts `\\?\` in front of some.

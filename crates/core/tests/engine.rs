@@ -657,6 +657,55 @@ fn nothing_is_made_of_a_model_that_changed_since_a_person_was_asked() {
     }
 }
 
+/// What the copy takes for a plan is noted when a person is asked, or it is not used.
+#[test]
+fn nothing_is_made_of_a_text_that_was_not_looked_at() {
+    for (task, precompute) in routes() {
+        let with = |name: &str, plan: &str| {
+            let mut order = to_prepare(name, "");
+            (order.task, order.hec_ras) = (task, Ok(hec_ras("6.6")));
+            order.precompute = precompute.clone();
+            std::fs::write(&order.plans[0], plan).unwrap();
+            order.texts = Texts::of(&order.project, &order.plans[0]);
+            order
+        };
+        let starts = std::cell::Cell::new(0);
+        let ended = |order: &Order| {
+            starts.set(0);
+            let count = |step: &str| {
+                if !step.starts_with("Copying") {
+                    starts.set(starts.get() + 1);
+                }
+            };
+            (worked(order.clone(), count).0, starts.get() > 0)
+        };
+        let changed = (Err(CHANGED.to_owned()), false);
+
+        // UTF-8 can begin with a mark.
+        let plan = "\u{feff}Flow File=u01\nPlan Title=P\nGeom File=g02\n";
+        let mut order = with("marked", plan);
+        std::fs::write(order.project.with_extension("u01"), "Flow Title=Z\n").unwrap();
+        assert_eq!(ended(&order), changed, "{task:?}");
+        nothing_is_kept(&order);
+        order.texts = Texts::of(&order.project, &order.plans[0]);
+        assert_eq!(ended(&order), (Ok(()), true), "{task:?}");
+
+        // The project alone was noted, and it is as it was.
+        let mut order = with("not-noted", plan);
+        order.texts = Texts::of(&order.project, &order.project);
+        assert!(!order.texts.changed());
+        assert_eq!(ended(&order), changed, "{task:?}");
+        nothing_is_kept(&order);
+        // Nobody was asked, so there is nothing to compare.
+        order.texts = Texts::default();
+        assert_eq!(ended(&order), (Ok(()), true), "{task:?}");
+
+        let order = with("no-flow", "Plan Title=P\nGeom File=g02\n");
+        assert_eq!(ended(&order), (Ok(()), true), "{task:?}");
+        assert!(!made(&order.runs_dir, &order.plans[0]).is_empty());
+    }
+}
+
 /// Somebody saves the plan with another geometry when the copy is begun, and puts the old one back
 /// before it is whole. The project then looks as if nothing had been, but the copy has the other one.
 #[test]

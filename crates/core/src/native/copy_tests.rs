@@ -950,7 +950,11 @@ fn hec_ras_gets_the_ends_of_lines_it_can_read() {
             b"Plan Title=T\r\nGEOM FILE= G01\nFlow File=u01\r\nSediment File=s01\n",
         ),
         ("M.g01", b"Geom Title=G\r\r\n\nRiver Reach=A,B\n"),
-        ("M.p02", b"Plan Title=T\rGeom File=g03\r\rFlow File=u01\r"),
+        // The mark of UTF-8 is no part of the first name.
+        (
+            "M.p02",
+            b"\xef\xbb\xbfGeom File=g03\rPlan Title=T\r\rFlow File=u01\r",
+        ),
         // Not a text, whatever its name says.
         ("M.u01", b"Flow Title=F\n\0\n"),
         ("M.s01", xml),
@@ -965,7 +969,7 @@ fn hec_ras_gets_the_ends_of_lines_it_can_read() {
     assert_eq!(copy("M.g01"), b"Geom Title=G\r\n\r\nRiver Reach=A,B\r\n");
     assert_eq!(copy("M.u01"), b"Flow Title=F\n\0\n");
     assert_eq!(copy("M.s01"), xml);
-    let plan = b"Plan Title=T\r\nGeom File=g03\r\n\r\nFlow File=u01\r\n";
+    let plan = b"\xef\xbb\xbfGeom File=g03\r\nPlan Title=T\r\n\r\nFlow File=u01\r\n";
     assert_eq!(copy("M.p02"), plan);
     for (plan, geometry) in [("M.p01", "01"), ("M.p02", "03")] {
         let plan = model.dir.0.join("model").join(plan);

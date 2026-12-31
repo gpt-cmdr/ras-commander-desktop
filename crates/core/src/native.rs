@@ -29,7 +29,6 @@ pub use runs::NativeRun;
 pub(crate) use runs::runs;
 use runs::{Going, now_ms};
 pub use texts::Texts;
-use texts::named;
 
 const SCRIPT: &str = include_str!("native.py");
 const MARK: &str = "RAS-GUI ";
@@ -917,8 +916,9 @@ fn keep(
 
 /// `04` from the plan's `Geom File=g04`.
 fn geometry_number(plan: &Path) -> Option<String> {
-    let name = named(plan, "geom file")?;
-    Some(name.strip_prefix(['g', 'G'])?.to_owned())
+    let named = outside::beside(&std::fs::read(plan).ok()?);
+    let mut numbers = named.iter().filter_map(|n| n.strip_prefix('g'));
+    numbers.next().map(Into::into)
 }
 
 /// The project's files, without earlier results the plans do not name. Returns where in the copy the
