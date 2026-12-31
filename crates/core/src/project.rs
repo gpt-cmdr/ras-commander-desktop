@@ -160,7 +160,7 @@ impl Project {
                 .iter()
                 .map(|d| format!("{d:?}"))
                 .collect(),
-            hec_ras_runs: crate::native::runs(&runs_dir(folder), &catalog.source.path),
+            hec_ras_runs: crate::native::runs(&runs_dir(folder), &catalog.source.path, &mut reader),
         })
     }
 
@@ -320,7 +320,7 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
     completed.sort_by_cached_key(|p| std::cmp::Reverse(modified(p)));
     let (mut native_results, mut results_not_read) = (None, Vec::new());
     for file in &completed {
-        match prepared::whole(file) {
+        match reader.whole(file) {
             Ok(()) => {
                 native_results = Some(file.clone());
                 break;
@@ -899,9 +899,9 @@ mod tests {
         assert!(matches!(input, Input::Ready { path, .. } if path == dir.join("a.p01.tmp.hdf")));
 
         // Older results that are whole count, and newer ones hide what is wrong with older ones.
-        let own = "fast-unsteady-runs/hec-ras/a.p01-1/a.p01.hdf";
+        let own = "fast-unsteady-runs/hec-ras/a.p01-9/a.p01.hdf";
         // The same is said once, however many files it is true of.
-        let own_cut = "fast-unsteady-runs/hec-ras/a.p01-3/a.p01.hdf";
+        let own_cut = "fast-unsteady-runs/hec-ras/a.p01-10/a.p01.hdf";
         write(own_cut, &whole[..1000], 90);
         for (second, said) in [(50, cut), (150, "")] {
             write(own, &whole, second);
@@ -912,6 +912,14 @@ mod tests {
         let runs = Project::open(&dir.join("a.prj")).unwrap().hec_ras_runs;
         let runs: Vec<_> = runs.iter().map(|r| (r.output.clone(), r.why())).collect();
         assert_eq!(runs, [(None, Some(cut)), (Some(dir.join(own)), None)]);
+
+        // The plan and the list of runs go by one look at a file, whatever happens to it between them.
+        let mut reader = Reader::default();
+        assert_eq!(reader.whole(&dir.join(own)), Ok(()));
+        write(own, &whole[..1000], 150);
+        let listed = crate::native::runs(&runs_dir(&dir), &dir.join("a.prj"), &mut reader);
+        assert_eq!(listed[1].output, Some(dir.join(own)));
+        write(own, &whole, 150);
 
         // Of files with the same date the project's own counts, and then the latest run.
         write(own_cut, &whole, 150);

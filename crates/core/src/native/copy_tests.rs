@@ -1,4 +1,5 @@
 use super::*;
+use crate::sources::Reader;
 use std::collections::BTreeMap;
 use std::fs;
 
@@ -804,11 +805,12 @@ fn results_that_cannot_be_kept_are_no_good_run() {
     let held = held.read(true).share_mode(0).open(copy.join("M.x04"));
     let kept = keep(&copy, &order.plans[0], &order, Some((&mut extras, true)));
     assert!(kept.unwrap_err().contains("could not keep the files"));
-    assert_eq!(runs(&order.runs_dir, &order.project), []);
+    let listed = || runs(&order.runs_dir, &order.project, &mut Reader::default());
+    assert_eq!(listed(), []);
     drop(held.unwrap());
     computed(&copy);
     keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
-    let listed = runs(&order.runs_dir, &order.project);
+    let listed = listed();
     let [run] = &listed[..] else {
         panic!("{listed:?}")
     };

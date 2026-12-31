@@ -3,6 +3,7 @@
 //! Only what the text files state is checked, and only forms this program knows. Whether a DSS file
 //! holds the record a boundary names is not checked.
 
+use crate::prepared;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -47,6 +48,7 @@ struct Flow {
 #[derive(Default)]
 pub struct Reader {
     geometries: HashMap<PathBuf, Option<Geometry>>,
+    whole: HashMap<PathBuf, Result<(), String>>,
 }
 
 impl Reader {
@@ -56,6 +58,13 @@ impl Reader {
             .entry(path.to_owned())
             .or_insert_with(|| Some(geometry(&text(path)?)))
             .as_ref()
+    }
+
+    /// Whether an HDF file is whole, looked at once: a plan and the list of runs must not say
+    /// different things about one file, also when it is being written.
+    pub fn whole(&mut self, hdf: &Path) -> Result<(), String> {
+        let looked = self.whole.entry(hdf.to_owned());
+        looked.or_insert_with(|| prepared::whole(hdf)).clone()
     }
 
     /// What an unsteady plan's flow file asks for and the project does not have.

@@ -384,8 +384,9 @@ pub fn made(runs_dir: &Path, plan: &Path) -> Vec<PathBuf> {
         folder.to_ascii_lowercase().starts_with(&start)
     });
     // Their names end with the time. The latest comes first.
+    let time = |p: &Path| p.to_string_lossy().rsplit_once('-')?.1.parse::<u64>().ok();
     let mut mine: Vec<PathBuf> = mine.collect();
-    mine.sort_by(|a, b| b.cmp(a));
+    mine.sort_by_cached_key(|p| std::cmp::Reverse((time(p), p.clone())));
     mine.into_iter()
         .flat_map(|p| {
             [
