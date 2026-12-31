@@ -501,7 +501,16 @@ impl App {
             return;
         };
         ui.add_space(4.0);
-        ui.heading(&project.title);
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 110.0).max(40.0);
+            ui.allocate_ui(egui::vec2(width, 22.0), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(&project.title).heading()).truncate())
+                    .on_hover_text(&project.title);
+            });
+            if ui.small_button("Make a copy…").clicked() {
+                self.start_copy(ctx, &project);
+            }
+        });
         for note in &project.notes {
             ui.colored_label(warn(ui), note);
         }

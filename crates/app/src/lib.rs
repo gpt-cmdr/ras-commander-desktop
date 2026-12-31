@@ -4,6 +4,7 @@
 mod agent;
 mod before;
 mod checks;
+mod copy;
 mod early;
 mod layer_panel;
 mod legend;
@@ -365,6 +366,7 @@ pub struct App {
     to_compare: VecDeque<plans::Pair>,
     agent: agent::Agent,
     make: make::Make,
+    copy: Option<copy::Dialog>,
     runs: Vec<Record>,
     viewed: Option<Viewed>,
     map: Map,
@@ -402,6 +404,7 @@ pub struct App {
 enum Stopping {
     Run(Box<engine::Running>),
     Work(native::Work),
+    Copy(ras_gui_core::copy::Work),
     Server(ras_gui_core::mcp::Server),
 }
 
@@ -416,6 +419,7 @@ impl Stopping {
                 };
                 format!("{what}, and clearing away the copy of the project")
             }
+            Self::Copy(_) => "Making a copy".into(),
             Self::Server(_) => "Agent access".into(),
         }
     }
@@ -424,6 +428,7 @@ impl Stopping {
         match self {
             Self::Run(r) => r.is_done(),
             Self::Work(w) => w.is_done(),
+            Self::Copy(w) => w.is_done(),
             Self::Server(s) => s.is_done(),
         }
     }
@@ -474,6 +479,7 @@ impl App {
             to_compare: VecDeque::new(),
             agent,
             make: make::Make::default(),
+            copy: None,
             runs: Vec::new(),
             viewed: None,
             map,
@@ -660,6 +666,7 @@ impl App {
         self.closing = true;
         self.stop_all();
         self.make.stop();
+        self.dismiss_copy();
         let runs = std::mem::take(&mut self.running).into_iter();
         self.stopping
             .extend(runs.map(|a| Stopping::Run(Box::new(a.run))));
@@ -758,6 +765,7 @@ impl App {
         self.look_at_ticked(ctx);
         self.poll_runs(ctx);
         self.poll_make(ctx);
+        self.poll_copy(ctx);
     }
 
     pub fn logic(&mut self, ctx: &egui::Context, render: Option<RenderState>) {
@@ -767,7 +775,7 @@ impl App {
         self.dropped(ctx);
         self.map.logic(ctx, render);
         self.poll(ctx);
-        if !self.running.is_empty() || self.make.working() {
+        if !self.running.is_empty() || self.make.working() || self.copying() {
             // The elapsed time.
             ctx.request_repaint_after(Duration::from_millis(250));
             if ctx.input(|i| i.viewport().close_requested()) {
@@ -847,6 +855,8 @@ impl App {
             self.approval(&ctx);
         } else if self.before.is_some() {
             self.before_question(&ctx);
+        } else if self.copy.as_ref().is_some_and(|d| !d.hidden) {
+            self.copy_window(&ctx);
         } else {
             self.offer_question(&ctx);
         }
@@ -950,6 +960,12 @@ impl App {
             }
             return;
         }
+        if self.copy.as_ref().is_some_and(|d| !d.hidden) {
+            if escape() {
+                self.escape_copy();
+            }
+            return;
+        }
         if self.offer_is_shown() {
             if escape() {
                 self.offer = None;
@@ -1011,7 +1027,9 @@ impl App {
 
     fn close_question(&mut self, ctx: &egui::Context) {
         egui::Modal::new(egui::Id::unique("close")).show(ctx, |ui| {
-            ui.label(if self.make.working() {
+            ui.label(if self.copying() {
+                "Closing the window stops the copy and any running plans."
+            } else if self.make.working() {
                 "HEC-RAS is still working on a plan. Closing the window stops it, and plans that run."
             } else {
                 "Plans are still running. Closing the window stops them."
@@ -1321,6 +1339,9 @@ impl App {
             format!("Opening {}…", name.to_string_lossy())
         });
         let reading = (self.map_job.is_some() || self.map.busy()).then_some("Reading map data…");
+        if self.copy.as_ref().is_some_and(|d| d.hidden) {
+            ui.label("Making a copy… Use Make a copy… to see progress or stop.");
+        }
         let work = [
             opening.as_deref(),
             self.make
@@ -1618,6 +1639,3 @@ mod small_window_tests;
 mod tests;
 #[cfg(test)]
 mod waits_tests;
-
-#[cfg(test)]
-mod copy_tests;

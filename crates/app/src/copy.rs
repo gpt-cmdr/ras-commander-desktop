@@ -1,0 +1,363 @@
+//! The choices and report belong to the project as it was when the button was pressed.
+use super::*;
+use ras_gui_core::copy::{Answer, Finished, Inventory, Request, Work};
+
+pub(super) struct Dialog {
+    project: PathBuf,
+    total: usize,
+    ticked: Vec<String>,
+    all: bool,
+    full: bool,
+    folder: String,
+    choosing: Option<Job<Option<PathBuf>>>,
+    work: Option<Work>,
+    inventory: Option<Inventory>,
+    done: Option<Finished>,
+    error: Option<String>,
+    pub(super) hidden: bool,
+}
+
+fn beside(project: &Path) -> PathBuf {
+    let folder = project.parent().unwrap_or(project);
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    let mut next = folder.with_file_name(format!("{name} copy"));
+    let mut n = 2;
+    while next.try_exists().unwrap_or(false) {
+        next = folder.with_file_name(format!("{name} copy {n}"));
+        n += 1;
+    }
+    next
+}
+
+impl App {
+    pub(super) fn start_copy(&mut self, ctx: &egui::Context, project: &Project) {
+        if let Some(d) = &mut self.copy {
+            d.hidden = false;
+            return;
+        }
+        let ticked: Vec<_> = project
+            .plans
+            .iter()
+            .filter(|p| self.can_tick(p) && self.ticked.contains(&p.number))
+            .map(|p| p.number.clone())
+            .collect();
+        let path = project.path.clone();
+        self.copy = Some(Dialog {
+            project: path.clone(),
+            total: project.plans.len(),
+            all: ticked.is_empty(),
+            ticked,
+            full: false,
+            folder: String::new(),
+            choosing: Some(Job::start(ctx, move || Some(beside(&path)))),
+            work: None,
+            inventory: None,
+            done: None,
+            error: None,
+            hidden: false,
+        });
+        self.poll_copy(ctx);
+    }
+
+    pub(super) fn copying(&self) -> bool {
+        self.copy
+            .as_ref()
+            .and_then(|d| d.work.as_ref())
+            .is_some_and(|w| w.copying)
+    }
+
+    pub(super) fn escape_copy(&mut self) {
+        if self.copying() {
+            self.copy.as_mut().unwrap().hidden = true;
+        } else {
+            self.dismiss_copy();
+        }
+    }
+
+    pub(super) fn dismiss_copy(&mut self) {
+        if let Some(w) = self.copy.take().and_then(|d| d.work) {
+            w.cancel();
+            self.stopping.push(Stopping::Copy(w));
+        }
+    }
+
+    pub(super) fn poll_copy(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.copy.take() else {
+            return;
+        };
+        if let Some(job) = &mut d.choosing {
+            if job.poll_gone() {
+                d.error = Some("Couldn't choose a folder. Type the full path instead.".into());
+                d.choosing = None;
+            } else if let Some(path) = job.ready() {
+                if let Some(path) = path {
+                    d.folder = path.display().to_string();
+                }
+                d.choosing = None;
+            }
+        }
+        if let Some(result) = d.work.as_mut().and_then(Work::finished) {
+            d.work = None;
+            d.hidden = false;
+            match result {
+                Ok(Answer::Inventory(i)) => d.inventory = Some(i),
+                Ok(Answer::Done(done)) => d.done = Some(done),
+                Err(e) => d.error = Some(e),
+            }
+        }
+        if d.work.is_none()
+            && d.inventory.is_none()
+            && d.error.is_none()
+            && d.done.is_none()
+            && let Some(tools) = self.tools(ctx)
+        {
+            d.begin(tools.python.clone(), false);
+        }
+        if d.work.is_some() || d.choosing.is_some() || d.inventory.is_none() && d.error.is_none() {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+        self.copy = Some(d);
+    }
+
+    pub(super) fn copy_window(&mut self, ctx: &egui::Context) {
+        let mut d = self.copy.take().unwrap();
+        let mut close = false;
+        egui::Modal::new(egui::Id::unique("Make a copy")).show(ctx, |ui| {
+            ui.set_width(590.0);
+            ui.heading("Make a copy");
+            ui.add(
+                egui::Label::new(
+                    d.project
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string(),
+                )
+                .truncate(),
+            );
+            ui.separator();
+            if let Some(done) = &d.done {
+                let folder = done.project.parent().unwrap();
+                ui.strong("Copy made");
+                ui.label(folder.display().to_string());
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            self.can_open() && !self.make.working(),
+                            primary("Open the copy"),
+                        )
+                        .clicked()
+                    {
+                        self.open_project(&done.project, ctx);
+                        close = true;
+                    }
+                    if ui.button("Show in Explorer").clicked()
+                        && std::process::Command::new("explorer.exe")
+                            .arg(folder)
+                            .spawn()
+                            .is_err()
+                    {
+                        d.error = Some(
+                            "Couldn't open Explorer. Paste the folder path into Explorer.".into(),
+                        );
+                    }
+                    close |= ui.button("Close").clicked();
+                });
+                if let Some(e) = &d.error {
+                    ui.colored_label(warn(ui), e);
+                }
+                scroll(ui, |ui| {
+                    report(ui, &done.inventory, d.full);
+                    list(ui, "Files changed", &done.changed);
+                    list(ui, "Already missing", &done.inventory.missing);
+                    list(ui, "Warnings", &done.inventory.warnings);
+                });
+            } else if let Some(w) = &d.work
+                && w.copying
+            {
+                ui.horizontal(|ui| {
+                    if ui.button("Stop").clicked() {
+                        w.cancel();
+                    }
+                    ui.spinner();
+                    ui.add(egui::Label::new(w.doing()).truncate());
+                });
+                ui.add(egui::Label::new(&d.folder).truncate());
+            } else {
+                let old = (d.all, d.full);
+                d.choices(ui, ctx);
+                if old != (d.all, d.full) {
+                    // Each worker owns its answer. A late one can never fill the new list.
+                    if let Some(w) = d.work.take() {
+                        w.cancel();
+                        self.stopping.push(Stopping::Copy(w));
+                    }
+                    d.inventory = None;
+                    d.error = None;
+                    ctx.request_repaint();
+                }
+                ui.separator();
+                scroll(ui, |ui| {
+                    if let Some(e) = &d.error {
+                        ui.colored_label(warn(ui), e);
+                    } else if let Some(i) = &d.inventory {
+                        report(ui, i, d.full);
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Checking the plans and files…");
+                        });
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if d.error.is_some() {
+                        if ui.button("Check again").clicked() {
+                            d.inventory = None;
+                            d.error = None;
+                            ctx.request_repaint();
+                        }
+                    } else if let Some(i) = &d.inventory {
+                        let action = if i.blocked.is_empty() {
+                            "Copy"
+                        } else {
+                            "Make it anyway"
+                        };
+                        if ui
+                            .add_enabled(
+                                d.choosing.is_none() && !d.folder.trim().is_empty(),
+                                primary(action),
+                            )
+                            .clicked()
+                        {
+                            d.begin(self.tools(ctx).and_then(|t| t.python.clone()), true);
+                        }
+                    }
+                    close = ui.button("Cancel").clicked();
+                });
+            }
+        });
+        self.copy = Some(d);
+        if close {
+            self.dismiss_copy();
+        }
+    }
+}
+
+impl Dialog {
+    fn begin(&mut self, python: Option<PathBuf>, copying: bool) {
+        let Some(python) = python else {
+            self.error = Some("Choose a Python with RAS Commander in Engine files.".into());
+            return;
+        };
+        self.work = Some(Work::start(
+            python,
+            Request {
+                project: self.project.clone(),
+                plans: (!self.all).then(|| self.ticked.clone()),
+                full: self.full,
+                destination: copying.then(|| PathBuf::from(&self.folder)),
+                approval: self
+                    .inventory
+                    .as_ref()
+                    .filter(|i| copying && !i.blocked.is_empty())
+                    .map(|i| i.blocked.clone()),
+            },
+        ));
+    }
+
+    fn choices(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        ui.horizontal(|ui| {
+            ui.strong("Plans");
+            ui.radio_value(&mut self.all, true, format!("All plans ({})", self.total));
+            ui.add_enabled_ui(!self.ticked.is_empty(), |ui| {
+                ui.radio_value(
+                    &mut self.all,
+                    false,
+                    format!("Only the ticked ones ({})", self.ticked.len()),
+                );
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.strong("Results");
+            ui.radio_value(&mut self.full, false, "None");
+            if let Some(i) = &self.inventory {
+                ui.label(size(i.sizes.none));
+            }
+            ui.radio_value(&mut self.full, true, "Full");
+            if let Some(i) = &self.inventory {
+                ui.label(size(i.sizes.full));
+            }
+        });
+        ui.label("With None, you can’t see the difference from HEC-RAS until you run HEC-RAS in the copy.");
+        ui.horizontal(|ui| {
+            ui.strong("Where");
+            ui.add_enabled(
+                self.choosing.is_none(),
+                egui::TextEdit::singleline(&mut self.folder).desired_width(392.0),
+            );
+            if ui
+                .add_enabled(self.choosing.is_none(), egui::Button::new("Choose parent…"))
+                .clicked()
+            {
+                let name = Path::new(&self.folder)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_owned();
+                self.choosing = Some(Job::start(ctx, move || {
+                    rfd::FileDialog::new().pick_folder().map(|p| p.join(name))
+                }));
+            }
+        });
+    }
+}
+
+fn scroll(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
+    egui::ScrollArea::vertical()
+        .max_height(190.0)
+        .auto_shrink([false, false])
+        .show(ui, show);
+}
+
+fn size(bytes: u64) -> String {
+    if bytes >= 1_000_000_000 {
+        format!("{:.2} GB", bytes as f64 / 1e9)
+    } else if bytes >= 1_000_000 {
+        format!("{:.1} MB", bytes as f64 / 1e6)
+    } else if bytes >= 1000 {
+        format!("{:.1} kB", bytes as f64 / 1e3)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+fn report(ui: &mut Ui, i: &Inventory, full: bool) {
+    let bytes = if full { i.sizes.full } else { i.sizes.none };
+    ui.label(format!(
+        "{} files · {} · {} from outside the project folder",
+        i.files,
+        size(bytes),
+        i.outside
+    ));
+    if i.blocked.is_empty() {
+        ui.colored_label(good(ui), &i.answer);
+    } else {
+        ui.colored_label(warn(ui), &i.answer);
+        let numbers = i.blocked.keys().cloned().collect::<Vec<_>>().join(", ");
+        ui.label(format!("These plans won’t run: {numbers}"));
+        for reason in i.blocked.values().flatten() {
+            ui.label(reason);
+        }
+    }
+}
+
+fn list(ui: &mut Ui, name: &str, lines: &[String]) {
+    ui.strong(format!("{name} ({})", lines.len()));
+    for line in lines {
+        ui.label(line);
+    }
+}
+
+#[cfg(test)]
+#[path = "copy_tests.rs"]
+mod window_tests;
