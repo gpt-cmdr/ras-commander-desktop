@@ -1834,6 +1834,16 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     assert_eq!(h.query_all_by_label_contains(quiet).count(), 2);
     let whole = h.query_all_by_label_contains("If you stop it, your project stays as it is.");
     assert_eq!(whole.count(), 1, "said once in full");
+    // A message can have several sentences, and all of them are HEC-RAS's.
+    let asks =
+        "it shows a message that this program can't answer: RAS: M.p06 was changed. Save it?";
+    let make = &mut h.state_mut().make;
+    make.doing = format!("HEC-RAS 6.6 is preparing p06, but {asks}");
+    make.help = "Answer it in its window, or stop it.";
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label_contains(asks).count(), 2);
+    let help = format!("{asks} Answer it in its window, or stop it.");
+    assert_eq!(h.query_all_by_label_contains(&help).count(), 1);
     picture(&mut h, "in HEC-RAS");
     h.get_all_by_label("Stop preparing").next().unwrap().click();
     wait(&mut h, "stop", |a| !a.make.working());

@@ -217,6 +217,27 @@ fn a_copy_can_be_stopped_before_each_file() {
         for n in 0..times {
             assert_eq!(try_it(n), (Err(STOPPED.into()), n + 1));
         }
+        // The last three times are about the last file outside: before it is opened, and before and
+        // after its bytes. Stopped at the first of them, nothing is done with it any more.
+        let to = of("gone");
+        fs::create_dir(&to).unwrap();
+        let (now, before) = (std::cell::Cell::new(0), contents(&to));
+        let there = std::cell::RefCell::new(before);
+        let stopped = || {
+            let n = now.replace(now.get() + 1);
+            if n == times - 4 {
+                fs::remove_dir_all(&shared).unwrap();
+                *there.borrow_mut() = contents(&to);
+            }
+            n == times - 3
+        };
+        let end = copy_project(&order, &from, &to, &stopped, &|_| {}).map(drop);
+        assert_eq!(end, Err(STOPPED.into()), "a file that is gone was opened");
+        assert_eq!(
+            contents(&to),
+            *there.borrow(),
+            "an empty copy was made of it"
+        );
         times
     };
     let least = asked(1, 1);

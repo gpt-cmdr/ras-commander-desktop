@@ -576,7 +576,7 @@ fn complete(mut input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
             None => input,
             Some(reason) => Input::Missing {
                 reason,
-                hdf: Some(path.clone()),
+                hdf: drawable(path),
             },
         };
     }
@@ -587,8 +587,13 @@ fn complete(mut input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
              computes",
             missing.join(" and "),
         ),
-        hdf: Some(path.clone()),
+        hdf: drawable(path),
     }
+}
+
+/// An HDF that the engine cannot use can still be drawn, unless it is cut off itself.
+fn drawable(hdf: &Path) -> Option<PathBuf> {
+    prepared::whole(hdf).is_ok().then(|| hdf.to_owned())
 }
 
 /// Why an HDF and the text files beside it are of two preparations, as after one that was stopped. They
@@ -912,12 +917,19 @@ mod tests {
             passed_over: None,
             companions: Companions::default(),
         };
+        let whole = made_up::hdf("28", "");
+        std::fs::write(dir.join("a.p28.hdf"), &whole).unwrap();
         let look = || complete(ready(), &dir.join("a.p28"), Some(&dir.join("a.g04")));
         let Input::Missing { reason, hdf } = look() else {
             panic!("offered without a.b28 and a.x04");
         };
         assert_eq!(hdf, Some(dir.join("a.p28.hdf")), "it can still be drawn");
         assert!(reason.contains("a.b28 and a.x04"), "{reason}");
+        std::fs::write(dir.join("a.p28.hdf"), &whole[..whole.len() / 2]).unwrap();
+        let Input::Missing { hdf, .. } = look() else {
+            panic!("offered without a.b28 and a.x04");
+        };
+        assert_eq!(hdf, None, "one that is cut off can't be drawn");
         std::fs::write(dir.join("a.B28"), made_up::boundary("28")).unwrap();
         let Input::Missing { reason, .. } = look() else {
             panic!("offered without a.x04");

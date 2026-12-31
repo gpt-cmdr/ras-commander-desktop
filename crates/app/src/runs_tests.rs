@@ -942,6 +942,9 @@ fn a_plan_with_half_its_files_is_not_offered_as_ready() {
         .collect();
     assert_eq!(ready, ["p03"]);
     choose(&mut h, 0);
+    // The map does not try what is known to be cut off, and says nothing of it.
+    assert_ne!(h.state().map_source(), Some(hdf));
+    wait(&mut h, "map", |a| a.map_job.is_none());
     h.run_steps(3);
     h.get_by_label_contains("M.p01.tmp.hdf is cut off");
     h.get_by_label("Not prepared");

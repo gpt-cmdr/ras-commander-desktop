@@ -13,7 +13,9 @@ use std::time::Duration;
 pub(super) struct Make {
     pub tools: Option<Job<Tools>>,
     pub work: Option<Work>,
-    doing: String,
+    pub doing: String,
+    /// What can be done when that does not go on by itself, or nothing.
+    pub help: &'static str,
     orders: VecDeque<Order>,
     /// Why a plan's files could not be made, by plan number.
     pub failed: HashMap<String, String>,
@@ -32,8 +34,15 @@ pub(super) const BROKEN: &str = "The search for HEC-RAS and Python stopped unexp
 
 impl Make {
     /// What HEC-RAS or the pre-compute program is doing, while one of them works.
-    pub fn now(&self) -> Option<&str> {
-        self.work.as_ref().map(|_| self.doing.as_str())
+    pub fn now(&self) -> Option<String> {
+        self.work.as_ref()?;
+        let (doing, help) = (&self.doing, self.help);
+        Some(match doing.chars().last() {
+            _ if help.is_empty() => doing.clone(),
+            // A message that HEC-RAS shows can end with its own.
+            Some('.' | '?' | '!') => format!("{doing} {help}"),
+            _ => format!("{doing}. {help}"),
+        })
     }
 
     pub fn working(&self) -> bool {
@@ -190,7 +199,7 @@ impl App {
                     self.make.stop();
                 }
             });
-            ui.small(&self.make.doing);
+            ui.small(self.make.now().unwrap_or_default());
             if left > 1 {
                 ui.small(format!("{left} plans left"));
             }
@@ -233,7 +242,7 @@ impl App {
             && let Some(order) = self.make.orders.pop_front()
         {
             let wake = ctx.clone();
-            self.make.doing = "Starting".into();
+            (self.make.doing, self.make.help) = ("Starting".into(), "");
             self.make.work = Some(Work::start(order, move || wake.request_repaint()));
         }
     }
@@ -246,7 +255,8 @@ impl App {
             let mut made = end.is_some();
             for said in work.news() {
                 match said {
-                    Said::Doing(what) => self.make.doing = what,
+                    Said::Doing(what) => (self.make.doing, self.make.help) = (what, ""),
+                    Said::Stuck(what, help) => (self.make.doing, self.make.help) = (what, help),
                     Said::Ended(plan, why) => {
                         made = true;
                         self.make.failed.extend(why.map(|why| (plan, why)));
@@ -345,11 +355,9 @@ impl App {
         };
         ui.horizontal_wrapped(|ui| {
             ui.spinner();
-            // The rest, with what can be done about it, is above the list of plans.
-            let doing = self.make.doing.split_once(". ");
-            let doing = doing.map_or(self.make.doing.as_str(), |(first, _)| first);
+            // What can be done about it is above the list of plans.
             ui.label(if now {
-                doing
+                self.make.doing.as_str()
             } else {
                 "Waiting for another plan to be finished"
             });

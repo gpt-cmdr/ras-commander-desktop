@@ -30,7 +30,6 @@ pub fn problem(hdf: &Path, companions: &Companions) -> Option<String> {
 }
 
 fn check(hdf: &Path, companions: &Companions) -> Result<(), String> {
-    whole(hdf)?;
     let session = open(hdf)?;
     let attribute = |group: &str, name: &str| {
         let all = session.typed_group_attributes(group).ok()?;
@@ -128,25 +127,50 @@ fn cut_off(path: &Path) -> String {
     format!("{} is cut off", name(path))
 }
 
-/// Whether an HDF file is as long as it says it is.
+/// Whether an HDF file is as long as it says it is. What only the reader can tell is left to it.
 pub fn whole(hdf: &Path) -> Result<(), String> {
+    const HDF: &[u8] = b"\x89HDF\r\n\x1a\n";
     let failed = |e: std::io::Error| format!("{} cannot be read: {e}", name(hdf));
-    let mut start = [0; 64];
+    let cut = || format!("{} is cut off or still being written", name(hdf));
     let mut file = File::open(hdf).map_err(failed)?;
     let size = file.metadata().map_err(failed)?.len();
-    let cut = || format!("{} is cut off or still being written", name(hdf));
-    file.read_exact(&mut start).map_err(|_| cut())?;
-    if !start.starts_with(b"\x89HDF\r\n\x1a\n") {
+    let mut start = Vec::new();
+    let head = file.by_ref().take(64).read_to_end(&mut start);
+    head.map_err(failed)?;
+    if !start.starts_with(HDF) {
+        if HDF.starts_with(&start) {
+            return Err(cut());
+        }
+        // Another program may keep a block of its own before the HDF part.
+        let mut at = 512;
+        while at < size {
+            let mut mark = [0; 8];
+            file.seek(SeekFrom::Start(at)).map_err(failed)?;
+            if file.read_exact(&mut mark).is_ok() && mark == HDF {
+                return Ok(());
+            }
+            at *= 2;
+        }
         return Err(format!("{} is not an HDF file", name(hdf)));
     }
-    let number = |at: usize| u64::from_le_bytes(start[at..at + 8].try_into().unwrap_or_default());
-    // Where the base and end-of-file addresses are depends on the version of the format.
-    let (base, end) = match start[8] {
-        0 => (24, 40),
-        1 => (28, 44),
-        _ => (12, 28),
+    // The version of the format decides where the length of an address is, and the first address.
+    // The third one is where the file ends.
+    let places = match start.get(8) {
+        Some(0) => (13, 24),
+        Some(1) => (13, 28),
+        Some(2 | 3) => (9, 12),
+        Some(_) => return Ok(()),
+        None => return Err(cut()),
     };
-    if number(base).saturating_add(number(end)) > size {
+    let long = match start.get(places.0) {
+        Some(&n @ (2 | 4 | 8)) => usize::from(n),
+        Some(_) => return Ok(()),
+        None => return Err(cut()),
+    };
+    let at = places.1 + 2 * long;
+    let mut end = [0; 8];
+    end[..long].copy_from_slice(start.get(at..at + long).ok_or_else(cut)?);
+    if u64::from_le_bytes(end) > size {
         return Err(cut());
     }
     Ok(())
@@ -213,6 +237,60 @@ mod tests {
         assert_eq!(minutes(",,,"), None);
     }
 
+    /// Every version of the format, with every length its addresses can have.
+    #[test]
+    fn a_whole_file_is_told_from_one_that_is_cut_off() {
+        let file = std::env::temp_dir().join(format!("ras-gui-whole-{}.hdf", std::process::id()));
+        let look = |bytes: &[u8]| {
+            std::fs::write(&file, bytes).unwrap();
+            whole(&file).map_err(|e| e.split_once(" is ").unwrap().1.to_owned())
+        };
+        let cut = || Err("cut off or still being written".to_owned());
+        for (version, length_at, addresses) in [(0, 13, 24), (1, 13, 28), (2, 9, 12), (3, 9, 12)] {
+            for long in [2, 4, 8] {
+                let made = |base: u64| {
+                    let mut bytes = vec![0; 300];
+                    bytes[..8].copy_from_slice(b"\x89HDF\r\n\x1a\n");
+                    bytes[8] = version;
+                    bytes[length_at] = long as u8;
+                    // Where it begins, one that is not used, and where it ends.
+                    for (n, address) in [base, u64::MAX, 300].into_iter().enumerate() {
+                        let at = addresses + n * long;
+                        bytes[at..at + long].copy_from_slice(&address.to_le_bytes()[..long]);
+                    }
+                    bytes
+                };
+                let bytes = made(0);
+                assert_eq!(look(&bytes), Ok(()), "version {version}, {long} bytes");
+                assert_eq!(
+                    look(&bytes[..299]),
+                    cut(),
+                    "version {version}, {long} bytes"
+                );
+                // Where it ends is counted from the start of the file, not from where it begins.
+                assert_eq!(look(&made(100)), Ok(()), "version {version}, {long} bytes");
+                for size in 0..addresses + 3 * long {
+                    assert_eq!(
+                        look(&bytes[..size]),
+                        cut(),
+                        "version {version}, size {size}"
+                    );
+                }
+            }
+        }
+        // What this program does not know is for the reader to say.
+        let mut newer = vec![255; 300];
+        newer[..9].copy_from_slice(b"\x89HDF\r\n\x1a\n\x04");
+        assert_eq!(look(&newer), Ok(()));
+        let mut behind_a_block = vec![b' '; 1024];
+        behind_a_block.extend(newer);
+        assert_eq!(look(&behind_a_block), Ok(()));
+        for other in [&b"notes"[..], &[b' '; 63], &[b' '; 3000]] {
+            assert_eq!(look(other), Err("not an HDF file".to_owned()));
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
+
     #[test]
     fn files_that_are_not_whole_or_not_of_one_preparation_are_found() {
         let dir = std::env::temp_dir().join(format!("ras-gui-prepared-{}", std::process::id()));
@@ -249,6 +327,7 @@ mod tests {
         assert!(said(0, &|b| b.truncate(3000)).contains("M.p02.tmp.hdf is cut off"));
         assert!(said(0, &|b| b.truncate(20)).contains("cut off"));
         assert!(said(0, &|b| b[0] = 0).contains("not an HDF file"));
+        assert!(said(0, &|b| *b = b"notes".to_vec()).contains("not an HDF file"));
         let unfinished = "HEC-RAS did not finish preparing M.p02.tmp.hdf";
         assert_eq!(
             said(0, &swap("GeomPreprocess", "GeomPreprocesS")),

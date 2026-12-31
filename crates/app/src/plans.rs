@@ -893,10 +893,10 @@ impl App {
                         ),
                     );
                 }
-                what_hec_ras_said(ui, &p);
                 if self.input().is_some() {
                     self.solvers(ui, ctx);
                 }
+                what_hec_ras_said(ui, &p);
                 ui.collapsing("Files and intervals", |ui| plan_files(ui, &p));
             });
     }

@@ -355,6 +355,8 @@ pub struct Order {
 pub enum Said {
     /// What is being done now.
     Doing(String),
+    /// The same when it does not go on by itself, and what can be done about it.
+    Stuck(String, &'static str),
     /// A plan by its number (`p02`), with why there are no files for it, if so.
     Ended(String, Option<String>),
 }
@@ -599,16 +601,17 @@ fn follow(
             extras.run = plan.map(|p| Going::new(p, release, read_ms));
         }
         if let Some(since) = said["quiet"].as_str() {
-            say(Said::Doing(format!(
-                "{now}, but nothing has moved since {since}. It may be waiting for something that \
-                 nobody sees. If you stop it, your project stays as it is."
-            )));
+            say(Said::Stuck(
+                format!("{now}, but nothing has moved since {since}"),
+                "It may be waiting for something that nobody sees. If you stop it, your project \
+                 stays as it is.",
+            ));
         }
         if let Some(what) = said["asks"].as_str() {
-            say(Said::Doing(format!(
-                "{now}, but it shows a message that this program can't answer: {what}. Answer it in \
-                 its window, or stop it. Your project stays as it is."
-            )));
+            say(Said::Stuck(
+                format!("{now}, but it shows a message that this program can't answer: {what}"),
+                "Answer it in its window, or stop it. Your project stays as it is.",
+            ));
         }
         if said["moving"] == true {
             say(Said::Doing(now.clone()));
