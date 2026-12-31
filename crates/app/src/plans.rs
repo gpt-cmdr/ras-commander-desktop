@@ -89,7 +89,7 @@ fn on_gpu(solver: Solver) -> bool {
     matches!(solver, Solver::GpuAmg | Solver::GpuAmgVram)
 }
 
-fn count(n: usize, what: &str) -> String {
+pub(super) fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 

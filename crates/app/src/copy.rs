@@ -124,7 +124,11 @@ impl App {
         let mut close = false;
         egui::Modal::new(egui::Id::unique("Make a copy")).show(ctx, |ui| {
             ui.set_width(590.0);
-            ui.heading("Make a copy");
+            ui.heading(if d.done.is_some() {
+                "Copy made"
+            } else {
+                "Make a copy"
+            });
             ui.add(
                 egui::Label::new(
                     d.project
@@ -137,9 +141,14 @@ impl App {
             );
             ui.separator();
             if let Some(done) = &d.done {
-                let folder = done.project.parent().unwrap();
-                ui.strong("Copy made");
-                ui.label(folder.display().to_string());
+                let folder = done.project.parent().unwrap_or(&done.project);
+                ui.label(format!(
+                    "{} changed · {} already missing · {}",
+                    plans::count(done.changed.len(), "file"),
+                    done.inventory.missing.len(),
+                    plans::count(done.inventory.warnings.len(), "warning")
+                ));
+                ui.add(egui::Label::new(folder.display().to_string()).wrap());
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(
@@ -166,7 +175,7 @@ impl App {
                 if let Some(e) = &d.error {
                     ui.colored_label(warn(ui), e);
                 }
-                scroll(ui, |ui| {
+                scroll(ui, 265.0, |ui| {
                     report(ui, &done.inventory, d.full);
                     list(ui, "Files changed", &done.changed);
                     list(ui, "Already missing", &done.inventory.missing);
@@ -197,11 +206,14 @@ impl App {
                     ctx.request_repaint();
                 }
                 ui.separator();
-                scroll(ui, |ui| {
+                scroll(ui, 166.0, |ui| {
                     if let Some(e) = &d.error {
                         ui.colored_label(warn(ui), e);
                     } else if let Some(i) = &d.inventory {
                         report(ui, i, d.full);
+                        if !i.warnings.is_empty() {
+                            list(ui, "Warnings", &i.warnings);
+                        }
                     } else {
                         ui.horizontal(|ui| {
                             ui.spinner();
@@ -281,15 +293,17 @@ impl Dialog {
         ui.horizontal(|ui| {
             ui.strong("Results");
             ui.radio_value(&mut self.full, false, "None");
-            if let Some(i) = &self.inventory {
-                ui.label(size(i.sizes.none));
-            }
+            ui.allocate_ui(egui::vec2(80.0, 18.0), |ui| {
+                if let Some(i) = &self.inventory {
+                    ui.label(size(i.sizes.none));
+                }
+            });
             ui.radio_value(&mut self.full, true, "Full");
             if let Some(i) = &self.inventory {
                 ui.label(size(i.sizes.full));
             }
         });
-        ui.label("With None, you can’t see the difference from HEC-RAS until you run HEC-RAS in the copy.");
+        ui.label("With None, you won’t see differences from HEC-RAS until it has run in the copy.");
         ui.horizontal(|ui| {
             ui.strong("Where");
             ui.add_enabled(
@@ -312,9 +326,10 @@ impl Dialog {
     }
 }
 
-fn scroll(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
+fn scroll(ui: &mut Ui, height: f32, show: impl FnOnce(&mut Ui)) {
     egui::ScrollArea::vertical()
-        .max_height(190.0)
+        .min_scrolled_height(height)
+        .max_height(height)
         .auto_shrink([false, false])
         .show(ui, show);
 }
@@ -334,8 +349,8 @@ fn size(bytes: u64) -> String {
 fn report(ui: &mut Ui, i: &Inventory, full: bool) {
     let bytes = if full { i.sizes.full } else { i.sizes.none };
     ui.label(format!(
-        "{} files · {} · {} from outside the project folder",
-        i.files,
+        "{} · {} · {} from outside the project folder",
+        plans::count(i.files, "file"),
         size(bytes),
         i.outside
     ));
@@ -344,7 +359,7 @@ fn report(ui: &mut Ui, i: &Inventory, full: bool) {
     } else {
         ui.colored_label(warn(ui), &i.answer);
         let numbers = i.blocked.keys().cloned().collect::<Vec<_>>().join(", ");
-        ui.label(format!("These plans won’t run: {numbers}"));
+        ui.label(format!("These plans won’t run — {numbers}"));
         for reason in i.blocked.values().flatten() {
             ui.label(reason);
         }

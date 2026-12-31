@@ -67,6 +67,8 @@ pub struct Work {
     doing: Arc<Mutex<String>>,
     thread: Option<JoinHandle<Result<Answer, String>>>,
     pub copying: bool,
+    // The close dialog also needs this after the worker has ended.
+    unfinished: Arc<AtomicBool>,
 }
 
 const FAILED: &str = "Python didn't confirm the result. Check the folder and your RAS Commander installation before trying again.";
@@ -77,6 +79,8 @@ impl Work {
         let stop = Arc::new(AtomicBool::new(false));
         let doing = Arc::new(Mutex::new("Checking the plans…".to_owned()));
         let (flag, status) = (stop.clone(), doing.clone());
+        let unfinished = Arc::new(AtomicBool::new(false));
+        let left = unfinished.clone();
         let thread = thread::spawn(move || {
             let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-copy")
                 .map_err(|_| "Check that you can write to your temporary folder.")?;
@@ -104,6 +108,7 @@ impl Work {
                 child,
                 copying,
                 &flag,
+                &left,
                 |s| *status.lock().unwrap() = s,
                 Duration::from_secs(300),
             )
@@ -113,6 +118,7 @@ impl Work {
             doing,
             thread: Some(thread),
             copying,
+            unfinished,
         }
     }
 
@@ -121,6 +127,9 @@ impl Work {
     }
     pub fn is_done(&self) -> bool {
         self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+    pub fn left_files(&self) -> bool {
+        self.unfinished.load(Ordering::Relaxed)
     }
     pub fn doing(&self) -> String {
         if self.stop.load(Ordering::Relaxed) {
@@ -155,6 +164,7 @@ fn watch(
     mut child: Child,
     copying: bool,
     stop: &AtomicBool,
+    unfinished: &AtomicBool,
     doing: impl Fn(String),
     limit: Duration,
 ) -> Result<Answer, String> {
@@ -235,6 +245,7 @@ fn watch(
     if let Some(path) = staging
         && !matches!(path.try_exists(), Ok(false))
     {
+        unfinished.store(true, Ordering::Relaxed);
         reason.push_str(&format!(
             " Check for an unfinished copy at {}.",
             path.display()
@@ -263,6 +274,21 @@ mod tests {
         assert_eq!(run_fake("listen", true).unwrap_err(), "Stopped by request");
     }
 
+    #[test]
+    fn only_a_matching_report_and_a_clean_exit_count() {
+        assert!(matches!(run_fake("good", false), Ok(Answer::Inventory(_))));
+        for mode in ["after", "wrong-kind"] {
+            assert!(run_fake(mode, false).is_err(), "{mode}");
+        }
+    }
+
+    #[test]
+    fn an_interrupted_copy_names_the_folder_left_behind() {
+        let reason = run_fake("left", false).unwrap_err();
+        assert!(reason.contains("unfinished copy"), "{reason}");
+        assert!(reason.contains("src"), "{reason}");
+    }
+
     fn run_fake(mode: &str, stop: bool) -> Result<Answer, String> {
         let child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "copy::tests::stand_in", "--nocapture"])
@@ -275,6 +301,7 @@ mod tests {
             child,
             false,
             &AtomicBool::new(stop),
+            &AtomicBool::new(false),
             |_| {},
             Duration::from_secs(1),
         )
@@ -283,6 +310,24 @@ mod tests {
     #[test]
     fn stand_in() {
         match std::env::var("COPY_TEST").as_deref() {
+            Ok("good" | "after" | "wrong-kind") => {
+                let info = serde_json::json!({"answer":"Every plan can be run","blocked":{},
+                    "files":1,"outside":0,"sizes":{"none":1,"full":2},"warnings":[],"missing":[]});
+                let mode = std::env::var("COPY_TEST").unwrap();
+                let line = if mode == "wrong-kind" {
+                    serde_json::json!({"done":{"project":"M.prj","inventory":info,"changed":[]}})
+                } else {
+                    serde_json::json!({"inventory":info})
+                };
+                println!("\n{line}");
+                if mode == "after" {
+                    std::process::exit(1);
+                }
+            }
+            Ok("left") => {
+                println!("\n{{\"staging\":\"src\"}}");
+                std::process::exit(1);
+            }
             Ok("silent") => std::thread::sleep(Duration::from_secs(12)),
             Ok("junk") => println!("\nTraceback"),
             Ok("crash") => std::process::exit(2),

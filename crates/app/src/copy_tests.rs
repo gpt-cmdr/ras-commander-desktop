@@ -4,7 +4,17 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 
 fn dialog(mode: &str) -> (Harness<'static, App>, PathBuf) {
-    let (app, dir) = with_hec_ras(&format!("copy-{mode}"));
+    let (mut app, dir) = with_hec_ras(&format!("copy-{mode}"));
+    if mode == "blocked" {
+        app.ticked.clear();
+        let plans = &mut Arc::make_mut(app.project.as_mut().unwrap()).plans;
+        for n in 7..=40 {
+            let mut row = plans[5].clone();
+            row.number = format!("p{n:02}");
+            row.title = format!("Storm {n}");
+            plans.push(row);
+        }
+    }
     std::fs::write(dir.join("M.case"), mode).unwrap();
     let mut h = harness(app);
     h.set_size(egui::vec2(900.0, 560.0));
@@ -45,6 +55,8 @@ fn all_forty_reasons_fit_above_the_decision() {
     let _window = one_window();
     let (mut h, dir) = dialog("blocked");
     h.get_by_label("Can't be run as it is");
+    h.get_by_label("All plans (40)");
+    assert!(h.state().copy.as_ref().unwrap().all);
     assert_eq!(
         h.state()
             .copy
@@ -65,6 +77,7 @@ fn all_forty_reasons_fit_above_the_decision() {
     wait(&mut h, "report", |a| !a.copying());
     h.get_by_label("Open the copy");
     h.get_by_label("Show in Explorer");
+    h.get_by_label("1 file changed · 1 already missing · 1 warning");
     picture(&mut h, "copy-report");
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -83,6 +96,8 @@ fn stop_and_close_both_reach_the_copy() {
     let _window = one_window();
     for close in [false, true] {
         let (mut h, dir) = dialog("stop");
+        let marker = dir.with_extension("stopped");
+        h.state_mut().copy.as_mut().unwrap().folder = marker.display().to_string();
         press(&mut h, "Copy");
         wait(&mut h, "copy started", |a| {
             a.copy
@@ -107,11 +122,14 @@ fn stop_and_close_both_reach_the_copy() {
             h.run_steps(4);
             assert!(h.state().copying());
             press(&mut h, "Make a copy…");
+            assert!(h.state().copying());
+
             press(&mut h, "Stop");
             wait(&mut h, "stopped", |a| !a.copying());
             h.get_by_label("Copy stopped. You can start again.");
         }
-        assert!(dir.join("M.stopped").exists());
+        assert!(marker.exists());
+        std::fs::remove_file(marker).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -125,8 +143,60 @@ fn make_a_copy_opens_at_the_smallest_size_and_escape_closes_it() {
     h.run_steps(5);
     press(&mut h, "Make a copy…");
     h.get_by_label("Only the ticked ones (1)");
+    assert!(!h.state().copy.as_ref().unwrap().all);
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert!(h.query_by_label("Only the ticked ones (1)").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn shutdown_shows_the_folder_if_the_worker_leaves_files() {
+    let _window = one_window();
+    let (mut h, dir) = dialog("left");
+    press(&mut h, "Copy");
+    wait(&mut h, "copying", |a| {
+        a.copy
+            .as_ref()
+            .unwrap()
+            .work
+            .as_ref()
+            .is_some_and(|w| w.doing() == "Copying terrain…")
+    });
+    picture(&mut h, "copy-progress");
+    let ctx = h.ctx.clone();
+    h.state_mut().stop_and_close(&ctx);
+    wait(&mut h, "shutdown", |a| a.stopping.is_empty());
+    assert!(
+        h.state()
+            .unfinished_copy
+            .as_ref()
+            .unwrap()
+            .contains(&dir.display().to_string())
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn opening_the_inventory_leaves_a_running_plan_alone() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("copy-running");
+    let mut h = harness(app);
+    let ctx = h.ctx.clone();
+    h.state_mut().run_in_hec_ras(&[5], &ctx);
+    wait(&mut h, "running", |a| {
+        a.make.now().is_some_and(|s| s.contains("nothing"))
+    });
+    press(&mut h, "Make a copy…");
+    wait(&mut h, "choices", |a| {
+        a.copy.as_ref().is_some_and(|d| d.work.is_none())
+    });
+    h.get_by_label("Every plan can be run");
+    assert!(h.state().make.working());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.state_mut().make.stop();
+    wait(&mut h, "stopped", |a| !a.make.working());
+    drop(h);
     std::fs::remove_dir_all(dir).unwrap();
 }

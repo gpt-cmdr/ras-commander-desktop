@@ -1,4 +1,4 @@
-"""Run with -c in a private working directory. Keep library output off the wire."""
+"""Run as bridge.py in a private working directory. Keep library output off the wire."""
 import json
 import os
 from pathlib import Path
@@ -26,7 +26,7 @@ def inventory(report):
 
 def main(request):
     import ras_commander as ras
-    if not hasattr(ras, "RasCopy"):
+    if not hasattr(getattr(ras, "RasCopy", None), "copy"):
         version = getattr(ras, "__version__", "version unknown")
         say(error=f"Making a copy needs a newer RAS Commander than the one found ({version}).")
         return

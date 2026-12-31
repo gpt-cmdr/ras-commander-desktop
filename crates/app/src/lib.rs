@@ -395,6 +395,7 @@ pub struct App {
     offer: Option<offer::Offer>,
     /// What was told to stop and has not ended yet.
     stopping: Vec<Stopping>,
+    unfinished_copy: Option<String>,
     /// The window closes as soon as nothing is left in `stopping`.
     closing: bool,
 }
@@ -499,6 +500,7 @@ impl App {
             confirm_close: false,
             offer: None,
             stopping: Vec::new(),
+            unfinished_copy: None,
             closing: false,
         }
     }
@@ -655,7 +657,18 @@ impl App {
     }
 
     fn poll_stopping(&mut self, ctx: &egui::Context) {
-        self.stopping.retain(|s| !s.is_done());
+        self.stopping.retain_mut(|s| {
+            if !s.is_done() {
+                return true;
+            }
+            if let Stopping::Copy(w) = s
+                && let Some(Err(reason)) = w.finished()
+                && w.left_files()
+            {
+                self.unfinished_copy = Some(reason);
+            }
+            false
+        });
         if !self.stopping.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -689,7 +702,9 @@ impl App {
     /// still to be cleared away then is, without a window.
     fn close_when_stopped(&mut self, ctx: &egui::Context) {
         self.poll_stopping(ctx);
-        if self.stopping.is_empty() || ctx.input(|i| i.viewport().close_requested()) {
+        if (self.stopping.is_empty() && self.unfinished_copy.is_none())
+            || ctx.input(|i| i.viewport().close_requested())
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -1049,6 +1064,14 @@ impl App {
     /// Says what the window waits for before it closes.
     fn stopping_notice(&self, ctx: &egui::Context) {
         egui::Modal::new(egui::Id::unique("stopping")).show(ctx, |ui| {
+            if let Some(note) = &self.unfinished_copy {
+                ui.set_max_width(520.0);
+                ui.label(note);
+                if ui.button("Close").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.strong("Stopping…");

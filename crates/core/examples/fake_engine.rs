@@ -326,7 +326,7 @@ fn project_copy() {
     } else {
         "Can't be run as it is"
     };
-    let info = json!({"answer":answer,"blocked":blocked,"files":if all {if full {27} else {21}} else {8},
+    let info = json!({"answer":answer,"blocked":blocked,"files":if mode == "blocked" {92} else if all {if full {27} else {21}} else {8},
         "outside":2,"sizes":{"none":12000000,"full":34000000},"missing":["Rain.dss"],"warnings":["Prepare all plans again."]});
     let Some(folder) = request["destination"].as_str() else {
         if mode == "late" && all && !full {
@@ -340,12 +340,17 @@ fn project_copy() {
     } else {
         assert_eq!(request["approval"], json!(blocked));
     }
-    if mode == "stop" {
+    if mode == "stop" || mode == "left" {
+        if mode == "left" {
+            send(json!({"staging":project.parent().unwrap()}));
+        }
         send(json!({"doing":"Copying terrain…"}));
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).unwrap();
         assert_eq!(line.trim(), "stop");
-        std::fs::write(project.with_extension("stopped"), "yes").unwrap();
+        if mode == "stop" {
+            std::fs::write(folder, "yes").unwrap();
+        }
         send(json!({"error":"Copy stopped. You can start again."}));
     } else if std::path::Path::new(folder).exists() {
         send(json!({"error":"That folder already exists. Choose a new name."}));
