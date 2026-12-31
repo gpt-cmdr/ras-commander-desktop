@@ -519,7 +519,8 @@ impl Job<'_> {
                 sides,
                 parts: from_fn(|f| part(f, cut)),
                 held,
-            })
+            })?;
+            self.go_on()
         };
         let cancel = self.cancel;
         let read = |f: usize, cut: &Cut| tables[f].read(part(f, cut), &|| stopped(cancel));
@@ -609,7 +610,7 @@ mod tests {
     }
 
     fn with<T>(made: &Made, cancel: &AtomicBool, go: impl Fn(&Job, [&Table; 2]) -> T) -> T {
-        let files = File::both(made.0.each_ref().map(|p| &**p), cancel).unwrap();
+        let files = File::both(made.0.each_ref().map(|p| &**p), cancel, &|_| {}).unwrap();
         let path = format!("{}/Flow", super::super::TIME);
         let tables = files.each_ref().map(|f| {
             let table = Table::open(f, &path, Holds::Decimals);
@@ -755,7 +756,7 @@ mod tests {
     fn how_far_it_is_is_not_said_after_stop() {
         let go = AtomicBool::new(false);
         let files = made([None; 2], &[]);
-        let files = File::both(files.0.each_ref().map(|p| &**p), &go).unwrap();
+        let files = File::both(files.0.each_ref().map(|p| &**p), &go, &|_| {}).unwrap();
         let said = AtomicUsize::new(0);
         let say = |_| _ = said.fetch_add(1, Ordering::Relaxed);
         let job = Job::new(files.each_ref(), "ft", Settings::of("ft"), &go, &say);
@@ -870,6 +871,6 @@ mod tests {
             // The next one could be there already.
             assert!(seen.is_err() && tiles <= 2, "{tiles}");
         });
-        assert!(File::both(files.0.each_ref().map(|p| &**p), &go).is_err());
+        assert!(File::both(files.0.each_ref().map(|p| &**p), &go, &|_| {}).is_err());
     }
 }

@@ -529,6 +529,7 @@ impl<'a> Job<'a> {
         let mut levels_span = Ranges::default();
         let mut flood_span = Ranges::default();
         let extra = self.area_repeats(area, &level[0], mesh.cells, true);
+        flooded.same_wetness = !extra.is_empty();
         let single = level.each_ref().map(|t| t.single);
         let (tolerance, depth) = (self.set.water_surface, self.set.wet_depth);
         let read = self.through(
@@ -554,6 +555,10 @@ impl<'a> Job<'a> {
                             more.iter().map(|v| v[i]),
                             tolerance,
                         );
+                        flooded.same_wetness &= pair[0].is_finite()
+                            && more.iter().all(|v| {
+                                v[i].is_finite() && (v[i] - low > depth) == (pair[0] - low > depth)
+                            });
                         if ends.is_some_and(|[a, b]| a - low <= depth && b - low > depth) {
                             flood_span.see(
                                 surface(pair[0], low),
@@ -635,7 +640,7 @@ impl<'a> Job<'a> {
                 },
             )?;
             let kind = Kind::Faces(area.into());
-            self.peak_times(&mut span, &speed[0], &speeds)?;
+            self.peak_times(&mut span, &speed[0], &speeds, false)?;
             self.highest_done(Quantity::HighestVelocity, &kind, tally, &speed)
                 .map(|f| span.finish(f))
         });
@@ -648,7 +653,7 @@ impl<'a> Job<'a> {
             [None; 2],
         );
         let checked = peak_read.and_then(|()| {
-            self.peak_times(&mut levels_span, &level[0], &extra)?;
+            self.peak_times(&mut levels_span, &level[0], &extra, false)?;
             if let Some((_, place)) = most
                 && let Numbers::Differences(d) = &mut numbers
                 && let Some(largest) = &mut d.largest
@@ -659,23 +664,32 @@ impl<'a> Job<'a> {
             Ok(())
         });
         let flooded = mesh.surface.as_ref().map_err(Clone::clone).and_then(|_| {
-            self.peak_times(&mut flood_span, &level[0], &extra)?;
+            self.peak_times(&mut flood_span, &level[0], &extra, true)?;
             Ok(flood_span.finish((Numbers::Flooded(flooded), beside.clone())))
         });
         let level = checked.map(|()| (numbers, beside, levels_span));
         [level, speed, flooded]
     }
 
-    fn peak_times(&self, span: &mut Ranges, first: &Table, more: &[Option<Extra>]) -> Got<()> {
+    fn peak_times(
+        &self,
+        span: &mut Ranges,
+        first: &Table,
+        more: &[Option<Extra>],
+        flooded: bool,
+    ) -> Got<()> {
         if let Some(s) = &mut span.widest
             && let Some(Place::Number(place)) = s.place
         {
             for (time, run) in s.times.iter_mut().zip(s.runs) {
                 if run == 0 {
-                    *time = self.when(first, place)?.map(super::Moment);
+                    // The count of flooded cells needs only the highest levels.
+                    let at = self.when(first, place);
+                    *time = if flooded { at.unwrap_or(None) } else { at? }.map(super::Moment);
                 } else if let Some(extra) = &more[run - 1] {
-                    *time = self.repeats[run - 1]
-                        .usable(self.when(&extra.table, place))
+                    let repeat = &self.repeats[run - 1];
+                    *time = repeat
+                        .usable(repeat.when(&extra.table, place))
                         .flatten()
                         .map(super::Moment);
                 }

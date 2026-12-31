@@ -3239,8 +3239,7 @@ fn it_says_how_far_it_is_and_can_be_stopped() {
     let c = compare(a, b, None, &go, &|done| told.borrow_mut().push(done));
     assert!(c.unwrap().is_some());
     let told = told.into_inner();
-    // At the start, twice in each area, after each of the four other kinds, and at the end.
-    assert!(told.len() == 10 && told.is_sorted(), "{told:?}");
+    assert!(told.len() > 10 && told.is_sorted(), "{told:?}");
     assert!(told[0] < 0.5 && told.last() == Some(&1.0), "{told:?}");
     // Stopped at any word from it, it says nothing more.
     for at in 1..=told.len() - 1 {
@@ -4374,7 +4373,18 @@ fn a_restored_date_does_not_hide_a_changed_byte_outside_the_tables() {
             f.write_all(&[byte]).unwrap();
             f.set_modified(date).unwrap();
             assert!(record.matches(path, Check::SizeAndDate).unwrap());
-            assert_eq!(record.matches(path, Check::Contents).unwrap(), byte == b'a');
+            assert_eq!(
+                record
+                    .matches(
+                        path,
+                        Check::Contents {
+                            cancel: &AtomicBool::new(false),
+                            say: &|_| {}
+                        }
+                    )
+                    .unwrap(),
+                byte == b'a'
+            );
             assert_eq!(c.rows.len(), 28);
         }
     }
@@ -4474,7 +4484,7 @@ fn issue80_a_changed_byte_during_comparison_with_the_old_date_is_detected() {
     let date = b.metadata().unwrap().modified().unwrap();
     let changed = AtomicBool::new(false);
     let c = compare(a, b, None, &AtomicBool::new(false), &|progress| {
-        if progress > 0. && progress < 1. && !changed.swap(true, Ordering::Relaxed) {
+        if (0.2..1.).contains(&progress) && !changed.swap(true, Ordering::Relaxed) {
             let mut f = std::fs::OpenOptions::new().write(true).open(b).unwrap();
             f.seek(SeekFrom::Start(90)).unwrap();
             f.write_all(&[1]).unwrap();
@@ -4809,22 +4819,33 @@ fn a_repeat_with_another_volume_unit_is_left_out() {
 
 #[test]
 fn a_repeat_changed_during_comparison_is_named_and_left_out() {
+    changed_repeat(false);
+}
+
+#[test]
+fn issue99_copy_can_replace_a_changed_repeat() {
+    changed_repeat(true);
+}
+
+fn changed_repeat(copy: bool) {
     use std::io::{Seek, SeekFrom, Write};
     let a = pure([1.; 3]);
     let b = pure([2.; 3]);
     let pair = written(&a, &b);
-    let extra = written(&pure([3.; 3]), &a);
+    let extra = written(&pure([3.; 3]), &pure([3.; 3]));
     let path = &extra.0[0];
     let date = path.metadata().unwrap().modified().unwrap();
     let changed = AtomicBool::new(false);
+    let progress = RefCell::new(Vec::new());
     let c = compare_with_repeats(
         &pair.0[0],
         &pair.0[1],
-        &[path],
+        &extra.0.each_ref().map(|p| p.as_path())[..if copy { 2 } else { 1 }],
         None,
         &AtomicBool::new(false),
         &|done| {
-            if done > 0. && done < 1. && !changed.swap(true, Ordering::Relaxed) {
+            progress.borrow_mut().push(done);
+            if (0.2..1.).contains(&done) && !changed.swap(true, Ordering::Relaxed) {
                 let mut f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
                 f.seek(SeekFrom::Start(90)).unwrap();
                 f.write_all(&[1]).unwrap();
@@ -4837,7 +4858,17 @@ fn a_repeat_changed_during_comparison_is_named_and_left_out() {
     assert_eq!(c.excluded.len(), 1);
     assert!(c.excluded[0].reason.contains("changed"));
     assert!(c.excluded[0].reason.contains(&path.display().to_string()));
-    assert_eq!(c.rows, both(&a, &b).rows);
+    if copy {
+        assert_eq!(c.files[2].path, extra.0[1]);
+        assert_eq!(word(&c, WaterSurface, &cells("Area")), Some(SameAsRepeats));
+    } else {
+        assert_eq!(c.rows, both(&a, &b).rows);
+    }
+    let progress = progress.into_inner();
+    assert!(
+        progress.is_sorted() && progress.iter().filter(|&&x| x > 0.95 && x < 1.).count() >= 3,
+        "{progress:?}"
+    );
 }
 
 #[test]
@@ -4892,10 +4923,19 @@ fn the_same_contents_are_never_another_run() {
         .unwrap()
         .unwrap();
     assert_eq!(c.excluded.len(), 5);
-    assert!(
+    assert_eq!(
         c.excluded
             .iter()
-            .all(|e| e.reason.contains("same contents"))
+            .filter(|e| e.reason.contains("same contents"))
+            .count(),
+        3
+    );
+    assert_eq!(
+        c.excluded
+            .iter()
+            .filter(|e| e.reason.contains("already"))
+            .count(),
+        2
     );
     assert_eq!(c.files.len(), 3);
     assert_eq!(c.files[2].path, extra.0[0]);
@@ -4916,4 +4956,132 @@ fn one_cell_without_ground_leaves_the_other_area_its_repeats() {
     assert!(c.excluded.is_empty());
     assert_eq!(word(&c, WaterSurface, &cells("North")), Some(NotCompared));
     assert_eq!(word(&c, WaterSurface, &cells("South")), Some(SameAsRepeats));
+}
+
+#[test]
+fn issue91_hashes_report_progress_on_both_reads() {
+    let files = written(&mixed(), &mixed());
+    for path in &files.0 {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_len(4 << 20)
+            .unwrap();
+    }
+    let [a, b] = &files.0;
+    let go = AtomicBool::new(false);
+    let told = RefCell::new(Vec::new());
+    compare(a, b, None, &go, &|x| told.borrow_mut().push(x))
+        .unwrap()
+        .unwrap();
+    let progress = told.into_inner();
+    assert!(progress.is_sorted());
+    assert!(
+        progress.iter().filter(|&&x| x > 0. && x < 0.2).count() >= 4,
+        "{progress:?}"
+    );
+    assert!(
+        progress.iter().filter(|&&x| x > 0.80 && x < 1.).count() >= 4,
+        "{progress:?}"
+    );
+}
+
+#[test]
+fn issue91_contents_can_stop_before_the_last_block() {
+    let files = written(&mixed(), &mixed());
+    let path = &files.0[0];
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_len(4 << 20)
+        .unwrap();
+    let go = AtomicBool::new(false);
+    let one = ras_gui_core::validate::inspect(path, &go).unwrap().unwrap();
+    let result = one.matches(
+        path,
+        Check::Contents {
+            cancel: &go,
+            say: &|x| {
+                assert!(x > 0. && x < 1.);
+                go.store(true, Ordering::Relaxed);
+            },
+        },
+    );
+    assert!(result.is_err_and(|e| e.kind() == std::io::ErrorKind::Interrupted));
+}
+
+#[test]
+fn issue99_damage_in_the_first_mesh_only_costs_that_area() {
+    let good = mixed();
+    let mut bad = good.clone();
+    bad.set(
+        &mesh("North", "Cells Face and Orientation Info"),
+        [1, 0],
+        99.,
+    );
+    let c = repeated(&bad, &good, &good, &good);
+    assert!(c.excluded.is_empty(), "{:?}", c.excluded);
+    let north = row(&c, WaterSurface, &cells("North"));
+    assert!(reason(north).contains("first result"));
+    assert_eq!(north.word, Some(NotCompared));
+    for kind in [cells("South"), Kind::CrossSections, Kind::StorageAreas] {
+        assert!(row(&c, WaterSurface, &kind).repeats.is_some());
+    }
+}
+
+#[test]
+fn issue99_equal_flooded_spreads_use_first_cell_before_time() {
+    let mut a = shoreline(10., 10.);
+    let path = high(&area("Area", HIGHEST_LEVEL));
+    a.set(&path, [1, 1], 0.);
+    let mut other = shoreline(11., 11.);
+    other.set(&path, [1, 1], 0.);
+    let c = repeated(&a, &other, &other, &a);
+    let s = row(&c, Quantity::FloodedCells, &cells("Area"))
+        .repeats
+        .as_ref()
+        .unwrap();
+    assert_eq!(s.place, Some(Place::Number(0)));
+}
+
+#[test]
+fn issue99_flooded_spread_can_lack_a_time() {
+    let mut a = shoreline(10., 10.);
+    a.lose(&high(&area("Area", HIGHEST_LEVEL)), &[1, 5], 1);
+    let b = shoreline(11., 10.);
+    let c = repeated(&a, &b, &b, &b);
+    let flooded = row(&c, Quantity::FloodedCells, &cells("Area"));
+    let s = flooded.repeats.as_ref().unwrap();
+    assert_eq!((s.distance, s.times[0]), (1., None));
+    assert!(s.times[1].is_some());
+    assert_eq!(flooded.word, Some(SameAsRepeats));
+}
+
+#[test]
+fn issue99_flooded_agreement_needs_known_levels_in_every_run() {
+    let a = shoreline(10., 11.);
+    let b = shoreline(10., 12.);
+    let c = repeated(&a, &b, &b, &a);
+    assert!(flooded(&c, "Area").same_wetness);
+    assert!(!flooded(&both(&a, &b), "Area").same_wetness);
+    for v in [11., f64::NAN] {
+        let c = repeated(&a, &b, &shoreline(v, 11.), &a);
+        assert!(!flooded(&c, "Area").same_wetness);
+    }
+}
+
+#[test]
+fn issue99_boundary_flow_between_two_repeats_when_first_has_none() {
+    let a = mixed();
+    let mut first = a.clone();
+    let mut other = a.clone();
+    let path = time(&area("North", "Boundary Conditions/Inflow"));
+    first.remove(&path);
+    other.set(&path, [2, 1], 1800.);
+    let c = repeated(&first, &a, &other, &a);
+    let r = row(&c, Flow, &Kind::BoundaryLines);
+    assert_eq!(r.repeats.as_ref().unwrap().distance, 1000.);
+    assert_eq!(r.word, Some(Differs));
 }

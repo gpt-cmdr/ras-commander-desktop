@@ -25,7 +25,12 @@ impl Job<'_> {
             return Err("The two runs have different 2D areas.".to_owned().into());
         }
         for area in first {
-            self.check_mesh(&area)?;
+            // If the first mesh fails on its own, its rows will say why.
+            if let Err(why) = self.check_mesh(&area)
+                && self.first_only().check_mesh(&area).is_ok()
+            {
+                return Err(why);
+            }
         }
         Ok(())
     }
@@ -158,7 +163,7 @@ impl<const N: usize> Tile<'_, N> {
                         let from = rows[0][0];
                         let last = rows[rows.len() - 1][0];
                         if last - from + 1 == rows.len() {
-                            let held = table.read([from..last + 1, cols], &|| job.go_on())?;
+                            let held = table.read([from..last + 1, cols], &|| repeat.go_on())?;
                             for (r, time) in at.iter().enumerate() {
                                 let start = (time - self.rows.start) * self.columns.len();
                                 for c in 0..self.columns.len() {

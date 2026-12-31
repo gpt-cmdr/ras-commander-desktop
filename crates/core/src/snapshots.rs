@@ -183,6 +183,7 @@ fn fingerprint(path: &Path) -> io::Result<[u8; 32]> {
         fs::File::open(path)?,
         &std::sync::atomic::AtomicBool::new(false),
         None,
+        &|_| {},
     )
 }
 

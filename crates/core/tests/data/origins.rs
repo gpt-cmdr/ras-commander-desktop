@@ -993,3 +993,126 @@ fn an_incomplete_table_cannot_give_a_count_or_a_maximum() {
         assert_eq!(file.origin.file.steps_not_converged, Unknown);
     }
 }
+
+fn messages(body: &str) -> ras_gui_core::validate::Run {
+    let mut f = mixed();
+    log(&mut f, body);
+    both(&f, &f).files[0].origin.file.clone()
+}
+
+#[test]
+fn issue110_unrecognised_instability_is_not_absent() {
+    assert_eq!(
+        messages("2D Solution went unstable").log_instability,
+        Unknown
+    );
+}
+
+const ROW: &str = "01JAN2024 22:10:00  Area\tCell #\t12\t5.23\t0.38\t20";
+fn count_steps(column: &str, body: &str) -> ras_gui_core::validate::Fact<u64> {
+    messages(&format!("Maximum iteration location {column} WSEL ERROR ITERATIONS\n{body}\nFinished Unsteady Flow Simulation")).steps_not_converged
+}
+
+#[test]
+fn issue110_a_cell_row_without_the_label_counts() {
+    assert_eq!(count_steps("Cell", &ROW.replace("\tCell #", "")), Known(1));
+}
+
+#[test]
+fn issue110_time_step_messages_are_not_rows() {
+    let next = ROW.replace("22:10:00", "22:10:20");
+    assert_eq!(
+        count_steps(
+            "Cell",
+            &format!("{ROW}\n01JAN2024 22:10:15 timestep = 15 (sec)\n{next}")
+        ),
+        Known(2)
+    );
+}
+
+#[test]
+fn issue110_discarded_trials_cannot_be_counted() {
+    assert_eq!(
+        count_steps("Cell", &format!("{ROW}\nOptimization trial # 2")),
+        Unknown
+    );
+}
+
+#[test]
+fn issue110_future_permission_keeps_the_other_names() {
+    let mut f = solver();
+    say(
+        &mut f,
+        RESULTS,
+        "Fast Unsteady Provenance",
+        r#"{"unqualified_features_used":["event.wind","new_feature"]}"#,
+    );
+    assert_eq!(
+        both(&f, &f).files[0].origin.file.permissions,
+        Known(texts(&["Wind", "new_feature"]))
+    );
+}
+
+#[test]
+fn issue110_wrong_column_count() {
+    assert_eq!(
+        count_steps("Cell", "01JAN2024 22:10:00  Area\t12\t0.38\t20"),
+        Unknown
+    );
+}
+
+#[test]
+fn issue110_unrecognised_heading() {
+    assert_eq!(count_steps("Station", ROW), Unknown);
+}
+
+#[test]
+fn issue110_duplicate_maximum() {
+    let line = "The maximum cell wsel error was 0.1\n";
+    assert_eq!(messages(&line.repeat(2)).cell_error, Unknown);
+}
+
+#[test]
+fn issue110_zero_cores() {
+    let mut f = mixed();
+    f.say(
+        SUMMARY,
+        "Maximum number of cores",
+        &[],
+        Values::I32(vec![0]),
+    );
+    assert_eq!(both(&f, &f).files[0].origin.file.cores, Unknown);
+}
+
+#[test]
+fn issue110_instability_time_overrides_success() {
+    let mut f = mixed();
+    say(
+        &mut f,
+        SUMMARY,
+        "Solution",
+        "Unsteady Finished Successfully",
+    );
+    say(
+        &mut f,
+        SUMMARY,
+        "Time Stamp Solution Went Unstable",
+        "01JAN2024 23:00:00",
+    );
+    assert_eq!(both(&f, &f).files[0].origin.file.finished, Known(false));
+}
+
+#[test]
+fn issue110_a_short_read_is_refused() {
+    let pair = written(&mixed(), &mixed());
+    let [a, b] = &pair.0;
+    let f = fs::OpenOptions::new().write(true).open(a).unwrap();
+    f.set_len(4 << 20).unwrap();
+    let er = compare(a, b, None, &AtomicBool::new(false), &|p| {
+        if p > 0. {
+            f.set_len(1 << 20).unwrap();
+        }
+    })
+    .unwrap_err();
+    assert!(er.reason.contains("cut off while"), "{er:?}");
+}
