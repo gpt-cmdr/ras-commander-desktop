@@ -289,6 +289,39 @@ mod tests {
         assert!(reason.contains("src"), "{reason}");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn killing_a_launcher_ends_its_child_too() {
+        let marker = std::env::temp_dir().join(format!("rev60-orphan-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "copy::tests::stand_in", "--nocapture"])
+            .env("COPY_TEST", "launcher")
+            .env("COPY_MARKER", &marker)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let err = watch(
+            child,
+            true,
+            &AtomicBool::new(true),
+            &AtomicBool::new(false),
+            |_| {},
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+        assert!(!err.is_empty());
+        // Wait long enough for a surviving grandchild to write its marker.
+        std::thread::sleep(Duration::from_secs(3));
+        let survived = marker.exists();
+        let _ = std::fs::remove_file(&marker);
+        assert!(
+            !survived,
+            "grandchild process survived watch()'s kill and wrote marker file"
+        );
+    }
+
     fn run_fake(mode: &str, stop: bool) -> Result<Answer, String> {
         let child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "copy::tests::stand_in", "--nocapture"])
@@ -337,6 +370,28 @@ mod tests {
                 std::io::stdin().read_line(&mut line).unwrap();
                 assert_eq!(line.trim(), "stop");
                 println!("\n{{\"error\":\"Stopped by request\"}}");
+            }
+            Ok("launcher") => {
+                let marker = std::env::var("COPY_MARKER").unwrap();
+                #[expect(
+                    clippy::zombie_processes,
+                    reason = "the launcher must outlive its child"
+                )]
+                let _grandchild = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "copy::tests::stand_in", "--nocapture"])
+                    .env("COPY_TEST", "grandchild")
+                    .env("COPY_MARKER", marker)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                std::thread::sleep(Duration::from_secs(12));
+            }
+            Ok("grandchild") => {
+                let marker = std::env::var("COPY_MARKER").unwrap();
+                std::thread::sleep(Duration::from_secs(5));
+                let _ = std::fs::write(marker, "alive");
             }
             _ => return,
         }

@@ -220,3 +220,216 @@ fn a_relative_project_stays_the_same_when_python_changes_folder() {
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn review_long_destination_in_report_fits_at_900x560() {
+    let _window = one_window();
+    let (mut h, dir) = dialog("blocked");
+    let long_folder = r"D:\Projects\Region_A\Subbasin_01\Calibration_2026\Scenario_Final_Revised\Very_Long_Project_Folder_Name_Number_01\Subfolder_A\Subfolder_B\Subfolder_C\Model_Copy_With_Full_Results_Backup_2026_01";
+    h.state_mut().copy.as_mut().unwrap().folder = long_folder.into();
+    h.run_steps(4);
+    press(&mut h, "Make it anyway");
+    wait(&mut h, "report", |a| !a.copying());
+    picture(&mut h, "review-long-dest-report");
+    let win = h.ctx.content_rect();
+    let heading = h.get_by_label("Copy made").rect();
+    let open_btn = h.get_by_label("Open the copy").rect();
+    assert!(
+        win.contains_rect(heading) && win.contains_rect(open_btn),
+        "win={win:?} heading={heading:?} open_btn={open_btn:?}"
+    );
+    // Check modal vertical bounds via the modal's top heading and bottom scroll item visibility
+    let modal_clipped = heading.min.y < win.min.y + 1.0;
+    assert!(
+        !modal_clipped,
+        "modal pushed to/past top edge of 900x560 window: heading={heading:?}, win={win:?}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn review_keyboard_only_reaches_last_reason() {
+    let _window = one_window();
+    let (mut h, dir) = dialog("blocked");
+    let last = "Plan 40 — Flow file u40, line 17 reads Rain.dss, which isn't there.";
+    let before = h.get_by_label(last).rect();
+    for _ in 0..10 {
+        h.key_press(egui::Key::PageDown);
+        h.run_steps(3);
+    }
+    h.key_press(egui::Key::End);
+    h.run_steps(4);
+    picture(&mut h, "review-keyboard-blocked");
+    let after = h.get_by_label(last).rect();
+    assert!(
+        (after.min.y - before.min.y).abs() > 1.0,
+        "keyboard PageDown/End did not scroll blocked reasons: before={before:?} after={after:?}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn review_200_percent_scale_dialog_fits() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("copy-scale200");
+    app.ticked.clear();
+    let plans = &mut Arc::make_mut(app.project.as_mut().unwrap()).plans;
+    for n in 7..=40 {
+        let mut row = plans[5].clone();
+        row.number = format!("p{n:02}");
+        row.title = format!("Storm {n}");
+        plans.push(row);
+    }
+    std::fs::write(dir.join("M.case"), "blocked").unwrap();
+    // 1920x1080 screen at 200% Windows scale (minus taskbar & title bar) is ~960x480 logical points
+    let mut h = Harness::builder()
+        .with_size([960.0, 480.0])
+        .with_pixels_per_point(2.0)
+        .wgpu()
+        .build_ui_state(
+            |ui, app: &mut App| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx, None);
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    press(&mut h, "Make a copy…");
+    wait(&mut h, "inventory", |a| {
+        a.copy
+            .as_ref()
+            .is_some_and(|d| d.work.is_none() && d.choosing.is_none())
+    });
+    h.state_mut().copy.as_mut().unwrap().folder = r"D:\Projects\Small copy".into();
+    h.run_steps(4);
+    picture(&mut h, "review-scaled-200");
+    let win = h.ctx.content_rect();
+    let btn = h.get_by_label("Make it anyway").rect();
+    let heading = h.get_by_label("Make a copy").rect();
+    assert!(
+        win.contains_rect(btn) && win.contains_rect(heading),
+        "clipped at 960x480 @ 200%: win={win:?} heading={heading:?} btn={btn:?}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn review_opening_another_project_while_copy_is_hidden() {
+    let _window = one_window();
+    let (mut h, dir) = dialog("stop");
+    let marker = dir.with_extension("stopped");
+    h.state_mut().copy.as_mut().unwrap().folder = marker.display().to_string();
+    press(&mut h, "Copy");
+    wait(&mut h, "copy started", |a| {
+        a.copy
+            .as_ref()
+            .unwrap()
+            .work
+            .as_ref()
+            .is_some_and(|w| w.doing() == "Copying terrain…")
+    });
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(h.state().copying());
+    // Open a second project while the first project's copy is hidden
+    let (other_prj, _) = small_project("copy-other");
+    let other_dir = other_prj.parent().unwrap().to_owned();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_project(&other_prj, &ctx);
+    wait(&mut h, "opened other", |a| a.opening.is_none());
+    assert_ne!(h.state().project.as_ref().unwrap().path, other_prj);
+    assert!(!h.state().can_open());
+    press(&mut h, "Make a copy…");
+    press(&mut h, "Stop");
+    wait(&mut h, "stopped", |a| !a.copying());
+    std::fs::remove_file(marker).unwrap();
+    std::fs::remove_dir_all(other_dir).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn review_open_the_copy_identifies_which_folder_is_open() {
+    let _window = one_window();
+    let (mut h, dir) = dialog("late");
+    let copy_dir = dir.join("Small copy");
+    let _ = std::fs::remove_dir_all(&copy_dir);
+    std::fs::create_dir(&copy_dir).unwrap();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let p = entry.unwrap().path();
+        if p.is_file() {
+            std::fs::copy(&p, copy_dir.join(p.file_name().unwrap())).unwrap();
+        }
+    }
+    // Use a non-existing path first for fake_engine, then swap to real copy_dir
+    let fake_dest = dir.join("Small copy target");
+    h.state_mut().copy.as_mut().unwrap().folder = fake_dest.display().to_string();
+    press(&mut h, "Copy");
+    wait(&mut h, "done", |a| {
+        a.copy.as_ref().is_some_and(|d| d.done.is_some())
+    });
+    // Point done.project to our real copied folder so Open the copy succeeds
+    h.state_mut()
+        .copy
+        .as_mut()
+        .unwrap()
+        .done
+        .as_mut()
+        .unwrap()
+        .project = copy_dir.join("M.prj");
+    press(&mut h, "Open the copy");
+    wait(&mut h, "opened copy", |a| a.opening.is_none());
+    assert_eq!(
+        h.state().project.as_ref().unwrap().path,
+        copy_dir.join("M.prj")
+    );
+    picture(&mut h, "review-after-open-copy");
+    let shows_copy_folder = h.query_by_label_contains("Small copy").is_some();
+    let _ = std::fs::remove_dir_all(&copy_dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        shows_copy_folder,
+        "after Open the copy, nothing on screen shows that 'Small copy' is open rather than the original"
+    );
+}
+
+#[test]
+fn drive_root_needs_a_destination_on_another_drive() {
+    assert!(beside(Path::new(r"D:\M.prj")).as_os_str().is_empty());
+}
+
+#[test]
+fn blocked_choices_explain_preparation_and_plan_numbers() {
+    let _window = one_window();
+    let (h, dir) = dialog("blocked");
+    h.get_by_label("Choose where…");
+    h.get_by_label_contains("p01, p02");
+    h.get_by_label_contains("HEC-RAS will prepare all plans again");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_changed_list_needs_a_new_decision() {
+    let _window = one_window();
+    let (mut h, dir) = dialog("changed");
+    press(&mut h, "Copy");
+    wait(&mut h, "changed", |a| !a.copying());
+    h.get_by_label_contains("The list has changed");
+    h.get_by_label("Make it anyway");
+    assert!(h.query_by_label("Open the copy").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_corrected_destination_needs_no_new_inventory() {
+    let _window = one_window();
+    let (mut h, dir) = dialog("late");
+    h.state_mut().copy.as_mut().unwrap().folder = format!("  {}  ", dir.display());
+    press(&mut h, "Copy");
+    wait(&mut h, "existing", |a| !a.copying());
+    h.get_by_label("That folder already exists. Choose a new name.");
+    h.state_mut().copy.as_mut().unwrap().folder = r"D:\Projects\New".into();
+    h.run_steps(3);
+    h.get_by_label("Copy");
+    std::fs::remove_dir_all(dir).unwrap();
+}
