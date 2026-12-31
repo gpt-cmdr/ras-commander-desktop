@@ -632,7 +632,7 @@ fn side_by_side(
             );
             job.repeats.push(repeat);
         }
-        let result = job.go_on().and_then(|()| job.run());
+        let result = job.run();
         if job.go_on().is_ok() {
             result?;
             // A writer can restore the original length and date after changing a block.
@@ -641,7 +641,9 @@ fn side_by_side(
                 .iter()
                 .map(|f| f.before.length)
                 .fold(0, u64::saturating_add);
-            let closing = |part| report(0.75 + 0.24 * part);
+            // Leave an eighth of this pass for a retry if the last check rejects a repeat.
+            let share = if active.is_empty() { 0.24 } else { 0.125 };
+            let closing = |part| report(0.75 + share * part);
             let after = identity::hashes(
                 &current,
                 cancel,

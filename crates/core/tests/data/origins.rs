@@ -1054,6 +1054,11 @@ fn issue110_future_permission_keeps_the_other_names() {
 }
 
 #[test]
+fn a_short_row_is_only_known_for_cells() {
+    assert_eq!(count_steps("RS", &ROW.replace("\tCell #", "")), Unknown);
+}
+
+#[test]
 fn issue110_wrong_column_count() {
     assert_eq!(
         count_steps("Cell", "01JAN2024 22:10:00  Area\t12\t0.38\t20"),

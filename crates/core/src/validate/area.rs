@@ -97,18 +97,31 @@ fn against_itself(list: &Table, what: &str) -> Not {
 
 impl<'a> Job<'a> {
     pub(super) fn check_mesh(&self, area: &str) -> Got<()> {
-        let mesh = self.mesh(area)?;
-        // A field missing from the first run already prevents every row that needs it.
-        let required = |result: Got<()>| match result {
-            Err(not) if not.lacks.iter().any(|lack| lack.file == 0) => Ok(()),
-            other => other,
-        };
-        if mesh.faces > 0 {
-            required(self.faces(area, &mesh).map(|_| ()))?;
+        let issues = self.mesh_issues(area);
+        if matches!(issues, Ok([None, None, None])) {
+            return Ok(());
         }
-        required(mesh.ground.map(|_| ()))?;
-        required(mesh.surface.map(|_| ()))?;
+        // Check the first mesh on its own only after a failure. A broken mesh costs
+        // the whole area, but a broken table costs only the rows that need it.
+        let Ok(first) = self.first_only().mesh_issues(area) else {
+            return Ok(());
+        };
+        for (both, own) in issues?.into_iter().zip(first) {
+            if let (Some(why), None) = (both, own) {
+                return Err(why);
+            }
+        }
         Ok(())
+    }
+
+    fn mesh_issues(&self, area: &str) -> Got<[Option<Not>; 3]> {
+        let mesh = self.mesh(area)?;
+        let faces = if mesh.faces > 0 {
+            self.faces(area, &mesh).err()
+        } else {
+            None
+        };
+        Ok([faces, mesh.ground.err(), mesh.surface.err()])
     }
 
     fn area_repeats(

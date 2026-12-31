@@ -25,12 +25,7 @@ impl Job<'_> {
             return Err("The two runs have different 2D areas.".to_owned().into());
         }
         for area in first {
-            // If the first mesh fails on its own, its rows will say why.
-            if let Err(why) = self.check_mesh(&area)
-                && self.first_only().check_mesh(&area).is_ok()
-            {
-                return Err(why);
-            }
+            self.check_mesh(&area)?;
         }
         Ok(())
     }

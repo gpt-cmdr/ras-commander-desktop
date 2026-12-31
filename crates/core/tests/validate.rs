@@ -4865,8 +4865,13 @@ fn changed_repeat(copy: bool) {
         assert_eq!(c.rows, both(&a, &b).rows);
     }
     let progress = progress.into_inner();
+    // The second pass starts at the end of the first, with at least a tenth left.
     assert!(
-        progress.is_sorted() && progress.iter().filter(|&&x| x > 0.95 && x < 1.).count() >= 3,
+        progress.is_sorted()
+            && progress
+                .windows(2)
+                .any(|w| w[0] == w[1] && (0.8..=0.9 + f64::EPSILON).contains(&w[0]))
+            && progress.iter().filter(|&&x| x > 0.91 && x < 1.).count() >= 3,
         "{progress:?}"
     );
 }
@@ -5065,6 +5070,8 @@ fn issue99_flooded_agreement_needs_known_levels_in_every_run() {
     let b = shoreline(10., 12.);
     let c = repeated(&a, &b, &b, &a);
     assert!(flooded(&c, "Area").same_wetness);
+    let missing = repeated(&shoreline(f64::NAN, 11.), &b, &a, &b);
+    assert!(!flooded(&missing, "Area").same_wetness);
     assert!(!flooded(&both(&a, &b), "Area").same_wetness);
     for v in [11., f64::NAN] {
         let c = repeated(&a, &b, &shoreline(v, 11.), &a);
@@ -5084,4 +5091,85 @@ fn issue99_boundary_flow_between_two_repeats_when_first_has_none() {
     let r = row(&c, Flow, &Kind::BoundaryLines);
     assert_eq!(r.repeats.as_ref().unwrap().distance, 1000.);
     assert_eq!(r.word, Some(Differs));
+}
+
+fn check_other_ground(field: &str, count: usize) {
+    let good = mixed();
+    let mut first = good.clone();
+    first.lose(&mesh("North", field), &[count], 0);
+    let mut solver = good.clone();
+    let level = time(&area("North", LEVEL));
+    solver.set(&level, [1, 0], 14.);
+    let mut other = good.clone();
+    other.set(&level, [1, 0], 16.75);
+    other.set(&mesh("North", "Cells Minimum Elevation"), [0, 0], 6.);
+    let pair = written(&first, &solver);
+    let more = written(&other, &good);
+    let c = compare_with_repeats(
+        &pair.0[0],
+        &pair.0[1],
+        &more.0.each_ref().map(|p| p.as_path()),
+        None,
+        &AtomicBool::new(false),
+        &|_| {},
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(c.excluded.len(), 1, "{:?}", c.excluded);
+    let why = &c.excluded[0].reason;
+    assert!(
+        why.contains(&more.0[0].display().to_string()) && why.contains("lowest ground"),
+        "{why}"
+    );
+    assert_eq!(c.files[2].path, more.0[1]);
+    let water = row(&c, WaterSurface, &cells("North"));
+    assert_eq!(water.word, Some(Differs));
+    assert_eq!(water.repeats.as_ref().unwrap().distance, 0.);
+}
+
+#[test]
+fn unreadable_faces_do_not_excuse_other_ground() {
+    check_other_ground("Faces Minimum Elevation", 4);
+}
+
+#[test]
+fn unreadable_surface_does_not_excuse_other_ground() {
+    check_other_ground("Cells Surface Area", 5);
+}
+
+#[test]
+fn a_sound_repeat_keeps_its_peak_time_after_another_fails() {
+    let a = shoreline(11., 10.);
+    let good = shoreline(10., 10.);
+    let mut bad = shoreline(12., 10.);
+    bad.lose(&high(&area("Area", HIGHEST_SPEED)), &[1, 4], 0);
+    let c = repeated(&a, &a, &bad, &good);
+    assert_eq!(c.excluded.len(), 1, "{:?}", c.excluded);
+    let flooded = row(&c, Quantity::FloodedCells, &cells("Area"));
+    let spread = flooded.repeats.as_ref().unwrap();
+    assert_eq!(spread.distance, 1.);
+    assert!(spread.times.iter().all(Option::is_some));
+}
+
+#[test]
+fn progress_moves_after_sections_and_again_after_ponds() {
+    let mut a = river(&TIMES, "02Jan2024 01:00:00", &[[1., 2.]; 4]);
+    add_ponds(&mut a);
+    let pair = written(&a, &a);
+    let said = RefCell::new(Vec::new());
+    compare(
+        &pair.0[0],
+        &pair.0[1],
+        None,
+        &AtomicBool::new(false),
+        &|x| said.borrow_mut().push(x),
+    )
+    .unwrap()
+    .unwrap();
+    let progress = said.into_inner();
+    let mut rows = progress.iter().copied().filter(|&p| p > 0.2 && p < 0.8);
+    assert!(
+        matches!((rows.next(), rows.next()), (Some(a), Some(b)) if a < b),
+        "{progress:?}"
+    );
 }

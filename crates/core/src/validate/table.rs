@@ -637,6 +637,26 @@ mod tests {
     }
 
     #[test]
+    fn a_rejected_repeat_ends_the_pass_after_this_tile() {
+        let go = AtomicBool::new(false);
+        let files = made([None; 2], &[]);
+        with(&files, &go, |parent, tables| {
+            let mut job = parent.first_only();
+            job.repeats.push(parent.first_only());
+            let sides = [Side::First(ROWS), Side::First(COLUMNS)];
+            let mut tiles = 0;
+            // One more f64 per value for the repeat.
+            let room = tight(&tables) + 8 * 1000;
+            let seen = job.within(room, tables, sides, |_| {
+                tiles += 1;
+                job.repeats[0].reject(Not::default());
+                Ok(())
+            });
+            assert!(seen.is_err() && tiles == 1, "{tiles}");
+        });
+    }
+
+    #[test]
     fn every_number_comes_once_whatever_the_chunks_and_the_room() {
         let go = AtomicBool::new(false);
         // The second file has every row one later, and its columns the other way round.
