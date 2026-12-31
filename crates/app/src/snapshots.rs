@@ -29,18 +29,41 @@ struct Shared {
     state: (Option<u64>, usize),
     reports: Vec<Report>,
     generation: u64,
+    project: Option<PathBuf>,
 }
 #[derive(Clone, Default)]
 pub(super) struct Service(Arc<Mutex<Shared>>);
 
 impl Service {
+    pub fn flush(&self, deadline: std::time::Instant) {
+        let (done, wait) = channel();
+        let queue = self.0.lock().unwrap().queue.take();
+        if let Some(tx) = queue {
+            let _ = tx.send(Box::new(move |_| {
+                let _ = done.send(());
+            }));
+            drop(tx);
+            let _ =
+                wait.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()));
+        }
+    }
     pub fn opening(&self, on: bool) {
         self.0.lock().unwrap().opening = on;
     }
     pub fn open(&self, p: &Project, runs: &[Record], selected: usize, ctx: &egui::Context) {
+        if self.0.lock().unwrap().project.as_ref() == Some(&p.path) {
+            let (p, runs) = (p.clone(), runs.to_vec());
+            self.send(move |w| {
+                w.project = p;
+                w.runs = runs;
+                w.selected = selected;
+            });
+            return;
+        }
         let (tx, rx) = channel::<Work>();
         let generation = {
             let mut s = self.0.lock().unwrap();
+            s.project = Some(p.path.clone());
             s.queue = Some(tx);
             s.state = (None, 0);
             s.generation += 1;
@@ -58,7 +81,6 @@ impl Service {
                 jobs,
                 selected,
                 active: BTreeMap::new(),
-                versions: BTreeMap::new(),
             };
             w.recover();
             let update = |w: &Worker| {
@@ -74,13 +96,12 @@ impl Service {
             while let Ok(work) = rx.recv() {
                 let old = w.store.last_number();
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&mut w))).is_err()
+                    && let Some(shared) = shared.upgrade()
                 {
-                    if let Some(shared) = shared.upgrade() {
-                        shared.lock().unwrap().reports.push((
-                            "snapshot".into(),
-                            Err("The snapshot could not be made.".into()),
-                        ));
-                    }
+                    shared.lock().unwrap().reports.push((
+                        "snapshot".into(),
+                        Err("The snapshot could not be made.".into()),
+                    ));
                 }
                 if old != w.store.last_number() {
                     update(&w);
@@ -178,11 +199,13 @@ impl Service {
         let key = key(&req);
         let (plan, solver) = (req.plan.clone(), req.choice.solver.flag());
         let id = key.clone();
-        self.send(move |w| w.start(&id, &plan, &format!("Requested {solver}"), &version));
+        let release = version.clone();
+        self.send(move |w| w.start(&id, &plan, &format!("Requested {solver}"), &release));
         let service = self.clone();
         let ctx = ctx.clone();
         engine::Running::observed(
             req,
+            version,
             move || ctx.request_repaint(),
             move |event| {
                 let key = key.clone();
@@ -339,7 +362,6 @@ struct Worker {
     jobs: Jobs,
     selected: usize,
     active: BTreeMap<String, Facts>,
-    versions: BTreeMap<String, String>,
 }
 impl Worker {
     fn base(
@@ -378,11 +400,7 @@ impl Worker {
     }
     fn engine_facts(&self, r: &Record) -> Facts {
         let run = name(&r.folder);
-        let version = r.report["engine_report"]["version"]
-            .as_str()
-            .or_else(|| r.report["version"].as_str())
-            .or_else(|| self.versions.get(&run).map(String::as_str))
-            .unwrap_or_default();
+        let version = r.engine_version().unwrap_or_default();
         let mut f = self.base(
             &r.plan,
             run,
@@ -525,15 +543,22 @@ impl Worker {
         self.make(f, Some(path), r)
     }
     fn make(&mut self, mut f: Facts, file: Option<PathBuf>, r: &Request) -> Result<Reply, String> {
-        if r.kind == "map" && file.is_none()
-            || f.outcome == outcome(Status::Written) && file.is_none()
-        {
+        if file.is_none() && (r.kind == "map" || f.outcome == outcome(Status::Written)) {
             return Err("This run has no results to draw.".into());
         }
         f.number = self.store.number();
         f.made = started(now());
         let png = if let Some(file) = file {
-            unchanged(&file, || {
+            let original = self.store.original(&f.run, &f.plan);
+            unchanged(&file, |hash| {
+                if original.is_some_and(|v| v != hash) {
+                    f.notes.insert(
+                        0,
+                        "Out of date. The results file has changed since the first snapshot."
+                            .into(),
+                    );
+                }
+                f.result_hash = Some(hash.into());
                 let mut map = Map::read(&file, r)?;
                 f.notes
                     .extend(map.notes.iter().map(|s| clean(self.project.dir(), s)));
@@ -553,7 +578,7 @@ impl Worker {
         }
     }
 
-    fn keep(&self) {
+    fn keep(&mut self) {
         if let Err(e) = self.store.keep_jobs(&self.jobs) {
             eprintln!("Snapshot counts not saved: {}", e.kind());
         }
@@ -574,9 +599,11 @@ impl Worker {
         } else {
             outcome(Status::Running).into()
         };
-        if waiting && self.jobs.waiting(key, text) {
-            let f = f.clone();
-            self.auto(f, None, None);
+        if waiting {
+            if self.jobs.waiting(key, text) {
+                let f = f.clone();
+                self.auto(f, None, None);
+            }
             self.keep();
         }
     }
@@ -624,6 +651,9 @@ impl Worker {
             f.version = "see individual runs".into();
             f.outcome = "The list ended.".into();
             f.reason = totals.summary();
+            f.counts = Some(
+                json!({"total":totals.done,"completed":totals.completed,"failed":totals.failed,"refused":totals.refused,"stopped":totals.stopped,"unknown":totals.unknown,"message_boxes":totals.boxes}),
+            );
             f.lines.clear();
             f.notes.clear();
             self.auto(f, None, folder);
@@ -632,9 +662,6 @@ impl Worker {
     }
     fn engine_end(&mut self, r: Record) {
         let key = record_key(&r);
-        if let Some(f) = self.active.get(&key) {
-            self.versions.insert(name(&r.folder), f.version.clone());
-        }
         self.finish(
             &key,
             r.status,

@@ -5,7 +5,7 @@ use ras_gui_core::{
     layers::LayerKind,
     snapshots::{Facts, Map},
 };
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
+use tiny_skia::{Color, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
 type Ink = [u8; 4];
 const NAVY: Ink = [14, 45, 66, 255];
@@ -106,10 +106,45 @@ impl Page {
                 (300. - (y - f.centre[1]) * f.scale) as f32,
             )
         };
+        // Sample the polygon at pixel centres. Stroking every cell both hides small
+        // cells under their neighbours and costs millions of path allocations.
+        let mut crossings = Vec::new();
         let mut draw = |points: &[[f64; 2]], ink: Ink, width: f32, fill: bool| {
             let Some((&p, rest)) = points.split_first() else {
                 return;
             };
+            if fill {
+                let mut low = 600.;
+                let mut high = 0.;
+                for &pt in points {
+                    let y = xy(pt).1;
+                    low = y.min(low);
+                    high = y.max(high);
+                }
+                let row = |y: f32| (y - 0.5).ceil().clamp(0., 600.) as usize;
+                for j in row(low)..row(high) {
+                    crossings.clear();
+                    let y = j as f32 + 0.5;
+                    let (mut a, mut b) = xy(*points.last().unwrap());
+                    for &pt in points {
+                        let (c, d) = xy(pt);
+                        if (b > y) != (d > y) {
+                            crossings.push(a + (c - a) * (y - b) / (d - b));
+                        }
+                        (a, b) = (c, d);
+                    }
+                    crossings.sort_unstable_by(f32::total_cmp);
+                    for pair in crossings.chunks_exact(2) {
+                        let col = |x: f32| (x - 0.5).ceil().clamp(0., 720.) as usize;
+                        let first = 4 * (j * 720 + col(pair[0]));
+                        let end = 4 * (j * 720 + col(pair[1]));
+                        for pixel in panel.data_mut()[first..end].chunks_exact_mut(4) {
+                            pixel.copy_from_slice(&ink);
+                        }
+                    }
+                }
+                return;
+            }
             let (x, y) = xy(p);
             let mut builder = PathBuilder::new();
             if rest.is_empty() {
@@ -123,15 +158,6 @@ impl Page {
             }
             if let Some(path) = builder.finish() {
                 let paint = paint(ink);
-                if fill {
-                    panel.fill_path(
-                        &path,
-                        &paint,
-                        FillRule::EvenOdd,
-                        Transform::identity(),
-                        None,
-                    );
-                }
                 panel.stroke_path(
                     &path,
                     &paint,
@@ -155,7 +181,14 @@ impl Page {
                 );
             }
         }
-        if !map.marker.is_empty() {
+        if map.marker.is_empty() && cells {
+            if let Some(i) = map.values().iter().position(|v| *v == Some(f.peak)) {
+                for part in map.layer.shapes.iter().nth(i).unwrap() {
+                    draw(part, NAVY, 8., false);
+                    draw(part, [255, 195, 43, 255], 4., false);
+                }
+            }
+        } else if !map.marker.is_empty() {
             draw(&map.marker, NAVY, 10., false);
             draw(&map.marker, [255, 195, 43, 255], 5., false);
         }
@@ -213,10 +246,10 @@ impl Page {
                 color(lo + (hi - lo) * x as f64 / 719.),
             );
         }
-        for i in 0..=4 {
-            let value = lo + (hi - lo) * i as f64 / 4.;
+        for i in 0..=5 {
+            let value = lo + (hi - lo) * i as f64 / 5.;
             let text = legend::number(value, &f.legend);
-            let x = 40. + 180. * i as f32 - self.width(&text, 31.) * i as f32 / 4.;
+            let x = 40. + 144. * i as f32 - self.width(&text, 31.) * i as f32 / 5.;
             self.line(x as i32, 1071, &text, 31., NAVY);
         }
         self.line(
@@ -242,7 +275,7 @@ pub fn draw(f: &mut Facts, map: Option<&mut Map>) -> Result<Vec<u8>, String> {
     page.line(
         36,
         45,
-        &format!("{}   /   “{}”", f.plan, f.project),
+        &format!("Plan {}   /   “{}”", f.plan, f.project),
         35.,
         PAPER,
     );
@@ -254,6 +287,7 @@ pub fn draw(f: &mut Facts, map: Option<&mut Map>) -> Result<Vec<u8>, String> {
         33.,
         GOLD,
     );
+    let map_page = map.is_some();
     let mut y = if let Some(map) = map {
         let m = &mut map.facts;
         let mut ramps = Ramp::defaults(m.unit.starts_with('m'));
@@ -308,7 +342,11 @@ pub fn draw(f: &mut Facts, map: Option<&mut Map>) -> Result<Vec<u8>, String> {
         }
         y = page.paragraph(y, note, RED, 2);
     }
-    let top = bottom - 151;
+    let top = if map_page {
+        bottom - 151
+    } else {
+        (y + 18).min(bottom - 151)
+    };
     page.rect(0., top as f32, 800., 151., GREY);
     for (i, line) in [
         format!("Run {}", f.run),
@@ -319,6 +357,13 @@ pub fn draw(f: &mut Facts, map: Option<&mut Map>) -> Result<Vec<u8>, String> {
     .enumerate()
     {
         page.line(36, top + 43 + i as i32 * 43, line, 31., NAVY);
+    }
+    if !map_page {
+        let crop = tiny_skia::IntRect::from_xywh(0, 0, 800, (top + 151) as u32).unwrap();
+        page.pic = page
+            .pic
+            .clone_rect(crop)
+            .ok_or("The run card could not be drawn.")?;
     }
     page.pic
         .encode_png()

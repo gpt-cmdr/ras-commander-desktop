@@ -285,3 +285,86 @@ fn minimised_from_the_first_call_through_the_automatic_picture() {
     )
     .unwrap();
 }
+
+#[test]
+fn a_second_window_can_answer_and_a_replaced_result_is_named() {
+    let _window = one_window();
+    let first = project("snapshot-read-only");
+    let p = first.project.as_ref().unwrap();
+    let ask = |app: &App| {
+        success(
+            request(app, json!({"kind":"run","run":"turned"}))
+                .join()
+                .unwrap(),
+        )
+    };
+    let old = ask(&first);
+    let mut second = App::new(Settings::default());
+    open(&mut second, &p.path);
+    second.set_agent_access(true, &egui::Context::default());
+    let unsaved = ask(&second);
+    assert!(unsaved["text"].as_str().unwrap().contains("not saved"));
+    assert!(unsaved["picture_file"].is_null() && unsaved["text_file"].is_null());
+    let result = p.runs_dir().join("turned/output.hdf");
+    fs::copy("../core/tests/data/shifted.hdf", result).unwrap();
+    let changed = ask(&first);
+    assert_ne!(old["number"], changed["number"]);
+    assert_ne!(old["facts"]["map"]["at"], changed["facts"]["map"]["at"]);
+    assert!(
+        changed["text"]
+            .as_str()
+            .unwrap()
+            .contains("results file has changed")
+    );
+    let before = success(
+        request(&first, json!({"kind":"list","before":changed["number"]}))
+            .join()
+            .unwrap(),
+    );
+    assert_eq!(before["items"].as_array().unwrap().len(), 1);
+    assert_eq!(before["items"][0]["number"], old["number"]);
+    assert_eq!(first.agent.snapshots.state()["count"], 2);
+}
+
+#[test]
+fn a_million_cells_after_the_results_are_read() {
+    use ras_gui_core::{
+        layers::{Column, Shapes},
+        snapshots::{Facts, Map},
+    };
+    let mut map = Map::read(
+        std::path::Path::new("../core/tests/data/metric-grid.hdf"),
+        &Default::default(),
+    )
+    .unwrap();
+    let mut mesh = Shapes::default();
+    let mut depth = Vec::with_capacity(1_000_000);
+    for row in 0..1000 {
+        for col in 0..1000 {
+            let (x, y) = (col as f64, row as f64);
+            mesh.push([[[x, y], [x, y + 1.], [x + 1., y + 1.], [x + 1., y], [x, y]]]);
+            depth.push(Some((x + y) / 500.));
+        }
+    }
+    map.layer.shapes = mesh;
+    map.layer.columns[map.field].1 = Column::Number(depth);
+    map.facts.centre = [500., 500.];
+    map.facts.scale = 0.6;
+    map.facts.peak = 3.996;
+    map.facts.low = 0.;
+    map.facts.at = "cell 999999".into();
+    map.facts.count = 1_000_000;
+    map.facts.gaps = 0;
+    let start = Instant::now();
+    let png = snapshot_picture::draw(&mut Facts::default(), Some(&mut map)).unwrap();
+    let elapsed = start.elapsed();
+    let output = tiny_skia::Pixmap::decode_png(&png).unwrap();
+    assert_ne!(output.pixel(150, 870), output.pixel(650, 370));
+    if let Some(dir) = std::env::var_os("RAS_GUI_TEST_PICTURES") {
+        fs::write(
+            PathBuf::from(dir).join("million.txt"),
+            format!("Drawing and encoding 1,000,000 cells took {elapsed:?}."),
+        )
+        .unwrap();
+    }
+}

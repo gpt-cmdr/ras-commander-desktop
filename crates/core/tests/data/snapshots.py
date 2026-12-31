@@ -55,3 +55,14 @@ for name in ["turned", "metric-grid", "two-areas", "shifted"]:
             t = (math.ceil(round(d*60/(5 if metric else 15),8))-.5)/60
             rgb = (0,round(255-255*t),round(255-116*t)) if d else (226,232,236)
             print(round(400+scale*(x-cx)),round(620-scale*(y-cy)),round(d,8),*rgb,sep=",",file=check)
+
+with h5py.File(root / "sections.hdf", "w") as h:
+    h.attrs["Units System"] = np.bytes_("US Customary")
+    h.attrs["File Type"] = np.bytes_("HEC-RAS Results")
+    cuts=h.create_group("Geometry/Cross Sections")
+    cuts["Attributes"]=np.array([(b"River",b"Upper",b"200"),(b"River",b"Upper",b"100")],
+                                dtype=[("River","S16"),("Reach","S16"),("RS","S8")])
+    cuts["Polyline Info"]=np.array([[0,2,0,1],[2,2,1,1]],"i4")
+    cuts["Polyline Parts"]=np.array([[0,2],[0,2]],"i4")
+    cuts["Polyline Points"]=np.array([[0,20],[20,20],[0,10],[20,10]],"f8")
+    h["Results/Unsteady/Output/Output Blocks/Base Output/Summary Output/Cross Sections/Maximum Water Surface"]=np.array([[8,7.5],[1,1]],"f4")

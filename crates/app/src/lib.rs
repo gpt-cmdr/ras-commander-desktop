@@ -317,6 +317,7 @@ impl<T: Send + 'static> Writes<T> {
 impl Drop for App {
     fn drop(&mut self) {
         let end = Instant::now() + SAVED_WITHIN;
+        self.agent.snapshots.flush(end);
         let waits = [
             self.saving.take().map(Writes::close),
             self.agent.writing.take().map(Writes::close),

@@ -18,6 +18,7 @@ struct Size {
 pub struct Store {
     dir: PathBuf,
     writer: Option<fs::File>,
+    tried: bool,
     next: u64,
     pub(super) limit: u64,
 }
@@ -66,13 +67,17 @@ impl Store {
         Self {
             dir,
             writer: None,
+            tried: false,
             next: 1,
             limit: LIMIT,
         }
     }
     pub fn open(project: &Path) -> Self {
         let mut store = Self::reader(project);
-        store.writer = store.claim().ok();
+        // Looking at a project must not leave even an empty runs directory.
+        if store.dir.is_dir() {
+            store.reserve();
+        }
         store.next = store.state().0.unwrap_or(0).saturating_add(1);
         store
     }
@@ -90,7 +95,8 @@ impl Store {
         inside(to.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
         inside(to)?;
         let source = Self::reader(project);
-        let dest = Self::open(to);
+        let mut dest = Self::open(to);
+        dest.reserve();
         dest.check()?;
         if !dest.index()?.is_empty() {
             return Err(io::ErrorKind::AlreadyExists.into());
@@ -119,6 +125,12 @@ impl Store {
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
+    }
+    fn reserve(&mut self) {
+        if !self.tried {
+            self.tried = true;
+            self.writer = self.claim().ok();
+        }
     }
     fn claim(&self) -> io::Result<fs::File> {
         for dir in self.parents() {
@@ -185,6 +197,18 @@ impl Store {
         }
         Ok(entries)
     }
+    pub fn original(&self, run: &str, plan: &str) -> Option<String> {
+        for n in self.index().ok()?.keys() {
+            let e = entry(&self.dir.join(n.to_string()), *n).ok()?;
+            if e.facts["run"] == run
+                && e.facts["plan"] == plan
+                && let Some(hash) = e.facts["result_hash"].as_str()
+            {
+                return Some(hash.into());
+            }
+        }
+        None
+    }
     pub fn state(&self) -> (Option<u64>, usize) {
         let index = self.index().unwrap_or_default();
         (index.keys().next_back().copied(), index.len())
@@ -211,9 +235,11 @@ impl Store {
         n
     }
     pub fn list(&self, before: Option<u64>) -> Result<Reply, String> {
-        let index = self
-            .index()
-            .map_err(|_| "The snapshot list could not be read.")?;
+        let index = match self.index() {
+            Ok(index) => index,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+            _ => return Err("The snapshot list could not be read.".into()),
+        };
         let mut rows = index.range(..before.unwrap_or(u64::MAX)).rev();
         let mut items = vec![];
         for (&n, size) in rows.by_ref().take(20) {
@@ -289,6 +315,7 @@ impl Store {
         Ok(())
     }
     pub fn save(&mut self, n: u64, text: &str, facts: &Value, png: &[u8]) -> Result<(), String> {
+        self.reserve();
         let save = || -> io::Result<()> {
             self.check()?;
             let e = Entry {
@@ -324,7 +351,12 @@ impl Store {
                 }
             })
         };
-        save().map_err(|e| format!("not saved — {}", crate::engine::recovery::reason(e)))
+        save().map_err(|e| {
+            format!(
+                "not saved — {}",
+                clean(&self.dir, &crate::engine::recovery::reason(e))
+            )
+        })
     }
     pub fn load_jobs<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
         for d in self.parents() {
@@ -332,7 +364,8 @@ impl Store {
         }
         serde_json::from_slice(&read(&self.dir.join("jobs.json")).ok()?).ok()
     }
-    pub fn keep_jobs(&self, lists: &impl Serialize) -> io::Result<()> {
+    pub fn keep_jobs(&mut self, lists: &impl Serialize) -> io::Result<()> {
+        self.reserve();
         self.check()?;
         let file = self.dir.join("jobs.json");
         if file.symlink_metadata().is_ok() {

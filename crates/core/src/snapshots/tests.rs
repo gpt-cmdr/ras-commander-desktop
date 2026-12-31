@@ -87,7 +87,7 @@ fn changed_while_drawing_is_refused() {
     let file = dir.join("result");
     fs::write(&file, b"first").unwrap();
     let before = file.metadata().unwrap().modified().unwrap();
-    let answer = unchanged(&file, || {
+    let answer = unchanged(&file, |_| {
         fs::write(&file, b"other").unwrap();
         fs::File::options()
             .write(true)
@@ -283,5 +283,29 @@ fn copying_keeps_only_this_projects_listed_pairs() {
     let copy = Store::open(&file);
     assert_eq!(copy.get(1).unwrap().value["facts"]["plan"], "p01");
     drop((store, copy));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_cross_section_uses_the_right_station() {
+    let file = Path::new("tests/data/sections.hdf");
+    let at = |station| {
+        Request::parse(
+            json!({"kind":"map","place":{"river":"River","reach":"Upper","station":station}}),
+        )
+        .unwrap()
+    };
+    assert_eq!(Map::read(file, &at("100")).unwrap().facts.value, Some(7.5));
+    assert!(Map::read(file, &at("300")).is_err());
+}
+
+#[test]
+fn looking_and_listing_do_not_create_a_folder() {
+    let dir = folder();
+    let project = dir.join("a.prj");
+    fs::write(&project, "").unwrap();
+    let s = Store::open(&project);
+    assert_eq!(s.list(None).unwrap().value["left"], 0);
+    assert!(!dir.join("fast-unsteady-runs").exists());
     fs::remove_dir_all(dir).unwrap();
 }

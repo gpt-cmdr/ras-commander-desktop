@@ -819,6 +819,13 @@ impl Record {
         self.report["engine_report"]["solver"].as_str()
     }
 
+    pub fn engine_version(&self) -> Option<&str> {
+        self.report["engine_report"]["version"]
+            .as_str()
+            .or_else(|| self.report["version"].as_str())
+            .or_else(|| self.extra.get("engine_version")?.as_str())
+    }
+
     /// The solver the run was asked to use.
     pub fn asked(&self) -> Option<&str> {
         let at = self.arguments.iter().position(|a| a == "--solver")?;
@@ -1213,8 +1220,20 @@ fn begun(req: &Request) -> Record {
 /// Carries out one run in a new folder of its own, and saves its record and log there. Whatever goes
 /// wrong is in the record.
 pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 'static) -> Record {
+    run_versioned(req, cancel, event, "")
+}
+
+fn run_versioned(
+    req: &Request,
+    cancel: &AtomicBool,
+    event: impl Fn(Event) + Send + 'static,
+    version: &str,
+) -> Record {
     let started = Instant::now();
     let mut record = begun(req);
+    if !version.is_empty() {
+        record.extra.insert("engine_version".into(), json!(version));
+    }
     record.input_written_ms = written_ms(&req.input);
     record.folder = match new_folder(req, record.started_unix) {
         Ok(folder) => folder,
@@ -1522,11 +1541,12 @@ pub struct Running {
 impl Running {
     /// Starts a run; `wake` is called when there is something new to show.
     pub fn start(req: Request, wake: impl Fn() + Clone + Send + 'static) -> Self {
-        Self::observed(req, wake, |_| {}, |_| {})
+        Self::observed(req, String::new(), wake, |_| {}, |_| {})
     }
 
     pub fn observed(
         req: Request,
+        version: String,
         wake: impl Fn() + Clone + Send + 'static,
         progress: impl Fn(&Event) + Send + 'static,
         ended: impl FnOnce(&Record) + Send + 'static,
@@ -1543,11 +1563,16 @@ impl Running {
         let thread = std::thread::spawn(move || {
             let on_line = wake.clone();
             let work = || {
-                let record = run(&req, &flag.stop, move |e| {
-                    progress(&e);
-                    told.lock().unwrap().add(e);
-                    on_line();
-                });
+                let record = run_versioned(
+                    &req,
+                    &flag.stop,
+                    move |e| {
+                        progress(&e);
+                        told.lock().unwrap().add(e);
+                        on_line();
+                    },
+                    &version,
+                );
                 ended(&record);
                 record
             };

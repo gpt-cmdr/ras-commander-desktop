@@ -172,9 +172,12 @@ fn fingerprint(path: &Path) -> io::Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
-pub fn unchanged<T>(file: &Path, make: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub fn unchanged<T>(
+    file: &Path,
+    make: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<T, String> {
     let before = fingerprint(file).map_err(|_| "The results file cannot be read.")?;
-    let result = make()?;
+    let result = make(&before)?;
     if fingerprint(file).ok() != Some(before) {
         return Err("The results changed while the snapshot was being made.".into());
     }
@@ -244,6 +247,8 @@ pub struct Facts {
     pub notes: Vec<String>,
     pub map: Option<MapFacts>,
     pub number: u64,
+    pub counts: Option<Value>,
+    pub result_hash: Option<String>,
     pub made: String,
 }
 impl Facts {
