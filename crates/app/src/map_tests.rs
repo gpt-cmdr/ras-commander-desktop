@@ -270,9 +270,10 @@ fn add_results_at(map: &mut Map, i: usize, depths: [f64; 3]) {
     };
     let read = shapes::rows(results(depths), &[], &map.rows[i], &place).unwrap();
     let row = &mut map.rows[i];
-    (row.dead, row.problem, row.what) = (false, None, None);
-    map.rows.splice(i + 1..i + 1, read.rows);
+    (row.dead, row.problem) = (false, None);
+    let key = row.key.clone();
     map.turn(i, true);
+    map.add(&key, Ok(read));
 }
 
 #[test]
@@ -399,7 +400,7 @@ fn what_shows_stays_when_the_same_file_is_read_again() {
     let of = |map: &Map, i: usize| {
         let below = i + 1..tree::end(&map.rows, i);
         let rows = map.rows[below].iter();
-        let rows = rows.map(|r| (r.name.clone(), r.on, r.transparency));
+        let rows = rows.map(|r| (r.name.clone(), (r.on, r.open), r.transparency));
         rows.collect::<Vec<_>>()
     };
     let before = of(&map, own);
@@ -416,11 +417,43 @@ fn what_shows_stays_when_the_same_file_is_read_again() {
     show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
     assert_eq!(of(&map, map.row("a.p02.hdf")), before);
     assert_eq!(map.picture().unwrap().layers, there);
-    // A plan that was not looked at yet gets the choice.
+    // Also when the other ones are still being read, and their layers not in the list, while the
+    // user changes the ones that are.
+    let depth = |map: &Map, name: &str| {
+        let i = map.row(name);
+        let mut below = i + 1..tree::end(&map.rows, i);
+        below.find(|&k| map.rows[k].map == Some(0)).unwrap()
+    };
+    let other = [8.0; 3];
+    add_results(&mut map, "Before", other);
+    let i = depth(&map, "Before");
+    map.turn(i, true);
+    show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
+    let i = depth(&map, "a.p02.hdf");
+    map.turn(i, false);
+    add_results(&mut map, "Before", other);
+    assert!(map.rows[depth(&map, "Before")].on);
+    assert!(!map.rows[depth(&map, "a.p02.hdf")].on);
+    // One that was folded stays folded when it is read again.
+    map.fold(map.row("Before"), false);
+    show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
+    add_results(&mut map, "Before", other);
+    assert!(!map.rows[map.row("Before")].open);
+
+    // A plan that was not looked at yet gets the choice, and one that was keeps its own.
+    let before = of(&map, map.row("a.p02.hdf"));
     show_now(&mut map, &dir, "a.p03.hdf", [1.0, 2.0, 3.0]);
-    let new = of(&map, map.row("a.p03.hdf"));
-    assert!(new.iter().all(|(n, on, _)| *n != "Depth (Max)" || !on));
-    assert!(new.iter().any(|(_, _, through)| *through == 70));
+    let new = map.row("a.p03.hdf");
+    assert!(!map.rows[depth(&map, "a.p03.hdf")].on);
+    assert!(of(&map, new).iter().any(|(_, _, through)| *through == 70));
+    for i in new + 1..tree::end(&map.rows, new) {
+        let on = map.rows[i].on;
+        map.turn(i, !on);
+        map.see_through(i, 20);
+        map.fold(i, false);
+    }
+    show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
+    assert_eq!(of(&map, map.row("a.p02.hdf")), before);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

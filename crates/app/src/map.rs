@@ -62,6 +62,8 @@ struct Choice {
     on: Option<bool>,
     open: Option<bool>,
     transparency: Option<u8>,
+    /// Whether the layer was in the list. What is chosen for its like after that is not for it.
+    seen: bool,
 }
 
 /// A picture of a file's layers and what lies around them, still to be drawn. A layer that is
@@ -561,31 +563,25 @@ impl Map {
     }
 
     /// Gives rows what the user has chosen for them.
-    fn keep(&self, rows: &mut [Row]) {
+    fn keep(&mut self, rows: &mut [Row]) {
         for row in rows {
-            // The layer's own choice first, then the one for its like in another file.
-            for key in [like(&row.key), &row.key] {
-                if let Some(c) = self.kept.get(key) {
-                    row.on = c.on.unwrap_or(row.on);
-                    row.open = c.open.unwrap_or(row.open);
-                    row.transparency = c.transparency.unwrap_or(row.transparency);
-                }
+            let shared = self.kept.get(like(&row.key)).cloned().unwrap_or_default();
+            let own = self.kept.entry(row.key.clone()).or_default();
+            if !own.seen {
+                // The first time it is in the list, it gets what was chosen for its like.
+                own.seen = true;
+                own.on = own.on.or(shared.on);
+                own.open = own.open.or(shared.open);
+                own.transparency = own.transparency.or(shared.transparency);
             }
+            row.on = own.on.unwrap_or(row.on);
+            row.open = own.open.unwrap_or(row.open);
+            row.transparency = own.transparency.unwrap_or(row.transparency);
         }
     }
 
     fn choose(&mut self, i: usize, set: impl Fn(&mut Choice)) {
         let key = self.rows[i].key.clone();
-        // It is also for its like in files not looked at yet. Those in the list stay as they are,
-        // also when they are read again.
-        for row in &self.rows {
-            if row.key != key && like(&row.key) == like(&key) && row.problem.is_none() {
-                let choice = self.kept.entry(row.key.clone()).or_default();
-                choice.on.get_or_insert(row.on);
-                choice.open.get_or_insert(row.open);
-                choice.transparency.get_or_insert(row.transparency);
-            }
-        }
         for key in [like(&key).to_owned(), key] {
             set(self.kept.entry(key).or_default());
         }
@@ -652,7 +648,7 @@ impl Map {
     }
 
     /// Takes in what was read for a row.
-    fn add(&mut self, key: &str, drawn: Result<Drawn, String>) {
+    pub(crate) fn add(&mut self, key: &str, drawn: Result<Drawn, String>) {
         let Some(i) = self.rows.iter().position(|r| r.key == *key) else {
             return;
         };
@@ -666,7 +662,8 @@ impl Map {
             }
         };
         row.what = None;
-        row.open |= !drawn.rows.is_empty();
+        let folded = self.kept.get(key).is_some_and(|c| c.open == Some(false));
+        row.open |= !drawn.rows.is_empty() && !folded;
         row.layers = drawn.layers;
         row.notes.extend(drawn.notes);
         row.color = drawn.color;
