@@ -30,7 +30,6 @@ pub fn problem(hdf: &Path, companions: &Companions) -> Option<String> {
 }
 
 fn check(hdf: &Path, companions: &Companions) -> Result<(), String> {
-    whole(hdf)?;
     let session = open(hdf)?;
     let attribute = |group: &str, name: &str| {
         let all = session.typed_group_attributes(group).ok()?;
@@ -142,13 +141,15 @@ pub fn whole(hdf: &Path) -> Result<(), String> {
         if HDF.starts_with(&start) {
             return Err(cut());
         }
-        // Another program may keep a block of its own before the HDF part.
+        // Another program may keep a block of its own before the HDF part. The reader of HDF files
+        // refuses such a file, and it cannot be told here whether all of it is there.
         let places = std::iter::successors(Some(512_u64), |at| at.checked_mul(2));
         for at in places.take_while(|at| *at < size) {
             let mut mark = [0; 8];
             file.seek(SeekFrom::Start(at)).map_err(failed)?;
             if file.read_exact(&mut mark).is_ok() && mark == HDF {
-                return Ok(());
+                let why = "has a part before its HDF data, which this program cannot read";
+                return Err(format!("{} {why}", name(hdf)));
             }
         }
         return Err(format!("{} is not an HDF file", name(hdf)));
@@ -284,7 +285,9 @@ mod tests {
         assert_eq!(look(&newer), Ok(()));
         let mut behind_a_block = vec![b' '; 1024];
         behind_a_block.extend(newer);
-        assert_eq!(look(&behind_a_block), Ok(()));
+        std::fs::write(&file, behind_a_block).unwrap();
+        let why = whole(&file).unwrap_err();
+        assert!(why.ends_with("a part before its HDF data, which this program cannot read"));
         for other in [&b"notes"[..], &[b' '; 63], &[b' '; 3000]] {
             assert_eq!(look(other), Err("not an HDF file".to_owned()));
         }

@@ -39,7 +39,10 @@ pub struct Difference {
     pub at: String,
 }
 
+/// Opens an HDF file. One that is cut off is not read at all: some of it could be, and then a part
+/// would pass for the whole.
 pub(crate) fn open(path: &Path) -> Result<ReadOnlyHdfSession, String> {
+    crate::prepared::whole(path)?;
     ReadOnlyHdfSession::open(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
