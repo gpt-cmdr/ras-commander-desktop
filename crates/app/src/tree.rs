@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 /// Percent. The street map stays readable through a terrain.
 const TERRAIN_TRANSPARENCY: u8 = 35;
 
+/// What is said of a layer that names no file.
+pub const NO_FILE: &str = "No file of its own.";
+
 /// A line of the list. The rows below another one follow it, one level deeper.
 #[derive(Clone, Default)]
 pub struct Row {
@@ -213,7 +216,7 @@ fn row(group: &str, item: Item, shown: bool) -> Row {
     let named = !path.as_os_str().is_empty();
     let problem = match &item.what {
         What::Other(why) => Some((*why).to_owned()),
-        _ if !named => Some("No file of its own.".into()),
+        _ if !named => Some(NO_FILE.into()),
         _ if !there && !shown => Some(format!("{} is missing", file_name(&item.path))),
         _ => None,
     };

@@ -607,6 +607,7 @@ impl App {
             "plan": self.what_is(&file).map(|(plan, _)| plan),
             "is": self.what_is(&file).map(|(_, what)| what),
             "notes": self.map.notes,
+            "layer_notes": picture.notes,
             "layers": picture.layers,
             "drawn_around_it": picture.around,
             "left_out": picture.left_out.iter().map(|(name, file)| {
