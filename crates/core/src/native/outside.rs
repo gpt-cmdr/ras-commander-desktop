@@ -2,6 +2,7 @@
 
 use super::{CHANGED, Order, STOPPED, is_plan_result, plan_number};
 use crate::sources;
+use ras_commander_fast_hdf::catalog::SourceDocument;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Error, ErrorKind};
@@ -107,7 +108,22 @@ pub(super) fn include(
             bytes = whole_lines(bytes);
         }
         let plan = ext.starts_with('p') && ext != "prj";
-        let named = if plan { beside(&bytes) } else { vec![] };
+        let mut named = Vec::new();
+        if plan {
+            let keys = keys(path, bytes.clone())?;
+            named = beside(&keys);
+            // The list of plans finds a file of another name too, which nobody compares.
+            let mut files = ["Geom File", "Flow File"]
+                .iter()
+                .flat_map(|k| keys.values(k));
+            let unseen = |v: &str| {
+                let compared = named.contains(&v.to_ascii_lowercase());
+                !compared && from.join(v.replace('\\', "/")).is_file()
+            };
+            if !order.texts.is_empty() && files.any(unseen) {
+                return Err(CHANGED.into());
+            }
+        }
         for name in named {
             match name.as_bytes()[0] {
                 // Flow, geometry, sediment and water quality.
@@ -177,15 +193,19 @@ pub(super) fn include(
     })
 }
 
-/// The files beside it that a plan names, such as `g04` for `Geom File=g04`. Only the end of the key
-/// counts, so the mark that UTF-8 can begin with hides none.
-pub(super) fn beside(plan: &[u8]) -> Vec<String> {
-    let lines = plan.split(|b| matches!(b, b'\r' | b'\n'));
-    let named = lines.filter_map(|line| {
-        let text = String::from_utf8_lossy(line).to_ascii_lowercase();
-        let (key, name) = text.split_once('=')?;
-        let numbered = matches!(name.trim().as_bytes(), [_, b'0'..=b'9', b'0'..=b'9']);
-        (key.trim().ends_with(" file") && numbered).then(|| name.trim().to_owned())
+/// A plan's keys as the list of plans reads them, so without those in its description.
+pub(super) fn keys(plan: &Path, text: Vec<u8>) -> Result<SourceDocument, String> {
+    SourceDocument::from_bytes(plan, whole_lines(text))
+        .map_err(|e| unreadable(plan, &Error::other(e.message)))
+}
+
+/// The files beside it that a plan names, such as `g04` for `Geom File=g04`.
+pub(super) fn beside(plan: &SourceDocument) -> Vec<String> {
+    let named = plan.records.iter().filter_map(|r| {
+        let name = r.value.as_ref()?.to_ascii_lowercase();
+        let number = name.strip_prefix(|c: char| c.is_ascii_lowercase())?;
+        let numbered = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
+        (numbered && r.key.to_ascii_lowercase().ends_with(" file")).then_some(name)
     });
     named.collect()
 }

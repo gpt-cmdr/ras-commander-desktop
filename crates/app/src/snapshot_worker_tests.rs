@@ -26,8 +26,8 @@ fn a_model_that_was_changed_is_no_failed_run() {
     let _window = one_window();
     let (app, dir) = with_hec_ras("snapshot-changed");
     let service = &app.agent.snapshots;
-    let [project, plan] = ["M.prj", "M.p05"].map(|f| dir.join(f));
-    let order = Order {
+    let [project, plan] = ["M.prj", "M.p04"].map(|f| dir.join(f));
+    let mut order = Order {
         texts: Texts::of(&project, &plan),
         project,
         runs_dir: dir.join("fast-unsteady-runs"),
@@ -45,7 +45,7 @@ fn a_model_that_was_changed_is_no_failed_run() {
     };
     let text = std::fs::read_to_string(&plan).unwrap();
     std::fs::write(&plan, text + "Changed=1\n").unwrap();
-    let begin = || {
+    let begin = |order: &Order| {
         let mut work = service.native(order.clone(), &egui::Context::default());
         let start = std::time::Instant::now();
         let end = loop {
@@ -55,9 +55,12 @@ fn a_model_that_was_changed_is_no_failed_run() {
             assert!(start.elapsed() < Duration::from_secs(20));
             std::thread::sleep(Duration::from_millis(10));
         };
-        assert_eq!(end, Err(CHANGED.into()));
+        while !work.is_done() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        end
     };
-    let (changed, other) = (native_key("p05"), "p01-mkl");
+    let (changed, other) = (native_key("p04"), "p01-mkl");
     let ends = || {
         service.send(move |w| {
             w.finish(other, Status::Written, Facts::default(), None, None);
@@ -65,7 +68,7 @@ fn a_model_that_was_changed_is_no_failed_run() {
     };
 
     service.group([changed.clone()].into());
-    begin();
+    assert_eq!(begin(&order), Err(CHANGED.into()));
     assert_eq!(service.texts(), Vec::<String>::new());
     // With another run, whichever is over first.
     for before in [true, false] {
@@ -73,7 +76,7 @@ fn a_model_that_was_changed_is_no_failed_run() {
         if before {
             ends();
         }
-        begin();
+        assert_eq!(begin(&order), Err(CHANGED.into()));
         if !before {
             ends();
         }
@@ -85,6 +88,25 @@ fn a_model_that_was_changed_is_no_failed_run() {
             text.contains("1 runs ended. 1 completed, 0 failed, 0 refused, 0 stopped, 0 unknown."),
             "{text}"
         );
+    }
+
+    // The plan is asked for again, and is over, before the first time is looked at.
+    let (go, wait) = channel::<()>();
+    service.send(move |_| {
+        let _ = wait.recv_timeout(Duration::from_secs(40));
+    });
+    for end in [Err(CHANGED.into()), Ok(())] {
+        service.group([changed.clone(), other.into()].into());
+        assert_eq!(begin(&order), end);
+        ends();
+        order.texts = Texts::of(&order.project, &plan);
+    }
+    go.send(()).unwrap();
+    let texts = service.texts();
+    assert_eq!(texts.len(), 4, "{texts:?}");
+    for (text, runs) in texts[2..].iter().zip([1, 2]) {
+        let counted = format!("{runs} runs ended. {runs} completed, 0 failed");
+        assert!(text.contains(&counted), "{text}");
     }
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();

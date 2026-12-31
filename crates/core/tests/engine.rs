@@ -705,9 +705,57 @@ fn nothing_is_made_of_a_text_that_was_not_looked_at() {
         order.texts = Texts::default();
         assert_eq!(ended(&order), (Ok(()), true), "{task:?}");
 
+        // The list of plans takes any number, and the name of a file in the project too.
+        for flow in ["u1", "u100", "Other.u01"] {
+            let plan = format!("Plan Title=P\nGeom File=g02\nFlow File={flow}\n");
+            let mut order = with("other-name", &plan);
+            let other = flow.contains('.');
+            let name = if other {
+                flow.into()
+            } else {
+                format!("M.{flow}")
+            };
+            let file = order.project.with_file_name(&name);
+            std::fs::write(&file, "Flow Title=F\n").unwrap();
+            let project = Project::open(&order.project).unwrap();
+            assert_eq!(project.plans[0].flow, name);
+            order.texts = Texts::of(&order.project, &order.plans[0]);
+            std::fs::write(&file, "Flow Title=Z\n").unwrap();
+            assert_eq!(ended(&order), changed, "{task:?} {flow}");
+            nothing_is_kept(&order);
+            // A file of another name is never compared, so it is not used either.
+            order.texts = Texts::of(&order.project, &order.plans[0]);
+            let again = if other {
+                changed.clone()
+            } else {
+                (Ok(()), true)
+            };
+            assert_eq!(ended(&order), again, "{task:?} {flow}");
+            order.texts = Texts::default();
+            assert_eq!(ended(&order), (Ok(()), true), "{task:?} {flow}");
+        }
+
         let order = with("no-flow", "Plan Title=P\nGeom File=g02\n");
         assert_eq!(ended(&order), (Ok(()), true), "{task:?}");
         assert!(!made(&order.runs_dir, &order.plans[0]).is_empty());
+    }
+}
+
+/// Only `Geom File` says which geometry a plan has, and a description says nothing.
+#[test]
+fn a_plan_can_mention_other_geometries() {
+    for (task, precompute) in routes() {
+        let mut order = to_prepare("mentioned", "");
+        (order.task, order.hec_ras, order.precompute) = (task, Ok(hec_ras("6.6")), precompute);
+        let plan = &order.plans[0];
+        let old = std::fs::read_to_string(plan).unwrap();
+        let more = "BEGIN DESCRIPTION:\nPrevious File=g01\nEND DESCRIPTION:\nOld File=g03\n";
+        std::fs::write(plan, more.to_owned() + &old).unwrap();
+        order.texts = Texts::of(&order.project, plan);
+        std::fs::write(plan.with_extension("g01"), "Geom Title=New\n").unwrap();
+        assert_eq!(worked(order.clone(), |_| ()), (Ok(()), String::new()));
+        let files = made(&order.runs_dir, plan);
+        assert!(files[0].with_file_name("M.x02").is_file(), "{task:?}");
     }
 }
 

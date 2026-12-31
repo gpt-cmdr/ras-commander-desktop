@@ -923,9 +923,9 @@ fn keep(
 
 /// `04` from the plan's `Geom File=g04`.
 fn geometry_number(plan: &Path) -> Option<String> {
-    let named = outside::beside(&std::fs::read(plan).ok()?);
-    let mut numbers = named.iter().filter_map(|n| n.strip_prefix('g'));
-    numbers.next().map(Into::into)
+    let keys = outside::keys(plan, std::fs::read(plan).ok()?).ok()?;
+    let name = keys.values("Geom File").next()?;
+    name.strip_prefix(['g', 'G']).map(Into::into)
 }
 
 /// The project's files, without earlier results the plans do not name. Returns where in the copy the

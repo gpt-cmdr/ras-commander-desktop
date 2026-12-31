@@ -752,6 +752,16 @@ impl Worker {
     }
     fn native_end(&mut self, plan: &str, since: u64, why: Option<&str>) {
         let key = native_key(plan);
+        if why == Some(native::CHANGED) {
+            // It was not begun, and the person is asked about it again. A run that is there by now is
+            // of the next time.
+            self.active.remove(&key);
+            if let Some(totals) = self.jobs.leave(&key) {
+                let f = self.base(plan, key, "", "", 0, Status::Unknown);
+                self.list_end(totals, f, None);
+            }
+            return;
+        }
         let runs = native::runs(&self.project.runs_dir(), &self.project.path);
         if let Some(r) = runs
             .iter()
@@ -765,13 +775,6 @@ impl Worker {
                 Some(&r.folder),
             );
             self.project.hec_ras_runs = runs;
-        } else if why == Some(native::CHANGED) {
-            // It was not begun, and the person is asked about it again.
-            self.active.remove(&key);
-            if let Some(totals) = self.jobs.leave(&key) {
-                let f = self.base(plan, key, "", "", 0, Status::Unknown);
-                self.list_end(totals, f, None);
-            }
         } else {
             let status = match why {
                 Some(native::STOPPED) => Status::Cancelled,

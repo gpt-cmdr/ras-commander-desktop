@@ -18,7 +18,8 @@ impl Texts {
     pub fn of(project: &Path, plan: &Path) -> Self {
         // Read once, so that the names in it are those of the text that is noted.
         let text = std::fs::read(plan).ok();
-        let mut named = outside::beside(text.as_deref().unwrap_or_default());
+        let keys = text.clone().and_then(|t| outside::keys(plan, t).ok());
+        let mut named = keys.as_ref().map(outside::beside).unwrap_or_default();
         named.retain(|n| n.starts_with(NAMED));
         let files = named.iter().map(|n| plan.with_extension(n));
         let files = files.chain([project.to_owned()]);
