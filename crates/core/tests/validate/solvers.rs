@@ -1,6 +1,6 @@
 use super::{PLAN, Values, pure, texts};
 use ras_gui_core::engine::{self, Engine, Request, Solver::*, Status, Version};
-use ras_gui_core::solvers::{Availability, Comparison, Options, Reference, assess, run};
+use ras_gui_core::solvers::{Comparison, Options, Reference, run};
 use ras_gui_core::validate::{self, Numbers, Quantity};
 use std::fs;
 use std::path::PathBuf;
@@ -91,9 +91,6 @@ impl Trial {
 fn all_five_keep_the_same_options_and_ordinary_records() {
     let mut t = setup("all");
     t.1.solvers = vec![Faer, Mkl, Amg, GpuAmg, GpuAmgVram];
-    let answer = assess(&t.0, &AtomicBool::new(false)).unwrap();
-    assert_eq!(answer.len(), 5);
-    assert!(answer.iter().all(|(_, a)| *a == Availability::Ready));
     let c = t.go();
     assert_eq!(t.starts(), "faer\nmkl\namg\ngpu-amg\ngpu-amg-vram\n");
     assert_eq!(c.reference.as_deref(), Some("mkl"));
@@ -115,8 +112,10 @@ fn all_five_keep_the_same_options_and_ordinary_records() {
         );
         assert!((r.wall_seconds.unwrap() - a.total.unwrap()).abs() < 1e-9);
     }
-    assert_eq!(Comparison::read(&c.path).unwrap().text(), c.text());
     let raw = fs::read_to_string(&c.path).unwrap();
+    let saved: Comparison = serde_json::from_str(&raw).unwrap();
+    assert!(saved.finished && saved.attempts.len() == 5);
+    assert_eq!(Comparison::read(&c.path).unwrap().text(), saved.text());
     assert!(!raw.contains("solver-table-"));
     for word in ["best", "winner", "correct", "validated"] {
         assert!(!c.text().to_lowercase().contains(word));
@@ -126,27 +125,24 @@ fn all_five_keep_the_same_options_and_ordinary_records() {
 #[test]
 fn a_permission_is_never_assumed() {
     let mut t = setup("permission");
-    let answers = assess(&t.0, &AtomicBool::new(false)).unwrap();
-    let Availability::Needs(keys) = &answers[1].1 else {
-        panic!()
-    };
-    assert_eq!(keys.keys, ["plan.breach"]);
-    assert!(t.go().text().contains("A structure in this plan breaches."));
-    assert_eq!(t.starts(), "mkl\namg\n");
-    t.0.choice.opt_in.add(keys);
-    assert_eq!(
-        assess(&t.0, &AtomicBool::new(false)).unwrap()[1].1,
-        Availability::Ready
+    let blocked = t.go();
+    assert!(
+        blocked
+            .text()
+            .contains("A structure in this plan breaches.")
     );
+    assert!(!blocked.text().contains("plan.breach"));
+    assert_eq!(t.starts(), "mkl\namg\n");
+    t.0.choice.opt_in.keys.push("plan.breach".into());
+    let allowed = t.go();
+    assert_eq!(allowed.attempts[1].solver, "faer");
+    assert_eq!(allowed.attempts[1].status, Status::Written);
+    assert_eq!(t.starts(), "mkl\namg\nmkl\nfaer\namg\n");
 }
 
 #[test]
 fn a_blocked_solver_does_not_start() {
     let t = setup("blocked");
-    assert!(matches!(
-        assess(&t.0, &AtomicBool::new(false)).unwrap()[1].1,
-        Availability::Cannot(_)
-    ));
     assert!(!t.go().rows[1].notes.is_empty());
     assert_eq!(t.starts(), "mkl\namg\n");
 }
@@ -316,7 +312,7 @@ fn an_external_reference_has_no_factor_and_never_falls_back() {
     assert!(run(&t.0, &t.1, &AtomicBool::new(false), |_| {}).is_err());
     assert!(!t.0.input.with_file_name("starts").exists());
     let mut other = pure([1., 2., 3.]);
-    other.say("", "Units System", &[], Values::Text(texts(&["SI"])));
+    other.say("", "Units System", &[], Values::Text(texts(&["SI Units"])));
     fs::write(&file, other.bytes()).unwrap();
     let c = t.go();
     assert!(
@@ -579,7 +575,6 @@ fn a_panic_does_not_leave_the_program_busy() {
         })
         .is_err()
     );
-    assert!(assess(&t.0, &AtomicBool::new(false)).is_ok());
     assert_eq!(t.go().attempts.len(), 3);
 }
 

@@ -3,16 +3,43 @@ use std::io::Read;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(super) fn date(t: SystemTime) -> String {
-    let s = engine::stamp(t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs());
-    format!(
-        "{}-{}-{} {}:{}:{} UTC",
-        &s[..4],
-        &s[4..6],
-        &s[6..8],
-        &s[9..11],
-        &s[11..13],
-        &s[13..15]
-    )
+    let s = t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    format!("{} UTC", validate::Moment(s as i64 * 1000))
+}
+
+// The saved time is UTC. Apply the reader's time zone for that date, including daylight saving.
+#[cfg(windows)]
+fn local_time(date: &str) -> Option<String> {
+    use winsafe::{SYSTEMTIME, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
+    let mut parts = date.split(['-', ' ', ':']).map(str::parse::<u16>);
+    let mut next = || parts.next()?.ok();
+    let utc = SYSTEMTIME {
+        wYear: next()?,
+        wMonth: next()?,
+        wDay: next()?,
+        wHour: next()?,
+        wMinute: next()?,
+        wSecond: next()?,
+        ..Default::default()
+    };
+    let local = SystemTimeToTzSpecificLocalTime(None, &utc).ok()?;
+    let ticks = |t| SystemTimeToFileTime(t).ok().map(u64::from);
+    let minutes = (ticks(&local)? as i64 - ticks(&utc)? as i64) / 600_000_000;
+    let sign = if minutes < 0 { '-' } else { '+' };
+    Some(format!(
+        "{} {sign}{:02}:{:02}",
+        &local.to_string()[..19],
+        minutes.abs() / 60,
+        minutes.abs() % 60
+    ))
+}
+
+fn display_date(date: &str) -> String {
+    #[cfg(windows)]
+    if let Some(local) = local_time(date) {
+        return local;
+    }
+    date.replace(" UTC", " +00:00")
 }
 
 pub(super) fn label(flag: &str) -> &str {
@@ -21,16 +48,18 @@ pub(super) fn label(flag: &str) -> &str {
 
 // Engine diagnostics can include arbitrary paths, including paths to files we never opened.
 pub(super) fn private_paths(s: &str) -> String {
-    if s.contains(['\\', '/']) {
-        let reason = s
-            .split_once(": ")
-            .map(|(head, _)| head)
-            .filter(|head| !head.contains(['\\', '/']))
-            .unwrap_or("File details");
-        format!("{reason} (see the run record).")
-    } else {
-        s.into()
-    }
+    let path = s.match_indices(['\\', '/']).find(|&(i, slash)| {
+        slash == "\\"
+            || !s[..i].ends_with(char::is_alphanumeric)
+            || !s[i + 1..].starts_with(char::is_alphanumeric)
+    });
+    let Some((at, _)) = path else {
+        return s.into();
+    };
+    let head = s[..at]
+        .rsplit_once(char::is_whitespace)
+        .map_or("", |(head, _)| head);
+    format!("{head} [path omitted]").trim().into()
 }
 
 impl Comparison {
@@ -41,56 +70,57 @@ impl Comparison {
     }
 
     // A shared lock on this snapshot lets readers distinguish a live writer from a closed one.
-    // Each replacement is a new file. Keep the old lock if replacement fails.
+    // A network share may deny replacement while we have the file open. Release it on failure.
     pub(super) fn checkpoint(&mut self, live: &mut Option<fs::File>, show: &mut impl FnMut(&Self)) {
         self.times();
-        for retry in 0..4 {
-            if retry > 0 {
-                std::thread::sleep(Duration::from_millis(40));
+        for wait in [0, 40, 40, 40] {
+            std::thread::sleep(Duration::from_millis(wait));
+            self.unsaved = self
+                .save()
+                .err()
+                .map(|e| format!("This table was not saved. {}", private_paths(&e)));
+            if self.unsaved.is_none() {
+                break;
             }
-            match self.save() {
-                Ok(()) => {
-                    self.unsaved = None;
-                    *live = fs::File::open(&self.path)
-                        .ok()
-                        .filter(|f| f.try_lock_shared().is_ok());
-                    break;
-                }
-                Err(e) => {
-                    self.unsaved = Some(format!("This table was not saved. {}", private_paths(&e)))
-                }
-            }
+            *live = None;
         }
+        *live = fs::File::open(&self.path)
+            .ok()
+            .filter(|f| f.try_lock_shared().is_ok());
         show(self);
     }
 
     pub fn read(path: &Path) -> Result<Self, String> {
-        #[derive(Deserialize)]
-        struct Header {
-            schema: String,
-        }
         let bad = "This solver table is incomplete or unreadable.";
-        let mut file = fs::File::open(path).map_err(engine::reason)?;
-        let mut bytes = vec![];
-        file.read_to_end(&mut bytes).map_err(engine::reason)?;
-        let header: Header = serde_json::from_slice(&bytes).map_err(|_| bad)?;
-        if header.schema != SCHEMA {
-            return Err("This solver table is from another version.".into());
-        }
-        let mut c: Self = serde_json::from_slice(&bytes).map_err(|_| bad)?;
-        c.path = path.into();
-        if !c.finished && !matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)) {
-            for a in &mut c.attempts {
-                if a.status == Status::Running {
-                    a.status = Status::Unknown;
-                    c.message = Some(format!(
-                        "How the {} run ended is unknown. Check its record.",
-                        label(&a.solver)
-                    ));
-                }
+        for retry in [false, true] {
+            let mut file = fs::File::open(path).map_err(engine::reason)?;
+            let mut bytes = vec![];
+            file.read_to_end(&mut bytes).map_err(engine::reason)?;
+            let raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| bad)?;
+            if raw["schema"] != SCHEMA {
+                return Err("This solver table is from another version.".into());
             }
+            let mut c: Self = serde_json::from_value(raw).map_err(|_| bad)?;
+            c.path = path.into();
+            if !c.finished
+                && let Some(a) = c.attempts.iter_mut().find(|a| a.status == Status::Running)
+                && !matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
+            {
+                // The writer may be between replacement and taking the new shared lock.
+                drop(file);
+                if !retry {
+                    std::thread::sleep(Duration::from_millis(60));
+                    continue;
+                }
+                a.status = Status::Unknown;
+                c.message = Some(format!(
+                    "How the {} run ended is unknown. Check its record.",
+                    label(&a.solver)
+                ));
+            }
+            return Ok(c);
         }
-        Ok(c)
+        unreachable!()
     }
 
     pub(super) fn times(&mut self) {
@@ -133,8 +163,8 @@ impl Comparison {
     pub fn text(&self) -> String {
         let time = |t: &Option<Times>| match t {
             None => String::new(),
-            Some(t) if self.repeats == 3 => format!("{} [{}–{}]", t.median, t.min, t.max),
-            Some(t) => t.median.to_string(),
+            Some(t) if self.repeats == 3 => format!("{:.1} [{:.1}–{:.1}]", t.median, t.min, t.max),
+            Some(t) => format!("{:.1}", t.median),
         };
         let count = |c: &Option<Count>| {
             c.as_ref()
@@ -142,8 +172,12 @@ impl Comparison {
                 .unwrap_or_default()
         };
         let mut text = format!(
-            "{} | {} | Fast Unsteady Engine {} | {} | asked for {} cores",
-            self.plan, self.started, self.engine_version, self.processor, self.cores_requested
+            "{} | {} | Fast Unsteady Engine {} | {} | asked for {} threads",
+            self.plan,
+            display_date(&self.started),
+            self.engine_version,
+            self.processor,
+            self.cores_requested
         );
         if let Some(gpu) = &self.graphics_card {
             let _ = write!(text, " | {gpu}");
@@ -156,7 +190,7 @@ impl Comparison {
             if self.permissions.is_empty() {
                 "none".into()
             } else {
-                self.permissions.join(", ")
+                refusals::in_words(&self.permissions)
             }
         );
         let _ = write!(
@@ -165,17 +199,20 @@ impl Comparison {
             label(self.reference.as_deref().unwrap_or("none"))
         );
         if let Some(file) = &self.reference_file {
-            let _ = write!(text, " {file}");
+            let _ = match file.rsplit_once(", modified ") {
+                Some((name, t)) => write!(text, " {name}, modified {}", display_date(t)),
+                None => write!(text, " {file}"),
+            };
             if let Some(t) = self.reference_seconds {
                 let _ = write!(
                     text,
-                    " ({t} s, time from the result file, computer not known)"
+                    " ({t:.1} s, time from the result file, computer not known)"
                 );
             } else {
                 text.push_str(" (computing time unavailable)");
             }
         }
-        text.push_str(" | Water surface differences are solver minus reference.");
+        text.push_str(" | Water surface differences are solver minus reference. The factor shows how many times as fast as the reference each solver ran.");
         if self.repeats == 3 {
             text.push_str(" Differences and volume use the first run. Times show median [range] of three runs.");
         }
@@ -199,7 +236,7 @@ impl Comparison {
                 .as_ref()
                 .map(|l| {
                     format!(
-                        "{} {} at {} (±{} {})",
+                        "{:+.4} {} at {} (tolerance {} {})",
                         l.difference, l.unit, l.place, l.tolerance, l.unit
                     )
                 })
@@ -216,12 +253,15 @@ impl Comparison {
                 count(&row.highest),
                 count(&row.over_time),
                 row.volume_percent
-                    .map(|v| v.to_string())
+                    .map(|v| format!("{v:+.4}"))
                     .unwrap_or_default(),
                 row.notes.join(" ").replace(['\r', '\n'], " ")
             );
         }
-        for m in [&self.message, &self.unsaved].into_iter().flatten() {
+        for m in [&self.warning, &self.message, &self.unsaved]
+            .into_iter()
+            .flatten()
+        {
             let _ = writeln!(text, "{m}");
         }
         text
@@ -229,12 +269,11 @@ impl Comparison {
 }
 
 fn attribute(path: &Path, group: &str, key: &str) -> Option<String> {
-    let file = results::open(path).ok()?;
-    let list = file.typed_group_attributes(group).ok()?;
-    match &list.iter().find(|a| a.name == key)?.value {
-        MetadataValue::Strings(v) => v.first().cloned(),
-        _ => None,
-    }
+    let list = results::open(path)
+        .ok()?
+        .typed_group_attributes(group)
+        .ok()?;
+    validate::texts(&list, key).first().cloned()
 }
 
 pub(super) fn seconds(path: &Path) -> Option<f64> {
@@ -313,16 +352,22 @@ impl Row {
         stop: &AtomicBool,
     ) {
         let name = label(&self.solver).to_owned();
+        let (a, b) = (first.to_string_lossy(), second.to_string_lossy());
+        let words = [
+            (&*a, "the reference"),
+            (&*b, &*name),
+            ("first result", "reference"),
+            ("First result", "Reference"),
+            ("the second result", &*name),
+            ("The second result", &*name),
+            ("second result", &*name),
+            ("Second result", &*name),
+        ];
         let explain = |s: &str| {
             private_paths(
-                &s.replace(&*first.to_string_lossy(), "the reference")
-                    .replace(&*second.to_string_lossy(), &name)
-                    .replace("first result", "reference")
-                    .replace("First result", "Reference")
-                    .replace("the second result", &name)
-                    .replace("The second result", &name)
-                    .replace("second result", &name)
-                    .replace("Second result", &name),
+                &words
+                    .iter()
+                    .fold(s.to_owned(), |s, (from, to)| s.replace(from, to)),
             )
         };
         let result = match validate::compare(first, second, opts.settings, stop, &|_| {}) {

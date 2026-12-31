@@ -51,7 +51,7 @@ pub(crate) fn number(attributes: &[TypedAttribute], name: &str) -> Option<f64> {
     number.is_finite().then_some(number)
 }
 
-pub(super) fn texts<'a>(attributes: &'a [TypedAttribute], name: &str) -> &'a [String] {
+pub(crate) fn texts<'a>(attributes: &'a [TypedAttribute], name: &str) -> &'a [String] {
     match attributes.iter().find(|a| a.name == name).map(|a| &a.value) {
         Some(MetadataValue::Strings(v)) => v,
         _ => &[],

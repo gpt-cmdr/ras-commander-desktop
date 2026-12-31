@@ -9,6 +9,8 @@ use crate::native::read_to_end;
 use crate::project::Companions;
 use crate::refusals;
 use crate::stage::Stage;
+#[cfg(windows)]
+pub(crate) use recovery::other_solver;
 pub(crate) use recovery::{inside, reason, replace};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

@@ -421,8 +421,11 @@ impl<'a> Job<'a> {
             format!("{} to {}{early}", w.start, w.end)
         };
         let (a, b) = (show(a), show(b));
-        let other = self.files[1].short_name();
-        Err(format!("The runs cover different times: the first {a}, the {other} {b}.").into())
+        let other = NAMES[self.files[1].which];
+        Err(
+            format!("The runs cover different times: the first result {a}, the {other} {b}.")
+                .into(),
+        )
     }
 
     /// A table over time, with a row for each time and as many columns as one of these.

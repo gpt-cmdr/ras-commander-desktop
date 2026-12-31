@@ -1,8 +1,7 @@
 //! Compare solvers on a worker thread. Reading a table never starts or settles a run.
-use crate::engine::{self, Description, OptIn, Request, Solver, Status};
+use crate::engine::{self, Request, Solver, Status};
 use crate::validate::{self, Kind, Numbers, Quantity, Settings};
 use crate::{refusals, results};
-use ras_commander_fast_hdf::hdf::metadata::MetadataValue;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 use std::fs;
@@ -15,7 +14,7 @@ use std::sync::{RwLock, RwLockReadGuard, TryLockError, TryLockResult};
 use table::{check_reference, date, label, private_paths, seconds};
 
 const SCHEMA: &str = "ras-solver-comparison/v2";
-pub(crate) const BUSY: &str = "Another job is running.";
+const BUSY: &str = "A solver comparison or another run is going on, perhaps in another window.";
 static JOBS: RwLock<()> = RwLock::new(());
 
 pub(crate) fn ordinary_job() -> Result<RwLockReadGuard<'static, ()>, String> {
@@ -36,14 +35,27 @@ fn window_lock(notes: &Path, exclusive: bool) -> Result<fs::File, String> {
     if notes.as_os_str().is_empty() {
         return Err("The settings folder is unavailable.".into());
     }
-    fs::create_dir_all(notes).map_err(engine::reason)?;
-    let file = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(notes.join("solvers.lock"))
-        .map_err(engine::reason)?;
+    let why = |e| {
+        format!(
+            "This run could not be noted in your settings. {}",
+            engine::reason(e)
+        )
+    };
+    fs::create_dir_all(notes).map_err(why)?;
+    let open = || {
+        fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(notes.join("solvers.lock"))
+    };
+    let file = open()
+        .or_else(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            open()
+        })
+        .map_err(why)?;
     let lock = if exclusive {
         file.try_lock()
     } else {
@@ -51,67 +63,13 @@ fn window_lock(notes: &Path, exclusive: bool) -> Result<fs::File, String> {
     };
     lock.map_err(|e| match e {
         fs::TryLockError::WouldBlock => BUSY.to_owned(),
-        fs::TryLockError::Error(e) => engine::reason(e),
+        fs::TryLockError::Error(e) => why(e),
     })?;
     Ok(file)
 }
 
 pub(crate) fn solver_job(notes: &Path) -> Result<(RwLockReadGuard<'static, ()>, fs::File), String> {
     Ok((ordinary_job()?, window_lock(notes, false)?))
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Availability {
-    Ready,
-    Needs(OptIn),
-    Cannot(String),
-}
-
-fn check(r: &Request, desc: &Description, solver: Solver, stop: &AtomicBool) -> Availability {
-    let answer = r.engine.assess_solver(
-        &r.input,
-        desc,
-        solver,
-        r.choice.version,
-        &r.choice.opt_in,
-        &|| !stop.load(Ordering::Relaxed),
-    );
-    match answer {
-        Err(e) => Availability::Cannot(e),
-        Ok(a) if a.supported => Availability::Ready,
-        Ok(a) => match a.opt_in {
-            Some(need) if !need.is_empty() => Availability::Needs(need),
-            _ => Availability::Cannot(
-                refusals::reasons(&a.blocking)
-                    .into_iter()
-                    .next()
-                    .unwrap_or_else(|| "The engine refused this solver.".into()),
-            ),
-        },
-    }
-}
-
-/// Each answer belongs to this plan, engine, version and set of permissions only.
-pub fn assess(r: &Request, stop: &AtomicBool) -> Result<Vec<(Solver, Availability)>, String> {
-    static CHECKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _job = ordinary_job()?;
-    let _checks = CHECKS.lock().unwrap_or_else(|e| e.into_inner());
-    let desc = r.engine.describe()?;
-    let mut answers = Vec::new();
-    for group in Solver::ALL.chunks(3) {
-        let desc = &desc;
-        std::thread::scope(|s| {
-            let jobs: Vec<_> = group
-                .iter()
-                .map(|&solver| s.spawn(move || (solver, check(r, desc, solver, stop))))
-                .collect();
-            for job in jobs {
-                answers.push(job.join().map_err(|_| "The engine check failed.")?);
-            }
-            Ok::<_, String>(())
-        })?;
-    }
-    Ok(answers)
 }
 
 #[derive(Clone, Debug)]
@@ -212,18 +170,21 @@ pub struct Comparison {
     pub reference_seconds: Option<f64>,
     pub attempts: Vec<Attempt>,
     pub rows: Vec<Row>,
+    pub warning: Option<String>,
     pub message: Option<String>,
 }
 
 // Warm the files before timing, then check the same bytes before and after each run.
 fn hash(path: &Path, stop: &AtomicBool) -> Result<String, String> {
     let file = fs::File::open(path).map_err(engine::reason)?;
-    let bytes = validate::hash(file, stop).map_err(engine::reason)?;
-    let mut result = String::with_capacity(64);
-    for b in bytes {
-        let _ = write!(result, "{b:02x}");
-    }
-    Ok(result)
+    let bytes = validate::hash(file, stop).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::Interrupted {
+            "Stopped.".into()
+        } else {
+            engine::reason(e)
+        }
+    })?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn inputs(r: &Request, stop: &AtomicBool) -> Result<Vec<String>, String> {
@@ -300,16 +261,6 @@ impl Comparison {
         let report = &record.report["engine_report"];
         a.threads = report["threads"].as_u64();
         a.mkl_threads = report["mkl_threads"].as_u64();
-        for (who, n) in [("The engine", a.threads), ("MKL", a.mkl_threads)] {
-            if let Some(n) = n
-                && n != self.cores_requested as u64
-            {
-                row.note(format!(
-                    "{who} used {n} thread{}.",
-                    if n == 1 { "" } else { "s" }
-                ));
-            }
-        }
         if changed {
             row.note(CHANGED.into());
             return;
@@ -373,12 +324,6 @@ pub fn run(
     {
         return Err("Choose distinct solvers and one or three runs.".into());
     }
-    if req.plan.len() != 3
-        || !req.plan.starts_with('p')
-        || !req.plan[1..].bytes().all(|b| b.is_ascii_digit())
-    {
-        return Err("The plan number is missing or unreadable.".into());
-    }
     fs::create_dir_all(&req.runs_dir).map_err(engine::reason)?;
     engine::inside(&req.runs_dir).map_err(engine::reason)?;
     if engine::reopen(&req.runs_dir, &req.notes).iter().any(|r| {
@@ -416,21 +361,46 @@ pub fn run(
         reference_seconds: None,
         attempts: vec![],
         rows: vec![],
+        warning: None,
         message: Some("Comparison unfinished.".into()),
     };
+    #[cfg(windows)]
+    if engine::other_solver(&req.notes) {
+        c.warning =
+            Some("A solver in another project was running when this comparison started.".into());
+    }
     let mut ready = Vec::new();
     for &solver in &opts.solvers {
         let mut row = Row {
             solver: solver.flag().into(),
             ..Default::default()
         };
-        match check(req, &desc, solver, stop) {
-            Availability::Ready => ready.push((c.rows.len(), solver)),
-            Availability::Needs(keys) => row.notes.push(format!(
-                "Permission needed for {}.",
-                keys.names().join(", ")
-            )),
-            Availability::Cannot(e) => row.note(private_paths(&e)),
+        let answer = req.engine.assess_solver(
+            &req.input,
+            &desc,
+            solver,
+            req.choice.version,
+            &req.choice.opt_in,
+            &|| !stop.load(Ordering::Relaxed),
+        );
+        if stop.load(Ordering::Relaxed) {
+            return Err("Stopped.".into());
+        }
+        match answer {
+            Ok(a) if a.supported => ready.push((c.rows.len(), solver)),
+            Ok(a) => {
+                let reason = match a.opt_in {
+                    Some(need) if !need.is_empty() => {
+                        format!("Permission needed. {}", refusals::in_words(&need.names()))
+                    }
+                    _ => refusals::reasons(&a.blocking)
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| "The engine refused this solver.".into()),
+                };
+                row.note(private_paths(&reason));
+            }
+            Err(e) => row.note(private_paths(&e)),
         }
         c.rows.push(row);
     }
