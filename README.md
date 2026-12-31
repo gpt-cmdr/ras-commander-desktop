@@ -153,7 +153,9 @@ nor Python, and takes only the plans it is qualified for. Other plans, and runni
 Windows, HEC-RAS and Python with [RAS Commander](https://github.com/gpt-cmdr/ras-commander)
 (`pip install "ras-commander[compute]"`; set `RAS_COMMANDER_PYTHON` when `python` is not the one that has it).
 HEC-RAS works on a temporary copy beside the project's folder, so that relative paths still hold; the
-copy leaves out earlier results and is removed at the end. What either makes is kept in
+copy leaves out earlier results and is removed at the end. After a question before a run,
+`fast-precompute` works on that copy too, and neither starts unless the project, plan, geometry and flow
+file in it are those you were asked about. What either makes is kept in
 `fast-unsteady-runs/hec-ras/`. Each time HEC-RAS computes a plan it gets a folder of its own there, with a
 `run.json` that says which version ran, how long it took and why it failed, if it did. **Runs** lists them
 beside the runs of the engine.

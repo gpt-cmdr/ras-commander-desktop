@@ -35,6 +35,48 @@ fn contents(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
+/// They are compared as they are read, before their line ends are made whole.
+#[test]
+fn a_text_that_was_looked_at_is_copied_as_it_was_or_not_at_all() {
+    let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-files").unwrap();
+    let from = dir.0.join("model");
+    fs::create_dir(&from).unwrap();
+    let texts = ["M.prj", "M.p01", "M.g02", "M.u01", "M.p02"].map(|name| {
+        fs::write(from.join(name), "Geom File=g02\nFlow File=u01\n").unwrap();
+        from.join(name)
+    });
+    let [project, plan, .., another] = &texts;
+    // The other plan of the same question is in an order of its own.
+    let looks = [plan, another].map(|p| Texts::of(project, p));
+    let order = Order {
+        project: project.clone(),
+        runs_dir: from.join("runs"),
+        plans: vec![plan.clone()],
+        task: Task::Compute,
+        hec_ras: Err(String::new()),
+        precompute: None,
+        named: None,
+        texts: Texts::all(&looks),
+    };
+    let copied = || {
+        let to = Temporary::new(&dir.0, "copy").unwrap();
+        copy_project(&order, &from, &to.0, &|| false, &|_| {}).map(drop)
+    };
+    for text in &texts[..4] {
+        let old = fs::read_to_string(text).unwrap();
+        for new in [old.replace("01", "03"), old.replace('\n', "\r\n")] {
+            fs::write(text, new).unwrap();
+            assert_eq!(copied(), Err(CHANGED.into()), "{}", text.display());
+        }
+        fs::remove_file(text).unwrap();
+        assert_eq!(copied(), Err(CHANGED.into()), "{}", text.display());
+        fs::write(text, old).unwrap();
+        assert_eq!(copied(), Ok(()));
+    }
+    fs::remove_file(another).unwrap();
+    assert_eq!(copied(), Ok(()));
+}
+
 #[test]
 fn both_plans_read_and_write_only_in_the_copy() {
     let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-files").unwrap();

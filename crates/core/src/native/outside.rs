@@ -1,6 +1,6 @@
 //! HEC-RAS can write a catalogue even beside a DSS file it only reads.
 
-use super::{Order, STOPPED, is_plan_result, plan_number};
+use super::{CHANGED, Order, STOPPED, is_plan_result, plan_number};
 use crate::sources;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -78,13 +78,24 @@ pub(super) fn include(
     let own = own.file_name().unwrap_or_default();
     let mut mentioned = String::new();
     while let Some(ext) = wanted.pop() {
-        let Some(path) = available.remove(&ext) else {
+        let path = available.get(&ext);
+        // Several plans can name it.
+        if path.is_some_and(|path| texts.contains_key(*path)) {
             continue;
-        };
+        }
         if stopped() {
             return Err(STOPPED.into());
         }
-        let mut bytes = fs::read(path).map_err(|e| unreadable(path, &e))?;
+        let read = path.map(fs::read);
+        // The copy gets this very text, so it has to be the one that a person was asked about.
+        let raw = read.as_ref().and_then(|read| read.as_deref().ok());
+        if order.texts.another(&ext, raw) {
+            return Err(CHANGED.into());
+        }
+        let (Some(path), Some(read)) = (path, read) else {
+            continue;
+        };
+        let mut bytes = read.map_err(|e| unreadable(path, &e))?;
         if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
             return Err(format!(
                 "{} is saved as UTF-16, and this program can't follow which files it names, so \
@@ -129,7 +140,7 @@ pub(super) fn include(
             outside.writes(to.join(own), &own.to_string_lossy());
         }
         outside.rewrite(&mut bytes, &ext, stopped)?;
-        texts.insert(path.clone(), bytes);
+        texts.insert(path.to_path_buf(), bytes);
     }
     files.retain(|(path, _, _)| {
         let name = path

@@ -119,8 +119,7 @@ fn hec_ras(args: &[String]) {
 }
 
 /// Stands in for the Rust pre-compute program: makes a plan's files, except for plan 05, which it does
-/// not take, and plan 06, with which it never ends. While it works on a plan with `Fake=edited meanwhile`,
-/// somebody saves the geometry.
+/// not take, and plan 06, with which it never ends.
 fn pre_compute(plan: &str, out: &str) {
     let (_, n) = plan.rsplit_once(".p").unwrap();
     if n == "05" {
@@ -134,10 +133,6 @@ fn pre_compute(plan: &str, out: &str) {
     }
     std::fs::create_dir(out).unwrap();
     made(out, n, true, "");
-    let text = std::fs::read_to_string(plan).unwrap_or_default();
-    if text.contains("Fake=edited meanwhile") {
-        std::fs::write(plan.with_extension("g02"), "Geom Title=Other\n").unwrap();
-    }
     if n == "06" {
         std::thread::sleep(std::time::Duration::from_secs(60));
     }

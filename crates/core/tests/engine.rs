@@ -571,26 +571,36 @@ fn to_prepare(test: &str, more: &str) -> Order {
     }
 }
 
-/// How an order ends, and why plan 04 has no files, if so.
-fn worked(order: Order, wake: impl Fn() + Clone + Send + 'static) -> (Result<(), String>, String) {
-    let mut work = Work::start(order, wake);
-    let start = Instant::now();
+/// How an order ends, and why plan 04 has no files, if so. It waits while `hear` is told what it does.
+fn worked(order: Order, hear: impl Fn(&str)) -> (Result<(), String>, String) {
+    let (woken, wakes) = channel();
+    let mut work = Work::start(order, move || {
+        let (seen, wait) = channel::<()>();
+        let _ = woken.send(seen);
+        let _ = wait.recv();
+    });
+    let mut why = String::new();
     let end = loop {
-        if let Some(end) = work.finished() {
+        let seen = wakes.recv_timeout(Duration::from_secs(40));
+        let seen = seen.expect("it did not end");
+        for said in work.news() {
+            match said {
+                Said::Doing(step) => hear(&step),
+                Said::Ended(_, Some(e)) => why = e,
+                _ => {}
+            }
+        }
+        let end = work.finished();
+        drop(seen);
+        if let Some(end) = end {
             break end;
         }
-        assert!(start.elapsed() < Duration::from_secs(40), "it did not end");
-        std::thread::sleep(Duration::from_millis(20));
     };
     // It clears up in the folder that the next one needs.
     while !work.is_done() {
         std::thread::sleep(Duration::from_millis(5));
     }
-    let mut whys = work.news().into_iter().filter_map(|n| match n {
-        Said::Ended(_, why) => why,
-        _ => None,
-    });
-    (end, whys.next().unwrap_or_default())
+    (end, why)
 }
 
 fn hec_ras(name: &str) -> HecRas {
@@ -603,43 +613,113 @@ fn hec_ras(name: &str) -> HecRas {
     }
 }
 
-/// Before the order begins, while the pre-compute program works, and while the project is copied.
+/// What can be done with a plan: it is prepared or computed by HEC-RAS, or prepared by the pre-compute
+/// program.
+fn routes() -> [(Task, Option<PathBuf>); 3] {
+    [
+        (Task::Prepare, None),
+        (Task::Compute, None),
+        (Task::Prepare, Some(fake())),
+    ]
+}
+
+fn nothing_is_kept(order: &Order) {
+    assert!(made(&order.runs_dir, &order.plans[0]).is_empty());
+    let project = Project::open(&order.project).unwrap();
+    assert!(project.hec_ras_runs.is_empty());
+}
+
+/// Before the order begins, and while the project is copied.
 #[test]
 fn nothing_is_made_of_a_model_that_changed_since_a_person_was_asked() {
     let changed = Err(CHANGED.to_owned());
-    let nothing = |order: &Order| {
-        assert!(made(&order.runs_dir, &order.plans[0]).is_empty());
-        assert!(
-            Project::open(&order.project)
-                .unwrap()
-                .hec_ras_runs
-                .is_empty()
-        );
+    let save = |order: &Order| {
+        let geometry = order.project.with_extension("g02");
+        std::fs::write(geometry, "Geom Title=H\n").unwrap();
     };
-    let geometry = |order: &Order| order.project.with_extension("g02");
 
     // Nothing is tried then, not even what is missing here.
     let mut order = to_prepare("changed-before", "");
     order.precompute = None;
-    std::fs::write(geometry(&order), "Geom Title=H\n").unwrap();
-    assert_eq!(worked(order.clone(), || ()).0, changed);
-    nothing(&order);
+    save(&order);
+    assert_eq!(worked(order.clone(), |_| ()).0, changed);
+    nothing_is_kept(&order);
 
-    let order = to_prepare("changed-in-rust", "Fake=edited meanwhile\n");
-    assert_eq!(worked(order.clone(), || ()).0, changed);
-    nothing(&order);
-
-    for task in [Task::Prepare, Task::Compute] {
+    for (task, precompute) in routes() {
         let mut order = to_prepare("changed-in-copy", "");
-        (order.task, order.hec_ras, order.precompute) = (task, Ok(hec_ras("6.6")), None);
+        (order.task, order.hec_ras, order.precompute) = (task, Ok(hec_ras("6.6")), precompute);
         // It says that it copies when it has the first of the files.
-        let file = geometry(&order);
-        let save = move || std::fs::write(&file, "Geom Title=H\n").unwrap();
-        assert_eq!(worked(order.clone(), save).0, changed);
-        nothing(&order);
+        assert_eq!(worked(order.clone(), |_| save(&order)).0, changed);
+        nothing_is_kept(&order);
         order.texts = Texts::of(&order.project, &order.plans[0]);
-        assert_eq!(worked(order.clone(), || ()).0, Ok(()));
+        assert_eq!(worked(order.clone(), |_| ()).0, Ok(()));
         assert!(!made(&order.runs_dir, &order.plans[0]).is_empty());
+    }
+}
+
+/// Somebody saves the plan with another geometry when the copy is begun, and puts the old one back
+/// before it is whole. The project then looks as if nothing had been, but the copy has the other one.
+#[test]
+fn a_model_that_was_another_one_only_while_it_was_copied_is_not_used() {
+    for (task, precompute) in routes() {
+        let mut order = to_prepare("changed-and-back", "");
+        (order.task, order.hec_ras, order.precompute) = (task, Ok(hec_ras("6.6")), precompute);
+        let (project, plan) = (order.project.clone(), order.plans[0].clone());
+        // It is read before the plan, which leaves the time to save that.
+        let long = std::fs::read_to_string(&project).unwrap() + &"Note=1\n".repeat(400_000);
+        std::fs::write(&project, long).unwrap();
+        order.texts = Texts::of(&project, &plan);
+        // With these HEC-RAS would have run the other one.
+        let execution = "HEC-RAS 6.6 September 2024\nSection - Arrays Sizes\nid 04\n1 2\n";
+        for (name, text) in [("g01", "Geom Title=H\n"), ("x01", execution)] {
+            std::fs::write(plan.with_extension(name), text).unwrap();
+        }
+        let old = std::fs::read_to_string(&plan).unwrap();
+        let beside = project.parent().unwrap().parent().unwrap().to_owned();
+        let other = beside.join("other");
+        std::fs::write(&other, old.replace("g02", "g01")).unwrap();
+
+        let saved = plan.clone();
+        let writer = std::thread::spawn(move || {
+            let begun = |e: std::io::Result<std::fs::DirEntry>| {
+                let name = e.unwrap().file_name();
+                name.to_string_lossy().starts_with(".hec-ras-copy-of-")
+            };
+            let start = Instant::now();
+            while !std::fs::read_dir(&beside).unwrap().any(begun) {
+                assert!(start.elapsed() < Duration::from_secs(20), "no copy");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::fs::rename(other, saved).unwrap();
+        });
+        let starts = std::cell::Cell::new(0);
+        let (end, _) = worked(order.clone(), |step| match step.starts_with("Copying") {
+            true => std::fs::write(&plan, &old).unwrap(),
+            false => starts.set(starts.get() + 1),
+        });
+        writer.join().unwrap();
+        assert_eq!((end, starts.get()), (Err(CHANGED.into()), 0), "{task:?}");
+        nothing_is_kept(&order);
+    }
+}
+
+/// What works has a copy by then, and what it makes belongs to that.
+#[test]
+fn a_model_that_changes_after_the_start_is_used_as_it_was() {
+    for (task, precompute) in routes() {
+        let mut order = to_prepare("changed-after", "");
+        (order.task, order.hec_ras, order.precompute) = (task, Ok(hec_ras("6.6")), precompute);
+        let plan = &order.plans[0];
+        let old = std::fs::read_to_string(plan).unwrap();
+        let end = worked(order.clone(), |step| {
+            if !step.starts_with("Copying") {
+                std::fs::write(plan, old.replace("g02", "g01")).unwrap();
+            }
+        });
+        assert_eq!(end, (Ok(()), String::new()), "{task:?}");
+        assert_ne!(std::fs::read_to_string(plan).unwrap(), old);
+        let made = made(&order.runs_dir, plan);
+        assert!(made[0].with_file_name("M.x02").is_file());
     }
 }
 
@@ -654,13 +734,13 @@ fn the_pre_compute_program_does_the_work_only_for_the_release_it_names() {
     for named in [None, Some("6.6")] {
         let mut order = to_prepare("rust-names", "");
         order.named = named.map(Into::into);
-        assert_eq!(worked(order.clone(), || ()), (Ok(()), String::new()));
+        assert_eq!(worked(order.clone(), |_| ()), (Ok(()), String::new()));
         assert_eq!(by(&order), "6.6");
     }
     let mut order = to_prepare("rust-names", "");
     order.named = Some("7.0.2".into());
     order.hec_ras = Err("HEC-RAS 7.0.2 is not installed".into());
-    let (end, why) = worked(order.clone(), || ());
+    let (end, why) = worked(order.clone(), |_| ());
     assert_eq!(end, Ok(()));
     assert!(why.contains("HEC-RAS 7.0.2 is not installed.\n"), "{why}");
     assert!(
@@ -669,7 +749,7 @@ fn the_pre_compute_program_does_the_work_only_for_the_release_it_names() {
     );
     assert!(made(&order.runs_dir, &order.plans[0]).is_empty());
     order.hec_ras = Ok(hec_ras("7.0.2"));
-    assert_eq!(worked(order.clone(), || ()), (Ok(()), String::new()));
+    assert_eq!(worked(order.clone(), |_| ()), (Ok(()), String::new()));
     assert_eq!(by(&order), "7.0.2");
 }
 

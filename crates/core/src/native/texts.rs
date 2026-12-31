@@ -1,9 +1,10 @@
 //! Whether somebody changed a model since a person was asked about it.
 
-use super::outside;
-use crate::stage::held;
+use super::{outside, plan_number};
 use std::collections::BTreeSet;
+use std::hash::{BuildHasher as _, RandomState};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 /// The small text files that a plan's runs come from, each with what it held when it was looked at.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -13,11 +14,11 @@ impl Texts {
     /// The project file, the plan, and the geometry and flow file that the plan names.
     pub fn of(project: &Path, plan: &Path) -> Self {
         // The plan before the names in it, so that no change to them is missed.
-        let mut files: Vec<_> = [project, plan].map(|p| (p.to_owned(), held([p]))).into();
+        let mut files: Vec<_> = [project, plan].map(|p| (p.to_owned(), held(p))).into();
         let named = ["geom file", "flow file"].map(|key| named(plan, key));
         files.extend(named.into_iter().flatten().map(|extension| {
             let file = plan.with_extension(extension);
-            let held = held([file.as_path()]);
+            let held = held(&file);
             (file, held)
         }));
         Self(files.into_iter().collect())
@@ -30,10 +31,30 @@ impl Texts {
 
     /// Whether one of them holds something else by now.
     pub fn changed(&self) -> bool {
-        self.0
-            .iter()
-            .any(|(file, was)| held([file.as_path()]) != *was)
+        self.0.iter().any(|(file, was)| held(file) != *was)
     }
+
+    /// Whether what was read for the copy is another text than the one of this extension that was
+    /// looked at. `None` could not be read.
+    pub(super) fn another(&self, extension: &str, text: Option<&[u8]>) -> bool {
+        let mut looked_at = self.0.iter().filter(|(f, _)| plan_number(f) == extension);
+        looked_at.any(|(_, was)| holds(text) != *was)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+fn held(file: &Path) -> u64 {
+    holds(std::fs::read(file).ok().as_deref())
+}
+
+/// Tells what a text holds from anything else it could hold, as long as this program runs. One that
+/// cannot be read is not the same as an empty one.
+fn holds(text: Option<&[u8]>) -> u64 {
+    static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    KEY.hash_one(text)
 }
 
 /// What a plan's text gives for a key, such as `g04` for `Geom File=g04`.

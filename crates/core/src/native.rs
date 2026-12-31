@@ -536,15 +536,28 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
     let stem = order.project.file_stem().unwrap_or_default();
     let stem = stem.to_string_lossy();
     order.unchanged()?;
+    let copied = || {
+        let copy = Temporary::new(beside, &format!(".hec-ras-copy-of-{stem}"))?;
+        let read_ms = now_ms();
+        let stopped = || cancel.load(Ordering::Relaxed);
+        let written = copy_project(order, folder, &copy.0, &stopped, say)?;
+        // It has the texts that a person was asked about. What was copied after them can be newer.
+        order.unchanged()?;
+        Ok::<_, String>((copy, read_ms, written))
+    };
+    let rust = order.precompute.as_ref();
+    let rust = rust.filter(|_| order.task == Task::Prepare);
+    // It does not write into the project's folder, so it works there when nobody was asked.
+    let asked = rust.is_some() && !order.texts.is_empty();
+    let copy = asked.then(copied).transpose()?;
+    let from = copy.as_ref().map_or(folder, |(copy, ..)| &copy.0);
     let mut left = Vec::new();
     for plan in &order.plans {
-        if order.task == Task::Prepare
-            && let Some(exe) = &order.precompute
-        {
+        if let Some(exe) = rust {
             say(Said::Doing("Trying the Rust pre-compute program".into()));
-            // It does not write into the project's folder.
             let out = Temporary::new(beside, &format!(".pre-compute-of-{stem}"))?;
-            let declined = with_rust(exe, plan, &out.0.join("files"), order, cancel)?;
+            let read = from.join(plan.file_name().unwrap_or_default());
+            let declined = with_rust(exe, &read, &out.0.join("files"), order, cancel)?;
             match (declined, &order.hec_ras) {
                 (None, _) => say(Said::Ended(plan_number(plan), None)),
                 (Some(_), Ok(_)) => left.push(plan),
@@ -564,12 +577,7 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
         return Ok(());
     }
     let HecRas { release, python } = order.hec_ras.as_ref().map_err(Clone::clone)?;
-    let copy = Temporary::new(beside, &format!(".hec-ras-copy-of-{stem}"))?;
-    let read_ms = now_ms();
-    let stopped = || cancel.load(Ordering::Relaxed);
-    let written = copy_project(order, folder, &copy.0, &stopped, say)?;
-    // A large project takes a while. From here on HEC-RAS sees only the copy.
-    order.unchanged()?;
+    let (copy, read_ms, written) = copy.map_or_else(copied, Ok)?;
     let mut extras = Extras::new(&copy.0, written);
 
     let script = Temporary::new(&std::env::temp_dir(), "ras-gui-native")?;
@@ -602,7 +610,7 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
 }
 
 /// Has the Rust pre-compute program make the plan's files, and says why it did not. Being stopped is
-/// an error, so that HEC-RAS is not tried next, and so is a model that changed meanwhile.
+/// an error, so that HEC-RAS is not tried next.
 fn with_rust(
     exe: &Path,
     plan: &Path,
@@ -626,7 +634,6 @@ fn with_rust(
         }
         match child.try_wait() {
             Ok(Some(status)) if status.success() => {
-                order.unchanged()?;
                 let of_another = of_another_release(out, plan, order);
                 return Ok(of_another.or_else(|| keep(out, plan, order, None).err()));
             }
