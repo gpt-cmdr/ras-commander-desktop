@@ -1017,10 +1017,12 @@ impl Work {
         let thread = std::thread::spawn(move || {
             let news = wake.clone();
             let work = || {
-                let result = carry_out(&order, &flag, &|s| {
-                    report(&s);
-                    let _ = said_tx.send(s);
-                    news();
+                let result = crate::solvers::ordinary_job().and_then(|_job| {
+                    carry_out(&order, &flag, &|s| {
+                        report(&s);
+                        let _ = said_tx.send(s);
+                        news();
+                    })
                 });
                 ended(&result);
                 result

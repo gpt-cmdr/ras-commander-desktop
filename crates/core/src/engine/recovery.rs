@@ -183,6 +183,30 @@ pub(crate) fn replace_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         })
 }
 
+// Only local recovery notes identify a solver left running when its window closed.
+#[cfg(windows)]
+pub(crate) fn other_solver(notes: &Path) -> bool {
+    let Some(host) = windows::host() else {
+        return false;
+    };
+    fs::read_dir(notes)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let key = entry.file_name();
+            let key = key.to_string_lossy();
+            key.len() == 32
+                && key.bytes().all(|b| b.is_ascii_hexdigit())
+                && fs::read(entry.path())
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<Note>(&b).ok())
+                    .filter(|note| note.computer == host)
+                    .and_then(|note| note.identity)
+                    .is_some_and(|id| identify(id.pid).as_ref() == Some(&id))
+        })
+}
+
 pub(super) fn note_path(r: &Record, notes: &Path) -> Option<PathBuf> {
     let key = r.extra.get("attempt")?.as_str()?;
     (!notes.as_os_str().is_empty() && key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()))
