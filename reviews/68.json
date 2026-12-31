@@ -1,0 +1,134 @@
+{
+  "schema": 1,
+  "pull_request": 68,
+  "reviewed_commit": "f1bd614b7158020f1f3d86d212c8c25201fcd065",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "program",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the tests of core in each round, 143 passed in the last one",
+        "the logs of the reviewed commit on GitHub: 143 tests of core on Windows, 136 on Linux, 214 of the window and 111 of the scripts passed",
+        "its own tests of the window on GitHub in each round, three groups in the last one",
+        "places compared with pyproj for texts of ArcGIS and EPSG numbers in feet and metres, with and without heights: no difference",
+        "the pictures of the properties of a layer",
+        "time and memory for shapefiles that are read twice, up to 100,010 points"
+      ],
+      "tried_to_break": [
+        "shapefiles and projects with local systems, systems of Mars and from the centre of the Earth, typed ones too, with and without a geometry",
+        "files across the 180th degree, from 0 to 360 degrees, with wrong points among good ones, with nothing that can be placed, without shapes and without numbers",
+        "marks for the encoding in files, in HDF attributes and in terrain files, a folder in place of the file, and one that is too large",
+        "paths of devices, servers without a name, with dots and with a drive letter"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "program",
+      "severity": "blocker",
+      "summary": "A model or a layer with a local system was drawn on the map off the coast of Africa.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Projection files of ArcGIS with a system for heights were refused.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Systems of planets, unknown shifts between systems and numbers that do not fit gave a wrong place without a word.",
+      "at": "crates/app/src/shapes.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A mark for the encoding at the start of a file made it unreadable.",
+      "at": "crates/core/src/mapper.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Agents were not told that a layer in the picture can lie in the wrong place.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A system that is typed in was not checked, and one pasted with heights was refused.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "One wrong point moved a whole file, files across the 180th degree were refused, and files that cannot be placed were shown as empty.",
+      "at": "crates/app/src/shapes.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Device paths written in other ways, and servers with a dot, a question mark or a drive letter as their name, were passed on.",
+      "at": "crates/app/src/layer_properties.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A layer that is off named a system although nobody had looked.",
+      "at": "crates/app/src/layer_properties.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "The first reading of a file stayed in memory during the second.",
+      "at": "crates/app/src/shapes.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Nothing said that the coordinate system of the project itself could not be used.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "For files with more than 100,000 shapes, and where the first 1,000 are wrong, the choice of the system is simpler; and a typed text of nothing but a mark gives an unclear message.",
+      "at": "crates/app/src/shapes.rs",
+      "outcome": "later",
+      "why": "Usual files are not touched by it, and most of these cases give the note.",
+      "issue": 78
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/68.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/layer_properties.rs",
+    "crates/app/src/map.rs",
+    "crates/app/src/map_tests.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/app/src/settings.rs",
+    "crates/app/src/shapes.rs",
+    "crates/app/src/tree.rs",
+    "crates/core/src/mapper.rs"
+  ],
+  "not_checked": "The shapefiles of a real HEC project in the last round, and Explorer itself opening a folder."
+}
