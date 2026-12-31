@@ -256,7 +256,13 @@ fn a_picture_that_stands_alone_has_a_name() {
     let mut h = window(&prj, Settings::default(), SIZE);
     assert!(pictures(&h).is_empty(), "{:?}", pictures(&h));
     press(&mut h, ABOUT);
-    h.run_steps(3);
+    assert!(h.state().about_window.shown);
+    // The first drawing of a window can come later on a busy computer.
+    let start = Instant::now();
+    while pictures(&h).is_empty() && start.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
     assert_eq!(pictures(&h), ["CLB Engineering Corporation"]);
     press(&mut h, ABOUT);
     h.set_size([900.0, 560.0].into());

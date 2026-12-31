@@ -683,7 +683,11 @@ impl App {
         let hec_ras = self.tools(ctx).map(|t| t.problem(Task::Compute));
         ui.horizontal_wrapped(|ui| match hec_ras {
             Some(None) if !self.hec_ras => {
-                ui.label("HEC-RAS can run it.");
+                ui.label(match self.native_problem() {
+                    // The button leads to the list of the versions.
+                    Some(gone) => format!("Only HEC-RAS can run it. {gone}."),
+                    None => "HEC-RAS can run it.".into(),
+                });
                 self.hec_ras = button(ui, true, "Use HEC-RAS", leads).clicked();
             }
             Some(Some(why)) => {

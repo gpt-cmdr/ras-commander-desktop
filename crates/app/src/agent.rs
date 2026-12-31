@@ -11,7 +11,7 @@ use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
-use ras_gui_core::native::{NativeRun, Task};
+use ras_gui_core::native::NativeRun;
 use ras_gui_core::project::Input;
 use ras_gui_core::refusals;
 use serde_json::{Value, json};
@@ -349,7 +349,8 @@ impl App {
         if self.agent.ask.is_some() {
             return Err("an earlier run is still waiting for approval".into());
         }
-        let hec_ras = self.tools(ctx).map(|t| t.problem(Task::Compute));
+        let looked = self.tools(ctx).is_some();
+        let hec_ras = looked.then(|| self.native_problem());
         let solver = match &run.solver {
             None => self.solver,
             Some(name) => {
@@ -556,7 +557,7 @@ impl App {
             .collect();
         let about = self.description();
         let tools = self.make.tools.as_ref().and_then(Job::ready);
-        let hec_ras = tools.map(|t| t.problem(Task::Compute));
+        let hec_ras = tools.map(|_| self.native_problem());
         json!({
             "project": project.title,
             "error": self.error(),

@@ -712,7 +712,9 @@ fn a_permission_is_in_view_in_the_smallest_window_and_with_99_plans() {
                     _ => None,
                 });
                 let at = |x: f32| (x - all.center().x).abs() < 290.0;
-                let bar = bars.find(|r| r.height() > 40.0 && at(r.center().x));
+                // The list of the plans, behind the question, has one too.
+                let above = |r: &egui::Rect| r.height() > 40.0 && r.bottom() <= list.top();
+                let bar = bars.find(|r| above(r) && at(r.center().x));
                 let bar = bar.expect("nothing to scroll with");
                 assert!(!at(bar.center().x + 20.0), "{name}: scrolled at {bar:?}");
             }
