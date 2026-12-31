@@ -1250,7 +1250,7 @@ fn stopping_to_close_draws_stopping_and_then_closes_without_a_child() {
         window.commands.contains(&egui::ViewportCommand::Close)
     };
     assert!(!closed(&h), "it closed and left HEC-RAS behind");
-    let (start, mut said) = (Instant::now(), false);
+    let (start, mut frames, mut said) = (Instant::now(), 0, false);
     while !closed(&h) {
         assert!(start.elapsed() < Duration::from_secs(60), "it stays open");
         if !said && h.query_by_label("Stopping…").is_some() {
@@ -1258,8 +1258,13 @@ fn stopping_to_close_draws_stopping_and_then_closes_without_a_child() {
             picture(&mut h, "stopping");
         }
         h.step();
+        frames += 1;
     }
-    assert!(said, "nothing said what the window waits for");
+    // When all has ended by the next frame, there is nothing to say.
+    assert!(
+        said || frames == 1,
+        "nothing said what the window waits for"
+    );
     assert!(
         !copies(),
         "the temporary copy of the project is still there"
