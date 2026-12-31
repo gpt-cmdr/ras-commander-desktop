@@ -512,15 +512,291 @@ fn the_tables_come_from_the_file_the_plan_would_run_from_or_a_chosen_one() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The panel shows nothing of a place that has another shape in its file than on the map.
-fn refused(h: &mut Harness<'static, App>, place: &str) {
+/// The panel says why there are no numbers, and shows nothing of the place but its name.
+fn no_numbers(h: &mut Harness<'static, App>, why: &str) {
     answered(h);
-    assert!(h.query_by_label("Copy").is_none(), "{place} can be copied");
-    let why = format!("{place} has another shape in this file than on the map");
-    h.get_by_label_contains(&why);
-    h.get_by_label_contains("Choose another file under Tables of, or reload the map.");
+    h.get_by_label_contains(why);
+    for button in ["Copy", "Zoom to it"] {
+        assert!(h.query_by_label(button).is_none(), "{button}, but {why}");
+    }
     assert!(h.query_by_role(Role::Table).is_none() && !says(h, "Lowest ground"));
     assert!(h.state().map.mark.is_empty());
+}
+
+/// A place that is another one in its file than on the map.
+fn refused(h: &mut Harness<'static, App>, place: &str) {
+    no_numbers(
+        h,
+        &format!("{place} is not the same in this file as on the map"),
+    );
+    h.get_by_label_contains("Choose another file under Tables of, or reload the map");
+}
+
+/// A place whose number or name another one has now.
+fn not_the_chosen(h: &mut Harness<'static, App>, place: &str) {
+    no_numbers(
+        h,
+        &format!("{place} is not the same in this file as when it was chosen"),
+    );
+    h.get_by_label_contains("Choose it again on the map or with Find.");
+}
+
+/// Reads the file on the map again after another one took its place.
+fn reload(h: &mut Harness<'static, App>, file: &Path, name: &str) {
+    replace(file, name);
+    let ctx = h.ctx.clone();
+    h.state_mut().load_map(file.to_owned(), &ctx);
+    wait(h, "map", |a| a.map_job.is_none());
+    assert_eq!(h.state().error(), None);
+    answered(h);
+}
+
+/// `places-exchanged` has every kind of place of `places-several` under another's number or name.
+/// However one was chosen, and in whichever way the other is then met, only the chosen one's numbers
+/// are shown.
+#[test]
+fn a_number_that_another_place_has_now_shows_no_numbers() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places-several", "tables-exchanged", SIZE, 1.0);
+    let file = dir.join("M.g02.hdf");
+    prepared(&mut h, &dir, "places-exchanged");
+    click_at(&mut h, "places", 325.0, 125.0);
+    pick(&mut h, INPUT, GEOMETRY);
+    answered(&mut h);
+    let far = h.state().map.camera().res;
+    let volume = |n: u32| format!("Volume (ft³): {n}");
+    let area = |n: u32| format!("Area (ft²): {n}");
+    let water = |n: u32| format!("Volume (acre-feet): {n}");
+    let flow = |n: &str| format!("Conveyance (channel) (ft³/s): {n}");
+    let (small, large) = (flow("0.12345679"), flow("3300000.5"));
+    let section = "Cross section White / Upper / 900";
+    // Where a click finds it alone and where among others, its middle, and the last number of its
+    // table and of the other's.
+    for (place, typed, alone, among, middle, own, other) in [
+        (
+            "Cell 0 in East",
+            "cell 0 east",
+            Some((325.0, 125.0)),
+            Some((349.0, 102.0)),
+            (325.0, 125.0),
+            volume(200),
+            volume(201),
+        ),
+        (
+            "Face 4 in West",
+            "face 4 west",
+            Some((150.0, 100.0)),
+            Some((199.0, 101.0)),
+            (150.0, 100.0),
+            area(104),
+            area(105),
+        ),
+        (
+            section,
+            "upper 900",
+            Some((50.0, 235.0)),
+            Some((50.0, 200.0)),
+            (50.0, 150.0),
+            small,
+            large,
+        ),
+        (
+            "Storage area Lake",
+            "lake",
+            Some((50.0, -50.0)),
+            None,
+            (200.0, -50.0),
+            water(401),
+            water(403),
+        ),
+        (
+            "Storage area Basin",
+            "basin",
+            None,
+            Some((425.0, 125.0)),
+            (425.0, 125.0),
+            water(403),
+            water(401),
+        ),
+    ] {
+        let shown = |h: &mut Harness<'static, App>, number: &str| {
+            assert_eq!(answered(h), [place]);
+            assert!(h.query_all_by_label(number).next().is_some(), "{number}");
+            h.get_by_label("Copy");
+            assert!(!h.state().map.mark.is_empty(), "{place}");
+        };
+        // The map has the same cell with both faces, and every other place elsewhere.
+        let other_file = |h: &mut Harness<'static, App>| match place {
+            "Face 4 in West" => not_the_chosen(h, place),
+            _ => refused(h, place),
+        };
+        for way in ["typed", "alone", "among"] {
+            match (way, alone, among) {
+                ("typed", ..) => drop(find(&mut h, typed)),
+                ("alone", Some((x, y)), _) => drop(click_at(&mut h, "places", x, y)),
+                ("among", _, Some((x, y))) => {
+                    let several = click_at(&mut h, "places", x, y);
+                    assert!(several.len() > 1, "{several:?}");
+                    press(&mut h, place);
+                }
+                _ => continue,
+            }
+            shown(&mut h, &own);
+            // Another file.
+            pick(&mut h, GEOMETRY, INPUT);
+            other_file(&mut h);
+            if way == "typed" {
+                let what = place.split(' ').next().unwrap();
+                picture(&mut h, &format!("tables, another place now, {what}"));
+            }
+            pick(&mut h, INPUT, GEOMETRY);
+            shown(&mut h, &own);
+            // Read again.
+            replace(&file, "places-exchanged");
+            wait_until_said(&mut h, "Out of date");
+            press(&mut h, "Read again");
+            other_file(&mut h);
+            // The map is of the same file again, and then of the other one.
+            reload(&mut h, &file, "places-several");
+            shown(&mut h, &own);
+            reload(&mut h, &file, "places-exchanged");
+            not_the_chosen(&mut h, place);
+            // Chosen again, it is the other place.
+            find(&mut h, typed);
+            shown(&mut h, &other);
+            reload(&mut h, &file, "places-several");
+            not_the_chosen(&mut h, place);
+        }
+        find(&mut h, typed);
+        shown(&mut h, &own);
+        press(&mut h, "Zoom to it");
+        h.run_steps(4);
+        let map = h.state().map.drawn_at().unwrap().0;
+        let (x, y) = middle;
+        let there = h.state().map.seen_at(model("places", x, y));
+        assert!(there.distance(map.center()) < 3.0, "{place}: {there:?}");
+        // Back to the whole model.
+        let near = h.state().map.camera().res;
+        let whole = model("places", 200.0, 75.0);
+        h.state_mut().map.look_at(whole, near / far);
+        settle(&mut h);
+    }
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_reload_of_the_map_leaves_no_place_that_was_not_compared_with_the_old_one() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places-several", "tables-not-compared", SIZE, 1.0);
+    let file = dir.join("M.g02.hdf");
+    // The map is read again before the answer is there.
+    let meanwhile = |h: &mut Harness<'static, App>, choose: &dyn Fn(&mut Harness<'static, App>)| {
+        let count = Arc::new(());
+        let held = turns::TABLES.turn(false, &Arc::downgrade(&count));
+        choose(h);
+        replace(&file, "places-exchanged");
+        let ctx = h.ctx.clone();
+        h.state_mut().load_map(file.clone(), &ctx);
+        wait_for_map(h);
+        assert!(h.state().tables.as_ref().unwrap().job.is_some());
+        drop(held);
+        answered(h)
+    };
+    // From the list, its line is known.
+    click_at(&mut h, "places", 199.0, 101.0);
+    meanwhile(&mut h, &|h| press(h, "Face 4 in West"));
+    not_the_chosen(&mut h, "Face 4 in West");
+    // Clicked, or refused, nothing is known of it.
+    reload(&mut h, &file, "places-several");
+    let at = h.state().map.seen_at(model("places", 325.0, 125.0));
+    assert_eq!(meanwhile(&mut h, &|h| ask(h, at)), [""; 0]);
+    no_numbers(&mut h, "Click a cell, a face");
+    reload(&mut h, &file, "places-several");
+    prepared(&mut h, &dir, "places-moved");
+    h.state_mut().close_tables();
+    click_at(&mut h, "places", 160.0, 150.0);
+    refused(&mut h, "Cell 2 in West");
+    reload(&mut h, &file, "places-moved");
+    no_numbers(&mut h, "Click a cell, a face");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn several_parts_and_a_space_after_a_name_hide_no_place_and_no_difference() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places-several", "tables-several", SIZE, 1.0);
+    let shown = |h: &Harness<'static, App>, lines: usize| {
+        h.get_by_label("Copy");
+        h.get_by_label("Zoom to it");
+        assert_eq!(h.state().map.mark.len(), lines);
+    };
+    let (lake, section) = ("Storage area Lake", "Cross section White / Upper / 900");
+    for (x, y, place, lines) in [
+        (20.0, -50.0, lake, 3),
+        // Its island, and its second basin.
+        (50.0, -50.0, lake, 3),
+        (350.0, -50.0, lake, 3),
+        (50.0, 80.0, section, 2),
+        (50.0, 235.0, section, 2),
+        (80.0, 180.0, "Cell 0 in West", 4),
+        (120.0, 150.0, "Face 1 in West", 1),
+    ] {
+        assert_eq!(click_at(&mut h, "places", x, y), [place], "{x} {y}");
+        shown(&h, lines);
+        if x == 350.0 {
+            picture(&mut h, "tables, a storage area of several parts");
+        }
+    }
+    for (typed, place, lines) in [
+        ("lake", lake, 3),
+        ("upper 900", section, 2),
+        ("cell 2 west", "Cell 2 in West", 5),
+        ("face 5 west", "Face 5 in West", 1),
+    ] {
+        assert_eq!(find(&mut h, typed), [place]);
+        shown(&h, lines);
+    }
+    // In this file there are no such parts and spaces, and other places.
+    prepared(&mut h, &dir, "places-moved");
+    pick(&mut h, GEOMETRY, INPUT);
+    for (typed, place) in [
+        ("lake", lake),
+        ("upper 900", section),
+        ("cell 2 west", "Cell 2 in West"),
+        ("face 5 west", "Cell 2 in West"),
+    ] {
+        find(&mut h, typed);
+        refused(&mut h, place);
+    }
+    find(&mut h, "cell 0 west");
+    shown(&h, 4);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_file_that_contradicts_itself_about_a_face_shows_no_numbers() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places", "tables-damaged", SIZE, 1.0);
+    let why = "No table: The file contradicts itself about the cells beside this face.";
+    prepared(&mut h, &dir, "places-damaged");
+    click_at(&mut h, "places", 80.0, 180.0);
+    h.get_by_label("Copy");
+    for typed in ["face 4 west", "face 5 west", "face 6 west"] {
+        find(&mut h, typed);
+        no_numbers(&mut h, why);
+    }
+    picture(&mut h, "tables, a damaged file");
+    // The same file under the map, and a click.
+    reload(&mut h, &dir.join("M.g02.hdf"), "places-damaged");
+    assert_eq!(click_at(&mut h, "places", 225.0, 130.0), ["Face 5 in West"]);
+    no_numbers(&mut h, why);
+    assert_eq!(click_at(&mut h, "places", 0.0, 150.0), ["Face 3 in West"]);
+    h.get_by_label("Copy");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -605,18 +881,16 @@ fn another_mesh_shows_no_numbers_however_the_place_was_chosen() {
     wait_until_said(&mut h, "Out of date");
     press(&mut h, "Read again");
     refused(&mut h, "Cell 2 in West");
-    // The map is read again too, and is of the same mesh.
-    let ctx = h.ctx.clone();
-    h.state_mut().load_map(file.clone(), &ctx);
-    wait_for_map(&mut h);
-    assert_eq!(answered(&mut h), ["Cell 2 in West"]);
+    // The map is read again too, and is of the same mesh. The cell is not the one that was chosen.
+    reload(&mut h, &file, "places-moved");
+    not_the_chosen(&mut h, "Cell 2 in West");
+    assert_eq!(find(&mut h, "cell 2 west"), ["Cell 2 in West"]);
     h.get_by_label("Copy");
     assert_eq!(h.state().map.mark.len(), 5);
     // Another of the plan's files, after the map was read again.
-    replace(&file, "places");
-    h.state_mut().load_map(file, &ctx);
-    wait_for_map(&mut h);
-    answered(&mut h);
+    reload(&mut h, &file, "places");
+    find(&mut h, "cell 2 west");
+    h.get_by_label("Copy");
     prepared(&mut h, &dir, "places-moved");
     pick(&mut h, GEOMETRY, INPUT);
     refused(&mut h, "Cell 2 in West");
@@ -676,6 +950,10 @@ fn the_same_corners_joined_otherwise_are_another_shape() {
     assert_eq!(outline(&drawn), outline(&faces));
     // The notch is in another side.
     assert_ne!(outline(&drawn), outline(&[line(&[0, 4, 1, 2, 3, 0])]));
+    // A side without a length changes nothing, but a shape that has no other is somewhere.
+    assert_eq!(outline(&[line(&[0, 1])]), outline(&[line(&[0, 1, 1])]));
+    assert_ne!(outline(&[line(&[0, 0])]), outline(&[line(&[1, 1])]));
+    assert_ne!(outline(&[line(&[0])]), outline(&[line(&[1])]));
 }
 
 #[test]
@@ -1078,7 +1356,7 @@ fn a_read_stops_between_two_steps_and_notices_a_file_that_is_cut_off() {
     let map = Map::default().outlines();
     let read = |wanted: &dyn Fn() -> bool| {
         replace(&file, "places");
-        let place = Ask::Place(Place::Face("West".into(), 1));
+        let place = Ask::Place((Place::Face("West".into(), 1), None));
         answer(&file, None, place, &map, wanted).err()
     };
     let asked = std::cell::Cell::new(0);
