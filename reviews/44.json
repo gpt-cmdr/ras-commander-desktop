@@ -1,0 +1,153 @@
+{
+  "schema": 1,
+  "pull_request": 44,
+  "reviewed_commit": "0e724ac9d354df3994483489b6b1464239637306",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "program",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the tests of core in every round, 107 at the end, in builds of its own; the window tests on GitHub",
+        "a million numbered lines from an engine: all 11,888,918 bytes reached the disk and 2,000 lines stayed for the window",
+        "eleven safeguards taken back one at a time over the rounds, and after the cut two of them again: the test for each fails",
+        "after the cut: the difference to the pull requests below it, the merge with them, the text and the changelog"
+      ],
+      "tried_to_break": [
+        "a line of 10 MiB, before and after the line that says why a run failed",
+        "a progress message right behind the 8 KiB limit, and one exactly as long",
+        "a character of several bytes and a line end across the limit",
+        "a reader that breaks, a disk that is full, and both at once",
+        "a run that is dropped while its engine writes",
+        "the last line and the end of a run, in which order they arrive"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A very long line, or blank lines, pushed the reason of a failed run out of the message.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A piece of a long line that looks like a progress message was taken for one and left out of the log.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A character of several bytes at the 8 KiB limit was broken in the shown text.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A log that could not be read to its end looked like a whole one.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Long lines of blanks still pushed the reason out.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A progress message of exactly 8 KiB without a line end was taken for text.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A line end across the limit made an empty line in the window.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A second reload lost the user's place on the map.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "withdrawn",
+      "why": "The agents' pictures were cut out after the third round. They are pull request 57 now, with a review of their own."
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "An agent got a picture without the model on it, as a success, when its layers were off, transparent or too fine.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "withdrawn",
+      "why": "The agents' pictures were cut out after the third round. They are pull request 57 now, with a review of their own."
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Two requests at once and a drawing that breaks down were both called \"did not answer in time\".",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "withdrawn",
+      "why": "The agents' pictures were cut out after the third round. They are pull request 57 now, with a review of their own."
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A picture could show another run's depths without saying so.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "withdrawn",
+      "why": "The agents' pictures were cut out after the third round. They are pull request 57 now, with a review of their own."
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A layer of depths without a value was named as shown.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "withdrawn",
+      "why": "The agents' pictures were cut out after the third round. They are pull request 57 now, with a review of their own."
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Text of exactly 8 KiB without a line end is shown when the next byte comes.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "later",
+      "why": "Nothing is lost, it only shows late.",
+      "issue": 55
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "When the program loses track of the engine's process, the end is told before the last of the log is written.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "later",
+      "why": "It was so before this change, and the log is still written to its end.",
+      "issue": 55
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/44.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/core/examples/fake_engine.rs",
+    "crates/core/src/engine.rs",
+    "crates/core/tests/engine.rs"
+  ],
+  "not_checked": "How smooth the window stays while an engine writes without a pause (a million lines ask the window to draw a million times). Real models of HEC-RAS and a real full disk."
+}

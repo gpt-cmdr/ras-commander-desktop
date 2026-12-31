@@ -258,6 +258,22 @@ fn a_run_that_omits_an_output_keeps_its_results() {
     assert_eq!(log, "engine says hello\n");
 }
 
+/// Every plan asks for a DSS file. Only what else a plan asks for is about that plan.
+#[test]
+fn an_output_only_this_plan_asks_for_is_told_apart() {
+    let req = request("own-output", "restart");
+    let a = req
+        .engine
+        .assess(&req.input, &req.choice, &|| true)
+        .unwrap();
+    let omitted: Vec<_> = a.omitted.iter().map(|o| (&*o.what, o.usual)).collect();
+    assert_eq!(omitted, [("no DSS file", true), ("no restart file", false)]);
+    let r = run(&req, &AtomicBool::new(false), |_| {});
+    assert_eq!(r.omissions(), a.omitted);
+    // Those read from disk say the same.
+    assert_eq!(history(&req.runs_dir)[0].omissions(), a.omitted);
+}
+
 #[test]
 fn every_solver_in_the_build_gets_its_own_answer() {
     let req = request("solvers", "ok");
@@ -315,7 +331,7 @@ fn a_refusal_names_the_permission_that_would_admit_the_plan() {
         .assess(&req.input, &req.choice, &|| true)
         .unwrap();
     assert!(a.supported && a.opt_in.is_none());
-    assert_eq!(a.omitted, ["no DSS file"]);
+    assert!(matches!(&a.omitted[..], [o] if o.what == "no DSS file" && o.usual));
     let ran = run(&req, &never, |_| {});
     assert_eq!(ran.status, Status::Written);
     assert!(ran.arguments.contains(&"plan.breach".to_owned()));

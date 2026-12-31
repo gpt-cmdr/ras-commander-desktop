@@ -228,7 +228,7 @@ impl Engine {
                 };
                 listed.map(feature).collect()
             },
-            omitted: omissions(&report),
+            omitted: omissions(&report).collect(),
         })
     }
 
@@ -270,15 +270,26 @@ fn known(value: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Outputs the plan asks for that the engine does not write.
-fn omissions(report: &Value) -> Vec<String> {
+/// The engine's name for the DSS file with a plan's results. HEC-RAS has every plan ask for it.
+const DSS_FILE: &str = "dss_file";
+
+/// An output the plan asks for that the engine does not write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Omission {
+    pub what: String,
+    /// Whether every plan asks for it, so that it says nothing about this one.
+    pub usual: bool,
+}
+
+fn omissions(report: &Value) -> impl Iterator<Item = Omission> {
     let entries = report["omitted_outputs"]["entries"].as_array();
-    entries
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e["reason"].as_str().or_else(|| e["output"].as_str()))
-        .map(Into::into)
-        .collect()
+    entries.into_iter().flatten().filter_map(|e| {
+        let what = e["reason"].as_str().or_else(|| e["output"].as_str())?;
+        Some(Omission {
+            what: what.into(),
+            usual: e["output"] == DSS_FILE,
+        })
+    })
 }
 
 /// Exit code of a run, or an assessment, whose results hold everything but some outputs the plan
@@ -556,7 +567,7 @@ pub struct Assessment {
     /// What runs although it is not qualified against HEC-RAS, and what is known of it.
     pub not_compared: Vec<Feature>,
     /// Outputs the plan asks for that a run would leave out.
-    pub omitted: Vec<String>,
+    pub omitted: Vec<Omission>,
 }
 
 impl Assessment {
@@ -815,6 +826,11 @@ impl Record {
     /// engineering limits). It is a grade of the route, not a check of this model.
     pub fn accuracy_tier(&self) -> Option<&str> {
         self.report["engine_report"]["accuracy_tier"].as_str()
+    }
+
+    /// What this run left out, with what every run does.
+    pub fn omissions(&self) -> Vec<Omission> {
+        omissions(&self.report).collect()
     }
 
     /// What the engine refused.
@@ -1261,7 +1277,7 @@ fn solve(
     }
     record.output = (record.status == Status::Written).then_some(output);
     record.exit_code = status.code();
-    record.omitted = omissions(&report);
+    record.omitted = omissions(&report).map(|o| o.what).collect();
     record.report = report;
     Ok(())
 }

@@ -5,6 +5,7 @@ use eframe::egui::{self, Ui};
 use ras_gui_core::native::{Order, Said, Task, Tools, Work};
 use ras_gui_core::project::{PlanRow, Project};
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// What is asked to be made, and how that went.
@@ -315,7 +316,7 @@ impl App {
         let mut plans = new.plans.iter();
         let same = plans.position(|p| selected.is_some_and(|s| s.number == p.number));
         self.selected = same.unwrap_or(0);
-        self.project = Some(new);
+        self.project = Some(Arc::new(new));
         self.notices
             .retain(|(kind, _)| *kind != super::Notice::Rereading);
         self.fit_solver();
@@ -355,9 +356,7 @@ impl App {
 
     /// The offer to make the files the selected plan lacks.
     pub(super) fn make_box(&mut self, ui: &mut Ui, p: &PlanRow, ctx: &egui::Context) {
-        if self.make.stage(&p.number).is_none() {
-            self.make_button(ui, p, ctx);
-        }
+        self.make_button(ui, p, ctx);
         self.made(ui, p);
     }
 

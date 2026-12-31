@@ -180,35 +180,35 @@ impl App {
             ui.label("Tick plans in the list and run them.");
             return;
         }
-        for a in &self.running {
-            ui.horizontal(|ui| {
-                ui.strong(format!("{} with {}", a.run.plan, a.run.solver.flag()));
-                if ui.button("Cancel").clicked() {
-                    a.run.cancel();
-                }
-                a.bar(ui);
-            });
-            if !a.log.is_empty() {
-                ui.push_id(&a.run.plan, |ui| {
-                    ui.collapsing("Engine log", |ui| {
-                        let height = ui.text_style_height(&egui::TextStyle::Monospace);
-                        let log = egui::ScrollArea::both()
-                            .max_height(160.0)
-                            .stick_to_bottom(true);
-                        // Only the lines in view are laid out.
-                        log.show_rows(ui, height, a.log.len(), |ui, rows| {
-                            for l in a.log.range(rows) {
-                                let line = egui::Label::new(RichText::new(l).monospace());
-                                ui.add(line.extend());
-                            }
-                        });
-                    });
-                });
-            }
-        }
         let mut view = None;
         let mut show = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
+            for a in &self.running {
+                ui.horizontal(|ui| {
+                    ui.strong(format!("{} with {}", a.run.plan, a.run.solver.flag()));
+                    if ui.button("Cancel").clicked() {
+                        a.run.cancel();
+                    }
+                    a.bar(ui);
+                });
+                if !a.log.is_empty() {
+                    ui.push_id(&a.run.plan, |ui| {
+                        ui.collapsing("Engine log", |ui| {
+                            let height = ui.text_style_height(&egui::TextStyle::Monospace);
+                            let log = egui::ScrollArea::both()
+                                .max_height(160.0)
+                                .stick_to_bottom(true);
+                            // Only the lines in view are laid out.
+                            log.show_rows(ui, height, a.log.len(), |ui, rows| {
+                                for l in a.log.range(rows) {
+                                    let line = egui::Label::new(RichText::new(l).monospace());
+                                    ui.add(line.extend());
+                                }
+                            });
+                        });
+                    });
+                }
+            }
             for r in &self.runs {
                 while let Some(h) = hec_ras.next_if(|h| h.started_ms / 1000 >= r.started_unix) {
                     self.hec_ras_run(ui, h, &mut view, &mut show);
@@ -251,9 +251,7 @@ impl App {
                     if let Some(note) = plans::steps_note(r) {
                         ui.colored_label(warn(ui), note);
                     }
-                    for o in &r.omitted {
-                        ui.colored_label(warn(ui), format!("Left out: {o}"));
-                    }
+                    checks::left_out(ui, "Left out", &r.omissions());
                     if let Some(note) = &r.prepared {
                         ui.small(note);
                     }
@@ -334,7 +332,7 @@ impl App {
         let unit = self
             .project
             .as_ref()
-            .map_or("model units", Project::length_unit);
+            .map_or("model units", |p| p.length_unit());
         let references = self.references(&v.path);
         let mut against = None;
         ui.horizontal(|ui| {

@@ -12,7 +12,7 @@ fn window(name: &str) -> Harness<'static, App> {
     let mut app = App::new(Settings::default());
     app.engine = None;
     app.make.tools = Some(Job::Ready(Tools::default()));
-    app.project = Some(Project::open(&file).unwrap());
+    app.project = Some(Arc::new(Project::open(&file).unwrap()));
     app.hold_maps = true;
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     harness(app)
@@ -491,9 +491,10 @@ fn f5_reads_the_open_project_again() {
     let mut app = App::new(Settings::default());
     app.engine = None;
     app.hold_maps = true;
-    app.project = Some(Project::open(&file).unwrap());
+    let mut project = Project::open(&file).unwrap();
+    project.title.clear();
+    app.project = Some(Arc::new(project));
     let mut h = harness(app);
-    h.state_mut().project.as_mut().unwrap().title.clear();
     h.key_press(K::F5);
     h.step();
     wait(&mut h, "reload", |a| a.opening.is_none());
@@ -729,7 +730,7 @@ fn reload_takes_away_that_the_project_could_not_be_read_again() {
     let mut app = App::new(Settings::default());
     app.engine = None;
     app.hold_maps = true;
-    app.project = Some(Project::open(&file).unwrap());
+    app.project = Some(Arc::new(Project::open(&file).unwrap()));
     let mut h = harness(app);
     for by_key in [true, false] {
         h.state_mut().make.refresh = Some(Job::Ready(Err("In use".into())));
