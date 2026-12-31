@@ -1,0 +1,185 @@
+{
+  "schema": 1,
+  "pull_request": 84,
+  "reviewed_commit": "210f1d137f741bf9394f275590ecfe2f9974bd25",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "rules",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "a file replaced by one of the same size, time and identity: dates don't notice it, content hashes do",
+        "a Windows channel for one user that refuses other computers, the program at its other end, a script in between, and protected storage for one user",
+        "a model of eight combinations of lost answers and restart, and of 24 combinations of level, switch, card and inputs",
+        "the public, changelog and receipt checks, and eight Python tests"
+      ],
+      "tried_to_break": [
+        "a wrong program that still passes each test, rule by rule",
+        "two chats of the same agent program that ask for the same thing in the same words",
+        "a project and its copy with the same plan number",
+        "a permission taken back, lowered or switched off in the last second before a start",
+        "10,000 snapshot texts against the space limit"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "rules",
+      "severity": "blocker",
+      "summary": "Until contents are hashed, a yes went by date and size of the files, so it could have covered other inputs.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "blocker",
+      "summary": "It wasn't said which agent a permission is remembered for, and two chats of one program could have used each other's cards.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "blocker",
+      "summary": "An agent could have settled things that only the person may, such as an unknown run.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "blocker",
+      "summary": "The card didn't name everything a job is started with, and what a restart does to a yes was open.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "blocker",
+      "summary": "An agent that lost the first answer couldn't prove that a card is its own.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "blocker",
+      "summary": "Without folder names a person far away couldn't tell a project from its copy before saying yes.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "The first piece needed things that come later.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "A picture of the wrong run with the right caption passed the test.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "Only the drawing had to work without a visible window, not the way to it.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "For lists it wasn't clear which snapshots there are, and for message boxes in a list there were two rules.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "The space limit, texts kept for ever and cards that keep their picture couldn't all hold.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "A picture of the whole window shows private folder names. It is left out of the first version.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "What each level may do and when a snapshot counts as seen wasn't written down in one place.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "Checks that are free were forbidden by their own test.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "Quotation marks alone don't stop an agent from taking a model's text for the person's yes.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "A request sent again couldn't be told from a run that is wanted twice, and a click could have ended a job.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "Calls had no limit as a whole, only the waiting one.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "A list of open windows was given before the person had allowed anything.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "Programs that run in a shared one such as node couldn't be told apart, but permissions were remembered.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "It was open what lowering a level or turning off the switch does to what was approved.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "minor",
+      "summary": "Texts whose picture has gone, lists that change while they are read, who approved in the record, and the plugin's copy of the instructions.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    "docs/rules.md"
+  ],
+  "not_checked": "The locked screen, a closed remote session, another Windows user and another computer: they need the program, and the tests of 4.3 and 4.8 name them. Whether pictures reach a phone through each agent program. Whether libraries with safe functions cover the Windows channel: the trial before piece B shows that."
+}
