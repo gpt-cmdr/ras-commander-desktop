@@ -77,3 +77,16 @@ copyfile(root / "sections.hdf", root / "repeated.hdf")
 with h5py.File(root / "repeated.hdf", "r+") as h:
     attr = h["Geometry/Cross Sections/Attributes"]
     attr[1] = attr[0]
+
+# A narrow channel with two cells too small to own a pixel even in a local view.
+copyfile(root / "two-areas.hdf", root / "narrow.hdf")
+with h5py.File(root / "narrow.hdf", "r+") as h:
+    x = [0, 100, 101, 101.001, 101.002, 200, 300, 400, 500, 600, 700, 20000]
+    for label in ("West", "East"):
+        area = h["Geometry/2D Flow Areas/" + label]
+        xy = area["FacePoints Coordinate"][:]
+        xy[:, 0] = np.take(x, (xy[:, 0]/10).astype(int))
+        area["FacePoints Coordinate"][:] = xy
+        area["Cells Center Coordinate"][:] = xy.reshape(-1,4,2).mean(axis=1)
+    levels = h["Results/Unsteady/Output/Output Blocks/Base Output/Summary Output/2D Flow Areas/West/Maximum Water Surface"]
+    levels[0, 2:4] = [35, np.nan]

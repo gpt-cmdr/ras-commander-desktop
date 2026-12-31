@@ -26,7 +26,7 @@ pub(super) fn project(label: &str) -> App {
             "arguments":["--solver","mkl"],"started_unix":started,
             "report":{"producer":"ras-commander-fast-unsteady 9.9.9","engine_report":{"solver":"faer"}},
             "status":if failed{"failed"}else{"written"},
-            "message":failed.then_some(r"Flow did not converge in D:\SecretPlace\Copies\example."),
+            "message":failed.then_some("Warning: Rust pow/powf used\nWarning: omitted dss_output/dss_file\nFlow did not converge at step 57 in D:\\SecretPlace\\Copies\\example."),
             "output":(!failed).then_some("output.hdf")});
         fs::write(folder.join("run.json"), record.to_string()).unwrap();
         if !failed {
@@ -109,7 +109,13 @@ fn depth_colour_place_and_value_agree_with_the_independent_grid() {
             .unwrap();
         }
         let text = data["text"].as_str().unwrap();
-        for word in ["Small storm", "p01", "faer", "9.9.9"] {
+        for word in [
+            "Small storm",
+            "p01",
+            Solver::Faer.label(),
+            Solver::Mkl.label(),
+            "9.9.9",
+        ] {
             assert!(text.contains(word), "{text}");
         }
         assert_eq!(text.contains("Out of date"), name == "turned", "{text}");
@@ -117,7 +123,8 @@ fn depth_colour_place_and_value_agree_with_the_independent_grid() {
         assert!(!bytes.windows(11).any(|s| s == b"SecretPlace"));
         if name == "failure" {
             assert!(
-                text.contains("Flow did not converge") && text.contains("Step 57"),
+                text.find("Flow did not converge").unwrap() < text.find("Warning: Rust").unwrap()
+                    && text.contains("step 57"),
                 "{text}"
             );
             continue;
@@ -543,7 +550,7 @@ fn the_marker_keeps_the_section_colour_and_missing_is_not_grey() {
         if file == "missing" {
             assert!(has([242, 149, 190, 255]) && has([226, 232, 236, 255]));
             assert!(
-                f.text()
+                !f.text()
                     .contains("Some letters can't be shown here. The text has them.")
             );
         }
@@ -571,4 +578,22 @@ fn no_empty_quotes_when_only_the_log_explains_a_failure() {
     let png = snapshot_picture::draw(&mut facts, None).unwrap();
     let pic = tiny_skia::Pixmap::decode_png(&png).unwrap();
     assert!((262..298).all(|y| (36..96).all(|x| pic.pixel(x, y).unwrap().red() == 255)));
+}
+
+#[test]
+fn a_failure_leads_with_the_last_error() {
+    let _window = one_window();
+    let app = project("snapshot-error-first");
+    let data = success(
+        request(&app, json!({"kind":"run","run":"failure"}))
+            .join()
+            .unwrap(),
+    );
+    let reason = data["facts"]["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("Flow did not converge at step 57"),
+        "{reason}"
+    );
+    let text = data["text"].as_str().unwrap();
+    assert!(text.find("Flow did not converge").unwrap() < text.find("Warning: Rust").unwrap());
 }

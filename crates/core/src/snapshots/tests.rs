@@ -381,7 +381,81 @@ fn slashes_in_a_reason_and_paths_on_separate_lines() {
         ("Read /hidden/site/file", "Read [path omitted]"),
         ("Read ../hidden/plan", "Read [path omitted]"),
         ("Read hidden/file.txt", "Read [path omitted]"),
-        ("Read hidden/file", "Read [path omitted]"),
+        ("Read hidden/file", "Read hidden/file"),
+        (
+            "Folder not writable: D:\\Hidden Site\\Project",
+            "Folder not writable: the project's folder",
+        ),
+        (
+            r"Could not copy D:\Outside\a.dss to D:\Hidden Site\Project\a.dss",
+            "Could not copy [path omitted] to the project's folder",
+        ),
+        (
+            "Cannot open D:\\PrivateClient\\\nSubfolder",
+            "Cannot open [path omitted]",
+        ),
+        ("%5C%5CServer%5CShare%5Ca.hdf", "[path omitted]"),
+        ("Open file:///D:/Site/a.hdf now", "Open [path omitted] now"),
+        ("Read A%2FB", "Read [path omitted]"),
+        (
+            r#"Open "D:\Private folder\file.dss" at step 57"#,
+            r#"Open "[path omitted]" at step 57"#,
+        ),
+        ("Read ~/folder", "Read [path omitted]"),
+        ("Read ./folder", "Read [path omitted]"),
+        ("Read folder/data/file", "Read [path omitted]"),
+        ("Read folder/input.hdf failed", "Read [path omitted] failed"),
+        (
+            "Plan A: failed to converge at step 57",
+            "Plan A: failed to converge at step 57",
+        ),
+        (
+            "Manning's n: 0.035 invalid at cell 12",
+            "Manning's n: 0.035 invalid at cell 12",
+        ),
+        (
+            "Q: 5000 cfs exceeded spillway capacity",
+            "Q: 5000 cfs exceeded spillway capacity",
+        ),
+        (
+            "WSE (z: 945.2 ft) below invert",
+            "WSE (z: 945.2 ft) below invert",
+        ),
+        (
+            "Time 12:30:00 at station A:100",
+            "Time 12:30:00 at station A:100",
+        ),
+        (
+            "Peak discharge 1200 ft³/s (34 m³/s)",
+            "Peak discharge 1200 ft³/s (34 m³/s)",
+        ),
+        (
+            "Slope 0.002 ft/ft and 0.002 m/m",
+            "Slope 0.002 ft/ft and 0.002 m/m",
+        ),
+        (
+            "Flow rate 450 cfs/ft across weir",
+            "Flow rate 450 cfs/ft across weir",
+        ),
+        (
+            "Step 5/100 failed at 2D/1D boundary",
+            "Step 5/100 failed at 2D/1D boundary",
+        ),
+        (
+            "Option wet/dry or yes/no is N/A",
+            "Option wet/dry or yes/no is N/A",
+        ),
+        ("ft²/s m²/s m3/s/m", "ft²/s m²/s m3/s/m"),
+        ("approach/design-head ratio", "approach/design-head ratio"),
+        (
+            "contraction/expansion coefficient",
+            "contraction/expansion coefficient",
+        ),
+        (
+            "stage/flow control requires data",
+            "stage/flow control requires data",
+        ),
+        ("bridge/culvert family", "bridge/culvert family"),
         (
             &format!(
                 r"Open {}hidden\share\plan",
@@ -392,6 +466,10 @@ fn slashes_in_a_reason_and_paths_on_separate_lines() {
     ] {
         assert_eq!(clean(project, input), expected);
     }
+    assert_eq!(
+        without_name("User Straße failed; STRASSE", "Straße"),
+        "User … failed; …"
+    );
     assert_eq!(without_name("failed Ed ED", "ed"), "failed … …");
     assert_eq!(without_name("ÉTÉ ÉtéX", "été"), "… ÉtéX");
     assert_eq!(visible("a\n\u{202e}b"), r"a\u{a}\u{202e}b");
@@ -576,4 +654,118 @@ fn model_data_cannot_end_a_quotation_or_change_direction() {
     for field in ["kind", "quantity", "number", "before"] {
         assert!(Request::schema()[field]["description"].is_string());
     }
+}
+
+#[test]
+fn the_peak_and_missing_cell_between_pixels_count() {
+    let file = Path::new("tests/data/narrow.hdf");
+    for args in [json!({}), json!({"place":{"area":"West","cell":2}})] {
+        let map = Map::read(file, &Request::parse(args).unwrap()).unwrap();
+        let f = map.facts;
+        let west = f.areas.iter().find(|a| a.name == "West").unwrap();
+        assert_eq!((west.count, west.dry, west.missing), (15, 4, 1));
+        assert_eq!(west.peak, Some((25., 2)));
+        assert_eq!(f.peak, 25.);
+        assert_eq!(f.at, "“West” · cell 2");
+        assert_eq!(f.missing, 1);
+        if f.place == "Whole model" {
+            assert_eq!((f.count, f.dry), (31, 8));
+        }
+    }
+}
+
+#[test]
+fn a_stale_local_reservation_does_not_prevent_a_restart() {
+    let dir = folder();
+    let p = dir.join("a.prj");
+    let mut first = Store::open(&p);
+    first.save(1, "first", &json!({}), b"image").unwrap();
+    let key = digest(
+        history_path(&first)
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .to_lowercase()
+            .as_bytes(),
+    );
+    drop(first);
+    let file = std::env::temp_dir().join(format!("snapshot-{key}.lock"));
+    fs::write(&file, "").unwrap();
+    let mut next = Store::open(&p);
+    assert_eq!(next.number(), Some(2));
+    drop(next);
+    fs::remove_file(file).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_directory_reserves_a_number_and_readers_see_new_and_removed_pairs() {
+    let dir = folder();
+    let p = dir.join("a.prj");
+    let mut first = Store::open(&p);
+    first.save(1, "one", &json!({}), b"image").unwrap();
+    let root = history_path(&first);
+    let mut second = Store::open(&p);
+    let n = first.number().unwrap();
+    assert!(root.join(n.to_string()).is_dir());
+    fs::create_dir(root.join("3")).unwrap();
+    first.save(n, "two", &json!({}), b"second").unwrap();
+    assert_eq!(first.number(), Some(4));
+    assert_eq!(second.list(None).unwrap().value["items"][0]["number"], 2);
+    assert_eq!(second.get(2).unwrap().png.unwrap(), b"second");
+    fs::remove_dir_all(root.join("1")).unwrap();
+    assert_eq!(
+        first.list(None).unwrap().value["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(first.list(None).unwrap().value["items"], json!([]));
+    let n = first.number().unwrap();
+    first.save(n, "again", &json!({}), b"again").unwrap();
+    drop((first, second));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn handover_does_not_erase_another_list() {
+    let dir = folder();
+    let p = dir.join("a.prj");
+    let mut first = Store::open(&p);
+    let mut jobs = Jobs::default();
+    jobs.begin(["one".into(), "two".into()].into());
+    first.keep_jobs(&jobs).unwrap();
+    let mut second = Store::open(&p);
+    assert!(second.load_jobs::<Jobs>().is_none());
+    assert!(second.keep_jobs(&Jobs::default()).is_err());
+    drop(first);
+    assert!(second.keep_jobs(&Jobs::default()).is_err());
+    assert_eq!(second.load_jobs::<Jobs>().unwrap().pending().len(), 2);
+    drop(second);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_interrupted_removal_and_a_replaced_text_do_not_cost_other_files() {
+    let dir = folder();
+    let p = dir.join("a.prj");
+    let mut first = Store::open(&p);
+    first.save(1, "one", &json!({}), b"image").unwrap();
+    let root = history_path(&first);
+    let text = root.join("1/1.txt");
+    fs::write(&text, "one\nThe picture is no longer kept.").unwrap();
+    fs::remove_file(root.join("1/1.png")).unwrap();
+    drop(first);
+    let mut second = Store::open(&p);
+    assert!(second.get(1).unwrap().png.is_none());
+    fs::write(&text, "unrelated").unwrap();
+    second.limit = 1000;
+    assert!(second.save(2, "two", &json!({}), &[0; 1200]).is_err());
+    assert!(root.join("1/snapshot.json").exists());
+    assert!(second.save(2, "two", &json!({}), &[0; 690]).is_err());
+    assert_eq!(fs::read_to_string(text).unwrap(), "unrelated");
+    drop(second);
+    fs::remove_dir_all(dir).unwrap();
 }

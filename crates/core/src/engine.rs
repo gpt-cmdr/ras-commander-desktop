@@ -1902,6 +1902,17 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_version_from_a_producer_record() {
+        let r: Record = serde_json::from_value(json!({
+            "schema":"test", "plan":"p01", "engine":"engine", "input":"p01.hdf",
+            "arguments":[], "started_unix":1, "status":"written",
+            "report":{"producer":"ras-commander-fast-unsteady 0.7.0"}
+        }))
+        .unwrap();
+        assert_eq!(r.engine_version(), Some("0.7.0"));
+    }
+
+    #[test]
     fn a_run_shows_the_solver_that_ran() {
         let record = |ran: &str| Record {
             owner: None,
