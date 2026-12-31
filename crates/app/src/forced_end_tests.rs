@@ -166,8 +166,9 @@ fn results_that_cannot_be_kept_yet_wait_for_a_reload() {
     child.wait().unwrap();
     let mut h = look_at(app, &prj);
     taken_over(&mut h);
-    let run = &h.state().project.as_ref().unwrap().hec_ras_runs[0];
-    let in_the_way = run.folder.join("M.p07.hdf");
+    let made = prj.with_file_name("fast-unsteady-runs").join("hec-ras");
+    let folder = std::fs::read_dir(made).unwrap().next().unwrap().unwrap();
+    let in_the_way = folder.path().join("M.p07.hdf");
     std::fs::create_dir(&in_the_way).unwrap();
     std::fs::write(beside(&prj).join("go"), "").unwrap();
     wait(&mut h, "its end", |a| !a.make.working());

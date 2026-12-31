@@ -434,9 +434,9 @@ fn gone_without_results() {
     assert!(runs[0].why().unwrap().starts_with(attempt::UNKNOWN));
     assert!(runs.iter().all(|r| !r.unresolved() && r.output.is_none()));
     assert_eq!(model.records(), ["p07 unknown", "p04 failed"]);
-    wait("the copy", || {
+    wait("the copy and the note", || {
         model.open();
-        model.copies().is_empty()
+        model.copies().is_empty() && fs::read_dir(model.notes()).unwrap().count() == 0
     });
     model.assert_clean("gone");
 }
@@ -498,9 +498,9 @@ fn a_number_that_windows_uses_again() {
         assert!(runs_on(&script), "{field} {by}: stopped");
         assert_eq!((model.copies(), files()), (copy.clone(), before));
         end(&script);
-        wait("the copy", || {
+        wait("the copy and the note", || {
             model.open();
-            model.copies().is_empty()
+            model.copies().is_empty() && fs::read_dir(model.notes()).unwrap().count() == 0
         });
         assert_eq!(model.records(), ["p07 unknown"]);
         model.assert_clean(field);
