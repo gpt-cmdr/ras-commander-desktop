@@ -1,0 +1,180 @@
+{
+  "schema": 1,
+  "pull_request": 59,
+  "reviewed_commit": "3cb320c08ca360d1f20e7bef5da6673cd0a0f2d9",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "rules",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "a program of its own, written from rules 3.5 to 3.7 alone and changed after each round: in the last one 15 cases need no choice of its own, and exchanging the files changes no word",
+        "the numbers in the text against HEC-RAS files of 6.6 and of 5.0.7",
+        "the statements about the two Rust programs against their code and documentation"
+      ],
+      "tried_to_break": [
+        "the low conveyance of a channel set to zero, columns of zeros, rounding in the last places",
+        "tables of one row, with other rows, with a jump at the start, in the middle and at the end, with nothing in common, and in one file only",
+        "a tolerance that is changed, and the order of the files",
+        "structures among the cross sections, storage areas without a curve, metric models"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "rules",
+      "severity": "blocker",
+      "summary": "Units and column names were not those that HEC-RAS writes.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "blocker",
+      "summary": "Two people could write programs from 3.5 and 3.6 that disagree.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "blocker",
+      "summary": "A share of the largest value hid the whole low flow of a channel.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "Structures, storage areas without a curve and composite roughness were not in the list of tables.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "The version in a file was taken as proof of what made its tables.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "Flat cells with one row, damaged indexes and what copying gives were not said.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "Who makes which stage could not be chosen, and the Rust program for the tables was the preset.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "Asking fast-precompute what it can do is expensive, and settings of Windows can go past a refusal.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "Which rules of step 1 apply to the two programs, and the dates of copied files, were not said.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "A click on the map and one on a row contradicted each other, and one test needed a real screen reader.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "Open files, files that changed since, a report, and what exactly a yes is for were missing.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "minor",
+      "summary": "Words that an engineer does not know, and one ambiguous test.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "Rows were paired by a tolerance that can be changed, so that changing it changed differences.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "A jump in a table was read on one side only.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "Four cases were still open: number of rows, elevation, rows outside the common part, a table in one file only.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "The rule for tables behind the cross sections would have refused every river with an inline structure.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "major",
+      "summary": "Areas of storage areas are in acres, and roughness was left out in metric models.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "minor",
+      "summary": "What 2.5 lists for a row, more than two rows at one elevation, and what the 171 flat cells are counted from.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "rules",
+      "severity": "minor",
+      "summary": "Say that a jump at the end of the common part is read twice too.",
+      "at": "docs/rules.md",
+      "outcome": "later",
+      "why": "The rule already says so for every jump; only the wording can be shorter. It goes with the first piece that is built.",
+      "issue": 61
+    },
+    {
+      "lane": "rules",
+      "severity": "minor",
+      "summary": "Say that a table in one file only counts as one missing place.",
+      "at": "docs/rules.md",
+      "outcome": "later",
+      "why": "The word for the place is clear; only the count of missing values needs a sentence. It goes with the first piece that is built.",
+      "issue": 61
+    }
+  ],
+  "files_reviewed": [
+    "docs/rules.md"
+  ],
+  "not_checked": "Files of HEC-RAS 7.0.2 and metric ones, a real model with composite or seasonal roughness, and HEC-RAS itself."
+}
