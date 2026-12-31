@@ -38,6 +38,7 @@ fn request(root: PathBuf) -> Request {
         },
         threads: 2,
         progress: true,
+        looked_at: None,
     }
 }
 
@@ -120,6 +121,19 @@ fn all_five_keep_the_same_options_and_ordinary_records() {
     for word in ["best", "winner", "correct", "validated"] {
         assert!(!c.text().to_lowercase().contains(word));
     }
+    // The table has the names of the window, and the files keep the engine's words.
+    let table = c.text();
+    for name in [
+        "Pure Rust",
+        "Intel MKL",
+        "Multigrid",
+        "GPU-assisted",
+        "Full GPU",
+    ] {
+        assert!(table.contains(&format!("\n{name} | ")), "{name} in {table}");
+    }
+    assert!(table.contains("\nReference Intel MKL | "), "{table}");
+    assert!(c.attempts.iter().all(|a| !table.contains(&a.solver)));
 }
 
 #[test]
@@ -721,6 +735,8 @@ fn native_and_copy_workers_respect_the_comparison() {
                 task: native::Task::Compute,
                 hec_ras: Err("not installed".into()),
                 precompute: None,
+                named: None,
+                texts: native::Texts::default(),
             },
             || {},
         );

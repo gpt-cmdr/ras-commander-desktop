@@ -68,17 +68,6 @@ fn looking(app: &App) -> bool {
     app.before.is_some() && app.question().is_none()
 }
 
-/// Presses the button for the permission the selected solver needs, when it needs one.
-fn allow_what_it_needs(h: &mut Harness<'static, App>) {
-    let app = h.state();
-    let key = app.key().unwrap();
-    let answer = app.answer(&key, app.solver).unwrap().as_ref().unwrap();
-    if answer.opt_in.is_some() {
-        press(h, "Allow it for this plan");
-        wait(h, "assessment", checked);
-    }
-}
-
 pub(super) fn harness(app: App) -> Harness<'static, App> {
     Harness::builder().with_size(SIZE).wgpu().build_ui_state(
         |ui, app: &mut App| {
@@ -218,11 +207,43 @@ fn a_large_mesh_leaves_the_window_free() {
     picture(&mut h, "mesh-near");
 }
 
-/// Saves what is in the window, which has a sign wherever a colour says something.
+/// The solvers on the screen that have their command-line word for a name. In the engine's log, which is
+/// in the type of a console, and under the pointer it belongs.
+pub(super) fn bare_words(h: &Harness<'static, App>) -> Vec<String> {
+    fn add(shape: &egui::Shape, found: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().for_each(|s| add(s, found)),
+            egui::Shape::Text(t) => {
+                let mut parts = t.galley.job.sections.iter();
+                if parts.any(|s| s.format.font_id.family == egui::FontFamily::Monospace) {
+                    return;
+                }
+                let about = |line: &&str| Solver::ALL.iter().any(|s| s.about() == *line);
+                let lines = t.galley.text().lines().filter(|line| !about(line));
+                // The name of a file or folder is one word.
+                let words = lines
+                    .flat_map(|l| l.split(|c: char| !c.is_alphanumeric() && !"-_".contains(c)));
+                let bare = words.filter(|w| Solver::from_flag(w).is_some());
+                found.extend(bare.map(str::to_owned));
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for s in &h.output().shapes {
+        add(&s.shape, &mut found);
+    }
+    found
+}
+
+/// Saves what is in the window, which has a sign wherever a colour says something and no command-line
+/// word for a solver.
 pub(super) fn picture(h: &mut Harness<'static, App>, name: &str) {
     let dark = h.ctx.global_style().visuals.dark_mode;
     let alone = look::tests::without_a_sign(dark, &h.output().shapes);
     assert!(alone.is_empty(), "{name}: no sign before {alone:?}");
+    let bare = bare_words(h);
+    assert!(bare.is_empty(), "{name} names solvers {bare:?}");
     if let Some(dir) = std::env::var_os("RAS_GUI_TEST_PICTURES") {
         let image = h.render().unwrap();
         image
@@ -237,7 +258,7 @@ fn without_a_project_the_window_offers_to_open_one() {
     let mut h = harness(App::new(Settings::default()));
     h.run_steps(4);
     h.get_by_label("Open a HEC-RAS project");
-    h.get_by_label("Inspect its plans and run them with HEC-RAS or the fast-unsteady engine.");
+    h.get_by_label("Inspect its plans and run them with HEC-RAS or the Fast Unsteady Engine.");
     picture(&mut h, "welcome");
     h.set_size(egui::vec2(900.0, 560.0));
     h.state_mut().report(
@@ -587,7 +608,6 @@ fn a_plan_is_opened_run_compared_and_mapped() {
     let mut h = harness(app);
     wait(&mut h, "assessment", checked);
     picture(&mut h, "plan");
-    allow_what_it_needs(&mut h);
     let able = h.state().able();
     println!("solvers that can run it: {able:?}");
     assert!(
@@ -604,6 +624,15 @@ fn a_plan_is_opened_run_compared_and_mapped() {
         press(&mut h, &format!("Run with all {} solvers", able.len()));
     } else {
         press(&mut h, "Run plan");
+    }
+    wait(&mut h, "answers", |a| !looking(a));
+    if h.state().question().is_some() {
+        // For the permission that a plan can need.
+        let button = match able.len() {
+            1 => "Run 1 plan".to_owned(),
+            n => format!("Start {n} runs"),
+        };
+        press(&mut h, &button);
     }
     h.run_steps(8);
     picture(&mut h, "running");
@@ -812,10 +841,6 @@ fn an_agent_runs_a_plan_only_with_approval() {
     wait(&mut h, "check", supported);
     press(&mut h, "Allow this run");
     assert!(!h.state().running.is_empty(), "approval did not start it");
-    assert!(
-        h.state().allowed.is_empty(),
-        "the permission was for one run"
-    );
     let (text, _) = said(&call(&mut h, "run_status", "{}"));
     assert!(text.contains(r#""state":"running""#), "{text}");
     // The solve itself is tested elsewhere.
@@ -884,27 +909,21 @@ fn a_refused_plan_runs_only_with_a_permission_and_can_be_inspected() {
     picture(&mut h, "dark");
     h.set_size(SIZE.into());
     h.run_steps(5);
-    assert!(h.state().able().is_empty());
-    press(&mut h, "Run plan");
-    wait(&mut h, "question", |a| a.before.is_some());
-    wait(&mut h, "answer", |a| !looking(a));
-    picture(&mut h, "before");
-    h.get_by_label("Run them anyway");
-    press(&mut h, "Cancel");
-    assert!(
-        !h.state().busy() && h.state().before.is_none(),
-        "a refused plan was started"
-    );
-    allow_what_it_needs(&mut h);
     let able = h.state().able();
     assert!(
         able.contains(&Solver::Mkl) && able.contains(&Solver::Faer),
         "{able:?}"
     );
-    picture(&mut h, "allowed");
-    press(&mut h, "Withdraw");
-    wait(&mut h, "assessment", checked);
-    assert!(h.state().able().is_empty());
+    press(&mut h, "Run plan");
+    wait(&mut h, "question", |a| a.before.is_some());
+    wait(&mut h, "answer", |a| !looking(a));
+    picture(&mut h, "before");
+    h.get_by_label_contains("results may differ from HEC-RAS");
+    press(&mut h, "Cancel");
+    assert!(
+        !h.state().busy() && h.state().before.is_none(),
+        "a refused plan was started"
+    );
     wait_for_map(&mut h);
     assert_eq!(h.state().map.shown, source, "a refused plan is still drawn");
     picture(&mut h, "refused-map");
@@ -1426,8 +1445,8 @@ fn solvers_that_cannot_apply_are_off_and_missing_inputs_are_listed() {
     assert!(why(&h, Solver::Mkl, &["p03"]).unwrap().contains("build"));
     assert_eq!(why(&h, Solver::Amg, &["p03"]), None);
     assert!(why(&h, Solver::Amg, &["p01"]).unwrap().contains("2D"));
-    let mixed = why(&h, Solver::Amg, &["p01", "p03"]).unwrap();
-    assert!(mixed.contains("1 of these 2"), "{mixed}");
+    // For one of these it is of use. Before they run, it is asked what runs the other.
+    assert_eq!(why(&h, Solver::Amg, &["p01", "p03"]), None);
     assert!(
         why(&h, Solver::GpuAmg, &["p03"])
             .unwrap()
@@ -1493,7 +1512,7 @@ fn a_plan_the_6_6_rules_do_not_cover_is_solved_as_7_0_2() {
     let mut key = app.key_of(&plans[0]).unwrap();
     assert_eq!(key.version, Some(Version::V66));
     key.version = Some(Version::V70);
-    let run = app.request(0, Solver::Faer, 1, false, &key).unwrap();
+    let run = app.request(0, Solver::Faer, 1, false, &key, None).unwrap();
     assert_eq!(run.choice.version, Some(Version::V70));
 
     // An engine without the nearest rules uses those it has, but not for a plan they do not cover.
@@ -1781,6 +1800,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     };
     below(&h, "Run plan", "While HEC-RAS made the plan's files");
     press(&mut h, "Run plan");
+    wait(&mut h, "start", |a| a.before.is_none());
     wait(&mut h, "run", |a| !a.busy());
     assert_eq!(h.state().runs[0].status, Status::Written);
 
@@ -1866,7 +1886,10 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     let help = format!("{asks} Answer it in its window, or stop it.");
     assert_eq!(h.query_all_by_label_contains(&help).count(), 1);
     picture(&mut h, "in HEC-RAS");
-    h.get_all_by_label("Stop preparing").next().unwrap().click();
+    h.get_all_by_label("Stop preprocessing")
+        .next()
+        .unwrap()
+        .click();
     wait(&mut h, "stop", |a| !a.make.working());
     assert!(!copies());
     let app = h.state();
@@ -1917,7 +1940,7 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     let row =
         |h: &Harness<'static, App>, i: usize| h.state().project.as_ref().unwrap().plans[i].clone();
     assert!(!h.state().can_tick(&row(&h, 3)));
-    pick(&mut h, "faer", "HEC-RAS");
+    pick(&mut h, "Pure Rust", "HEC-RAS");
     assert!(h.state().hec_ras && h.state().can_tick(&row(&h, 3)));
     // The installed versions, with the one the plans were authored in picked beforehand.
     h.get(list_that_shows("6.4.1"));
@@ -1980,14 +2003,15 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     // What the map says moves the lists.
     wait(&mut h, "map", |a| a.map_job.is_none());
     h.run_steps(2);
-    pick(&mut h, "HEC-RAS", "faer");
+    let faer = format!("Pure Rust {}", Solver::Faer.hint());
+    pick(&mut h, "HEC-RAS", &faer);
     assert!(!h.state().hec_ras);
     // Picking a solver of the engine under the plan does the same.
     h.state_mut().hec_ras = true;
     h.run_steps(2);
     press(&mut h, "Solvers");
     let radio = By::new().role(egui::accesskit::Role::RadioButton);
-    let faer = radio.label_contains("faer");
+    let faer = radio.label("Pure Rust");
     h.get(faer.clone()).scroll_to_me();
     h.run_steps(5);
     h.get(faer).click();
@@ -2010,6 +2034,17 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     assert_eq!(h.query_all_by_label_contains(old).count(), 2);
     h.get_by_label_contains(&format!("{reference}: {old}"));
     picture(&mut h, "two old HEC-RAS runs");
+    // Its list closes too when the choice is made with the keyboard.
+    h.get(list_that_shows(&reference)).focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    for key in [egui::Key::ArrowDown, egui::Key::Enter] {
+        h.key_press(key);
+        h.run_steps(3);
+    }
+    assert!(!egui::Popup::is_any_open(&h.ctx), "the list stays open");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -2052,11 +2087,13 @@ fn no_plan_is_started_only_to_be_refused() {
     wait(&mut h, "answers", |a| !looking(a));
     picture(&mut h, "before they run");
     assert!(h.state().running.is_empty(), "it started before the answer");
-    h.get_by_label("1 is ready to run.");
+    h.get_by_label("p01: ready with the Pure Rust solver as 6.6");
+    h.get_by_label("p02: needs your permission with the Pure Rust solver");
     // HEC-RAS is not started for the refused one unless that is asked for.
-    assert_eq!(h.state().question(), Some([true, true, false]));
+    h.get_by_label("p03: can't run with any solver");
+    h.get_by_label("p03: left out, can't run with the Pure Rust solver");
     press(&mut h, "Run 2 plans");
-    wait(&mut h, "runs", |a| !a.busy());
+    wait(&mut h, "runs", |a| a.before.is_none() && !a.busy());
     let mut ran: Vec<_> = h
         .state()
         .runs
@@ -2067,11 +2104,10 @@ fn no_plan_is_started_only_to_be_refused() {
     let written = |p: &str| (p.to_owned(), Status::Written);
     assert_eq!(ran, [written("p01"), written("p02")]);
 
-    // What was allowed is remembered, so only the plan the engine cannot run is asked about.
+    // The permission was for that run.
     press(&mut h, "Run 3 ticked plans");
     wait(&mut h, "answers", |a| !looking(a));
-    h.get_by_label("2 are ready to run.");
-    assert!(h.query_by_label("Run them anyway").is_none());
+    h.get_by_label("p02: needs your permission with the Pure Rust solver");
     press(&mut h, "Cancel");
     assert!(h.state().before.is_none() && !h.state().busy());
 
@@ -2080,9 +2116,11 @@ fn no_plan_is_started_only_to_be_refused() {
     h.run_steps(2);
     press(&mut h, "Run 1 ticked plan");
     wait(&mut h, "answers", |a| !looking(a));
-    assert_eq!(h.state().question(), Some([true, true, true]));
+    assert!(h.state().question() == Some(super::before::With::HecRas));
     press(&mut h, "Run 1 plan");
-    wait(&mut h, "HEC-RAS", |a| !a.make.working());
+    wait(&mut h, "HEC-RAS", |a| {
+        a.before.is_none() && a.later.is_empty() && !a.make.working()
+    });
     let plans = &h.state().project.as_ref().unwrap().plans;
     assert!(plans[2].native_results.is_some());
     drop(h);
@@ -2100,7 +2138,7 @@ fn a_plan_with_new_files_is_looked_at_again_before_it_runs() {
     h.run_steps(2);
     press(&mut h, "Run 1 ticked plan");
     wait(&mut h, "answers", |a| !looking(a));
-    h.get_by_label("Run them anyway");
+    h.get_by_label("p02: needs your permission with the Pure Rust solver");
 
     // HEC-RAS finishes with the plan while the question is open.
     let new = dir.join("M.p02.new.hdf");
@@ -2113,7 +2151,7 @@ fn a_plan_with_new_files_is_looked_at_again_before_it_runs() {
     *path = new;
     press(&mut h, "Run 1 plan");
     wait(&mut h, "answers", |a| !looking(a));
-    h.get_by_label("The engine cannot run these:");
+    h.get_by_label("p02: can't run with any solver");
     assert!(!h.state().busy() && h.state().runs.is_empty());
 
     // Opening a project drops what was asked for in the one before.

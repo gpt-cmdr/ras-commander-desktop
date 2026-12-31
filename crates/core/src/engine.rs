@@ -8,7 +8,7 @@ pub(crate) mod recovery;
 use crate::native::read_to_end;
 use crate::project::Companions;
 use crate::refusals;
-use crate::stage::Stage;
+use crate::stage::{Stage, contents};
 #[cfg(windows)]
 pub(crate) use recovery::other_solver;
 pub(crate) use recovery::{inside, reason, replace};
@@ -206,7 +206,11 @@ impl Engine {
         let supported = match code {
             Some(0 | WITH_OMISSIONS) => true,
             Some(3) => false,
-            _ => return Err(failure_text(&report, &stderr, code)),
+            _ => {
+                let failed = || failure_text(&report, &stderr, code);
+                let version = unknown_version(&report).ok_or_else(failed)?;
+                return Ok(Assessment::refused(version));
+            }
         };
         let mut features = list("features");
         if features.is_empty() {
@@ -229,6 +233,7 @@ impl Engine {
             cleared_too,
             opt_in,
             differs: known(&hint["known_differences"]),
+            looked_at: None,
             not_compared: {
                 let listed = report["run_with_warning"].as_array();
                 let listed = listed.into_iter().flatten();
@@ -273,12 +278,28 @@ fn refused(report: &Value) -> Vec<Feature> {
 }
 
 /// What comparisons with HEC-RAS showed, by permission.
-fn known(value: &Value) -> Vec<String> {
+fn known(value: &Value) -> Vec<(String, String)> {
     let entries = value.as_object().into_iter().flatten();
     entries
-        .filter_map(|(_, what)| what.as_str())
-        .map(Into::into)
+        .filter_map(|(key, what)| Some((key.clone(), what.as_str()?.to_owned())))
         .collect()
+}
+
+/// The failed check of the HEC-RAS version that made a plan's files, when that is why an engine that
+/// is not told a version does not take them.
+fn unknown_version(report: &Value) -> Option<Feature> {
+    let mut checks = report["validation"].as_array()?.iter();
+    let of_version = |c: &&Value| {
+        let item = c["item"].as_str().unwrap_or_default();
+        c["ok"] == false && item.starts_with("root: File Version")
+    };
+    let check = checks.find(of_version)?;
+    let text = |key: &str| check[key].as_str().unwrap_or_default();
+    Some(Feature {
+        key: refusals::FILE_VERSION.into(),
+        detail: format!("{}: {}", text("item"), text("detail")),
+        support: "refused".into(),
+    })
 }
 
 /// The engine's name for the DSS file with a plan's results. HEC-RAS has every plan ask for it.
@@ -294,14 +315,43 @@ pub struct Omission {
     pub usual: bool,
 }
 
+/// What most plans do without: how the engine's sentence begins, and what it is, before a run and after.
+const OFTEN_LEFT_OUT: [(&str, &str); 3] = [
+    (
+        "fast-unsteady does not write the project DSS output file",
+        "the project's DSS file",
+    ),
+    (
+        "fast-unsteady did not write every record of the project DSS output file",
+        "some records of the project's DSS file",
+    ),
+    (
+        "fast-unsteady does not produce the detailed computation output",
+        "the detailed computation output",
+    ),
+];
+
 fn omissions(report: &Value) -> impl Iterator<Item = Omission> {
     let entries = report["omitted_outputs"]["entries"].as_array();
-    entries.into_iter().flatten().filter_map(|e| {
-        let what = e["reason"].as_str().or_else(|| e["output"].as_str())?;
+    let entries = entries.into_iter().flatten();
+    let reason = |e: &Value| e["reason"].as_str().map(str::to_owned);
+    // Another output that is left out can be one of those in the HDF.
+    let mut reasons = entries.clone().map(reason);
+    let whole = |r: Option<String>| r.is_some_and(|r| r.contains("results HDF is not affected"));
+    let whole = reasons.all(whole);
+    entries.filter_map(move |e| {
+        let what = reason(e).or_else(|| e["output"].as_str().map(str::to_owned))?;
+        let often = OFTEN_LEFT_OUT
+            .iter()
+            .find(|(says, _)| what.starts_with(says));
         let detail = strings(&e["detail"]);
         Some(Omission {
-            // The field is in the engine's report, which nobody sees here.
-            what: what.replace("; `detail` names what is missing", ""),
+            what: match often {
+                Some((_, own)) if whole => format!("{own}. The results HDF is complete."),
+                Some((_, own)) => format!("{own}."),
+                // The field is in the engine's report, which nobody sees here.
+                None => what.replace("; `detail` names what is missing", ""),
+            },
             detail: detail.join("\n"),
             usual: e["output"] == DSS_FILE,
         })
@@ -570,7 +620,7 @@ pub struct Early {
 }
 
 /// The engine's answer to "can you run this plan?".
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Assessment {
     pub supported: bool,
     pub features: Vec<Feature>,
@@ -581,8 +631,11 @@ pub struct Assessment {
     pub cleared_too: Vec<Feature>,
     /// The permission with which a refused plan would run.
     pub opt_in: Option<OptIn>,
-    /// How far results with that permission were found to be from those of HEC-RAS.
-    pub differs: Vec<String>,
+    /// How far the makers of the engine found results with a permission to be from those of HEC-RAS,
+    /// by its key. That was on models of theirs, not on this one.
+    pub differs: Vec<(String, String)>,
+    /// The [`contents`](crate::stage::contents) of the files it is about, for who asked with them.
+    pub looked_at: Option<u64>,
     /// What runs although it is not qualified against HEC-RAS, and what is known of it.
     pub not_compared: Vec<Feature>,
     /// Outputs the plan asks for that a run would leave out.
@@ -590,6 +643,15 @@ pub struct Assessment {
 }
 
 impl Assessment {
+    /// One that no permission lifts.
+    pub fn refused(why: Feature) -> Self {
+        Self {
+            features: vec![why.clone()],
+            blocking: vec![why],
+            ..Self::default()
+        }
+    }
+
     /// Whether the plan is 1D finite difference only. The engine has one solver for those, and
     /// the choice of linear solver changes nothing.
     pub fn one_solver_only(&self) -> bool {
@@ -668,6 +730,7 @@ impl Solver {
         Self::ALL.into_iter().find(|s| s.flag() == flag)
     }
 
+    /// Its name wherever a person reads it. The engine, its records and agents have [`Self::flag`].
     pub fn label(self) -> &'static str {
         match self {
             Self::Mkl => "Intel MKL",
@@ -675,6 +738,48 @@ impl Solver {
             Self::Amg => "Multigrid",
             Self::GpuAmg => "GPU-assisted",
             Self::GpuAmgVram => "Full GPU",
+        }
+    }
+
+    /// Its name in a sentence.
+    pub fn in_words(self) -> String {
+        format!("the {} solver", self.label())
+    }
+
+    /// What it does, for the text under the pointer. The command-line word at the end is what support
+    /// and the logs know it by.
+    pub fn about(self) -> String {
+        let does = match self {
+            Self::Mkl => {
+                "Solves the equations directly on the processor with Intel's math library."
+            }
+            Self::Faer => {
+                "Solves the equations directly on the processor. Written entirely in Rust."
+            }
+            Self::Amg => {
+                "Nears the solution step by step, with the help of coarser groups of cells. Runs on \
+                 the processor."
+            }
+            Self::GpuAmg => {
+                "The NVIDIA graphics card solves the large sets of equations, the processor does the \
+                 rest."
+            }
+            Self::GpuAmgVram => {
+                "The 2D time steps run on the NVIDIA graphics card. The processor adds structures \
+                 and output."
+            }
+        };
+        format!("{does} ({})", self.flag())
+    }
+
+    /// What to pick it for, in a few words beside its name.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Mkl => "closest to HEC-RAS in our tests, often slower",
+            Self::Faer => "fast, a good choice for most plans",
+            Self::Amg => "experimental, for comparisons",
+            Self::GpuAmg => "experimental, for large 2D areas",
+            Self::GpuAmgVram => "experimental, for very large 2D areas",
         }
     }
 
@@ -742,6 +847,9 @@ pub struct Request {
     pub threads: usize,
     /// Whether this engine takes `--progress` ([`Description::progress`]).
     pub progress: bool,
+    /// The [`contents`](crate::stage::contents) of the files the run was agreed to for. It does not
+    /// start with others.
+    pub looked_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -852,14 +960,19 @@ impl Record {
         self.arguments.get(at + 1).map(String::as_str)
     }
 
-    /// The solver to show: the one that ran, and the one asked for when that is another. The
+    /// The name of the solver that ran, and of the one asked for when that is another. The
     /// engine's 1D finite-difference solver is its own, and small systems of a GPU solver are
     /// solved on the CPU.
     pub fn solver_text(&self) -> Option<String> {
+        let name = |word| match Solver::from_flag(word) {
+            Some(solver) => solver.label(),
+            None if word == "native-skyline" => "the engine's own 1D solver",
+            None => word,
+        };
         let ran = self.solver()?;
         Some(match self.asked() {
-            Some(asked) if asked != ran => format!("{ran}, asked for {asked}"),
-            _ => ran.to_owned(),
+            Some(asked) if asked != ran => format!("{}, asked for {}", name(ran), name(asked)),
+            _ => name(ran).to_owned(),
         })
     }
 
@@ -1318,6 +1431,15 @@ fn solve(
     recovery::inside(folder).map_err(|e| e.to_string())?;
     let partial = folder.join(PARTIAL);
     let stage = Stage::new(&req.input, &req.companions, &folder.join("input"))?;
+    // Size and time can be the same for other contents.
+    let now = || contents(&req.input, &req.companions);
+    if req.looked_at.is_some_and(|seen| seen != now()) {
+        return Err(
+            "The plan's files changed after the engine looked at them, so it did not start. Run it \
+             again."
+                .into(),
+        );
+    }
     let mut arguments = vec![
         "solve".to_owned(),
         stage.input().display().to_string(),
@@ -1807,6 +1929,41 @@ mod tests {
         assert_eq!((&*left_out[1].what, &*left_out[1].detail), ("restart", ""));
     }
 
+    /// The engine's sentences as it says them. Before a run "did not write" would be the wrong tense.
+    #[test]
+    fn what_is_often_left_out_is_said_in_our_own_words() {
+        let say = |reasons: &[&str]| {
+            let entries: Vec<Value> = reasons.iter().map(|r| json!({"reason": r})).collect();
+            let report = json!({"omitted_outputs": {"entries": entries}});
+            omissions(&report).map(|o| o.what).collect::<Vec<_>>()
+        };
+        let whole = "The results HDF is not affected.";
+        let some = format!(
+            "fast-unsteady did not write every record of the project DSS output file this plan \
+             requests; `detail` names what is missing. {whole}"
+        );
+        let none = format!(
+            "fast-unsteady does not write the project DSS output file this plan requests. {whole}"
+        );
+        let detailed = format!(
+            "fast-unsteady does not produce the detailed computation output this plan requests. {whole}"
+        );
+        let all = say(&[&some, &none, &detailed]);
+        let complete = "The results HDF is complete.";
+        assert_eq!(
+            all,
+            [
+                format!("some records of the project's DSS file. {complete}"),
+                format!("the project's DSS file. {complete}"),
+                format!("the detailed computation output. {complete}"),
+            ]
+        );
+        // Not when something of the HDF is left out too, and what is not known stays as it is.
+        let other = "fast-unsteady does not write the additional output variables of this plan.";
+        let two = say(&[&some, other]);
+        assert_eq!(two, ["some records of the project's DSS file.", other]);
+    }
+
     const PROGRESS: &str = r#"{"schema":"fast-unsteady-progress/v1","sim_hours":3,"total_hours":6,"steps":90,"step_seconds":120,"wall_seconds":1.5,"done":false}"#;
 
     /// A file that takes this many bytes.
@@ -2001,8 +2158,10 @@ mod tests {
             unsaved: None,
         };
         let text = |ran| record(ran).solver_text().unwrap();
-        assert_eq!(text("gpu-amg"), "gpu-amg");
-        assert_eq!(text("amg"), "amg, asked for gpu-amg");
+        assert_eq!(text("gpu-amg"), "GPU-assisted");
+        assert_eq!(text("amg"), "Multigrid, asked for GPU-assisted");
+        let own = "the engine's own 1D solver, asked for GPU-assisted";
+        assert_eq!(text("native-skyline"), own);
     }
 
     #[test]
@@ -2044,6 +2203,23 @@ mod tests {
         // The engine tried nothing: nothing is left out.
         let all = of(&["plan.breach", "geometry.structures", "bc.odd"]);
         assert_eq!(keys(Value::Null), (all, of(&[])));
+    }
+
+    #[test]
+    fn every_solver_has_a_name_a_short_hint_and_its_command_line_word_under_the_pointer() {
+        let hints = [
+            (Solver::Faer, "fast, a good choice for most plans"),
+            (Solver::Mkl, "closest to HEC-RAS in our tests, often slower"),
+            (Solver::Amg, "experimental, for comparisons"),
+            (Solver::GpuAmg, "experimental, for large 2D areas"),
+            (Solver::GpuAmgVram, "experimental, for very large 2D areas"),
+        ];
+        for (s, hint) in hints {
+            assert_eq!(s.hint(), hint);
+            assert!(Solver::from_flag(s.label()).is_none(), "{s:?}");
+            assert!(s.about().ends_with(&format!(". ({})", s.flag())), "{s:?}");
+        }
+        assert_eq!(Solver::GpuAmgVram.in_words(), "the Full GPU solver");
     }
 
     #[test]
