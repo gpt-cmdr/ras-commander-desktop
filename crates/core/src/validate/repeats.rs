@@ -8,14 +8,7 @@ pub(super) fn refusal(path: &Path, why: Not) -> Refused {
     let mut refused = Refused::from(why);
     let name = path.display().to_string();
     if !refused.reason.starts_with(&name) {
-        refused.reason = format!(
-            "{name}: {}",
-            refused
-                .reason
-                .replace("second result", "repeat")
-                .replace("the second ", "the repeat ")
-                .replace("in the second.", "in the repeat.")
-        );
+        refused.reason = format!("{name}: {}", refused.reason);
     }
     refused
 }
@@ -50,6 +43,7 @@ impl Job<'_> {
 #[derive(Default)]
 pub(super) struct Ranges {
     pub widest: Option<Spread>,
+    first: (i64, usize),
     pub outside: bool,
 }
 
@@ -58,6 +52,7 @@ impl Ranges {
         &mut self,
         first: f64,
         more: impl Iterator<Item = f64>,
+        order: (i64, usize),
         place: impl FnOnce() -> Option<Place>,
         times: impl FnOnce([usize; 2]) -> [Option<i64>; 2],
     ) -> Option<[f64; 2]> {
@@ -82,7 +77,12 @@ impl Ranges {
             return None;
         }
         let distance = ends[1] - ends[0];
-        if self.widest.as_ref().is_none_or(|s| distance > s.distance) {
+        if self
+            .widest
+            .as_ref()
+            .is_none_or(|s| distance > s.distance || (distance == s.distance && order < self.first))
+        {
+            self.first = order;
             self.widest = Some(Spread {
                 distance,
                 unit: String::new(),

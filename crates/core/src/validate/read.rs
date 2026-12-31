@@ -130,7 +130,7 @@ impl Times {
 /// One of the two results.
 pub(super) struct File {
     pub s: ReadOnlyHdfSession,
-    /// 0 for the first result, 1 for the second.
+    /// For messages only. The first result is 0, the second 1, a repeat 2.
     pub which: usize,
     pub times: Got<Times>,
     pub window: Got<Window>,
@@ -145,6 +145,10 @@ pub(super) struct File {
 }
 
 impl File {
+    pub fn short_name(&self) -> &'static str {
+        ["first", "second", "repeat"][self.which]
+    }
+
     /// Opens both, or says what is against either.
     pub fn both(paths: [&Path; 2], cancel: &AtomicBool) -> Got<[Self; 2]> {
         // Whatever a damaged file says, the library takes no more than this for all that is read

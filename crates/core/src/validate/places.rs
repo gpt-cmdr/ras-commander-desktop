@@ -176,7 +176,7 @@ impl<'a> Job<'a> {
             Kind::StorageAreas => in_tables(self.geometry_names(file, group, ["Name"])?),
             Kind::ReferenceLines => {
                 let model = self.geometry_names(file, group, ["SA-2D", "Name"])?;
-                distinct(file, kind, &model)?;
+                distinct(from.which, kind, &model)?;
                 match from.list(&format!("{TIME}/{group}/Name"))? {
                     Some(all) => {
                         // The results name them as `line|area`.
@@ -200,7 +200,7 @@ impl<'a> Job<'a> {
                     }
                     None => {
                         if !model.is_empty() {
-                            return Err(vec![lack(file, group, Why::Unknown)].into());
+                            return Err(vec![lack(from.which, group, Why::Unknown)].into());
                         }
                         Vec::new()
                     }
@@ -213,7 +213,7 @@ impl<'a> Job<'a> {
                 all.into_iter().map(|name| (name, None)).collect()
             }
         };
-        distinct(file, kind, all.iter().map(|(name, _)| name))?;
+        distinct(from.which, kind, all.iter().map(|(name, _)| name))?;
         if !all.is_empty() {
             return Ok(all);
         }
@@ -234,7 +234,7 @@ impl<'a> Job<'a> {
         if held.is_empty() {
             return Ok(all);
         }
-        let file = NAMES[file];
+        let file = NAMES[from.which];
         Err(format!("The {file} has results for {kind} and doesn't name them.").into())
     }
 
@@ -251,7 +251,7 @@ impl<'a> Job<'a> {
                 let own = name([&area, &table]);
                 if !known.contains(&own) && !parts.any(|line| known.contains(&name([&*area, line])))
                 {
-                    let file = NAMES[file];
+                    let file = NAMES[from.which];
                     let why = "and its geometry doesn't name that line";
                     return Err(
                         format!("The {file} has results for boundary line {own}, {why}.").into(),
@@ -639,6 +639,7 @@ impl<'a> Job<'a> {
                             let ends = span.see(
                                 pair[0],
                                 more.iter().map(|v| v[at]),
+                                (times.ms[time], place),
                                 || Some(places.names[place].clone()),
                                 |_| [Some(times.ms[time]); 2],
                             );
@@ -722,6 +723,7 @@ impl<'a> Job<'a> {
                 let ends = span.see(
                     pair[0],
                     other,
+                    (0, i),
                     || Some(places.names[i].clone()),
                     |runs| runs.map(|run| at(run).1),
                 );

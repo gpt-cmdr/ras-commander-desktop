@@ -265,7 +265,7 @@ impl fmt::Display for Lack {
     }
 }
 
-const NAMES: [&str; 2] = ["first result", "second result"];
+const NAMES: [&str; 3] = ["first result", "second result", "repeat"];
 
 /// What only one of the files has, or what may not be compared.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -397,7 +397,8 @@ pub enum Numbers {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spread {
-    /// Runs with the lowest and highest values. Zero is the first result, then the repeats.
+    /// Runs with the lowest and highest values. Zero is the first result.
+    /// Only repeats used in the comparison count, starting at one (entry two in `Comparison::files`).
     pub runs: [usize; 2],
     /// For flooded cells, the widest water surface difference where the runs disagree
     /// about wetness. For volume, the absolute error spread.
@@ -516,7 +517,7 @@ fn side_by_side(
         stopped(cancel)?;
         let opened = File::open(
             path,
-            1,
+            2,
             files[0].s.decode_budget(),
             ROOM / 8 / repeats.len(),
             cancel,
@@ -543,6 +544,25 @@ fn side_by_side(
         say(progress.get());
     };
     let records = identity::hashes(&all, cancel, true);
+    active.retain(|&i| {
+        let Ok(file) = &records[i] else { return true };
+        if let Some(same) = records[..i]
+            .iter()
+            .flatten()
+            .find(|r| r.sha256 == file.sha256)
+        {
+            excluded.push(Refused {
+                reason: format!(
+                    "{} has the same contents as {}.",
+                    file.path.display(),
+                    same.path.display()
+                ),
+                detail: None,
+            });
+            return false;
+        }
+        true
+    });
     let mut job = loop {
         stopped(cancel)?;
         let mut job = Job::new(files.each_ref(), unit, set, cancel, &report);

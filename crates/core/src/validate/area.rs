@@ -152,6 +152,7 @@ impl<'a> Job<'a> {
 
     /// The mesh of an area, or why the two aren't the same, or why one doesn't agree with itself.
     pub(super) fn mesh(&self, area: &str) -> Got<Mesh<'a>> {
+        let right = self.files[1].short_name();
         let other = |what: String| Not::from(format!("2D area {area} has another mesh: {what}."));
         let open = |name: &str, holds: Holds, columns: usize| -> Got<Pair<'a>> {
             from_each(|file| {
@@ -183,7 +184,7 @@ impl<'a> Job<'a> {
         let same = |tables: &Pair, what: &str, differs: &str, others: Option<usize>| {
             let [n, m] = tables.each_ref().map(|t| t.rows);
             if n != m {
-                let what = format!("{n} {what}s in the first result and {m} in the second");
+                let what = format!("{n} {what}s in the first result and {m} in the {right}");
                 return Err(other(what));
             }
             let name = tables[0].name();
@@ -196,7 +197,7 @@ impl<'a> Job<'a> {
                     } else if !a.is_finite() || !b.is_finite() {
                         let file = usize::from(a.is_finite());
                         let what = format!("{name} for {what} {row}");
-                        found = Err(vec![lack(file, what, Why::Unknown)].into());
+                        found = Err(vec![lack(self.files[file].which, what, Why::Unknown)].into());
                     } else if a != b {
                         found = Err(other(format!("{what} {row} {differs}")));
                     } else if others.is_some() {
@@ -233,7 +234,7 @@ impl<'a> Job<'a> {
         }
         if cells != second.0 {
             let what = format!(
-                "{cells} cells in the first result and {} in the second",
+                "{cells} cells in the first result and {} in the {right}",
                 second.0
             );
             return Err(other(what));
@@ -391,7 +392,7 @@ impl<'a> Job<'a> {
         let lacks = lacks.iter().enumerate();
         let lacks = lacks.filter_map(|(file, i)| {
             Some(lack(
-                file,
+                self.files[file].which,
                 format!("{name} for {what} {}", (*i)?),
                 Why::Unknown,
             ))
@@ -557,6 +558,7 @@ impl<'a> Job<'a> {
                             flood_span.see(
                                 surface(pair[0], low),
                                 more.iter().map(|v| surface(v[i], low)),
+                                (0, cell),
                                 || Some(Place::Number(cell)),
                                 |_| [None; 2],
                             );
@@ -873,6 +875,7 @@ impl Ranges {
         let ends = self.see(
             surface(pair[0], low),
             more.map(|v| surface(v, low)),
+            (time.unwrap_or_default(), cell),
             || Some(Place::Number(cell)),
             |_| [time; 2],
         );
@@ -896,9 +899,33 @@ impl Ranges {
         } else {
             f64::NAN
         };
-        let ends = self.see(first, more, || Some(Place::Number(face)), |_| [time; 2]);
+        let ends = self.see(
+            first,
+            more,
+            (time.unwrap_or_default(), face),
+            || Some(Place::Number(face)),
+            |_| [time; 2],
+        );
         if wet.against(row, face).is_none() {
             self.check(ends, pair, single, tolerance);
         }
     }
+}
+
+#[test]
+fn tied_repeat_distances_use_earliest_time_then_first_place_in_any_order() {
+    let mut span = Ranges::default();
+    for (time, cell) in [(8, 1), (2, 9), (2, 3), (8, 0)] {
+        span.levels(
+            cell,
+            Some(time),
+            ([1., 1.], [false; 2]),
+            (0., [false; 2]),
+            std::iter::once(2.),
+            0.,
+        );
+    }
+    let widest = span.widest.unwrap();
+    assert_eq!(widest.place, Some(Place::Number(3)));
+    assert_eq!(widest.times, [Some(super::Moment(2)); 2]);
 }

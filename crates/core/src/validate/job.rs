@@ -160,7 +160,12 @@ fn common_times(files: [&File; 2]) -> Got<Common> {
     let [a, b] = from_each(|i| {
         let times = files[i].times.as_ref();
         times.map_err(|not| {
-            let whole = |why: &str| format!("The times of the {} can't be used: {why}.", NAMES[i]);
+            let whole = |why: &str| {
+                format!(
+                    "The times of the {} can't be used: {why}.",
+                    NAMES[files[i].which]
+                )
+            };
             not.clone().within(whole)
         })
     })?;
@@ -314,7 +319,7 @@ impl<'a> Job<'a> {
     pub(super) fn areas(&self, file: usize) -> Got<(Vec<String>, Got<()>)> {
         let from = self.files[file];
         let named = self.geometry_names(file, AREA, ["Name"]);
-        let named = named.and_then(|all| distinct(file, "2D areas", &all).map(|()| all));
+        let named = named.and_then(|all| distinct(from.which, "2D areas", &all).map(|()| all));
         let mut all = Vec::new();
         for path in ["Geometry", TIME, HIGHEST] {
             all.extend(from.groups(&format!("{path}/{AREA}"))?);
@@ -324,7 +329,9 @@ impl<'a> Job<'a> {
         all.dedup();
         let listed = named.and_then(|_| {
             if all.iter().any(|s| s.trim().is_empty()) {
-                return Err(format!("The {} has a 2D area without a name.", NAMES[file]).into());
+                return Err(
+                    format!("The {} has a 2D area without a name.", NAMES[from.which]).into(),
+                );
             }
             Ok(())
         });
@@ -358,7 +365,8 @@ impl<'a> Job<'a> {
     pub(super) fn table(&self, file: usize, path: &str, holds: Holds) -> Got<Table<'a>> {
         self.go_on()?;
         let table = Table::open(self.files[file], path, holds)?;
-        table.ok_or_else(|| vec![lack(file, last_part(path), Why::Unknown)].into())
+        table
+            .ok_or_else(|| vec![lack(self.files[file].which, last_part(path), Why::Unknown)].into())
     }
 
     /// The times that both files have. There has to be one.
@@ -395,8 +403,12 @@ impl<'a> Job<'a> {
     pub(super) fn same_window(&self) -> Got<i64> {
         let [a, b] = from_each(|i| {
             self.files[i].window.as_ref().map_err(|not| {
-                let whole =
-                    |why: &str| format!("Which time the {} covers isn't known: {why}.", NAMES[i]);
+                let whole = |why: &str| {
+                    format!(
+                        "Which time the {} covers isn't known: {why}.",
+                        NAMES[self.files[i].which]
+                    )
+                };
                 not.clone().within(whole)
             })
         })?;
@@ -409,7 +421,8 @@ impl<'a> Job<'a> {
             format!("{} to {}{early}", w.start, w.end)
         };
         let (a, b) = (show(a), show(b));
-        Err(format!("The runs cover different times: the first {a}, the second {b}.").into())
+        let other = self.files[1].short_name();
+        Err(format!("The runs cover different times: the first {a}, the {other} {b}.").into())
     }
 
     /// A table over time, with a row for each time and as many columns as one of these.
@@ -427,7 +440,7 @@ impl<'a> Job<'a> {
         let table = self.table(file, path, Holds::Decimals)?;
         table.fits(table.columns, columns, "columns")?;
         if table.rows == 0 {
-            return Err(vec![lack(file, last_part(path), Why::Unknown)].into());
+            return Err(vec![lack(self.files[file].which, last_part(path), Why::Unknown)].into());
         }
         if !path.contains("/2D Flow Areas/") {
             self.check_times(&table, table.columns)?;
@@ -624,6 +637,7 @@ impl<'a> Job<'a> {
                 span.see(
                     both[0].error.unwrap_or(f64::NAN),
                     more,
+                    (0, 0),
                     || None,
                     |_| [None; 2],
                 );
@@ -649,14 +663,14 @@ impl<'a> Job<'a> {
         let unit = unit[0].or(unit[1]).cloned().unwrap_or_default();
         let has = |name: &str| about.iter().any(|a| a.name == name);
         if !has("Error") {
-            return Err(vec![lack(file, name, Why::Unknown)].into());
+            return Err(vec![lack(from.which, name, Why::Unknown)].into());
         }
         let mut lacks = Vec::new();
         if !has("Error Percent") {
-            lacks.push(lack(file, "Error Percent", Why::Unknown));
+            lacks.push(lack(from.which, "Error Percent", Why::Unknown));
         }
         if unit.is_empty() {
-            lacks.push(lack(file, "unit of the volume error", Why::Unknown));
+            lacks.push(lack(from.which, "unit of the volume error", Why::Unknown));
         }
         beside.add(&lacks.into());
         for name in ["Error", "Error Percent"] {
