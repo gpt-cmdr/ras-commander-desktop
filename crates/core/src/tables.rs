@@ -815,7 +815,8 @@ fn column(key: &str, unit: &str, system: Option<&str>, source: &str) -> Column {
     Column {
         name: display,
         stored: key.into(),
-        unit: unit.into(),
+        // As the program writes them everywhere else.
+        unit: unit.replace("^2", "²").replace("^3", "³"),
         compare: fallback != "?"
             && unit != CONFLICT
             && unit != "unit not recorded"

@@ -170,7 +170,7 @@ fn what_is_wrong_with_the_file_may_pass() {
 #[test]
 fn units_from_file_and_wrong_counts() {
     let c = file("tables").read(Face("Pool", 0)).unwrap().curve.unwrap();
-    assert_eq!(c.columns[1].unit, "ft^2");
+    assert_eq!(c.columns[1].unit, "ft²");
     assert_eq!(c.columns[3].unit, "");
     let short = file("short");
     assert!(
@@ -276,7 +276,7 @@ fn old_section_group_and_renamed_column() {
     assert!(f.not_shown.contains(&"Structure rating curves"));
     let c = f.read(Section("A", "B", "1")).unwrap().curve.unwrap();
     assert_eq!(c.elevation, 1);
-    assert_eq!(c.columns[0].unit, "ft^2");
+    assert_eq!(c.columns[0].unit, "ft²");
     assert!(!c.columns[0].compare);
 }
 
