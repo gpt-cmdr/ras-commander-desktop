@@ -1,0 +1,198 @@
+{
+  "schema": 1,
+  "pull_request": 76,
+  "reviewed_commit": "fefb3129695a1a4d81b984b9b97e69779c83ae3e",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra"
+  },
+  "reviewers": [
+    {
+      "lane": "program",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the tests of core: 183 passed, and one that measures the time: 2,000 runs are looked through in 77 to 113 milliseconds",
+        "the logs of the reviewed commit on GitHub: 183 tests of core on Windows, 140 on Linux, 223 of the window and 111 of the scripts passed",
+        "three tests of its own in core with 14 cases, and three of the window on GitHub",
+        "nine protections taken out one at a time in the last round, seven in core and two in the window: tests fail for seven",
+        "the texts and the pictures of the window"
+      ],
+      "tried_to_break": [
+        "two windows that wait for the same run when the first one dies: exactly one takes it over",
+        "the button for a run that is still going, and for one whose results are there",
+        "a note or a log that another program holds, leftovers of an earlier crash, and records that cannot be saved",
+        "results that are cut off, empty, or from another run",
+        "process numbers that Windows has given to another program, copied projects, and short and long names of folders"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "program",
+      "severity": "blocker",
+      "summary": "Finished results were hidden when Windows had given the number of the solver to a program that may not be looked at.",
+      "at": "crates/core/src/engine/recovery/windows.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A copied project with an interrupted run could never run that plan again.",
+      "at": "crates/core/src/engine/recovery.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A folder written with other capitals or by its short name stopped runs from being found.",
+      "at": "crates/core/src/engine/recovery.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A run that was found again lost what the solver had said when it failed.",
+      "at": "crates/core/src/engine/recovery.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A run that finished while Stop was pressed became unknown.",
+      "at": "crates/core/src/engine/recovery/windows.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A solver that ended during the search was reported as an error.",
+      "at": "crates/core/src/engine/recovery/windows.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Three protections had no test that fails without them.",
+      "at": "crates/core/src/engine/crash_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Two windows with the same project could both look after a run.",
+      "at": "crates/core/src/engine/recovery.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Messages of Windows were shown as they are, and several small places in the code.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "The button for a run whose end is unknown could hide a run that was still going, or complete results.",
+      "at": "crates/core/src/engine/recovery.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Complete results could become unknown when the note of the run could not be deleted.",
+      "at": "crates/core/src/engine/recovery.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A log left over from an earlier crash stopped the next one from being kept.",
+      "at": "crates/core/src/engine/recovery.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A solver in a very deep folder cannot be found again: it is said when the run starts, and a test holds it.",
+      "at": "crates/core/src/engine/crash_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Two protections of the button had no test that fails without them.",
+      "at": "crates/core/src/engine/crash_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Found by the coordinator with the real solver: a project opened again within five seconds of a crash said that the run is in another window until Reload.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A run can appear in another project that is opened in the very second in which its first window ends.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "later",
+      "why": "It is rare and loses no result.",
+      "issue": 82
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A result that is cut off counts as complete if the report of the solver says so.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "later",
+      "why": "It is rare and loses no result.",
+      "issue": 82
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A run whose folder disappears just as the other window ends is looked for every second until Reload.",
+      "at": "crates/core/src/engine/recovery.rs",
+      "outcome": "later",
+      "why": "It is rare and loses no result.",
+      "issue": 82
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A record this version never writes cannot be settled, and two protections have no test.",
+      "at": "crates/core/src/engine/recovery.rs",
+      "outcome": "later",
+      "why": "It is rare and loses no result.",
+      "issue": 82
+    }
+  ],
+  "files_reviewed": [
+    "Cargo.lock",
+    "README.md",
+    "changelog.d/76.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/checks.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/app/src/settings.rs",
+    "crates/core/Cargo.toml",
+    "crates/core/examples/fake_engine.rs",
+    "crates/core/src/engine.rs",
+    "crates/core/src/engine/crash_tests.rs",
+    "crates/core/src/engine/recovery.rs",
+    "crates/core/src/engine/recovery/windows.rs",
+    "crates/core/tests/engine.rs",
+    "skills/ras-commander-desktop/SKILL.md"
+  ],
+  "not_checked": "Two computers on one share, a second Windows user, and a real power cut. The coordinator tried the reviewed build with the real solver on the example Muncie: ended by force during the run, opened again, found at once, and finished with complete results."
+}
