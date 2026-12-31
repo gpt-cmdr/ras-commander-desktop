@@ -1,9 +1,12 @@
 //! Made-up results and records for 2.8 and 2.8a.
 use super::*;
 use ras_gui_core::engine::Solver;
-use ras_gui_core::validate::{Distance, Fact::*, RecordIssue, inspect};
+use ras_gui_core::validate::{Distance, Fact::*, HashIssue, RecordIssue, inspect};
 fn feet(value: f64) -> ras_gui_core::validate::Fact<Distance> {
-    Known(Distance { value, unit: "ft" })
+    Known(Distance {
+        value,
+        unit: Some("ft"),
+    })
 }
 const RESULTS: &str = "Results/Unsteady";
 const SUMMARY: &str = "Results/Unsteady/Summary";
@@ -58,7 +61,10 @@ fn a_solver_result_copied_over_hec_ras_is_still_the_solvers() {
     assert_eq!(run.device, Known("processor"));
     assert_eq!(run.rules, Known("7.0"));
     assert_eq!(run.rain_scale, Known(1.5));
-    assert_eq!(run.permissions, Known(vec!["A structure that breaches"]));
+    assert_eq!(
+        run.permissions,
+        Known(texts(&["A structure that breaches"]))
+    );
     assert_eq!(
         (run.cores, run.computation_seconds, run.cross_section_error),
         (Missing, Missing, feet(0.75))
@@ -142,7 +148,7 @@ fn steps_done_again_and_steps_not_recorded() {
             found.file.steps_not_converged,
             found.file.finished
         ),
-        (Missing, Missing, Missing)
+        (NotApplicable, Missing, Missing)
     );
     assert_eq!(found.file.unstable, Missing);
     assert_eq!(found.file.slim, Missing);
@@ -199,7 +205,7 @@ fn engine_record() -> Value {
       "--solver","mkl","--follow-ras-exactly","--ruleset","7.0","--allow-unqualified-ruleset",
       "--allow-unqualified-feature","plan.breach"],"started_unix":1700000000,"wall_seconds":41.5,
       "exit_code":0,"report":{"producer":"ras-commander-fast-unsteady 0.7.0","placeholder":false,
-      "output_profile":"full","ruleset":"hecras_7_0","solution":"computed",
+      "provenance":{"granted":["plan.breach"]},"output_profile":"full","ruleset":"hecras_7_0","solution":"computed",
       "engine_report":{"solver":"mkl","threads":3,"converged_steps":{"steps_not_converged":2,"steps_redone":0}}}})
 }
 
@@ -275,7 +281,7 @@ fn a_solver_run_made_here_keeps_both_accounts() {
         (r.rules, r.rules_allowed, r.follow_ras),
         (Known("7.0"), Known(true), Known(true))
     );
-    assert_eq!(r.permissions, Known(vec!["A structure that breaches"]));
+    assert_eq!(r.permissions, Known(texts(&["A structure that breaches"])));
     assert_eq!(
         (r.steps_redone, r.steps_not_converged),
         (Known(0), Known(2))
@@ -453,14 +459,14 @@ fn the_zero_for_an_unsolved_reach_is_not_a_cell_error() {
     f.say(SUMMARY, "Maximum WSEL Error", &[], Values::F32(vec![0.]));
     log(
         &mut f,
-        "Maximum iteration location\t\tCell\t WSEL\tERROR\tITERATIONS\r\n\r\n01JAN2024 22:10:00  Area\tCell #\t  12\t  5.23\t   0.380\t20\r\n\r\n01JAN2024 22:10:20  Area\tCell #\t  13\t  5.63\t   0.426\t21\r\n\r\nThe maximum cell wsel error was     6.50\r\n",
+        "Maximum iteration location\t\tCell\t WSEL\tERROR\tITERATIONS\r\n\r\n01JAN2024 22:10:00  Area\tCell #\t  12\t  5.23\t   0.380\t20\r\n\r\n01JAN2024 22:10:20  Area\tCell #\t  13\t  5.63\t   0.426\t21\r\n\r\nThe maximum cell wsel error was     6.50\r\nFinished Unsteady Flow Simulation\r\n",
     );
     let c = both(&f, &mixed());
     let run = &c.files[0].origin.file;
     assert_eq!(run.cross_section_error, NotApplicable);
     assert_eq!(run.steps_not_converged, Known(2));
     assert_eq!(run.cell_error, feet(6.5));
-    assert_eq!(run.storage_area_error, NotListed);
+    assert_eq!(run.storage_area_error, NotApplicable);
 }
 
 #[test]
@@ -545,11 +551,11 @@ fn no_advice_or_automatic_solver_grants_in_permissions() {
     for word in ["Choose", "not covered", "prepare"] {
         assert!(!words.contains(word));
     }
-    let expected = Known(vec![
+    let expected = Known(texts(&[
         "RAS 2025 explicit",
         "2D bridges",
         "A structure that breaches",
-    ]);
+    ]));
     assert_eq!(c.files[0].origin.file.permissions, expected);
     assert_eq!(
         c.files[0].origin.record.as_ref().unwrap().permissions,
@@ -561,6 +567,7 @@ fn no_advice_or_automatic_solver_grants_in_permissions() {
 fn a_long_run_and_an_explicit_no_instability() {
     let mut f = mixed();
     say(&mut f, SUMMARY, "Computation Time Total", "**:**:**");
+    log(&mut f, "Unsteady Flow Computations\t38:00:00");
     say(
         &mut f,
         SUMMARY,
@@ -592,7 +599,7 @@ fn a_present_record_cannot_always_be_tied_to_this_result() {
 
 #[test]
 fn versions_in_the_file_and_record_must_agree_before_counting_a_repeat() {
-    for (release, accepted) in [("6.1", true), ("6.6", false)] {
+    for (release, accepted) in [("6.1", true), ("6.6", false), ("future", false)] {
         let mut r = native_record();
         r["hec_ras"] = json!(release);
         let mut a = mixed();
@@ -618,7 +625,11 @@ fn versions_in_the_file_and_record_must_agree_before_counting_a_repeat() {
             .unwrap();
             assert_eq!(c.excluded.is_empty(), accepted);
             if !accepted {
-                assert!(c.excluded[0].reason.contains("6.6"));
+                assert!(c.excluded[0].reason.contains(if release == "future" {
+                    "not understood"
+                } else {
+                    "6.6"
+                }));
             }
         });
     }
@@ -677,7 +688,12 @@ fn errors_in_metres_keep_their_unit() {
     );
     let c = both(&f, &f);
     let a = &c.files[0].origin.file;
-    let metres = |value| Known(Distance { value, unit: "m" });
+    let metres = |value| {
+        Known(Distance {
+            value,
+            unit: Some("m"),
+        })
+    };
     assert_eq!(
         (a.cell_error, a.storage_area_error, a.cross_section_error),
         (metres(0.12), metres(0.145), metres(0.25))
@@ -698,13 +714,13 @@ fn a_placeholder_in_the_solution_alone_is_refused() {
 
 #[test]
 fn a_missing_output_and_another_schema_cannot_claim_a_result() {
-    for (key, v) in [("output", Value::Null), ("schema", json!("other"))] {
+    for (key, v, why) in [
+        ("output", Value::Null, RecordIssue::Unverified),
+        ("schema", json!("other"), RecordIssue::UnknownSchema),
+    ] {
         let mut r = engine_record();
         r[key] = v;
-        assert_eq!(
-            with_record(&solver(), r).files[0].origin.record,
-            Err(RecordIssue::Unverified)
-        );
+        assert_eq!(with_record(&solver(), r).files[0].origin.record, Err(why));
     }
 }
 
@@ -712,8 +728,8 @@ fn a_missing_output_and_another_schema_cannot_claim_a_result() {
 fn hash_failures_stay_distinct_from_an_old_record() {
     for mut r in [native_record(), engine_record()] {
         for (reason, want) in [
-            ("read_failed", RecordIssue::HashFailed),
-            ("stopped", RecordIssue::HashStopped),
+            ("read_failed", RecordIssue::Hash(HashIssue::ReadFailed)),
+            ("stopped", RecordIssue::Hash(HashIssue::Stopped)),
         ] {
             r["result_sha256"] = Value::Null;
             r["result_hash_issue"] = json!(reason);
@@ -759,4 +775,221 @@ fn a_link_cannot_supply_the_run_record() {
         let r = inspect(path, &AtomicBool::new(false)).unwrap().unwrap();
         assert_eq!(r.origin.record, Err(RecordIssue::Unreadable));
     });
+}
+
+#[test]
+fn a_message_does_not_end_the_table() {
+    let mut f = mixed();
+    say(
+        &mut f,
+        SUMMARY,
+        "Time Stamp Solution Went Unstable",
+        "Not Applicable",
+    );
+    log(
+        &mut f,
+        concat!(
+            "Maximum iteration location\t\tRS\t WSEL\tERROR\tITERATIONS\n",
+            "01JAN2024 22:10:00  River\tReach\t100\t5.23\t0.38\t20\n",
+            "Solution solver went unstable, iteration 18 at 01JAN2024 22:10:10\n",
+            "01JAN2024 22:10:20  River\tReach\t200\t5.63\t0.42\t20\n",
+            "Finished Unsteady Flow Simulation\n"
+        ),
+    );
+    let c = both(&f, &mixed());
+    let r = &c.files[0].origin.file;
+    assert_eq!(r.steps_not_converged, Known(2));
+    assert_eq!(r.unstable, NotApplicable);
+    let Known(at) = r.log_instability else {
+        panic!()
+    };
+    assert_eq!(at.to_string(), "2024-01-01 22:10:10");
+}
+
+#[test]
+fn every_feature_in_describe_has_a_name() {
+    // Non-solver opt_in_keys in 0.7.0, 0.7.1 and the 0.7.2 trial.
+    let keys = [
+        "event.2d_rainfall",
+        "plan.2d_adaptive_time_step",
+        "plan.breach",
+        "geometry.same_mesh_experimental",
+        "geometry.coupled_bridges",
+        "geometry.direct_1d_2d_interface",
+        "plan.2d_equation_set",
+        "geometry.2d_infiltration.courant",
+        "geometry.2d_percent_impervious.courant",
+        "event.2d_rainfall.straddling_step",
+        "geometry.2d_infiltration_deficit_constant",
+        "plan.2d_with_fv1d",
+        "geometry.calibration_region_output.2d_diffusion_wave",
+        "geometry.2d_infiltration.swe_elm",
+        "geometry.calibration_region_output.2d_swe_elm",
+        "bc.2d_normal_depth.swe_elm",
+        "geometry.2d_multiple_areas",
+        "geometry.2d_infiltration_green_ampt",
+        "ic.prior_ws",
+        "geometry.coupled_2d_multiple_areas",
+        "structure.lateral_culvert_to_2d",
+        "structure.lateral_gate_to_2d",
+        "geometry.2d_bridges",
+        "bc.2d_internal_line",
+        "geometry.pool_network",
+        "geometry.lateral_gate_and_culvert",
+        "geometry.reach_pump",
+        "structure.inline_gate_centerline",
+        "native_iteration_cap",
+        "dw.native_partial_structure_seeds",
+        "geometry.modified_puls_experimental",
+        "structure.bridge_curve_memory",
+        "structure.inline_ic_native",
+        "structure.inline_gate_regimes",
+        "geometry.2d_ic_points",
+        "plan.2d_adaptive_time_step.short_step",
+        "bc.2d_precipitation_hydrograph",
+        "ic.2d_startup_mode",
+        "restart.write_time_name",
+        "plan.weir_submergence_decay_exponent",
+        "geometry.same_mesh_crest_above_last_knot",
+        "run.slab_checkpoint",
+        "plan.2d_advanced_convergence",
+        "event.wind",
+        "physics.swe_hll_tsg",
+        "physics.swe_sx",
+        "physics.ras2025_explicit",
+    ];
+    let mut f = solver();
+    say(
+        &mut f,
+        RESULTS,
+        "Fast Unsteady Provenance",
+        &json!({"unqualified_features_used":keys.to_vec()}).to_string(),
+    );
+    let c = both(&f, &mixed());
+    let Known(names) = &c.files[0].origin.file.permissions else {
+        panic!()
+    };
+    assert_eq!(names.len(), keys.len());
+    for (name, key) in names.iter().zip(keys) {
+        assert!(
+            !name.is_empty() && name != key && *name != "Unrecognised feature",
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn permissions_in_older_results_and_two_future_features() {
+    let mut f = solver();
+    say(
+        &mut f,
+        SUMMARY,
+        "Fast Unsteady Unqualified Features Used",
+        "geometry.pool_network",
+    );
+    let mut r = engine_record();
+    r["report"]["provenance"]["granted"] = json!(["geometry.xyz", "geometry.abc"]);
+    let c = with_record(&f, r);
+    let origin = &c.files[0].origin;
+    assert_eq!(origin.file.permissions, Known(texts(&["Pool network"])));
+    assert_eq!(
+        origin.record.as_ref().unwrap().permissions,
+        Known(texts(&["geometry.xyz", "geometry.abc"]))
+    );
+}
+
+#[test]
+fn a_river_has_no_cells_ponds_or_solver_permissions() {
+    let mut f = river(&TIMES, "02Jan2024 01:00:00", &[[0.; 2]; 4]);
+    log(&mut f, "Finished Unsteady Flow Simulation");
+    let c = both(&f, &mixed());
+    let r = &c.files[0].origin.file;
+    assert_eq!(
+        (r.cell_error, r.storage_area_error),
+        (NotApplicable, NotApplicable)
+    );
+    assert_eq!(r.permissions, NotApplicable);
+    assert_eq!(r.rules, NotApplicable);
+    assert_eq!(r.rain_scale, NotApplicable);
+    assert_eq!(r.steps_redone, NotApplicable);
+}
+
+#[test]
+fn a_newer_schema_is_distinct_from_damage() {
+    for mut r in [native_record(), engine_record()] {
+        r["schema"] = json!(r["schema"].as_str().unwrap().replace("/v1", "/v2"));
+        let c = with_record(&mixed(), r);
+        assert_eq!(c.files[0].origin.record, Err(RecordIssue::UnknownSchema));
+    }
+}
+
+#[test]
+fn local_clock_changes_do_not_change_elapsed_seconds() {
+    let mut f = mixed();
+    say(&mut f, SUMMARY, "Computation Time Total", "**:**:**");
+    say(
+        &mut f,
+        SUMMARY,
+        "Run Time Window",
+        "14MAR2027 01:30:00 to 14MAR2027 05:30:00",
+    );
+    let mut g = f.clone();
+    log(&mut g, "Unsteady Flow Computations  03:00:00");
+    let c = both(&g, &f);
+    assert_eq!(c.files[0].origin.file.computation_seconds, Known(10800.));
+    assert_eq!(c.files[1].origin.file.computation_seconds, Unknown);
+}
+
+#[test]
+fn a_missing_unit_does_not_erase_the_number() {
+    let mut f = mixed();
+    f.attributes
+        .remove(&(String::new(), "Units System".to_owned()));
+    log(&mut f, "The maximum storage area wsel error was     0.145");
+    let paths = written(&f, &mixed());
+    let r = inspect(&paths.0[0], &AtomicBool::new(false))
+        .unwrap()
+        .unwrap()
+        .origin
+        .file;
+    assert!(matches!(
+        r.storage_area_error,
+        Known(Distance {
+            value: 0.145,
+            unit: None
+        })
+    ));
+}
+
+#[test]
+fn geometry_alone_does_not_mean_sections_were_computed() {
+    let mut f = mixed();
+    f.say(SUMMARY, "Maximum WSEL Error", &[], Values::F32(vec![0.]));
+    f.remove(&time("Cross Sections/Water Surface"));
+    f.remove(&high("Cross Sections/Maximum Water Surface"));
+    let paths = written(&f, &mixed());
+    let r = inspect(&paths.0[0], &AtomicBool::new(false))
+        .unwrap()
+        .unwrap();
+    assert_eq!(r.origin.file.cross_section_error, NotApplicable);
+}
+
+#[test]
+fn an_incomplete_table_cannot_give_a_count_or_a_maximum() {
+    let mut f = mixed();
+    let table = "Maximum iteration location RS WSEL ERROR ITERATIONS\n01JAN2024 22:10:00  River\tReach\t100\t5.23\t0.38\t20\n";
+    log(
+        &mut f,
+        &format!("{table}The maximum cell wsel error was 0.1"),
+    );
+    let mut g = f.clone();
+    log(
+        &mut g,
+        &format!("{table}01JAN2024 22:10:20\nFinished Unsteady Flow Simulation"),
+    );
+    let c = both(&f, &g);
+    assert_eq!(c.files[0].origin.file.cell_error, Unknown);
+    for file in c.files {
+        assert_eq!(file.origin.file.steps_not_converged, Unknown);
+    }
 }

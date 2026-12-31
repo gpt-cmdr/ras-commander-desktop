@@ -951,3 +951,28 @@ fn hec_ras_gets_the_ends_of_lines_it_can_read() {
         assert_eq!(geometry_number(&plan).as_deref(), Some(geometry));
     }
 }
+
+#[test]
+fn stop_when_hashing_preserves_the_native_time_and_records_why() {
+    let (model, order, mut extras) = started("ras-gui-stop-at-hash", "dss");
+    let copy = model.dir.0.join("copy");
+    computed(&copy);
+    crate::validate::stop_on_hash(|cancel| {
+        extras.run = Some(Going::new(&order.plans[0], "6.6", 0));
+        keep(
+            &copy,
+            &order.plans[0],
+            &order,
+            Some((&mut extras, true, cancel)),
+        )
+        .unwrap();
+        let listed = runs(&order.runs_dir, &order.project);
+        let r = &listed[0];
+        assert_eq!(
+            r.result_hash_issue,
+            Some(crate::validate::HashIssue::Stopped)
+        );
+        assert!(r.result_sha256.is_none());
+        r.seconds
+    });
+}

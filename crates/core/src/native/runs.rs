@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const FILE: &str = extras::RUN;
-const SCHEMA: &str = "ras-commander-desktop-hec-ras-run/v1";
 
 /// A plan that HEC-RAS computed, or failed to. Kept as `run.json` beside the results.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62,7 +61,7 @@ impl Going {
     pub fn new(plan: &Path, hec_ras: &str, read_ms: u64) -> Self {
         Self {
             run: NativeRun {
-                schema: SCHEMA.into(),
+                schema: NativeRun::SCHEMA.into(),
                 plan: plan_number(plan),
                 hec_ras: hec_ras.into(),
                 started_ms: now_ms(),
@@ -105,6 +104,8 @@ impl Going {
 }
 
 impl NativeRun {
+    pub(crate) const SCHEMA: &str = "ras-commander-desktop-hec-ras-run/v1";
+
     /// The results count without a record too, so a write failure never fails a run.
     pub(super) fn note(&self, folder: &Path) {
         // Under another name first, so that there is never half a record.
@@ -118,7 +119,7 @@ impl NativeRun {
 
     pub(crate) fn parse(bytes: &[u8]) -> Option<Self> {
         let run: Self = serde_json::from_slice(bytes).ok()?;
-        (run.schema == SCHEMA).then_some(run)
+        (run.schema == Self::SCHEMA).then_some(run)
     }
 
     /// `p04-20261230T172912.867Z`. A plan is computed once at a time, so no two have the same.
@@ -156,7 +157,7 @@ impl NativeRun {
         }
         let output = Some(folder.join(format!("{plan}.hdf"))).filter(|p| p.is_file());
         let record = folder.join(FILE);
-        let bytes = std::fs::read(&record).ok();
+        let bytes = crate::engine::run_bytes(&record).ok();
         let mut run = match bytes.and_then(|b| Self::parse(&b)) {
             Some(run) => run,
             // Results from before this was kept, or a record that can't be read. Prepared files are no run.

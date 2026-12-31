@@ -13,8 +13,10 @@ mod area;
 mod identity;
 pub(crate) use identity::result_hash;
 mod origin;
-pub use identity::{Check, HashIssue, ResultFile};
-pub use origin::{Distance, Fact, Origin, RecordIssue, Run, inspect};
+#[cfg(test)]
+pub(crate) use identity::stop_on_hash;
+pub use identity::{Check, HashIssue, ResultFile, inspect};
+pub use origin::{Distance, Fact, Origin, RecordIssue, Run};
 mod job;
 mod places;
 mod read;

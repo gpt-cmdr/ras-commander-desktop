@@ -430,6 +430,28 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_plan_parameters_are_not_an_absent_solver() {
+        use made_up::Values;
+        let mut data = made_up::File::default();
+        data.put(&format!("{TIME}/Time"), &[1], Values::F64(vec![0.]));
+        data.put("Geometry/Area", &[1], Values::I32(vec![0]));
+        data.say(
+            RESULTS,
+            "Program Name",
+            &[],
+            Values::Text(made_up::texts(&["HEC-RAS"])),
+        );
+        let path = std::env::temp_dir().join(format!("validate-plan-{}.hdf", std::process::id()));
+        std::fs::write(&path, data.bytes()).unwrap();
+        let files = File::both([&path, &path], &AtomicBool::new(false)).unwrap();
+        let results = attributes(&files[0], RESULTS).unwrap();
+        drop(files);
+        std::fs::remove_file(path).unwrap();
+        let run = crate::validate::Run::read(&results, &[], Err(Not::default()), &[]);
+        assert_eq!(run.solver, crate::validate::Fact::Unreadable);
+    }
+
+    #[test]
     fn a_time_in_32_bits_is_the_minute_it_was() {
         for minutes in 0..200_000 {
             let days = f64::from((f64::from(minutes) / 1440.0) as f32);

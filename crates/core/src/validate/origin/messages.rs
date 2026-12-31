@@ -1,15 +1,13 @@
 //! Only the fixed parts of the compute log are evidence. Locations can contain private names.
 use super::*;
-use crate::validate::read::there;
+use crate::validate::{HIGHEST, TIME, read::there};
 use ras_commander_fast_hdf::hdf::ReadOnlyHdfSession;
 
 const LOG: &str = "Results/Summary/Compute Messages (text)";
 
 fn distance(value: Option<f64>, unit: Option<&'static str>) -> Fact<Distance> {
-    match (value, unit) {
-        (Some(value), Some(unit)) if value.is_finite() && value >= 0. => {
-            Known(Distance { value, unit })
-        }
+    match value {
+        Some(value) if value.is_finite() && value >= 0. => Known(Distance { value, unit }),
         _ => Unknown,
     }
 }
@@ -23,11 +21,8 @@ fn computed(s: &ReadOnlyHdfSession) -> Result<bool, String> {
         return Ok(false);
     }
     for table in [
-        format!("{}/Cross Sections/Water Surface", crate::validate::TIME),
-        format!(
-            "{}/Cross Sections/Maximum Water Surface",
-            crate::validate::HIGHEST
-        ),
+        format!("{TIME}/Cross Sections/Water Surface"),
+        format!("{HIGHEST}/Cross Sections/Maximum Water Surface"),
     ] {
         if let Some(t) = there(s.numeric_capability(&table))?
             && matches!(t.shape[..],[n,m] if n>0 && m==sections.sections.len() as u64)
@@ -53,6 +48,18 @@ impl Run {
                 Err(_) => Unreadable,
             };
         }
+        self.log(s, unit);
+        if crate::results::areas(s).is_ok_and(|areas| areas.is_empty()) {
+            self.cell_error = NotApplicable;
+        }
+        let ponds =
+            there(s.simple_compound("Geometry/Storage Areas/Attributes", crate::META_BYTES));
+        if ponds.is_ok_and(|t| t.is_none_or(|t| t.shape == [0])) {
+            self.storage_area_error = NotApplicable;
+        }
+    }
+
+    fn log(&mut self, s: &ReadOnlyHdfSession, unit: Option<&'static str>) {
         if let Ok(log) = s.raw_fixed_strings(LOG, crate::META_BYTES) {
             if log.is_unavailable() {
                 return;
@@ -69,81 +76,78 @@ impl Run {
         self.cell_error = Unreadable;
         self.storage_area_error = Unreadable;
         self.steps_not_converged = Unreadable;
+        self.log_instability = Unreadable;
     }
 
     fn messages(&mut self, body: &str, unit: Option<&'static str>) {
-        self.cell_error = NotListed;
-        self.storage_area_error = NotListed;
+        let lines = || body.lines().map(str::trim);
+        let largest = |what: &str| {
+            let mut found = lines().filter(|l| l.to_ascii_lowercase().contains(what));
+            let prefix = format!("The maximum {what} was ");
+            let value = |l: &str| l.strip_prefix(&prefix)?.trim().parse().ok();
+            match (found.next(), found.next()) {
+                (None, _) => NotListed,
+                (Some(l), None) => distance(value(l), unit),
+                _ => Unknown,
+            }
+        };
+        self.cell_error = largest("cell wsel error");
+        self.storage_area_error = largest("storage area wsel error");
         self.steps_not_converged = NotListed;
-        let mut table = false;
-        for line in body.lines().map(str::trim).filter(|s| !s.is_empty()) {
-            // HEC-RAS inserts a blank line every four rows, even within one table.
-            if table && line.get(..18).and_then(time).is_some() {
-                let mut fields = line.rsplit('\t');
-                let row = fields
-                    .next()
-                    .and_then(|s| s.trim().parse::<u32>().ok())
-                    .is_some()
-                    && fields.count() == 5;
-                self.steps_not_converged = match (self.steps_not_converged, row) {
-                    (NotListed, true) => Known(1),
-                    (Known(n), true) => Known(n + 1),
-                    _ => Unknown,
-                };
-                continue;
+        if self.program == Known(FAST) {
+            let mut counts = lines().filter(|l| l.contains("non-converged steps"));
+            self.steps_not_converged = match (counts.next(), counts.next()) {
+                (None, _) => NotListed,
+                (Some(l), None) => Fact::read(Some(l), |l| {
+                    let (steps, rest) = l
+                        .strip_prefix("Computation steps: ")?
+                        .split_once("; linear solves: ")?;
+                    let (solves, n) = rest.split_once("; non-converged steps: ")?;
+                    steps.parse::<u64>().ok()?;
+                    solves.parse::<u64>().ok()?;
+                    n.parse().ok()
+                }),
+                _ => Unknown,
+            };
+        } else if self.program == Known(HEC) {
+            // Local start and end times cannot measure a run across a clock change.
+            if !matches!(self.computation_seconds, Known(_))
+                && let Some(n) = lines()
+                    .find_map(|l| duration(l.strip_prefix("Unsteady Flow Computations")?.trim()))
+            {
+                self.computation_seconds = Known(n);
             }
-            table = false;
-            let lower = line.to_ascii_lowercase();
-            for (kind, prefix, out) in [
-                (
-                    "cell wsel error",
-                    "The maximum cell wsel error was ",
-                    &mut self.cell_error,
-                ),
-                (
-                    "storage area wsel error",
-                    "The maximum storage area wsel error was ",
-                    &mut self.storage_area_error,
-                ),
-            ] {
-                if lower.contains(kind) {
-                    let value = line
-                        .strip_prefix(prefix)
-                        .and_then(|v| v.trim().parse().ok());
-                    *out = if *out == NotListed {
-                        distance(value, unit)
-                    } else {
-                        Unknown
-                    };
+            let unstable = lines().find_map(|l| {
+                l.strip_prefix("Solution solver went unstable, iteration ")?
+                    .split_once(" at ")
+            });
+            self.log_instability =
+                unstable.map_or(NotListed, |(_, s)| time(s).map_or(Unknown, Known));
+            let mut table = lines();
+            let Some(head) = table.find(|l| l.starts_with("Maximum iteration location")) else {
+                return;
+            };
+            if !body.contains("Finished Unsteady Flow Simulation") {
+                self.cell_error = Unknown;
+                self.storage_area_error = Unknown;
+                self.steps_not_converged = Unknown;
+                return;
+            }
+            let heading = head.split_whitespace().collect::<Vec<_>>().join(" ");
+            // Other messages may interrupt the rows without another heading.
+            let mut rows = table.filter(|l| l.get(..18).and_then(time).is_some());
+            let count = rows.try_fold(0, |n, l| {
+                let mut fields = l.rsplit('\t');
+                fields.next()?.trim().parse::<u32>().ok()?;
+                (fields.count() == 5).then_some(n + 1)
+            });
+            self.steps_not_converged = match heading.as_str() {
+                "Maximum iteration location Cell WSEL ERROR ITERATIONS"
+                | "Maximum iteration location RS WSEL ERROR ITERATIONS" => {
+                    count.filter(|&n| n > 0).map_or(Unknown, Known)
                 }
-            }
-            if self.program == Known(FAST) && lower.contains("non-converged steps") {
-                let value = line
-                    .strip_prefix("Computation steps: ")
-                    .and_then(|s| s.split_once("; linear solves: "))
-                    .and_then(|(steps, rest)| {
-                        steps.parse::<u64>().ok()?;
-                        let (solves, kept) = rest.split_once("; non-converged steps: ")?;
-                        solves.parse::<u64>().ok()?;
-                        kept.parse().ok()
-                    });
-                self.steps_not_converged = if self.steps_not_converged == NotListed {
-                    value.map_or(Unknown, Known)
-                } else {
-                    Unknown
-                };
-            }
-            if self.program == Known(HEC) && line.starts_with("Maximum iteration location") {
-                let head = line.split_whitespace().collect::<Vec<_>>().join(" ");
-                table = matches!(
-                    head.as_str(),
-                    "Maximum iteration location Cell WSEL ERROR ITERATIONS"
-                        | "Maximum iteration location RS WSEL ERROR ITERATIONS"
-                );
-                if !table {
-                    self.steps_not_converged = Unknown;
-                }
-            }
+                _ => Unknown,
+            };
         }
     }
 }

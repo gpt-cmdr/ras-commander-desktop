@@ -774,7 +774,7 @@ pub struct Record {
     pub exit_code: Option<i32>,
     /// The results HDF, for a run that wrote one.
     pub output: Option<PathBuf>,
-    /// The result as written, before another file can take its place.
+    /// SHA-256 of the result read under its final name after the solver exited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_sha256: Option<[u8; 32]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -797,6 +797,10 @@ pub struct Record {
 }
 
 impl Record {
+    pub(crate) fn parse(bytes: &[u8]) -> Option<Self> {
+        serde_json::from_slice(bytes).ok()
+    }
+
     /// Only the person at the window can confirm an unaccounted-for run has ended.
     pub fn settle(mut self, notes: &Path) -> Self {
         if self.unresolved() && !self.other_window {
@@ -1434,9 +1438,17 @@ fn save(record: &Record) -> Result<(), String> {
         })
 }
 
+/// Run history and result inspection both read only bounded, regular records.
+pub(crate) fn run_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    let info = path.symlink_metadata()?;
+    if !info.is_file() || info.len() > crate::META_BYTES as u64 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    std::fs::read(path)
+}
+
 fn read_record(folder: &Path) -> Option<Record> {
-    let text = std::fs::read_to_string(folder.join("run.json")).ok()?;
-    let mut record: Record = serde_json::from_str(&text).ok()?;
+    let mut record = Record::parse(&run_bytes(&folder.join("run.json")).ok()?)?;
     // The project may have moved since: the output is in this folder.
     record.output = record
         .output

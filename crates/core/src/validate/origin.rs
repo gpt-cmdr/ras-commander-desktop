@@ -1,16 +1,13 @@
 //! What the file says, kept separately from a record of the same bytes.
-//! Free text can contain private names. Only recognised values leave this reader.
-use super::job::{Got, Not, stopped};
-use super::read::{File, number, texts};
-use super::{Moment, ROOM, Refused, ResultFile, identity};
+//! Keep free text private. Feature keys may pass through as identifiers.
+use super::Moment;
+use super::job::{Got, Not};
+use super::read::{number, texts};
 use crate::engine::Solver;
-use ras_commander_fast_hdf::hdf::DecodeBudget;
 use ras_commander_fast_hdf::hdf::metadata::TypedAttribute;
 use ras_commander_fast_hdf::hdf::time::parse_hec_stamp;
 use serde_json::Value;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
-use std::time::Duration;
 
 mod messages;
 mod record;
@@ -31,8 +28,8 @@ pub enum RecordIssue {
     /// There is a record but it cannot be tied to these bytes.
     Unverified,
     Unreadable,
-    HashFailed,
-    HashStopped,
+    UnknownSchema,
+    Hash(super::HashIssue),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -65,7 +62,7 @@ impl<T> Fact<T> {
 pub struct Distance {
     pub value: f64,
     /// ft or m, as stated in the result.
-    pub unit: &'static str,
+    pub unit: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -77,7 +74,7 @@ pub struct Run {
     pub follow_ras: Fact<bool>,
     pub rules: Fact<&'static str>,
     pub rules_allowed: Fact<bool>,
-    pub permissions: Fact<Vec<&'static str>>,
+    pub permissions: Fact<Vec<String>>,
     pub rain_scale: Fact<f64>,
     pub cores: Fact<u64>,
     pub device: Fact<&'static str>,
@@ -88,35 +85,14 @@ pub struct Run {
     pub slim: Fact<bool>,
     pub finished: Fact<bool>,
     pub unstable: Fact<Moment>,
+    /// First instability reported by the log, even if the simulation continued.
+    pub log_instability: Fact<Moment>,
     pub cross_section_error: Fact<Distance>,
     pub cell_error: Fact<Distance>,
     pub storage_area_error: Fact<Distance>,
     pub steps_not_converged: Fact<u64>,
     pub steps_redone: Fact<u64>,
 }
-/// Inspect one result without starting a comparison. None if cancelled.
-pub fn inspect(path: &Path, cancel: &AtomicBool) -> Result<Option<ResultFile>, Refused> {
-    let read = || -> Got<ResultFile> {
-        stopped(cancel)?;
-        let budget = DecodeBudget::new(ROOM as u64 / 2, Duration::from_secs(10))
-            .map_err(|e| e.to_string())?;
-        let file = File::open(path, 0, budget.into(), ROOM / 16, cancel)?;
-        inspected(&file, cancel)
-    };
-    let result = read();
-    if stopped(cancel).is_err() {
-        Ok(None)
-    } else {
-        result.map(Some).map_err(Into::into)
-    }
-}
-
-fn inspected(file: &File, cancel: &AtomicBool) -> Got<ResultFile> {
-    let found = identity::hashes(&[file], cancel, true).remove(0)?;
-    file.unchanged()?;
-    Ok(found)
-}
-
 fn text<'a>(attrs: &'a [TypedAttribute], name: &str) -> Option<&'a str> {
     attrs.iter().find(|a| a.name == name)?;
     Some(texts(attrs, name).first().map_or("", |s| s.trim()))
@@ -133,10 +109,6 @@ pub(super) fn no_result(path: &Path) -> Not {
         path.display()
     )
     .into()
-}
-
-fn version(input: &str) -> Option<String> {
-    release_number(input, true)
 }
 
 fn release_number(input: &str, hec: bool) -> Option<String> {
@@ -209,41 +181,109 @@ fn device(target: &str) -> Option<&'static str> {
     }
 }
 
+fn identifier(part: &str) -> bool {
+    !part.is_empty()
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 // Choosing a solver grants its own keys. They are not permissions for features of the plan.
-fn permissions<'a>(keys: impl Iterator<Item = &'a str>) -> Vec<&'static str> {
+fn permissions<'a>(keys: impl Iterator<Item = &'a str>) -> Fact<Vec<String>> {
+    let mut seen = std::collections::HashSet::new();
     let mut names = Vec::new();
-    for key in keys {
+    for key in keys.filter(|k| !k.starts_with("solver.") && seen.insert(*k)) {
         let name = match key {
-            k if k.starts_with("solver.") => continue,
+            "bc.2d_internal_line" => "Internal 2D boundary line",
+            "bc.2d_normal_depth.swe_elm" => "2D normal depth with SWE-ELM",
+            "bc.2d_precipitation_hydrograph" => "2D precipitation hydrograph",
+            "dw.native_partial_structure_seeds" => "Diffusion wave structure starting values",
+            "event.2d_rainfall" => "Rain on a 2D area",
+            "event.2d_rainfall.straddling_step" => "Time step across a rainfall interval",
+            "event.wind" => "Wind",
             "geometry.2d_bridges" => "2D bridges",
-            "plan.breach" => "A structure that breaches",
-            "physics.ras2025_explicit" => "RAS 2025 explicit",
-            "geometry.direct_1d_2d_interface" => "Direct 1D and 2D connection",
-            "geometry.same_mesh_connection" | "geometry.same_mesh_connection_lines" => {
-                "Connection within a 2D area"
-            }
-            "geometry.storage_areas" => "Storage areas",
-            "geometry.structures" => "Hydraulic structures",
-            "geometry.coupled_bridges" => "Bridges in a coupled model",
-            "geometry.sa_2d_connections" => "Storage area and 2D connections",
-            "geometry.river_crossings" => "River crossings",
-            "geometry.coupled_2d_multiple_areas" => "Multiple coupled 2D areas",
-            "physics.swe_sx" => "SWE-SX",
+            "geometry.2d_ic_points" => "2D initial condition points",
+            "geometry.2d_infiltration.courant" => "2D infiltration with Courant time steps",
+            "geometry.2d_infiltration.swe_elm" => "2D infiltration with SWE-ELM",
+            "geometry.2d_infiltration_deficit_constant" => "2D deficit and constant infiltration",
+            "geometry.2d_infiltration_green_ampt" => "2D Green and Ampt infiltration",
             "geometry.2d_multiple_areas" => "Multiple 2D areas",
+            "geometry.2d_percent_impervious.courant" => "2D impervious area with Courant steps",
+            "geometry.calibration_region_output.2d_diffusion_wave" => {
+                "2D diffusion wave calibration output"
+            }
+            "geometry.calibration_region_output.2d_swe_elm" => "2D SWE-ELM calibration output",
+            "geometry.coupled_2d_multiple_areas" => "Multiple coupled 2D areas",
+            "geometry.coupled_bridges" => "Bridges in a coupled model",
+            "geometry.direct_1d_2d_interface" => "Direct 1D and 2D connection",
+            "geometry.lateral_gate_and_culvert" => "Lateral gate and culvert",
+            "geometry.modified_puls_experimental" => "Modified Puls routing",
+            "geometry.pool_network" => "Pool network",
+            "geometry.reach_pump" => "Reach pump",
+            "geometry.same_mesh_crest_above_last_knot" => "Crest above the last connection point",
+            "geometry.same_mesh_experimental" => "Connection within a 2D area",
+            "ic.2d_startup_mode" => "2D startup mode",
+            "ic.prior_ws" => "Water surface from an earlier run",
+            "native_iteration_cap" => "HEC-RAS iteration limit",
+            "physics.ras2025_explicit" => "RAS 2025 explicit",
+            "physics.swe_hll_tsg" => "SWE-HLL-TSG",
+            "physics.swe_sx" => "SWE-SX",
             "plan.2d_adaptive_time_step" => "Adaptive time step",
+            "plan.2d_adaptive_time_step.short_step" => "Short adaptive time step",
+            "plan.2d_advanced_convergence" => "Advanced 2D convergence",
             "plan.2d_equation_set" => "2D equation set",
-            "plan.flow_roughness_factors" => "Flow roughness factors",
-            "ic.restart_file" => "Restart file",
-            _ => "Unrecognised feature",
+            "plan.2d_with_fv1d" => "2D with finite volume 1D",
+            "plan.breach" => "A structure that breaches",
+            "plan.weir_submergence_decay_exponent" => "Weir submergence decay exponent",
+            "restart.write_time_name" => "Restart file name with write time",
+            "run.slab_checkpoint" => "Checkpoint between time blocks",
+            "structure.bridge_curve_memory" => "Bridge curve memory",
+            "structure.inline_gate_centerline" => "Inline gate centerline",
+            "structure.inline_gate_regimes" => "Inline gate flow regimes",
+            "structure.inline_ic_native" => "HEC-RAS initial conditions for inline structures",
+            "structure.lateral_culvert_to_2d" => "Lateral culvert to a 2D area",
+            "structure.lateral_gate_to_2d" => "Lateral gate to a 2D area",
+            // Keep new feature identifiers distinct without exposing free text or paths.
+            k if k.contains('.') && k.split('.').all(identifier) => k,
+            _ => return Unknown,
         };
-        if !names.contains(&name) {
-            names.push(name);
-        }
+        names.push(name.to_owned());
     }
-    names
+    Known(names)
+}
+
+fn grants(v: Option<&Value>) -> Fact<Vec<String>> {
+    match v {
+        None => Missing,
+        Some(Value::Array(a)) => permissions(a.iter().map(|v| v.as_str().unwrap_or_default())),
+        _ => Unknown,
+    }
+}
+
+fn matrix_solver(plan: &[TypedAttribute]) -> Fact<&'static str> {
+    let key = "2D Matrix Solver";
+    Fact::read(text(plan, key), |s| {
+        (s.eq_ignore_ascii_case("Pardiso")
+            && texts(plan, key).iter().all(|v| v.eq_ignore_ascii_case(s)))
+        .then_some("Pardiso")
+    })
 }
 
 impl Run {
+    fn hec() -> Self {
+        Self {
+            program: Known(HEC),
+            rules: NotApplicable,
+            rules_allowed: NotApplicable,
+            follow_ras: NotApplicable,
+            requested_solver: NotApplicable,
+            permissions: NotApplicable,
+            rain_scale: NotApplicable,
+            steps_redone: NotApplicable,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn read(
         results: &[TypedAttribute],
         summary: &[TypedAttribute],
@@ -260,6 +300,8 @@ impl Run {
                 .iter()
                 .chain(summary)
                 .any(|a| a.name.starts_with("Fast Unsteady "));
+        let hec = matches!(name, Some("HEC-RAS" | "HEC-RAS - River Analysis System"))
+            || name.is_none() && release.is_some_and(|s| s.starts_with("HEC-RAS "));
         let mut run = Self {
             finished: Fact::read(text(summary, "Solution"), |s| match s {
                 "Unsteady Finished Successfully" => Some(true),
@@ -270,7 +312,11 @@ impl Run {
                 Some("Not Applicable") => NotApplicable,
                 stamp => Fact::read(stamp, time),
             },
-            ..Self::default()
+            ..if hec && !fast {
+                Self::hec()
+            } else {
+                Self::default()
+            }
         };
         if matches!(run.unstable, Known(_)) {
             run.finished = Known(false)
@@ -282,26 +328,20 @@ impl Run {
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or_default();
             let producer = text(results, "Fast Unsteady Producer")
-                .or_else(|| release.filter(|s| s.starts_with(PRODUCER)))
-                .or_else(|| p["producer"].as_str());
+                .or_else(|| release.filter(|s| s.starts_with(PRODUCER)));
             run.version = Fact::read(producer, |s| {
                 release_number(s.strip_prefix(PRODUCER)?, false)
             });
-            run.solver = Fact::read(
-                text(results, "Fast Unsteady Solver").or_else(|| p["linear_solver"].as_str()),
-                solver,
-            );
-            run.device = Fact::read(
-                text(results, "Fast Unsteady Execution Target")
-                    .or_else(|| p["execution_target"].as_str()),
-                device,
-            );
-            run.permissions = Fact::read(p.get("unqualified_features_used"), |v| {
-                Some(permissions(v.as_array()?.iter().filter_map(Value::as_str)))
-            });
-            if provenance.is_some() && !p.is_object() {
-                run.permissions = Unreadable
-            }
+            run.solver = Fact::read(text(results, "Fast Unsteady Solver"), solver);
+            run.device = Fact::read(text(results, "Fast Unsteady Execution Target"), device);
+            run.permissions = match provenance {
+                Some(_) if !p.is_object() => Unreadable,
+                Some(_) => grants(p.get("unqualified_features_used")),
+                None => text(summary, "Fast Unsteady Unqualified Features Used")
+                    .map_or(Missing, |s| {
+                        permissions(s.split([',', ' ']).filter(|k| !k.is_empty()))
+                    }),
+            };
             run.rain_scale = Fact::read(p.get("rain_scale"), Value::as_f64);
             if run.rain_scale == Missing {
                 run.rain_scale = Fact::read(text(summary, "Fast Unsteady Rain Scale"), |_| {
@@ -327,43 +367,22 @@ impl Run {
             // The engine writes an empty clock and the plan's core setting, not elapsed time or usage.
             return run;
         }
-        if matches!(name, Some("HEC-RAS" | "HEC-RAS - River Analysis System"))
-            || name.is_none() && release.is_some_and(|s| s.starts_with("HEC-RAS "))
-        {
-            run.program = Known(HEC);
+        if run.program == Known(HEC) {
             run.version = Fact::read(release.or_else(|| text(root, "File Version")), |s| {
-                version(s.strip_prefix(HEC).unwrap_or(s))
+                release_number(s.strip_prefix(HEC).unwrap_or(s), true)
             });
             run.device = Known("processor");
             run.solver = match plan {
                 Err(_) => Unreadable,
-                Ok(plan) => {
-                    let solvers = texts(&plan, "2D Matrix Solver");
-                    Fact::read(text(&plan, "2D Matrix Solver"), |s| match s {
-                        "Pardiso" | "PARDISO"
-                            if solvers.iter().all(|v| v.eq_ignore_ascii_case(s)) =>
-                        {
-                            Some("Pardiso")
-                        }
-                        _ => None,
-                    })
-                }
+                Ok(plan) => matrix_solver(&plan),
             };
         } else if name.is_some() || release.is_some() {
             run.program = Unknown;
             run.version = Unknown
         }
         let window = text(summary, "Run Time Window");
-        let span = window.and_then(|s| s.split_once(" to "));
-        run.started_local = Fact::read(window, |_| time(span?.0));
+        run.started_local = Fact::read(window, |s| time(s.split_once(" to ")?.0));
         run.computation_seconds = Fact::read(text(summary, "Computation Time Total"), duration);
-        if !matches!(run.computation_seconds, Known(_))
-            && let Some((start, end)) = span
-            && let (Some(a), Some(b)) = (time(start), time(end))
-            && b >= a
-        {
-            run.computation_seconds = Known((b.0 - a.0) as f64 / 1000.);
-        }
         run.cores = count(summary, "Maximum number of cores");
         if run.cores == Known(0) {
             run.cores = Unknown;
@@ -381,30 +400,19 @@ impl Origin {
             )
             .into());
         }
-        if self.file.program == Known(HEC)
-            && let Known(version) = &self.file.version
-        {
-            if let Ok(run) = &self.record
-                && let Known(other) = &run.version
-                && other != version
-            {
-                return Err(format!(
-                    "The {which} says HEC-RAS {version} and its run record says HEC-RAS {other}."
-                )
-                .into());
+        let (Known(HEC), Known(version)) = (self.file.program, &self.file.version) else {
+            return Err(format!("Which version of HEC-RAS wrote the {which} is unknown.").into());
+        };
+        match self.record.as_ref().map(|r| &r.version) {
+            Ok(Known(other)) if other != version => Err(format!(
+                "The {which} says HEC-RAS {version} and its run record says HEC-RAS {other}."
+            )
+            .into()),
+            Ok(Unknown | Unreadable) => {
+                Err(format!("The version in the record of the {which} is not understood.").into())
             }
-            if self
-                .record
-                .as_ref()
-                .is_ok_and(|r| matches!(r.version, Unknown | Unreadable))
-            {
-                return Err(
-                    format!("The version in the record of the {which} is not understood.").into(),
-                );
-            }
-            return Ok(version);
+            _ => Ok(version),
         }
-        Err(format!("Which version of HEC-RAS wrote the {which} is unknown.").into())
     }
 
     pub(super) fn check_repeat(&self, other: &Self) -> Got<()> {
@@ -417,41 +425,5 @@ impl Origin {
             .into());
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::validate::read::made_up::{self, Values};
-
-    #[test]
-    fn a_change_after_opening_is_seen_before_inspection_returns() {
-        let mut f = made_up::File::default();
-        f.put(
-            &format!("{}/Time", crate::validate::TIME),
-            &[1],
-            Values::F64(vec![0.]),
-        );
-        f.put("Geometry/Area", &[1], Values::I32(vec![1]));
-        let path = std::env::temp_dir().join(format!("inspect-{}.hdf", std::process::id()));
-        std::fs::write(&path, f.bytes()).unwrap();
-        let go = AtomicBool::new(false);
-        let files = File::both([&path, &path], &go).unwrap();
-        use std::io::Write;
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap()
-            .write_all(b"x")
-            .unwrap();
-        assert!(
-            inspected(&files[0], &go)
-                .unwrap_err()
-                .reason
-                .contains("changed")
-        );
-        drop(files);
-        std::fs::remove_file(&path).unwrap();
     }
 }
