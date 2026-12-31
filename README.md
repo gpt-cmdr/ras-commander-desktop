@@ -70,6 +70,9 @@ most PCs with HEC-RAS have it.
   close **Plan**, **Runs and results**, **Layers** and **Tables**, and dragging an edge resizes them. The
   project's name at the top holds **Open project…** and **Reload**, and the moon at the end of that line
   switches to dark colours. The line at the bottom says what is going on, with its **Stop**.
+- **Kept for the next start**: the solver or HEC-RAS and its version, **Follow HEC-RAS exactly**, how many
+  plans run at once, the threads, the open panels and the size of the window. The permission for a run is
+  not kept.
 - **Map**: opens on the project's current plan. It is drawn by an embedded
   [RustGIS](https://github.com/opengeos/RustGIS). The scale bar is in feet for US customary models.
 - **Layers**: the project's layers as RAS Mapper lists them, with its names, order and colours:
@@ -108,12 +111,12 @@ with the engine's message.
 
 ## Agents
 
-**Agent access** lets an MCP client, such as Claude Code, work in the open window. It is off each time
-the program starts. It has five tools: `project_state`, `select_plan`, `start_run`, `run_status` and
-`view_map`.
+**Agent access** lets an MCP client, such as Claude Code, work in the open window. It is off until
+you turn it on. Then it stays on until you turn it off, also after a restart. It has five tools:
+`project_state`, `select_plan`, `start_run`, `run_status` and `view_map`.
 
 - Every run an agent asks for waits for **Allow this run** in the window.
-- The server listens on this computer only, on a random port, and needs a new token each time.
+- The server listens on this computer only, on a random port, and needs a new token at each start.
 - The window shows that access is on. Each call is written to `agent-log.jsonl` in the settings folder.
 - No tool opens another project, changes a file or runs code.
 
@@ -180,8 +183,10 @@ them.
 - Engines before `describe` and `--progress` were added (2026-12-25) work, but show elapsed time only.
 - Cell faces and computation points are drawn once the map is close enough to tell them apart. The
   layer list says **zoom in to see** until then.
-- The street map is off at every start. Tick **Street map** to turn it on for this window. Its tiles
-  come from openstreetmap.org, which then sees the area on your screen.
+- The street map is off until you tick **Street map**. Then it stays as you leave it. Its tiles come from
+  openstreetmap.org, which then sees the area on your screen.
+- A start that can't read the saved choices, or finds a window still saving them, has the street map and
+  agent access off.
 - Terrain modifications are not drawn: the terrain is shown as it was before them.
 - Event conditions and web maps are listed but not drawn. Of a plan's results, only the highest values
   are mapped.

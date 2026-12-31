@@ -1,11 +1,12 @@
 //! The few things remembered between launches.
 
+use ras_gui_core::engine::{Solver, Version};
 use serde::{Deserialize, Serialize};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type Fields = serde_json::Map<String, serde_json::Value>;
 
@@ -27,6 +28,16 @@ pub struct Settings {
     pub drawer: Option<String>,
     /// How high that is, in points, once the user has chosen it.
     pub drawer_height: Option<f32>,
+    /// Whether an agent may use the window.
+    pub agent_access: bool,
+    /// Whether the street map is wanted. `street_map` and `no_street_map` from earlier versions say
+    /// nothing any more: they are from before the street map was off at every start.
+    pub street_tiles: bool,
+    /// The size of the window in points when it does not fill the screen, once it was changed.
+    pub window: Option<[f32; 2]>,
+    pub fills_screen: bool,
+    #[serde(flatten)]
+    pub choices: Choices,
     /// Fields from a newer version of the program, kept as they are.
     #[serde(flatten)]
     pub extra: Fields,
@@ -44,6 +55,54 @@ pub struct Settings {
     pub known: Arc<Mutex<Fields>>,
 }
 
+/// What runs plans, and the panels beside the map.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Choices {
+    /// The names are the engine's. One that only a later version knows stays until another is chosen.
+    pub solver: Option<String>,
+    pub solve_as: Option<String>,
+    /// Whether HEC-RAS runs plans, and which one.
+    pub hec_ras: bool,
+    pub hec_ras_version: Option<String>,
+    pub follow_hec_ras: bool,
+    pub at_once: Option<usize>,
+    pub threads: usize,
+    pub plan_panel: bool,
+    pub layer_panel: bool,
+}
+
+impl Default for Choices {
+    fn default() -> Self {
+        Self {
+            solver: None,
+            solve_as: None,
+            hec_ras: false,
+            hec_ras_version: None,
+            follow_hec_ras: false,
+            at_once: None,
+            threads: 1,
+            plan_panel: true,
+            layer_panel: true,
+        }
+    }
+}
+
+impl Choices {
+    pub fn solver(&self) -> Option<Solver> {
+        Solver::from_flag(self.solver.as_deref()?)
+    }
+
+    pub fn solve_as(&self) -> Option<Version> {
+        let mut all = Version::ALL.into_iter();
+        all.find(|v| self.solve_as.as_deref() == Some(v.flag()))
+    }
+}
+
+/// How long a start waits for a window that saves.
+const TURN: Duration = Duration::from_secs(2);
+/// How long a save tries while another program has the file. A window that closes waits for longer.
+const PATIENCE: Duration = Duration::from_secs(8);
 const NAME: &str = "ras-commander-desktop";
 /// What this program was called before. Its settings are read until there are own ones.
 const FORMER_NAME: &str = "ras-commander-fast-gui";
@@ -65,12 +124,44 @@ pub fn load() -> Settings {
 }
 
 pub(crate) fn load_from(base: Option<PathBuf>) -> Settings {
-    let settings = read_from(base);
+    let own = base.as_ref().map(|b| b.join(NAME).join("settings.json"));
+    // Nobody saves while this is held. A window that waits to save gets it before one that only tries.
+    let turn = own.and_then(|file| {
+        let (turn, start) = (lock_file(&file).ok()?, Instant::now());
+        let free = || turn.try_lock().is_ok();
+        let pause = || std::thread::sleep(Duration::from_millis(20));
+        let mut mine = free();
+        while !mine {
+            if start.elapsed() > TURN {
+                return None;
+            }
+            pause();
+            // That window lets go for a moment between two choices, so this looks twice.
+            mine = free() && turn.unlock().is_ok() && {
+                pause();
+                free()
+            };
+        }
+        Some(turn)
+    });
+    let mut settings = read_from(base);
+    if turn.is_none() {
+        // Somebody may just have turned them off. `known` has the same, so nothing is written over.
+        (settings.agent_access, settings.street_tiles) = (false, false);
+    }
     let known = settings.fields().unwrap_or_default();
     Settings {
         known: Arc::new(Mutex::new(known)),
         ..settings
     }
+}
+
+/// Held by one window at a time, from reading to writing. Windows lets go of it by itself when a
+/// window ends.
+fn lock_file(settings: &Path) -> std::io::Result<std::fs::File> {
+    let mut file = std::fs::File::options();
+    let file = file.write(true).create(true).truncate(false);
+    file.open(settings.with_extension("lock"))
 }
 
 fn read_from(base: Option<PathBuf>) -> Settings {
@@ -95,7 +186,7 @@ fn read_from(base: Option<PathBuf>) -> Settings {
         };
     };
     // A file that cannot be read for a moment is not damaged: try again for a second.
-    let bytes = read_again(&source);
+    let bytes = again(Duration::from_secs(1), || std::fs::read(&source));
     let Ok(bytes) = bytes else {
         return unreadable(file, &source, is_former);
     };
@@ -110,16 +201,14 @@ fn read_from(base: Option<PathBuf>) -> Settings {
     }
 }
 
-fn read_again(path: &Path) -> std::io::Result<Vec<u8>> {
-    let start = std::time::Instant::now();
+fn again<T>(patience: Duration, act: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+    let start = Instant::now();
     loop {
-        match std::fs::read(path) {
-            Ok(bytes) => return Ok(bytes),
-            Err(e) if start.elapsed() < Duration::from_secs(1) => {
-                drop(e);
+        match act() {
+            Err(_) if start.elapsed() < patience => {
                 std::thread::sleep(Duration::from_millis(50));
             }
-            Err(e) => return Err(e),
+            done => return done,
         }
     }
 }
@@ -274,17 +363,10 @@ impl Settings {
             std::fs::create_dir_all(dir).map_err(failed)?;
         }
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
-        // One window after the other, from reading to writing. Windows lets go of it by itself when a
-        // window ends.
-        let turn = std::fs::File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path.with_extension("lock"))
-            .map_err(failed)?;
+        let turn = lock_file(path).map_err(failed)?;
         turn.lock().map_err(failed)?;
         let mut all = if path.try_exists().map_err(failed)? {
-            let bytes = read_again(path).map_err(failed)?;
+            let bytes = again(PATIENCE, || std::fs::read(path)).map_err(failed)?;
             match serde_json::from_slice::<Settings>(&bytes) {
                 Ok(newest) => newest.fields()?,
                 Err(_) => match keep_damaged(path, &bytes) {
@@ -325,7 +407,7 @@ impl Settings {
             let _ = std::fs::remove_file(&tmp_path);
             return Err(failed(e));
         }
-        if let Err(e) = std::fs::rename(&tmp_path, path) {
+        if let Err(e) = again(PATIENCE, || std::fs::rename(&tmp_path, path)) {
             let _ = std::fs::remove_file(&tmp_path);
             return Err(failed(e));
         }
@@ -457,6 +539,98 @@ mod tests {
             std::fs::read_to_string(dir.join("settings damaged 2.json")).unwrap(),
             damaged
         );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn in_doubt_nothing_leaves_the_computer_and_the_choice_stays() {
+        let on = r#"{"agent_access":true,"street_tiles":true,"dark":true}"#;
+        let base = folder("doubt", &[(NAME, on)]);
+        let file = base.join(NAME).join("settings.json");
+        let out = || {
+            let now = load_from(Some(base.clone()));
+            (now.agent_access, now.street_tiles)
+        };
+        assert_eq!(out(), (true, true));
+        let held = lock_file(&file).unwrap();
+        held.lock().unwrap();
+        let mut s = load_from(Some(base.clone()));
+        assert_eq!(
+            (s.agent_access, s.street_tiles, s.dark),
+            (false, false, true)
+        );
+        drop(held);
+        s.python = Some("p.exe".into());
+        s.save().unwrap();
+        assert_eq!(out(), (true, true), "nobody chose that");
+        // What is chosen in that window counts.
+        for on in [true, false] {
+            s.street_tiles = on;
+            s.save().unwrap();
+            assert_eq!(out(), (true, on));
+        }
+        for bad in [&on[..40], r#"{"agent_access":true,"street_tiles":1}"#, "{}"] {
+            std::fs::write(&file, bad).unwrap();
+            assert_eq!(out(), (false, false), "{bad}");
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_off_is_saved_although_another_program_has_the_file_for_a_while() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let on = r#"{"agent_access":true,"street_tiles":true}"#;
+        let base = folder("off held", &[(NAME, on)]);
+        let file = base.join(NAME).join("settings.json");
+        // Once it can't be read either, and once only not be replaced.
+        for share in [0, 1] {
+            std::fs::write(&file, on).unwrap();
+            let mut closing = load_from(Some(base.clone()));
+            let mut alone = std::fs::File::options();
+            let held = alone.read(true).share_mode(share).open(&file).unwrap();
+            (closing.agent_access, closing.street_tiles) = (false, false);
+            let saves = std::thread::spawn(move || closing.save());
+            std::thread::sleep(Duration::from_millis(100));
+            for _ in 0..2 {
+                let start = load_from(Some(base.clone()));
+                assert!(!start.agent_access && !start.street_tiles, "{share}");
+            }
+            drop(held);
+            saves.join().unwrap().unwrap();
+            let now = load_from(Some(base.clone()));
+            assert!(!now.agent_access && !now.street_tiles, "{share}");
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_start_gets_what_a_window_still_waits_to_save() {
+        let base = folder("overtake", &[(NAME, "{}")]);
+        let load = || load_from(Some(base.clone()));
+        let held = lock_file(&base.join(NAME).join("settings.json")).unwrap();
+        for n in 0..20 {
+            held.lock().unwrap();
+            let mut closing = Settings {
+                street_tiles: true,
+                ..Settings::default()
+            };
+            closing.file = Some(base.join(NAME).join("settings.json"));
+            let saves = std::thread::spawn(move || {
+                closing.save()?;
+                closing.agent_access = n % 2 == 0;
+                closing.save()
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            std::thread::scope(|s| {
+                let starts = s.spawn(load);
+                std::thread::sleep(Duration::from_millis(50));
+                held.unlock().unwrap();
+                let now = starts.join().unwrap();
+                assert_eq!((now.agent_access, now.street_tiles), (n % 2 == 0, true));
+            });
+            saves.join().unwrap().unwrap();
+        }
         std::fs::remove_dir_all(base).unwrap();
     }
 

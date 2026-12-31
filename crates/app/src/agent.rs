@@ -193,14 +193,18 @@ impl App {
             return;
         }
         if on {
-            let ctx = ctx.clone();
-            match Server::routed(move || ctx.request_repaint(), self.agent.snapshots.route()) {
+            let wake = ctx.clone();
+            match Server::routed(move || wake.request_repaint(), self.agent.snapshots.route()) {
                 Ok(server) => self.agent.server = Some(server),
-                Err(e) => self.report(super::Notice::General, e),
+                Err(e) => return self.report(super::Notice::General, e),
             }
         } else if let Some(server) = self.agent.server.take() {
             self.stop_server(server);
             self.forget_calls();
+        }
+        if self.settings.agent_access != on {
+            self.settings.agent_access = on;
+            self.save_settings(ctx);
         }
         let what = if on {
             "access switched on"
@@ -785,7 +789,7 @@ impl App {
         );
         ui.checkbox(on, "Allow an agent to use this window");
         ui.small(
-            "Off each time the program starts. A new token is made each time it is switched on.",
+            "Stays on until you turn it off. The address and the token are new at every start.",
         );
         if let Some(server) = &self.agent.server {
             ui.separator();

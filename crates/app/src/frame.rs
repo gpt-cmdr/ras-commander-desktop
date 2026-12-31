@@ -193,9 +193,10 @@ impl App {
                 "Engine does not start".into(),
                 format!("{e}\n{path}"),
             ),
-            Some(Ok(d)) if !d.version.is_empty() => {
-                (Tone::Good, name, format!("Version {}\n{path}", d.version))
-            }
+            Some(Ok(d)) if !d.version.is_empty() => match self.unfit(self.solver, []) {
+                Some(why) => (Tone::Bad, name, format!("{why}\n{path}")),
+                None => (Tone::Good, name, format!("Version {}\n{path}", d.version)),
+            },
             // It has not been asked yet, or is too old to say.
             _ => (Tone::Idle, name, path),
         }
@@ -380,7 +381,7 @@ impl App {
     }
 
     /// Saves without a word where nothing can be saved: nobody asked for it.
-    fn keep_layout(&mut self, ctx: &egui::Context) {
+    pub(super) fn keep_layout(&mut self, ctx: &egui::Context) {
         if !self.settings.save_blocked {
             self.save_settings(ctx);
         }

@@ -5,6 +5,7 @@ mod about;
 mod agent;
 mod before;
 mod checks;
+mod choices;
 mod copy;
 mod early;
 mod frame;
@@ -29,11 +30,13 @@ mod tables_panel;
 mod tree;
 
 use checks::{Answers, Key, Look};
+pub use choices::viewport;
 use eframe::egui::{self, Color32, RichText, Ui};
 use eframe::egui_wgpu::RenderState;
 use frame::{Mode, Tab};
 use look::{Tone, button, primary};
 use map::{Map, Prepared};
+use ras_gui_core::commands::MAX_THREADS;
 use ras_gui_core::engine::{
     self, Assessment, Choice, Description, Engine, OptIn, Record, Request, Solver, Status, Version,
 };
@@ -354,6 +357,8 @@ pub struct App {
     before: Option<before::Before>,
     /// The HEC-RAS version to run plans as. `None` is each plan's own, or the nearest to it.
     version: Option<Version>,
+    /// Those two as the program set them. Where they differ, a person has chosen since.
+    fitted: (Solver, Option<Version>),
     /// Whether runs keep time steps that do not converge, as HEC-RAS does.
     follow_ras: bool,
     threads: usize,
@@ -410,6 +415,12 @@ pub struct App {
     unfinished_copy: Option<String>,
     /// The window closes as soon as nothing is left in `stopping`.
     closing: bool,
+    /// Its size and whether it fills the screen, in the last frame, and whether that changed since it
+    /// was saved.
+    window: Option<(Option<[f32; 2]>, bool)>,
+    resized: bool,
+    /// The size it was given where it was larger than its screen. Nobody chose that one.
+    fitted_window: Option<[f32; 2]>,
 }
 
 /// Something that was told to stop. It is kept until it has ended, so that no frame waits for that and
@@ -457,7 +468,21 @@ impl App {
         let log = settings.file.as_ref();
         let agent = agent::Agent::new(log.map(|f| f.with_file_name("agent-log.jsonl")));
         let below = settings.drawer.as_deref().and_then(Tab::named);
+        let (mut map, mut make) = (Map::default(), make::Make::default());
+        let chosen = &settings.choices;
+        let (solver, version) = (chosen.solver().unwrap_or_default(), chosen.solve_as());
+        map.streets = settings.street_tiles;
+        make.release = chosen.hec_ras_version.clone();
         Self {
+            plan_panel: chosen.plan_panel,
+            layer_panel: chosen.layer_panel,
+            solver,
+            version,
+            fitted: (solver, version),
+            hec_ras: chosen.hec_ras,
+            follow_ras: chosen.follow_hec_ras,
+            threads: chosen.threads.clamp(1, MAX_THREADS),
+            at_once: choices::at_once(chosen),
             engine: find_engine(&settings),
             settings,
             saving: None,
@@ -470,8 +495,6 @@ impl App {
             typing: None,
             selected: 0,
             mode: Mode::Plans,
-            plan_panel: true,
-            layer_panel: true,
             tables: None,
             below,
             tab: below.unwrap_or(Tab::Runs),
@@ -481,13 +504,7 @@ impl App {
             read: 0,
             early: early::EarlyLooks::default(),
             allowed: HashMap::new(),
-            solver: Solver::default(),
-            hec_ras: false,
             before: None,
-            version: None,
-            follow_ras: false,
-            threads: 1,
-            at_once: plans::default_at_once(),
             ticked: HashSet::new(),
             running: Vec::new(),
             queue: VecDeque::new(),
@@ -495,14 +512,14 @@ impl App {
             compared: HashMap::new(),
             to_compare: VecDeque::new(),
             agent,
-            make: make::Make::default(),
+            make,
             copy: None,
             runs: Vec::new(),
             settling: None,
             check_owners: None,
             settled_here: Vec::new(),
             viewed: None,
-            map: Map::default(),
+            map,
             map_job: None,
             map_wanted: Arc::default(),
             #[cfg(test)]
@@ -523,6 +540,9 @@ impl App {
             stopping: Vec::new(),
             unfinished_copy: None,
             closing: false,
+            window: None,
+            resized: false,
+            fitted_window: None,
         }
     }
 
@@ -599,7 +619,6 @@ impl App {
                 if !same {
                     // Another project's plans have the same numbers.
                     self.make.failed.clear();
-                    self.make.release = None;
                     self.make.all_the_same = false;
                 }
                 self.make.look_again_if_missing();
@@ -815,9 +834,6 @@ impl App {
             let waited = job.ready().is_none();
             job.poll_doing("Asking the engine what it can do");
             if waited && job.ready().is_some() {
-                if let Some(solver) = self.description().and_then(Description::default_solver) {
-                    self.solver = solver;
-                }
                 self.fit_solver();
                 self.check_selected(ctx);
                 // The versions the engine knows were not known when the run was asked for.
@@ -927,6 +943,7 @@ impl App {
         if self.closing {
             return self.close_when_stopped(ctx);
         }
+        self.keep_window(ctx);
         self.dropped(ctx);
         self.map.logic(ctx, render);
         look::apply(ctx, self.settings.dark);
@@ -1006,6 +1023,7 @@ impl App {
             below => self.map_and_drawer(ui, below, height, &ctx),
         }
         self.keep_drawer(&ctx);
+        self.keep_choices(&ctx);
         if self.closing {
             self.stopping_notice(&ctx);
         } else if self.confirm_close {
@@ -1668,6 +1686,8 @@ fn path_label(ui: &mut Ui, path: &Path) {
         .on_hover_text(path.display().to_string());
 }
 
+#[cfg(test)]
+mod choices_tests;
 #[cfg(test)]
 mod early_tests;
 #[cfg(test)]

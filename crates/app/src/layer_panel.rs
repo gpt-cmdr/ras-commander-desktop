@@ -316,6 +316,8 @@ impl App {
             });
             if row.inner.inner.changed() {
                 result = self.map.set_streets(streets);
+                self.settings.street_tiles = streets && self.map.streets;
+                self.save_settings(&ctx);
             }
         }
         if let Err(e) = result {

@@ -1739,7 +1739,7 @@ fn ticked(h: &Harness<'static, App>) -> bool {
     row.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
 
-/// In this window nobody has turned it on yet, and its tiles tell another server where the model is.
+/// They asked in another way, and its tiles tell another server where the model is.
 #[test]
 fn no_start_asks_for_street_tiles_whatever_an_earlier_version_saved() {
     let _window = one_window();
@@ -1765,52 +1765,79 @@ fn no_start_asks_for_street_tiles_whatever_an_earlier_version_saved() {
 }
 
 #[test]
-fn a_street_map_that_was_on_is_off_at_the_next_start() {
+fn the_street_map_is_as_it_was_left_at_the_next_start_and_in_an_open_window() {
     let _window = one_window();
     let asked = Asked::new();
     let dir = folder("streets again");
-    let saved = || {
-        let files = std::fs::read_dir(dir.join("choices/ras-commander-desktop")).unwrap();
-        let mut files: Vec<_> = files.map(|f| f.unwrap().path()).collect();
-        files.sort();
-        files
-            .into_iter()
-            .map(|f| (std::fs::read(&f).unwrap(), f))
-            .collect::<Vec<_>>()
-    };
-    drop(started(&dir));
-    let before = saved();
-    let mut h = started(&dir);
-    press(&mut h, "Street map");
-    let ((), tiles) = asked.during(|| settle(&mut h));
-    assert!(tiles > 0 && ticked(&h), "the test sees no tiles at all");
-    drop(h);
-    let (h, tiles) = asked.during(|| started(&dir));
-    assert_eq!((tiles, ticked(&h)), (0, false));
-    drop(h);
-    assert!(saved() == before, "something of it was saved");
+    let mut other = started(&dir);
+    for on in [true, false] {
+        let mut h = started(&dir);
+        press(&mut h, "Street map");
+        let ((), tiles) = asked.during(|| settle(&mut h));
+        assert_eq!((tiles > 0, ticked(&h)), (on, on));
+        drop(h);
+        let (h, tiles) = asked.during(|| started(&dir));
+        assert_eq!((tiles > 0, ticked(&h)), (on, on));
+        let ((), tiles) = asked.during(|| settle(&mut other));
+        assert_eq!((tiles, ticked(&other)), (0, false));
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+fn until(dir: &Path, sign: &str) {
+    let start = Instant::now();
+    while !dir.join(sign).exists() {
+        assert!(start.elapsed().as_secs() < 60, "{sign}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The window that is closed in the next test, in a process of its own.
 #[test]
-fn a_street_map_is_on_in_the_window_where_it_was_turned_on_and_in_no_other() {
+fn a_window_is_closed_right_after_the_street_map_was_turned_off() {
+    let Some(dir) = std::env::var_os("DESKTOP_STREETS_TEST").map(PathBuf::from) else {
+        return;
+    };
+    let _asked = Asked::new();
+    let mut h = started(&dir);
+    assert!(ticked(&h));
+    std::fs::write(dir.join("open"), "").unwrap();
+    until(&dir, "held");
+    press(&mut h, "Street map");
+    assert!(!ticked(&h) && closes(&mut h));
+    std::fs::write(dir.join("closed"), "").unwrap();
+}
+
+#[test]
+fn a_start_beside_a_window_that_still_saves_asks_for_no_tiles() {
     let _window = one_window();
     let asked = Asked::new();
-    let dir = folder("streets twice");
-    let (mut other, mut h) = (started(&dir), started(&dir));
-    press(&mut h, "Street map");
-    let ((), tiles) = asked.during(|| settle(&mut h));
-    assert!(tiles > 0 && ticked(&h), "the test sees no tiles at all");
-    let ((), tiles) = asked.during(|| settle(&mut other));
-    assert_eq!((tiles, ticked(&other)), (0, false));
-    let (next, tiles) = asked.during(|| started(&dir));
-    assert_eq!((tiles, ticked(&next)), (0, false));
-    // The other windows change nothing here, until it is turned off here.
-    let ((), tiles) = asked.during(|| settle(&mut h));
-    assert!(tiles > 0 && ticked(&h));
-    press(&mut h, "Street map");
-    let ((), tiles) = asked.during(|| settle(&mut h));
+    let dir = folder("streets held");
+    let own = dir.join("choices/ras-commander-desktop");
+    std::fs::create_dir_all(&own).unwrap();
+    let on = r#"{"street_tiles":true,"agent_access":true}"#;
+    std::fs::write(own.join("settings.json"), on).unwrap();
+    let closed = "map_tests::a_window_is_closed_right_after_the_street_map_was_turned_off";
+    let mut closed = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", closed])
+        .env("DESKTOP_STREETS_TEST", &dir)
+        .spawn()
+        .unwrap();
+    until(&dir, "open");
+    let lock = own.join("settings.lock");
+    let lock = std::fs::File::options().write(true).open(lock).unwrap();
+    lock.lock().unwrap();
+    std::fs::write(dir.join("held"), "").unwrap();
+    until(&dir, "closed");
+    std::thread::sleep(Duration::from_millis(900));
+    let (h, tiles) = asked.during(|| started(&dir));
     assert_eq!((tiles, ticked(&h)), (0, false));
+    assert!(!h.state().settings.agent_access);
+    drop(lock);
+    assert!(closed.wait().unwrap().success());
+    drop(h);
+    let now = settings::load_from(Some(dir.join("choices")));
+    assert_eq!((now.street_tiles, now.agent_access), (false, true));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

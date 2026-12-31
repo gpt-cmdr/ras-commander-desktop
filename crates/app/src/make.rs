@@ -240,7 +240,7 @@ impl App {
             .width(70.0)
             .selected_text(&shown)
             .show_ui(ui, |ui| {
-                if common.is_none() {
+                if common.is_none() || self.make.release.is_some() {
                     ui.selectable_value(&mut self.make.release, None, EACH);
                 }
                 for r in tools.releases.iter().rev() {

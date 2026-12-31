@@ -279,6 +279,15 @@ impl App {
         if info.in_build == Some(false) {
             return Some("Not in this engine build".into());
         }
+        let known = &about.versions;
+        if let Some(v) = self.version.filter(|v| !known.contains(v))
+            && !known.is_empty()
+        {
+            let v = v.release();
+            return Some(format!(
+                "This engine can't solve as HEC-RAS {v}. Choose another version"
+            ));
+        }
         if info.two_d_only {
             let (mut all, mut without) = (0, 0);
             for p in plans {
@@ -296,21 +305,6 @@ impl App {
         let problem = about.gpu_plugin_problem.as_ref();
         let problem = problem.filter(|_| info.needs_gpu_plugin)?;
         Some(format!("The CUDA plugin does not load: {problem}"))
-    }
-
-    /// Goes back to the engine's default when the chosen solver cannot run the selected plan.
-    pub(super) fn fit_solver(&mut self) {
-        if self.unfit(self.solver, self.plan()).is_some()
-            && let Some(solver) = self.description().and_then(Description::default_solver)
-        {
-            self.solver = solver;
-        }
-        if self
-            .version
-            .is_some_and(|v| self.not_as(v, self.plan()).is_some())
-        {
-            self.version = None;
-        }
     }
 
     /// Whether a run of the plan can depart from HEC-RAS where a step does not converge, and be told
