@@ -323,6 +323,13 @@ mod tests {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
+        // The child of the launcher lives as long as its file grows.
+        let size = || std::fs::metadata(&marker).map_or(0, |m| m.len());
+        let start = Instant::now();
+        while size() == 0 {
+            assert!(start.elapsed() < Duration::from_secs(60), "it never began");
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let err = watch(
             child,
             true,
@@ -334,14 +341,13 @@ mod tests {
         )
         .unwrap_err();
         assert!(!err.is_empty());
-        // Wait long enough for a surviving grandchild to write its marker.
-        std::thread::sleep(Duration::from_secs(3));
-        let survived = marker.exists();
-        let _ = std::fs::remove_file(&marker);
-        assert!(
-            !survived,
-            "grandchild process survived watch()'s kill and wrote marker file"
-        );
+        let ended = (0..10).any(|_| {
+            let before = size();
+            std::thread::sleep(Duration::from_secs(1));
+            size() == before
+        });
+        assert!(ended, "the child of the launcher outlived it");
+        std::fs::remove_file(&marker).unwrap();
     }
 
     #[test]
@@ -420,12 +426,15 @@ mod tests {
                     .stderr(Stdio::null())
                     .spawn()
                     .unwrap();
-                std::thread::sleep(Duration::from_secs(12));
+                std::thread::sleep(Duration::from_secs(90));
             }
             Ok("grandchild") => {
                 let marker = std::env::var("COPY_MARKER").unwrap();
-                std::thread::sleep(Duration::from_secs(5));
-                let _ = std::fs::write(marker, "alive");
+                let mut file = std::fs::File::create(marker).unwrap();
+                for _ in 0..900 {
+                    file.write_all(b".").unwrap();
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             }
             _ => return,
         }

@@ -75,7 +75,7 @@ def main(request):
               "verify": "Checking the copy", "publish": "Finishing the copy"}
 
     def progress(stage, name):
-        say(doing=stages.get(stage, "Making the copy") + (f" â€” {name}" if name else "â€¦"))
+        say(doing=stages.get(stage, "Making the copy") + (f" — {name}" if name else "…"))
 
     last = time.monotonic()
 
@@ -86,7 +86,7 @@ def main(request):
             last = time.monotonic()
         return stop.is_set()
 
-    if not request.get("reviewed"):
+    if not (request.get("reviewed") or "").strip():
         say(error="Check the list again before copying.")
         return
     try:

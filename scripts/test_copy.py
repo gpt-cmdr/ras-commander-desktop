@@ -1,5 +1,6 @@
 """Exercise the embedded bridge without installing RAS Commander."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -53,6 +54,15 @@ class Copy(unittest.TestCase):
         self.assertEqual(reply["done"]["inventory"]["missing"], ["Rain.dss", "Other.dss"])
         self.assertEqual(reply["done"]["inventory"]["warnings"], ["Prepare again.", "Recent save."])
 
+        reply = self.ask(LIBRARY, destination=destination, reviewed="  ")
+        self.assertIn("Check the list again", reply["error"])
+
+    def test_progress_is_readable(self):
+        module = LIBRARY.replace('progress("copy", "M.prj")', 'progress("copy", "Größe.dss"); progress("plan", None)')
+        lines = self.ask(module, destination=str(Path.cwd() / "unused"), make_anyway=True, lines=True)
+        self.assertEqual([x["doing"] for x in lines if "doing" in x],
+                         ["Copying \u2014 Gr\u00f6\u00dfe.dss", "Checking the plans\u2026"])
+
     def test_old_copy_api(self):
         reply = self.ask('__version__="2.1"\nclass RasCopy:\n    def copy(): pass')
         self.assertIn("2.1",reply["error"])
@@ -77,9 +87,9 @@ class Copy(unittest.TestCase):
     def test_normalized_staging_and_missing_parent(self):
         folder = Path.cwd() / "sub" / ".." / "unused"
         module = LIBRARY.replace('progress("copy", "M.prj")',
-            'import sys; sys.audit("os.mkdir", str(folder.resolve().parent / ".ras-test"), 0, -1)')
+            'import os, sys; sys.audit("os.mkdir", os.path.join(os.path.dirname(folder), ".ras-test"), 0, -1)')
         lines = self.ask(module, destination=str(folder), make_anyway=True, lines=True)
-        self.assertEqual(lines[0]["staging"],str(folder.resolve().parent / ".ras-test"))
+        self.assertEqual(lines[0]["staging"], os.path.join(os.path.dirname(os.path.abspath(folder)), ".ras-test"))
         error = self.ask(LIBRARY, destination=str(Path.cwd() / "absent-folder" / "out"))
         self.assertIn("absent-folder",error["error"])
 

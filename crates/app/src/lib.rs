@@ -118,6 +118,18 @@ fn short(ui: &mut Ui, notes: &[String], color: Color32) {
     });
 }
 
+/// The project and its folder, so that a copy and its original can be told apart in the taskbar.
+fn window_title(project: &Project) -> String {
+    let full = std::path::absolute(&project.path).unwrap_or_else(|_| project.path.clone());
+    let file = full.file_stem().unwrap_or_default().to_string_lossy();
+    let title = match project.title.trim() {
+        "" => &*file,
+        title => title,
+    };
+    let folder = full.parent().unwrap_or(&full).display();
+    format!("{title} — {folder} — RAS Commander Desktop")
+}
+
 fn folder_name(project: &Path) -> String {
     let folder = project.parent().unwrap_or(project);
     folder
@@ -550,13 +562,7 @@ impl App {
                 if !self.copying() {
                     self.dismiss_copy();
                 }
-                let full = std::path::absolute(&p.path).unwrap_or_else(|_| p.path.clone());
-                ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-                    "{} — {} — {} — RAS Commander Desktop",
-                    p.title,
-                    folder_name(&full),
-                    full.display()
-                )));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title(&p)));
                 // Sibling projects share fast-unsteady-runs and can both have a p01.
                 // Match the input name, not the parent directory (projects can move).
                 runs.retain(|r| belongs_to(&p, r));

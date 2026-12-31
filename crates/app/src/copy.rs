@@ -260,6 +260,7 @@ impl App {
                         if ui.button("Check again").clicked() {
                             d.inventory = None;
                             d.error = None;
+                            d.failed_folder = None;
                             ctx.request_repaint();
                         }
                     } else if let Some(i) = &d.inventory {
