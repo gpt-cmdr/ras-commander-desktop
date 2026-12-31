@@ -225,16 +225,14 @@ pub fn clean_lines(project: &Path, folders: &[&Path], message: &str) -> Vec<Stri
                 }
             }
             // A space, dot or apostrophe can be part of the folder name.
-            let mut offset = 0;
+            let mut result = String::new();
             for word in text.split_inclusive(char::is_whitespace) {
-                if let Some(start) = path_start(word.trim_end()) {
-                    text.truncate(offset + start);
-                    text.push_str(OMIT);
+                if contains_path(word.trim_end()) {
+                    result.push_str(OMIT);
                     break;
                 }
-                offset += word.len();
+                result.push_str(word);
             }
-            let mut result = text;
             for var in ["USERNAME", "COMPUTERNAME", "USER", "HOSTNAME"] {
                 if let Ok(name) = std::env::var(var)
                     && !name.is_empty()
@@ -249,45 +247,42 @@ pub fn clean_lines(project: &Path, folders: &[&Path], message: &str) -> Vec<Stri
 
 const OMIT: &str = "[path omitted]";
 
-fn path_start(word: &str) -> Option<usize> {
-    let extension = |name: &str| {
-        name.rsplit_once('.')
-            .is_some_and(|(_, ext)| ext.starts_with(char::is_alphabetic))
-    };
-    let w = word.trim_start_matches(['(', '[', '"', '\'', '“']);
-    let lower = w.to_ascii_lowercase();
-    // An embedded scheme has a target. A label such as dss_file: does not.
-    if lower.starts_with("file:")
-        || lower
-            .split_once("file:")
-            .is_some_and(|(_, target)| !target.is_empty())
-        || lower.contains("%5c")
-        || lower.contains("%2f")
+fn contains_path(word: &str) -> bool {
+    let lower = word.to_ascii_lowercase();
+    if word.contains('\\') || word.contains("//") || lower.contains("%5c") || lower.contains("%2f")
     {
-        return Some(0);
+        return true;
     }
-    for (i, letter) in w.char_indices() {
-        if letter.is_ascii_alphabetic()
-            && let Some(tail) = w[i + 1..].strip_prefix(':')
-            && (tail.starts_with(['/', '\\'])
-                || (!w[..i].ends_with(char::is_alphanumeric)
-                    && (tail.contains(['/', '\\']) || extension(tail.trim_end_matches('.')))))
-        {
-            return Some(i);
-        }
-    }
-    let rooted = ["/", "~/", "./", "../"].iter().any(|p| {
-        w.strip_prefix(p)
-            .is_some_and(|rest| rest.starts_with(char::is_alphabetic))
-    });
-    let relative = w
+    let filename = |name: &str| {
+        name.rsplit_once('.').is_some_and(|(stem, ext)| {
+            stem.contains(char::is_alphabetic) && ext.starts_with(char::is_alphabetic)
+        })
+    };
+    if word
         .rsplit_once('/')
-        .and_then(|(_, file)| file.trim_end_matches('.').rsplit_once('.'))
-        .is_some_and(|(_, ext)| ext.chars().any(char::is_alphabetic));
-    let windows = w.contains("\\\\")
-        || w.split_once('\\')
-            .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty());
-    (windows || rooted || relative).then_some(0)
+        .is_some_and(|(_, last)| filename(last))
+    {
+        return true;
+    }
+    let mut chars = lower.chars();
+    let mut previous = None;
+    loop {
+        let here = chars.as_str();
+        let Some(c) = chars.next() else { return false };
+        let followed = |prefix: &str| here.strip_prefix(prefix).is_some_and(|s| !s.is_empty());
+        if !previous.is_some_and(|p: char| p.is_alphanumeric() || p == '_') && followed("file:") {
+            return true;
+        }
+        if previous.is_none_or(|p| "=:([{<|,;\"'“”‘’~".contains(p)) {
+            if ["/", "./", "../"].into_iter().any(followed) {
+                return true;
+            }
+            if c.is_alphabetic() && chars.as_str().strip_prefix(':').is_some_and(filename) {
+                return true;
+            }
+        }
+        previous = Some(c);
+    }
 }
 
 fn without_name(s: &str, name: &str) -> String {
@@ -322,9 +317,10 @@ fn replace_matches(s: &str, name: &str, replacement: &str, folder: bool) -> Stri
             let boundary = if folder {
                 rest.is_empty()
                     || rest.starts_with(['/', '\\', '"', '“', '”'])
-                    || rest
-                        .strip_prefix('\'')
-                        .is_some_and(|after| !after.starts_with(word))
+                    || (s[..i].ends_with('\'')
+                        && rest
+                            .strip_prefix('\'')
+                            .is_some_and(|after| !after.starts_with(word)))
             } else {
                 !rest.starts_with(word)
             };
