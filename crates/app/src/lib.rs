@@ -345,13 +345,13 @@ pub struct App {
     read: u64,
     /// What stops plans that are not prepared.
     early: early::EarlyLooks,
-    /// Unqualified features the user has allowed, by plan number, until the project is reopened.
-    allowed: HashMap<String, OptIn>,
     solver: Solver,
     /// Whether HEC-RAS itself runs plans, in place of the engine.
     hec_ras: bool,
     /// Runs that wait for the engine to look at their plans.
     before: Option<before::Before>,
+    /// Runs that go on once HEC-RAS has preprocessed their plans.
+    later: Vec<before::Before>,
     /// The HEC-RAS version to run plans as. `None` is each plan's own, or the nearest to it.
     version: Option<Version>,
     /// Whether runs keep time steps that do not converge, as HEC-RAS does.
@@ -480,10 +480,10 @@ impl App {
             looks: HashMap::new(),
             read: 0,
             early: early::EarlyLooks::default(),
-            allowed: HashMap::new(),
             solver: Solver::default(),
             hec_ras: false,
             before: None,
+            later: Vec::new(),
             version: None,
             follow_ras: false,
             threads: 1,
@@ -546,7 +546,7 @@ impl App {
         self.agent.snapshots.opening(true);
         self.opening = Some((path.to_path_buf(), job));
         // Runs that were asked for belong to the project that is replaced.
-        self.before = None;
+        self.forget_before();
     }
 
     fn opened(&mut self, path: &Path, result: Opened, ctx: &egui::Context) {
@@ -599,6 +599,8 @@ impl App {
                 if !same {
                     // Another project's plans have the same numbers.
                     self.make.failed.clear();
+                    self.make.stopped.clear();
+                    self.make.changed.clear();
                     self.make.release = None;
                     self.make.all_the_same = false;
                 }
@@ -607,9 +609,8 @@ impl App {
                 self.project = Some(Arc::new(p));
                 self.fit_solver();
                 self.forget_answers();
-                self.allowed.clear();
                 self.agent.ask = None;
-                self.before = None;
+                self.forget_before();
                 self.viewed = None;
                 self.properties = None;
                 self.folder_job = None;
@@ -770,7 +771,7 @@ impl App {
         // A look that nobody waits for any more ends its engine, and so does the reading of a map.
         self.checks.clear();
         self.looks.clear();
-        self.before = None;
+        self.forget_before();
         self.forget_early();
         self.map_wanted = Arc::default();
         ctx.request_repaint();
@@ -1402,7 +1403,7 @@ impl App {
                 self.engine = find_engine(&self.settings);
                 self.save_settings(ctx);
                 self.about = None;
-                self.before = None;
+                self.forget_before();
                 self.forget_answers();
                 self.check_selected(ctx);
             }
@@ -1465,7 +1466,7 @@ impl App {
                 if row_pick {
                     pick_wanted = Some(Pick::Engine);
                 }
-                ui.small("The fast-unsteady program.");
+                ui.small("The Fast Unsteady Engine, fast-unsteady.exe.");
                 let (row_changed, row_pick) =
                     file_row(ui, can_pick, "oneMKL folder", &mut set.mkl_dir, None);
                 changed |= row_changed;
@@ -1555,7 +1556,7 @@ impl App {
             self.engine = find_engine(&self.settings);
             self.make.look_again();
             self.about = None;
-            self.before = None;
+            self.forget_before();
             self.forget_answers();
             self.check_selected(ctx);
         }
@@ -1566,7 +1567,7 @@ impl App {
             self.engine = find_engine(&self.settings);
             self.save_settings(ctx);
             self.about = None;
-            self.before = None;
+            self.forget_before();
             self.forget_answers();
             self.check_selected(ctx);
         }
@@ -1578,7 +1579,7 @@ impl App {
             look::decoration(ui, about::MARK);
             ui.add_space(8.0);
             ui.heading(RichText::new("Open a HEC-RAS project").size(look::ALONE));
-            ui.label("Inspect its plans and run them with HEC-RAS or the fast-unsteady engine.");
+            ui.label("Inspect its plans and run them with HEC-RAS or the Fast Unsteady Engine.");
             ui.add_space(12.0);
             let choose = primary(ui, self.can_open(), "Choose a .prj file…");
             if self.why_not_open(choose).on_hover_text("Ctrl+O").clicked() {
@@ -1668,6 +1669,8 @@ fn path_label(ui: &mut Ui, path: &Path) {
         .on_hover_text(path.display().to_string());
 }
 
+#[cfg(test)]
+mod before_tests;
 #[cfg(test)]
 mod early_tests;
 #[cfg(test)]

@@ -454,19 +454,23 @@ impl Jobs {
         first || (!g.list && before != g.totals.counts.boxes)
     }
     pub fn finish(&mut self, key: &str, status: Status, reason: &str) -> (bool, Option<List>) {
-        let Some(i) = self.groups.iter().position(|g| g.left.contains(key)) else {
+        let Some(group) = self.groups.iter_mut().find(|g| g.left.contains(key)) else {
             return (false, None);
         };
+        let make = group.totals.finish(status, reason) || !group.list;
+        (make, self.leave(key))
+    }
+    /// Takes out a plan that is over, or that was not begun and so is not counted. Returns the list if
+    /// that was the last one of it.
+    pub fn leave(&mut self, key: &str) -> Option<List> {
+        let i = self.groups.iter().position(|g| g.left.contains(key))?;
         let group = &mut self.groups[i];
         group.left.remove(key);
-        let make = group.totals.finish(status, reason) || !group.list;
-        let summary = if group.left.is_empty() {
-            let group = self.groups.remove(i);
-            group.list.then_some(group.totals)
-        } else {
-            None
-        };
-        (make, summary)
+        if !group.left.is_empty() {
+            return None;
+        }
+        let group = self.groups.remove(i);
+        (group.list && group.totals.counts.done > 0).then_some(group.totals)
     }
 }
 

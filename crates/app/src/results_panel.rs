@@ -187,7 +187,7 @@ impl App {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for a in &self.running {
                 ui.horizontal(|ui| {
-                    ui.strong(format!("{} with {}", a.run.plan, a.run.solver.flag()));
+                    ui.strong(format!("{} with {}", a.run.plan, a.run.solver.in_words()));
                     if ui.button("Stop").clicked() {
                         a.run.cancel();
                     }
@@ -380,7 +380,7 @@ impl App {
                         .show_ui(ui, |ui| {
                             for r in &references {
                                 let on = v.reference.as_ref() == Some(r);
-                                if ui.selectable_label(on, &r.0).clicked() {
+                                if look::choice(ui, on, &r.0).clicked() {
                                     against = Some((v.path.clone(), r.clone()));
                                 }
                             }

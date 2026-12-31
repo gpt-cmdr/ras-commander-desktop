@@ -1,8 +1,8 @@
 # RAS Commander Desktop
 
 By [CLB Engineering](https://clbengineering.com/). Open a HEC-RAS project, inspect its plans, run them
-with HEC-RAS or the [ras-commander-fast-unsteady](https://github.com/gpt-cmdr/ras-commander-fast-unsteady)
-Rust engine, and look at the results on a map. Until December 2026 this was RAS Commander Fast GUI; its
+with HEC-RAS or the [Fast Unsteady Engine](https://github.com/gpt-cmdr/ras-commander-fast-unsteady),
+written in Rust, and look at the results on a map. Until December 2026 this was RAS Commander Fast GUI; its
 settings and earlier runs are taken over, and [agent connections](#agents) are set up once more.
 
 > **Experimental. Not for regulatory use.** The engine is not HEC-RAS and is not produced, reviewed
@@ -16,7 +16,7 @@ Under **Artifacts**, download **RAS Commander Desktop.zip**. GitHub keeps it for
 Choose **Extract All**, read `START HERE.txt` and open `ras-commander-desktop.exe` on 64-bit Windows.
 Keep the files together. Work in a copy of your project.
 
-The zip includes the Rust engine, oneMKL and fast-precompute. It leaves out the CUDA plugin,
+The zip includes the Fast Unsteady Engine, oneMKL and fast-precompute. It leaves out the CUDA plugin,
 HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you need them.
 
 If Windows says that `VCRUNTIME140.dll` was not found, install Microsoft's free
@@ -36,11 +36,22 @@ most PCs with HEC-RAS have it.
 - **Plan**: how the selected plan stands, its simulation window, files and intervals, and whether text
   files were edited after HEC-RAS last computed it.
 - **Solvers**: the engine's own answer for this plan from each of its solvers: runs, or what blocks it.
-  What blocks it is said as something in the model; the engine's own words are under **Details**.
-  Before plans run, the engine looks at each of them. When one needs a permission, for a feature that is
-  not shown to match HEC-RAS, or cannot be run with the chosen solver, a question lists it with the
-  reason and what can be done: run it anyway, use another solver, or use HEC-RAS. Runs with a permission
-  are marked for testing only. Choosing `gpu-amg-vram` is the permission that solver itself needs.
+  What blocks it, and the engine's own words, are under **Why?**. The lists of solvers say in a few words
+  what each is for.
+- **The question before a run**: the engine looks at each plan before it runs. When the chosen solver does
+  not simply run one, a short question says so, with a list of what can run it instead: the other
+  solvers, **Pure Rust** first, and HEC-RAS last. For a feature that is not shown to match HEC-RAS, a line beside
+  the button says how far results were off in tests on other models. Pressing the button is the
+  permission, for that run only, and the run is marked for testing only. Choosing **Full GPU** is the
+  permission that solver itself needs. A chosen solver that can run the plan and only needs a permission
+  stays chosen, unless another needs none or was found closer to HEC-RAS. A run does not start when the
+  plan's files have changed since. When the project, plan, geometry or flow file was saved while the
+  question was open, or before HEC-RAS began with a plan that had to wait, the question comes again and
+  says so.
+- **Preprocessed with 6.4.1**: the engine does not take the files that this HEC-RAS version made for the
+  plan. The question then offers to preprocess the plan as 7.0.2 or 6.6, and goes on to run it. The
+  release that is named does the work, and no other: `fast-precompute` only when its files are of that
+  release. If it is not installed, the question says so and offers those that are.
 - **HEC-RAS version**: the list beside the solver picks the version to solve as, 6.6 or 7.0.2, whatever
   version wrote the plan. Until one is picked, each plan is solved as its own version or the nearest to
   it. Plans with cross sections and 2D areas, and finite-volume 1D plans, are solved as 7.0.2 only.
@@ -89,16 +100,16 @@ most PCs with HEC-RAS have it.
 
 ## Solvers
 
-| Solver | Runs | Needs |
-|---|---|---|
-| `mkl` | 1D, 2D and coupled plans | Intel oneMKL libraries |
-| `faer` | the same plans | nothing else |
-| `amg` | 2D diffusion wave | nothing else |
-| `gpu-amg` | 2D diffusion wave | NVIDIA GPU and the engine's CUDA plugin |
-| `gpu-amg-vram` | 2D diffusion wave, all on the GPU | the same, from a build with the resident solver |
+| Solver | Runs | Needs | In the engine's log and for agents |
+|---|---|---|---|
+| **Pure Rust** | 1D, 2D and coupled plans | nothing else | `faer` |
+| **Intel MKL** | the same plans | Intel oneMKL libraries | `mkl` |
+| **Multigrid** | 2D diffusion wave | nothing else | `amg` |
+| **GPU-assisted** | 2D diffusion wave | NVIDIA GPU and the engine's CUDA plugin | `gpu-amg` |
+| **Full GPU** | 2D diffusion wave, its time steps on the GPU | the same, from a build with the resident solver | `gpu-amg-vram` |
 
-`amg` and the GPU solvers are experimental in the engine. 1D finite-difference plans always use the
-engine's own solver, whichever is asked for, and `gpu-amg` solves small systems on the CPU.
+Multigrid and the GPU solvers are experimental in the engine. 1D finite-difference plans always use the
+engine's own solver, whichever is asked for, and GPU-assisted solves small systems on the CPU.
 The engine, oneMKL and the CUDA plugin are found on their own when they are beside this program.
 When one is missing or does not load, press the button at the top that names what runs the plans, left of
 **Agent access**. It opens **Engine files**, which sets where they are. The engine's release archives
@@ -146,7 +157,9 @@ nor Python, and takes only the plans it is qualified for. Other plans, and runni
 Windows, HEC-RAS and Python with [RAS Commander](https://github.com/gpt-cmdr/ras-commander)
 (`pip install "ras-commander[compute]"`; set `RAS_COMMANDER_PYTHON` when `python` is not the one that has it).
 HEC-RAS works on a temporary copy beside the project's folder, so that relative paths still hold; the
-copy leaves out earlier results and is removed at the end. What either makes is kept in
+copy leaves out earlier results and is removed at the end. After a question before a run,
+`fast-precompute` works on that copy too, and neither starts unless the project, plan, geometry and flow
+file in it are those you were asked about. What either makes is kept in
 `fast-unsteady-runs/hec-ras/`. Each time HEC-RAS computes a plan it gets a folder of its own there, with a
 `run.json` that says which version ran, how long it took and why it failed, if it did. **Runs** lists them
 beside the runs of the engine.

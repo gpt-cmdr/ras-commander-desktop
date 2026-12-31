@@ -294,6 +294,30 @@ pub(super) fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
+/// One of the choices in a list, which closes once it is made. By itself a list closes only for the
+/// mouse, and not for the keyboard or for what a screen reader does.
+pub(super) fn choice<'a>(ui: &mut Ui, on: bool, text: impl egui::IntoAtoms<'a>) -> Response {
+    let item = ui.selectable_label(on, text);
+    if item.clicked() {
+        ui.close();
+    }
+    item
+}
+
+/// The same for a choice that is a value.
+pub(super) fn choose<'a, T: PartialEq>(
+    ui: &mut Ui,
+    now: &mut T,
+    value: T,
+    text: impl egui::IntoAtoms<'a>,
+) -> Response {
+    let item = choice(ui, *now == value, text);
+    if item.clicked() {
+        *now = value;
+    }
+    item
+}
+
 /// A question over the window, which waits until it is answered.
 pub(super) fn question(ctx: &egui::Context, name: &str) -> egui::Modal {
     let ground = Frame::popup(&ctx.global_style()).inner_margin(WINDOW_MARGIN);
