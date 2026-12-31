@@ -27,8 +27,8 @@ pub(super) struct Make {
     pub all_the_same: bool,
 }
 
-const BROKEN: &str =
-    "The search for HEC-RAS and Python stopped unexpectedly. Reload searches again";
+/// The search that found nothing because it broke down.
+pub(super) const BROKEN: &str = "The search for HEC-RAS and Python stopped unexpectedly";
 
 impl Make {
     /// What HEC-RAS or the pre-compute program is doing, while one of them works.
@@ -85,7 +85,7 @@ impl App {
         let job = tools
             .get_or_insert_with(|| Job::start(ctx, move || Tools::find_with(chosen.as_deref())));
         job.poll_or(|| Tools {
-            broken: Some(BROKEN.into()),
+            broken: Some(format!("{BROKEN}. Reload searches again")),
             ..Tools::default()
         });
         job.ready()
@@ -197,7 +197,7 @@ impl App {
         });
     }
 
-    fn order(&mut self, plans: &[&PlanRow], task: Task, ctx: &egui::Context) {
+    pub(super) fn order(&mut self, plans: &[&PlanRow], task: Task, ctx: &egui::Context) {
         let Some(project) = &self.project else { return };
         let (path, runs_dir) = (project.path.clone(), project.runs_dir());
         let named: Vec<_> = plans
@@ -345,8 +345,11 @@ impl App {
         };
         ui.horizontal_wrapped(|ui| {
             ui.spinner();
+            // The rest, with what can be done about it, is below the list of plans.
+            let doing = self.make.doing.split_once(". ");
+            let doing = doing.map_or(self.make.doing.as_str(), |(first, _)| first);
             ui.label(if now {
-                self.make.doing.as_str()
+                doing
             } else {
                 "Waiting for another plan to be finished"
             });

@@ -220,10 +220,12 @@ fn a_copy_can_be_stopped_before_each_file() {
         times
     };
     let least = asked(1, 1);
-    // When its folder is listed, when it is read for names, and before and after its bytes are copied.
-    assert_eq!(asked(2, 1) - least, 4, "a plan");
-    // When it is named, when it is looked for, and before and after its bytes are copied.
-    assert_eq!(asked(1, 2) - least, 4, "a file outside");
+    // When its folder is listed, when it is read for names, before it is opened, and before and
+    // after its bytes are copied.
+    assert_eq!(asked(2, 1) - least, 5, "a plan");
+    // When it is named, when it is looked for, before it is opened, and before and after its bytes
+    // are copied.
+    assert_eq!(asked(1, 2) - least, 5, "a file outside");
 }
 
 #[test]

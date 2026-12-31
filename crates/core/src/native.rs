@@ -843,6 +843,9 @@ fn copy_project(
     let mut buffer = vec![0; 4 << 20];
     let mut told: Option<Instant> = None;
     for (path, new, about) in files {
+        if stopped() {
+            return Err(STOPPED.into());
+        }
         // Use the very text we checked, even if someone has since saved the plan again.
         let text = texts.remove(&path);
         let data = text.is_none()

@@ -911,6 +911,22 @@ fn closing_lets_go_of_agents_and_maps() {
     h.state_mut().map_wanted = Arc::new(());
     let map = Arc::downgrade(&h.state().map_wanted);
     assert!(h.state().agent.ask.is_some());
+    // The notice says what is still being stopped.
+    let plan = h.state().project.as_ref().unwrap().plans[3].clone();
+    for (task, what) in [
+        (native::Task::Prepare, "Preparing the plans"),
+        (native::Task::Compute, "HEC-RAS"),
+    ] {
+        let app = h.state_mut();
+        app.order(&[&plan], task, &ctx);
+        let work = Stopping::Work(app.make.work.take().unwrap());
+        let copy = ", and clearing away the copy of the project";
+        assert_eq!(work.what(), format!("{what}{copy}"));
+        let Stopping::Work(work) = work else {
+            unreachable!()
+        };
+        work.cancel();
+    }
     h.state_mut().stop_and_close(&ctx);
     assert!(h.state().agent.ask.is_none() && map.strong_count() == 0);
     drop(h);
