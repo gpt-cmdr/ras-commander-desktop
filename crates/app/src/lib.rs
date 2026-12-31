@@ -6,6 +6,7 @@ mod before;
 mod checks;
 mod early;
 mod layer_panel;
+mod layer_properties;
 mod legend;
 pub mod make;
 mod map;
@@ -389,6 +390,10 @@ pub struct App {
     notices: Vec<(Notice, String)>,
     /// The map still needs to explain a blank view after Dismiss.
     map_error: Option<String>,
+    /// The layer whose Properties window is open, if any.
+    properties: Option<layer_properties::Properties>,
+    /// The file window being opened for a layer, and how that went.
+    folder_job: Option<Job<Result<(), String>>>,
     confirm_close: bool,
     offer: Option<offer::Offer>,
     /// What was told to stop and has not ended yet.
@@ -490,6 +495,8 @@ impl App {
             engine_files_shown: false,
             notices,
             map_error: None,
+            properties: None,
+            folder_job: None,
             confirm_close: false,
             offer: None,
             stopping: Vec::new(),
@@ -559,6 +566,8 @@ impl App {
                 self.agent.ask = None;
                 self.before = None;
                 self.viewed = None;
+                self.properties = None;
+                self.folder_job = None;
                 self.forget_map_error();
                 self.notices
                     .retain(|(kind, _)| !matches!(kind, Notice::Opening | Notice::Rereading));
@@ -693,6 +702,14 @@ impl App {
         while let Some(e) = Writes::error(&mut self.saving) {
             self.report(Notice::General, e);
         }
+        if let Some(job) = &mut self.folder_job {
+            job.poll_doing("Opening the folder");
+        }
+        if let Some(Job::Ready(result)) = self.folder_job.take_if(|j| matches!(j, Job::Ready(_)))
+            && let Err(e) = result
+        {
+            self.report(Notice::General, e);
+        }
         self.poll_projection(ctx);
         self.poll_pick(ctx);
         if let Some((_, job)) = &mut self.opening {
@@ -738,6 +755,7 @@ impl App {
         if let Some((path, Job::Ready(result))) =
             self.map_job.take_if(|(_, j)| matches!(j, Job::Ready(_)))
         {
+            self.properties = None;
             let shown = result.and_then(|made| self.map.show(path.clone(), made));
             self.forget_map_error();
             if let Err(e) = &shown {
@@ -788,6 +806,7 @@ impl App {
         egui::Panel::top("top").show(ui, |ui| self.top(ui, &ctx));
         self.agent_window(&ctx);
         self.engine_window(&ctx);
+        self.properties_window(&ctx);
         egui::Panel::bottom("notice").show(ui, |ui| {
             ui.label(
                 "Experimental. The fast-unsteady engine is not HEC-RAS and its results are not \
@@ -956,21 +975,34 @@ impl App {
             }
             return;
         }
-        if (self.engine_files || self.agent.shown) && escape() {
+        if (self.properties.is_some() || self.engine_files || self.agent.shown) && escape() {
             // The map legend is another area at the same level as the windows.
+            let properties = egui::Id::unique("Properties");
             let agent = egui::Id::unique("Agent access");
             let engine = egui::Id::unique("Engine files");
             let top = ctx.memory(|m| {
                 m.layer_ids()
                     .map(|layer| layer.id)
                     .filter(|&id| {
-                        (self.agent.shown && id == agent) || (self.engine_files && id == engine)
+                        (self.properties.is_some() && id == properties)
+                            || (self.agent.shown && id == agent)
+                            || (self.engine_files && id == engine)
                     })
                     .last()
             });
             // Escape can arrive before egui records a newly opened window.
-            let top = top.unwrap_or(if self.agent.shown { agent } else { engine });
-            if top == agent {
+            let top = top.unwrap_or_else(|| {
+                if self.properties.is_some() {
+                    properties
+                } else if self.agent.shown {
+                    agent
+                } else {
+                    engine
+                }
+            });
+            if top == properties {
+                self.properties = None;
+            } else if top == agent {
                 self.agent.shown = false;
             } else {
                 self.engine_files = false;

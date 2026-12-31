@@ -994,7 +994,7 @@ fn ras_mapper_layers_turn_on_and_off() {
     let extent = h.state().map.extent();
     let rasters = |h: &Harness<'static, App>| -> Vec<usize> {
         let rows = h.state().map.rows.iter().enumerate();
-        let raster = |r: &tree::Row| matches!(r.what, Some(What::Terrain(_) | What::Classes(_)));
+        let raster = |r: &tree::Row| matches!(r.what, Some(What::Terrain(..) | What::Classes(_)));
         let rows = rows.filter(|(_, r)| raster(r) && !r.dead);
         rows.map(|(i, _)| i).collect()
     };
@@ -1071,7 +1071,7 @@ fn the_terrain_of_the_geometry_is_shown_first() {
             on,
             open: false,
             path,
-            what: What::Terrain(Vec::new()),
+            what: What::Terrain(Vec::new(), None),
         }
     };
     let first = |source: &str, second_on: bool| {
