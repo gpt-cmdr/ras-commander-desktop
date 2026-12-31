@@ -27,6 +27,7 @@ pub mod refusals;
 pub mod results;
 pub mod sources;
 pub mod stage;
+pub mod tables;
 pub mod turns;
 
 /// Does the work of a thread and tells what came of it, or nothing after a panic. Whoever is woken then
