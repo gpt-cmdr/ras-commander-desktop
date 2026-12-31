@@ -1182,12 +1182,17 @@ fn a_search_that_breaks_down_does_not_say_that_hec_ras_is_missing() {
     app.make.tools = Some(Job::Working(channel().1));
     let mut h = harness(app);
     h.run_steps(3);
-    h.get_by_label_contains("The search for HEC-RAS and Python stopped unexpectedly");
+    // The button for it is right there, and has another name than the one in the plans' panel.
+    h.get_by_label("The search for HEC-RAS and Python stopped unexpectedly.");
+    h.get_by_label("Look again");
     let ctx = h.ctx.clone();
     let app = h.state_mut();
     for task in [native::Task::Prepare, native::Task::Compute] {
         let why = app.tools(&ctx).unwrap().problem(task).unwrap();
-        assert!(why.contains("stopped unexpectedly"), "{why}");
+        assert!(
+            why.ends_with("stopped unexpectedly. Reload searches again"),
+            "{why}"
+        );
     }
     // Reload searches again.
     app.make.look_again_if_missing();
@@ -1210,7 +1215,8 @@ fn a_background_check_that_dies_is_a_failure_the_user_can_try_again() {
     app.poll(&ctx);
     let answer = app.about.as_ref().and_then(Job::ready);
     assert!(
-        matches!(answer, Some(Err(e)) if e.contains("stopped unexpectedly")),
+        // Without a full stop: the window puts one after every reason.
+        matches!(answer, Some(Err(e)) if e.ends_with("stopped unexpectedly")),
         "a dead check stays working for ever: {answer:?}"
     );
     // Trying again is possible: a new answer is taken as usual.
@@ -1244,7 +1250,7 @@ fn stopping_to_close_draws_stopping_and_then_closes_without_a_child() {
         window.commands.contains(&egui::ViewportCommand::Close)
     };
     assert!(!closed(&h), "it closed and left HEC-RAS behind");
-    let (start, mut said) = (Instant::now(), false);
+    let (start, mut frames, mut said) = (Instant::now(), 0, false);
     while !closed(&h) {
         assert!(start.elapsed() < Duration::from_secs(60), "it stays open");
         if !said && h.query_by_label("Stopping…").is_some() {
@@ -1252,8 +1258,13 @@ fn stopping_to_close_draws_stopping_and_then_closes_without_a_child() {
             picture(&mut h, "stopping");
         }
         h.step();
+        frames += 1;
     }
-    assert!(said, "nothing said what the window waits for");
+    // When all has ended by the next frame, there is nothing to say.
+    assert!(
+        said || frames == 1,
+        "nothing said what the window waits for"
+    );
     assert!(
         !copies(),
         "the temporary copy of the project is still there"
@@ -1747,6 +1758,12 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     h.run_steps(3);
     h.get_by_label_contains("While HEC-RAS made the plan's files, it showed this");
     h.get_by_label_contains("RAS: Warning in p04");
+    let below = |h: &Harness<'static, App>, button: &str, text: &str| {
+        let button = h.get_by_label(button).rect();
+        let text = h.get_by_label_contains(text).rect();
+        assert!(text.top() >= button.bottom(), "{text} at {button}");
+    };
+    below(&h, "Run plan", "While HEC-RAS made the plan's files");
     press(&mut h, "Run plan");
     wait(&mut h, "run", |a| !a.busy());
     assert_eq!(h.state().runs[0].status, Status::Written);
@@ -1766,6 +1783,8 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     h.run_steps(5);
     h.get_by_label_contains("HEC-RAS also wrote M.p04.02JAN2000 0000.rst and Out.dss.");
     h.get_by_label_contains("RAS: Warning in p04");
+    below(&h, "Run plan", "HEC-RAS also wrote M.p04");
+    below(&h, "Run plan", "While HEC-RAS computed the plan");
     assert!(!dir.with_file_name("Out.dss").exists());
     picture(&mut h, "made");
 
@@ -1817,7 +1836,19 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     });
     h.run_steps(3);
     let quiet = "preparing p06, but nothing has moved since 14:32";
-    assert!(h.query_all_by_label_contains(quiet).next().is_some());
+    assert_eq!(h.query_all_by_label_contains(quiet).count(), 2);
+    let whole = h.query_all_by_label_contains("If you stop it, your project stays as it is.");
+    assert_eq!(whole.count(), 1, "said once in full");
+    // A message can have several sentences, and all of them are HEC-RAS's.
+    let asks =
+        "it shows a message that this program can't answer: RAS: M.p06 was changed. Save it?";
+    let make = &mut h.state_mut().make;
+    make.doing = format!("HEC-RAS 6.6 is preparing p06, but {asks}");
+    make.help = "Answer it in its window, or stop it.";
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label_contains(asks).count(), 2);
+    let help = format!("{asks} Answer it in its window, or stop it.");
+    assert_eq!(h.query_all_by_label_contains(&help).count(), 1);
     picture(&mut h, "in HEC-RAS");
     h.get_all_by_label("Stop preparing").next().unwrap().click();
     wait(&mut h, "stop", |a| !a.make.working());
