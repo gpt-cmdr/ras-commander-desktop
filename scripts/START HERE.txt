@@ -1,0 +1,33 @@
+RAS Commander Desktop, by CLB Engineering
+
+Experimental. Not for regulatory work.
+Check results against HEC-RAS before relying on them.
+
+START
+
+1. Right-click the zip and choose Extract All. Keep the files together.
+2. Open the folder RAS Commander Desktop and double-click
+   ras-commander-desktop.exe. Windows may say that it doesn't know the
+   program, because it isn't signed. Only if you trust where you got it
+   from, choose More info and then Run anyway.
+3. Work in a copy of your project. Open the copy's .prj file.
+
+WHAT ELSE IT NEEDS
+
+- Nothing, to look at a project and its results, and to run a plan that
+  HEC-RAS 6.6 or 7.0.2 has computed.
+- HEC-RAS 6.6 or 7.0.2, and Python with RAS Commander
+  (pip install "ras-commander[compute]"), to run plans in HEC-RAS and to
+  prepare most plans. Leave room beside the project for a temporary copy.
+- The included fast-precompute can prepare a few plans without HEC-RAS
+  or Python. It works only on some computers.
+
+WHERE THE RUNS ARE
+
+In the folder fast-unsteady-runs inside the project. The files of HEC-RAS
+are not changed.
+
+SOMETHING WRONG?
+
+https://github.com/gpt-cmdr/ras-commander-desktop/issues
+Leave out private names, paths and project files.
