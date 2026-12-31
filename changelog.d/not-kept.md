@@ -1,1 +1,1 @@
-When something keeps the finished results of HEC-RAS from being kept, **Runs** has the button **Leave them there** beside the run. The run then says **Not kept**. Nothing can be started any more while the project is being read again.
+When another program holds the finished results of HEC-RAS, **Leave them there** stands beside the run under **Runs** and ends the waiting. The run then says **Not kept**. While the project is being read again, nothing can be started.
