@@ -257,7 +257,7 @@ fn a_run_can_follow_hec_ras_where_steps_do_not_converge() {
         press(h, "Run plan");
         wait(h, "start", |a| a.before.is_none());
         wait(h, "run", |a| !a.busy());
-        h.state_mut().error = None;
+        h.state_mut().notices.clear();
         h.state_mut().below = Some(Tab::Runs);
         h.run_steps(3);
         h.state().runs[0].clone()

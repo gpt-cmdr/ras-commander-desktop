@@ -1,0 +1,153 @@
+{
+  "schema": 1,
+  "pull_request": 43,
+  "reviewed_commit": "c33e1731c2e3115666b617ce10656d13ee66616f",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra, finished by claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "program",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the 100 tests of core in builds of its own, the 150 window tests on GitHub, in the last round",
+        "about 25 tests of its own over three rounds, which click in the real windows and press the real keys; all pass at the end",
+        "the safeguards taken back in each round; in the last one each of the six is noticed by a test",
+        "the pictures of the long wait line, of several waits at once and of both windows in front"
+      ],
+      "tried_to_break": [
+        "Escape with an agent's question that opens while a field, or a number in the range of the colours, has the keyboard",
+        "a field that goes away, by itself or while another one gets the keyboard, and Escape in the very next picture",
+        "two Escapes in one picture, and Escape together with a click",
+        "either window in front of the other under the map's legend",
+        "a window closed by its cross while a field in it has the keyboard",
+        "Tab forwards and backwards, then Escape",
+        "pictures that egui draws in two passes",
+        "a project with a name of 156 characters in a window of 900 by 560",
+        "a writer of the settings that breaks down in an idle window"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "One Escape left a text field and declined an agent's run as well.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "One Escape closed an open list and the question about a dropped folder behind it.",
+      "at": "crates/app/src/offer.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "With the map's legend on top, Escape closed the window at the back.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Hovering a shortened wait line did not show the path and the other waits.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "No test noticed when the order of the windows or an open list was ignored.",
+      "at": "crates/app/src/waits_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A question that is hidden behind another one kept the keys.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "\"Could not be read again\" stayed after Reload had read the project again.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A writer that broke down did not wake an idle window.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Cancel had no hint that Escape does the same.",
+      "at": "crates/app/src/offer.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "The text claimed tests that were not there.",
+      "at": "text of the pull request",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Escape still closed the wrong window: Engine files had another name inside than the repair looked for, and the test lifted a window that does not exist.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A field that had gone away with the keyboard swallowed the next Escape.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "One Escape left a number in the range of the colours and closed the range.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Three small repairs had no test, and a dropped folder's question did not count the closing notice as being in front.",
+      "at": "crates/app/src/waits_tests.rs",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/43.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/before.rs",
+    "crates/app/src/early_tests.rs",
+    "crates/app/src/layer_panel.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/map.rs",
+    "crates/app/src/map_tests.rs",
+    "crates/app/src/offer.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/app/src/tests.rs",
+    "crates/app/src/waits_tests.rs"
+  ],
+  "not_checked": "A real desktop with its input methods, switching between programs and a graphics card; the five window tests that need real projects; HEC-RAS itself. No test of its own: that an idle window is not drawn again, and that the list of agent calls is written to the end when the program closes."
+}
