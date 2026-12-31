@@ -406,6 +406,7 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
         Order {
             project: folder.join("M.prj"),
             runs_dir: req.runs_dir.clone(),
+            notes: beside.join("notes"),
             plans: vec![plan.clone()],
             task: Task::Prepare,
             // HEC-RAS is not tried after a stop. That would be another error.
@@ -556,6 +557,7 @@ fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
         Order {
             project: folder.join("M.prj"),
             runs_dir: runs_dir.clone(),
+            notes: beside.join("notes"),
             plans: plans.to_vec(),
             task: Task::Compute,
             hec_ras: Ok(HecRas {
@@ -681,6 +683,7 @@ fn computed(name: &str, plans: &[&str], stop: bool) -> Computed {
     let order = Order {
         project: project.clone(),
         runs_dir: folder.join("fast-unsteady-runs"),
+        notes: folder.with_file_name("notes"),
         plans,
         task: Task::Compute,
         hec_ras: Ok(HecRas {

@@ -1,6 +1,8 @@
 use super::*;
+use crate::engine::Status;
 use std::collections::BTreeMap;
 use std::fs;
+use std::sync::atomic::AtomicBool;
 
 fn copy(from: &Path, to: &Path, plans: &[&str]) -> Result<(), String> {
     fs::create_dir(to).unwrap();
@@ -11,6 +13,7 @@ fn copy(from: &Path, to: &Path, plans: &[&str]) -> Result<(), String> {
         task: Task::Compute,
         hec_ras: Err(String::new()),
         precompute: None,
+        notes: PathBuf::new(),
     };
     copy_project(&order, from, to, &|| false, &|_| {}).map(drop)
 }
@@ -201,6 +204,7 @@ fn a_copy_can_be_stopped_before_each_file() {
             task: Task::Compute,
             hec_ras: Err(String::new()),
             precompute: None,
+            notes: PathBuf::new(),
         };
         let try_it = |stop_at: usize| {
             let to = of(&format!("copy-{stop_at}"));
@@ -627,6 +631,7 @@ fn the_copy_can_be_stopped_and_is_never_half_of_a_changed_file() {
             task: Task::Compute,
             hec_ras: Err(String::new()),
             precompute: None,
+            notes: PathBuf::new(),
         };
         copy_project(&order, &from, &to, &stop, &|_| meanwhile()).map(drop)
     };
@@ -746,6 +751,7 @@ fn started(name: &str, dss: &str) -> (Model, Order, Extras) {
         task: Task::Compute,
         hec_ras: Err(String::new()),
         precompute: None,
+        notes: PathBuf::new(),
     };
     fs::create_dir_all(made_dir(&order.runs_dir)).unwrap();
     let written = copy_project(&order, &from, &to, &|| false, &|_| {}).unwrap();
@@ -759,6 +765,13 @@ fn kept(order: &Order) -> Vec<String> {
     assert_eq!(results.len(), 1, "the results are there");
     let files = contents(results[0].parent().unwrap()).into_keys();
     files.map(|f| f.display().to_string()).collect()
+}
+
+/// Keeps what its copy has, in one folder also the second time.
+fn keep_all(copy: &Path, order: &Order, extras: &mut Extras) -> Result<Option<String>, String> {
+    let to = made_dir(&order.runs_dir).join("M.p02-1");
+    let extras = Some((extras, true));
+    keep(copy, &order.plans[0], &to, order.task, extras)
 }
 
 /// A run can take a day. A DSS file that another program holds must not cost its results.
@@ -775,7 +788,7 @@ fn a_file_in_use_does_not_cost_the_results() {
         fs::write(&out, "output").unwrap();
         let mut held = fs::OpenOptions::new();
         let _held = held.read(true).share_mode(others_may).open(&out).unwrap();
-        keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
+        keep_all(&copy, &order, &mut extras).unwrap();
         let kept = kept(&order);
         assert!(
             kept.contains(&"M.p02.02JAN2000 0000.rst".to_owned()),
@@ -799,15 +812,19 @@ fn results_that_cannot_be_kept_are_no_good_run() {
     let (model, order, mut extras) = started("ras-gui-not-moved", "dss");
     let copy = model.dir.0.join("copy");
     computed(&copy);
-    extras.run = Some(Going::new(&order.plans[0], "6.6", 0));
+    let to = made_dir(&order.runs_dir).join("M.p02-1");
+    fs::create_dir(&to).unwrap();
+    let run = NativeRun::starting(&order.plans[0], "6.6", Task::Compute, "", "");
+    attempt::save(&to, &run).unwrap();
     let mut held = fs::OpenOptions::new();
     let held = held.read(true).share_mode(0).open(copy.join("M.x04"));
-    let kept = keep(&copy, &order.plans[0], &order, Some((&mut extras, true)));
+    let kept = keep_all(&copy, &order, &mut extras);
     assert!(kept.unwrap_err().contains("could not keep the files"));
-    assert_eq!(runs(&order.runs_dir, &order.project), []);
+    let listed = runs(&order.runs_dir, &order.project);
+    assert!(listed[0].status() != Status::Written && listed[0].why().is_some());
     drop(held.unwrap());
     computed(&copy);
-    keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
+    keep_all(&copy, &order, &mut extras).unwrap();
     let listed = runs(&order.runs_dir, &order.project);
     let [run] = &listed[..] else {
         panic!("{listed:?}")
@@ -849,7 +866,7 @@ fn a_plan_that_was_changed_or_deleted_meanwhile_does_not_cost_its_results() {
             Some(text) => fs::write(&order.plans[0], text).unwrap(),
             None => fs::remove_file(&order.plans[0]).unwrap(),
         }
-        keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
+        keep_all(&copy, &order, &mut extras).unwrap();
         let kept = kept(&order);
         for file in ["M.p02.hdf", "M.x04", "M.b02"] {
             assert!(kept.contains(&file.to_owned()), "{now:?}: {kept:?}");
@@ -881,7 +898,7 @@ fn what_hec_ras_wrote_is_told_from_what_it_only_opened() {
         let own = fs::File::options().write(true).open(copy.join("M.dss"));
         own.unwrap().set_modified(SystemTime::now()).unwrap();
         fs::write(copy.join(wrote), "output").unwrap();
-        keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
+        keep_all(&copy, &order, &mut extras).unwrap();
         let mut dss = kept(&order);
         dss.retain(|f| f.ends_with(".dss") || f.starts_with("2-"));
         assert_eq!(dss, [name]);

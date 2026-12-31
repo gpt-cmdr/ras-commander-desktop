@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -65,6 +66,7 @@ def script(processes):
     module.text = lambda window: "HEC-RAS Computations"
     module.owner = lambda window: {w: pid for w, _, pid in module.shown}.get(window)
     module.told = []
+    module.now = lambda: 7
     module.really_say = module.say
     module.say = lambda **what: module.told.append(what)
     return module
@@ -455,10 +457,11 @@ class Working(unittest.TestCase):
             slow.append("ended")
 
         native.end_at_solver = end_at_solver
-        with mock.patch.dict(sys.modules, {"ras_commander": ras}), mock.patch("sys.stdin"):
-            native.work(str(project), "Ras.exe", task, ["02"])
+        with mock.patch.dict(sys.modules, {"ras_commander": ras}):
+            native.work(str(project), "Ras.exe", task, ["02"], self.fail)
         self.assertEqual(slow, ["ended"] if task == "prepare" else [])
-        self.assertEqual(native.told[0], {"started": "02"})
+        self.assertEqual(native.told[0], {"started": "02", "at": 7})
+        self.assertEqual(native.told[1]["at"], 7)
         return native.told[1]
 
     def test_hec_ras_that_ends_by_itself_says_what_is_wrong_too(self):
@@ -491,6 +494,56 @@ class Working(unittest.TestCase):
             return True
 
         self.assertIsNone(self.ended("compute", computes)["error"])
+
+    def test_the_next_plan_waits_until_the_results_are_taken(self):
+        ras = types.ModuleType("ras_commander")
+        ras.RasPrj = object
+        ras.init_ras_project = lambda *_, **__: None
+        ras.RasPreprocess = None
+        native = script([])
+        ras.RasCmdr = types.SimpleNamespace(
+            compute_plan=lambda plan, **_: native.told.append(plan) or True
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            native.__file__ = str(Path(folder) / "run.py")
+            sleeps = []
+
+            def sleep(_):
+                sleeps.append(list(native.told))
+                if len(sleeps) == 3:
+                    (Path(folder) / "02.taken").touch()
+
+            native.time = types.SimpleNamespace(sleep=sleep, strftime=time.strftime)
+            with mock.patch.dict(sys.modules, {"ras_commander": ras}):
+                native.work(
+                    str(Path(folder) / "M.prj"), "", "compute", ["02", "03"], native.wait_until_taken
+                )
+        # Nobody has to be there after the last one.
+        self.assertEqual(len(sleeps), 3)
+        self.assertEqual([t for t in sleeps[-1] if t in ("02", "03")], ["02"])
+        self.assertEqual([t for t in native.told if t in ("02", "03")], ["02", "03"])
+
+
+@unittest.skipUnless(sys.platform == "win32", "HEC-RAS runs on Windows")
+class Together(unittest.TestCase):
+    def test_what_the_script_started_ends_with_it(self):
+        # As RAS Commander starts HEC-RAS: through a shell.
+        starts = """
+import runpy, subprocess, sys, time, types
+sys.modules["psutil"] = types.ModuleType("psutil")
+runpy.run_path(sys.argv[1])["hold_together"]()
+wait = f'"{sys.executable}" -c "print(1, flush=True); import time; time.sleep(60)"'
+subprocess.Popen(wait, shell=True)
+time.sleep(60)
+"""
+        command = [sys.executable, "-B", "-c", starts, str(SCRIPT)]
+        with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+            self.assertEqual(process.stdout.readline().strip(), b"1")
+            began = time.monotonic()
+            process.kill()
+            # The end comes when nobody has it open any more.
+            self.assertEqual(process.stdout.read(), b"")
+            self.assertLess(time.monotonic() - began, 20)
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ another one.
    ended. After an unexpected close, `unknown` means the outcome could not be established. Tell the
    person what the message says. There are no results to map or compare while it is unknown.
    A run in another window updates automatically. Only the person can choose **It isn't running
-   any more** under **Runs** after checking that the solver has stopped. Ask for status again
+   any more** under **Runs** after checking that the solver or HEC-RAS has stopped. Ask for status again
    afterwards because complete results may have been recovered.
 4. `run_status` of a finished run gives the results HDF path. Read numbers from that file with code
    (RAS Commander, h5py), not from the map picture.
@@ -36,7 +36,9 @@ another one.
    geometries are not in the picture, also when the person has them on the map (`left_out`). Say so if
    you describe the picture to the person.
 
-What HEC-RAS itself computed here is under `hec_ras_runs`, with the HEC-RAS version. `runs` and
+What HEC-RAS itself did here is under `hec_ras_runs`, with the HEC-RAS version and a `status` as in `runs`.
+`task` is `compute` or `prepare`. A plan that was prepared is not listed, only one that could not be. What
+HEC-RAS is doing now is in `hec_ras_now`, also after an unexpected close. `runs` and
 `hec_ras_runs` list up to 20 each, with any reconnected solver runs first. `run_status` and `view_map` take these names too;
 `run_status` says why one failed. You cannot start HEC-RAS; the person can, in the window. A plan that
 HEC-RAS computes again keeps its earlier results, so check the time of the results you compare with.

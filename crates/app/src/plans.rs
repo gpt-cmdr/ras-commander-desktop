@@ -9,7 +9,7 @@ use ras_gui_core::commands::MAX_THREADS;
 use ras_gui_core::engine::{
     self, Assessment, Progress, Record, Request, Running, Solver, Status, Version,
 };
-use ras_gui_core::native::Task;
+use ras_gui_core::native::{NativeRun, Task};
 use ras_gui_core::project::{Age, PlanRow};
 use ras_gui_core::refusals;
 use ras_gui_core::results::{self, Difference};
@@ -27,6 +27,9 @@ pub(super) const FOLLOW: &str = "Follow HEC-RAS exactly";
 pub(super) const FOLLOW_HINT: &str = "When a time step of a 2D area does not converge, HEC-RAS keeps it and \
      goes on. The engine takes it again in smaller pieces, so its results differ from HEC-RAS there. Turn \
      this on to compare the two. It changes nothing for a plan whose steps all converge.";
+
+const SETTLE_HINT: &str =
+    "\nUnder Runs, choose “It isn't running any more” only if you know it has stopped.";
 
 /// The height of a plan in the list, in points.
 const ROW: f32 = 27.0;
@@ -359,6 +362,11 @@ impl App {
         if let Some(why) = self.make.failed.get(&p.number) {
             return state("Failed", bad(ui), why.clone());
         }
+        let hint = |other: bool| if other { "" } else { SETTLE_HINT };
+        if let Some(r) = self.unresolved_in_hec_ras(&p.number) {
+            let text = r.why().unwrap_or_default().to_owned() + hint(r.other_window);
+            return state("Unknown", warn(ui), text);
+        }
         let latest = self.latest(&p.number);
         // Why an earlier input was refused or failed does not hold for the present one.
         if let Some(r) = latest.filter(|r| {
@@ -382,10 +390,7 @@ impl App {
             };
             return match r.status {
                 Status::Unknown | Status::Starting | Status::Running => {
-                    let mut text = message();
-                    if r.unresolved() && !r.other_window {
-                        text.push_str("\nUnder Runs, choose “It isn't running any more” only if you know it has stopped.");
-                    }
+                    let text = message() + hint(!r.unresolved() || r.other_window);
                     state("Unknown", warn(ui), text)
                 }
                 Status::Refused => state("Can't run", warn(ui), message()),
@@ -1048,6 +1053,12 @@ impl App {
         })
     }
 
+    /// A run of a plan in HEC-RAS that nobody in this window can say the end of.
+    fn unresolved_in_hec_ras(&self, plan: &str) -> Option<&NativeRun> {
+        let mut runs = self.project.iter().flat_map(|p| &p.hec_ras_runs);
+        runs.find(|r| r.plan == plan && r.unresolved())
+    }
+
     /// Why nothing can be started for these plans now, neither the engine nor HEC-RAS. A plan is
     /// worked on in one place at a time: the engine would read what HEC-RAS is about to replace.
     pub(super) fn not_now(&self, plans: &[&PlanRow]) -> Option<String> {
@@ -1059,8 +1070,10 @@ impl App {
         }
         plans.iter().find_map(|p| {
             let n = &p.number;
-            if let Some(run) = self.runs.iter().find(|r| r.plan == *n && r.unresolved()) {
-                if run.other_window {
+            let run = self.runs.iter().find(|r| r.plan == *n && r.unresolved());
+            let hec_ras = self.unresolved_in_hec_ras(n).map(|r| r.other_window);
+            if let Some(other_window) = run.map(|r| r.other_window).or(hec_ras) {
+                if other_window {
                     return Some(format!(
                         "{n} is open in another window and will appear here when it closes."
                     ));

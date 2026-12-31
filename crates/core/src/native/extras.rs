@@ -1,11 +1,12 @@
 //! DSS and restart files that HEC-RAS writes into its copy of the project, beside the results.
 
 use super::outside::one_case;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Result;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, UNIX_EPOCH};
 
 /// Lies beside results when something HEC-RAS wrote with them could not be kept, and says what.
 const NOT_KEPT: &str = "not kept.txt";
@@ -16,17 +17,19 @@ const MESSAGES: &str = "messages of HEC-RAS.txt";
 /// Lies beside results and says which run they are of ([`super::runs`]).
 pub(super) const RUN: &str = "run.json";
 
-type State = (u64, Option<SystemTime>);
+/// The size and the time.
+type State = (u64, Option<Duration>);
 
+/// Noted with the job, so that a later window can go on with it.
+#[derive(Default, Serialize, Deserialize)]
 pub(super) struct Extras {
     pub copy: PathBuf,
     /// The files the plans say they write: where in the copy, and the names they have in the project.
     written: HashMap<PathBuf, String>,
     known: HashMap<PathBuf, State>,
     /// What HEC-RAS showed while it worked on the plan that just ended.
+    #[serde(skip)]
     pub messages: Vec<String>,
-    /// The run of that plan, when it is computed.
-    pub run: Option<super::Going>,
 }
 
 fn is(path: &Path, extension: &str) -> bool {
@@ -79,7 +82,6 @@ impl Extras {
             written: written.map(|(p, name)| (one_case(&p), name)).collect(),
             known: HashMap::new(),
             messages: Vec::new(),
-            run: None,
         };
         extras.known = extras.now();
         extras
@@ -92,7 +94,9 @@ impl Extras {
             .chain(self.written.keys().cloned())
             .filter_map(|p| {
                 let about = fs::metadata(&p).ok().filter(|a| a.is_file())?;
-                Some((p, (about.len(), about.modified().ok())))
+                let time = about.modified().ok();
+                let time = time.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+                Some((p, (about.len(), time)))
             })
             .collect()
     }
@@ -104,7 +108,7 @@ impl Extras {
 
     /// Keeps what HEC-RAS wrote since the plan before this one. A plan to come may read it, so only
     /// the last one takes it out of the copy. What can't be kept is written down beside the rest:
-    /// the results count without it.
+    /// the results count without it. A window that was ended meanwhile may have kept some of it.
     pub fn keep(&mut self, to: &Path, last: bool) -> Result<()> {
         let now = self.now();
         let mut new: Vec<&PathBuf> = now
@@ -120,6 +124,7 @@ impl Extras {
             .collect();
         new.sort();
         let mut lost = String::new();
+        let mut used = Vec::new();
         for path in new {
             // As written on disk, not in one case.
             let real = path
@@ -132,9 +137,15 @@ impl Extras {
             // These are written last.
             let taken = |p: &Path| {
                 let same = |own: &str| name(p).eq_ignore_ascii_case(own);
-                p.exists() || same(NOT_KEPT) || same(MESSAGES) || same(RUN)
+                let other = if last {
+                    p.exists()
+                } else {
+                    used.contains(&one_case(p))
+                };
+                other || same(NOT_KEPT) || same(MESSAGES) || same(RUN)
             };
             let new = names.find(|p| !taken(p)).unwrap_or_default();
+            used.push(one_case(&new));
             if let Err(e) = take(path, &new, !last) {
                 lost.push_str(&format!("{wanted} ({e})\n"));
             }

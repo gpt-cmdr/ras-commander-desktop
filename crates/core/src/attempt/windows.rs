@@ -1,7 +1,12 @@
-use super::*;
+use super::{Control, EndState, Identity};
+use crate::engine::Engine;
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 use winsafe::{HPROCESS, co};
 
-pub(super) fn host() -> Option<String> {
+pub(crate) fn host() -> Option<String> {
     winsafe::GetComputerName().ok()
 }
 
@@ -21,34 +26,37 @@ fn identity(p: &HPROCESS, pid: u32) -> Result<Identity, co::ERROR> {
     })
 }
 
-pub(in crate::engine) fn identify(pid: u32) -> Option<Identity> {
+pub(crate) fn identify(pid: u32) -> Option<Identity> {
     let p = open(pid).ok()?;
     identity(&p, pid).ok()
 }
 
 #[derive(Deserialize)]
-pub(super) struct Candidate {
+pub(crate) struct Candidate {
     pid: u32,
     created: u64,
     line: String,
 }
 
-// Only the gap between spawn and saving the process number needs a search.
-// No project text is passed to the shell. CIM reports creation to the microsecond.
-pub(super) fn scan() -> Option<Vec<Candidate>> {
+/// The programs with this in their command line. Only the gap between the start of a program and
+/// saving its number needs this.
+// The text goes into a script, so it is never one of a project. CIM reports creation to the
+// microsecond.
+pub(crate) fn scan(text: &str) -> Option<Vec<Candidate>> {
     let shell = PathBuf::from(std::env::var_os("SystemRoot")?)
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let script = r#"
  $ErrorActionPreference='Stop'
  [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
- $items=@(Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%results.partial%'" | ForEach-Object {
+ $items=@(Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%TEXT%'" | ForEach-Object {
    if ($_.CreationDate) {
      @{pid=$_.ProcessId; created=$_.CreationDate.ToFileTimeUtc(); line=$_.CommandLine}
    }
  })
  ConvertTo-Json -InputObject $items -Compress
- "#;
-    let args = ["-NoProfile", "-NonInteractive", "-Command", script].map(String::from);
+ "#
+    .replace("TEXT", text);
+    let args = ["-NoProfile", "-NonInteractive", "-Command", &script].map(String::from);
     let (Some(0), rows, _) = Engine::new(shell)
         .ask(&args, Duration::from_secs(20), &|| true)
         .ok()?
@@ -58,35 +66,40 @@ pub(super) fn scan() -> Option<Vec<Candidate>> {
     serde_json::from_value(rows).ok()
 }
 
-pub(super) fn find(list: &[Candidate], note: &Note) -> Result<Option<Identity>, ()> {
-    let path = note.partial.to_str().ok_or(())?;
-    let flags = [format!(" --out \"{path}\" "), format!(" --out {path} ")];
-    for c in list {
-        if flags.iter().any(|s| c.line.contains(s)) {
-            let p = match open(c.pid) {
-                Ok(p) => p,
-                Err(co::ERROR::INVALID_PARAMETER | co::ERROR::ACCESS_DENIED) => continue,
-                Err(_) => return Err(()),
-            };
-            let id = match identity(&p, c.pid) {
-                Ok(id) => id,
-                Err(co::ERROR::INVALID_PARAMETER | co::ERROR::ACCESS_DENIED) => continue,
-                Err(_) if matches!(p.WaitForSingleObject(Some(0)), Ok(co::WAIT::OBJECT_0)) => {
-                    continue;
-                }
-                Err(_) => return Err(()),
-            };
-            if id.created / 10 == c.created / 10
-                && id.program.canonicalize().ok().as_ref() == Some(&note.program)
-            {
-                return Ok(Some(id));
+/// The first of them that has one of `marks` in its command line, and is `program` if that is known.
+pub(crate) fn find(
+    list: &[Candidate],
+    marks: &[String],
+    program: Option<&Path>,
+) -> Result<Option<Identity>, ()> {
+    let mut found: Option<Identity> = None;
+    let marked = |c: &&Candidate| marks.iter().any(|m| c.line.contains(m));
+    for c in list.iter().filter(marked) {
+        let p = match open(c.pid) {
+            Ok(p) => p,
+            Err(co::ERROR::INVALID_PARAMETER | co::ERROR::ACCESS_DENIED) => continue,
+            Err(_) => return Err(()),
+        };
+        let id = match identity(&p, c.pid) {
+            Ok(id) => id,
+            Err(co::ERROR::INVALID_PARAMETER | co::ERROR::ACCESS_DENIED) => continue,
+            Err(_) if matches!(p.WaitForSingleObject(Some(0)), Ok(co::WAIT::OBJECT_0)) => {
+                continue;
             }
+            Err(_) => return Err(()),
+        };
+        let same = |program| id.program.canonicalize().ok().as_deref() == Some(program);
+        if id.created / 10 == c.created / 10
+            && program.is_none_or(same)
+            && found.as_ref().is_none_or(|f| id.created < f.created)
+        {
+            found = Some(id);
         }
     }
-    Ok(None)
+    Ok(found)
 }
 
-pub(super) fn watch(id: &Identity, cancel: Option<&Control>) -> Result<EndState, ()> {
+pub(crate) fn watch(id: &Identity, cancel: Option<&Control>) -> Result<EndState, ()> {
     watch_with(id, cancel, request_stop)
 }
 
@@ -175,20 +188,20 @@ fn stop(p: &HPROCESS) -> Result<bool, ()> {
         Err(_) => Err(()),
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::crash_tests;
+    use std::process::Command;
 
     #[test]
     fn denied_stop_keeps_watching() {
-        let req = crash_tests::interrupted("working-denied");
-        let dir = crash_tests::folder(&req);
-        let record = reopen(&req.runs_dir, &req.notes).pop().unwrap();
-        let id = identify(record.extra["pid"].as_u64().unwrap() as u32).unwrap();
+        let (id, go) = crash_tests::without_window("working-denied");
         let control = Control::default();
         control.stop.store(true, Ordering::Relaxed);
         let result = watch_with(&id, Some(&control), |_| {
-            fs::write(dir.join("go"), "").unwrap();
+            std::fs::write(&go, "").unwrap();
             Err(())
         });
         assert!(control.denied.load(Ordering::Relaxed));
@@ -220,22 +233,14 @@ mod tests {
         let pid = child.id();
         child.wait().unwrap();
         drop(child);
-        let note = Note {
-            folder: Default::default(),
-            project: Default::default(),
-            program: Default::default(),
-            partial: "results.partial".into(),
-            computer: String::new(),
-            plan: String::new(),
-            input: Default::default(),
-            arguments: vec![],
-            identity: None,
-        };
         let c = Candidate {
             pid,
             created: 0,
             line: "solve --out results.partial --threads 1".into(),
         };
-        assert!(matches!(find(&[c], &note), Ok(None)));
+        assert!(matches!(
+            find(&[c], &["results.partial".into()], None),
+            Ok(None)
+        ));
     }
 }

@@ -696,7 +696,7 @@ fn changing_projects_removes_only_the_old_projects_messages() {
     fail(&mut h, "No projection.");
     let (file, _) = small_project("new-project");
     let project = Project::open(&file).unwrap();
-    h.state_mut().opening = Some((file.clone(), Job::Ready(Ok((project, Vec::new())))));
+    h.state_mut().opening = Some((file.clone(), Job::Ready(Ok((project, Vec::new(), None)))));
     h.run_steps(3);
     assert!(h.query_by_label("No projection.").is_none());
     h.get_by_label("No projects found.");
@@ -716,7 +716,7 @@ fn a_project_that_opens_takes_away_that_another_one_could_not() {
         h.run_steps(3);
         h.get_by_label(text);
         let project = Project::open(&file).unwrap();
-        h.state_mut().opening = Some((file.clone(), Job::Ready(Ok((project, Vec::new())))));
+        h.state_mut().opening = Some((file.clone(), Job::Ready(Ok((project, Vec::new(), None)))));
         h.run_steps(3);
         assert!(h.query_by_label(text).is_none());
     }

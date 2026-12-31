@@ -1,7 +1,7 @@
 //! The runs, their results and how those compare.
 
 use super::*;
-use ras_gui_core::native::NativeRun;
+use ras_gui_core::native::{NativeRun, Task};
 use ras_gui_core::project::Age;
 use ras_gui_core::refusals;
 
@@ -182,7 +182,8 @@ impl App {
         }
         let mut view = None;
         let mut show = None;
-        let mut settle = None;
+        let (mut settle, mut settle_hec_ras) = (None, None);
+        let free = self.settling.is_none() && self.make.settling.is_none();
         egui::ScrollArea::vertical().show(ui, |ui| {
             for a in &self.running {
                 ui.horizontal(|ui| {
@@ -212,7 +213,7 @@ impl App {
             }
             for r in &self.runs {
                 while let Some(h) = hec_ras.next_if(|h| h.started_ms / 1000 >= r.started_unix) {
-                    self.hec_ras_run(ui, h, &mut view, &mut show);
+                    self.hec_ras_run(ui, h, &mut view, &mut show, &mut settle_hec_ras);
                 }
                 ui.group(|ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -266,17 +267,8 @@ impl App {
                     if let Some(why) = &r.unsaved {
                         ui.colored_label(warn(ui), why);
                     }
-                    if r.unresolved() && !r.other_window {
-                        let button = egui::Button::new("It isn't running any more");
-                        let hint = "Confirm only if you know the solver has stopped. The outcome \
-                                    stays unknown, and you can run this plan again.";
-                        if ui
-                            .add_enabled(self.settling.is_none(), button)
-                            .on_hover_text(hint)
-                            .clicked()
-                        {
-                            settle = Some(r.clone());
-                        }
+                    if r.unresolved() && !r.other_window && settle_button(ui, free, "the solver") {
+                        settle = Some(r.clone());
                     }
                     let refused = r.refusals();
                     if !refused.is_empty() {
@@ -288,12 +280,16 @@ impl App {
                 });
             }
             for h in hec_ras {
-                self.hec_ras_run(ui, h, &mut view, &mut show);
+                self.hec_ras_run(ui, h, &mut view, &mut show, &mut settle_hec_ras);
             }
         });
         if let Some(record) = settle {
             let notes = self.settings.attempts();
             self.settling = Some(Job::start(ctx, move || vec![record.settle(&notes)]));
+        }
+        if let Some(run) = settle_hec_ras {
+            let notes = self.settings.attempts();
+            self.make.settling = Some(Job::start(ctx, move || run.settle(&notes)));
         }
         if let Some((plan, out)) = view {
             // A run may be of a plan other than the selected one: compare it with its own.
@@ -307,8 +303,15 @@ impl App {
         }
     }
 
-    /// A plan that HEC-RAS computed, in the list of runs.
-    fn hec_ras_run(&self, ui: &mut Ui, r: &NativeRun, view: &mut Pick, show: &mut Pick) {
+    /// A plan that HEC-RAS computed or did not get prepared, in the list of runs.
+    fn hec_ras_run(
+        &self,
+        ui: &mut Ui,
+        r: &NativeRun,
+        view: &mut Pick,
+        show: &mut Pick,
+        settle: &mut Option<NativeRun>,
+    ) {
         ui.group(|ui| {
             ui.horizontal_wrapped(|ui| {
                 let (color, word) = status(ui, r.status());
@@ -331,6 +334,13 @@ impl App {
             }
             if let Some(files) = &r.not_kept {
                 ui.colored_label(warn(ui), format!("Could not be kept:\n{files}"));
+            }
+            if let Some(why) = &r.unsaved {
+                ui.colored_label(warn(ui), why);
+            }
+            let free = self.settling.is_none() && self.make.settling.is_none();
+            if r.unresolved() && !r.other_window && settle_button(ui, free, "HEC-RAS") {
+                *settle = Some(r.clone());
             }
             results_buttons(ui, &r.plan, r.output.as_deref(), view, show);
         });
@@ -488,9 +498,24 @@ fn status(ui: &Ui, status: Status) -> (Color32, &'static str) {
     }
 }
 
+/// The click with which a person settles a run that nobody else can say anything about.
+fn settle_button(ui: &mut Ui, free: bool, what: &str) -> bool {
+    let hint = format!(
+        "Confirm only if you know {what} has stopped. The outcome stays unknown, and you can run this \
+         plan again."
+    );
+    ui.add_enabled(free, egui::Button::new("It isn't running any more"))
+        .on_hover_text(hint)
+        .clicked()
+}
+
 fn hec_ras_run_name(r: &NativeRun) -> String {
     let hec_ras = format!("HEC-RAS {}", r.hec_ras);
-    format!("{} ({})", r.name(), hec_ras.trim_end())
+    let what = match r.task {
+        Task::Prepare => "preparing, ",
+        Task::Compute => "",
+    };
+    format!("{} ({what}{})", r.name(), hec_ras.trim_end())
 }
 
 pub(super) fn run_name(r: &Record) -> String {

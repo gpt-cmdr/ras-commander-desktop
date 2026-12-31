@@ -252,7 +252,7 @@ enum Tab {
 }
 
 /// A project and its earlier runs.
-type Opened = Result<(Project, Vec<Record>), String>;
+type Opened = Result<(Project, Vec<Record>, Option<native::Job>), String>;
 
 /// A results file being looked at, and its comparison with another of the same plan.
 struct Viewed {
@@ -558,9 +558,9 @@ impl App {
         let file = path.to_path_buf();
         let notes = self.settings.attempts();
         let job = Job::start(ctx, move || {
-            let project = Project::open(&file)?;
+            let (project, left) = make::read(&file, &notes)?;
             let runs = engine::reopen(&project.runs_dir(), &notes);
-            Ok((project, runs))
+            Ok((project, runs, left))
         });
         self.opening = Some((path.to_path_buf(), job));
         // Runs that were asked for belong to the project that is replaced.
@@ -569,7 +569,7 @@ impl App {
 
     fn opened(&mut self, path: &Path, result: Opened, ctx: &egui::Context) {
         match result {
-            Ok((p, mut runs)) => {
+            Ok((mut p, mut runs, left)) => {
                 if !self.copying() {
                     self.dismiss_copy();
                 }
@@ -616,6 +616,7 @@ impl App {
                     self.make.release = None;
                     self.make.all_the_same = false;
                 }
+                self.look_after(&mut p, left, ctx);
                 self.make.look_again_if_missing();
                 self.settings.last_project = Some(p.path.clone());
                 self.project = Some(Arc::new(p));
@@ -764,8 +765,10 @@ impl App {
             a.run.close();
             Stopping::Run(Box::new(a.run))
         }));
-        let work = self.make.work.take();
-        self.stopping.extend(work.map(Stopping::Work));
+        self.stopping.extend(self.make.work.take().map(|w| {
+            w.close();
+            Stopping::Work(w)
+        }));
         if let Some(server) = self.agent.server.take() {
             self.stop_server(server);
         }

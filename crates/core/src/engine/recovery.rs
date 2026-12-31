@@ -1,15 +1,9 @@
-//! A record travels with the project. Only the local note can authorize a process check.
+//! Finds a run of the solver again after its window was ended by force.
 use super::*;
-use std::fs;
+use crate::attempt::{self, Identity, inside, lock, random, reason, replace, save};
 #[cfg(windows)]
-mod windows;
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub(super) struct Identity {
-    pub pid: u32,
-    pub created: u64,
-    pub program: PathBuf,
-}
+use crate::attempt::{EndState, find, watch};
+use std::fs;
 
 #[derive(Serialize, Deserialize)]
 struct Note {
@@ -24,18 +18,6 @@ struct Note {
     identity: Option<Identity>,
 }
 
-fn lock(path: &Path) -> Result<Arc<fs::File>, std::fs::TryLockError> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path.with_extension("lock"))
-        .map_err(fs::TryLockError::Error)?;
-    file.try_lock()?;
-    Ok(Arc::new(file))
-}
-
 fn claim(r: &mut Record, path: &Path) -> Option<()> {
     match lock(path) {
         Ok(file) => {
@@ -44,8 +26,7 @@ fn claim(r: &mut Record, path: &Path) -> Option<()> {
         }
         Err(std::fs::TryLockError::WouldBlock) => {
             r.other_window = true;
-            r.message =
-                Some("This run is in another window and will appear here when it closes.".into());
+            r.message = Some(attempt::OTHER_WINDOW.into());
             None
         }
         Err(std::fs::TryLockError::Error(e)) => {
@@ -126,64 +107,8 @@ fn restore_log(folder: &Path) -> (String, Option<String>) {
     (end, error)
 }
 
-pub(super) fn inside(dir: &Path) -> std::io::Result<()> {
-    let real = dir.canonicalize()?;
-    let parent = dir
-        .parent()
-        .ok_or(std::io::ErrorKind::InvalidInput)?
-        .canonicalize()?;
-    let entry = fs::symlink_metadata(dir)?;
-    #[cfg(windows)]
-    let linked = {
-        use std::os::windows::fs::MetadataExt;
-        entry.file_attributes() & 0x400 != 0
-    };
-    #[cfg(not(windows))]
-    let linked = entry.is_symlink();
-    if real.parent() != Some(&parent) || linked {
-        return Err(std::io::Error::other(format!(
-            "{} leads to another folder",
-            dir.display()
-        )));
-    }
-    Ok(())
-}
-
-pub(super) fn reason(e: std::io::Error) -> String {
-    use std::io::ErrorKind;
-    match e.kind() {
-        ErrorKind::PermissionDenied => {
-            "Access was denied. Check that you can write to the folder.".into()
-        }
-        ErrorKind::StorageFull => "The drive is full.".into(),
-        _ => e
-            .to_string()
-            .split(" (os error")
-            .next()
-            .unwrap_or_default()
-            .to_owned(),
-    }
-}
-pub(super) fn replace(path: &Path, data: &impl Serialize) -> std::io::Result<()> {
-    let part = path.with_extension(format!(
-        "{:032x}.part",
-        random().map_err(|e| std::io::Error::other(e.to_string()))?
-    ));
-    let bytes = serde_json::to_vec_pretty(data)?;
-    let mut file = fs::File::create_new(&part)?;
-    let result = file.write_all(&bytes).and_then(|()| file.sync_all());
-    drop(file);
-    result
-        .and_then(|_| fs::rename(&part, path))
-        .inspect_err(|_| {
-            let _ = fs::remove_file(part);
-        })
-}
-
 pub(super) fn note_path(r: &Record, notes: &Path) -> Option<PathBuf> {
-    let key = r.extra.get("attempt")?.as_str()?;
-    (!notes.as_os_str().is_empty() && key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| notes.join(key))
+    attempt::note_path(r.extra.get("attempt")?.as_str()?, notes)
 }
 
 pub(super) fn begin(req: &Request, r: &mut Record) -> Result<PathBuf, String> {
@@ -192,19 +117,13 @@ pub(super) fn begin(req: &Request, r: &mut Record) -> Result<PathBuf, String> {
         .exe
         .canonicalize()
         .map_err(|e| format!("could not start {}: {e}", req.engine.exe.display()))?;
-    #[cfg(windows)]
-    let computer = windows::host().ok_or("The computer's name could not be read.")?;
-    #[cfg(not(windows))]
-    let computer = std::env::var("HOSTNAME").unwrap_or_default();
+    let computer = attempt::host().ok_or(attempt::NO_HOST)?;
     r.extra.insert("computer".into(), json!(computer));
     r.extra.insert("program".into(), json!(program));
-    let key = random().map_err(|e| e.to_string())?;
-    r.extra
-        .insert("attempt".into(), json!(format!("{key:032x}")));
-    let path = note_path(r, &req.notes).ok_or("The settings folder is unavailable.")?;
+    r.extra.insert("attempt".into(), json!(attempt::new_key()?));
+    let path = note_path(r, &req.notes).ok_or(attempt::NO_NOTES)?;
     fs::create_dir_all(&req.notes).map_err(reason)?;
-    r.owner =
-        Some(lock(&path).map_err(|_| "The program could not reserve this run in your settings.")?);
+    r.owner = Some(lock(&path).map_err(|_| attempt::NO_LOCK)?);
     let write = || -> std::io::Result<()> {
         let folder = r.folder.canonicalize()?;
         let note = Note {
@@ -224,14 +143,9 @@ pub(super) fn begin(req: &Request, r: &mut Record) -> Result<PathBuf, String> {
         };
         replace(&path, &note)
     };
-    write().map_err(|e| {
-        format!(
-            "This run could not be noted in your settings. {}",
-            reason(e)
-        )
-    })?;
+    write().map_err(attempt::not_noted)?;
     r.status = Status::Starting;
-    save(r).inspect_err(|_| {
+    save(&r.folder, r).inspect_err(|_| {
         let _ = fs::remove_file(&path);
         r.owner = None;
         let _ = fs::remove_file(path.with_extension("lock"));
@@ -251,13 +165,13 @@ pub(super) fn remember(r: &mut Record, path: &Path, id: Identity) -> Result<(), 
     r.status = Status::Running;
     note.identity = Some(id);
     replace(path, &note).map_err(reason)?;
-    save(r)
+    save(&r.folder, r)
 }
 
 pub(super) fn finish(r: &mut Record, notes: &Path) {
-    if let Err(e) = save(r) {
+    if let Err(e) = save(&r.folder, r) {
         let why = if r.extra.contains_key("settled_by_person_unix") {
-            format!("The plan is free to run for this session only. {e}")
+            attempt::this_session_only(&e)
         } else {
             e
         };
@@ -293,16 +207,12 @@ pub(super) fn finish(r: &mut Record, notes: &Path) {
     }
 }
 
-const UNKNOWN: &str = "The program ended while this was running. How it ended isn't known.";
 pub(super) fn unknown(r: &mut Record) {
-    clear_result(r, UNKNOWN);
+    clear_result(r, attempt::UNKNOWN);
 }
 #[cfg(windows)]
 fn unconfirmed(r: &mut Record) {
-    clear_result(
-        r,
-        "The program cannot tell whether this run is still going. How it ended isn't known here.",
-    );
+    clear_result(r, attempt::UNCONFIRMED);
 }
 fn clear_result(r: &mut Record, message: &str) {
     r.status = Status::Unknown;
@@ -313,15 +223,8 @@ fn clear_result(r: &mut Record, message: &str) {
 }
 
 #[cfg(windows)]
-enum EndState {
-    Gone,
-    Live,
-    Exited(i32, bool),
-}
-
-#[cfg(windows)]
 #[derive(Default)]
-pub(super) struct Search(std::sync::OnceLock<Option<Vec<windows::Candidate>>>);
+pub(super) struct Search(std::sync::OnceLock<Option<Vec<attempt::Candidate>>>);
 
 #[cfg(windows)]
 impl Search {
@@ -349,12 +252,10 @@ impl Search {
     fn observe(&self, r: &mut Record, notes: &Path, cancel: Option<&Control>) -> Option<bool> {
         let mut starting = r.status == Status::Starting;
         unconfirmed(r);
-        let host = windows::host()?;
+        let host = attempt::host()?;
         let other = r.extra.get("computer")?.as_str()?;
         if !other.eq_ignore_ascii_case(&host) {
-            r.message = Some(format!(
-                "This run started on {other}. How it ended isn't known."
-            ));
+            r.message = Some(attempt::elsewhere(other));
             return None;
         }
         let path = note_path(r, notes)?;
@@ -366,10 +267,7 @@ impl Search {
             || note.project != dir.parent()?.canonicalize().ok()?
         {
             r.extra.insert("ended".into(), json!(true));
-            r.message = Some(
-                "This run started in another copy of this project. How it ended isn't known here."
-                    .into(),
-            );
+            r.message = Some(attempt::OTHER_COPY.into());
             return None;
         }
         if r.owner.is_none() {
@@ -397,7 +295,12 @@ impl Search {
             }
             match note.identity {
                 Some(id) => Some(id),
-                None => windows::find(self.0.get_or_init(windows::scan).as_ref()?, &note).ok()?,
+                None => {
+                    let list = self.0.get_or_init(|| attempt::scan(PARTIAL)).as_ref()?;
+                    let path = note.partial.to_str()?;
+                    let marks = [format!(" --out \"{path}\" "), format!(" --out {path} ")];
+                    find(list, &marks, Some(&note.program)).ok()?
+                }
             }
         } else {
             let id = note.identity?;
@@ -410,7 +313,7 @@ impl Search {
             Some(id)
         };
         let end = match &id {
-            Some(id) => windows::watch(id, cancel).ok()?,
+            Some(id) => watch(id, cancel).ok()?,
             None => EndState::Gone,
         };
         let stopped = match end {
@@ -462,8 +365,7 @@ fn conclude(r: &mut Record, notes: &Path, stopped: bool, manual: bool) {
                     .as_secs()
             ),
         );
-        r.message =
-            Some("You confirmed that this run has stopped. How it ended isn't known.".into());
+        r.message = Some(attempt::SETTLED.into());
     }
     finish(r, notes);
 }
@@ -481,13 +383,4 @@ pub(super) fn read_report(dir: &Path) -> Value {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
-}
-
-#[cfg(windows)]
-pub(super) use windows::identify;
-
-fn random() -> Result<u128, getrandom::Error> {
-    let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes)?;
-    Ok(u128::from_le_bytes(bytes))
 }

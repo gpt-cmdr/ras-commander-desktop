@@ -47,12 +47,23 @@ fn write_more(folder: &std::path::Path, n: &str) {
     std::fs::write(folder.join(format!("M.p{n}.02JAN2000 0000.rst")), n).unwrap();
 }
 
-/// Stands in for Python with RAS Commander and HEC-RAS: writes what they write for a plan, except for
-/// plan 05, which fails, plan 06, which never ends, plan 08, which asks something and ends without
-/// results, plan 09, with which it breaks down, and plan 10, before which it does. Goes on when the
-/// caller says so.
-fn hec_ras(args: &[String]) {
-    let [project, _exe, task, plans @ ..] = args else {
+/// Until a test says so with a file `go` in this folder.
+fn wait_for_go(folder: &std::path::Path) {
+    for _ in 0..1200 {
+        if folder.join("go").exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    std::process::exit(1);
+}
+
+/// Stands in for Python with RAS Commander: has the stand-in for HEC-RAS write what HEC-RAS writes for
+/// a plan, except for plan 05, which fails, plan 06, which never ends, plan 08, which asks something
+/// and ends without results, plan 09, with which it breaks down, and plan 10, before which it does.
+/// Goes on with the next plan when the caller has taken away what this one wrote.
+fn script(args: &[String]) {
+    let [run_py, project, _exe, task, plans @ ..] = args else {
         panic!("{args:?}")
     };
     let folder = std::path::Path::new(project).parent().unwrap();
@@ -60,7 +71,14 @@ fn hec_ras(args: &[String]) {
         println!(
             r#"RAS-GUI {{"ended": "{n}", "error": {error}, "messages": ["RAS: Warning in p{n}"]}}"#
         );
-        std::io::stdin().read_line(&mut String::new()).unwrap() > 0
+        let taken = std::path::Path::new(run_py).with_file_name(format!("{n}.taken"));
+        for _ in 0..1200 {
+            if taken.exists() || plans.last().unwrap() == n {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::process::exit(1);
     };
     for n in plans {
         if n != "10" {
@@ -71,17 +89,13 @@ fn hec_ras(args: &[String]) {
                 write_more(folder, n);
                 let messages = folder.join(format!("M.p{n}.computeMsgs.txt"));
                 std::fs::write(messages, "No boundary at A\n").unwrap();
-                if ended(n, r#""no files""#) {
-                    continue;
-                }
-                return;
+                ended(n, r#""no files""#);
+                continue;
             }
             "08" => {
                 println!(r#"RAS-GUI {{"asks": "RAS: Which one?"}}"#);
-                if ended(n, "null") {
-                    continue;
-                }
-                return;
+                ended(n, "null");
+                continue;
             }
             "06" => {
                 println!(r#"RAS-GUI {{"quiet": "14:32"}}"#);
@@ -93,18 +107,37 @@ fn hec_ras(args: &[String]) {
             }
             _ => {}
         }
-        made(folder, n, task == "prepare");
-        if task == "compute" {
-            write_more(folder, n);
-        }
-        if !ended(n, "null") {
-            return;
-        }
+        let mut hec_ras = std::process::Command::new(std::env::current_exe().unwrap());
+        hec_ras.args(["hec-ras", project, task, n]);
+        let hec_ras = hec_ras.stdin(std::process::Stdio::piped()).spawn();
+        assert!(hec_ras.unwrap().wait().unwrap().success());
+        ended(n, "null");
+    }
+}
+
+/// Stands in for HEC-RAS. With plan 07 it goes on until a test says so with a file `go` beside the
+/// project. Windows ends the real one with the script. This one watches its input for that.
+fn hec_ras(project: &str, task: &str, n: &str) {
+    let folder = std::path::Path::new(project).parent().unwrap();
+    if n == "07" {
+        std::thread::spawn(|| {
+            let _ = std::io::stdin().read_line(&mut String::new());
+            std::process::exit(1);
+        });
+        let beside = folder.parent().unwrap();
+        let mut half = std::fs::File::create(folder.join("half.hdf")).unwrap();
+        writeln!(half, "half").unwrap();
+        std::fs::write(beside.join("hec-ras.pid"), std::process::id().to_string()).unwrap();
+        wait_for_go(beside);
+    }
+    made(folder, n, task == "prepare");
+    if task == "compute" {
+        write_more(folder, n);
     }
 }
 
 /// Stands in for the Rust pre-compute program: makes a plan's files, except for plan 05, which it does
-/// not take, and plan 06, with which it never ends.
+/// not take, plan 06, with which it never ends, and plan 07, with which it goes on until a test says so.
 fn pre_compute(plan: &str, out: &str) {
     let (_, n) = plan.rsplit_once(".p").unwrap();
     if n == "05" {
@@ -117,6 +150,9 @@ fn pre_compute(plan: &str, out: &str) {
         std::process::exit(1);
     }
     std::fs::create_dir(out).unwrap();
+    if n == "07" {
+        wait_for_go(out.parent().unwrap().parent().unwrap());
+    }
     made(out, n, true);
     if n == "06" {
         std::thread::sleep(std::time::Duration::from_secs(60));
@@ -144,7 +180,10 @@ fn main() {
         return project_copy();
     }
     if args[0].ends_with("run.py") {
-        return hec_ras(&args[1..]);
+        return script(&args);
+    }
+    if args[0] == "hec-ras" {
+        return hec_ras(&args[1], &args[2], &args[3]);
     }
     if args[0] == "build" {
         return pre_compute(&args[1], &args[3]);
@@ -252,8 +291,15 @@ fn main() {
             if mode == "no record" {
                 // Something else has the name of the record.
                 let p = std::path::Path::new(out).with_file_name("run.json");
-                let _ = std::fs::remove_file(&p);
-                std::fs::create_dir(p).unwrap();
+                // The caller writes it anew at the same moment.
+                for _ in 0..200 {
+                    let _ = std::fs::remove_file(&p);
+                    if std::fs::create_dir(&p).is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert!(p.is_dir());
             }
             println!(r#"{{"verdict":"written","engine_report":{{"solver":"faer"}}}}"#);
         }

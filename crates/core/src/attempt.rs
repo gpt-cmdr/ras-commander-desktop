@@ -1,0 +1,174 @@
+//! What a run of the solver and a job of HEC-RAS have in common, so that they are found again after the
+//! window that started them was ended by force.
+//!
+//! A record travels with the project. Only the note in the user's own settings lets this program look
+//! for a process, and the window that holds the note's lock looks after it.
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::{Candidate, find, host, identify, scan, watch};
+
+#[cfg(not(windows))]
+mod other;
+#[cfg(not(windows))]
+pub(crate) use other::{find, host, identify, scan, watch};
+
+/// Shown for something that was going on and isn't in the hands of this window.
+pub(crate) const UNKNOWN: &str =
+    "The program ended while this was running. How it ended isn't known.";
+pub(crate) const UNCONFIRMED: &str =
+    "The program cannot tell whether this run is still going. How it ended isn't known here.";
+pub(crate) const OTHER_WINDOW: &str =
+    "This run is in another window and will appear here when it closes.";
+pub(crate) const OTHER_COPY: &str =
+    "This run started in another copy of this project. How it ended isn't known here.";
+pub(crate) const SETTLED: &str =
+    "You confirmed that this run has stopped. How it ended isn't known.";
+pub(crate) const LOST: &str =
+    "The program lost track of this run. Reload the project to check on it.";
+pub(crate) const NO_HOST: &str = "The computer's name could not be read.";
+pub(crate) const NO_NOTES: &str = "The settings folder is unavailable.";
+pub(crate) const NO_LOCK: &str = "The program could not reserve this run in your settings.";
+
+pub(crate) fn elsewhere(computer: &str) -> String {
+    format!("This run started on {computer}. How it ended isn't known.")
+}
+
+pub(crate) fn not_noted(e: std::io::Error) -> String {
+    let why = reason(e);
+    format!("This run could not be noted in your settings. {why}")
+}
+
+pub(crate) fn this_session_only(why: &str) -> String {
+    format!("The plan is free to run for this session only. {why}")
+}
+
+/// A process, told from a later one that Windows gives the same number.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub(crate) struct Identity {
+    pub pid: u32,
+    pub created: u64,
+    pub program: PathBuf,
+}
+
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "processes are looked for on Windows")
+)]
+pub(crate) enum EndState {
+    Gone,
+    Live,
+    Exited(i32, bool),
+}
+
+/// What a window wants of something that goes on.
+#[derive(Default)]
+pub(crate) struct Control {
+    pub stop: AtomicBool,
+    pub denied: AtomicBool,
+    pub closing: AtomicBool,
+}
+
+pub(crate) fn lock(path: &Path) -> Result<Arc<fs::File>, fs::TryLockError> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))
+        .map_err(fs::TryLockError::Error)?;
+    file.try_lock()?;
+    Ok(Arc::new(file))
+}
+
+/// The number of a new attempt.
+pub(crate) fn new_key() -> Result<String, String> {
+    random()
+        .map(|n| format!("{n:032x}"))
+        .map_err(|e| e.to_string())
+}
+
+/// The place of an attempt's note. The number may come from a project, so it has to be one.
+pub(crate) fn note_path(key: &str, notes: &Path) -> Option<PathBuf> {
+    (!notes.as_os_str().is_empty() && key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| notes.join(key))
+}
+
+/// Refuses a folder that a link or junction leads out of its parent.
+pub(crate) fn inside(dir: &Path) -> std::io::Result<()> {
+    let real = dir.canonicalize()?;
+    let parent = dir
+        .parent()
+        .ok_or(std::io::ErrorKind::InvalidInput)?
+        .canonicalize()?;
+    let entry = fs::symlink_metadata(dir)?;
+    #[cfg(windows)]
+    let linked = {
+        use std::os::windows::fs::MetadataExt;
+        entry.file_attributes() & 0x400 != 0
+    };
+    #[cfg(not(windows))]
+    let linked = entry.is_symlink();
+    if real.parent() != Some(&parent) || linked {
+        return Err(std::io::Error::other(format!(
+            "{} leads to another folder",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn reason(e: std::io::Error) -> String {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::PermissionDenied => {
+            "Access was denied. Check that you can write to the folder.".into()
+        }
+        ErrorKind::StorageFull => "The drive is full.".into(),
+        _ => e
+            .to_string()
+            .split(" (os error")
+            .next()
+            .unwrap_or_default()
+            .to_owned(),
+    }
+}
+
+/// Writes a file under another name first, so that there is never half of it.
+pub(crate) fn replace(path: &Path, data: &impl Serialize) -> std::io::Result<()> {
+    let part = path.with_extension(format!(
+        "{:032x}.part",
+        random().map_err(|e| std::io::Error::other(e.to_string()))?
+    ));
+    let bytes = serde_json::to_vec_pretty(data)?;
+    let mut file = fs::File::create_new(&part)?;
+    let result = file.write_all(&bytes).and_then(|()| file.sync_all());
+    drop(file);
+    result
+        .and_then(|_| fs::rename(&part, path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(part);
+        })
+}
+
+/// Saves the record in an attempt's folder.
+pub(crate) fn save(folder: &Path, record: &impl Serialize) -> Result<(), String> {
+    inside(folder.parent().unwrap())
+        .and_then(|_| inside(folder))
+        .and_then(|_| replace(&folder.join("run.json"), record))
+        .map_err(|e| format!("The record of this run could not be saved. {}", reason(e)))
+}
+
+pub(crate) fn random() -> Result<u128, getrandom::Error> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes)?;
+    Ok(u128::from_le_bytes(bytes))
+}

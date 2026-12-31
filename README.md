@@ -108,10 +108,11 @@ that has a copy of the skill needs the one from `skills/ras-commander-desktop`. 
 HEC-RAS files are never changed. Each run gets a new folder,
 `<project>/fast-unsteady-runs/<plan>-<UTC time>/`, with the results HDF, `run.json` (the request and
 the engine's report) and `engine.log`. After an unexpected close on Windows, reopen the original project
-to check on a Rust solver run. **Runs** shows a solver that is still working and lets you stop it. A run
-in another window appears here automatically when that window closes or the run ends.
+to check on its runs. **Runs** shows a Rust solver that is still working, and the bar above the plans a
+HEC-RAS that is. You can stop both there. A run in another window appears here automatically when that
+window closes or the run ends.
 If you know an **Unknown** run has stopped, choose **It isn't running any more** under **Runs**.
-The program checks again for a live local solver and recovers complete results. Otherwise the run
+The program checks again whether it still goes on here and recovers complete results. Otherwise the run
 stays **Unknown** with no results to view or compare, and the plan is free to run again.
 A copy cannot control the original run.
 
@@ -128,9 +129,14 @@ Windows, HEC-RAS and Python with [RAS Commander](https://github.com/gpt-cmdr/ras
 (`pip install "ras-commander[compute]"`; set `RAS_COMMANDER_PYTHON` when `python` is not the one that has it).
 HEC-RAS works on a temporary copy beside the project's folder, so that relative paths still hold; the
 copy leaves out earlier results and is removed at the end. What either makes is kept in
-`fast-unsteady-runs/hec-ras/`. Each time HEC-RAS computes a plan it gets a folder of its own there, with a
-`run.json` that says which version ran, how long it took and why it failed, if it did. **Runs** lists them
-beside the runs of the engine.
+`fast-unsteady-runs/hec-ras/`. Each time a plan is computed or prepared it gets a folder of its own there,
+with a `run.json` from before anything starts. It says which version ran, how long it took and why it
+failed, if it did. **Runs** lists them beside the runs of the engine, a preparation only when it did not
+succeed.
+
+Closing the window stops HEC-RAS. After an unexpected close it goes on with the plan it is at. When you
+open the project again, the program keeps the results, lets HEC-RAS go on with the plans that are left,
+and removes the copy.
 
 A plan is worked on in one place at a time: while the engine or HEC-RAS has it, or it waits for one of
 them, the buttons that would start it again say so.

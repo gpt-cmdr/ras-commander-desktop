@@ -1,4 +1,7 @@
-"""Has HEC-RAS prepare or compute plans, through RAS Commander: run.py <prj> <Ras.exe> <task> <plan>..."""
+"""Has HEC-RAS prepare or compute plans, through RAS Commander: run.py <prj> <Ras.exe> <task> <plan>...
+
+It goes on when the window that started it is ended by force. A later one reads what it said and tells it
+by files beside this one when to go on."""
 import ctypes
 import functools
 import inspect
@@ -22,6 +25,45 @@ def say(**what):
     # In one piece and on a line of its own, whatever else is printed at the same time.
     sys.stdout.write(f"\nRAS-GUI {line}\n")
     sys.stdout.flush()
+
+
+class Limits(ctypes.Structure):
+    """JOBOBJECT_EXTENDED_LIMIT_INFORMATION"""
+
+    _fields_ = [
+        ("times", ctypes.c_int64 * 2),
+        ("flags", ctypes.c_uint32),
+        ("sizes", ctypes.c_size_t * 2),
+        ("active", ctypes.c_uint32),
+        ("affinity", ctypes.c_size_t),
+        ("classes", ctypes.c_uint32 * 2),
+        ("counts", ctypes.c_uint64 * 6),
+        ("memory", ctypes.c_size_t * 4),
+    ]
+
+
+def hold_together():
+    """Has Windows end all that this script starts when it ends itself, however that happens. Whoever
+    stops HEC-RAS then only has to end this script, and touches no other HEC-RAS."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    kernel.SetInformationJobObject.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+    ]
+    # Never closed: Windows does that when this script has ended.
+    job = kernel.CreateJobObjectW(None, None)
+    # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    limits = Limits(flags=0x2000)
+    if not (
+        job
+        and kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+        and kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess())
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def started():
@@ -331,7 +373,13 @@ class Watch:
             say(**tell)
 
 
-def work(project, exe, task, plans):
+def now():
+    """Milliseconds since 1970. A window can hear of it much later."""
+    return time.time_ns() // 1_000_000
+
+
+def work(project, exe, task, plans, taken):
+    """Does the plans. `taken` waits until what a plan wrote is out of the way of the next one."""
     from ras_commander import RasCmdr, RasPreprocess, RasPrj, init_ras_project
 
     ras = init_ras_project(project, exe, ras_object=RasPrj(), load_results_summary=False)
@@ -342,7 +390,7 @@ def work(project, exe, task, plans):
         return {"dialog_watchdog": False} if own else {}
 
     for plan in plans:
-        say(started=plan)
+        say(started=plan, at=now())
         error = None
         with Watch(Path(project), plan) as watch:
             try:
@@ -379,11 +427,17 @@ def work(project, exe, task, plans):
         if error and (wrong := watch.errors()):
             about = "HEC-RAS found errors in the model's data and did not go on"
             error = f"{about if watch.stopped else error}:\n{wrong}"
-        say(ended=plan, error=error, messages=watch.messages())
-        # The caller first takes away what this plan wrote. The next one can write into the same files.
-        if not sys.stdin.readline():
-            break
+        say(ended=plan, error=error, messages=watch.messages(), at=now())
+        if plan != plans[-1]:
+            taken(plan)
+
+
+def wait_until_taken(plan):
+    # Without a window this can take until somebody opens the project again.
+    while not Path(__file__).with_name(f"{plan}.taken").exists():
+        time.sleep(0.2)
 
 
 if __name__ == "__main__":
-    work(*sys.argv[1:4], sys.argv[4:])
+    hold_together()
+    work(*sys.argv[1:4], sys.argv[4:], wait_until_taken)

@@ -173,6 +173,7 @@ fn hec_ras_json(r: &NativeRun) -> Value {
         "run": hec_ras_name(r),
         "status": status(r.status()),
         "plan": r.plan,
+        "task": r.task,
         "computed_by_hec_ras": r.hec_ras,
         "results": r.output,
         "message": r.why(),
@@ -556,7 +557,8 @@ impl App {
                 "solver": r.solver(), "has_results": r.output.is_some(),
             })).collect::<Vec<_>>(),
             "hec_ras_runs": project.hec_ras_runs.iter().take(20).map(|r| json!({
-                "run": hec_ras_name(r), "plan": r.plan, "hec_ras": r.hec_ras,
+                "run": hec_ras_name(r), "status": status(r.status()), "plan": r.plan,
+                "task": r.task, "hec_ras": r.hec_ras,
                 "has_results": r.output.is_some(), "message": r.why(),
             })).collect::<Vec<_>>(),
         })
