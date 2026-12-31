@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -252,6 +252,8 @@ const TOO_SLOW: &str = "Python, which is needed for this, did not answer in time
 const INSTALL: &str = "pip install \"ras-commander[compute]\"";
 const PYTHON_HAS: &str = "RAS_COMMANDER_FOUND";
 const PYTHON_LACKS: &str = "RAS_COMMANDER_MISSING";
+/// No Python prints this much text before the word.
+const MUCH: u64 = 32 * 1024 * 1024;
 
 /// Whether this file is one this program may start as Python: its name begins with `python`,
 /// however it is capitalised, with or without `.exe`.
@@ -292,50 +294,50 @@ fn check_python_within(p: &Path, limit: Duration) -> PythonCheck {
         ),
     ]);
     c.current_dir(std::env::temp_dir());
-    c.stdout(Stdio::piped()).stderr(Stdio::null());
-    let Ok(mut child) = c.spawn() else {
+    ask(c, limit)
+}
+
+/// What a program prints, held to the two words. One that takes longer than `limit` is stopped.
+fn ask(mut c: Command, limit: Duration) -> PythonCheck {
+    // It prints into a file. With a pipe, one that prints much waits for its reader, and the reader
+    // waits for every program that the first one leaves behind.
+    let Ok(dir) = Temporary::new(&std::env::temp_dir(), "ras-commander-python") else {
         return PythonCheck::NoAnswer;
     };
-    wait_and_judge(&mut child, limit)
-}
-
-/// Waits for the printed word, and no longer than `limit`: a program that hangs is stopped.
-fn wait_and_judge(child: &mut Child, limit: Duration) -> PythonCheck {
-    let (send, said) = channel();
-    if let Some(out) = child.stdout.take() {
-        // It is read while the program runs. One that prints much would wait for that for ever.
-        std::thread::spawn(move || send.send(judge(out)));
-    }
-    let answer = said.recv_timeout(limit);
-    let _ = child.kill();
-    let _ = child.wait();
-    answer.unwrap_or_else(|e| match e {
-        RecvTimeoutError::Timeout => PythonCheck::TooSlow,
-        RecvTimeoutError::Disconnected => PythonCheck::NoAnswer,
-    })
-}
-
-fn judge(out: impl Read) -> PythonCheck {
-    let mut verdict = PythonCheck::NoAnswer;
-    let mut line = Vec::new();
-    let bytes = BufReader::new(out).bytes().map_while(Result::ok);
-    for byte in bytes.chain(std::iter::once(b'\n')) {
-        if byte != b'\n' {
-            // No more of a long line is kept than shows that it is neither word.
-            if line.len() < 64 {
-                line.push(byte);
+    let said = dir.0.join("said.txt");
+    let Ok(file) = std::fs::File::create(&said) else {
+        return PythonCheck::NoAnswer;
+    };
+    let child = c.stdout(file).stderr(Stdio::null()).spawn();
+    drop(c);
+    let Ok(mut child) = child else {
+        return PythonCheck::NoAnswer;
+    };
+    let start = Instant::now();
+    while !matches!(child.try_wait(), Ok(Some(_))) {
+        let late = start.elapsed() >= limit;
+        if late || std::fs::metadata(&said).is_ok_and(|m| m.len() > MUCH) {
+            let _ = child.kill();
+            let _ = child.wait();
+            if late {
+                return PythonCheck::TooSlow;
             }
-            continue;
+            break;
         }
-        if line.trim_ascii() == PYTHON_HAS.as_bytes() {
-            return PythonCheck::Has;
-        }
-        if line.trim_ascii() == PYTHON_LACKS.as_bytes() {
-            verdict = PythonCheck::NoRas;
-        }
-        line.clear();
+        std::thread::sleep(Duration::from_millis(20));
     }
-    verdict
+    let text = std::fs::read(&said).unwrap_or_default();
+    let has = |word: &str| {
+        let mut lines = text.split(|b| *b == b'\n');
+        lines.any(|line| line.trim_ascii() == word.as_bytes())
+    };
+    if has(PYTHON_HAS) {
+        PythonCheck::Has
+    } else if has(PYTHON_LACKS) {
+        PythonCheck::NoRas
+    } else {
+        PythonCheck::NoAnswer
+    }
 }
 
 /// The Python to use: a chosen one first, then the search. A chosen one that cannot be used
@@ -1261,56 +1263,57 @@ mod tests {
         let text = dir.0.join("said.txt");
         let say = |last: &str| {
             let much = "a word to begin with ".repeat(50_000);
-            std::fs::write(
-                &text,
-                format!("{much}\r\n{}{last}\r\n", "one\r\n".repeat(9_000)),
-            )
-            .unwrap();
-            let mut child = if cfg!(windows) {
-                quiet(Path::new("cmd"))
-                    .args(["/d", "/c", "type", "said.txt"])
-                    .current_dir(&dir.0)
-                    .stdout(Stdio::piped())
-                    .spawn()
-                    .unwrap()
-            } else {
-                quiet(Path::new("cat"))
-                    .arg(&text)
-                    .stdout(Stdio::piped())
-                    .spawn()
-                    .unwrap()
-            };
-            wait_and_judge(&mut child, Duration::from_secs(20))
+            let lines = "one\r\n".repeat(9_000);
+            std::fs::write(&text, format!("{much}\r\n{lines}{last}\r\n")).unwrap();
+            let mut c = quiet(Path::new(if cfg!(windows) { "cmd" } else { "cat" }));
+            if cfg!(windows) {
+                c.args(["/d", "/c", "type"]);
+            }
+            c.arg("said.txt").current_dir(&dir.0);
+            ask(c, Duration::from_secs(20))
         };
         assert_eq!(say(PYTHON_HAS), PythonCheck::Has);
         assert_eq!(say(PYTHON_LACKS), PythonCheck::NoRas);
         assert_eq!(say("nothing of it"), PythonCheck::NoAnswer);
-        assert_eq!(
-            say(&format!("{PYTHON_HAS}{}", "x".repeat(99))),
-            PythonCheck::NoAnswer
-        );
+        // The word is the whole line, however long that is.
+        let wide = " ".repeat(99);
+        for last in [
+            format!("{PYTHON_HAS}{wide}wrong"),
+            format!("{wide}no {PYTHON_HAS}"),
+        ] {
+            assert_eq!(say(&last), PythonCheck::NoAnswer, "{last}");
+        }
+    }
+
+    #[test]
+    fn a_python_that_leaves_a_program_behind_has_still_answered() {
+        let ask = |word: &str| {
+            let mut c = quiet(Path::new(if cfg!(windows) { "cmd" } else { "sh" }));
+            if cfg!(windows) {
+                c.args(["/d", "/c", "start", "/b", "ping", "-n", "9", "127.0.0.1"]);
+                c.args(["&", "echo", word]);
+            } else {
+                c.args(["-c", &format!("sleep 8 & echo {word}")]);
+            }
+            let start = Instant::now();
+            let answer = ask(c, Duration::from_secs(20));
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(6), "{word}: {took:?}");
+            answer
+        };
+        assert_eq!(ask(PYTHON_LACKS), PythonCheck::NoRas);
+        assert_eq!(ask("nothing"), PythonCheck::NoAnswer);
     }
 
     #[test]
     fn a_python_that_hangs_is_stopped_after_the_limit() {
-        let mut child = if cfg!(windows) {
-            quiet(Path::new("ping"))
-                .args(["-n", "30", "127.0.0.1"])
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap()
-        } else {
-            quiet(Path::new("sleep"))
-                .arg("30")
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap()
-        };
+        let mut c = quiet(Path::new(if cfg!(windows) { "ping" } else { "sleep" }));
+        c.args(match cfg!(windows) {
+            true => &["-n", "30", "127.0.0.1"][..],
+            false => &["30"],
+        });
         let start = Instant::now();
-        assert_eq!(
-            wait_and_judge(&mut child, Duration::from_millis(300)),
-            PythonCheck::TooSlow
-        );
+        assert_eq!(ask(c, Duration::from_millis(300)), PythonCheck::TooSlow);
         assert!(
             start.elapsed() < Duration::from_secs(10),
             "it was not stopped"
