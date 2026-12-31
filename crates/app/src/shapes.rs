@@ -15,7 +15,7 @@ use rustgis_engine::{Project, Session};
 use serde_json::json;
 use std::path::Path;
 
-const CELL_FACES: &str = "Cell Faces";
+pub const CELL_FACES: &str = "Cell Faces";
 /// The name of RAS Mapper's group for the layers of a mesh.
 const AREAS: &str = "2D Flow Areas";
 
@@ -98,7 +98,8 @@ fn dataset(layer: layers::Layer, crs: Crs) -> Dataset {
                 .and_then(<[_]>::first)
                 .map(|[x, y]| Geometry::Point(Coord { x: *x, y: *y })),
             GeometryType::Polyline => Some(Geometry::Line(parts.map(line).collect())),
-            _ => Some(Geometry::Polygon(vec![parts.map(line).collect()])),
+            // RustGIS would take a second part of the same polygon for a hole.
+            _ => Some(Geometry::Polygon(parts.map(|p| vec![line(p)]).collect())),
         };
         let values = layer.columns.iter().map(|(_, c)| match c {
             Column::Text(v) => value::Value::Text(v[i].clone()),
@@ -143,6 +144,43 @@ fn projected(mut layer: Layer) -> Layer {
     layer
 }
 
+/// Lines of a model where [`rows`] draws them: the coordinates are the same to the last digit.
+pub fn on_map(
+    lines: &[Vec<[f64; 2]>],
+    crs: Option<&str>,
+    place: &Place,
+) -> Result<Vec<Vec<Coord>>, String> {
+    let mut shapes = layers::Shapes::default();
+    for line in lines {
+        shapes.push([line.iter().copied()]);
+    }
+    let mut read = Layers::default();
+    read.layers.push(layers::Layer {
+        name: String::new(),
+        kind: LayerKind::Lines,
+        columns: Vec::new(),
+        shapes,
+    });
+    let system = crs.map_or_else(|| place.system(), Crs::parse)?;
+    to_metres(&mut read, place);
+    let layer = projected(Layer::new(0, dataset(read.layers.remove(0), system)));
+    let drawn = layer
+        .projected_cache()
+        .iter()
+        .map(|line| match line.as_deref() {
+            Some(Geometry::Line(parts)) => parts.concat(),
+            _ => Vec::new(),
+        });
+    Ok(drawn.collect())
+}
+
+/// RustGIS takes a drawing's own coordinates as metres.
+fn to_metres(read: &mut Layers, place: &Place) {
+    if !place.placed && place.unit == "ft" {
+        read.scale(METRES_PER_FOOT);
+    }
+}
+
 /// A file's layers as rows below `file`, which is the file's own. RAS Mapper has the geometry
 /// that results were computed with below those results.
 pub fn rows(mut read: Layers, parts: &[Part], file: &Row, place: &Place) -> Result<Drawn, String> {
@@ -163,15 +201,14 @@ pub fn rows(mut read: Layers, parts: &[Part], file: &Row, place: &Place) -> Resu
             bounds
         })
         .collect();
-    if !place.placed && place.unit == "ft" {
-        // RustGIS takes a drawing's own coordinates as metres.
-        read.scale(METRES_PER_FOOT);
-    }
-    let metres = if place.placed && place.unit == "ft" {
-        METRES_PER_FOOT
-    } else {
-        1.0
+    to_metres(&mut read, place);
+    let metres = match system {
+        _ if !place.placed => 1.0,
+        // A degree of latitude.
+        _ if system.is_geographic() => 111_320.0,
+        _ => system.metres_per_unit(),
     };
+    let areas = std::mem::take(&mut read.areas);
     let part = |name: &str| parts.iter().find(|p| p.name == name);
     let row = |level: usize, name: &str| Row {
         level,
@@ -181,6 +218,7 @@ pub fn rows(mut read: Layers, parts: &[Part], file: &Row, place: &Place) -> Resu
         name: name.into(),
         on: part(name).is_none_or(|p| p.on),
         open: true,
+        areas: areas.clone(),
         ..Row::default()
     };
     let mut out = Drawn {
@@ -268,6 +306,25 @@ const HINTS: [&str; 3] = [
     "The highest velocity at any face of each cell.",
     "The highest water surface of each cell.",
 ];
+
+#[cfg(test)]
+#[test]
+fn cells_are_drawn_from_the_same_scale_whatever_the_unit_of_the_heights_is() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/data");
+    let scale = |unit: &str| {
+        let read = layers::read(&data.join("places-metric.hdf")).unwrap();
+        let place = Place {
+            placed: true,
+            crs: "EPSG:26916".into(),
+            unit: unit.into(),
+        };
+        let drawn = rows(read, &[], &Row::default(), &place).unwrap();
+        let cells = drawn.rows.iter().find(|r| r.name == CELL_FACES).unwrap();
+        cells.layers[0].min_scale.unwrap()
+    };
+    // The coordinates of this system are in metres.
+    assert_eq!(scale("ft"), scale("m"));
+}
 
 #[cfg(test)]
 #[test]
