@@ -11,12 +11,13 @@ use std::sync::atomic::AtomicBool;
 
 mod area;
 mod identity;
-pub(crate) use identity::result_hash;
 mod origin;
 #[cfg(test)]
 pub(crate) use identity::stop_on_hash;
 pub use identity::{Check, HashIssue, ResultFile, inspect};
+pub(crate) use identity::{hash, result_hash};
 pub use origin::{Distance, Fact, Origin, RecordIssue, Run};
+pub(crate) use read::{number, texts};
 mod job;
 mod places;
 mod read;
@@ -511,7 +512,7 @@ fn side_by_side(
     if unit != other {
         let [one, other] = [unit, other].map(|u| if u == "ft" { "feet" } else { "metres" });
         let why = format!(
-            "The first result is in {one} and the second in {other}, so they are not compared."
+            "The first result is in {one} and the second result in {other}, so they are not compared."
         );
         return Err(why.into());
     }

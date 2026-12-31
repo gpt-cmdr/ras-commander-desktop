@@ -1,6 +1,14 @@
 use super::*;
 use std::fs;
 
+fn no_run_notes(notes: &Path) {
+    assert!(
+        fs::read_dir(notes)
+            .unwrap()
+            .all(|e| e.unwrap().file_name() == "solvers.lock")
+    );
+}
+
 pub(super) fn pause(at: &str, req: &Request) {
     if std::env::var("RECORD_TEST").as_deref() == Ok(at) {
         fs::write(req.input.with_extension("ready"), at).unwrap();
@@ -293,7 +301,7 @@ fn read_only_record_is_whole_and_retried() {
     assert!(r.unsaved.is_some());
     assert_eq!(read(&p)["status"], "running");
     assert_eq!(state(&req)["status"], "written");
-    assert_eq!(fs::read_dir(req.notes).unwrap().count(), 0);
+    no_run_notes(&req.notes);
 }
 #[test]
 fn unfinished_files_stay() {
@@ -570,7 +578,7 @@ fn settlement_when_read_only_lasts_for_this_session() {
     assert_eq!(saved["status"], "unknown");
     assert!(saved["settled_by_person_unix"].as_u64().unwrap() > 0);
     assert!(!reopen(&req.runs_dir, &req.notes)[0].unresolved());
-    assert_eq!(fs::read_dir(&req.notes).unwrap().count(), 0);
+    no_run_notes(&req.notes);
 }
 
 #[test]
@@ -615,7 +623,7 @@ fn settle_results() {
         assert_eq!(r.status, Status::Written);
         assert!(r.output.unwrap().exists());
         if local {
-            assert_eq!(fs::read_dir(req.notes).unwrap().count(), 0);
+            no_run_notes(&req.notes);
         }
     }
 }

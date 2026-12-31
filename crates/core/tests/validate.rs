@@ -4073,6 +4073,10 @@ fn the_quick_comparison_agrees() {
     let d = differences(row);
     assert_eq!((quick.elements, quick.identical), (2, d.equal as usize));
 }
+
+#[path = "validate/solvers.rs"]
+mod solvers;
+
 #[test]
 fn peaks_outside_the_run_are_refused_even_away_from_the_largest_difference() {
     for (path, kind, quantity, last) in [

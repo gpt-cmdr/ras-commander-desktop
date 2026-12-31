@@ -42,7 +42,7 @@ pub(super) fn broken(file: &File, name: &str, detail: &str) -> Not {
 }
 
 /// `None` also for a value that is no number.
-pub(super) fn number(attributes: &[TypedAttribute], name: &str) -> Option<f64> {
+pub(crate) fn number(attributes: &[TypedAttribute], name: &str) -> Option<f64> {
     let number = match &attributes.iter().find(|a| a.name == name)?.value {
         MetadataValue::Float(v) => *v.first()?,
         MetadataValue::Signed(v) => *v.first()? as f64,
@@ -52,7 +52,7 @@ pub(super) fn number(attributes: &[TypedAttribute], name: &str) -> Option<f64> {
     number.is_finite().then_some(number)
 }
 
-pub(super) fn texts<'a>(attributes: &'a [TypedAttribute], name: &str) -> &'a [String] {
+pub(crate) fn texts<'a>(attributes: &'a [TypedAttribute], name: &str) -> &'a [String] {
     match attributes.iter().find(|a| a.name == name).map(|a| &a.value) {
         Some(MetadataValue::Strings(v)) => v,
         _ => &[],
@@ -179,17 +179,15 @@ impl File {
         // For small results the reader can use exactly the bytes we hash.
         let mut snapshot = None;
         let s = if before.length <= room as u64 {
-            use sha2::{Digest, Sha256};
             use std::io::Read;
-            let mut input = std::fs::File::open(path).map_err(|e| unread(e.to_string()))?;
-            let mut data = vec![0; before.length as usize];
-            let mut digest = Sha256::new();
-            for block in data.chunks_mut(1 << 20) {
-                stopped(cancel)?;
-                input.read_exact(block).map_err(|e| unread(e.to_string()))?;
-                digest.update(block);
+            let input = std::fs::File::open(path).map_err(|e| unread(e.to_string()))?;
+            let mut data = Vec::with_capacity(before.length as usize);
+            let digest = super::hash(input.take(before.length), cancel, Some(&mut data));
+            stopped(cancel)?;
+            snapshot = Some(digest.map_err(|e| unread(e.to_string()))?);
+            if data.len() as u64 != before.length {
+                return Err(refused("was cut off while it was read", None));
             }
-            snapshot = Some(digest.finalize().into());
             ReadOnlyHdfSession::from_bytes(data, path, 1, false)
         } else {
             // A cache with one slot counts even chunks that aren't retained. That is how

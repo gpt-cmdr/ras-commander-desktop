@@ -35,7 +35,7 @@ impl ResultFile {
         }
         match check {
             Check::SizeAndDate => Ok(about.modified()? == self.modified),
-            Check::Contents => Ok(hash(file, &AtomicBool::new(false))? == self.sha256),
+            Check::Contents => Ok(hash(file, &AtomicBool::new(false), None)? == self.sha256),
         }
     }
 }
@@ -95,7 +95,7 @@ pub(crate) fn result_hash(path: &Path, cancel: &AtomicBool) -> Result<[u8; 32], 
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     std::fs::File::open(path)
-        .and_then(|file| hash(file, cancel))
+        .and_then(|file| hash(file, cancel, None))
         .map_err(|_| {
             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 HashIssue::Stopped
@@ -105,7 +105,12 @@ pub(crate) fn result_hash(path: &Path, cancel: &AtomicBool) -> Result<[u8; 32], 
         })
 }
 
-fn hash(mut file: impl Read, cancel: &AtomicBool) -> io::Result<[u8; 32]> {
+/// Hash while reading. Small files keep the exact same bytes for the HDF reader.
+pub(crate) fn hash(
+    mut file: impl Read,
+    cancel: &AtomicBool,
+    mut snapshot: Option<&mut Vec<u8>>,
+) -> io::Result<[u8; 32]> {
     let mut digest = Sha256::new();
     let mut block = vec![0; 1 << 20];
     loop {
@@ -117,6 +122,9 @@ fn hash(mut file: impl Read, cancel: &AtomicBool) -> io::Result<[u8; 32]> {
             return Ok(digest.finalize().into());
         }
         digest.update(&block[..n]);
+        if let Some(data) = &mut snapshot {
+            data.extend_from_slice(&block[..n]);
+        }
     }
 }
 
@@ -133,7 +141,7 @@ pub(super) fn hashes(files: &[&File], cancel: &AtomicBool, initial: bool) -> Vec
             }
             let digest = match file.snapshot {
                 Some(digest) if initial => Ok(digest),
-                _ => std::fs::File::open(path).and_then(|f| hash(f, cancel)),
+                _ => std::fs::File::open(path).and_then(|f| hash(f, cancel, None)),
             };
             let sha256 = digest.map_err(|e| Not {
                 detail: Some(e.to_string()),
@@ -180,7 +188,7 @@ mod tests {
     fn stop_before_reading_another_block() {
         let go = AtomicBool::new(true);
         let mut bytes = &b"abc"[..];
-        assert!(hash(&mut bytes, &go).is_err());
+        assert!(hash(&mut bytes, &go, None).is_err());
         assert_eq!(bytes, b"abc");
     }
 
