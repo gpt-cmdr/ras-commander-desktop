@@ -1420,7 +1420,11 @@ impl App {
         // What the search found for Python, before the window borrows the settings.
         let tools = if open { self.tools(ctx).cloned() } else { None };
         let python_found = tools.as_ref().and_then(|t| t.python.clone());
-        let python_problem = tools.and_then(|t| t.broken.or(t.chosen_python_problem));
+        let python_problem = tools.and_then(|t| {
+            // The button below searches again here.
+            let broken = t.broken.map(|_| format!("{}.", make::BROKEN));
+            broken.or(t.chosen_python_problem)
+        });
         egui::Window::new("Engine files")
             .id(egui::Id::unique("Engine files"))
             .open(&mut open)
