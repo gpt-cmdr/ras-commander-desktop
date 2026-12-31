@@ -20,6 +20,10 @@ fn folder(name: &str) -> PathBuf {
 
 /// A square GeoTIFF near Muncie whose values are whole numbers from 0 to 9.
 fn geotiff(path: &Path, cells: u32) {
+    geotiff_in(path, cells, Crs::Epsg(2965));
+}
+
+fn geotiff_in(path: &Path, cells: u32, crs: Crs) {
     let transform = GeoTransform {
         origin_x: 405900.0,
         origin_y: 1800200.0,
@@ -33,7 +37,7 @@ fn geotiff(path: &Path, cells: u32) {
         cells,
         vec![values.collect()],
         transform,
-        Crs::Epsg(2965),
+        crs,
         Some(-9999.0),
         ColorHint::Gray,
         "Float32",
@@ -459,9 +463,87 @@ fn terrain_properties_use_the_files_system() {
     read_all(&mut h.state_mut().map);
     properties(&mut h, "Ground");
     picture(&mut h, "terrain-properties");
-    h.get_by_label("EPSG:2278");
+    h.get_by_label("EPSG:2965");
     h.get_by_label("West 405900 to east 406200, south 1799900 to north 1800200 (ft)");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn terrain_metres_stay_with_the_tiles_system() {
+    let _window = one_window();
+    let (dir, mut h) = layer_window("tile-system");
+    geotiff_in(&dir.join("ground.tif"), 40, Crs::Epsg(32616));
+    std::fs::write(
+        dir.join("ground.vrt"),
+        "<VRTDataset><SRS>EPSG:2965</SRS></VRTDataset>",
+    )
+    .unwrap();
+    show_now(&mut h.state_mut().map, &dir, "a.p01.hdf", [1., 2., 3.]);
+    read_all(&mut h.state_mut().map);
+    h.set_size(egui::vec2(900., 560.));
+    properties(&mut h, "Ground");
+    picture(&mut h, "terrain-metres");
+    h.get_by_label("EPSG:32616");
+    h.get_by_label("West 405900 to east 406200, south 1799900 to north 1800200 (m)");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_unusable_results_system_defers_to_the_project() {
+    let _window = one_window();
+    let (dir, mut h) = layer_window("bad-system");
+    for text in ["nonsense", ""] {
+        let file = dir.join("a.p01.hdf");
+        let mut layers = results([1., 2., 3.]);
+        layers.crs = Some(text.into());
+        let made = map::make(
+            &file,
+            Some(layers),
+            Mapper::default(),
+            wish("EPSG:2965", "ft"),
+        )
+        .unwrap();
+        h.state_mut().map.show(file, made).unwrap();
+        h.state_mut().map.land();
+        properties(&mut h, "Depth (Max)");
+        h.get_by_label("EPSG:2965 (of the project)");
+        h.get_by_label("West 405950 to east 406100, south 1800000 to north 1800050 (ft)");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn explorer_does_not_substitute_a_different_file() {
+    for path in [
+        r"\\?\Volume{1234}\ground.tif",
+        r"\\?\C:\ground.tif.",
+        r"C:\ground.tif ",
+        r"C:\data.\ground.tif",
+    ] {
+        assert!(
+            layer_properties::folder_command(Path::new(path)).is_err(),
+            "{path}"
+        );
+    }
+    for path in [
+        r"\\?\C:\data\ground.tif",
+        r"\\?\UNC\server\share\ground.tif",
+        r".\data\..\ground.tif",
+    ] {
+        let command = layer_properties::folder_command(Path::new(path)).unwrap();
+        assert!(!format!("{command:?}").contains(r"\\?\"));
+    }
+}
+
+#[test]
+fn escape_before_the_first_window_frame() {
+    let _window = one_window();
+    let mut h = harness(App::new(Settings::default()));
+    h.state_mut().engine_files = true;
+    h.key_press(egui::Key::Escape);
+    h.step();
+    assert!(!h.state().engine_files);
 }
 
 #[test]

@@ -20,19 +20,26 @@ pub fn folder_command(path: &Path) -> Result<Command, String> {
     Ok(command)
 }
 
-fn ordinary_path(text: &str) -> String {
+fn ordinary_path(text: &str) -> Result<String, String> {
     let mut path = text.replace('/', r"\");
     if let Some(rest) = path.strip_prefix(r"\\?\") {
         path = match rest.split_once('\\') {
             Some((prefix, tail)) if prefix.eq_ignore_ascii_case("UNC") => format!(r"\\{tail}"),
-            _ => rest.to_owned(),
+            _ if matches!(rest.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()) => {
+                rest.to_owned()
+            }
+            _ => {
+                return Err(
+                    "Explorer needs a drive letter or a network share for this path.".into(),
+                );
+            }
         };
     }
-    path
+    Ok(path)
 }
 
 pub(super) fn computer(path: &Path) -> Option<String> {
-    let path = ordinary_path(&path.to_string_lossy());
+    let path = ordinary_path(&path.to_string_lossy()).ok()?;
     let name = path.strip_prefix(r"\\")?.split('\\').next()?;
     (!name.is_empty() && name != ".").then(|| name.to_owned())
 }
@@ -55,11 +62,19 @@ fn folder_command_inner(path: &Path) -> Result<Command, String> {
 fn select_file(command: &mut Command, path: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt as _;
     let invalid = "Explorer cannot select this file name.";
-    let checked = |p: &Path| {
-        p.to_str()
+    let checked = |p: &Path| -> Result<String, String> {
+        let text = p
+            .to_str()
             .filter(|s| !s.is_empty() && !s.contains('"') && !s.chars().any(char::is_control))
-            .map(ordinary_path)
-            .ok_or(invalid)
+            .ok_or(invalid)?;
+        let file = ordinary_path(text)?;
+        if file
+            .split('\\')
+            .any(|part| !matches!(part, "." | "..") && part.ends_with(['.', ' ']))
+        {
+            return Err("Explorer cannot select a name ending in a dot or space.".to_owned());
+        }
+        Ok(file)
     };
     let path = std::path::absolute(checked(path)?).map_err(|e| e.to_string())?;
     let file = checked(&path)?;
@@ -85,24 +100,31 @@ fn windows_receives_the_literal_selection() {
     use std::os::windows::process::CommandExt as _;
     // Read the actual Windows command line in a child, with the selection inside a comment.
     let windows = PathBuf::from(std::env::var_os("WINDIR").unwrap());
-    let mut probe = Command::new(windows.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
-    probe.raw_arg("-NoProfile -NonInteractive -Command [Environment]::CommandLine; #");
-    let file = r"C:\Terrain files\ground.hdf";
-    select_file(&mut probe, Path::new(file)).unwrap();
-    let output = probe.output().unwrap();
-    let line = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        output.status.success() && line.trim_end().ends_with(&format!(" /select,\"{file}\"")),
-        "{line}"
-    );
+    for file in [
+        r"C:\Terrain files\ground.hdf",
+        r"C:\My Models, 100% & Co\Terrain & Übung.hdf",
+        r"\\server\share\My Model\file.hdf",
+    ] {
+        let mut probe =
+            Command::new(windows.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
+        probe.raw_arg("-NoProfile -NonInteractive -Command [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Environment]::CommandLine; #");
+        select_file(&mut probe, Path::new(file)).unwrap();
+        let output = probe.output().unwrap();
+        let line = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            output.status.success() && line.trim_end().ends_with(&format!(" /select,\"{file}\"")),
+            "{line}"
+        );
+    }
 }
 
 /// Shows `path` in its folder. It is not waited for.
 pub fn open_in_folder(path: &Path) -> Result<(), String> {
+    let mut command = folder_command(path)?;
     if !path.is_file() {
         return Err(format!("{} is missing", tree::file_name(path)));
     }
-    folder_command(path)?.spawn().map(|_| ()).map_err(|e| {
+    command.spawn().map(|_| ()).map_err(|e| {
         format!(
             "Could not open the folder of {}: {e}",
             tree::file_name(path)

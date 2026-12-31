@@ -950,11 +950,21 @@ impl App {
                     })
                     .last()
             });
-            if top == Some(properties) {
+            // Escape can arrive before egui records a newly opened window.
+            let top = top.unwrap_or_else(|| {
+                if self.properties.is_some() {
+                    properties
+                } else if self.agent.shown {
+                    agent
+                } else {
+                    engine
+                }
+            });
+            if top == properties {
                 self.properties = None;
-            } else if top == Some(agent) {
+            } else if top == agent {
                 self.agent.shown = false;
-            } else if top == Some(engine) {
+            } else {
                 self.engine_files = false;
             }
             return;
