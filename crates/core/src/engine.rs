@@ -4,7 +4,7 @@
 //! the child's, Cancel can stop it at any time, and the GUI works with any engine build (oneMKL,
 //! faer or CUDA) without being rebuilt.
 
-mod recovery;
+pub(crate) mod recovery;
 use crate::native::read_to_end;
 use crate::project::Companions;
 use crate::refusals;
@@ -780,6 +780,11 @@ pub struct Record {
     pub exit_code: Option<i32>,
     /// The results HDF, for a run that wrote one.
     pub output: Option<PathBuf>,
+    /// SHA-256 of the result read under its final name after the solver exited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_sha256: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_hash_issue: Option<crate::validate::HashIssue>,
     /// Outputs the plan asks for that this run left out.
     #[serde(default)]
     pub omitted: Vec<String>,
@@ -798,6 +803,10 @@ pub struct Record {
 }
 
 impl Record {
+    pub(crate) fn parse(bytes: &[u8]) -> Option<Self> {
+        serde_json::from_slice(bytes).ok()
+    }
+
     /// Only the person at the window can confirm an unaccounted-for run has ended.
     pub fn settle(mut self, notes: &Path) -> Self {
         if self.unresolved() && !self.other_window {
@@ -823,6 +832,18 @@ impl Record {
     /// The solver that ran, by the engine's own account.
     pub fn solver(&self) -> Option<&str> {
         self.report["engine_report"]["solver"].as_str()
+    }
+
+    pub fn engine_version(&self) -> Option<&str> {
+        self.report["engine_report"]["version"]
+            .as_str()
+            .or_else(|| self.report["version"].as_str())
+            .or_else(|| {
+                self.report["producer"]
+                    .as_str()?
+                    .strip_prefix("ras-commander-fast-unsteady ")
+            })
+            .or_else(|| self.extra.get("engine_version")?.as_str())
     }
 
     /// The solver the run was asked to use.
@@ -857,17 +878,21 @@ impl Record {
     /// How many time steps did not converge and were taken again in smaller pieces. HEC-RAS does not
     /// do that.
     pub fn steps_redone(&self) -> u64 {
-        self.steps("steps_redone")
+        self.step_counts().0.unwrap_or(0)
     }
 
     /// How many time steps, or pieces of them, were kept although they did not converge.
     pub fn steps_not_converged(&self) -> u64 {
-        self.steps("steps_not_converged")
+        self.step_counts().1.unwrap_or(0)
     }
 
-    fn steps(&self, what: &str) -> u64 {
+    /// Steps done again and steps kept without convergence, when the engine counted them.
+    pub fn step_counts(&self) -> (Option<u64>, Option<u64>) {
         let steps = &self.report["engine_report"]["converged_steps"];
-        steps[what].as_u64().unwrap_or(0)
+        (
+            steps["steps_redone"].as_u64(),
+            steps["steps_not_converged"].as_u64(),
+        )
     }
 
     /// Seconds spent computing.
@@ -897,7 +922,7 @@ impl Record {
     }
 }
 
-const SCHEMA: &str = "ras-fast-gui-run/v1";
+pub(crate) const SCHEMA: &str = "ras-fast-gui-run/v1";
 
 /// When a file was last written, in milliseconds since 1970.
 pub fn written_ms(file: &Path) -> Option<u64> {
@@ -1207,6 +1232,8 @@ fn begun(req: &Request) -> Record {
         wall_seconds: None,
         exit_code: None,
         output: None,
+        result_sha256: None,
+        result_hash_issue: None,
         omitted: Vec::new(),
         prepared: None,
         message: None,
@@ -1219,6 +1246,15 @@ fn begun(req: &Request) -> Record {
 /// Carries out one run in a new folder of its own, and saves its record and log there. Whatever goes
 /// wrong is in the record.
 pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 'static) -> Record {
+    run_versioned(req, cancel, event, "")
+}
+
+fn run_versioned(
+    req: &Request,
+    cancel: &AtomicBool,
+    event: impl Fn(Event) + Send + 'static,
+    version: &str,
+) -> Record {
     let _job = match crate::solvers::solver_job(&req.notes) {
         Ok(job) => job,
         Err(e) => {
@@ -1227,7 +1263,7 @@ pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 's
             return record;
         }
     };
-    run_observed(req, cancel, event, |_| Ok(()))
+    run_observed(req, cancel, event, version, |_| Ok(()))
 }
 
 /// A comparison already holds the job slot. Save its link to this run before the child starts.
@@ -1235,9 +1271,13 @@ pub(crate) fn run_observed(
     req: &Request,
     cancel: &AtomicBool,
     event: impl Fn(Event) + Send + 'static,
+    version: &str,
     starting: impl FnOnce(&Record) -> Result<(), String>,
 ) -> Record {
     let mut record = begun(req);
+    if !version.is_empty() {
+        record.extra.insert("engine_version".into(), json!(version));
+    }
     record.input_written_ms = written_ms(&req.input);
     record.folder = match new_folder(req, record.started_unix) {
         Ok(folder) => folder,
@@ -1254,6 +1294,13 @@ pub(crate) fn run_observed(
     }
     #[cfg(all(test, windows))]
     crash_tests::pause("complete", req);
+    // Only a run we watched finish can vouch for the output. Recovery cannot.
+    if let Some(output) = &record.output {
+        match crate::validate::result_hash(output, cancel) {
+            Ok(digest) => record.result_sha256 = Some(digest),
+            Err(issue) => record.result_hash_issue = Some(issue),
+        }
+    }
     recovery::finish(&mut record, &req.notes);
     record.owner = None;
     record
@@ -1445,15 +1492,24 @@ fn save(record: &Record) -> Result<(), String> {
         })
 }
 
+/// Run history and result inspection both read only bounded, regular records.
+pub(crate) fn run_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    let info = path.symlink_metadata()?;
+    if !info.is_file() || info.len() > crate::META_BYTES as u64 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    std::fs::read(path)
+}
+
 fn read_record(folder: &Path) -> Option<Record> {
-    let text = std::fs::read_to_string(folder.join("run.json")).ok()?;
-    let mut record: Record = serde_json::from_str(&text).ok()?;
+    let mut record = Record::parse(&run_bytes(&folder.join("run.json")).ok()?)?;
     // The project may have moved since: the output is in this folder.
     record.output = record
         .output
         .and_then(|p| Some(folder.join(p.file_name()?)))
         .filter(|p| p.is_file());
     record.folder = folder.to_owned();
+    record.unsaved = crate::snapshots::Store::problem_in(folder);
     if record.status == Status::Unknown {
         record.wall_seconds = None;
         record.output = None;
@@ -1551,6 +1607,16 @@ pub struct Running {
 impl Running {
     /// Starts a run; `wake` is called when there is something new to show.
     pub fn start(req: Request, wake: impl Fn() + Clone + Send + 'static) -> Self {
+        Self::observed(req, String::new(), wake, |_| {}, |_| {})
+    }
+
+    pub fn observed(
+        req: Request,
+        version: String,
+        wake: impl Fn() + Clone + Send + 'static,
+        progress: impl Fn(&Event) + Send + 'static,
+        ended: impl FnOnce(&Record) + Send + 'static,
+    ) -> Self {
         let cancel = Arc::new(Control::default());
         let news = Arc::new(Mutex::new(News::default()));
         let (done_tx, done) = channel();
@@ -1563,10 +1629,18 @@ impl Running {
         let thread = std::thread::spawn(move || {
             let on_line = wake.clone();
             let work = || {
-                run(&req, &flag.stop, move |e| {
-                    told.lock().unwrap().add(e);
-                    on_line();
-                })
+                let record = run_versioned(
+                    &req,
+                    &flag.stop,
+                    move |e| {
+                        progress(&e);
+                        told.lock().unwrap().add(e);
+                        on_line();
+                    },
+                    &version,
+                );
+                ended(&record);
+                record
             };
             crate::tell(done_tx, work, wake);
         });
@@ -1585,7 +1659,16 @@ impl Running {
 
     #[cfg(windows)]
     /// Watches a live solver found when the project was read, without starting another one.
-    pub fn resume(mut record: Record, notes: PathBuf, wake: impl Fn() + Send + 'static) -> Self {
+    pub fn resume(record: Record, notes: PathBuf, wake: impl Fn() + Send + 'static) -> Self {
+        Self::resume_observed(record, notes, wake, |_| {})
+    }
+    #[cfg(windows)]
+    pub fn resume_observed(
+        mut record: Record,
+        notes: PathBuf,
+        wake: impl Fn() + Send + 'static,
+        ended: impl FnOnce(&Record) + Send + 'static,
+    ) -> Self {
         let cancel = Arc::new(Control::default());
         let (tx, rx) = channel();
         let started = Instant::now();
@@ -1614,6 +1697,7 @@ impl Running {
                     let _job = crate::solvers::solver_job(&notes).ok();
                     recovery::Search::default().recover(&mut record, &notes, Some(&flag));
                     record.owner = None;
+                    ended(&record);
                     record
                 },
                 wake,
@@ -1880,6 +1964,17 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_version_from_a_producer_record() {
+        let r: Record = serde_json::from_value(json!({
+            "schema":"test", "plan":"p01", "engine":"engine", "input":"p01.hdf",
+            "arguments":[], "started_unix":1, "status":"written",
+            "report":{"producer":"ras-commander-fast-unsteady 0.7.0"}
+        }))
+        .unwrap();
+        assert_eq!(r.engine_version(), Some("0.7.0"));
+    }
+
+    #[test]
     fn a_run_shows_the_solver_that_ran() {
         let record = |ran: &str| Record {
             owner: None,
@@ -1896,6 +1991,8 @@ mod tests {
             wall_seconds: None,
             exit_code: Some(0),
             output: None,
+            result_sha256: None,
+            result_hash_issue: None,
             omitted: Vec::new(),
             prepared: None,
             message: None,

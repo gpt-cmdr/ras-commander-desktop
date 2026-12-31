@@ -21,6 +21,10 @@ mod rasters;
 mod results_panel;
 pub mod settings;
 mod shapes;
+mod snapshot_picture;
+#[cfg(test)]
+mod snapshot_tests;
+mod snapshots;
 mod tables_panel;
 mod tree;
 
@@ -277,6 +281,7 @@ impl<T: Send + 'static> Writes<T> {
 impl Drop for App {
     fn drop(&mut self) {
         let end = Instant::now() + SAVED_WITHIN;
+        self.agent.snapshots.flush(end);
         let waits = [
             self.saving.take().map(Writes::close),
             self.agent.writing.take().map(Writes::close),
@@ -538,12 +543,14 @@ impl App {
             let runs = engine::reopen(&project.runs_dir(), &notes);
             Ok((project, runs))
         });
+        self.agent.snapshots.opening(true);
         self.opening = Some((path.to_path_buf(), job));
         // Runs that were asked for belong to the project that is replaced.
         self.before = None;
     }
 
     fn opened(&mut self, path: &Path, result: Opened, ctx: &egui::Context) {
+        self.agent.snapshots.opening(false);
         match result {
             Ok((p, mut runs)) => {
                 if !self.copying() {
@@ -584,6 +591,9 @@ impl App {
                 };
                 self.compared.clear();
                 self.to_compare.clear();
+                self.agent
+                    .snapshots
+                    .open(&p, &runs, self.selected, self.settings.attempts(), ctx);
                 self.runs = runs;
                 self.watch_runs(ctx);
                 if !same {
@@ -633,10 +643,18 @@ impl App {
         #[cfg(windows)]
         for record in self.runs.extract_if(.., |r| r.status == Status::Running) {
             let wake = _ctx.clone();
+            if !record.other_window {
+                self.agent
+                    .snapshots
+                    .group([snapshots::record_key(&record)].into());
+            }
             self.running.push(plans::Active {
-                run: engine::Running::resume(record, self.settings.attempts(), move || {
-                    wake.request_repaint()
-                }),
+                run: engine::Running::resume_observed(
+                    record,
+                    self.settings.attempts(),
+                    move || wake.request_repaint(),
+                    self.agent.snapshots.ended(),
+                ),
                 progress: None,
                 log: VecDeque::new(),
             });
@@ -677,6 +695,7 @@ impl App {
         let other = i != self.selected;
         if other {
             self.selected = i;
+            self.agent.snapshots.select(i);
             self.viewed = None;
             self.close_tables();
             self.forget_map_error();
@@ -734,7 +753,7 @@ impl App {
     /// Stops everything, and then closes the window.
     fn stop_and_close(&mut self, ctx: &egui::Context) {
         self.closing = true;
-        self.queue.clear();
+        self.stop_all();
         self.make.stop();
         self.dismiss_copy();
         let runs = std::mem::take(&mut self.running).into_iter();
@@ -868,6 +887,7 @@ impl App {
                         if record.status == Status::Written {
                             self.compare_with_native(&record);
                         }
+                        self.agent.snapshots.settled(record.clone());
                         self.runs[i] = record;
                     }
                     self.watch_runs(ctx);

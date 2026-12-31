@@ -25,7 +25,7 @@ mod runs;
 use extras::Extras;
 pub(crate) use extras::{beside, messages, not_kept};
 pub use runs::NativeRun;
-pub(crate) use runs::runs;
+pub use runs::runs;
 use runs::{Going, now_ms};
 
 const SCRIPT: &str = include_str!("native.py");
@@ -418,6 +418,9 @@ pub struct Order {
     pub precompute: Option<PathBuf>,
 }
 
+/// Only an actual message box, not a period with no progress, needs an answer.
+pub const ANSWER_BOX: &str = "Answer it in its window, or stop it. Your project stays as it is.";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Said {
     /// What is being done now.
@@ -491,7 +494,7 @@ impl Drop for Temporary {
     }
 }
 
-const STOPPED: &str = "stopped";
+pub const STOPPED: &str = "stopped";
 
 fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(), String> {
     std::fs::create_dir_all(made_dir(&order.runs_dir))
@@ -682,7 +685,7 @@ fn follow(
         if let Some(what) = said["asks"].as_str() {
             say(Said::Stuck(
                 format!("{now}, but it shows a message that this program can't answer: {what}"),
-                "Answer it in its window, or stop it. Your project stays as it is.",
+                ANSWER_BOX,
             ));
         }
         if said["moving"] == true {
@@ -706,7 +709,7 @@ fn follow(
                 (None, Some(plan)) => {
                     let copy = extras.copy.clone();
                     let last = ended == plans.len();
-                    let kept = keep(&copy, plan, order, Some((extras, last)));
+                    let kept = keep(&copy, plan, order, Some((extras, last, cancel)));
                     kept.map_err(|e| e + &shown)
                 }
                 (_, None) => Ok(None),
@@ -719,7 +722,9 @@ fn follow(
             }
             extras.run = None;
             // The script waits for this with the next plan, which can write into the same files.
-            if let Some(script) = &mut go_on {
+            if !cancel.load(Ordering::Relaxed)
+                && let Some(script) = &mut go_on
+            {
                 let _ = script.write_all(b"\n");
             }
             say(Said::Ended(number, kept.unwrap_or_else(Some)));
@@ -812,7 +817,7 @@ fn keep(
     copy: &Path,
     plan: &Path,
     order: &Order,
-    mut extras: Option<(&mut Extras, bool)>,
+    mut extras: Option<(&mut Extras, bool, &AtomicBool)>,
 ) -> Result<Option<String>, String> {
     let hdf = match order.task {
         Task::Prepare => ".tmp.hdf",
@@ -840,10 +845,12 @@ fn keep(
     let failed = |e: std::io::Error| format!("could not keep the files in {}: {e}", to.display());
     std::fs::create_dir(&to).map_err(failed)?;
     let more = match (&mut extras, order.task) {
-        (Some((extras, last)), Task::Compute) => extras.keep(&to, *last),
-        (Some((extras, _)), Task::Prepare) => extras.keep_messages(&to),
+        (Some((extras, last, _)), Task::Compute) => extras.keep(&to, *last),
+        (Some((extras, _, _)), Task::Prepare) => extras.keep_messages(&to),
         (None, _) => Ok(()),
     };
+    let run = extras
+        .and_then(|(extras, _, cancel)| extras.run.as_ref().map(|run| run.finished(&hdf, cancel)));
     // The HDF comes after them: once it is there, so is what belongs to it.
     for file in [boundary, execution, hdf] {
         if file.is_file() {
@@ -852,8 +859,8 @@ fn keep(
         }
     }
     // Not before, or a run without results would count as a good one.
-    if let Some(run) = extras.and_then(|(extras, _)| extras.run.as_ref()) {
-        run.note(&to, None);
+    if let Some(run) = run {
+        run.note(&to);
     }
     Ok(more.err().map(|e| {
         let to = outside::shown(&to);
@@ -884,7 +891,9 @@ fn copy_project(
     // The copy itself is gone by the time somebody reads this.
     let full = |p: &Path, e: std::io::Error| {
         let (file, copy) = (outside::shown(p), outside::shown(to));
-        format!("{file} could not be copied to {copy}, so HEC-RAS was not started: {e}")
+        format!(
+            "HEC-RAS was not started because a file could not be copied. ({e})\nFrom: {file}\nTo: {copy}"
+        )
     };
     let mut files = Vec::new();
     let mut folders = vec![(from.to_owned(), to.to_owned())];
@@ -995,6 +1004,15 @@ pub struct Work {
 
 impl Work {
     pub fn start(order: Order, wake: impl Fn() + Clone + Send + 'static) -> Self {
+        Self::observed(order, wake, |_| {}, |_| {})
+    }
+
+    pub fn observed(
+        order: Order,
+        wake: impl Fn() + Clone + Send + 'static,
+        report: impl Fn(&Said) + Send + 'static,
+        ended: impl FnOnce(&Result<(), String>) + Send + 'static,
+    ) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let (said_tx, said) = channel();
         let (done_tx, done) = channel();
@@ -1004,11 +1022,15 @@ impl Work {
         let thread = std::thread::spawn(move || {
             let news = wake.clone();
             let work = || {
-                let _job = crate::solvers::ordinary_job()?;
-                carry_out(&order, &flag, &|s| {
-                    let _ = said_tx.send(s);
-                    news();
-                })
+                let result = crate::solvers::ordinary_job().and_then(|_job| {
+                    carry_out(&order, &flag, &|s| {
+                        report(&s);
+                        let _ = said_tx.send(s);
+                        news();
+                    })
+                });
+                ended(&result);
+                result
             };
             crate::tell(done_tx, work, wake);
         });

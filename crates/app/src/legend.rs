@@ -134,9 +134,13 @@ const CLASSES: usize = 60;
 /// outline of its own colour, a mesh of small cells looks paler than the legend.
 const OUTLINE: f32 = 1.0;
 
+pub fn classes_for(stops: &Colors) -> Colors {
+    steps(stops, CLASSES.div_ceil(stops.len() - 1), 0.5)
+}
+
 /// Draws a layer's `field` in these colours. Values above the last have its colour too.
 pub fn renderer(field: &str, stops: &Colors) -> Renderer {
-    let classes = steps(stops, CLASSES.div_ceil(stops.len() - 1), 0.5);
+    let classes = classes_for(stops);
     let symbol = |(_, c): &(f64, Color)| Symbol {
         fill: Rgba(*c),
         stroke: Rgba(*c),

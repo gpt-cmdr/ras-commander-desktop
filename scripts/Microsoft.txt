@@ -1,9 +1,0 @@
-Microsoft Visual C++ Runtime (x64) - vcruntime140.dll
-Copyright (c) Microsoft Corporation. All rights reserved.
-
-This unmodified runtime comes from the Visual Studio C++ redistributable
-files. The MIT licence for RAS Commander Desktop does not cover it.
-Use it with this program. Redistribution requires rights under the
-applicable Visual Studio licence.
-https://visualstudio.microsoft.com/license-terms/
-https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution

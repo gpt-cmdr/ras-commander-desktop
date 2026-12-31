@@ -339,6 +339,38 @@ fn an_unreadable_outside_input_stops_the_copy_and_names_the_file() {
         .unwrap();
     let error = copy(&from, &dir.0.join("copy"), &["M.p01"]).unwrap_err();
     assert!(error.contains("locked.dss"), "{error}");
+    let text = crate::snapshots::clean(&from, &error);
+    assert!(
+        text.contains("can't be read") && text.contains("close that program"),
+        "{text}"
+    );
+    assert!(!text.contains("locked.dss"), "{text}");
+}
+
+#[test]
+fn a_copy_error_keeps_its_reason_in_the_snapshot() {
+    let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-copy-error").unwrap();
+    let from = dir.0.join("model");
+    fs::create_dir_all(from.join("terrain")).unwrap();
+    let to = dir.0.join("copy");
+    fs::create_dir(&to).unwrap();
+    fs::write(to.join("terrain"), "in the way").unwrap();
+    let order = Order {
+        project: from.join("M.prj"),
+        runs_dir: from.join("runs"),
+        plans: vec![],
+        task: Task::Compute,
+        hec_ras: Err(String::new()),
+        precompute: None,
+    };
+    let error = copy_project(&order, &from, &to, &|| false, &|_| {}).unwrap_err();
+    assert!(error.contains("terrain"), "{error}");
+    let text = crate::snapshots::clean(&from, &error);
+    assert!(
+        text.contains("could not be copied") && text.contains("HEC-RAS was not started"),
+        "{text}"
+    );
+    assert!(!text.contains("terrain"), "{text}");
 }
 
 #[test]
@@ -775,7 +807,13 @@ fn a_file_in_use_does_not_cost_the_results() {
         fs::write(&out, "output").unwrap();
         let mut held = fs::OpenOptions::new();
         let _held = held.read(true).share_mode(others_may).open(&out).unwrap();
-        keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
+        keep(
+            &copy,
+            &order.plans[0],
+            &order,
+            Some((&mut extras, true, &AtomicBool::new(false))),
+        )
+        .unwrap();
         let kept = kept(&order);
         assert!(
             kept.contains(&"M.p02.02JAN2000 0000.rst".to_owned()),
@@ -802,12 +840,23 @@ fn results_that_cannot_be_kept_are_no_good_run() {
     extras.run = Some(Going::new(&order.plans[0], "6.6", 0));
     let mut held = fs::OpenOptions::new();
     let held = held.read(true).share_mode(0).open(copy.join("M.x04"));
-    let kept = keep(&copy, &order.plans[0], &order, Some((&mut extras, true)));
+    let kept = keep(
+        &copy,
+        &order.plans[0],
+        &order,
+        Some((&mut extras, true, &AtomicBool::new(false))),
+    );
     assert!(kept.unwrap_err().contains("could not keep the files"));
     assert_eq!(runs(&order.runs_dir, &order.project), []);
     drop(held.unwrap());
     computed(&copy);
-    keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
+    keep(
+        &copy,
+        &order.plans[0],
+        &order,
+        Some((&mut extras, true, &AtomicBool::new(false))),
+    )
+    .unwrap();
     let listed = runs(&order.runs_dir, &order.project);
     let [run] = &listed[..] else {
         panic!("{listed:?}")
@@ -849,7 +898,13 @@ fn a_plan_that_was_changed_or_deleted_meanwhile_does_not_cost_its_results() {
             Some(text) => fs::write(&order.plans[0], text).unwrap(),
             None => fs::remove_file(&order.plans[0]).unwrap(),
         }
-        keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
+        keep(
+            &copy,
+            &order.plans[0],
+            &order,
+            Some((&mut extras, true, &AtomicBool::new(false))),
+        )
+        .unwrap();
         let kept = kept(&order);
         for file in ["M.p02.hdf", "M.x04", "M.b02"] {
             assert!(kept.contains(&file.to_owned()), "{now:?}: {kept:?}");
@@ -881,7 +936,13 @@ fn what_hec_ras_wrote_is_told_from_what_it_only_opened() {
         let own = fs::File::options().write(true).open(copy.join("M.dss"));
         own.unwrap().set_modified(SystemTime::now()).unwrap();
         fs::write(copy.join(wrote), "output").unwrap();
-        keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
+        keep(
+            &copy,
+            &order.plans[0],
+            &order,
+            Some((&mut extras, true, &AtomicBool::new(false))),
+        )
+        .unwrap();
         let mut dss = kept(&order);
         dss.retain(|f| f.ends_with(".dss") || f.starts_with("2-"));
         assert_eq!(dss, [name]);
@@ -921,4 +982,29 @@ fn hec_ras_gets_the_ends_of_lines_it_can_read() {
         let plan = model.dir.0.join("model").join(plan);
         assert_eq!(geometry_number(&plan).as_deref(), Some(geometry));
     }
+}
+
+#[test]
+fn stop_when_hashing_preserves_the_native_time_and_records_why() {
+    let (model, order, mut extras) = started("ras-gui-stop-at-hash", "dss");
+    let copy = model.dir.0.join("copy");
+    computed(&copy);
+    crate::validate::stop_on_hash(|cancel| {
+        extras.run = Some(Going::new(&order.plans[0], "6.6", 0));
+        keep(
+            &copy,
+            &order.plans[0],
+            &order,
+            Some((&mut extras, true, cancel)),
+        )
+        .unwrap();
+        let listed = runs(&order.runs_dir, &order.project);
+        let r = &listed[0];
+        assert_eq!(
+            r.result_hash_issue,
+            Some(crate::validate::HashIssue::Stopped)
+        );
+        assert!(r.result_sha256.is_none());
+        r.seconds
+    });
 }

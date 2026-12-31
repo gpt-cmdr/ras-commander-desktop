@@ -225,8 +225,7 @@ impl App {
             }
             requests.extend(self.request(i, solver, self.threads, self.follow_ras, &key));
         }
-        self.run_in_hec_ras(&natives, ctx);
-        self.enqueue(requests, ctx);
+        self.enqueue(requests, &natives, ctx);
         self.check_selected(ctx);
     }
 
