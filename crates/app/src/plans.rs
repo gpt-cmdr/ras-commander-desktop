@@ -927,6 +927,15 @@ impl App {
                 }
                 ui.small(format!("{reason}."));
             }
+            let said = match &p.input {
+                Input::Ready { passed_over, .. } => passed_over.as_deref(),
+                Input::Missing { reason, .. } => Some(reason.as_str()),
+            };
+            if let Some(why) = &p.results_not_read
+                && !said.is_some_and(|said| said.contains(why))
+            {
+                ui.small(format!("{why}."));
+            }
             let output = self.latest(&p.number).and_then(|r| r.output.clone());
             if output.is_some() || p.native_results.is_some() {
                 ui.horizontal_wrapped(|ui| {

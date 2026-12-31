@@ -952,6 +952,40 @@ fn a_plan_with_half_its_files_is_not_offered_as_ready() {
     choose(&mut h, 1);
     h.run_steps(3);
     h.get_by_label_contains("M.p02.tmp.hdf and M.b02 are not from the same preparation");
+
+    // HEC-RAS was stopped while it computed. The geometry is drawn, and what is wrong said once.
+    std::fs::remove_file(dir.join("M.p01.tmp.hdf")).unwrap();
+    std::fs::write(dir.join("M.p01.hdf"), &bytes[..bytes.len() / 2]).unwrap();
+    std::fs::write(dir.join("M.g01.hdf"), &bytes).unwrap();
+    open(h.state_mut(), &dir.join("M.prj"));
+    choose(&mut h, 0);
+    assert_eq!(h.state().map_source(), Some(dir.join("M.g01.hdf")));
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.run_steps(3);
+    let cut = "M.p01.hdf is cut off or still being written";
+    h.get_by_label_contains(cut);
+    h.get_by_label("Not prepared");
+    assert!(h.query_by_label("View HEC-RAS results").is_none());
+    picture(&mut h, "half the results");
+
+    // The same for a plan that was prepared again since.
+    std::fs::write(dir.join("M.p01.tmp.hdf"), &bytes).unwrap();
+    open(h.state_mut(), &dir.join("M.prj"));
+    choose(&mut h, 0);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.run_steps(3);
+    assert!(matches!(
+        h.state().plan().unwrap().input,
+        Input::Ready { .. }
+    ));
+    h.get_by_label_contains(cut);
+    let state = h
+        .state_mut()
+        .perform(Command::ProjectState, &egui::Context::default());
+    let plan = &state.unwrap().value["plans"][0];
+    assert_eq!(plan["hec_ras_results"], Value::Null);
+    assert_eq!(plan["newer_hec_ras_results_not_used_because"], cut);
+    picture(&mut h, "prepared with half the results");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }

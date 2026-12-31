@@ -78,8 +78,11 @@ pub struct PlanRow {
     pub window: String,
     pub intervals: Vec<(String, String)>,
     pub input: Input,
-    /// The HEC-RAS results file, when there is one.
+    /// The newest results file of HEC-RAS that is whole, when there is one.
     pub native_results: Option<PathBuf>,
+    /// Why results of HEC-RAS that are newer than `native_results` do not count, such as a file that
+    /// is cut off.
+    pub results_not_read: Option<String>,
     /// DSS, restart and other files HEC-RAS wrote with `native_results`, when it did so for this
     /// program.
     pub also_written: Vec<PathBuf>,
@@ -245,6 +248,7 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
             hdf: None,
         },
         native_results: None,
+        results_not_read: None,
         also_written: Vec::new(),
         not_kept: None,
         messages: None,
@@ -307,12 +311,23 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
     let (made_pre_solve, made_results): (Vec<PathBuf>, Vec<PathBuf>) = made
         .into_iter()
         .partition(|p| p.to_string_lossy().ends_with(".tmp.hdf"));
-    let completed: Vec<PathBuf> = (plan.results_hdf.availability == Availability::Present)
+    let mut completed: Vec<PathBuf> = (plan.results_hdf.availability == Availability::Present)
         .then(|| plan.results_hdf.path.clone())
         .into_iter()
         .chain(made_results)
         .collect();
-    let native_results = completed.iter().max_by_key(|p| modified(p)).cloned();
+    completed.sort_by_key(|p| std::cmp::Reverse(modified(p)));
+    let (mut native_results, mut not_read) = (None, Vec::new());
+    for file in &completed {
+        match prepared::whole(file) {
+            Ok(()) => {
+                native_results = Some(file.clone());
+                break;
+            }
+            Err(why) => not_read.push(why),
+        }
+    }
+    let results_not_read = (!not_read.is_empty()).then(|| not_read.join("; "));
     let sources: Vec<&Path> = std::iter::once(plan.source.path.as_path())
         .chain(plan.geometry.as_ref().map(|g| g.path.as_path()))
         .chain(plan.flow.as_ref().map(|f| f.link.path.as_path()))
@@ -397,6 +412,7 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         messages: own_results.and_then(crate::native::messages),
         input_messages,
         native_results,
+        results_not_read,
         edited_ms,
         input_ms,
         geometry_hdf: plan
@@ -851,6 +867,48 @@ mod tests {
             panic!("{:?}", only_input(&dir));
         };
         assert_eq!((path, passed_over), (dir.join("a.p01.tmp.hdf"), None));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn results_that_are_cut_off_are_no_results() {
+        let (dir, write) = stopped("cut-results");
+        let results = |dir: &Path| {
+            let plan = Project::open(&dir.join("a.prj")).unwrap().plans.remove(0);
+            (plan.native_results, plan.results_not_read, plan.input)
+        };
+        let whole = made_up::hdf("01", "");
+        let native = dir.join("a.p01.hdf");
+        assert!(matches!(results(&dir), (Some(p), None, _) if p == native));
+
+        // The plan was prepared again after HEC-RAS was stopped while it computed.
+        write("a.p01.hdf", &whole[..whole.len() / 2], 100);
+        write("a.p01.tmp.hdf", &whole, 200);
+        let cut = "a.p01.hdf is cut off or still being written";
+        let (found, why, input) = results(&dir);
+        assert_eq!((found, why.as_deref()), (None, Some(cut)));
+        assert!(matches!(input, Input::Ready { path, .. } if path == dir.join("a.p01.tmp.hdf")));
+
+        // Older results that are whole count, and newer ones hide what is wrong with older ones.
+        let own = "fast-unsteady-runs/hec-ras/a.p01-1/a.p01.hdf";
+        for (second, said) in [(50, Some(cut)), (150, None)] {
+            write(own, &whole, second);
+            let (found, why, _) = results(&dir);
+            assert_eq!((found, why.as_deref()), (Some(dir.join(own)), said));
+        }
+
+        // The engine has no use for a steady plan. Its results are looked at all the same.
+        std::fs::remove_dir_all(dir.join("fast-unsteady-runs")).unwrap();
+        let project = b"Proj Title=A\nEnglish Units\nGeom File=g01\nFlow File=f01\nPlan File=p01\n";
+        write("a.prj", project, 0);
+        write("a.f01", b"Flow Title=F\n", 0);
+        write("a.p01", b"Plan Title=T\nGeom File=g01\nFlow File=f01\n", 0);
+        let (found, why, input) = results(&dir);
+        assert_eq!((found, why.as_deref()), (None, Some(cut)));
+        assert!(
+            matches!(input, Input::Missing { hdf: None, .. }),
+            "{input:?}"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

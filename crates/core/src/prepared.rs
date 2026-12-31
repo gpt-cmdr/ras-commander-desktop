@@ -142,14 +142,13 @@ pub fn whole(hdf: &Path) -> Result<(), String> {
             return Err(cut());
         }
         // Another program may keep a block of its own before the HDF part.
-        let mut at = 512;
-        while at < size {
+        let places = std::iter::successors(Some(512_u64), |at| at.checked_mul(2));
+        for at in places.take_while(|at| *at < size) {
             let mut mark = [0; 8];
             file.seek(SeekFrom::Start(at)).map_err(failed)?;
             if file.read_exact(&mut mark).is_ok() && mark == HDF {
                 return Ok(());
             }
-            at *= 2;
         }
         return Err(format!("{} is not an HDF file", name(hdf)));
     }
