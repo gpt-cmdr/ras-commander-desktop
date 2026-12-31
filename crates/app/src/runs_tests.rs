@@ -1015,7 +1015,7 @@ fn a_plan_with_half_its_files_is_not_offered_as_ready() {
             Some(own.join("M.p01-1").join("M.p01.hdf"))
         );
         assert_eq!(plan.results_not_read, [cut]);
-        let said = h.get_by_label_contains(cut).accesskit_node().label();
+        let said = h.get_by_label_contains(cut).accesskit_node().value();
         let said = said.unwrap_or_default();
         assert_eq!(said.matches(cut).count(), 1, "{said}");
         h.get_by_label_contains("Older results of HEC-RAS are used instead.");
