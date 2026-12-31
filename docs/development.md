@@ -102,6 +102,33 @@ The coordinator writes the receipt, so it is a record and not a proof. What it s
 
 On GitHub's own Windows and Linux computers, which are free for a public repository: the rules above, formatting, clippy with warnings as errors, the tests of `core` on both systems, the window tests on Windows without a graphics card, and a release build that has to open its window. Each pull request keeps the **pictures** and the **program** for 30 days. The same contents are built only once in 30 days, whatever commits led there, and the texts in `docs`, `changelog.d` and `reviews` don't count as contents. So a receipt, a text or a `main` that was tried with this change before has nothing to wait for. `main` itself and **Re-run all jobs** always build.
 
+### The Windows zip
+
+On `main`, on a manual run and on pull requests that change packaging, the **package** job takes
+`program-without-engines` from **program**. It checks the two downloads against [engines.json](../scripts/engines.json)
+and takes the x64 runtime from Visual Studio's redistributable folder. A second Windows PC unpacks
+**RAS Commander Desktop.zip**, checks the hashes and DLL imports, opens the window and asks both
+engines to identify themselves. Only then can the build leave its mark. Other pull requests skip
+both jobs. The zip lasts 30 days. A release is a separate decision.
+
+To repeat this on Windows, use Python 3.11 or later in the checkout that built the program.
+Pass the path to the unmodified release copy of `vcruntime140.dll` from Visual Studio's x64 CRT
+redistributables. Check the [distribution terms](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution)
+before handing it on.
+
+```powershell
+python scripts/package.py build target/release/ras-commander-desktop.exe $runtime dist
+python scripts/package.py check "dist/RAS Commander Desktop"
+```
+
+Use an empty output directory. The script reads the Windows Cargo graph without development or
+build dependencies. It reports missing licence texts. Some come from the crate's exact source
+revision with a pinned hash. Where Apache 2.0 is an option the included RustGIS licence supplies
+its terms. The yore crate declares MIT but supplies no text. Its entry says so. Check these warnings
+before a release.
+
+### Other checks
+
 **A trial** needs no pull request. Push a branch named `trial/<anything>`, and the tests of `core` and of the window run on GitHub's Windows computers in a few minutes, and the pictures are kept for 7 days. It is for a test a reviewer wrote to break a change, or for the change with one repair taken back. A branch from before `.github/workflows/trial.yml` was in `main` needs that file added, or nothing runs. `gh run list --branch trial/<anything>` shows the run. Delete the branch afterwards. What is pushed is public, so look for private names first (`python scripts/checks.py public`), also in the name of the branch, which the script doesn't read. A trial never counts for **ready to merge**.
 
 `main` is protected: only a pull request with a green **ready to merge** that contains the newest `main` gets in.
