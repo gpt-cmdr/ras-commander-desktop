@@ -415,6 +415,7 @@ fn an_agent_is_told_why_it_gets_no_picture() {
     assert_eq!(shown["layers"], json!(["Depth (Max)"]));
     assert_eq!(shown["drawn_around_it"], json!([]));
     assert_eq!(shown["left_out"], json!([]));
+    assert_eq!(shown["layer_notes"], json!([]));
     assert_eq!(shown["max_depth_classes"][0]["layer"], "Depth (Max)");
     drop(h);
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
@@ -677,6 +678,98 @@ fn a_map_nobody_waits_for_any_more_is_not_read() {
     wait(&mut h, "map", |a| a.map_job.is_none());
     drop(h);
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+/// The buttons on the plan's page that stand out and can be pressed.
+pub(super) fn leading(h: &mut Harness<'static, App>) -> Vec<String> {
+    h.run_steps(3);
+    let names = [
+        "Run plan",
+        "Run it anyway",
+        "Run with all 2 solvers",
+        "Create them",
+        "Prepare again",
+        "Prepare it anyway",
+        "Use HEC-RAS",
+        "Use faer",
+        "Use mkl",
+        "Run as 7.0.2",
+        "Allow it for this plan",
+        "Look for HEC-RAS again",
+    ];
+    let tall = |name: &&str| {
+        let mut all = h.query_all_by_label(name);
+        all.any(|b| b.rect().height() >= 28.0 && !b.accesskit_node().is_disabled())
+    };
+    names.into_iter().filter(tall).map(String::from).collect()
+}
+
+/// Two blue buttons, or a blue one that leads nowhere, were on some of these pages.
+#[test]
+fn at_most_one_button_stands_out_on_a_plans_page() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("one-button");
+    does(&dir, "01", "refuse");
+    does(&dir, "03", "refuse");
+    for name in ["M.p03.tmp.hdf", "M.b03", "M.x02"] {
+        let mut bytes = std::fs::read(dir.join(name)).unwrap();
+        let at = bytes.windows(7).position(|w| w == b"RAS 6.6").unwrap();
+        bytes[at..at + 7].copy_from_slice(b"RAS 6.1");
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    let missing = Tools {
+        python_too_slow: true,
+        releases: h
+            .state()
+            .make
+            .tools
+            .as_ref()
+            .unwrap()
+            .ready()
+            .unwrap()
+            .releases
+            .clone(),
+        ..Tools::default()
+    };
+    let found = h.state_mut().make.tools.take();
+    let mut found = found.map(|j| j.ready().unwrap().clone()).unwrap();
+    // The Rust pre-compute program can lie beside the tests.
+    found.precompute = None;
+    // Which plan, whether HEC-RAS is chosen, and what leads on with HEC-RAS here and without it.
+    for (plan, hec_ras, here, without) in [
+        (0, false, &["Use HEC-RAS"][..], &[][..]),
+        (0, true, &["Run plan"], &[]),
+        (1, false, &["Run plan"], &["Run plan"]),
+        (1, true, &["Run plan"], &[]),
+        (2, false, &["Prepare again"], &[]),
+        (3, false, &["Create them"], &[]),
+        (3, true, &["Run plan"], &[]),
+    ] {
+        for (tools, leads) in [(&found, here), (&missing, without)] {
+            h.state_mut().make.tools = Some(Job::Ready(tools.clone()));
+            h.state_mut().hec_ras = hec_ras;
+            choose(&mut h, plan);
+            if plan != 3 {
+                wait(&mut h, "assessment", checked);
+            }
+            let said = format!("plan {plan}, HEC-RAS chosen {hec_ras}, {:?}", tools.python);
+            assert_eq!(leading(&mut h), leads, "{said}");
+            let again = h.query_all_by_label("Look for HEC-RAS again").count();
+            assert!(again <= 1, "{again} buttons to look again: {said}");
+        }
+    }
+    // A risk is the person's decision, so nothing is suggested.
+    does(&dir, "02", "breach");
+    read_again(&mut h);
+    choose(&mut h, 1);
+    h.state_mut().hec_ras = false;
+    wait(&mut h, "assessment", checked);
+    h.get_by_label("Allow it for this plan");
+    assert!(leading(&mut h).is_empty());
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
