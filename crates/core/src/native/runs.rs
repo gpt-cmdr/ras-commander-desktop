@@ -167,7 +167,7 @@ impl NativeRun {
 }
 
 /// What HEC-RAS computed for a project through this program, newest first.
-pub(crate) fn runs(runs_dir: &Path, project: &Path) -> Vec<NativeRun> {
+pub fn runs(runs_dir: &Path, project: &Path) -> Vec<NativeRun> {
     let stem = project.file_stem().unwrap_or_default();
     let folders = std::fs::read_dir(made_dir(runs_dir)).into_iter().flatten();
     let folders = folders.flatten().map(|e| e.path());

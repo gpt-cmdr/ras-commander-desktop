@@ -14,7 +14,7 @@ pub struct Spec {
     pub properties: fn() -> Value,
 }
 
-pub const COMMANDS: [Spec; 5] = [
+pub const COMMANDS: [Spec; 6] = [
     Spec {
         name: "project_state",
         summary: "The open project: its plans and their input files, the selected plan, the engine, \
@@ -71,6 +71,12 @@ pub const COMMANDS: [Spec; 5] = [
         },
     },
     Spec {
+        name: "snapshot",
+        summary: "Make a map of the highest values or a run snapshot without moving the view. Get by number or list newest first, before a number. Send the text with the picture.",
+        read_only: false,
+        properties: crate::snapshots::Request::schema,
+    },
+    Spec {
         name: "view_map",
         summary: "Show a finished run, or the selected plan's input file, on the window's map and \
                   return a picture of the whole model with it. `layers` are its layers in the \
@@ -111,6 +117,7 @@ pub struct StartRun {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     ProjectState,
+    Snapshot(Box<crate::snapshots::Request>),
     SelectPlan { plan: Option<String> },
     StartRun(StartRun),
     RunStatus { run: Option<String> },
@@ -142,6 +149,13 @@ impl Command {
             serde_json::from_value(value).map_err(|e| format!("{name}: {e}"))
         }
         Ok(match name {
+            "snapshot" => Self::Snapshot(Box::new(crate::snapshots::Request::parse(
+                if arguments.is_null() {
+                    json!({})
+                } else {
+                    arguments.clone()
+                },
+            )?)),
             "project_state" => {
                 read::<Nothing>(name, arguments)?;
                 Self::ProjectState
@@ -189,7 +203,14 @@ mod tests {
                     "array" => json!(["plan.breach"]),
                     _ => json!("faer"),
                 };
-                let call = json!({ key: value });
+                let call = match (spec.name, key.as_str()) {
+                    ("snapshot", "number") => json!({"kind":"get","number":2}),
+                    ("snapshot", "before") => json!({"kind":"list","before":2}),
+                    ("snapshot", "place") => json!({"place":{"cell":1}}),
+                    ("snapshot", "kind") => json!({"kind":"map"}),
+                    ("snapshot", "quantity") => json!({"quantity":"depth"}),
+                    _ => json!({ key: value }),
+                };
                 assert!(
                     Command::parse(spec.name, &call).is_ok(),
                     "{} {key}",

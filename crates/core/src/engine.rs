@@ -4,7 +4,7 @@
 //! the child's, Cancel can stop it at any time, and the GUI works with any engine build (oneMKL,
 //! faer or CUDA) without being rebuilt.
 
-mod recovery;
+pub(crate) mod recovery;
 use crate::native::read_to_end;
 use crate::project::Companions;
 use crate::refusals;
@@ -1522,6 +1522,15 @@ pub struct Running {
 impl Running {
     /// Starts a run; `wake` is called when there is something new to show.
     pub fn start(req: Request, wake: impl Fn() + Clone + Send + 'static) -> Self {
+        Self::observed(req, wake, |_| {}, |_| {})
+    }
+
+    pub fn observed(
+        req: Request,
+        wake: impl Fn() + Clone + Send + 'static,
+        progress: impl Fn(&Event) + Send + 'static,
+        ended: impl FnOnce(&Record) + Send + 'static,
+    ) -> Self {
         let cancel = Arc::new(Control::default());
         let news = Arc::new(Mutex::new(News::default()));
         let (done_tx, done) = channel();
@@ -1534,10 +1543,13 @@ impl Running {
         let thread = std::thread::spawn(move || {
             let on_line = wake.clone();
             let work = || {
-                run(&req, &flag.stop, move |e| {
+                let record = run(&req, &flag.stop, move |e| {
+                    progress(&e);
                     told.lock().unwrap().add(e);
                     on_line();
-                })
+                });
+                ended(&record);
+                record
             };
             crate::tell(done_tx, work, wake);
         });
@@ -1556,7 +1568,16 @@ impl Running {
 
     #[cfg(windows)]
     /// Watches a live solver found when the project was read, without starting another one.
-    pub fn resume(mut record: Record, notes: PathBuf, wake: impl Fn() + Send + 'static) -> Self {
+    pub fn resume(record: Record, notes: PathBuf, wake: impl Fn() + Send + 'static) -> Self {
+        Self::resume_observed(record, notes, wake, |_| {})
+    }
+    #[cfg(windows)]
+    pub fn resume_observed(
+        mut record: Record,
+        notes: PathBuf,
+        wake: impl Fn() + Send + 'static,
+        ended: impl FnOnce(&Record) + Send + 'static,
+    ) -> Self {
         let cancel = Arc::new(Control::default());
         let (tx, rx) = channel();
         let started = Instant::now();
@@ -1583,6 +1604,7 @@ impl Running {
                 || {
                     recovery::Search::default().recover(&mut record, &notes, Some(&flag));
                     record.owner = None;
+                    ended(&record);
                     record
                 },
                 wake,

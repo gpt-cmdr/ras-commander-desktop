@@ -25,7 +25,7 @@ mod runs;
 use extras::Extras;
 pub(crate) use extras::{beside, messages, not_kept};
 pub use runs::NativeRun;
-pub(crate) use runs::runs;
+pub use runs::runs;
 use runs::{Going, now_ms};
 
 const SCRIPT: &str = include_str!("native.py");
@@ -490,7 +490,7 @@ impl Drop for Temporary {
     }
 }
 
-const STOPPED: &str = "stopped";
+pub const STOPPED: &str = "stopped";
 
 fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(), String> {
     std::fs::create_dir_all(made_dir(&order.runs_dir))
@@ -994,6 +994,15 @@ pub struct Work {
 
 impl Work {
     pub fn start(order: Order, wake: impl Fn() + Clone + Send + 'static) -> Self {
+        Self::observed(order, wake, |_| {}, |_| {})
+    }
+
+    pub fn observed(
+        order: Order,
+        wake: impl Fn() + Clone + Send + 'static,
+        report: impl Fn(&Said) + Send + 'static,
+        ended: impl FnOnce(&Result<(), String>) + Send + 'static,
+    ) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let (said_tx, said) = channel();
         let (done_tx, done) = channel();
@@ -1003,10 +1012,13 @@ impl Work {
         let thread = std::thread::spawn(move || {
             let news = wake.clone();
             let work = || {
-                carry_out(&order, &flag, &|s| {
+                let result = carry_out(&order, &flag, &|s| {
+                    report(&s);
                     let _ = said_tx.send(s);
                     news();
-                })
+                });
+                ended(&result);
+                result
             };
             crate::tell(done_tx, work, wake);
         });

@@ -48,6 +48,7 @@ struct Entry {
 
 #[derive(Default)]
 pub(super) struct Agent {
+    pub snapshots: super::snapshots::Service,
     pub server: Option<Server>,
     pub ask: Option<Ask>,
     pub shown: bool,
@@ -190,7 +191,7 @@ impl App {
         }
         if on {
             let ctx = ctx.clone();
-            match Server::start(move || ctx.request_repaint()) {
+            match Server::routed(move || ctx.request_repaint(), self.agent.snapshots.route()) {
                 Ok(server) => self.agent.server = Some(server),
                 Err(e) => self.report(super::Notice::General, e),
             }
@@ -228,6 +229,9 @@ impl App {
             self.agent.log_file = None;
             self.agent.writing = None;
             self.report(super::Notice::General, e);
+        }
+        for (what, outcome) in self.agent.snapshots.reports() {
+            self.agent.record(ctx, what, &outcome);
         }
         let messages = self.agent.server.as_ref().map(Server::messages);
         for message in messages.unwrap_or_default() {
@@ -291,7 +295,7 @@ impl App {
                 Ok(run.into())
             }
             Command::RunStatus { run: None } => Ok(self.status_json().into()),
-            Command::ViewMap { .. } => Err("not here".into()),
+            Command::Snapshot(_) | Command::ViewMap { .. } => Err("not here".into()),
         }
     }
 
@@ -529,6 +533,7 @@ impl App {
         let hec_ras = tools.map(|t| t.problem(Task::Compute));
         json!({
             "project": project.title,
+            "snapshots":self.agent.snapshots.state(),
             "error": self.error(),
             "errors": self.notices.iter().map(|(_, text)| text).collect::<Vec<_>>(),
             "path": project.path,

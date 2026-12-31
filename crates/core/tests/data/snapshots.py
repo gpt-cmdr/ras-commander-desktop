@@ -13,6 +13,8 @@ for name in ["turned", "metric-grid", "two-areas", "shifted"]:
     with h5py.File(root / (name + ".hdf"), "w") as h:
         h.attrs["Units System"] = np.bytes_("SI Units" if metric else "US Customary")
         h.attrs["File Type"] = np.bytes_("HEC-RAS Results")
+        names = [("West",20),("East",20)] if double else [("West",20)]
+        h["Geometry/2D Flow Areas/Attributes"] = np.array(names,dtype=[("Name","S16"),("Cell Count","i4")])
         for side in range(2 if double else 1):
             label = ("West", "East")[side]
             area = h.create_group("Geometry/2D Flow Areas/" + label)
@@ -28,9 +30,10 @@ for name in ["turned", "metric-grid", "two-areas", "shifted"]:
                 xy.extend([turn(x,y), turn(x,y+1), turn(x+1,y+1), turn(x+1,y)])
                 ends.extend([(4*i+k,4*i+(k+1)%4) for k in range(4)])
                 j = 19-i if side or name == "shifted" else i
-                depth = (0 if j in (0,1,4,9) else (j+1)*0.7) / (3 if metric else 1)
+                depth = (0 if j in (0,1,4,9) else (j+1)*0.7+.013) / (3 if metric else 1)
                 levels.append(10+depth)
                 points.append((*turn(x+.5,y+.5),depth))
+            area["Cells Center Coordinate"] = np.array([pt[:2] for pt in points[-20:]],"f8")
             area["FacePoints Coordinate"] = np.array(xy,"f8")
             area["Faces FacePoint Indexes"] = np.array(ends,"i4")
             area["Faces Perimeter Info"] = np.zeros((80,2),"i4")

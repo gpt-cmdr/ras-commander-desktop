@@ -162,6 +162,10 @@ impl App {
         if !self.busy() {
             self.finished = 0;
         }
+        let requests: Vec<_> = requests.into_iter().collect();
+        self.agent
+            .snapshots
+            .begin(requests.iter().map(super::snapshots::key).collect());
         self.queue.extend(requests);
         self.start_waiting(ctx);
     }
@@ -191,9 +195,12 @@ impl App {
                 return;
             };
             self.make.failed.remove(&request.plan);
-            let wake = ctx.clone();
+            let version = self
+                .description()
+                .map(|d| d.version.clone())
+                .unwrap_or_default();
             self.running.push(Active {
-                run: Running::start(request, move || wake.request_repaint()),
+                run: self.agent.snapshots.engine(request, version, ctx),
                 progress: None,
                 log: VecDeque::new(),
             });
@@ -201,7 +208,9 @@ impl App {
     }
 
     pub(super) fn stop_all(&mut self) {
-        self.queue.clear();
+        for r in self.queue.drain(..) {
+            self.agent.snapshots.stopped(super::snapshots::key(&r));
+        }
         for a in &self.running {
             a.run.cancel();
         }
@@ -1005,6 +1014,9 @@ impl App {
             }
         });
         if stop {
+            for r in self.queue.iter().filter(|r| r.plan == p.number) {
+                self.agent.snapshots.stopped(super::snapshots::key(r));
+            }
             self.queue.retain(|r| r.plan != p.number);
             if let Some(a) = self.active(&p.number) {
                 a.run.cancel();

@@ -1,0 +1,197 @@
+use super::*;
+use std::path::PathBuf;
+
+fn folder() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "snap-{:032x}",
+        u128::from_le_bytes({
+            let mut b = [0; 16];
+            getrandom::fill(&mut b).unwrap();
+            b
+        })
+    ));
+    fs::create_dir(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn snapshot_command_is_strict() {
+    use crate::commands::Command;
+    assert!(Command::parse("snapshot", &json!({"kind":"run","run":"test"})).is_ok());
+    for args in [
+        json!({"kind":"get"}),
+        json!({"kind":"map","place":{"cell":1,"face":2}}),
+        json!({"kind":"list","run":"x"}),
+        json!({"kind":"map","quantity":"rain"}),
+        json!({"kind":"run","time":5}),
+        json!({"kind":"map","streets":true}),
+    ] {
+        assert!(Command::parse("snapshot", &args).is_err());
+    }
+}
+
+#[test]
+fn list_at_restart_and_when_only_the_last_fails() {
+    let mut list = List::default();
+    let mut shots = vec![];
+    for i in 0..10_000 {
+        if i == 1500 {
+            list = serde_json::from_value(json!(list)).unwrap();
+        }
+        let state = if i < 3000 {
+            Status::Failed
+        } else {
+            Status::Written
+        };
+        if list.finish(state, &format!("Reason {}", i % 3)) {
+            shots.push(i);
+        }
+    }
+    assert_eq!(shots, [0, 1, 2]);
+    assert_eq!((list.done, list.failed), (10_000, 3000));
+    for end in [Status::Written, Status::Cancelled, Status::Failed] {
+        let mut list = List::default();
+        for _ in 0..99 {
+            assert!(!list.finish(Status::Written, ""));
+        }
+        assert_eq!(list.finish(end, "last"), end == Status::Failed);
+        assert_eq!(list.done, 100);
+        assert_eq!(list.stopped, usize::from(end == Status::Cancelled));
+    }
+}
+
+#[test]
+fn a_box_for_an_hour_and_eight_boxes_with_one_failure() {
+    let mut list = List::default();
+    assert!(list.waiting("box 1"));
+    list = serde_json::from_value(json!(list)).unwrap();
+    for _ in 0..3600 {
+        assert!(!list.waiting("box 1"));
+    }
+    for i in 2..=8 {
+        assert!(!list.waiting(&format!("box {i}")));
+    }
+    assert!(list.finish(Status::Failed, "first"));
+    assert_eq!(list.boxes, 8);
+    assert_eq!(
+        (0..10)
+            .filter(|i| list.finish(Status::Failed, &i.to_string()))
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn changed_while_drawing_is_refused() {
+    let dir = folder();
+    let file = dir.join("result");
+    fs::write(&file, b"first").unwrap();
+    let before = file.metadata().unwrap().modified().unwrap();
+    let answer = unchanged(&file, || {
+        fs::write(&file, b"other").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(before)
+            .unwrap();
+        Ok(())
+    });
+    assert!(answer.unwrap_err().contains("changed"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_writer_two_projects_and_an_interrupted_pair() {
+    let dir = folder();
+    let a = dir.join("a.prj");
+    let b = dir.join("b.prj");
+    fs::write(&a, "").unwrap();
+    fs::write(&b, "").unwrap();
+    let mut first = Store::open(&a);
+    first.save(1, "first", &json!({}), b"image").unwrap();
+    let mut second = Store::open(&a);
+    assert!(second.save(2, "other", &json!({}), b"other").is_err());
+    assert_eq!(second.get(1).unwrap().value["text"], "first");
+    let mut other = Store::open(&b);
+    assert!(other.get(1).is_err());
+    other.save(1, "second", &json!({}), b"image").unwrap();
+    let file = first.get(1).unwrap().value["text_file"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fs::remove_file(file).unwrap();
+    assert!(Store::open(&a).get(1).is_err());
+    drop((first, second, other));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn oldest_pictures_then_texts_and_never_an_unlisted_file() {
+    let dir = folder();
+    let project = dir.join("a.prj");
+    fs::write(&project, "").unwrap();
+    let mut store = Store::open(&project);
+    store.limit = 10_000;
+    let png = vec![1; 6000];
+    store.save(1, "first", &json!({}), &png).unwrap();
+    let path = store.get(1).unwrap().value["text_file"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mine = Path::new(&path).with_file_name("mine.png");
+    fs::write(&mine, b"mine").unwrap();
+    store.save(2, "second", &json!({}), &png).unwrap();
+    let old = store.get(1).unwrap();
+    assert!(old.png.is_none() && old.value["picture_file"].is_null());
+    assert!(old.value["text"].as_str().unwrap().contains("picture"));
+    assert_eq!(store.get(2).unwrap().png.unwrap(), png);
+    for n in 3..20 {
+        store.save(n, &"x".repeat(1500), &json!({}), b"x").unwrap();
+    }
+    assert!(store.get(1).is_err());
+    assert!(store.save(20, "full", &json!({}), &[1; 10000]).is_err());
+    assert_eq!(fs::read(mine).unwrap(), b"mine");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn messages_leave_out_folders_computer_and_user() {
+    let project = Path::new(r"D:\Private Site\Project");
+    for line in [
+        r"Failure in D:\Private Site\Project\work\file",
+        &format!(
+            r"Access denied: {}SecretHost\private\a",
+            std::path::MAIN_SEPARATOR.to_string().repeat(2)
+        ),
+        r"Failed at D:\Secret Site\file with error",
+        r"Error in /secret/folder/a",
+    ] {
+        let safe = clean(project, line).to_lowercase();
+        assert!(
+            !safe.contains("secret") && !safe.contains("private"),
+            "{safe}"
+        );
+    }
+    assert!(
+        clean(project, r"Failure in D:\Private Site\Project\work").contains("the project's folder")
+    );
+    for var in ["COMPUTERNAME", "USERNAME"] {
+        if let Ok(name) = std::env::var(var) {
+            assert!(!clean(project, &format!("User {name} failed")).contains(&name));
+        }
+    }
+}
+
+#[test]
+fn known_areas_cells_and_faces() {
+    for name in ["turned", "metric-grid", "two-areas", "shifted"] {
+        let file = PathBuf::from(format!("tests/data/{name}.hdf"));
+        let map = Map::read(&file, &Request::default()).unwrap();
+        assert_eq!(map.facts.count, if name == "two-areas" { 32 } else { 16 });
+        let r = Request::parse(json!({"quantity":"velocity","place":{"area":"West","face":5}}))
+            .unwrap();
+        assert!(Map::read(&file, &r).is_ok());
+    }
+}

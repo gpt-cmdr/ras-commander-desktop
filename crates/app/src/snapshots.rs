@@ -1,0 +1,699 @@
+//! One queue per open project. HTTP and job threads put work here directly, even without a frame.
+use super::{plans, results_panel, snapshot_picture};
+use eframe::egui;
+use ras_gui_core::{
+    commands::Command,
+    engine::{self, Event, Record, Status},
+    mcp::{Message, Reply},
+    native::{self, NativeRun, Order, Said, Task},
+    project::{Age, Project},
+    snapshots::{Facts, Jobs, Map, Request, Store, clean, now, started, unchanged, visible},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Sender, channel},
+    },
+};
+
+type Report = (String, Result<(), String>);
+type Work = Box<dyn FnOnce(&mut Worker) + Send>;
+#[derive(Default)]
+struct Shared {
+    queue: Option<Sender<Work>>,
+    opening: bool,
+    state: (Option<u64>, usize),
+    reports: Vec<Report>,
+    generation: u64,
+}
+#[derive(Clone, Default)]
+pub(super) struct Service(Arc<Mutex<Shared>>);
+
+impl Service {
+    pub fn opening(&self, on: bool) {
+        self.0.lock().unwrap().opening = on;
+    }
+    pub fn open(&self, p: &Project, runs: &[Record], selected: usize, ctx: &egui::Context) {
+        let (tx, rx) = channel::<Work>();
+        let generation = {
+            let mut s = self.0.lock().unwrap();
+            s.queue = Some(tx);
+            s.state = (None, 0);
+            s.generation += 1;
+            s.generation
+        };
+        let (project, runs, ctx) = (p.clone(), runs.to_vec(), ctx.clone());
+        let shared = Arc::downgrade(&self.0);
+        std::thread::spawn(move || {
+            let store = Store::open(&project.path);
+            let jobs = store.load_jobs().unwrap_or_default();
+            let mut w = Worker {
+                project,
+                runs,
+                store,
+                jobs,
+                selected,
+                active: BTreeMap::new(),
+                versions: BTreeMap::new(),
+            };
+            w.recover();
+            let update = |w: &Worker| {
+                let state = w.store.state();
+                if let Some(shared) = shared.upgrade() {
+                    let mut s = shared.lock().unwrap();
+                    if s.generation == generation {
+                        s.state = state;
+                    }
+                }
+            };
+            update(&w);
+            while let Ok(work) = rx.recv() {
+                let old = w.store.last_number();
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&mut w))).is_err()
+                {
+                    if let Some(shared) = shared.upgrade() {
+                        shared.lock().unwrap().reports.push((
+                            "snapshot".into(),
+                            Err("The snapshot could not be made.".into()),
+                        ));
+                    }
+                }
+                if old != w.store.last_number() {
+                    update(&w);
+                }
+                ctx.request_repaint();
+            }
+        });
+    }
+    fn send(&self, work: impl FnOnce(&mut Worker) + Send + 'static) {
+        if let Some(tx) = &self.0.lock().unwrap().queue {
+            let _ = tx.send(Box::new(work));
+        }
+    }
+    pub fn select(&self, i: usize) {
+        self.send(move |w| w.selected = i);
+    }
+    pub fn refresh(&self, p: &Project, i: usize) {
+        let p = p.clone();
+        self.send(move |w| {
+            w.project = p;
+            w.selected = i;
+        });
+    }
+    pub fn state(&self) -> Value {
+        let s = self.0.lock().unwrap();
+        json!({"newest":s.state.0,"count":s.state.1})
+    }
+    pub fn reports(&self) -> Vec<Report> {
+        std::mem::take(&mut self.0.lock().unwrap().reports)
+    }
+    pub fn route(&self) -> impl Fn(&Message) -> bool + Send + Sync + 'static {
+        let shared = self.0.clone();
+        move |message| {
+            let Message::Call {
+                command: Command::Snapshot(r),
+                reply,
+                arguments,
+                ..
+            } = message
+            else {
+                return false;
+            };
+            let s = shared.lock().unwrap();
+            let Some(tx) = s.queue.as_ref().filter(|_| !s.opening) else {
+                let _ = reply.send(Err("No project is open in the window.".into()));
+                return true;
+            };
+            let (request, reply, what, shared, generation) = (
+                r.clone(),
+                reply.clone(),
+                format!("snapshot {arguments}"),
+                Arc::downgrade(&shared),
+                s.generation,
+            );
+            let _ = tx.send(Box::new(move |w| {
+                let mut answer = w.request(&request);
+                if let Some(shared) = shared.upgrade() {
+                    let state = w.store.state();
+                    let mut s = shared.lock().unwrap();
+                    if s.generation != generation || s.opening {
+                        answer = Err("The open project changed.".into());
+                    } else {
+                        s.state = state;
+                    }
+                    s.reports
+                        .push((what, answer.as_ref().map(|_| ()).map_err(Clone::clone)));
+                    let _ = reply.send(answer);
+                }
+            }));
+            true
+        }
+    }
+
+    pub fn begin(&self, keys: BTreeSet<String>) {
+        self.send(move |w| {
+            w.jobs.begin(keys);
+            w.keep();
+        });
+    }
+    pub fn stopped(&self, key: String) {
+        self.send(move |w| w.missing(&key, Status::Cancelled, "Stopped before the run started."));
+    }
+    pub fn engine(
+        &self,
+        req: engine::Request,
+        version: String,
+        ctx: &egui::Context,
+    ) -> engine::Running {
+        let key = key(&req);
+        let (plan, solver) = (req.plan.clone(), req.choice.solver.flag());
+        let id = key.clone();
+        self.send(move |w| w.start(&id, &plan, &format!("Requested {solver}"), &version));
+        let service = self.clone();
+        let ctx = ctx.clone();
+        engine::Running::observed(
+            req,
+            move || ctx.request_repaint(),
+            move |event| {
+                let key = key.clone();
+                let event = event.clone();
+                service.send(move |w| {
+                    let Some(f) = w.active.get_mut(&key) else {
+                        return;
+                    };
+                    match event {
+                        Event::Line(line) => {
+                            f.lines.push(clean(w.project.dir(), &line));
+                            if f.lines.len() > 8 {
+                                f.lines.remove(0);
+                            }
+                        }
+                        Event::Progress(p) => {
+                            f.reason = format!(
+                                "{:.1} of {:.1} simulated hours",
+                                p.sim_hours, p.total_hours
+                            )
+                        }
+                    }
+                });
+            },
+            self.ended(),
+        )
+    }
+    pub fn ended(&self) -> impl FnOnce(&Record) + Send + 'static {
+        let service = self.clone();
+        move |r| {
+            let r = r.clone();
+            service.send(move |w| w.engine_end(r));
+        }
+    }
+    pub fn native(&self, order: Order, ctx: &egui::Context) -> native::Work {
+        let ctx = ctx.clone();
+        if order.task != Task::Compute {
+            return native::Work::start(order, move || ctx.request_repaint());
+        }
+        let plans: Vec<_> = order
+            .plans
+            .iter()
+            .filter_map(|p| p.extension())
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .collect();
+        let version = order
+            .hec_ras
+            .as_ref()
+            .map(|h| h.release.name.clone())
+            .unwrap_or_default();
+        let left = plans.clone();
+        let start = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let progress = self.clone();
+        let done = self.clone();
+        let mut_plan = Arc::new(Mutex::new(0usize));
+        let position = mut_plan.clone();
+        if let Some(plan) = plans.first().cloned() {
+            let v = version.clone();
+            self.send(move |w| w.start(&native_key(&plan), &plan, "HEC-RAS", &v));
+        }
+        native::Work::observed(
+            order,
+            move || ctx.request_repaint(),
+            move |said| {
+                let mut i = position.lock().unwrap();
+                let Some(plan) = plans.get(*i).cloned() else {
+                    return;
+                };
+                let said = said.clone();
+                if matches!(said, Said::Ended(..)) {
+                    *i += 1;
+                }
+                let next = plans.get(*i).cloned();
+                let v = version.clone();
+                progress.send(move |w| {
+                    let key = native_key(&plan);
+                    match said {
+                        Said::Ended(n, why) => {
+                            w.native_end(&n, start, why.as_deref());
+                            if let Some(n) = next {
+                                w.start(&native_key(&n), &n, "HEC-RAS", &v);
+                            }
+                        }
+                        Said::Doing(s) => w.progress(&key, &s, false),
+                        Said::Stuck(s, help) => {
+                            w.progress(&key, &format!("{s} {help}"), help.starts_with("Answer it"))
+                        }
+                    }
+                });
+            },
+            move |result| {
+                let i = *mut_plan.lock().unwrap();
+                let why = result.clone().err();
+                done.send(move |w| {
+                    for plan in left.iter().skip(i) {
+                        w.native_end(plan, start, why.as_deref());
+                    }
+                });
+            },
+        )
+    }
+}
+pub fn key(r: &engine::Request) -> String {
+    format!("{}-{}", r.plan, r.choice.solver.flag())
+}
+pub fn native_key(plan: &str) -> String {
+    format!("{plan}-hec-ras")
+}
+fn record_key(r: &Record) -> String {
+    format!("{}-{}", r.plan, r.asked().unwrap_or("unknown"))
+}
+fn name(folder: &Path) -> String {
+    folder
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+fn outcome(status: Status) -> &'static str {
+    match status {
+        Status::Running | Status::Starting => "The run is in progress.",
+        Status::Written => "The run finished.",
+        Status::Failed => "The run failed.",
+        Status::Refused => "The solver refused this plan.",
+        Status::Cancelled => "The run stopped.",
+        Status::Unknown => "The outcome is unknown.",
+    }
+}
+fn tail(path: &Path) -> Vec<String> {
+    let Ok(mut log) = std::fs::File::open(path.join("engine.log")) else {
+        return vec![];
+    };
+    let mut buf = Vec::new();
+    let offset = log.metadata().map_or(0, |m| m.len().saturating_sub(8192));
+    if log.seek(SeekFrom::Start(offset)).is_err() || log.take(8192).read_to_end(&mut buf).is_err() {
+        return vec!["The solver's log could not be read.".into()];
+    }
+    let mut lines: Vec<_> = String::from_utf8_lossy(&buf)
+        .lines()
+        .skip(usize::from(offset > 0))
+        .map(String::from)
+        .collect();
+    lines.drain(..lines.len().saturating_sub(8));
+    lines
+}
+
+struct Worker {
+    project: Project,
+    runs: Vec<Record>,
+    store: Store,
+    jobs: Jobs,
+    selected: usize,
+    active: BTreeMap<String, Facts>,
+    versions: BTreeMap<String, String>,
+}
+impl Worker {
+    fn base(
+        &self,
+        plan: &str,
+        run: String,
+        solver: &str,
+        version: &str,
+        unix: u64,
+        status: Status,
+    ) -> Facts {
+        let title = self
+            .project
+            .plans
+            .iter()
+            .find(|p| p.number == plan)
+            .map_or("not recorded", |p| &p.title);
+        let known = |v: &str| {
+            if v.is_empty() {
+                "not recorded".into()
+            } else {
+                clean(self.project.dir(), v)
+            }
+        };
+        Facts {
+            project: visible(&self.project.title),
+            plan: visible(plan),
+            title: visible(title),
+            run: visible(&run),
+            solver: known(solver),
+            version: known(version),
+            started: started(unix),
+            outcome: outcome(status).into(),
+            ..Default::default()
+        }
+    }
+    fn engine_facts(&self, r: &Record) -> Facts {
+        let run = name(&r.folder);
+        let version = r.report["engine_report"]["version"]
+            .as_str()
+            .or_else(|| r.report["version"].as_str())
+            .or_else(|| self.versions.get(&run).map(String::as_str))
+            .unwrap_or_default();
+        let mut f = self.base(
+            &r.plan,
+            run,
+            &r.solver_text()
+                .unwrap_or_else(|| "Solver not reported".into()),
+            version,
+            r.started_unix,
+            r.status,
+        );
+        let clean = |s: &str| clean(self.project.dir(), s);
+        if r.status == Status::Written {
+            f.notes
+                .push("Not checked against HEC-RAS on this model".into());
+        }
+        if let Some(p) = self.project.plans.iter().find(|p| p.number == r.plan) {
+            let age = match p.age_of(r) {
+                Age::MadeAgain => Some(results_panel::MADE_AGAIN),
+                Age::Edited => Some(results_panel::EDITED_SINCE),
+                _ => None,
+            };
+            if let Some(why) = age {
+                f.notes.push(format!("Out of date. {why}"));
+            }
+        }
+        if let Some(t) = r.accuracy_tier() {
+            f.notes.push(format!("accuracy tier: {}", clean(t)));
+        }
+        if !r.unqualified().is_empty() {
+            let what = ras_gui_core::refusals::in_words(&r.unqualified());
+            f.notes.push(format!(
+                "For testing only, not shown to match HEC-RAS. {}",
+                clean(&what)
+            ));
+        }
+        f.notes.extend(plans::steps_note(r));
+        for what in &r.omitted {
+            f.notes.push(format!("Left out: {}", clean(what)));
+        }
+        for omission in r.omissions() {
+            f.notes.extend(omission.detail.lines().map(clean));
+        }
+        f.notes
+            .extend(r.prepared.iter().chain(&r.unsaved).map(|s| clean(s)));
+        f.reason = r.message.as_deref().map(clean).unwrap_or_default();
+        if r.status != Status::Written && !r.folder.as_os_str().is_empty() {
+            f.lines = tail(&r.folder).iter().map(|s| clean(s)).collect();
+        }
+        f
+    }
+    fn hec(&self, r: &NativeRun) -> Facts {
+        let mut f = self.base(
+            &r.plan,
+            format!("hec-ras-{}", r.name()),
+            "HEC-RAS",
+            &r.hec_ras,
+            r.started_ms / 1000,
+            r.status(),
+        );
+        let clean = |s: &str| clean(self.project.dir(), s);
+        f.reason = r.why().map(clean).unwrap_or_default();
+        f.lines = r
+            .messages
+            .iter()
+            .flat_map(|s| s.lines())
+            .map(clean)
+            .collect();
+        f.notes
+            .extend(r.not_kept.iter().flat_map(|s| s.lines()).map(clean));
+        if self
+            .project
+            .plans
+            .iter()
+            .any(|p| p.number == r.plan && p.edited_ms > Some(r.read_ms))
+        {
+            f.notes
+                .push(format!("Out of date. {}", results_panel::EDITED_SINCE));
+        }
+        f
+    }
+    fn request(&mut self, r: &Request) -> Result<Reply, String> {
+        match r.kind.as_str() {
+            "list" => return self.store.list(r.before),
+            "get" => return self.store.get(r.number.ok_or("Give a snapshot number.")?),
+            _ => {}
+        }
+        let plan = r
+            .plan
+            .as_ref()
+            .or_else(|| self.project.plans.get(self.selected).map(|p| &p.number));
+        let matches = |n: &str, p: &str| {
+            r.run.as_ref().map_or_else(
+                || plan.is_some_and(|v| v.eq_ignore_ascii_case(p)),
+                |v| v == n,
+            )
+        };
+        if let Some(f) = self.active.values().find(|f| matches(&f.run, &f.plan)) {
+            return self.make(f.clone(), None, r);
+        }
+        let run = self
+            .runs
+            .iter()
+            .find(|a| matches(&name(&a.folder), &a.plan));
+        let native = self
+            .project
+            .hec_ras_runs
+            .iter()
+            .find(|a| matches(&format!("hec-ras-{}", a.name()), &a.plan));
+        if let Some(n) = native.filter(|n| run.is_none_or(|a| a.started_unix < n.started_ms / 1000))
+        {
+            return self.make(self.hec(n), n.output.clone(), r);
+        }
+        if let Some(a) = run {
+            return self.make(self.engine_facts(a), a.output.clone(), r);
+        }
+        if r.run.is_some() {
+            return Err("There is no run with that name in this project.".into());
+        }
+        let p = self
+            .project
+            .plans
+            .iter()
+            .find(|p| Some(&p.number) == plan)
+            .ok_or("There is no such plan.")?;
+        let path = p
+            .native_results
+            .clone()
+            .ok_or("This plan has no results.")?;
+        let mut f = self.base(
+            &p.number,
+            "HEC-RAS results".into(),
+            "HEC-RAS",
+            &p.results_from,
+            0,
+            Status::Written,
+        );
+        if p.age_of_results() == Age::Edited {
+            f.notes
+                .push(format!("Out of date. {}", results_panel::OLD_RESULTS));
+        }
+        self.make(f, Some(path), r)
+    }
+    fn make(&mut self, mut f: Facts, file: Option<PathBuf>, r: &Request) -> Result<Reply, String> {
+        if r.kind == "map" && file.is_none()
+            || f.outcome == outcome(Status::Written) && file.is_none()
+        {
+            return Err("This run has no results to draw.".into());
+        }
+        f.number = self.store.number();
+        f.made = started(now());
+        let png = if let Some(file) = file {
+            unchanged(&file, || {
+                let mut map = Map::read(&file, r)?;
+                f.notes
+                    .extend(map.notes.iter().map(|s| clean(self.project.dir(), s)));
+                snapshot_picture::draw(&mut f, Some(&mut map))
+            })?
+        } else {
+            snapshot_picture::draw(&mut f, None)?
+        };
+        let text = f.text();
+        let facts = json!(f);
+        match self.store.save(f.number, &text, &facts, &png) {
+            Ok(()) => self.store.get(f.number),
+            Err(why) => Ok(Reply {
+                png: Some(png),
+                value: json!({"number":f.number,"facts":facts,"text":format!("{text}\n{why}"),"saved":false,"picture_file":null,"text_file":null}),
+            }),
+        }
+    }
+
+    fn keep(&self) {
+        if let Err(e) = self.store.keep_jobs(&self.jobs) {
+            eprintln!("Snapshot counts not saved: {}", e.kind());
+        }
+    }
+    fn start(&mut self, key: &str, plan: &str, solver: &str, version: &str) {
+        self.active.insert(
+            key.into(),
+            self.base(plan, key.into(), solver, version, now(), Status::Running),
+        );
+    }
+    fn progress(&mut self, key: &str, text: &str, waiting: bool) {
+        let Some(f) = self.active.get_mut(key) else {
+            return;
+        };
+        f.reason = clean(self.project.dir(), text);
+        f.outcome = if waiting {
+            "HEC-RAS is waiting for an answer.".into()
+        } else {
+            outcome(Status::Running).into()
+        };
+        if waiting && self.jobs.waiting(key, text) {
+            let f = f.clone();
+            self.auto(f, None, None);
+            self.keep();
+        }
+    }
+    fn auto(&mut self, f: Facts, path: Option<PathBuf>, folder: Option<&Path>) {
+        let result = self.make(f, path, &Request::default());
+        let why = match result {
+            Ok(reply) if reply.value["saved"] == false => reply.value["text"]
+                .as_str()
+                .and_then(|s| s.lines().last())
+                .unwrap_or("not saved")
+                .to_owned(),
+            Ok(_) => return,
+            Err(why) => why,
+        };
+        if let Err(e) = self.store.problem(folder, &why) {
+            eprintln!("Snapshot not saved: {why} ({})", e.kind());
+        }
+    }
+    fn finish(
+        &mut self,
+        key: &str,
+        status: Status,
+        mut f: Facts,
+        path: Option<PathBuf>,
+        folder: Option<&Path>,
+    ) {
+        let previous = self.active.remove(key);
+        if let Some(active) = previous {
+            if f.version == "not recorded" {
+                f.version = active.version;
+            }
+            if f.lines.is_empty() && status != Status::Written {
+                f.lines = active.lines;
+            }
+        }
+        let (one, summary) = self.jobs.finish(key, status, &f.reason);
+        if one {
+            self.auto(f.clone(), path, folder);
+        }
+        if let Some(totals) = summary {
+            f.plan = "Run list".into();
+            f.title = format!("{} plans and solvers", totals.done);
+            f.run = "List summary".into();
+            f.solver = "All runs".into();
+            f.version = "see individual runs".into();
+            f.outcome = "The list ended.".into();
+            f.reason = totals.summary();
+            f.lines.clear();
+            f.notes.clear();
+            self.auto(f, None, folder);
+        }
+        self.keep();
+    }
+    fn engine_end(&mut self, r: Record) {
+        let key = record_key(&r);
+        if let Some(f) = self.active.get(&key) {
+            self.versions.insert(name(&r.folder), f.version.clone());
+        }
+        self.finish(
+            &key,
+            r.status,
+            self.engine_facts(&r),
+            r.output.clone(),
+            Some(&r.folder),
+        );
+        self.runs.retain(|old| !old.same_attempt(&r));
+        self.runs.insert(0, r);
+    }
+    fn missing(&mut self, key: &str, status: Status, why: &str) {
+        let plan = key.split('-').next().unwrap_or_default();
+        let mut f = self
+            .active
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| self.base(plan, key.into(), "", "", 0, status));
+        f.reason = clean(self.project.dir(), why);
+        f.outcome = outcome(status).into();
+        self.finish(key, status, f, None, None);
+    }
+    fn native_end(&mut self, plan: &str, since: u64, why: Option<&str>) {
+        let key = native_key(plan);
+        let runs = native::runs(&self.project.runs_dir(), &self.project.path);
+        if let Some(r) = runs
+            .iter()
+            .find(|r| r.plan == plan && r.started_ms >= since)
+        {
+            self.finish(
+                &key,
+                r.status(),
+                self.hec(r),
+                r.output.clone(),
+                Some(&r.folder),
+            );
+            self.project.hec_ras_runs = runs;
+        } else {
+            let status = match why {
+                Some(native::STOPPED) => Status::Cancelled,
+                Some(_) => Status::Failed,
+                None => Status::Unknown,
+            };
+            self.missing(&key, status, why.unwrap_or("No run record was found."));
+        }
+    }
+    fn recover(&mut self) {
+        for (key, since) in self.jobs.pending() {
+            if let Some(plan) = key.strip_suffix("-hec-ras") {
+                self.native_end(plan, since * 1000, None);
+            } else if let Some(r) = self
+                .runs
+                .iter()
+                .find(|r| record_key(r) == key && r.started_unix >= since)
+                .cloned()
+            {
+                if !r.other_window && r.status != Status::Running {
+                    self.engine_end(r);
+                }
+            } else {
+                self.missing(
+                    &key,
+                    Status::Unknown,
+                    "No run record was found after restarting.",
+                );
+            }
+        }
+    }
+}

@@ -126,7 +126,7 @@ fn restore_log(folder: &Path) -> (String, Option<String>) {
     (end, error)
 }
 
-pub(super) fn inside(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn inside(dir: &Path) -> std::io::Result<()> {
     let real = dir.canonicalize()?;
     let parent = dir
         .parent()
@@ -149,7 +149,7 @@ pub(super) fn inside(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(super) fn reason(e: std::io::Error) -> String {
+pub(crate) fn reason(e: std::io::Error) -> String {
     use std::io::ErrorKind;
     match e.kind() {
         ErrorKind::PermissionDenied => {
@@ -164,7 +164,7 @@ pub(super) fn reason(e: std::io::Error) -> String {
             .to_owned(),
     }
 }
-pub(super) fn replace(path: &Path, data: &impl Serialize) -> std::io::Result<()> {
+pub(crate) fn replace(path: &Path, data: &impl Serialize) -> std::io::Result<()> {
     let part = path.with_extension(format!(
         "{:032x}.part",
         random().map_err(|e| std::io::Error::other(e.to_string()))?

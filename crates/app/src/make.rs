@@ -18,6 +18,7 @@ pub(super) struct Make {
     /// What can be done when that does not go on by itself, or nothing.
     pub help: &'static str,
     orders: VecDeque<Order>,
+    snapshots: super::snapshots::Service,
     /// Why a plan's files could not be made, by plan number.
     pub failed: HashMap<String, String>,
     /// The installed HEC-RAS chosen to run plans. `None` is the one each plan was authored in, or the
@@ -77,7 +78,13 @@ impl Make {
 
     /// Ends the work, and HEC-RAS with it.
     pub fn stop(&mut self) {
-        self.orders.clear();
+        for order in self.orders.drain(..).filter(|o| o.task == Task::Compute) {
+            for n in order.plans.iter().filter_map(|p| p.extension()) {
+                self.snapshots.stopped(super::snapshots::native_key(
+                    &n.to_string_lossy().to_lowercase(),
+                ));
+            }
+        }
         if let Some(w) = &self.work {
             w.cancel();
         }
@@ -234,6 +241,15 @@ impl App {
                 }),
             }
         }
+        if task == Task::Compute {
+            self.make.snapshots = self.agent.snapshots.clone();
+            self.agent.snapshots.begin(
+                plans
+                    .iter()
+                    .map(|p| super::snapshots::native_key(&p.number))
+                    .collect(),
+            );
+        }
         self.make.orders.extend(orders);
         self.next_order(ctx);
     }
@@ -242,9 +258,8 @@ impl App {
         if self.make.work.is_none()
             && let Some(order) = self.make.orders.pop_front()
         {
-            let wake = ctx.clone();
             (self.make.doing, self.make.help) = ("Starting".into(), "");
-            self.make.work = Some(Work::start(order, move || wake.request_repaint()));
+            self.make.work = Some(self.agent.snapshots.native(order, ctx));
         }
     }
 
@@ -329,6 +344,7 @@ impl App {
         let mut plans = new.plans.iter();
         let same = plans.position(|p| selected.is_some_and(|s| s.number == p.number));
         self.selected = same.unwrap_or(0);
+        self.agent.snapshots.refresh(&new, self.selected);
         self.project = Some(Arc::new(new));
         self.notices
             .retain(|(kind, _)| *kind != super::Notice::Rereading);

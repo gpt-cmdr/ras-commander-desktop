@@ -456,7 +456,7 @@ pub(super) fn belongs_to(project: &Project, record: &Record) -> bool {
 /// A plan and one of its results files, when a button was pressed for them.
 type Pick = Option<(String, PathBuf)>;
 
-const EDITED_SINCE: &str =
+pub(super) const EDITED_SINCE: &str =
     "The plan was edited after this run. Run it again for results of the plan as it is now.";
 
 fn results_buttons(
