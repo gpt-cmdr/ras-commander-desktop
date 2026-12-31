@@ -1,14 +1,13 @@
 //! The plan list beside the map, the details of the selected plan, and the runs that are going.
 
-use super::checks::old_files;
+use super::checks::{OFFERED, consequence, needs, solver_text};
+use super::look::{self, Tone, button, primary};
 use super::make::lacks_files;
 use super::results_panel::{MADE_AGAIN, OLD_RESULTS, run_name};
-use super::{App, Input, InputKind, Job, bad, button, good, path_label, primary, warn};
-use eframe::egui::{self, Atom, AtomExt as _, Color32, RichText, Ui};
+use super::{App, Input, InputKind, Job, path_label};
+use eframe::egui::{self, Atom, AtomExt as _, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
-use ras_gui_core::engine::{
-    self, Assessment, Progress, Record, Request, Running, Solver, Status, Version,
-};
+use ras_gui_core::engine::{self, Progress, Record, Request, Running, Solver, Status, Version};
 use ras_gui_core::native::{NativeRun, Task};
 use ras_gui_core::project::{Age, PlanRow};
 use ras_gui_core::refusals;
@@ -20,7 +19,8 @@ use std::path::{Path, PathBuf};
 const COMPARISONS: usize = 4;
 
 /// Among the solvers, HEC-RAS itself.
-const HEC_RAS: &str = "HEC-RAS";
+pub(super) const HEC_RAS: &str = "HEC-RAS";
+pub(super) const ITSELF: &str = "HEC-RAS itself, as installed on this computer";
 
 /// The switch that has runs keep the steps which do not converge.
 pub(super) const FOLLOW: &str = "Follow HEC-RAS exactly";
@@ -40,9 +40,6 @@ fn unresolved(r: &NativeRun) -> String {
     r.why().unwrap_or_default().to_owned() + hint
 }
 
-/// The height of a plan in the list, in points.
-const ROW: f32 = 27.0;
-
 /// A run in progress, with what it has said so far.
 pub(super) struct Active {
     pub run: Running,
@@ -57,15 +54,19 @@ impl Active {
 
     pub fn bar(&self, ui: &mut Ui) {
         if self.run.stop_denied() {
-            ui.colored_label(
-                warn(ui),
+            look::says(
+                ui,
+                Tone::Warn,
                 "Windows did not allow this solver to stop. It is still running.",
             );
         }
         match &self.progress {
             Some(p) => {
-                let text = format!("{:.1} of {:.1} simulated hours", p.sim_hours, p.total_hours);
-                ui.add(egui::ProgressBar::new(p.fraction() as f32).text(text));
+                ui.label(format!(
+                    "{:.1} of {:.1} simulated hours",
+                    p.sim_hours, p.total_hours
+                ));
+                look::progress(ui, p.fraction() as f32);
             }
             None => {
                 ui.horizontal(|ui| {
@@ -92,7 +93,7 @@ pub(super) enum Verdict {
 /// Where a plan stands, in a word or two for the list.
 struct State {
     word: String,
-    color: Color32,
+    tone: Tone,
     hint: String,
 }
 
@@ -117,9 +118,9 @@ pub(super) fn count(n: usize, what: &str) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Lead {
     Run,
-    /// Making the plan's files, for the first time or again.
+    /// Making the files the plan lacks.
     Prepare,
-    /// Another solver, HEC-RAS or another version.
+    /// HEC-RAS or another version.
     Another,
 }
 
@@ -147,6 +148,25 @@ impl App {
         } else {
             matches!(p.input, Input::Ready { .. })
         }
+    }
+
+    /// What the choice of a solver is for: the ticked plans, or the selected one.
+    pub(super) fn chosen_for<'a>(&self, plans: &'a [PlanRow]) -> Vec<&'a PlanRow> {
+        let ticked = plans.iter().filter(|p| self.can_tick(p));
+        let ticked: Vec<_> = ticked.filter(|p| self.ticked.contains(&p.number)).collect();
+        if ticked.is_empty() {
+            plans.get(self.selected).into_iter().collect()
+        } else {
+            ticked
+        }
+    }
+
+    /// The plans HEC-RAS can be asked to compute now: the ticked ones and the selected one.
+    pub(super) fn startable(&self) -> Vec<&PlanRow> {
+        let plans = self.project.iter().flat_map(|p| p.plans.iter().enumerate());
+        let ticked = |p: &PlanRow| self.can_tick(p) && self.ticked.contains(&p.number);
+        let now = plans.filter(|(i, p)| ticked(p) || *i == self.selected && can_be_computed(p));
+        now.map(|(_, p)| p).collect()
     }
 
     /// Runs plans with the chosen solver, or in HEC-RAS when that is chosen.
@@ -337,52 +357,58 @@ impl App {
         )
     }
 
-    fn state(&self, ui: &Ui, p: &PlanRow) -> State {
-        let quiet = ui.visuals().weak_text_color();
-        let state = |word: &str, color, hint: String| State {
+    fn state(&self, p: &PlanRow) -> State {
+        let state = |word: &str, tone, hint: String| State {
             word: word.into(),
-            color,
+            tone,
             hint,
         };
         if let Some(e) = &p.error {
-            return state("Unreadable", bad(ui), e.clone());
+            return state("Unreadable", Tone::Bad, e.clone());
         }
         if let Some(a) = self.active(&p.number) {
             let word = match &a.progress {
                 Some(p) => format!("Running {:.0}%", 100.0 * p.fraction()),
                 None => format!("Running {}", a.elapsed()),
             };
-            return state(&word, ui.visuals().hyperlink_color, String::new());
+            return state(&word, Tone::Going, String::new());
         }
         if self.waiting(&p.number) {
-            return state("Waiting", quiet, "It starts when another run ends.".into());
+            return state(
+                "Waiting",
+                Tone::Idle,
+                "It starts when another run ends.".into(),
+            );
         }
         match self.make.stage(&p.number) {
             Some(true) => {
                 let word = match self.make.work.as_ref().map(|w| w.task) {
                     Some(Task::Compute) => "In HEC-RAS",
-                    _ => "Preparing",
+                    _ => "Preprocessing",
                 };
-                return state(word, ui.visuals().hyperlink_color, String::new());
+                return state(word, Tone::Going, String::new());
             }
-            Some(false) => return state("Waiting", quiet, "Another plan goes first.".into()),
+            Some(false) => return state("Waiting", Tone::Idle, "Another plan goes first.".into()),
             None => {}
         }
         if let Some(why) = self.make.failed.get(&p.number) {
-            return state("Failed", bad(ui), why.clone());
+            return state("Failed", Tone::Bad, why.clone());
         }
         if let Some(r) = self.unresolved_in_hec_ras(&p.number) {
-            return state("Unknown", warn(ui), unresolved(r));
+            return state("Unknown", Tone::Warn, unresolved(r));
         }
         if let Some(r) = self.without_results_in_hec_ras(p) {
             let why = r.why().unwrap_or_default().into();
             return match r.status() {
-                _ if r.waits => state(NOT_KEPT, warn(ui), why),
-                Status::Failed => state("Failed", bad(ui), why),
-                _ => state("Unknown", warn(ui), why),
+                _ if r.waits => state(NOT_KEPT, Tone::Warn, why),
+                Status::Failed => state("Failed", Tone::Bad, why),
+                _ => state("Unknown", Tone::Warn, why),
             };
         }
+        // A plain fact and no fault of the plan. A run can still come of it.
+        let old = !self.hec_ras && self.preprocessed_by_another(p);
         let latest = self.latest(&p.number);
+        let latest = latest.filter(|r| !old || r.status != Status::Refused);
         // Why an earlier input was refused or failed does not hold for the present one.
         if let Some(r) = latest.filter(|r| {
             matches!(r.status, Status::Written | Status::Unknown) || p.age_of(r) == Age::Present
@@ -407,24 +433,24 @@ impl App {
                 Status::Unknown | Status::Starting | Status::Running => {
                     let settle = r.unresolved() && !r.other_window;
                     let text = message() + if settle { SETTLE_HINT } else { "" };
-                    state("Unknown", warn(ui), text)
+                    state("Unknown", Tone::Warn, text)
                 }
-                Status::Refused => state("Can't run", warn(ui), message()),
-                Status::Failed => state("Failed", bad(ui), message()),
-                Status::Cancelled => state("Stopped", quiet, String::new()),
+                Status::Refused => state("Can't run", Tone::Warn, message()),
+                Status::Failed => state("Failed", Tone::Bad, message()),
+                Status::Cancelled => state("Stopped", Tone::Idle, String::new()),
                 Status::Written if r.output.is_some() && p.age_of(r) == Age::Edited => state(
                     "Edited since run",
-                    warn(ui),
+                    Tone::Warn,
                     "The plan was edited after its last run. Run it again for results of the plan \
                      as it is now."
                         .into(),
                 ),
                 Status::Written => match r.output.as_deref().map(|o| self.verdict(o)) {
-                    Some(Verdict::Working) => state("Comparing", quiet, String::new()),
+                    Some(Verdict::Working) => state("Comparing", Tone::Idle, String::new()),
                     Some(Verdict::Matches(d, unit)) => {
                         let text =
                             Self::verdict_text(&d, unit) + &comparison_notes() + &caveats(p, r);
-                        state("Matches", good(ui), text)
+                        state("Matches", Tone::Good, text)
                     }
                     Some(Verdict::Differs(d, unit)) => {
                         let word = {
@@ -434,18 +460,18 @@ impl App {
                         };
                         let text =
                             Self::verdict_text(&d, unit) + &comparison_notes() + &caveats(p, r);
-                        state(&word, warn(ui), text)
+                        state(&word, Tone::Warn, text)
                     }
                     Some(Verdict::Not(why)) => {
-                        state("Done, not compared", warn(ui), why + &caveats(p, r))
+                        state("Done, not compared", Tone::Warn, why + &caveats(p, r))
                     }
                     Some(Verdict::None) => {
                         let why = "There are no HEC-RAS results of this plan to compare with.";
-                        state("Done", good(ui), why.to_owned() + &caveats(p, r))
+                        state("Done", Tone::Good, why.to_owned() + &caveats(p, r))
                     }
                     None => state(
                         "Results gone",
-                        quiet,
+                        Tone::Idle,
                         "The results file was removed.".into(),
                     ),
                 },
@@ -460,11 +486,15 @@ impl App {
                 if p.native_results.is_some() {
                     hint = format!("It has results from HEC-RAS {}. {hint}", p.results_from);
                 }
+                if old {
+                    let word = format!("Preprocessed with {}", p.written_by);
+                    return state(&word, Tone::Idle, hint.replace("  ", " "));
+                }
                 let ready = match self.can_run(p) {
-                    Can::No(word, why) => return state(&word, warn(ui), format!("{why} {hint}")),
+                    Can::No(word, why) => return state(&word, Tone::Warn, format!("{why} {hint}")),
                     Can::Yes => "Ready",
                     Can::Unknown => {
-                        let with = self.solver.flag();
+                        let with = self.solver.in_words();
                         let when = "is checked when you select or tick the plan";
                         hint = format!(
                             "{hint} Its files are there. Whether {with} can run it {when}."
@@ -472,26 +502,26 @@ impl App {
                         "Prepared"
                     }
                 };
-                let (word, color) = match (&p.native_results, p.problems.is_empty()) {
-                    (_, false) => (format!("{ready}, inputs missing"), warn(ui)),
-                    (Some(_), true) => ("HEC-RAS results".into(), good(ui)),
-                    (None, true) => (ready.into(), quiet),
+                let (word, tone) = match (&p.native_results, p.problems.is_empty()) {
+                    (_, false) => (format!("{ready}, inputs missing"), Tone::Warn),
+                    (Some(_), true) => ("HEC-RAS results".into(), Tone::Good),
+                    (None, true) => (ready.into(), Tone::Idle),
                 };
-                state(&word, color, hint.replace("  ", " "))
+                state(&word, tone, hint.replace("  ", " "))
             }
             Input::Missing { reason, .. } if p.flow_kind == "unsteady" => {
                 let missing = format!("Missing: {reason}.");
                 if let Some(early) = self.early(p) {
                     let why = refusals::reasons(&early.refusals).join(" ");
                     let hint = format!("No solver of the engine can run it. {why}");
-                    return state("Can't run", warn(ui), hint);
+                    return state("Can't run", Tone::Warn, hint);
                 }
                 if p.native_results.is_none() {
-                    return state("Not prepared", warn(ui), missing);
+                    return state("Not prepared", Tone::Warn, missing);
                 }
                 let from = format!("It has results from HEC-RAS {}.", p.results_from);
                 let hint = format!("{} {missing}", from.replace(" .", "."));
-                state("Results, not prepared", warn(ui), hint)
+                state("Results, not prepared", Tone::Warn, hint)
             }
             Input::Missing { reason, .. } => {
                 let kind = match p.flow_kind {
@@ -499,7 +529,7 @@ impl App {
                     "quasi-unsteady" => "Quasi-unsteady",
                     _ => "No flow file",
                 };
-                state(kind, quiet, format!("Not run here: {reason}."))
+                state(kind, Tone::Idle, format!("Not run here: {reason}."))
             }
         }
     }
@@ -511,7 +541,7 @@ impl App {
             return Can::Yes;
         }
         let solver = self.solver;
-        let not_with = || format!("Not with {}", solver.flag());
+        let not_with = || format!("Not with {}", solver.label());
         if let Some(why) = self.unfit(solver, [p]) {
             return Can::No(not_with(), format!("{why}."));
         }
@@ -520,24 +550,30 @@ impl App {
         };
         let assessment = match self.answer(&key, solver) {
             None => return Can::Unknown,
-            Some(Err(why)) => return Can::No("Can't run".into(), why.clone()),
+            Some(Err(why)) => return Can::No("Could not be checked".into(), why.clone()),
             Some(Ok(a)) if a.supported => return Can::Yes,
             Some(Ok(a)) => a,
         };
-        let why = refusals::reasons(&assessment.blocking).join(" ");
-        if assessment.opt_in.is_some() {
-            let what = "It runs only with your permission.";
-            return Can::No("Needs permission".into(), format!("{what} {why}"));
+        if needs(assessment).is_some() {
+            let means = consequence(&[assessment]);
+            return Can::No("Needs permission".into(), format!("With it, {means}"));
         }
-        let runs = |(s, a): &(Solver, &Result<Assessment, String>)| {
-            a.as_ref().is_ok_and(|a| a.supported) && self.unfit(*s, [p]).is_none()
-        };
-        match self
-            .answers(&key)
-            .and_then(|all| all.into_iter().find(runs))
-        {
-            Some((other, _)) => Can::No(not_with(), format!("{} can run it. {why}", other.flag())),
-            None => Can::No("Can't run".into(), why),
+        match self.others(p).first() {
+            Some((other, a)) => {
+                let with = needs(a).map_or("", |_| " with your permission");
+                Can::No(
+                    not_with(),
+                    format!("The {} solver can run it{with}.", other.label()),
+                )
+            }
+            None if self.none_runs(&key) => Can::No(
+                "Can't run".into(),
+                "No solver of the engine can run it.".into(),
+            ),
+            None => {
+                let others = "The other solvers are asked before it runs.";
+                Can::No(not_with(), others.into())
+            }
         }
     }
 
@@ -546,22 +582,17 @@ impl App {
         let Some(project) = self.project.clone() else {
             return;
         };
-        ui.add_space(4.0);
+        let path = std::path::absolute(&project.path).unwrap_or_else(|_| project.path.clone());
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - 110.0).max(40.0);
-            ui.allocate_ui(egui::vec2(width, 22.0), |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(&project.title).heading()).truncate())
-                    .on_hover_text(&project.title);
-            });
-            if ui.small_button("Make a copy…").clicked() {
+            if ui.button("Make a copy…").clicked() {
                 self.start_copy(ctx, &project);
             }
+            // The project's name is at the top. Copies of it differ in their folder.
+            ui.add(egui::Label::new(super::folder_name(&path)).truncate())
+                .on_hover_text(path.display().to_string());
         });
-        let path = std::path::absolute(&project.path).unwrap_or_else(|_| project.path.clone());
-        ui.add(egui::Label::new(super::folder_name(&path)).truncate())
-            .on_hover_text(path.display().to_string());
         for note in &project.notes {
-            ui.colored_label(warn(ui), note);
+            look::says(ui, Tone::Warn, note);
         }
         let plans = &project.plans;
         self.run_bar(ui, ctx, plans);
@@ -670,8 +701,8 @@ impl App {
         p: &PlanRow,
         chosen: &mut Option<usize>,
     ) -> (usize, egui::Response, egui::Response) {
-        let state = self.state(ui, p);
-        let size = egui::vec2(ui.available_width(), ROW);
+        let state = self.state(p);
+        let size = egui::vec2(ui.available_width(), look::ROW);
         let across = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(size, across, |ui| {
             let ready = self.can_tick(p);
@@ -692,7 +723,7 @@ impl App {
             } else {
                 RichText::new(&p.title)
             };
-            let status = RichText::new(&state.word).small().color(state.color);
+            let status = state.tone.text(ui, &state.word).small();
             let current = if p.current {
                 "\nThe project's current plan"
             } else {
@@ -705,11 +736,11 @@ impl App {
             let row = egui::Button::new((title.atom_shrink(true), Atom::grow(), status))
                 .truncate()
                 .selected(selected)
-                .corner_radius(5.0)
                 .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                .min_size(egui::vec2(ui.available_width(), ROW));
+                .min_size(egui::vec2(ui.available_width(), look::ROW));
             hint.push_str("\nUp and Down to select, Space to tick or clear");
-            let row = ui.add(row).on_hover_text(hint);
+            let name = format!("{} {}", p.title, state.word);
+            let row = ui.add(row).on_hover_text(hint).accessible_name(name);
             // egui also counts Space as a click on the focused button.
             let space = row.has_focus()
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
@@ -735,7 +766,7 @@ impl App {
     /// The button that runs the ticked plans, how they run, and how far they are.
     fn run_bar(&mut self, ui: &mut Ui, ctx: &egui::Context, plans: &[PlanRow]) {
         if self.busy() {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            look::card(ui, |ui| {
                 let (going, waiting) = (self.running.len(), self.queue.len());
                 let total = self.finished + going + waiting;
                 ui.horizontal(|ui| {
@@ -752,8 +783,7 @@ impl App {
                 });
                 let parts = self.running.iter().filter_map(|a| a.progress);
                 let done = self.finished as f64 + parts.map(|p| p.fraction()).sum::<f64>();
-                let bar = egui::ProgressBar::new((done / total.max(1) as f64) as f32);
-                ui.add(bar.desired_height(6.0));
+                look::progress(ui, (done / total.max(1) as f64) as f32);
                 ui.small(format!("{going} running, {waiting} waiting"));
             });
         }
@@ -767,14 +797,14 @@ impl App {
             .filter(|p| self.ticked.contains(&p.number))
             .collect();
         let n = ticked.len();
-        let unfit = self.why_not(&ticked, ctx);
+        let unfit = self.why_not_now(&ticked, ctx);
         ui.horizontal_wrapped(|ui| {
             let can = n > 0 && unfit.is_none() && !self.busy();
             let text = match n {
                 0 => "Run ticked plans".into(),
                 n => format!("Run {}", count(n, "ticked plan")),
             };
-            let run = ui.add_enabled(can, primary(&text));
+            let run = primary(ui, can, &text);
             let run = match &unfit {
                 Some(why) => run.on_disabled_hover_text(why),
                 None => run,
@@ -789,15 +819,14 @@ impl App {
                 self.ticked.clear();
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            // What the choice is for: the ticked plans, or the selected one.
-            let selected = self.plan().cloned();
-            let plans: Vec<&PlanRow> = if ticked.is_empty() {
-                selected.iter().collect()
-            } else {
-                ticked.clone()
-            };
-            let choices = Solver::ALL.map(|s| (s, self.unfit(s, plans.iter().copied())));
+        // The runs that were asked for keep what was chosen then.
+        let fixed = self.before.is_some();
+        let row = ui.horizontal_wrapped(|ui| {
+            if fixed {
+                ui.disable();
+            }
+            let plans = self.chosen_for(plans);
+            let choices = OFFERED.map(|s| (s, self.unfit(s, plans.iter().copied())));
             let native = match self.tools(ctx) {
                 None => Some("Looking for HEC-RAS".into()),
                 Some(tools) => tools.problem(Task::Compute),
@@ -805,7 +834,7 @@ impl App {
             let shown = if self.hec_ras {
                 HEC_RAS
             } else {
-                self.solver.flag()
+                self.solver.label()
             };
             egui::ComboBox::from_id_salt("solver")
                 .width(80.0)
@@ -815,8 +844,8 @@ impl App {
                         ui.add_enabled_ui(why.is_none(), |ui| {
                             let on = !self.hec_ras && self.solver == s;
                             let item = ui
-                                .selectable_label(on, s.flag())
-                                .on_hover_text(s.label())
+                                .selectable_label(on, solver_text(s.label().into(), s))
+                                .on_hover_text(s.about())
                                 .on_disabled_hover_text(why.unwrap_or_default());
                             if item.clicked() {
                                 self.solver = s;
@@ -827,7 +856,7 @@ impl App {
                     ui.separator();
                     ui.add_enabled_ui(native.is_none(), |ui| {
                         ui.selectable_value(&mut self.hec_ras, true, HEC_RAS)
-                            .on_hover_text("HEC-RAS itself, as installed on this computer")
+                            .on_hover_text(ITSELF)
                             .on_disabled_hover_text(native.unwrap_or_default());
                     });
                 })
@@ -835,9 +864,19 @@ impl App {
                 .on_hover_text("What runs the plans");
             if self.hec_ras {
                 self.release_choice(ui, ctx, &plans);
-                return;
+                return None;
             }
             self.version_choice(ui, ctx, &plans);
+            Some(plans.iter().any(|p| self.can_follow(p)))
+        });
+        let Some(can_follow) = row.inner else {
+            return;
+        };
+        // Or a word could stand at the end of a line, and its number at the start of the next.
+        ui.horizontal_wrapped(|ui| {
+            if fixed {
+                ui.disable();
+            }
             let label = ui
                 .label("At once")
                 .on_hover_text("Plans that run at the same time. Large 2D plans need much memory.");
@@ -848,7 +887,7 @@ impl App {
                 .on_hover_text("One is the engine's recommended setting.");
             ui.add(egui::DragValue::new(&mut self.threads).range(1..=MAX_THREADS))
                 .labelled_by(label.id);
-            if plans.iter().any(|p| self.can_follow(p)) {
+            if can_follow {
                 ui.checkbox(&mut self.follow_ras, FOLLOW)
                     .on_hover_text(FOLLOW_HINT);
             }
@@ -911,10 +950,12 @@ impl App {
                 ui.small(format!("{}  •  {geometry}", p.number));
                 ui.heading(&p.title);
                 if let Some(e) = &p.error {
-                    ui.colored_label(bad(ui), e);
+                    look::says(ui, Tone::Bad, e);
                     return;
                 }
-                ui.label(&p.window);
+                if !p.window.is_empty() {
+                    ui.label(&p.window);
+                }
                 let (authored, prepared) = (&p.authored_in, &p.written_by);
                 if !authored.is_empty() {
                     ui.label(format!("Model was authored in HEC-RAS {authored}"));
@@ -937,13 +978,14 @@ impl App {
                 } = &p.input
                 {
                     let used = path.file_name().unwrap_or_default().to_string_lossy();
-                    ui.colored_label(warn(ui), format!("{why}. {used} is used instead."));
+                    look::says(ui, Tone::Warn, format!("{why}. {used} is used instead."));
                 }
                 if let Input::Ready { newer_sources, .. } = &p.input
                     && !newer_sources.is_empty()
                 {
-                    ui.colored_label(
-                        warn(ui),
+                    look::says(
+                        ui,
+                        Tone::Warn,
                         format!(
                             "Edited after HEC-RAS last computed this plan: {}. The engine does not \
                              see those edits until HEC-RAS computes the plan again.",
@@ -963,12 +1005,11 @@ impl App {
     fn plan_status(&mut self, ui: &mut Ui, ctx: &egui::Context, p: &PlanRow) {
         let (mut view, mut show, mut stop) = (None, None, false);
         ui.add_space(4.0);
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let state = self.state(ui, p);
+        look::card(ui, |ui| {
+            let state = self.state(p);
             let ran_or_ready =
                 self.active(&p.number).is_none() && matches!(p.input, Input::Ready { .. });
-            ui.label(RichText::new(&state.word).strong().color(state.color));
+            look::state(ui, state.tone, &state.word);
             if let Some(a) = self.active(&p.number) {
                 a.bar(ui);
                 if p.native_results.is_some() {
@@ -1036,6 +1077,7 @@ impl App {
             self.view_results(path, ctx);
         }
         if let Some(path) = show {
+            self.enlarged = false;
             self.load_map(path, ctx);
         }
     }
@@ -1053,27 +1095,25 @@ impl App {
                 None => Lead::Prepare,
             };
         }
-        match self.can_run(p) {
-            Can::No(..) if old_files(p).is_some() => Lead::Prepare,
-            Can::No(..) => Lead::Another,
-            _ => Lead::Run,
+        // Where another solver, a permission or another version is all it takes, a question says so.
+        let none = self.key_of(p).is_some_and(|key| self.none_runs(&key));
+        if none && !self.preprocessed_by_another(p) {
+            Lead::Another
+        } else {
+            Lead::Run
         }
-    }
-
-    /// Why these plans cannot be run with what is chosen, as far as that is known without a look at
-    /// them.
-    fn why_not(&mut self, plans: &[&PlanRow], ctx: &egui::Context) -> Option<String> {
-        let busy = self.why_not_now(plans, ctx);
-        busy.or_else(|| {
-            let engine = !self.hec_ras;
-            engine.then(|| self.unfit(self.solver, plans.iter().copied()))?
-        })
     }
 
     /// A run of a plan in HEC-RAS that nobody in this window can say the end of.
     fn unresolved_in_hec_ras(&self, plan: &str) -> Option<&NativeRun> {
         let mut runs = self.project.iter().flat_map(|p| &p.hec_ras_runs);
         runs.find(|r| r.plan == plan && r.unresolved())
+    }
+
+    /// The runs that HEC-RAS has finished while something is in the way of their files.
+    pub(super) fn kept_back(&self) -> impl Iterator<Item = &NativeRun> {
+        let runs = self.project.iter().flat_map(|p| &p.hec_ras_runs);
+        runs.filter(|r| r.waits)
     }
 
     /// The last run of a plan in HEC-RAS when it was lost or failed, unless something newer says how the
@@ -1086,6 +1126,8 @@ impl App {
         let solver = self.latest(&p.number).map(|r| r.started_unix * 1000);
         let last = files.max(solver) < Some(run.started_ms);
         let counts = match run.status() {
+            // The files it has are as good as they were before HEC-RAS was to make them again.
+            _ if run.task == Task::Prepare && matches!(p.input, Input::Ready { .. }) => false,
             Status::Unknown => true,
             _ if run.waits => true,
             Status::Failed => !self.edited_since(run),
@@ -1107,11 +1149,14 @@ impl App {
         }
         plans.iter().find_map(|p| {
             let n = &p.number;
+            if self.later.iter().any(|b| b.has(n)) {
+                return Some(format!("{n} is run once it is preprocessed"));
+            }
             if let Some(r) = self.unresolved_in_hec_ras(n) {
                 return Some(format!("{n}: {}", unresolved(r)));
             }
-            if let Some(r) = self.runs.iter().find(|r| r.plan == *n && r.unresolved()) {
-                if r.other_window {
+            if let Some(run) = self.runs.iter().find(|r| r.plan == *n && r.unresolved()) {
+                if run.other_window {
                     return Some(format!(
                         "{n} is open in another window and will appear here when it closes."
                     ));
@@ -1134,16 +1179,14 @@ impl App {
         })
     }
 
-    /// The part of `why_not` that is the same with every solver of the engine.
+    /// Why these plans cannot be run now, whatever the engine says of them.
     fn why_not_now(&mut self, plans: &[&PlanRow], ctx: &egui::Context) -> Option<String> {
         if let Some(why) = self.not_now(plans) {
             return Some(why);
         }
         if self.hec_ras {
-            return match self.tools(ctx) {
-                None => Some("Looking for HEC-RAS".into()),
-                Some(tools) => tools.problem(Task::Compute),
-            };
+            self.tools(ctx);
+            return self.native_problem();
         }
         if self.description().is_none() {
             return Some("The engine is not ready".into());
@@ -1159,23 +1202,24 @@ impl App {
         let one = self.one_solver_only();
         // The user can know better where a file is, or that the plan does without it.
         let lacks = self.hec_ras && !p.missing_files().is_empty();
-        let unfit = self.why_not(&[p], ctx);
         let not_now = self.why_not_now(&[p], ctx);
         let leads = self.lead(p) == Lead::Run;
         ui.horizontal_wrapped(|ui| {
-            let run = if lacks {
-                egui::Button::new("Run it anyway")
-            } else {
-                button("Run plan", leads)
+            let (what, leads) = match lacks {
+                true => ("Run it anyway", false),
+                false => ("Run plan", leads),
             };
-            let mut run = ui.add_enabled(unfit.is_none(), run);
-            if let Some(why) = &unfit {
+            let mut run = button(ui, not_now.is_none(), what, leads);
+            if let Some(why) = &not_now {
                 run = run.on_disabled_hover_text(why);
             } else if lacks {
                 run = run.on_hover_text("HEC-RAS needs files that are not there");
             }
             if run.clicked() {
                 self.run_chosen(&[self.selected], ctx);
+            }
+            if let Some(version) = self.own_version(p) {
+                ui.add(egui::Label::new(version).extend());
             }
             if able.len() > 1 && !one && !self.hec_ras {
                 let text = format!("Run with all {} solvers", able.len());
@@ -1268,7 +1312,7 @@ fn problems(p: &PlanRow) -> String {
 /// What HEC-RAS said and wrote beside the plan's files and results. It can be long, so it is below what
 /// can be done with the plan.
 fn what_hec_ras_said(ui: &mut Ui, p: &PlanRow) {
-    let mut say = |text: String| ui.colored_label(warn(ui), text);
+    let mut say = |text: String| look::says(ui, Tone::Warn, text);
     if let Some(messages) = &p.input_messages {
         say(format!(
             "While HEC-RAS made the plan's files, it showed this, and nobody saw it:\n{messages}"
@@ -1303,13 +1347,8 @@ fn missing_inputs(ui: &mut Ui, p: &PlanRow) {
         return;
     }
     ui.add_space(4.0);
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(
-            RichText::new("Missing from this project")
-                .strong()
-                .color(warn(ui)),
-        );
+    look::card(ui, |ui| {
+        look::says(ui, Tone::Warn, "Missing from this project");
         for x in &p.problems {
             ui.label(format!("{}:", x.what));
             ui.indent(&x.what, |ui| ui.monospace(&x.detail));

@@ -505,12 +505,12 @@ fn a_run_reads_the_input_that_was_looked_at() {
     let app = h.state_mut();
     let mut key = app.key().unwrap();
     assert!(
-        app.request(app.selected, app.solver, 1, false, &key)
+        app.request(app.selected, app.solver, 1, false, &key, None)
             .is_some()
     );
     key.input = prj.with_file_name("M.p02.earlier.hdf");
     assert!(
-        app.request(app.selected, app.solver, 1, false, &key)
+        app.request(app.selected, app.solver, 1, false, &key, None)
             .is_none()
     );
     drop(h);
@@ -688,20 +688,24 @@ pub(super) fn leading(h: &mut Harness<'static, App>) -> Vec<String> {
         "Run it anyway",
         "Run with all 2 solvers",
         "Create them",
-        "Prepare again",
         "Prepare it anyway",
         "Use HEC-RAS",
-        "Use faer",
-        "Use mkl",
         "Run as 7.0.2",
-        "Allow it for this plan",
         "Look for HEC-RAS again",
     ];
-    let tall = |name: &&str| {
-        let mut all = h.query_all_by_label(name);
-        all.any(|b| b.rect().height() >= 28.0 && !b.accesskit_node().is_disabled())
+    // What is drawn in the colour of the button that leads on.
+    let shapes = h.output().shapes.iter();
+    let filled: Vec<egui::Rect> = shapes
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == look::LIGHT.primary => Some(r.rect),
+            _ => None,
+        })
+        .collect();
+    let leads = |name: &&str| {
+        let mut all = h.query_all_by_label(name).map(|b| b.rect());
+        all.any(|b| filled.iter().any(|f| f.center().distance(b.center()) < 1.0))
     };
-    names.into_iter().filter(tall).map(String::from).collect()
+    names.into_iter().filter(leads).map(String::from).collect()
 }
 
 /// Two blue buttons, or a blue one that leads nowhere, were on some of these pages.
@@ -743,7 +747,7 @@ fn at_most_one_button_stands_out_on_a_plans_page() {
         (0, true, &["Run plan"], &[]),
         (1, false, &["Run plan"], &["Run plan"]),
         (1, true, &["Run plan"], &[]),
-        (2, false, &["Prepare again"], &[]),
+        (2, false, &["Run plan"], &["Run plan"]),
         (3, false, &["Create them"], &[]),
         (3, true, &["Run plan"], &[]),
     ] {
@@ -760,14 +764,14 @@ fn at_most_one_button_stands_out_on_a_plans_page() {
             assert!(again <= 1, "{again} buttons to look again: {said}");
         }
     }
-    // A risk is the person's decision, so nothing is suggested.
+    // A risk is the person's decision, which is asked for before the run.
     does(&dir, "02", "breach");
     read_again(&mut h);
     choose(&mut h, 1);
     h.state_mut().hec_ras = false;
     wait(&mut h, "assessment", checked);
-    h.get_by_label("Allow it for this plan");
-    assert!(leading(&mut h).is_empty());
+    h.get_by_label("Large storm Needs permission");
+    assert_eq!(leading(&mut h), ["Run plan"]);
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -791,18 +795,18 @@ fn a_refusal_is_said_in_words_with_what_to_do_about_it() {
 
     choose(&mut h, 1);
     wait(&mut h, "assessment", checked);
-    h.get_by_label("• A structure in this plan breaches.");
-    h.get_by_label("Allow it for this plan");
+    h.get_by_label("Large storm Needs permission");
     let key = |h: &Harness<'static, App>| h.query_all_by_label_contains("plan.breach").count();
     assert_eq!(key(&h), 0, "the engine's key is in the main text");
-    picture(&mut h, "a permission in words");
-    press(&mut h, "Details");
+    press(&mut h, "Why?");
     h.run_steps(20);
+    h.get_by_label("• A structure in this plan breaches.");
     assert_eq!(key(&h), 1);
+    picture(&mut h, "a permission in words");
 
     choose(&mut h, 0);
     wait(&mut h, "assessment", checked);
-    h.get_by_label("This solver cannot run this plan:");
+    h.get_by_label("Small storm Can't run");
     h.get_by_label("HEC-RAS can run it.");
     picture(&mut h, "a refusal in words");
     press(&mut h, "Use HEC-RAS");
@@ -811,22 +815,13 @@ fn a_refusal_is_said_in_words_with_what_to_do_about_it() {
 
     choose(&mut h, 2);
     wait(&mut h, "assessment", checked);
-    h.get_by_label_contains("HEC-RAS 6.1 wrote this plan's files.");
-    picture(&mut h, "files of an old HEC-RAS");
-    // The question before a run says it too.
+    h.get_by_label("Large storm after Preprocessed with 6.1");
     press(&mut h, "Run plan");
     wait(&mut h, "question", |a| a.question().is_some());
-    assert_eq!(
-        h.query_all_by_label_contains("HEC-RAS 6.1 wrote").count(),
-        2
-    );
-    picture(&mut h, "old files in the question");
-    press(&mut h, "Cancel");
-    press(&mut h, "Prepare again");
-    wait(&mut h, "files", |a| !a.make.working());
-    wait(&mut h, "assessment", |a| {
-        checked(a) && a.able() == [Solver::Faer]
-    });
+    h.get_by_label("p03: preprocessed with 6.1");
+    press(&mut h, "Run 1 plan");
+    wait(&mut h, "the run", |a| !a.runs.is_empty() && !a.busy());
+    assert_eq!(h.state().runs[0].status, Status::Written);
     let old = std::fs::read(dir.join("M.p03.tmp.hdf")).unwrap();
     assert!(
         old.windows(7).any(|w| w == b"RAS 6.1"),
@@ -1165,7 +1160,7 @@ fn a_run_without_a_record_does_not_stop_the_others() {
 }
 
 #[test]
-fn what_was_about_the_old_files_is_refreshed_and_permissions_stay() {
+fn what_was_about_the_old_files_is_refreshed_and_nothing_starts_by_itself() {
     let _window = one_window();
     let (mut app, dir) = with_hec_ras("refresh");
     does(&dir, "02", "breach");
@@ -1173,15 +1168,14 @@ fn what_was_about_the_old_files_is_refreshed_and_permissions_stay() {
     let mut h = harness(app);
     choose(&mut h, 1);
     wait(&mut h, "assessment", checked);
-    press(&mut h, "Allow it for this plan");
-    wait(&mut h, "assessment", checked);
     press(&mut h, "Run plan");
+    wait(&mut h, "question", |a| a.question().is_some());
+    press(&mut h, "Run 1 plan");
     wait(&mut h, "run", |a| a.before.is_none() && !a.busy());
     let run = h.state().runs[0].output.clone().unwrap();
     let ctx = h.ctx.clone();
     h.state_mut().view_results(run.clone(), &ctx);
     h.state_mut().below = None;
-    let of_plan = h.state().allowed.clone();
     assert!(h.state().viewed.as_ref().unwrap().reference.is_none());
 
     // HEC-RAS computes the plan, and with it writes what the engine reads.
@@ -1191,14 +1185,6 @@ fn what_was_about_the_old_files_is_refreshed_and_permissions_stay() {
     let app = h.state();
     let new = app.input().unwrap();
     assert_ne!(new, old);
-    assert_eq!(app.allowed, of_plan, "the permission is gone");
-    assert!(
-        app.key()
-            .unwrap()
-            .allowed
-            .names()
-            .contains(&"plan.breach".into())
-    );
     assert!(app.checks.keys().all(|k| k.input != old));
     let reference = app.viewed.as_ref().unwrap().reference.as_ref();
     let native = app.plan().unwrap().native_results.as_ref();
@@ -1216,6 +1202,10 @@ fn what_was_about_the_old_files_is_refreshed_and_permissions_stay() {
     wait(&mut h, "question", |a| a.question().is_some());
     h.state_mut().run_in_hec_ras(&[2], &ctx);
     wait(&mut h, "HEC-RAS", |a| !a.make.working());
+    wait(&mut h, "question", |a| a.question().is_some());
+    h.get_by_label("p03: ready with the Pure Rust solver as 6.6");
+    assert_eq!(h.state().runs[0].plan, "p02", "it ran without a yes");
+    press(&mut h, "Run 1 plan");
     wait(&mut h, "run", |a| a.before.is_none() && !a.busy());
     let ran = &h.state().runs[0];
     assert_eq!((&*ran.plan, ran.status), ("p03", Status::Written));
@@ -1270,7 +1260,7 @@ fn closing_lets_go_of_agents_and_maps() {
         (native::Task::Compute, "HEC-RAS"),
     ] {
         let app = h.state_mut();
-        app.order(&[&plan], task, &ctx);
+        app.order(&[&plan], task, None, &ctx);
         let work = Stopping::Work(app.make.work.take().unwrap());
         let copy = ", and clearing away the copy of the project";
         assert_eq!(work.what(), format!("{what}{copy}"));
@@ -1343,6 +1333,7 @@ fn start_in_another_process() {
         },
         threads: 1,
         progress: false,
+        looked_at: None,
     };
     engine::run(&req, &std::sync::atomic::AtomicBool::new(false), |_| {});
 }

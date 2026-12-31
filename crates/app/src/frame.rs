@@ -1,0 +1,575 @@
+//! The frame of the window, which stays the same whatever is added to the program: the bar at the
+//! top, the drawer below the map and the line at the bottom.
+
+use super::*;
+use egui::AtomExt as _;
+use egui::containers::menu::MenuButton;
+use ras_gui_core::native::Task;
+
+const MARK: &[u8] = include_bytes!("../assets/mark-small.png");
+const CLB: &[u8] = include_bytes!("../assets/clb-small.png");
+
+const EXPERIMENTAL: &str = "Experimental. The Fast Unsteady Engine is not HEC-RAS and its results \
+                            are not for regulatory use. Validate each model against HEC-RAS.";
+/// The same where there is no room for all of it.
+const SHORTER: &str = "Experimental. Not for regulatory use.";
+
+/// The narrowest window that has room for the program's name, in points without the margins.
+const NAMED: f32 = 1060.0;
+/// The narrowest window that has room for the whole name of the engine and its solver.
+const ENGINE_NAMED: f32 = 1250.0;
+
+/// The smallest heights of the map and of the drawer below it, in points.
+const MAP: f32 = 160.0;
+const DRAWER: f32 = 138.0;
+
+/// What the window is used for: each has its own list on the left.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Plans,
+}
+
+const MODES: [(Mode, &str); 1] = [(Mode::Plans, "Plans")];
+
+/// What the drawer shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tab {
+    Runs,
+    Results,
+}
+
+impl Tab {
+    const ALL: [Self; 2] = [Self::Runs, Self::Results];
+
+    /// Its name in the window, and in the settings.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Runs => "Runs",
+            Self::Results => "Results",
+        }
+    }
+
+    pub(super) fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.name() == name)
+    }
+}
+
+/// Something that goes on, the name of the button that stops it, and what that does.
+type Going = (String, &'static str, Act);
+
+/// Draws what stands at the right end of a line. How wide it is, is known once it was drawn, so
+/// [`width_of`] tells it to the frame after.
+fn measured(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
+    let id = egui::Id::unique(("width of", name));
+    let now = ui.scope(add).response.rect.width();
+    let before = ui.data_mut(|d| {
+        let before = d.get_temp::<f32>(id);
+        d.insert_temp(id, now);
+        before
+    });
+    if before != Some(now) {
+        // Drawn again before anybody sees it at the wrong place.
+        ui.ctx()
+            .request_discard("the width of the right end of a line");
+        ui.ctx().request_repaint();
+    }
+}
+
+fn width_of(ui: &Ui, name: &str) -> f32 {
+    let id = egui::Id::unique(("width of", name));
+    ui.data(|d| d.get_temp(id)).unwrap_or_default()
+}
+
+/// Leaves room free, so that what follows ends at the right end of the line.
+fn push_right(ui: &mut Ui, name: &str) {
+    let free = ui.available_width() - width_of(ui, name);
+    ui.add_space(free.max(0.0));
+}
+
+fn within(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
+    ui.scope(|ui| {
+        ui.set_max_width(width.max(0.0));
+        add(ui);
+    });
+}
+
+/// Where the windows can be: not over the bar at the top, whose buttons open and close them.
+pub(super) fn under_bar(ctx: &egui::Context) -> egui::Rect {
+    let mut rect = ctx.content_rect();
+    rect.min.y += look::BAR;
+    rect
+}
+
+/// The height there is above the map, which keeps its least height, and so does the drawer.
+pub(super) fn beside_map(ui: &Ui, drawer: bool) -> f32 {
+    ui.available_height() - MAP - if drawer { DRAWER } else { 0.0 }
+}
+
+impl App {
+    /// The program, the project, what the window is used for, the engine, the agent, and the
+    /// switches of the panels.
+    pub(super) fn top_bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        ui.horizontal(|ui| {
+            let named = ui.available_width() >= NAMED;
+            if named {
+                look::decoration(ui, MARK);
+                ui.label(look::header(ui, "RAS Commander Desktop"));
+                ui.separator();
+            } else {
+                ui.add(look::picture(ctx, MARK).alt_text("RAS Commander Desktop"));
+            }
+            let gaps = 2.0 * ui.spacing().item_spacing.x;
+            let room = ui.available_width() - width_of(ui, "modes") - width_of(ui, "switches");
+            within(ui, room - gaps, |ui| self.project_button(ui, ctx));
+            if self.project.is_some() {
+                measured(ui, "modes", |ui| {
+                    for (mode, name) in MODES {
+                        if look::mode(ui, self.mode == mode, name).clicked() {
+                            self.mode = mode;
+                        }
+                    }
+                });
+            }
+            push_right(ui, "switches");
+            measured(ui, "switches", |ui| self.switches(ui, ctx));
+        });
+    }
+
+    /// The open project, with what can be done with it in a menu.
+    fn project_button(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        const OPEN: &str = "Open project…";
+        let Some(project) = self.project.clone() else {
+            let open = self.open_button(ui, egui::Button::new(OPEN));
+            if open.on_hover_text("Ctrl+O").clicked() {
+                self.start_pick(Pick::Project, ctx);
+            }
+            return;
+        };
+        let title = look::header(ui, &project.title).atom_shrink(true);
+        let button = egui::Button::new((title, "⏷")).truncate();
+        let (button, _) = MenuButton::from_button(button).ui(ui, |ui| {
+            let item = |ui: &mut Ui, name: &str, key: &str| {
+                let button = egui::Button::new(name).shortcut_text(key);
+                let item = self.open_button(ui, button);
+                item.accessible_name(name).clicked()
+            };
+            let open = item(ui, OPEN, "Ctrl+O");
+            let reload = item(ui, "Reload", "F5");
+            if open || reload {
+                // A click does that by itself, a key does not.
+                ui.close();
+            }
+            if open {
+                self.start_pick(Pick::Project, ctx);
+            } else if reload {
+                self.open_project(&project.path, ctx);
+            }
+        });
+        button
+            .on_hover_text(format!("{}\n{}", project.title, project.path.display()))
+            .accessible_name(format!("Project: {}", project.title));
+    }
+
+    /// What runs the plans and whether it can, in words for a window of this width, and what to know
+    /// about it.
+    pub(super) fn engine_state(&self, width: f32) -> (Tone, String, String) {
+        if self.hec_ras {
+            return self.hec_ras_state();
+        }
+        let Some(engine) = &self.engine else {
+            let hint = "The Fast Unsteady Engine was not found.";
+            return (Tone::Bad, "Engine not found".into(), hint.into());
+        };
+        let path = engine.exe.display().to_string();
+        let (solver, about) = (self.solver.label(), self.solver.about());
+        let name = if width >= ENGINE_NAMED {
+            format!("Fast Unsteady Engine, {solver} solver")
+        } else {
+            format!("Fast Unsteady, {solver}")
+        };
+        match self.about.as_ref().and_then(Job::ready) {
+            Some(Err(e)) => (
+                Tone::Bad,
+                "Engine does not start".into(),
+                format!("{e}\n{path}"),
+            ),
+            Some(Ok(d)) if !d.version.is_empty() => {
+                let hint = format!("Version {}\n{about}\n{path}", d.version);
+                (Tone::Good, name, hint)
+            }
+            // It has not been asked yet, or is too old to say.
+            _ => (Tone::Idle, name, format!("{about}\n{path}")),
+        }
+    }
+
+    fn switches(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let (tone, word, hint) = self.engine_state(ctx.content_rect().width());
+        let engine = ui.button(tone.text(ui, &word));
+        let engine = engine.on_hover_text(format!("{hint}\nOpens Engine files."));
+        if engine.accessible_name(word).clicked() {
+            self.engine_files = !self.engine_files;
+        }
+        let (tone, word) = match self.agent.server {
+            Some(_) => (Tone::Agent, "Agent access: on"),
+            None => (Tone::Idle, "Agent access: off"),
+        };
+        let agent = ui
+            .button(tone.text(ui, word))
+            .on_hover_text("Let an AI agent on this computer use this window.");
+        if agent.accessible_name(word).clicked() {
+            self.agent.shown = !self.agent.shown;
+        }
+        if self.project.is_some() {
+            ui.separator();
+            self.panel_switches(ui, ctx);
+        }
+        ui.separator();
+        let name = "Dark colours";
+        let dark = ui.selectable_label(self.settings.dark, "🌙");
+        if dark.on_hover_text(name).accessible_name(name).clicked() {
+            self.settings.dark = !self.settings.dark;
+            self.save_settings(ctx);
+        }
+    }
+
+    /// Opens and closes the panels around the map.
+    fn panel_switches(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let switch = |ui: &mut Ui, on: bool, name: &str, hint: &str| {
+            let switch = ui.selectable_label(on, name);
+            switch.on_hover_text(hint).clicked()
+        };
+        if switch(ui, self.plan_shown(), "Plan", "Ctrl+1") {
+            self.toggle_plan();
+        }
+        let hint = "Ctrl+2 for the runs, Ctrl+3 for the results";
+        if switch(ui, self.below.is_some(), "Runs and results", hint) {
+            self.below = match self.below {
+                Some(_) => None,
+                None => Some(self.tab),
+            };
+        }
+        if switch(ui, self.layer_panel, "Layers", "Ctrl+4") {
+            self.layer_panel = !self.layer_panel;
+        }
+        if switch(ui, self.tables.is_some(), "Tables", "Ctrl+5") {
+            self.toggle_tables(ctx);
+        }
+    }
+
+    /// What could not be done, newest first.
+    pub(super) fn notices(&mut self, ui: &mut Ui) {
+        let mut dismissed = None;
+        let mut show = |ui: &mut Ui, i: usize| {
+            let (kind, text) = &self.notices[i];
+            let tone = if *kind == Notice::Settings {
+                Tone::Warn
+            } else {
+                Tone::Bad
+            };
+            ui.push_id(text, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Dismiss").clicked() {
+                        dismissed = Some(i);
+                    }
+                    let label = ui.add(egui::Label::new(tone.text(ui, text)).truncate());
+                    look::read_as(&label, text);
+                });
+            });
+        };
+        let n = self.notices.len();
+        for i in 0..n.min(3) {
+            show(ui, i);
+        }
+        if n > 3 {
+            ui.menu_button(format!("{} more", n - 3), |ui| {
+                ui.set_width(500.0);
+                egui::ScrollArea::vertical()
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        for i in 3..n {
+                            show(ui, i);
+                        }
+                    });
+            });
+        }
+        if let Some(i) = dismissed {
+            self.notices.remove(i);
+        }
+    }
+
+    /// The drawer below the map, which leaves the map its height.
+    pub(super) fn drawer(&mut self, ui: &mut Ui, tab: Tab, height: f32, ctx: &egui::Context) {
+        let most = beside_map(ui, false).min(height * 0.7).floor().max(DRAWER);
+        let id = ui.scope_id().with("below");
+        let size = |state: Option<egui::PanelState>| state.map(|s| s.size().y);
+        if egui::PanelState::load(ctx, id).is_none()
+            && let Some(kept) = self.settings.drawer_height.filter(|h| h.is_finite())
+        {
+            let outer_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(0.0, kept));
+            ctx.data_mut(|d| d.insert_persisted(id, egui::PanelState { outer_rect }));
+        }
+        let chosen = egui::PanelState::load(ctx, id);
+        let panel = egui::Panel::bottom("below")
+            .resizable(true)
+            .default_size(height * 0.28)
+            .min_size(DRAWER)
+            .max_size(most)
+            .frame(look::panel(ui))
+            .show(ui, |ui| {
+                self.drawer_content(ui, tab, ctx);
+                // Or the panel would shrink to what is in it, and forget the height the user chose.
+                ui.take_available_height();
+            });
+        if let Some(chosen) = chosen
+            && chosen.size().y > most
+            && panel.response.rect.height() >= most - 1.0
+        {
+            // A height there is no room for now is kept until there is.
+            ctx.data_mut(|d| d.insert_persisted(id, chosen));
+        } else if let (Some(old), Some(new)) = (size(chosen), size(egui::PanelState::load(ctx, id)))
+            && (old - new).abs() > 1.0
+        {
+            self.settings.drawer_height = Some(new);
+            self.keep_layout(ctx);
+        }
+    }
+
+    pub(super) fn drawer_content(&mut self, ui: &mut Ui, tab: Tab, ctx: &egui::Context) {
+        ui.horizontal(|ui| {
+            for t in Tab::ALL {
+                if ui.selectable_label(t == tab, t.name()).clicked() {
+                    self.below = Some(t);
+                }
+            }
+            push_right(ui, "drawer");
+            measured(ui, "drawer", |ui| {
+                let (sign, name) = match self.enlarged {
+                    true => ("🗗", "Show the map again"),
+                    false => ("🗖", "Enlarge over the map"),
+                };
+                let size = ui.button(sign).on_hover_text(name);
+                if size.accessible_name(name).clicked() {
+                    self.enlarged = !self.enlarged;
+                }
+                let name = "Close runs and results";
+                let close = ui.button("🗙").on_hover_text(name);
+                if close.accessible_name(name).clicked() {
+                    self.below = None;
+                }
+            });
+        });
+        // With its own id a list stays where it was scrolled to when the drawer is enlarged.
+        let own = egui::UiBuilder::new().scope_id(egui::Id::unique(("drawer", tab.name())));
+        ui.scope_builder(own, |ui| match tab {
+            Tab::Runs => self.run_list(ui, ctx),
+            Tab::Results => self.results(ui, ctx),
+        });
+    }
+
+    /// Keeps with the settings what the drawer shows.
+    pub(super) fn keep_drawer(&mut self, ctx: &egui::Context) {
+        match self.below {
+            Some(tab) => self.tab = tab,
+            None => self.enlarged = false,
+        }
+        // The name of a tab that only a later version has stays until the drawer is changed.
+        let saved = self.settings.drawer.as_deref().and_then(Tab::named);
+        if saved != self.below {
+            self.settings.drawer = self.below.map(|t| t.name().to_owned());
+            self.keep_layout(ctx);
+        }
+    }
+
+    /// Saves without a word where nothing can be saved: nobody asked for it.
+    fn keep_layout(&mut self, ctx: &egui::Context) {
+        if !self.settings.save_blocked {
+            self.save_settings(ctx);
+        }
+    }
+
+    /// What to know about the engine, what goes on, where the map is, and who made this.
+    pub(super) fn bottom_line(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        look::dense(ui);
+        ui.horizontal(|ui| {
+            let width = ui.available_width();
+            let room = width - width_of(ui, "line") - ui.spacing().item_spacing.x;
+            within(ui, room, experimental);
+            push_right(ui, "line");
+            measured(ui, "line", |ui| self.right_of_line(ui, width, ctx));
+        });
+    }
+
+    fn right_of_line(&mut self, ui: &mut Ui, width: f32, ctx: &egui::Context) {
+        let going = self.going();
+        let waits = self.waits_now(ui);
+        let mut kept_back: Vec<&str> = self.kept_back().map(|r| &*r.plan).collect();
+        kept_back.sort_unstable();
+        kept_back.dedup();
+        let parts = [waits.is_empty(), kept_back.is_empty()];
+        let parts = going.len() + parts.iter().filter(|none| !**none).count();
+        // Together they leave room for the rest of the line, however much goes on.
+        let each = 0.42 * width / parts.max(1) as f32;
+        if !kept_back.is_empty() {
+            let text = format!("Files of {} not kept yet", kept_back.join(", "));
+            let hint = "HEC-RAS has finished, but something is in the way. Runs says what.";
+            within(ui, each, |ui| {
+                let label = egui::Label::new(Tone::Warn.text(ui, &text)).truncate();
+                let label = ui.add(label.show_tooltip_when_elided(false));
+                look::read_as(&label, &text);
+                label.on_hover_text(format!("{text}\n{hint}"));
+            });
+        }
+        for (text, name, stop) in going {
+            within(ui, each - 50.0, |ui| {
+                let label = ui.add(egui::Label::new(Tone::Going.text(ui, &text)).truncate());
+                look::read_as(&label, &text);
+            });
+            if ui.button("Stop").accessible_name(name).clicked() {
+                stop(self);
+            }
+        }
+        if !waits.is_empty() {
+            within(ui, each, |ui| self.wait_label(ui, &waits));
+        }
+        if parts > 0 {
+            ui.separator();
+        }
+        if !self.map.empty() {
+            let place = self.map.place();
+            let system = match place.placed {
+                true => layer_properties::plain_system(&place.crs),
+                false => "No coordinate system",
+            };
+            let comma = if place.unit.is_empty() { "" } else { ", " };
+            let text = format!("{system}{comma}{}", place.unit);
+            within(ui, 0.18 * width, |ui| {
+                ui.add(egui::Label::new(text).truncate());
+            });
+            ui.separator();
+        }
+        let clb = look::picture(ctx, CLB).atom_size(egui::vec2(16.0, 16.0));
+        let clb = egui::Button::new((clb, "CLB Engineering")).frame_when_inactive(false);
+        let clb = ui.add(clb).on_hover_text("About this program");
+        let name = "CLB Engineering, about this program";
+        if clb.accessible_name(name).clicked() {
+            self.about_window.shown = !self.about_window.shown;
+        }
+    }
+
+    /// What goes on that can be stopped.
+    fn going(&self) -> Vec<Going> {
+        let mut going: Vec<Going> = Vec::new();
+        if self.busy() {
+            let mut text = format!("{} running", plans::count(self.running.len(), "plan"));
+            if !self.queue.is_empty() {
+                text += &format!(", {} waiting", self.queue.len());
+            }
+            going.push((text, "Stop the runs", Self::stop_all));
+        }
+        if let Some(work) = &self.make.work {
+            let text = match work.task {
+                Task::Prepare => "Plans are being prepared",
+                Task::Compute => "HEC-RAS is computing",
+            };
+            let stop: Act = |app| app.make.stop();
+            going.push((text.into(), "Stop the work of HEC-RAS", stop));
+        }
+        if self.copying() && self.copy.as_ref().is_some_and(|d| d.hidden) {
+            let stop: Act = |app| app.stop_copy();
+            going.push(("A copy is being made".into(), "Stop the copy", stop));
+        }
+        going
+    }
+
+    /// What the window waits for, once that takes longer than a moment.
+    fn waits_now(&mut self, ui: &Ui) -> Vec<String> {
+        let checking = self.key().is_some_and(|key| {
+            matches!(self.about, Some(Job::Working(_)))
+                || self
+                    .checks
+                    .get(&key)
+                    .is_some_and(|look| look.job.ready().is_none())
+        }) || self.plan().is_some_and(|p| self.early_waits(p));
+        let opening = self.opening.as_ref().map(|(path, _)| {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            format!("Opening {}…", name.to_string_lossy())
+        });
+        let when = |is: bool, text: &str| is.then(|| text.to_owned());
+        let work = [
+            opening,
+            when(self.make.refresh.is_some(), "Reading the project again…"),
+            when(
+                matches!(self.offer, Some(Job::Working(_))),
+                "Searching the folder…",
+            ),
+            when(checking, "Checking the selected plan…"),
+            when(self.map_job.is_some() || self.map.busy(), READING),
+            // Behind the drawer nothing is drawn.
+            when(self.map.drawing() && !self.enlarged, "Drawing the map…"),
+        ];
+        let now = ui.input(|i| i.time);
+        let mut visible = Vec::new();
+        for (start, text) in self.waits.iter_mut().zip(work) {
+            let Some(text) = text else {
+                *start = None;
+                continue;
+            };
+            let left = 0.3 - (now - *start.get_or_insert(now));
+            if left > 0.0 {
+                ui.ctx()
+                    .request_repaint_after(Duration::from_secs_f64(left));
+            } else {
+                visible.push(text);
+            }
+        }
+        visible
+    }
+
+    /// The first of these. The hover says it whole, with everything else.
+    fn wait_label(&self, ui: &mut Ui, waits: &[String]) {
+        let spin = ui.add(egui::Spinner::new().size(14.0));
+        let label = egui::Label::new(&waits[0]).truncate();
+        let label = ui.add(label.show_tooltip_when_elided(false));
+        spin.union(label).on_hover_ui(|ui| {
+            for (i, text) in waits.iter().enumerate() {
+                match &self.opening {
+                    // It is the first when there is one.
+                    Some((path, _)) if i == 0 && text.starts_with("Opening ") => {
+                        ui.label(path.display().to_string())
+                    }
+                    _ => ui.label(text),
+                };
+            }
+            if let Some(layer) = self
+                .map
+                .reading()
+                .filter(|_| waits.iter().any(|w| w == READING))
+            {
+                ui.label(layer);
+            }
+        });
+    }
+}
+
+const READING: &str = "Reading map data…";
+
+fn experimental(ui: &mut Ui) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let long = Tone::Warn.text(ui, EXPERIMENTAL);
+    let color = ui.visuals().text_color();
+    let galley = ui
+        .painter()
+        .layout_no_wrap(long.text().to_owned(), font, color);
+    let fits = galley.size().x <= ui.available_width();
+    let text = if fits {
+        long
+    } else {
+        Tone::Warn.text(ui, SHORTER)
+    };
+    let label = egui::Label::new(text).truncate();
+    let label = ui.add(label.show_tooltip_when_elided(false));
+    look::read_as(&label, EXPERIMENTAL);
+    if !fits {
+        label.on_hover_text(EXPERIMENTAL);
+    }
+}

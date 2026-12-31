@@ -1094,7 +1094,7 @@ fn assert_waits(model: &Model, run: &NativeRun) {
     for words in ["HEC-RAS has finished", "M.p07.hdf", copy.to_str().unwrap()] {
         assert!(why.contains(words), "{why}");
     }
-    assert!(why.ends_with("Reload tries again."), "{why}");
+    assert!(why.ends_with("Press F5 to try again."), "{why}");
 }
 
 /// They wait until they can be kept, whatever a person said about the run meanwhile.

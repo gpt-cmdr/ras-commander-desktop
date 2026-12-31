@@ -516,7 +516,7 @@ impl Job {
                     Err(NotKept::NotYet(why)) => {
                         self.waits = Some(format!(
                             "HEC-RAS has finished this plan, but the files it made could not be kept \
-                             yet. {why} The files are in {}. Reload tries again.",
+                             yet. {why} The files are in {}. Press F5 to try again.",
                             outside::shown(&copy)
                         ));
                         return;

@@ -81,6 +81,12 @@ impl App {
             .is_some_and(|w| w.copying)
     }
 
+    pub(super) fn stop_copy(&self) {
+        if let Some(w) = self.copy.as_ref().and_then(|d| d.work.as_ref()) {
+            w.cancel();
+        }
+    }
+
     pub(super) fn escape_copy(&mut self) {
         if self.copying() {
             self.copy.as_mut().unwrap().hidden = true;
@@ -144,7 +150,7 @@ impl App {
     pub(super) fn copy_window(&mut self, ctx: &egui::Context) {
         let mut d = self.copy.take().unwrap();
         let mut close = false;
-        egui::Modal::new(egui::Id::unique("Make a copy")).show(ctx, |ui| {
+        look::question(ctx, "Make a copy").show(ctx, |ui| {
             ui.set_width(590.0);
             ui.heading(if d.done.is_some() {
                 "Copy made"
@@ -171,13 +177,8 @@ impl App {
                 ));
                 ui.add(egui::Label::new(folder.display().to_string()).wrap());
                 ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            self.can_open() && !self.make.working(),
-                            primary("Open the copy"),
-                        )
-                        .clicked()
-                    {
+                    let can = self.can_open() && !self.make.working();
+                    if primary(ui, can, "Open the copy").clicked() {
                         self.open_project(&done.project, ctx);
                         close = true;
                     }
@@ -194,7 +195,7 @@ impl App {
                     close |= ui.button("Close").clicked();
                 });
                 if let Some(e) = &d.error {
-                    ui.colored_label(warn(ui), e);
+                    look::says(ui, Tone::Warn, e);
                 }
                 scroll(ui, 265.0, |ui| {
                     report(ui, &done.inventory, d.full);
@@ -234,15 +235,16 @@ impl App {
                 }
                 ui.separator();
                 if d.changed {
-                    ui.colored_label(
-                        warn(ui),
+                    look::says(
+                        ui,
+                        Tone::Warn,
                         "The list has changed since you saw it. Review it again before copying.",
                     );
                 }
                 let height = if d.changed { 114.0 } else { 138.0 };
                 scroll(ui, height, |ui| {
                     if let Some(e) = &d.error {
-                        ui.colored_label(warn(ui), e);
+                        look::says(ui, Tone::Warn, e);
                     } else if let Some(i) = &d.inventory {
                         report(ui, i, d.full);
                         if !i.warnings.is_empty() {
@@ -271,14 +273,10 @@ impl App {
                         } else {
                             "Make it anyway"
                         };
-                        if ui
-                            .add_enabled(
-                                d.choosing.is_none()
-                                    && self.opening.is_none()
-                                    && !d.folder.trim().is_empty(),
-                                primary(action),
-                            )
-                            .clicked()
+                        let can = d.choosing.is_none()
+                            && self.opening.is_none()
+                            && !d.folder.trim().is_empty();
+                        if primary(ui, can, action).clicked()
                             && let Some(tools) = self.tools(ctx)
                         {
                             d.begin(tools, true);
@@ -299,7 +297,9 @@ impl Dialog {
     fn begin(&mut self, tools: &Tools, copying: bool) {
         let Some(python) = tools.python.clone() else {
             let why = tools.python_unusable();
-            let why = why.unwrap_or("Choose a Python with RAS Commander in Engine files".into());
+            let choose = "Choose a Python with RAS Commander in Engine files (at the top, left of \
+                          Agent access)";
+            let why = why.unwrap_or(choose.into());
             self.error = Some(format!("{why}."));
             return;
         };
@@ -415,9 +415,9 @@ fn report(ui: &mut Ui, i: &Inventory, full: bool) {
         i.outside
     ));
     if i.blocked.is_empty() {
-        ui.colored_label(good(ui), &i.answer);
+        look::says(ui, look::Tone::Good, &i.answer);
     } else {
-        ui.colored_label(warn(ui), &i.answer);
+        look::says(ui, look::Tone::Warn, &i.answer);
         let numbers = i
             .blocked
             .keys()

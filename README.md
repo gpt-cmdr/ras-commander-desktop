@@ -1,8 +1,8 @@
 # RAS Commander Desktop
 
 By [CLB Engineering](https://clbengineering.com/). Open a HEC-RAS project, inspect its plans, run them
-with HEC-RAS or the [ras-commander-fast-unsteady](https://github.com/gpt-cmdr/ras-commander-fast-unsteady)
-Rust engine, and look at the results on a map. Until December 2026 this was RAS Commander Fast GUI; its
+with HEC-RAS or the [Fast Unsteady Engine](https://github.com/gpt-cmdr/ras-commander-fast-unsteady),
+written in Rust, and look at the results on a map. Until December 2026 this was RAS Commander Fast GUI; its
 settings and earlier runs are taken over, and [agent connections](#agents) are set up once more.
 
 > **Experimental. Not for regulatory use.** The engine is not HEC-RAS and is not produced, reviewed
@@ -16,7 +16,7 @@ Under **Artifacts**, download **RAS Commander Desktop.zip**. GitHub keeps it for
 Choose **Extract All**, read `START HERE.txt` and open `ras-commander-desktop.exe` on 64-bit Windows.
 Keep the files together. Work in a copy of your project.
 
-The zip includes the Rust engine, oneMKL and fast-precompute. It leaves out the CUDA plugin,
+The zip includes the Fast Unsteady Engine, oneMKL and fast-precompute. It leaves out the CUDA plugin,
 HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you need them.
 
 ## What it does
@@ -32,11 +32,16 @@ HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you
 - **Plan**: how the selected plan stands, its simulation window, files and intervals, and whether text
   files were edited after HEC-RAS last computed it.
 - **Solvers**: the engine's own answer for this plan from each of its solvers: runs, or what blocks it.
-  What blocks it is said as something in the model; the engine's own words are under **Details**.
-  Before plans run, the engine looks at each of them. When one needs a permission, for a feature that is
-  not shown to match HEC-RAS, or cannot be run with the chosen solver, a question lists it with the
-  reason and what can be done: run it anyway, use another solver, or use HEC-RAS. Runs with a permission
-  are marked for testing only. Choosing `gpu-amg-vram` is the permission that solver itself needs.
+  What blocks it, and the engine's own words, are under **Why?**. The lists of solvers say in a few words
+  what each is for.
+- **The question before a run**: the engine looks at each plan before it runs. When the chosen solver does
+  not simply run one, a short question says so, with a list of what can run it instead: the other
+  solvers, **Pure Rust** first, and HEC-RAS last. For a feature that is not shown to match HEC-RAS, a line beside
+  the button says how far results were off in tests on other models. Pressing the button is the
+  permission, for that run only, and the run is marked for testing only. Choosing **Full GPU** is the
+  permission that solver itself needs. A run does not start when the plan's files have changed since.
+- **Preprocessed with 6.4.1**: the engine does not take the files that this HEC-RAS version made for the
+  plan. The question then offers to preprocess the plan as 7.0.2 or 6.6, and goes on to run it.
 - **HEC-RAS version**: the list beside the solver picks the version to solve as, 6.6 or 7.0.2, whatever
   version wrote the plan. Until one is picked, each plan is solved as its own version or the nearest to
   it. Plans with cross sections and 2D areas, and finite-volume 1D plans, are solved as 7.0.2 only.
@@ -46,7 +51,9 @@ HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you
   for plans with 2D areas, on an engine from 0.7.
 - **HEC-RAS as the solver**: HEC-RAS is the last entry in the list of solvers. The list beside it then
   has the installed versions, with the one the plans were authored in, or the nearest to it, picked. It
-  also runs plans the engine has no input for.
+  also runs plans the engine has no input for. Where **Run plan** would use another version than the
+  ticked plans, that version is beside it. When the version you picked is not found any more, no plan runs
+  in HEC-RAS until you pick another one.
 - **Create them**: makes the files the engine reads for a plan that lacks them, with the Rust pre-compute
   program or HEC-RAS. It first says which files the plan names are not there.
 - **Early check**: HEC-RAS can take hours to prepare a large plan. Before that, the engine looks at each
@@ -58,8 +65,13 @@ HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you
 - **Results**: highest maximum water surface per 2D flow area and for the cross sections, the run
   summary, and the difference in maximum water surface from the HEC-RAS results of the same plan or
   from another run.
-- **Map**: fills the middle of the window and opens on the project's current plan, with the plans,
-  layers, plan details, runs and results in panels around it, all of which can be resized. It is drawn by an embedded
+- **The window**: the plans are on the left, the map in the middle, and the selected plan and the layers
+  on the right. **Runs** and **Results** are tabs in a drawer below the map, which can be enlarged over the
+  map. Its tab and its height are as you left them at the next start. The switches at the top right open and
+  close **Plan**, **Runs and results**, **Layers** and **Tables**, and dragging an edge resizes them. The
+  project's name at the top holds **Open project…** and **Reload**, and the moon at the end of that line
+  switches to dark colours. The line at the bottom says what is going on, with its **Stop**.
+- **Map**: opens on the project's current plan. It is drawn by an embedded
   [RustGIS](https://github.com/opengeos/RustGIS). The scale bar is in feet for US customary models.
 - **Layers**: the project's layers as RAS Mapper lists them, with its names, order and colours:
   features, geometries with every layer HEC-RAS wrote, each plan's results (maximum depth, velocity
@@ -78,18 +90,19 @@ HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you
 
 ## Solvers
 
-| Solver | Runs | Needs |
-|---|---|---|
-| `mkl` | 1D, 2D and coupled plans | Intel oneMKL libraries |
-| `faer` | the same plans | nothing else |
-| `amg` | 2D diffusion wave | nothing else |
-| `gpu-amg` | 2D diffusion wave | NVIDIA GPU and the engine's CUDA plugin |
-| `gpu-amg-vram` | 2D diffusion wave, all on the GPU | the same, from a build with the resident solver |
+| Solver | Runs | Needs | In the engine's log and for agents |
+|---|---|---|---|
+| **Pure Rust** | 1D, 2D and coupled plans | nothing else | `faer` |
+| **Intel MKL** | the same plans | Intel oneMKL libraries | `mkl` |
+| **Multigrid** | 2D diffusion wave | nothing else | `amg` |
+| **GPU-assisted** | 2D diffusion wave | NVIDIA GPU and the engine's CUDA plugin | `gpu-amg` |
+| **Full GPU** | 2D diffusion wave, its time steps on the GPU | the same, from a build with the resident solver | `gpu-amg-vram` |
 
-`amg` and the GPU solvers are experimental in the engine. 1D finite-difference plans always use the
-engine's own solver, whichever is asked for, and `gpu-amg` solves small systems on the CPU.
+Multigrid and the GPU solvers are experimental in the engine. 1D finite-difference plans always use the
+engine's own solver, whichever is asked for, and GPU-assisted solves small systems on the CPU.
 The engine, oneMKL and the CUDA plugin are found on their own when they are beside this program.
-When one is missing or does not load, **Engine files** appears and sets where they are. The engine's release archives
+When one is missing or does not load, press the button at the top that names what runs the plans, left of
+**Agent access**. It opens **Engine files**, which sets where they are. The engine's release archives
 hold no CUDA plugin; it is built from the engine source, `crates/fast-unsteady-gpu-dw-cuda/cuda`. A plugin that loads can still lack
 code for the installed card. The engine finds that out when the run starts, and the run then fails
 with the engine's message.
@@ -115,8 +128,8 @@ that has a copy of the skill needs the one from `skills/ras-commander-desktop`. 
 HEC-RAS files are never changed. Each run gets a new folder,
 `<project>/fast-unsteady-runs/<plan>-<UTC time>/`, with the results HDF, `run.json` (the request and
 the engine's report) and `engine.log`. After an unexpected close on Windows, reopen the original project
-to check on its runs. **Runs** shows a Rust solver that is still working, and the bar above the plans a
-HEC-RAS that is. You can stop both there. A run in another window appears here automatically when that
+to check on its runs. **Runs** and the line at the bottom show a Rust solver or a HEC-RAS that is still
+working, and you can stop it there. A run in another window appears here automatically when that
 window closes or the run ends.
 If you know an **Unknown** run has stopped, choose **It isn't running any more** under **Runs**.
 The program checks again whether it still goes on here and recovers complete results. Otherwise the run
@@ -147,7 +160,7 @@ that before the next plan. Then it ends, and **Runs** says of the plans that are
 begin with them.
 
 Results that can't be kept yet, because another program has them open or the drive is full, stay in the
-copy, and **Runs** says where that is and what is in the way. **Reload** tries again. **Leave them there**
+copy, and **Runs** says where that is and what is in the way. F5 tries again. **Leave them there**
 ends the waiting: the run counts as failed, and the copy stays until you delete it.
 
 A plan is worked on in one place at a time: while the engine or HEC-RAS has it, or it waits for one of
@@ -157,6 +170,12 @@ Nobody sees the windows of HEC-RAS while it works, so the program looks after th
 boxes and shows under the results what they said. When HEC-RAS finds errors in the model's data and only
 waits, it is ended, and the plan fails with those errors. When nothing has moved for 20 minutes, or a box
 can't be answered, the window says so; whether to stop it is up to you.
+
+## Reporting a problem
+
+**CLB Engineering** at the bottom right opens **About**: the versions of this program and the engine, the
+HEC-RAS versions found, and Python. **Copy** takes them for a report. File paths are left out unless you tick
+them.
 
 ## Limits
 
@@ -195,7 +214,7 @@ A project can also be opened by dropping its folder or its `.prj` file on the wi
 asks first, and asks which one when a folder holds several.
 
 The engine is a separate program. It is looked for in `FAST_UNSTEADY_EXE`, then beside this program,
-then on `PATH`; **Choose engine…** overrides that.
+then on `PATH`; **Choose…** in **Engine files** overrides that.
 
 On Windows the window uses DirectX 12, which opens much faster than Vulkan did in testing. Set
 `WGPU_BACKEND` (`dx12`, `vulkan` or `gl`) to choose another.

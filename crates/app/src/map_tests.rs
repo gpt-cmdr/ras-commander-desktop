@@ -775,6 +775,75 @@ fn the_layer_menu_opens_a_folder_and_shows_properties() {
 }
 
 #[test]
+fn the_layer_menu_opens_with_the_keyboard() {
+    use egui_kittest::kittest::NodeT as _;
+    let _window = one_window();
+    let dir = mapped("layer keys");
+    let mut app = App::new(Settings::default());
+    let (prj, _) = small_project("layer keys app");
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    show(&mut h.state_mut().map, &dir, "a.p01.hdf", [1.0, 2.0, 9.0]);
+    wait(&mut h, "terrain", |a| !a.map.busy());
+    settle(&mut h);
+    // The last one has no box to tick, because its file is missing.
+    for (key, with, name) in [
+        (egui::Key::F10, egui::Modifiers::SHIFT, "Land cover"),
+        (egui::Key::Menu, egui::Modifiers::NONE, "Land cover"),
+        (egui::Key::Menu, egui::Modifiers::NONE, "Gone"),
+    ] {
+        let row = h.get_by_role_and_label(egui::Role::CheckBox, name).rect();
+        let mut tabs = 0;
+        while h.ctx.memory(|m| m.focused()).is_none_or(|id| {
+            let on = h.ctx.read_response(id);
+            on.is_none_or(|r| r.rect.center().distance(row.center()) > 1.0)
+        }) {
+            tabs += 1;
+            assert!(tabs < 200, "Tab does not reach {name}");
+            h.key_press(egui::Key::Tab);
+            h.step();
+        }
+        h.key_press_modifiers(with, key);
+        h.run_steps(3);
+        let items = ["Zoom to Layer", "Properties…"].map(|n| h.get_by_label(n).rect());
+        let menu = items[0].union(items[1]);
+        // Below the name, or above it where there is no room.
+        let away = (menu.top() - row.bottom()).max(row.top() - menu.bottom());
+        assert!(
+            (0.0..40.0).contains(&away) && menu.left() < row.right(),
+            "{menu:?}, {row:?}"
+        );
+        if key == egui::Key::F10 {
+            picture(&mut h, "layer-menu, keyboard");
+        }
+        let there = |h: &Harness<'static, App>| {
+            let item = h.get_by_label("Properties…");
+            item.accesskit_node().is_focused()
+        };
+        for _ in 0..9 {
+            if !there(&h) {
+                h.key_press(egui::Key::ArrowDown);
+                h.run_steps(2);
+            }
+        }
+        assert!(
+            there(&h),
+            "the arrow keys do not reach Properties of {name}"
+        );
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert!(h.state().properties.is_some(), "{name}");
+        assert!(h.query_by_label("Zoom to Layer").is_none(), "{name}");
+        h.state_mut().properties = None;
+        h.run_steps(2);
+    }
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn a_box_turns_everything_below_it_off_and_everything_above_it_on() {
     let dir = mapped("boxes");
     let mut map = Map::default();
@@ -1351,6 +1420,7 @@ fn a_projection_file_can_be_chosen() {
     h.run_steps(3);
     h.get_by_label("Choose a .prj file…");
     picture(&mut h, "no-coordinates");
+    h.state_mut().hold_maps = true;
     h.state_mut().projection = Some(Job::Ready(Some(Ok("EPSG:2965".into()))));
     h.step();
     assert_eq!(h.state().crs, "EPSG:2965");

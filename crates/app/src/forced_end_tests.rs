@@ -143,12 +143,16 @@ fn hec_ras_goes_on_in_a_new_window_and_its_results_are_kept() {
     taken_over(&mut h);
     h.get_by_label("HEC-RAS is working");
     h.get_by_label("Stop HEC-RAS");
+    // In the line at the bottom, and under Runs.
+    h.get_by_label("HEC-RAS is computing");
+    h.get_by_label("Running");
+    h.get_by_label("p07 in HEC-RAS");
     assert!(h.query_by_label(SETTLE).is_none());
     assert_eq!(h.state().make.stage("p07"), Some(true));
     let now = state(&mut h)["hec_ras_now"].clone();
     assert!(now.as_str().unwrap().contains("computing p07"), "{now}");
     assert_busy(&mut h, "p07");
-    picture(&mut h, "HEC-RAS in a reopened window");
+    pictures(&mut h, "leftover job, it runs");
     std::fs::write(beside(&prj).join("go"), "").unwrap();
     wait(&mut h, "its end", |a| !a.make.working());
     assert_eq!(h.state().error(), None);
@@ -175,6 +179,21 @@ fn results_wait(name: &str) -> (Harness<'static, App>, PathBuf, PathBuf) {
     (h, prj, in_the_way)
 }
 
+/// In a small window and in the usual one, light and dark.
+fn pictures(h: &mut Harness<'static, App>, name: &str) {
+    for size in [[900.0, 560.0], [1366.0, 768.0]] {
+        for (dark, colours) in [(false, "light"), (true, "dark")] {
+            h.set_size(size.into());
+            h.state_mut().settings.dark = dark;
+            h.run_steps(5);
+            picture(h, &format!("{name}, {} wide, {colours}", size[0]));
+        }
+    }
+    h.set_size(SIZE.into());
+    h.state_mut().settings.dark = false;
+    h.run_steps(5);
+}
+
 fn hec_ras_run(a: &App) -> &ras_gui_core::native::NativeRun {
     &a.project.as_ref().unwrap().hec_ras_runs[0]
 }
@@ -192,7 +211,7 @@ fn results_that_cannot_be_kept_yet_wait_for_a_reload() {
         "HEC-RAS has finished",
         "M.p07.hdf",
         &copy,
-        "Reload tries again.",
+        "Press F5 to try again.",
     ] {
         assert!(why.contains(words), "{why}");
     }
@@ -206,13 +225,14 @@ fn results_that_cannot_be_kept_yet_wait_for_a_reload() {
     assert_eq!(app.not_now(&[app.plan().unwrap()]), None);
     h.get_by_label(LEAVE);
     assert!(state(&mut h)["hec_ras_runs"][0]["message"] == why);
-    picture(&mut h, "HEC-RAS results that wait");
-    // Only a person's Reload tries again.
+    h.get_by_label("Files of p07 not kept yet");
+    pictures(&mut h, "leftover job, its files wait");
+    // Only a person's F5 tries again.
     std::fs::remove_dir(&in_the_way).unwrap();
     h.state_mut().make.more = true;
     wait(&mut h, "another look", |a| !a.make.working());
     assert!(hec_ras_run(h.state()).waits);
-    press(&mut h, "Reload");
+    press_reload(&mut h);
     wait(&mut h, "the results", |a| {
         let runs = &a.project.as_ref().unwrap().hec_ras_runs;
         runs.iter().any(|r| r.status() == Status::Written)
@@ -238,9 +258,10 @@ fn results_that_wait_can_be_left_where_they_are() {
     assert!(why.contains("They were left in"), "{why}");
     assert!(h.query_all_by_label_contains(&why).count() >= 2);
     assert!(h.query_by_label(LEAVE).is_none() && h.query_by_label(SETTLE).is_none());
-    picture(&mut h, "HEC-RAS results that were left");
+    assert!(h.query_by_label_contains("not kept yet").is_none());
+    pictures(&mut h, "leftover job, its files were left there");
     std::fs::remove_dir(&in_the_way).unwrap();
-    press(&mut h, "Reload");
+    press_reload(&mut h);
     wait(&mut h, "the project", |a| a.opening.is_none());
     assert_eq!(hec_ras_run(h.state()).why(), Some(&*why));
     let left = std::fs::read_dir(beside(&prj)).unwrap().flatten();
@@ -276,6 +297,45 @@ fn hec_ras_in_another_window_is_taken_over_when_that_is_gone_and_can_be_stopped(
     assert_nothing_beside(&prj);
     drop(h);
     std::fs::remove_dir_all(beside(&prj)).unwrap();
+}
+
+/// The version it runs as was removed since. New runs are refused, but this one is looked after.
+#[test]
+fn a_leftover_job_of_a_version_that_is_gone_is_followed_stopped_and_kept() {
+    let _window = one_window();
+    for stop in [false, true] {
+        let (mut child, mut app, prj) = elsewhere(&format!("hec-ras-gone-{stop}"));
+        let Some(Job::Ready(tools)) = &mut app.make.tools else {
+            panic!("no tools")
+        };
+        tools.releases.retain(|r| r.name != "6.6");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let mut h = look_at(app, &prj);
+        taken_over(&mut h);
+        h.state_mut().hec_ras = true;
+        h.state_mut().make.release = Some("6.6".into());
+        h.run_steps(5);
+        let why = h.state().native_problem().unwrap();
+        assert!(why.contains("6.6 is not found any more"), "{why}");
+        h.get_by_label("HEC-RAS is computing");
+        assert!(h.query_all_by_label("HEC-RAS 6.6 is computing p07").count() > 0);
+        picture(&mut h, "leftover job, its version is gone");
+        match stop {
+            true => press(&mut h, "Stop HEC-RAS"),
+            false => std::fs::write(beside(&prj).join("go"), "").unwrap(),
+        }
+        wait(&mut h, "its end", |a| !a.make.working());
+        let run = hec_ras_run(h.state());
+        let end = match stop {
+            true => Status::Cancelled,
+            false => Status::Written,
+        };
+        assert_eq!((run.status(), run.output.is_some()), (end, !stop));
+        assert_nothing_beside(&prj);
+        drop(h);
+        std::fs::remove_dir_all(beside(&prj)).unwrap();
+    }
 }
 
 #[test]

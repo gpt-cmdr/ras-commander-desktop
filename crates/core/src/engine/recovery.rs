@@ -39,7 +39,7 @@ fn claim(r: &mut Record, path: &Path) -> Option<()> {
 // Read the latest record under the lock. Never carry an old decision across attempts.
 fn current(r: &mut Record) -> Option<()> {
     let Some(mut disk) = read_record(&r.folder).filter(|disk| disk.same_attempt(r)) else {
-        r.unsaved = Some("The run changed. Reload to see how it ended.".into());
+        r.unsaved = Some("The run changed. Press F5 to see how it ended.".into());
         return None;
     };
     if !matches!(disk.status, Status::Running | Status::Starting) {

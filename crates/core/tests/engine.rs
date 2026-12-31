@@ -6,7 +6,9 @@ use ras_gui_core::engine::{
 };
 use ras_gui_core::native::{HecRas, NativeRun, Order, Release, Said, Task, Work, made};
 use ras_gui_core::project::{Companions, Project};
-use std::path::PathBuf;
+use ras_gui_core::refusals;
+use ras_gui_core::stage::contents;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
@@ -38,6 +40,7 @@ fn request(test: &str, mode: &str) -> Request {
         },
         threads: 1,
         progress: false,
+        looked_at: None,
     }
 }
 
@@ -205,6 +208,55 @@ fn cancel_stops_the_engine_and_removes_its_partial_file() {
     assert!(running.finished().is_none(), "a second end");
 }
 
+/// It takes the place of the record. Without an end it would hold up every test after it.
+#[test]
+fn the_stand_in_ends_when_it_cannot_take_the_place_of_the_record() {
+    let ends = |test: &str, taken: &dyn Fn(&Path) -> Option<std::fs::File>| {
+        let req = request(test, "no record");
+        let dir = req.input.parent().unwrap();
+        let _held = taken(&dir.join("run.json"));
+        let mut run = std::process::Command::new(fake())
+            .arg("solve")
+            .arg(&req.input)
+            .arg("--out")
+            .arg(dir.join("out.hdf"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        loop {
+            if let Some(end) = run.try_wait().unwrap() {
+                return end.success();
+            }
+            if start.elapsed() > Duration::from_secs(20) {
+                run.kill().unwrap();
+                run.wait().unwrap();
+                panic!("{test}: it goes on for ever");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let there = |p: &Path| {
+        std::fs::create_dir(p).unwrap();
+        None
+    };
+    assert!(ends("taken", &there), "a folder of that name does as well");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let held = |p: &Path| {
+            let mut file = std::fs::File::options();
+            let file = file.write(true).create(true).truncate(true);
+            Some(file.share_mode(0).open(p).unwrap())
+        };
+        assert!(
+            !ends("held", &held),
+            "nobody would see that it did not work"
+        );
+    }
+}
+
 #[test]
 fn a_run_that_cannot_be_saved_or_started_is_still_reported() {
     let r = go("unsaved", "no record");
@@ -321,6 +373,11 @@ fn a_refusal_names_the_permission_that_would_admit_the_plan() {
         .unwrap();
     assert!(!a.supported);
     assert_eq!(a.blocking[0].key, "plan.breach");
+    let known = (
+        "plan.breach".to_owned(),
+        "a breach is up to 0.10 ft off".to_owned(),
+    );
+    assert_eq!(a.differs, [known]);
     let need = a.opt_in.unwrap();
     assert_eq!(need.names(), ["plan.breach"]);
     let never = AtomicBool::new(false);
@@ -336,6 +393,58 @@ fn a_refusal_names_the_permission_that_would_admit_the_plan() {
     let ran = run(&req, &never, |_| {});
     assert_eq!(ran.status, Status::Written);
     assert!(ran.arguments.contains(&"plan.breach".to_owned()));
+}
+
+/// The file is replaced by another one of the same size and time.
+#[test]
+fn a_run_starts_only_with_the_contents_that_were_looked_at() {
+    let mut req = request("contents", "breach");
+    req.companions = Companions {
+        boundary: req.input.with_file_name("M.b03"),
+        execution: req.input.with_file_name("M.x01"),
+    };
+    std::fs::write(&req.companions.execution, "one").unwrap();
+    let look = |req: &Request| Some(contents(&req.input, &req.companions));
+    req.looked_at = look(&req);
+    let go = |req: &Request| run(req, &AtomicBool::new(false), |_| {});
+    assert_eq!(go(&req).status, Status::Refused);
+
+    let written = std::fs::metadata(&req.input).unwrap().modified().unwrap();
+    std::fs::write(&req.input, "ok    ").unwrap();
+    let file = std::fs::File::options().write(true).open(&req.input);
+    file.unwrap().set_modified(written).unwrap();
+    let not_started = |req: &Request| {
+        let other = go(req);
+        assert!(other.status == Status::Failed && other.exit_code.is_none());
+        let why = other.message.unwrap();
+        assert!(why.contains("changed after"), "{why}");
+    };
+    not_started(&req);
+
+    req.looked_at = look(&req);
+    assert_eq!(go(&req).status, Status::Written);
+    // A file beside it counts too, also one that was not there.
+    std::fs::write(&req.companions.execution, "two").unwrap();
+    not_started(&req);
+    req.looked_at = look(&req);
+    std::fs::write(&req.companions.boundary, "new").unwrap();
+    not_started(&req);
+}
+
+/// An engine that is not told a version has no rules for the files of some.
+#[test]
+fn a_version_without_rules_is_a_refusal_and_not_a_failure() {
+    let req = request("version", "no rules");
+    let a = req
+        .engine
+        .assess(&req.input, &req.choice, &|| true)
+        .unwrap();
+    assert!(!a.supported && a.opt_in.is_none());
+    assert!(refusals::of_version("6.4.1", &a.blocking));
+    // Another failed check says nothing about the version.
+    let req = request("version-other", "invalid");
+    let failed = req.engine.assess(&req.input, &req.choice, &|| true);
+    assert_eq!(failed.unwrap_err(), "x-file: missing");
 }
 
 #[test]

@@ -10,7 +10,9 @@ another one.
 
 1. `project_state` first. It lists the plans and, for the selected plan, each solver's answer:
    `can_run`, or `refuses` with what blocks the plan and, when a permission would admit it, `needs`.
-   Without `needs`, no permission makes that solver run the plan.
+   Without `needs`, no permission makes that solver run the plan. `known_differences` says how far results
+   with a permission were off in tests of the solver's makers on other models, not on this one. When
+   `can_run` is null, the check failed (`error`): that is no refusal, and the solver may run the plan.
    While `checking` is true, ask again after a second.
    A plan with `cannot_run_even_if_prepared` is not prepared for the engine, and no solver of the engine
    could run it as the HEC-RAS version in `as_hec_ras` if it were. Say so and give the reasons under
@@ -44,15 +46,26 @@ come first. `run_status` and
 `view_map` take these names too; `run_status` says why one failed. You cannot start HEC-RAS; the person can, in the window. A plan that
 HEC-RAS computes again keeps its earlier results, so check the time of the results you compare with.
 
-Choosing a solver: `mkl` and `faer` run 1D and 2D plans. `amg`, `gpu-amg` and `gpu-amg-vram` are
-experimental and run 2D diffusion-wave plans; the last two need an NVIDIA GPU and the CUDA plugin.
+The window names the solvers in its own words. Pass `solver`, and say `solver_name` to the person:
+
+| `solver` | `solver_name` | Runs |
+|---|---|---|
+| `faer` | Pure Rust | 1D and 2D plans |
+| `mkl` | Intel MKL | the same |
+| `amg` | Multigrid | 2D diffusion-wave plans, experimental |
+| `gpu-amg` | GPU-assisted | the same, with an NVIDIA GPU and the CUDA plugin |
+| `gpu-amg-vram` | Full GPU | the same |
+
+When the solver the person wants cannot run a plan, say why and suggest another from the list, `faer`
+first: one whose `can_run` is true, or else one with `needs`, with that permission and what
+`known_differences` says of it. Suggest HEC-RAS only when every solver refuses the plan without `needs`.
 
 `follow_hec_ras_exactly` decides about 2D time steps that do not converge. Pass true when the run is to be
 compared with HEC-RAS: such steps are kept, as HEC-RAS keeps them. Pass false for the engine's own answer:
 they are taken again in smaller pieces. Without it, the switch in the window decides. It is refused for
 plans without 2D areas and for engines before 0.7.
 
-Name the solver from `solver_that_ran`, not the one asked for. 1D finite-difference plans always use the
+Name the solver that ran, not the one asked for: `solver_name` of a run has both when they differ. 1D finite-difference plans always use the
 engine's own solver, and `gpu-amg` solves small systems on the CPU.
 
 Report honestly:

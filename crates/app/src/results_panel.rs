@@ -53,14 +53,14 @@ impl App {
             return;
         };
         let title = self.plan_named(&plan).map_or(&plan, |p| &p.title);
-        let text = format!("{title}: {what}");
-        let text = if self.of_another_plan(file) {
-            RichText::new(text).color(warn(ui))
-        } else {
-            RichText::new(text)
+        let words = format!("{title}: {what}");
+        let text = match self.of_another_plan(file) {
+            true => Tone::Warn.text(ui, &words),
+            false => RichText::new(&words),
         };
-        ui.add(egui::Label::new(text).truncate())
-            .on_hover_text(file.display().to_string());
+        let label = ui.add(egui::Label::new(text).truncate());
+        look::read_as(&label, &words);
+        label.on_hover_text(file.display().to_string());
     }
 
     /// Whether a file is known to belong to a plan other than the selected one.
@@ -81,6 +81,7 @@ impl App {
             self.change_plan(i);
             self.check_selected(ctx);
         }
+        self.enlarged = false;
         self.load_map(results, ctx);
     }
 
@@ -175,19 +176,24 @@ impl App {
     pub(super) fn run_list(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let hec_ras = self.project.iter().flat_map(|p| &p.hec_ras_runs);
         let mut hec_ras = hec_ras.peekable();
-        if self.runs.is_empty() && self.running.is_empty() && hec_ras.peek().is_none() {
+        let now = self.make.now();
+        if self.runs.is_empty()
+            && self.running.is_empty()
+            && hec_ras.peek().is_none()
+            && now.is_none()
+        {
             ui.heading("No runs yet");
             ui.label("Tick plans in the list and run them.");
             return;
         }
         let mut view = None;
         let mut show = None;
-        let (mut settle, mut settle_hec_ras) = (None, None);
+        let (mut settle, mut settle_hec_ras, mut stop) = (None, None, false);
         let free = self.settling.is_none() && self.make.settling.is_none();
         egui::ScrollArea::vertical().show(ui, |ui| {
             for a in &self.running {
                 ui.horizontal(|ui| {
-                    ui.strong(format!("{} with {}", a.run.plan, a.run.solver.flag()));
+                    ui.strong(format!("{} with {}", a.run.plan, a.run.solver.in_words()));
                     if ui.button("Stop").clicked() {
                         a.run.cancel();
                     }
@@ -211,14 +217,25 @@ impl App {
                     });
                 }
             }
+            if let (Some(work), Some(now)) = (&self.make.work, &now) {
+                look::card(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        look::state(ui, Tone::Going, "Running");
+                        let plan = work.left.first().map_or("", String::as_str);
+                        ui.strong(format!("{plan} in HEC-RAS"));
+                        stop = ui.button("Stop").clicked();
+                    });
+                    ui.label(now);
+                });
+            }
             for r in &self.runs {
                 while let Some(h) = hec_ras.next_if(|h| h.started_ms / 1000 >= r.started_unix) {
                     self.hec_ras_run(ui, h, &mut view, &mut show, &mut settle_hec_ras);
                 }
-                ui.group(|ui| {
+                look::card(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        let (color, word) = status(ui, r.status);
-                        ui.colored_label(color, word);
+                        let (tone, word) = status(r.status);
+                        look::state(ui, tone, word);
                         ui.strong(run_name(r));
                         if let Some(seconds) = r.wall_seconds {
                             ui.label(format!("{seconds:.1} s in total"));
@@ -230,12 +247,12 @@ impl App {
                             ui.label(format!("solver: {s}"));
                         }
                         if let Some(t) = r.accuracy_tier() {
-                            let color = if t == "unqualified" {
-                                warn(ui)
-                            } else {
-                                ui.visuals().text_color()
+                            let text = format!("accuracy tier: {t}");
+                            let tier = match t {
+                                "unqualified" => look::says(ui, Tone::Warn, text),
+                                _ => ui.label(text),
                             };
-                            ui.colored_label(color, format!("accuracy tier: {t}")).on_hover_text(
+                            tier.on_hover_text(
                                 "The engine's grade for this kind of plan against HEC-RAS: L1 is \
                                  bitwise, L2 within engineering limits. It is not a check of this \
                                  model.",
@@ -245,17 +262,16 @@ impl App {
                     if !r.unresolved()
                         && let Some(changed) = self.changed_since(r)
                     {
-                        ui.colored_label(warn(ui), changed);
+                        look::says(ui, Tone::Warn, changed);
                     }
                     let unqualified = r.unqualified();
                     if !unqualified.is_empty() {
                         let what = refusals::in_words(&unqualified);
                         let text = format!("For testing only, not shown to match HEC-RAS. {what}");
-                        ui.colored_label(warn(ui), text)
-                            .on_hover_text(unqualified.join("\n"));
+                        look::says(ui, Tone::Warn, text).on_hover_text(unqualified.join("\n"));
                     }
                     if let Some(note) = plans::steps_note(r) {
-                        ui.colored_label(warn(ui), note);
+                        look::says(ui, Tone::Warn, note);
                     }
                     checks::left_out(ui, "Left out", &r.omissions());
                     if let Some(note) = &r.prepared {
@@ -265,7 +281,7 @@ impl App {
                         ui.label(m);
                     }
                     if let Some(why) = &r.unsaved {
-                        ui.colored_label(warn(ui), why);
+                        look::says(ui, Tone::Warn, why);
                     }
                     if r.unresolved() && !r.other_window && settle_button(ui, free, "the solver") {
                         settle = Some(r.clone());
@@ -283,6 +299,10 @@ impl App {
                 self.hec_ras_run(ui, h, &mut view, &mut show, &mut settle_hec_ras);
             }
         });
+        if stop {
+            self.make.stop();
+            self.later.clear();
+        }
         if let Some(record) = settle {
             let notes = self.settings.attempts();
             self.settling = Some(Job::start(ctx, move || vec![record.settle(&notes)]));
@@ -315,20 +335,20 @@ impl App {
         show: &mut Pick,
         settle: &mut Option<NativeRun>,
     ) {
-        ui.group(|ui| {
+        look::card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                let (color, word) = match r.waits {
-                    true => (warn(ui), plans::NOT_KEPT),
-                    false => status(ui, r.status()),
+                let (tone, word) = match r.waits {
+                    true => (Tone::Warn, plans::NOT_KEPT),
+                    false => status(r.status()),
                 };
-                ui.colored_label(color, word);
+                look::state(ui, tone, word);
                 ui.strong(hec_ras_run_name(r));
                 if let Some(s) = r.seconds {
                     ui.label(format!("{s:.1} s in total"));
                 }
             });
             if r.output.is_some() && self.edited_since(r) {
-                ui.colored_label(warn(ui), EDITED_SINCE);
+                look::says(ui, Tone::Warn, EDITED_SINCE);
             }
             if r.status() != Status::Cancelled
                 && let Some(why) = r.why()
@@ -336,13 +356,13 @@ impl App {
                 ui.label(why);
             }
             if let Some(messages) = &r.messages {
-                ui.colored_label(warn(ui), format!("HEC-RAS showed this:\n{messages}"));
+                look::says(ui, Tone::Warn, format!("HEC-RAS showed this:\n{messages}"));
             }
             if let Some(files) = &r.not_kept {
-                ui.colored_label(warn(ui), format!("Could not be kept:\n{files}"));
+                look::says(ui, Tone::Warn, format!("Could not be kept:\n{files}"));
             }
             if let Some(why) = &r.unsaved {
-                ui.colored_label(warn(ui), why);
+                look::says(ui, Tone::Warn, why);
             }
             let free = self.settling.is_none() && self.make.settling.is_none();
             if r.unresolved() && !r.other_window && settle_button(ui, free, "it")
@@ -382,14 +402,15 @@ impl App {
         });
         egui::ScrollArea::both().id_salt("results").show(ui, |ui| {
             if let Some(why) = self.out_of_date(&v.path) {
-                ui.colored_label(warn(ui), why);
+                look::says(ui, Tone::Warn, why);
             }
             if !references.is_empty() {
                 let name = v.reference.as_ref().map_or("nothing", |(n, _)| n.as_str());
                 ui.horizontal(|ui| {
                     ui.heading("Compared with");
                     egui::ComboBox::from_id_salt("reference")
-                        .width(320.0)
+                        .width(ui.available_width().min(320.0))
+                        .truncate()
                         .selected_text(name)
                         .show_ui(ui, |ui| {
                             for r in &references {
@@ -408,7 +429,7 @@ impl App {
                     OLD_RESULTS => why.to_owned(),
                     _ => format!("{name}: {why}"),
                 };
-                ui.colored_label(warn(ui), why);
+                look::says(ui, Tone::Warn, why);
             }
             if let Some(job) = &v.comparison {
                 match job.ready() {
@@ -416,7 +437,7 @@ impl App {
                         ui.spinner();
                     }
                     Some(Err(e)) => {
-                        ui.colored_label(warn(ui), format!("Not compared: {e}"));
+                        look::says(ui, Tone::Warn, format!("Not compared: {e}"));
                     }
                     Some(Ok(comparison)) => {
                         differences(ui, &comparison.rows, comparison.unit);
@@ -432,12 +453,13 @@ impl App {
                     ui.spinner();
                 }
                 Some(Err(e)) => {
-                    ui.colored_label(bad(ui), e);
+                    look::says(ui, Tone::Bad, e);
                 }
                 Some(Ok(s)) => summary(ui, s, unit),
             }
         });
         if let Some(path) = open {
+            self.enlarged = false;
             self.load_map(path, ctx);
         }
         if let Some((path, reference)) = against {
@@ -496,13 +518,13 @@ fn results_buttons(
     });
 }
 
-fn status(ui: &Ui, status: Status) -> (Color32, &'static str) {
+fn status(status: Status) -> (Tone, &'static str) {
     match status {
-        Status::Unknown | Status::Starting | Status::Running => (warn(ui), "Unknown"),
-        Status::Written => (good(ui), "Completed"),
-        Status::Refused => (warn(ui), "Refused"),
-        Status::Failed => (bad(ui), "Failed"),
-        Status::Cancelled => (warn(ui), "Cancelled"),
+        Status::Unknown | Status::Starting | Status::Running => (Tone::Warn, "Unknown"),
+        Status::Written => (Tone::Good, "Completed"),
+        Status::Refused => (Tone::Warn, "Refused"),
+        Status::Failed => (Tone::Bad, "Failed"),
+        Status::Cancelled => (Tone::Idle, "Cancelled"),
     }
 }
 
@@ -586,7 +608,7 @@ pub(super) fn differences(ui: &mut Ui, rows: &[Difference], unit: &str) {
 
 pub(super) fn summary(ui: &mut Ui, s: &Summary, unit: &str) {
     for n in &s.notes {
-        ui.colored_label(warn(ui), n);
+        look::says(ui, Tone::Warn, n);
     }
     ui.heading(format!("Highest maximum water surface ({unit})"));
     egui::Grid::new("peaks")

@@ -20,5 +20,9 @@ rfd = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+# Gives the program file its icon.
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }

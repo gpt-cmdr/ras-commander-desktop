@@ -381,6 +381,28 @@ fn review_opening_another_project_while_copy_is_hidden() {
 }
 
 #[test]
+fn a_hidden_copy_is_stopped_in_the_line_at_the_bottom() {
+    let _window = one_window();
+    let (mut h, dir) = dialog("stop");
+    let marker = dir.with_extension("stopped");
+    h.state_mut().copy.as_mut().unwrap().folder = marker.display().to_string();
+    press(&mut h, "Copy");
+    wait(&mut h, "copy started", |a| {
+        let work = a.copy.as_ref().unwrap().work.as_ref();
+        work.is_some_and(|w| w.doing() == "Copying terrain…")
+    });
+    assert!(h.query_by_label("Stop the copy").is_none());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    h.get_by_label("A copy is being made");
+    picture(&mut h, "frame, a copy is being made");
+    press(&mut h, "Stop the copy");
+    wait(&mut h, "stopped", |a| !a.copying());
+    std::fs::remove_file(marker).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn review_open_the_copy_identifies_which_folder_is_open() {
     let _window = one_window();
     let (mut h, dir) = dialog("late");

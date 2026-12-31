@@ -110,7 +110,10 @@ impl Work {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()
-                .map_err(|_| "Couldn't start Python. Check the Python choice in Engine files.")?;
+                .map_err(|_| {
+                    "Couldn't start Python. Check the Python choice in Engine files (at the top, left \
+                     of Agent access)."
+                })?;
             watch(
                 child,
                 copying,

@@ -1,7 +1,8 @@
 //! A stand-in for `fast-unsteady` that the tests run. The last line of the input file picks what it does.
 //! For a plan that is not prepared, a line of its text file does: `Fake=never runs` or `Fake=not as 6.6`.
 //! A copy named `old…` behaves like an engine from before `describe`. One named `noting…` writes down
-//! each look it takes at a plan, in `looks.txt` beside it, also at one that is not prepared.
+//! each look it takes at a plan, in `looks.txt` beside it, also at one that is not prepared. One named
+//! `gpu…` finds a graphics card, and has mkl as its default like the engine that is handed out.
 
 use std::io::Write as _;
 
@@ -26,11 +27,17 @@ const OMITTED: &str =
 const NO_RESTART: &str = r#""omitted_outputs":{"entries":[{"output":"dss_file","reason":"no DSS file"},
 {"output":"restart_file_at_sim_end","reason":"no restart file"}]}"#;
 
-/// Writes what HEC-RAS leaves for a plan, prepared or computed.
+/// Writes what HEC-RAS leaves for a plan, prepared or computed. `Then=breach` in the plan's text says
+/// what the engine does with that.
 fn made(folder: &std::path::Path, n: &str, prepared: bool) {
+    let text = std::fs::read_to_string(folder.join(format!("M.p{n}"))).unwrap_or_default();
+    let then = text.lines().find_map(|l| l.strip_prefix("Then="));
     let write = |name: String, bytes: &[u8]| std::fs::write(folder.join(name), bytes).unwrap();
     let pre_solve = if prepared { ".tmp" } else { "" };
-    write(format!("M.p{n}{pre_solve}.hdf"), &prepared::hdf(n, "ok"));
+    write(
+        format!("M.p{n}{pre_solve}.hdf"),
+        &prepared::hdf(n, then.unwrap_or("ok")),
+    );
     write(format!("M.b{n}"), prepared::boundary(n).as_bytes());
     write("M.x02".into(), prepared::execution(n).as_bytes());
 }
@@ -202,12 +209,41 @@ fn main() {
             eprintln!("unknown command");
             std::process::exit(2);
         }
-        println!("{DESCRIBE}");
+        let mut says = DESCRIBE.to_owned();
+        if name.starts_with("gpu") {
+            for (is, becomes) in [
+                (r#""loads":false"#, r#""loads":true"#),
+                (r#""in_build":true,"default":true"#, r#""in_build":true"#),
+                (r#""in_build":false"#, r#""in_build":true,"default":true"#),
+            ] {
+                says = says.replace(is, becomes);
+            }
+        }
+        println!("{says}");
         return;
     }
     let input = std::fs::read(&args[1]).unwrap_or_default();
     let input = String::from_utf8_lossy(&input);
     let mode = input.lines().last().unwrap_or_default().trim();
+    let solver = args.iter().position(|a| a == "--solver");
+    let solver = solver.map_or("", |i| args[i + 1].as_str());
+    let on_gpu = solver.starts_with("gpu");
+    let off = if on_gpu { "0.89" } else { "0.10" };
+    let and_more = ", and so on".repeat(if mode == "breach at length" { 80 } else { 0 });
+    // What only some of the solvers run.
+    let mode = match (mode, on_gpu) {
+        ("not on the gpu" | "not on the gpu, breach", true) => "refuse",
+        ("breach on the gpu", true) | ("not on the gpu, breach", false) => "breach",
+        ("not on the gpu" | "breach on the gpu", false) => "ok",
+        ("breach at length", _) => "breach",
+        ("only amg", _) if solver == "amg" => "ok",
+        ("only amg", _) => "refuse",
+        ("error on the gpu", true) => "error",
+        ("error on the gpu", false) => "ok",
+        ("error with faer", _) if solver == "faer" => "error",
+        ("error with faer", _) => "refuse",
+        _ => mode,
+    };
     let note = |what: &str| {
         if name.starts_with("noting") {
             let input = std::path::Path::new(&args[1]).file_name().unwrap();
@@ -235,8 +271,36 @@ fn main() {
         OMITTED
     };
     let refused = mode == "refuse" || (mode == "breach" && !has("plan.breach"));
+    let failed = match mode {
+        "no rules" => Some((
+            "root: File Version has a rule set (HEC-RAS 7.0.x or 6.6)",
+            "HEC-RAS 6.4.1",
+        )),
+        "invalid" => Some(("x-file", "missing")),
+        _ => None,
+    };
+    if let Some((item, detail)) = failed {
+        println!(
+            r#"{{"verdict":"invalid","validation":[{{"item":"{item}","ok":false,"detail":"{detail}"}}]}}"#
+        );
+        std::process::exit(2);
+    }
     if args[0] == "capabilities" {
         note(&args[3]);
+        if mode == "error" {
+            eprintln!("out of memory");
+            std::process::exit(1);
+        }
+        if mode == "lacks a table" {
+            println!(
+                r#"{{"features":[{{"key":"plan.2d_only","support":"refused"}}],
+"opt_in":{{"verdict_with_keys":"refused","remaining_refusals":[
+{{"key":"geometry.calibration_region_output","detail":"3 calibration region(s) (this route was not built)"}},
+{{"key":"route.model_rejected","detail":"2d_diffusion_wave: missing dataset Geometry/Structures/US Cells"}},
+{{"key":"geometry.structures","detail":"a bridge"}}]}}}}"#
+            );
+            std::process::exit(3);
+        }
         let own_key = if mode == "route, first key" {
             "solver.gpu_dw_vram"
         } else {
@@ -256,9 +320,12 @@ fn main() {
         }
         let support = if refused { "refused" } else { "supported" };
         let hint = if mode == "breach" && refused {
-            r#""opt_in":{"keys":["plan.breach"],"verdict_with_keys":"supported"},"#
+            format!(
+                r#""opt_in":{{"keys":["plan.breach"],"verdict_with_keys":"supported",
+"known_differences":{{"plan.breach":"a breach is up to {off} ft off{and_more}"}}}},"#
+            )
         } else {
-            ""
+            String::new()
         };
         println!(
             r#"{{{hint}{omitted},"features":[{{"key":"plan.breach","detail":"breach","support":"{support}"}}]}}"#
@@ -298,15 +365,16 @@ fn main() {
             if mode == "no record" {
                 // Something else has the name of the record.
                 let p = std::path::Path::new(out).with_file_name("run.json");
-                // The caller writes it anew at the same moment.
-                for _ in 0..200 {
+                // The program can save the record between the two, for the run has only just begun.
+                let mut tries = 0;
+                while let Err(e) = std::fs::create_dir(&p)
+                    && !p.is_dir()
+                {
+                    tries += 1;
+                    assert!(tries < 100, "{} stays: {e}", p.display());
                     let _ = std::fs::remove_file(&p);
-                    if std::fs::create_dir(&p).is_ok() {
-                        break;
-                    }
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
-                assert!(p.is_dir());
             }
             println!(r#"{{"verdict":"written","engine_report":{{"solver":"faer"}}}}"#);
         }
@@ -345,12 +413,6 @@ fn main() {
             writeln!(err, "\nno boundary at A\nstopped").unwrap();
             err.flush().unwrap();
             std::process::exit(101);
-        }
-        "invalid" => {
-            println!(
-                r#"{{"verdict":"invalid","validation":[{{"item":"x-file","ok":false,"detail":"missing"}}]}}"#
-            );
-            std::process::exit(2);
         }
         _ => {
             std::fs::write(out, "half").unwrap();

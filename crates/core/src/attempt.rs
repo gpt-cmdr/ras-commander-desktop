@@ -32,8 +32,7 @@ pub(crate) const OTHER_COPY: &str =
     "This run started in another copy of this project. How it ended isn't known here.";
 pub(crate) const SETTLED: &str =
     "You confirmed that this run has stopped. How it ended isn't known.";
-pub(crate) const LOST: &str =
-    "The program lost track of this run. Reload the project to check on it.";
+pub(crate) const LOST: &str = "The program lost track of this run. Press F5 to check on it.";
 pub(crate) const NO_HOST: &str = "The computer's name could not be read.";
 pub(crate) const NO_NOTES: &str = "The settings folder is unavailable.";
 pub(crate) const NO_LOCK: &str = "The program could not reserve this run in your settings.";

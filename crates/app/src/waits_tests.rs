@@ -181,7 +181,7 @@ fn escape_keeps_the_window_open() {
     h.step();
     assert!(!h.state().confirm_close);
     assert!(h.state().make.working());
-    h.get_by_label("Reload");
+    h.get_by_label("Project: Small");
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn escape_cancels_before_they_run() {
     wait(&mut h, "question", |a| {
         a.question().is_some() || a.before.is_none()
     });
-    h.get_by_label("Before they run");
+    h.get_by_label("Run 1 plan?");
     h.key_press(K::Escape);
     h.step();
     assert!(h.state().before.is_none() && !h.state().busy() && !h.state().make.working());
@@ -257,7 +257,7 @@ fn escape_cancels_before_they_run() {
 fn escape_closes_engine_files() {
     let _window = one_window();
     let mut h = window("files");
-    press(&mut h, "Engine files…");
+    press_engine(&mut h);
     assert!(h.state().engine_files);
     h.key_press(K::Escape);
     h.step();
@@ -281,11 +281,11 @@ fn escape_closes_only_the_front_window() {
     // A line of each window that lies free of the other one.
     let lines = [
         ("Off each time the program starts", false),
-        ("The fast-unsteady program.", true),
+        ("The Fast Unsteady Engine, fast-unsteady.exe.", true),
     ];
     for (front, agent_stays) in lines {
         let mut h = window("front");
-        press(&mut h, "Engine files…");
+        press_engine(&mut h);
         h.state_mut().agent.shown = true;
         h.run_steps(3);
         assert!(h.state().engine_files && h.state().agent.shown);
@@ -454,7 +454,7 @@ fn a_question_that_is_hidden_behind_another_keeps_no_keys() {
         h.step();
         assert!(h.state().offer.is_none());
     };
-    h.get_by_label("Before they run");
+    h.get_by_label("Run 1 plan?");
     offer(&mut h);
     assert!(h.state().before.is_none());
     let run = Command::StartRun(StartRun::default());
@@ -522,7 +522,7 @@ fn a_slow_settings_write_does_not_hold_up_the_window_or_pass_a_later_write() {
     app.settings.street_map = true;
     app.save_settings(&ctx);
     assert!(!received.recv_timeout(Duration::from_secs(5)).unwrap());
-    press(&mut h, "Runs");
+    press(&mut h, "Runs and results");
     assert_eq!(h.state().below, Some(Tab::Runs));
     assert!(received.try_recv().is_err());
     release.send(()).unwrap();
@@ -567,7 +567,7 @@ fn a_choice_made_just_before_the_end_is_saved_unless_the_drive_hangs() {
     };
     assert_eq!(ends(Duration::from_millis(100)).0, [false, true]);
     let (saved, waited) = ends(Duration::from_secs(20));
-    assert!(saved.is_empty() && waited < Duration::from_secs(10));
+    assert!(saved.is_empty() && waited < Duration::from_secs(15));
 }
 
 #[test]

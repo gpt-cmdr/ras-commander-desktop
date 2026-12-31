@@ -9,7 +9,7 @@ use crate::attempt::{self, Control, inside, reason, way};
 use crate::native::read_to_end;
 use crate::project::Companions;
 use crate::refusals;
-use crate::stage::Stage;
+use crate::stage::{Stage, contents};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -204,7 +204,11 @@ impl Engine {
         let supported = match code {
             Some(0 | WITH_OMISSIONS) => true,
             Some(3) => false,
-            _ => return Err(failure_text(&report, &stderr, code)),
+            _ => {
+                let failed = || failure_text(&report, &stderr, code);
+                let version = unknown_version(&report).ok_or_else(failed)?;
+                return Ok(Assessment::refused(version));
+            }
         };
         let mut features = list("features");
         if features.is_empty() {
@@ -227,6 +231,7 @@ impl Engine {
             cleared_too,
             opt_in,
             differs: known(&hint["known_differences"]),
+            looked_at: None,
             not_compared: {
                 let listed = report["run_with_warning"].as_array();
                 let listed = listed.into_iter().flatten();
@@ -271,12 +276,28 @@ fn refused(report: &Value) -> Vec<Feature> {
 }
 
 /// What comparisons with HEC-RAS showed, by permission.
-fn known(value: &Value) -> Vec<String> {
+fn known(value: &Value) -> Vec<(String, String)> {
     let entries = value.as_object().into_iter().flatten();
     entries
-        .filter_map(|(_, what)| what.as_str())
-        .map(Into::into)
+        .filter_map(|(key, what)| Some((key.clone(), what.as_str()?.to_owned())))
         .collect()
+}
+
+/// The failed check of the HEC-RAS version that made a plan's files, when that is why an engine that
+/// is not told a version does not take them.
+fn unknown_version(report: &Value) -> Option<Feature> {
+    let mut checks = report["validation"].as_array()?.iter();
+    let of_version = |c: &&Value| {
+        let item = c["item"].as_str().unwrap_or_default();
+        c["ok"] == false && item.starts_with("root: File Version")
+    };
+    let check = checks.find(of_version)?;
+    let text = |key: &str| check[key].as_str().unwrap_or_default();
+    Some(Feature {
+        key: refusals::FILE_VERSION.into(),
+        detail: format!("{}: {}", text("item"), text("detail")),
+        support: "refused".into(),
+    })
 }
 
 /// The engine's name for the DSS file with a plan's results. HEC-RAS has every plan ask for it.
@@ -328,6 +349,8 @@ pub struct Description {
     /// Empty when the engine is too old to say.
     pub version: String,
     solvers: Vec<(Solver, SolverInfo)>,
+    /// Whether the engine said that the CUDA plugin loads.
+    pub gpu_plugin_loads: bool,
     /// Why the CUDA plugin does not load; `None` when it does, or when the engine did not say.
     pub gpu_plugin_problem: Option<String>,
     /// Whether `solve` takes `--progress`.
@@ -387,6 +410,7 @@ impl Description {
                 commands.any(|c| c["name"] == "early-check")
             },
             follow_ras: from_0_7(version),
+            gpu_plugin_loads: plugin["loads"] == true,
             gpu_plugin_problem: (plugin["loads"] == false).then(|| {
                 let detail = plugin["detail"].as_str();
                 detail.unwrap_or("the CUDA plugin does not load").into()
@@ -565,7 +589,7 @@ pub struct Early {
 }
 
 /// The engine's answer to "can you run this plan?".
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Assessment {
     pub supported: bool,
     pub features: Vec<Feature>,
@@ -576,8 +600,11 @@ pub struct Assessment {
     pub cleared_too: Vec<Feature>,
     /// The permission with which a refused plan would run.
     pub opt_in: Option<OptIn>,
-    /// How far results with that permission were found to be from those of HEC-RAS.
-    pub differs: Vec<String>,
+    /// How far the makers of the engine found results with a permission to be from those of HEC-RAS,
+    /// by its key. That was on models of theirs, not on this one.
+    pub differs: Vec<(String, String)>,
+    /// The [`contents`](crate::stage::contents) of the files it is about, for who asked with them.
+    pub looked_at: Option<u64>,
     /// What runs although it is not qualified against HEC-RAS, and what is known of it.
     pub not_compared: Vec<Feature>,
     /// Outputs the plan asks for that a run would leave out.
@@ -585,6 +612,15 @@ pub struct Assessment {
 }
 
 impl Assessment {
+    /// One that no permission lifts.
+    pub fn refused(why: Feature) -> Self {
+        Self {
+            features: vec![why.clone()],
+            blocking: vec![why],
+            ..Self::default()
+        }
+    }
+
     /// Whether the plan is 1D finite difference only. The engine has one solver for those, and
     /// the choice of linear solver changes nothing.
     pub fn one_solver_only(&self) -> bool {
@@ -663,13 +699,56 @@ impl Solver {
         Self::ALL.into_iter().find(|s| s.flag() == flag)
     }
 
+    /// Its name wherever a person reads it. The engine, its records and agents have [`Self::flag`].
     pub fn label(self) -> &'static str {
         match self {
-            Self::Mkl => "oneMKL PARDISO",
-            Self::Faer => "faer",
-            Self::Amg => "AMG on the CPU",
-            Self::GpuAmg => "AMG on the GPU",
-            Self::GpuAmgVram => "Whole 2D solve on the GPU",
+            Self::Mkl => "Intel MKL",
+            Self::Faer => "Pure Rust",
+            Self::Amg => "Multigrid",
+            Self::GpuAmg => "GPU-assisted",
+            Self::GpuAmgVram => "Full GPU",
+        }
+    }
+
+    /// Its name in a sentence.
+    pub fn in_words(self) -> String {
+        format!("the {} solver", self.label())
+    }
+
+    /// What it does, for the text under the pointer. The command-line word at the end is what support
+    /// and the logs know it by.
+    pub fn about(self) -> String {
+        let does = match self {
+            Self::Mkl => {
+                "Solves the equations directly on the processor with Intel's math library."
+            }
+            Self::Faer => {
+                "Solves the equations directly on the processor. Written entirely in Rust."
+            }
+            Self::Amg => {
+                "Nears the solution step by step, with the help of coarser groups of cells. Runs on \
+                 the processor."
+            }
+            Self::GpuAmg => {
+                "The NVIDIA graphics card solves the large sets of equations, the processor does the \
+                 rest."
+            }
+            Self::GpuAmgVram => {
+                "The 2D time steps run on the NVIDIA graphics card. The processor adds structures \
+                 and output."
+            }
+        };
+        format!("{does} ({})", self.flag())
+    }
+
+    /// What to pick it for, in a few words beside its name.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Mkl => "slower, closest to HEC-RAS",
+            Self::Faer => "fast, a good choice for most plans",
+            Self::Amg => "experimental, for comparisons",
+            Self::GpuAmg => "experimental, helps on large 2D areas",
+            Self::GpuAmgVram => "experimental, fastest on very large 2D areas",
         }
     }
 
@@ -737,6 +816,9 @@ pub struct Request {
     pub threads: usize,
     /// Whether this engine takes `--progress` ([`Description::progress`]).
     pub progress: bool,
+    /// The [`contents`](crate::stage::contents) of the files the run was agreed to for. It does not
+    /// start with others.
+    pub looked_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -826,14 +908,19 @@ impl Record {
         self.arguments.get(at + 1).map(String::as_str)
     }
 
-    /// The solver to show: the one that ran, and the one asked for when that is another. The
+    /// The name of the solver that ran, and of the one asked for when that is another. The
     /// engine's 1D finite-difference solver is its own, and small systems of a GPU solver are
     /// solved on the CPU.
     pub fn solver_text(&self) -> Option<String> {
+        let name = |word| match Solver::from_flag(word) {
+            Some(solver) => solver.label(),
+            None if word == "native-skyline" => "the engine's own 1D solver",
+            None => word,
+        };
         let ran = self.solver()?;
         Some(match self.asked() {
-            Some(asked) if asked != ran => format!("{ran}, asked for {asked}"),
-            _ => ran.to_owned(),
+            Some(asked) if asked != ran => format!("{}, asked for {}", name(ran), name(asked)),
+            _ => name(ran).to_owned(),
         })
     }
 
@@ -997,7 +1084,7 @@ fn failure_text(report: &Value, end: &str, code: Option<i32>) -> String {
         // STATUS_DLL_NOT_FOUND.
         Some(c) if c as u32 == 0xC000_0135 => "Windows could not start the engine because a \
             library it needs was not found. A oneMKL build needs the folder that holds \
-            mkl_rt.3.dll: choose its folder under Engine files."
+            mkl_rt.3.dll: choose its folder in Engine files (at the top, left of Agent access)."
             .into(),
         Some(_) => "The solver stopped without saying why.".into(),
         None => "the engine was stopped by the system".into(),
@@ -1247,6 +1334,15 @@ fn solve(
     inside(folder).map_err(|e| e.to_string())?;
     let partial = folder.join(PARTIAL);
     let stage = Stage::new(&req.input, &req.companions, &folder.join("input"))?;
+    // Size and time can be the same for other contents.
+    let now = || contents(&req.input, &req.companions);
+    if req.looked_at.is_some_and(|seen| seen != now()) {
+        return Err(
+            "The plan's files changed after the engine looked at them, so it did not start. Run it \
+             again."
+                .into(),
+        );
+    }
     let mut arguments = vec![
         "solve".to_owned(),
         stage.input().display().to_string(),
@@ -1844,8 +1940,10 @@ mod tests {
             unsaved: None,
         };
         let text = |ran| record(ran).solver_text().unwrap();
-        assert_eq!(text("gpu-amg"), "gpu-amg");
-        assert_eq!(text("amg"), "amg, asked for gpu-amg");
+        assert_eq!(text("gpu-amg"), "GPU-assisted");
+        assert_eq!(text("amg"), "Multigrid, asked for GPU-assisted");
+        let own = "the engine's own 1D solver, asked for GPU-assisted";
+        assert_eq!(text("native-skyline"), own);
     }
 
     #[test]
@@ -1890,6 +1988,16 @@ mod tests {
     }
 
     #[test]
+    fn every_solver_has_a_name_a_short_hint_and_its_command_line_word_under_the_pointer() {
+        for s in Solver::ALL {
+            assert!((1..=60).contains(&s.hint().chars().count()), "{s:?}");
+            assert!(Solver::from_flag(s.label()).is_none(), "{s:?}");
+            assert!(s.about().ends_with(&format!(". ({})", s.flag())), "{s:?}");
+        }
+        assert_eq!(Solver::GpuAmgVram.in_words(), "the Full GPU solver");
+    }
+
+    #[test]
     fn an_opt_in_covers_what_it_grants() {
         let need = OptIn {
             keys: vec!["a".into()],
@@ -1907,6 +2015,18 @@ mod tests {
         assert_eq!(stamp(0), "19700101T000000Z");
         assert_eq!(stamp(951_782_400), "20000229T000000Z");
         assert_eq!(stamp(1_798_209_005), "20261225T143005Z");
+    }
+
+    #[test]
+    fn a_plugin_loads_only_when_the_engine_says_so() {
+        let read = |plugin: Value| {
+            let d = Description::read(&json!({"version": "1.0", "gpu_plugin": plugin}));
+            (d.gpu_plugin_loads, d.gpu_plugin_problem)
+        };
+        assert_eq!(read(json!({"loads": true})), (true, None));
+        let no = json!({"loads": false, "detail": "no card"});
+        assert_eq!(read(no), (false, Some("no card".into())));
+        assert_eq!(read(Value::Null), (false, None));
     }
 
     #[test]
