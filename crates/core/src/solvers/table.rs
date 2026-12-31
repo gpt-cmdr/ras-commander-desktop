@@ -64,9 +64,9 @@ pub(super) fn private_paths(s: &str) -> String {
 
 impl Comparison {
     pub(super) fn save(&self) -> Result<(), String> {
-        engine::inside(self.path.parent().unwrap())
-            .and_then(|()| engine::replace(&self.path, self))
-            .map_err(engine::reason)
+        attempt::inside(self.path.parent().unwrap())
+            .and_then(|()| attempt::replace(&self.path, self))
+            .map_err(attempt::reason)
     }
 
     // A shared lock on this snapshot lets readers distinguish a live writer from a closed one.
@@ -93,9 +93,9 @@ impl Comparison {
     pub fn read(path: &Path) -> Result<Self, String> {
         let bad = "This solver table is incomplete or unreadable.";
         for retry in [false, true] {
-            let mut file = fs::File::open(path).map_err(engine::reason)?;
+            let mut file = fs::File::open(path).map_err(attempt::reason)?;
             let mut bytes = vec![];
-            file.read_to_end(&mut bytes).map_err(engine::reason)?;
+            file.read_to_end(&mut bytes).map_err(attempt::reason)?;
             let raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| bad)?;
             if raw["schema"] != SCHEMA {
                 return Err("This solver table is from another version.".into());

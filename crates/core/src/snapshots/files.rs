@@ -1,5 +1,5 @@
 use super::*;
-use crate::engine::recovery::{inside, replace, replace_bytes};
+use crate::attempt::{inside, reason, replace, replace_bytes};
 const LIMIT: u64 = 200_000_000;
 const GONE: &str = "\nThe picture is no longer kept.";
 const MANIFEST: &str = "snapshot.json";
@@ -466,10 +466,7 @@ impl Store {
         };
         save().map_err(|e| {
             self.abandon();
-            format!(
-                "not saved — {}",
-                clean(&self.dir, &crate::engine::recovery::reason(e))
-            )
+            format!("not saved — {}", clean(&self.dir, &reason(e)))
         })
     }
 }
