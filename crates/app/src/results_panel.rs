@@ -182,6 +182,7 @@ impl App {
         }
         let mut view = None;
         let mut show = None;
+        let mut settle = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for a in &self.running {
                 ui.horizontal(|ui| {
@@ -240,7 +241,9 @@ impl App {
                             );
                         }
                     });
-                    if let Some(changed) = self.changed_since(r) {
+                    if !r.unresolved()
+                        && let Some(changed) = self.changed_since(r)
+                    {
                         ui.colored_label(warn(ui), changed);
                     }
                     let unqualified = r.unqualified();
@@ -263,6 +266,18 @@ impl App {
                     if let Some(why) = &r.unsaved {
                         ui.colored_label(warn(ui), why);
                     }
+                    if r.unresolved() && !r.other_window {
+                        let button = egui::Button::new("It isn't running any more");
+                        let hint = "Confirm only if you know the solver has stopped. The outcome \
+                                    stays unknown, and you can run this plan again.";
+                        if ui
+                            .add_enabled(self.settling.is_none(), button)
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
+                            settle = Some(r.clone());
+                        }
+                    }
                     let refused = r.refusals();
                     if !refused.is_empty() {
                         ui.push_id(&r.folder, |ui| {
@@ -276,6 +291,10 @@ impl App {
                 self.hec_ras_run(ui, h, &mut view, &mut show);
             }
         });
+        if let Some(record) = settle {
+            let notes = self.settings.attempts();
+            self.settling = Some(Job::start(ctx, move || record.settle(&notes)));
+        }
         if let Some((plan, out)) = view {
             // A run may be of a plan other than the selected one: compare it with its own.
             if let Ok(i) = self.plan_index(Some(&plan)) {

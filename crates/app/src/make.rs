@@ -509,7 +509,7 @@ impl App {
             n => format!("Create the files of {n} plans"),
         };
         let problem = problem.or(looking.then(|| "The engine is looking at the plans".into()));
-        let problem = self.not_now(&[]).or(problem);
+        let problem = self.not_now(&lacking).or(problem);
         let button = ui.add_enabled(problem.is_none(), egui::Button::new(text));
         let button = button.on_hover_text(
             "Prepares the plans that are not, one after the other. HEC-RAS works on a temporary copy \

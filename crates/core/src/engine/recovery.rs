@@ -23,16 +23,145 @@ struct Note {
     arguments: Vec<String>,
     identity: Option<Identity>,
 }
+
+fn lock(path: &Path) -> Result<Arc<fs::File>, std::fs::TryLockError> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))
+        .map_err(fs::TryLockError::Error)?;
+    file.try_lock()?;
+    Ok(Arc::new(file))
+}
+
+fn claim(r: &mut Record, path: &Path) -> Option<()> {
+    match lock(path) {
+        Ok(file) => {
+            r.owner = Some(file);
+            Some(())
+        }
+        Err(std::fs::TryLockError::WouldBlock) => {
+            r.other_window = true;
+            r.message = Some(
+                "This run is open in another window. Reload here after that window closes.".into(),
+            );
+            None
+        }
+        Err(std::fs::TryLockError::Error(e)) => {
+            r.unsaved = Some(reason(e));
+            None
+        }
+    }
+}
+
+pub(super) fn settle(r: &mut Record, notes: &Path) {
+    if !r.unresolved() || r.other_window {
+        return;
+    }
+    let mut can_write = true;
+    if let Some(path) = note_path(r, notes)
+        && (path.exists() || path.with_extension("lock").exists())
+    {
+        can_write = claim(r, &path).is_some();
+        if r.other_window {
+            return;
+        }
+    }
+    let file = r.folder.join("run.json");
+    let current = fs::read(file)
+        .ok()
+        .and_then(|data| serde_json::from_slice::<Record>(&data).ok());
+    let readable = current.is_some();
+    if let Some(mut current) = current {
+        if current.extra.get("attempt") != r.extra.get("attempt")
+            || !matches!(
+                current.status,
+                Status::Running | Status::Starting | Status::Unknown
+            )
+        {
+            r.unsaved = Some("The run changed. Reload to see how it ended.".into());
+            r.owner = None;
+            return;
+        }
+        current.folder = r.folder.clone();
+        current.owner = r.owner.take();
+        *r = current;
+    }
+    unknown(r);
+    r.extra.insert("ended".into(), json!(true));
+    r.extra.insert(
+        "settled_by_person_unix".into(),
+        json!(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        ),
+    );
+    r.message = Some("You confirmed that this run has stopped. How it ended isn't known.".into());
+    let saved = if !can_write {
+        Err("The run could not be reserved in your settings.".into())
+    } else if readable {
+        save(r)
+    } else {
+        Err("The record could not be read again.".into())
+    };
+    if let Err(why) = saved {
+        r.unsaved = Some(format!(
+            "The plan is free to run for this session only. {why}"
+        ));
+    }
+    r.owner = None;
+}
+
+#[cfg(windows)]
+fn restore_log(folder: &Path) -> (String, Option<String>) {
+    let source = folder.join("engine.stderr");
+    let input = match fs::File::open(&source) {
+        Ok(input) => input,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Default::default(),
+        Err(_) => {
+            return (
+                String::new(),
+                Some("The solver's log could not be read.".into()),
+            );
+        }
+    };
+    let temp = folder.join("engine.log.recovering");
+    let file = fs::File::create_new(&temp);
+    let made = file.is_ok();
+    let (end, mut error) = listen(input, file, |_| {});
+    if error.is_none()
+        && let Err(e) = fs::rename(&temp, folder.join("engine.log"))
+    {
+        error = Some(format!(
+            "The solver's log could not be saved. {}",
+            reason(e)
+        ));
+    }
+    if made && error.is_some() {
+        let _ = fs::remove_file(temp);
+    }
+    (end, error)
+}
+
 pub(super) fn inside(dir: &Path) -> std::io::Result<()> {
     let real = dir.canonicalize()?;
     let parent = dir
         .parent()
         .ok_or(std::io::ErrorKind::InvalidInput)?
         .canonicalize()?;
-    if real.parent() != Some(&parent)
-        || real.file_name() != dir.file_name()
-        || fs::symlink_metadata(dir)?.is_symlink()
-    {
+    let entry = fs::symlink_metadata(dir)?;
+    #[cfg(windows)]
+    let linked = {
+        use std::os::windows::fs::MetadataExt;
+        entry.file_attributes() & 0x400 != 0
+    };
+    #[cfg(not(windows))]
+    let linked = entry.is_symlink();
+    if real.parent() != Some(&parent) || linked {
         return Err(std::io::Error::other(format!(
             "{} leads to another folder",
             dir.display()
@@ -63,7 +192,7 @@ pub(super) fn replace(path: &Path, data: &impl Serialize) -> std::io::Result<()>
     ));
     let bytes = serde_json::to_vec_pretty(data)?;
     let mut file = fs::File::create_new(&part)?;
-    let result = file.write_all(&bytes);
+    let result = file.write_all(&bytes).and_then(|()| file.sync_all());
     drop(file);
     result
         .and_then(|_| fs::rename(&part, path))
@@ -94,8 +223,10 @@ pub(super) fn begin(req: &Request, r: &mut Record) -> Result<PathBuf, String> {
     r.extra
         .insert("attempt".into(), json!(format!("{key:032x}")));
     let path = note_path(r, &req.notes).ok_or("The settings folder is unavailable.")?;
+    fs::create_dir_all(&req.notes).map_err(reason)?;
+    r.owner =
+        Some(lock(&path).map_err(|_| "The program could not reserve this run in your settings.")?);
     let write = || -> std::io::Result<()> {
-        fs::create_dir_all(&req.notes)?;
         let folder = r.folder.canonicalize()?;
         let note = Note {
             project: folder
@@ -158,10 +289,18 @@ pub(super) fn finish(r: &mut Record, notes: &Path) {
                 )),
             );
         }
+        if let Some(path) = note_path(r, notes)
+            && r.owner.is_some()
+        {
+            let _ = fs::remove_file(path.with_extension("lock"));
+        }
         if r.status == Status::Unknown {
             return;
         }
         for name in ["report.json", "engine.stderr"] {
+            if name == "engine.stderr" && r.unsaved.is_some() {
+                continue;
+            }
             let _ = fs::remove_file(r.folder.join(name));
         }
     }
@@ -193,10 +332,13 @@ impl Search {
         &self,
         r: &mut Record,
         notes: &Path,
-        cancel: Option<&AtomicBool>,
+        cancel: Option<&Control>,
     ) -> Option<()> {
         let starting = r.status == Status::Starting;
         unknown(r);
+        r.message = Some(
+            "The program cannot tell whether this run is still going. How it ended isn't known here.".into(),
+        );
         let host = windows::host()?;
         let other = r.extra.get("computer")?.as_str()?;
         if !other.eq_ignore_ascii_case(&host) {
@@ -210,9 +352,25 @@ impl Search {
         let dir = r.folder.parent()?;
         inside(dir).ok()?;
         inside(&r.folder).ok()?;
-        if note.computer != host
-            || note.folder != r.folder.canonicalize().ok()?
+        if note.folder != r.folder.canonicalize().ok()?
             || note.project != dir.parent()?.canonicalize().ok()?
+        {
+            r.extra.insert("ended".into(), json!(true));
+            r.message = Some(
+                "This run started in another copy of this project. How it ended isn't known here."
+                    .into(),
+            );
+            return None;
+        }
+        if r.owner.is_none() {
+            claim(r, &path)?;
+            // The first window may have finished between reading the record and acquiring the lock.
+            if !path.is_file() {
+                r.message = Some("This run changed. Reload to see how it ended.".into());
+                return None;
+            }
+        }
+        if note.computer != host
             || note.plan != r.plan
             || note.input != r.input
             || note.arguments != r.arguments
@@ -257,7 +415,11 @@ impl Search {
             EndState::Gone => false,
         };
         r.wall_seconds = r.exit_code.map(|_| elapsed(r).as_secs_f64());
-        if let Err(why) = judge(r, stopped, "", true) {
+        inside(r.folder.parent()?).ok()?;
+        inside(&r.folder).ok()?;
+        let (tail, problem) = restore_log(&r.folder);
+        r.unsaved = both(r.unsaved.take(), problem);
+        if let Err(why) = judge(r, stopped, &tail, true) {
             r.unsaved = Some(why);
             return None;
         }

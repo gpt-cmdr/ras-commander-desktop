@@ -57,7 +57,7 @@ fn wait(done: impl Fn() -> bool) {
         std::thread::sleep(Duration::from_millis(30));
     }
 }
-fn interrupted(at: &str) -> Request {
+pub(super) fn interrupted(at: &str) -> Request {
     let req = setup(at);
     let at = at.split_once('-').map_or(at, |(step, _)| step);
     if matches!(at, "working" | "spawned") {
@@ -74,7 +74,7 @@ fn interrupted(at: &str) -> Request {
     child.wait().unwrap();
     req
 }
-fn folder(req: &Request) -> PathBuf {
+pub(super) fn folder(req: &Request) -> PathBuf {
     fs::read_dir(&req.runs_dir)
         .unwrap()
         .next()
@@ -101,7 +101,14 @@ fn starting() {
     let req = interrupted("starting");
     let p = folder(&req).join("run.json");
     assert_eq!(read(&p)["status"], "starting");
-    assert_eq!(fs::read_dir(&req.notes).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_dir(&req.notes)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_none())
+            .count(),
+        1
+    );
     assert_eq!(state(&req)["status"], "unknown");
     assert!(!folder(&req).join(PARTIAL).exists());
 }
@@ -116,7 +123,7 @@ fn complete() {
     assert_eq!(s["status"], "written");
     assert!(s["exit_code"].is_null());
     assert_eq!(read(&p)["later"], r["later"]);
-    assert!(s["message"].is_string());
+    assert!(!s["message"].as_str().unwrap().contains("exit code"));
 }
 #[test]
 fn spawned() {
@@ -242,8 +249,10 @@ fn stop_rechecks_the_process_and_keeps_the_partial_files() {
     assert_eq!(record.status, Status::Running);
     let note = recovery::note_path(&record, &req.notes).unwrap();
     let local = read(&note);
+    let created = local["identity"]["created"].as_u64().unwrap();
     for (field, wrong) in [
-        ("created", json!(1)),
+        ("created", json!(created - 1)),
+        ("created", json!(created + 1)),
         ("program", json!(dir.join("fake_engine.exe"))),
     ] {
         let mut forged = record.clone();
@@ -256,7 +265,12 @@ fn stop_rechecks_the_process_and_keeps_the_partial_files() {
         wait(|| run.is_done());
         assert_eq!(run.finished().unwrap().status, Status::Unknown);
         fs::write(&note, local.to_string()).unwrap();
-        assert_eq!(state(&req)["status"], "running");
+        assert_eq!(
+            recovery::identify(local["identity"]["pid"].as_u64().unwrap() as u32)
+                .unwrap()
+                .created,
+            created
+        );
     }
     let mut run = Running::resume(record, req.notes.clone(), || {});
     run.cancel();
@@ -357,4 +371,211 @@ fn no_write_access_to_attempt_folder() {
         "{notice}"
     );
     assert_eq!(state(&req)["status"], "written");
+}
+
+#[test]
+fn recycled_number_that_windows_will_not_open() {
+    let req = interrupted("complete-recycled");
+    let record = folder(&req).join("run.json");
+    let mut v = read(&record);
+    let note = req.notes.join(v["attempt"].as_str().unwrap());
+    let mut n = read(&note);
+    v["pid"] = json!(4);
+    n["identity"]["pid"] = json!(4);
+    fs::write(note, n.to_string()).unwrap();
+    fs::write(record, v.to_string()).unwrap();
+    assert_eq!(state(&req)["status"], "written");
+}
+#[test]
+fn casing_and_short_name() {
+    let mut req = setup("spelling");
+    let mixed = req.runs_dir.with_file_name("Fast-Unsteady-Runs");
+    fs::create_dir(&mixed).unwrap();
+    req.runs_dir = mixed.with_file_name("fast-unsteady-runs");
+    let record = run(&req, &AtomicBool::new(false), |_| {});
+    assert_eq!(record.status, Status::Written, "{:?}", record.message);
+    let short = Command::new("cmd")
+        .current_dir(mixed.parent().unwrap())
+        .args(["/d", "/c", "for %I in (Fast-Unsteady-Runs) do @echo %~snxI"])
+        .output()
+        .unwrap();
+    let leaf = String::from_utf8(short.stdout).unwrap();
+    assert!(!leaf.trim().is_empty());
+    req.runs_dir = mixed.with_file_name(leaf.trim());
+    assert_eq!(
+        run(&req, &AtomicBool::new(false), |_| {}).status,
+        Status::Written
+    );
+    let mut req = interrupted("complete-spelling");
+    req.runs_dir = req.runs_dir.with_file_name("RUNS");
+    assert_eq!(state(&req)["status"], "written");
+}
+
+#[test]
+fn copied_history_is_free() {
+    let req = interrupted("complete-copy");
+    let dir = folder(&req);
+    let copy = req.runs_dir.with_file_name("copy");
+    let other = copy.join(dir.file_name().unwrap());
+    fs::create_dir_all(&other).unwrap();
+    fs::copy(dir.join("run.json"), other.join("run.json")).unwrap();
+    let r = reopen(&copy, &req.notes).pop().unwrap();
+    assert!(!r.unresolved());
+    assert!(r.message.unwrap().contains("another copy"));
+    assert_eq!(state(&req)["status"], "written");
+}
+
+#[test]
+fn one_owner_until_the_window_dies() {
+    let req = setup("two-owners");
+    fs::write(&req.input, "hold").unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "engine::crash_tests::helper"])
+        .env("RECORD_TEST", "working")
+        .env("RECORD_ROOT", req.input.parent().unwrap())
+        .spawn()
+        .unwrap();
+    wait(|| req.input.with_extension("ready").exists());
+    let path = folder(&req).join("run.json");
+    let before = fs::read(&path).unwrap();
+    let other = reopen(&req.runs_dir, &req.notes).pop().unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_ne!(other.status, Status::Running);
+    assert!(other.unresolved());
+    assert!(other.message.unwrap().contains("another window"));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let r = reopen(&req.runs_dir, &req.notes).pop().unwrap();
+    assert_eq!(r.status, Status::Running);
+    let mut owner = Running::resume(r, req.notes.clone(), || {});
+    assert_eq!(state(&req)["status"], "unknown");
+    fs::write(folder(&req).join("go"), "").unwrap();
+    wait(|| owner.is_done());
+    assert_eq!(owner.finished().unwrap().status, Status::Written);
+}
+#[test]
+fn resumed_error_and_log() {
+    for blocked in [false, true] {
+        let req = interrupted(if blocked {
+            "working-blocklog"
+        } else {
+            "working-log"
+        });
+        let dir = folder(&req);
+        wait(|| dir.join(PARTIAL).exists());
+        if blocked {
+            fs::remove_file(dir.join("engine.log")).unwrap();
+            fs::create_dir(dir.join("engine.log")).unwrap();
+        }
+        let record = reopen(&req.runs_dir, &req.notes).pop().unwrap();
+        let mut run = Running::resume(record, req.notes.clone(), || {});
+        std::thread::sleep(Duration::from_millis(250));
+        fs::write(dir.join("action"), "fail").unwrap();
+        fs::rename(dir.join("action"), dir.join("go")).unwrap();
+        wait(|| run.is_done());
+        let r = run.finished().unwrap();
+        assert_eq!(r.status, Status::Failed);
+        assert!(r.message.unwrap().contains("no boundary at A"));
+        let name = if blocked {
+            "engine.stderr"
+        } else {
+            "engine.log"
+        };
+        assert!(
+            fs::read_to_string(dir.join(name))
+                .unwrap()
+                .contains("no boundary at A")
+        );
+    }
+}
+#[test]
+fn a_running_record_cannot_offer_output() {
+    let req = interrupted("complete-forged");
+    let dir = folder(&req);
+    let p = dir.join("run.json");
+    let mut v = read(&p);
+    v["output"] = json!(dir.join("M.p01.hdf"));
+    fs::write(p, v.to_string()).unwrap();
+    let record = history(&req.runs_dir).pop().unwrap();
+    assert_eq!(record.status, Status::Unknown);
+    assert!(record.output.is_none());
+}
+#[test]
+fn an_engine_in_a_deep_folder_can_start() {
+    let mut req = setup("deep");
+    let dir = req
+        .input
+        .parent()
+        .unwrap()
+        .join("long".repeat(48))
+        .join("bin".repeat(24));
+    fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("fake_engine.exe");
+    fs::copy(&req.engine.exe, &exe).unwrap();
+    req.engine.exe = exe;
+    assert_eq!(
+        run(&req, &AtomicBool::new(false), |_| {}).status,
+        Status::Written
+    );
+}
+#[test]
+fn reader_never_sees_part_of_a_record() {
+    let req = setup("atomic");
+    let mut r = run(&req, &AtomicBool::new(false), |_| {});
+    let path = r.folder.join("run.json");
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            start.wait();
+            for _ in 0..128 {
+                assert_eq!(read(&path)["status"], "written");
+            }
+        });
+        start.wait();
+        for i in 0..24 {
+            r.message = Some("x".repeat(5000 + i));
+            save(&r).unwrap();
+        }
+    });
+}
+
+#[test]
+fn settlement_when_read_only_lasts_for_this_session() {
+    let req = interrupted("complete-settle");
+    let path = folder(&req).join("run.json");
+    let record = history(&req.runs_dir).pop().unwrap();
+    assert!(record.unresolved());
+    let old = fs::metadata(&path).unwrap().permissions();
+    let mut ro = old.clone();
+    ro.set_readonly(true);
+    fs::set_permissions(&path, ro).unwrap();
+    let settled = record.clone().settle(&req.notes);
+    fs::set_permissions(&path, old).unwrap();
+    assert!(!settled.unresolved());
+    assert_eq!(settled.status, Status::Unknown);
+    assert!(settled.output.is_none());
+    assert!(settled.unsaved.unwrap().contains("this session"));
+    assert_eq!(read(&path)["status"], "running");
+    assert!(record.settle(&req.notes).unsaved.is_none());
+    let saved = read(&path);
+    assert_eq!(saved["status"], "unknown");
+    assert!(saved["settled_by_person_unix"].as_u64().unwrap() > 0);
+    assert!(!reopen(&req.runs_dir, &req.notes)[0].unresolved());
+}
+
+#[test]
+fn resumed_threads_and_lost_watcher() {
+    let req = setup("watcher");
+    let mut record = begun(&req);
+    record.folder = req.runs_dir;
+    record.arguments = vec!["--threads".into(), "7".into()];
+    let mut run = Running::resume(record, req.notes, || {});
+    assert_eq!(run.threads, 7);
+    wait(|| run.is_done());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    drop(sender);
+    run.done = Some(receiver);
+    let lost = run.finished().unwrap();
+    assert_eq!(lost.status, Status::Unknown);
+    assert!(lost.wall_seconds.is_none());
 }

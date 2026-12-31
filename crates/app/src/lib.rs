@@ -396,6 +396,8 @@ pub struct App {
     make: make::Make,
     copy: Option<copy::Dialog>,
     runs: Vec<Record>,
+    settling: Option<Job<Record>>,
+    settled_here: Vec<Record>,
     viewed: Option<Viewed>,
     map: Map,
     map_job: Option<(PathBuf, Job<Result<Prepared, String>>)>,
@@ -514,6 +516,8 @@ impl App {
             make: make::Make::default(),
             copy: None,
             runs: Vec::new(),
+            settling: None,
+            settled_here: Vec::new(),
             viewed: None,
             map,
             map_job: None,
@@ -571,6 +575,14 @@ impl App {
                 // Sibling projects share fast-unsteady-runs and can both have a p01.
                 // Match the input name, not the parent directory (projects can move).
                 runs.retain(|r| belongs_to(&p, r));
+                for row in runs
+                    .iter_mut()
+                    .filter(|r| r.unresolved() && !r.other_window)
+                {
+                    if let Some(saved) = self.settled_here.iter().find(|s| s.same_attempt(row)) {
+                        *row = saved.clone();
+                    }
+                }
                 let same = self.project.as_ref().is_some_and(|old| old.path == p.path);
                 // One that cannot be read has nothing to show.
                 let readable = |r: &PlanRow| r.error.is_none();
@@ -737,8 +749,10 @@ impl App {
         self.make.stop();
         self.dismiss_copy();
         let runs = std::mem::take(&mut self.running).into_iter();
-        self.stopping
-            .extend(runs.map(|a| Stopping::Run(Box::new(a.run))));
+        self.stopping.extend(runs.map(|a| {
+            a.run.close();
+            Stopping::Run(Box::new(a.run))
+        }));
         let work = self.make.work.take();
         self.stopping.extend(work.map(Stopping::Work));
         if let Some(server) = self.agent.server.take() {
@@ -843,6 +857,25 @@ impl App {
         self.poll_early(ctx);
         self.poll_before(ctx);
         self.look_at_ticked(ctx);
+        if let Some(job) = &mut self.settling {
+            job.poll();
+        }
+        if let Some(result) = self.settling.take_if(|j| !matches!(j, Job::Working(_))) {
+            match result {
+                Job::Ready(record) => {
+                    if !record.unresolved() && record.unsaved.is_some() {
+                        self.settled_here.push(record.clone());
+                    }
+                    if let Some(row) = self.runs.iter_mut().find(|r| r.folder == record.folder) {
+                        *row = record;
+                    }
+                }
+                _ => self.report(
+                    Notice::Project,
+                    "The run could not be updated. Reload the project and try again.".into(),
+                ),
+            }
+        }
         self.poll_runs(ctx);
         self.poll_make(ctx);
         self.poll_copy(ctx);
@@ -1329,7 +1362,8 @@ impl App {
     }
 
     fn can_open(&self) -> bool {
-        !self.copying()
+        self.settling.is_none()
+            && !self.copying()
             && !self.busy()
             && !self.make.working()
             && self.opening.is_none()

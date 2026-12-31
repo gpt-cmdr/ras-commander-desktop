@@ -68,7 +68,14 @@ impl Engine {
     }
 
     fn command(&self) -> Command {
-        let mut c = Command::new(&self.exe);
+        let exe = &self.exe;
+        #[cfg(windows)]
+        let long = (exe.as_os_str().len() >= 260)
+            .then(|| exe.canonicalize().ok())
+            .flatten();
+        #[cfg(windows)]
+        let exe = long.as_ref().unwrap_or(exe);
+        let mut c = Command::new(exe);
         c.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -747,6 +754,10 @@ pub enum Status {
 /// What a run did, kept as `run.json` in its folder.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(skip)]
+    owner: Option<Arc<std::fs::File>>,
+    #[serde(skip)]
+    pub other_window: bool,
     #[serde(flatten)]
     extra: serde_json::Map<String, Value>,
     pub schema: String,
@@ -781,6 +792,14 @@ pub struct Record {
 }
 
 impl Record {
+    /// Only the person at the window can confirm an unaccounted-for run has ended.
+    pub fn settle(mut self, notes: &Path) -> Self {
+        recovery::settle(&mut self, notes);
+        self
+    }
+    pub fn same_attempt(&self, other: &Self) -> bool {
+        self.folder == other.folder && self.extra.get("attempt") == other.extra.get("attempt")
+    }
     pub fn unresolved(&self) -> bool {
         self.status == Status::Unknown
             && self.extra.contains_key("attempt")
@@ -970,7 +989,7 @@ fn failure_text(report: &Value, end: &str, code: Option<i32>) -> String {
             library it needs was not found. A oneMKL build needs the folder that holds \
             mkl_rt.3.dll: choose its folder under Engine files."
             .into(),
-        Some(c) => format!("the engine stopped with exit code {c} and no message"),
+        Some(_) => "The solver stopped without saying why.".into(),
         None => "the engine was stopped by the system".into(),
     }
 }
@@ -1105,9 +1124,12 @@ fn listen(
         part = !ended;
         bytes = next;
         if last {
-            let unsaved = file
-                .err()
-                .map(|e| format!("The engine's log could not be saved: {e}"));
+            let unsaved = file.err().map(|e| {
+                format!(
+                    "The engine's log could not be saved. {}",
+                    recovery::reason(e)
+                )
+            });
             let unheard = broken.map(|e| {
                 format!("The engine's log is not whole, because it could not be read on: {e}")
             });
@@ -1154,6 +1176,8 @@ const PARTIAL: &str = "results.partial";
 /// The record of a run that starts now.
 fn begun(req: &Request) -> Record {
     Record {
+        owner: None,
+        other_window: false,
         extra: Default::default(),
         schema: SCHEMA.into(),
         status: Status::Failed,
@@ -1200,6 +1224,7 @@ pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 's
     crash_tests::pause("complete", req);
     record.wall_seconds = Some(started.elapsed().as_secs_f64());
     recovery::finish(&mut record, &req.notes);
+    record.owner = None;
     record
 }
 
@@ -1233,11 +1258,15 @@ fn solve(
     #[cfg(all(test, windows))]
     crash_tests::pause("starting", req);
     let create = |name: &str| {
-        std::fs::File::create_new(folder.join(name))
-            .map_err(|e| format!("The solver's report could not be saved: {e}"))
+        std::fs::File::create_new(folder.join(name)).map_err(|e| {
+            format!(
+                "The solver's report could not be saved. {}",
+                recovery::reason(e)
+            )
+        })
     };
     let stderr = create("engine.stderr")?;
-    let reader = std::fs::File::open(folder.join("engine.stderr")).map_err(|e| e.to_string())?;
+    let reader = std::fs::File::open(folder.join("engine.stderr")).map_err(recovery::reason)?;
     let mut child = req
         .engine
         .command()
@@ -1321,7 +1350,7 @@ fn judge(record: &mut Record, cancelled: bool, end: &str, recovered: bool) -> Re
         (
             Status::Written,
             absent.then(|| {
-                "The program was closed when this run ended. The solver's exit code is unknown."
+                "The solver wrote the results while the program was closed. Its final status was not recorded."
                     .into()
             }),
         )
@@ -1405,6 +1434,9 @@ pub fn reopen(runs_dir: &Path, _notes: &Path) -> Vec<Record> {
             Status::Starting | Status::Running => {
                 #[cfg(windows)]
                 search.recover(&mut record, _notes, None);
+                if record.status != Status::Running {
+                    record.owner = None;
+                }
                 #[cfg(not(windows))]
                 recovery::unknown(&mut record);
             }
@@ -1458,9 +1490,15 @@ impl News {
     }
 }
 
+#[derive(Default)]
+struct Control {
+    stop: AtomicBool,
+    denied: AtomicBool,
+    closing: AtomicBool,
+}
 /// A run on its own thread.
 pub struct Running {
-    cancel: Arc<AtomicBool>,
+    cancel: Arc<Control>,
     thread: Option<JoinHandle<()>>,
     news: Arc<Mutex<News>>,
     /// `None` once it was asked and answered.
@@ -1475,7 +1513,7 @@ pub struct Running {
 impl Running {
     /// Starts a run; `wake` is called when there is something new to show.
     pub fn start(req: Request, wake: impl Fn() + Clone + Send + 'static) -> Self {
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(Control::default());
         let news = Arc::new(Mutex::new(News::default()));
         let (done_tx, done) = channel();
         let begun = begun(&req);
@@ -1487,7 +1525,7 @@ impl Running {
         let thread = std::thread::spawn(move || {
             let on_line = wake.clone();
             let work = || {
-                run(&req, &flag, move |e| {
+                run(&req, &flag.stop, move |e| {
                     told.lock().unwrap().add(e);
                     on_line();
                 })
@@ -1510,7 +1548,7 @@ impl Running {
     #[cfg(windows)]
     /// Watches a live solver found when the project was read, without starting another one.
     pub fn resume(mut record: Record, notes: PathBuf, wake: impl Fn() + Send + 'static) -> Self {
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(Control::default());
         let (tx, rx) = channel();
         let started = Instant::now();
         let started = started
@@ -1523,16 +1561,19 @@ impl Running {
             .unwrap_or_default();
         let threads = record
             .arguments
-            .get(5)
-            .and_then(|s| s.parse().ok())
+            .windows(2)
+            .find(|pair| pair[0] == "--threads")
+            .and_then(|pair| pair[1].parse().ok())
             .unwrap_or(1);
         let flag = cancel.clone();
-        let begun = record.clone();
+        let mut begun = record.clone();
+        begun.owner = None;
         let thread = std::thread::spawn(move || {
             crate::tell(
                 tx,
                 || {
                     recovery::Search::default().recover(&mut record, &notes, Some(&flag));
+                    record.owner = None;
                     record
                 },
                 wake,
@@ -1568,8 +1609,13 @@ impl Running {
                 } else {
                     Status::Failed
                 },
-                wall_seconds: Some(self.started.elapsed().as_secs_f64()),
-                message: Some("The run stopped unexpectedly. Try again.".into()),
+                wall_seconds: self
+                    .resumed()
+                    .is_none()
+                    .then(|| self.started.elapsed().as_secs_f64()),
+                message: Some(
+                    "The program lost track of this run. Reload the project to check on it.".into(),
+                ),
                 ..self.begun.clone()
             },
         };
@@ -1578,7 +1624,14 @@ impl Running {
     }
 
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel.stop.store(true, Ordering::Relaxed);
+    }
+    pub fn stop_denied(&self) -> bool {
+        self.cancel.denied.load(Ordering::Relaxed)
+    }
+    pub fn close(&self) {
+        self.cancel.closing.store(true, Ordering::Relaxed);
+        self.cancel();
     }
 
     /// Whether nothing of it goes on any more.
@@ -1590,7 +1643,7 @@ impl Running {
 /// Closing the window must not leave a solver running unseen.
 impl Drop for Running {
     fn drop(&mut self) {
-        self.cancel();
+        self.close();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -1788,6 +1841,8 @@ mod tests {
     #[test]
     fn a_run_shows_the_solver_that_ran() {
         let record = |ran: &str| Record {
+            owner: None,
+            other_window: false,
             extra: Default::default(),
             schema: String::new(),
             status: Status::Written,

@@ -236,7 +236,13 @@ fn main() {
             if mode == "hold" {
                 std::fs::write(out, "half").unwrap();
                 for _ in 0..600 {
-                    if std::path::Path::new(out).with_file_name("go").exists() {
+                    if let Ok(action) =
+                        std::fs::read_to_string(std::path::Path::new(out).with_file_name("go"))
+                    {
+                        if action == "fail" {
+                            eprintln!("no boundary at A\nstopped");
+                            std::process::exit(101);
+                        }
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
