@@ -1,10 +1,12 @@
 //! Plans that no solver runs, before they are prepared, and runs that follow HEC-RAS exactly.
 
+use super::runs_tests::leading;
 use super::tests::*;
 use super::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use ras_gui_core::commands::{Command, StartRun};
+use ras_gui_core::native::{Release, Tools};
 use ras_gui_core::turns;
 
 /// Adds a line to the text of a plan, which tells the stand-in engine what to find in it.
@@ -79,6 +81,33 @@ fn a_plan_no_solver_runs_says_so_before_it_is_prepared() {
     assert_eq!(state.value["checking"], false);
     let refusal = ask(&mut h, StartRun::default()).unwrap_err();
     assert!(refusal.contains("Dam: radial gate"), "{refusal}");
+    assert!(refusal.ends_with("HEC-RAS can run it."), "{refusal}");
+    assert_eq!(state.value["hec_ras_ready"], true);
+    assert_eq!(leading(&mut h), ["Use HEC-RAS"]);
+    // Where Python did not answer, the agent is told what the window says.
+    let missing = Job::Ready(Tools {
+        releases: vec![Release {
+            name: "6.6".into(),
+            exe: PathBuf::new(),
+        }],
+        python_too_slow: true,
+        ..Tools::default()
+    });
+    let found = h.state_mut().make.tools.replace(missing);
+    let refusal = ask(&mut h, StartRun::default()).unwrap_err();
+    let why = "HEC-RAS is here, but Python, which is needed for this, did not answer in time";
+    let said = format!("Only HEC-RAS can run it. {why}");
+    assert!(refusal.contains(&said), "{refusal}");
+    let state = h.state_mut().perform(Command::ProjectState, &ctx).unwrap();
+    assert_eq!(state.value["hec_ras_ready"], false);
+    let because = state.value["hec_ras_not_ready_because"].as_str().unwrap();
+    assert!(because.starts_with(why), "{because}");
+    assert!(leading(&mut h).is_empty());
+    let again = h.query_all_by_label("Look for HEC-RAS again").count();
+    assert_eq!(again, 1, "it is offered twice, or not at all");
+    picture(&mut h, "early without HEC-RAS");
+    h.state_mut().make.tools = found;
+    h.run_steps(3);
 
     // HEC-RAS is offered, and then runs the plan.
     press(&mut h, "Use HEC-RAS");
@@ -127,6 +156,7 @@ fn a_plan_another_version_may_run_is_offered_that_version() {
         refusal.contains("could run it as HEC-RAS 6.6") && refusal.contains("running it as 7.0.2"),
         "{refusal}"
     );
+    assert_eq!(leading(&mut h), ["Run as 7.0.2"]);
     press(&mut h, "Run as 7.0.2");
     looked(&mut h);
     assert_eq!(h.state().version, Some(Version::V70));

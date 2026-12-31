@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -59,6 +59,9 @@ pub struct Tools {
     pub python: Option<PathBuf>,
     /// Whether none was found and one of them did not answer in time, as on a busy computer.
     pub python_too_slow: bool,
+    /// One that is there and ended without an answer, when none can be used and none that works
+    /// only lacks RAS Commander.
+    pub python_broken: Option<PathBuf>,
     /// Why the chosen Python is not the one used, in one sentence.
     pub chosen_python_problem: Option<String>,
     /// The Rust pre-compute program beside this one.
@@ -112,11 +115,22 @@ impl Tools {
         chosen: Option<(PathBuf, PythonCheck)>,
         candidates: impl Iterator<Item = (PathBuf, PythonCheck)>,
     ) -> Self {
-        let mut slow = matches!(chosen, Some((_, PythonCheck::TooSlow)));
-        let candidates = candidates.inspect(|(_, a)| slow |= *a == PythonCheck::TooSlow);
-        let (python, chosen_python_problem) = resolve_from(chosen, candidates);
+        let (mut slow, mut lacks, mut broken) = (false, false, None);
+        let mut look = |(path, answer): &(PathBuf, PythonCheck)| match answer {
+            PythonCheck::TooSlow => slow = true,
+            PythonCheck::NoRas => lacks = true,
+            PythonCheck::NoAnswer if broken.is_none() && is_a_place(path) => {
+                broken = Some(path.clone());
+            }
+            _ => {}
+        };
+        if let Some(chosen) = &chosen {
+            look(chosen);
+        }
+        let (python, chosen_python_problem) = resolve_from(chosen, candidates.inspect(look));
         Self {
             python_too_slow: slow && python.is_none(),
+            python_broken: broken.filter(|_| python.is_none() && !lacks),
             python,
             chosen_python_problem,
             ..Self::default()
@@ -132,8 +146,8 @@ impl Tools {
         Ok(HecRas {
             release: release.ok_or("HEC-RAS is not installed on this computer")?,
             python: self.python.clone().ok_or_else(|| {
-                if self.python_too_slow {
-                    return format!("HEC-RAS is here, but {TOO_SLOW}");
+                if let Some(why) = self.python_unusable() {
+                    return format!("HEC-RAS is here, but {why}");
                 }
                 format!(
                     "HEC-RAS is here, but the Python with RAS Commander that runs it is not. Install \
@@ -142,6 +156,19 @@ impl Tools {
                 )
             })?,
         })
+    }
+
+    /// What is wrong with a Python that is there, when nothing has to be installed.
+    pub fn python_unusable(&self) -> Option<String> {
+        if self.python_too_slow {
+            return Some(TOO_SLOW.into());
+        }
+        let broken = self.python_broken.as_ref()?;
+        Some(format!(
+            "Python at {} ended without an answer when it was asked for RAS Commander. Repair it, or \
+             choose another one in Engine files",
+            broken.display()
+        ))
     }
 
     /// What is missing for a task, in words.
@@ -218,7 +245,7 @@ enum PythonCheck {
 }
 
 /// Said where a Python is needed and one of them did not answer in time.
-pub const TOO_SLOW: &str = "Python, which is needed for this, did not answer in time. The computer \
+const TOO_SLOW: &str = "Python, which is needed for this, did not answer in time. The computer \
                             may be busy with other work. Look again in a moment";
 
 /// RAS Commander needs psutil to run HEC-RAS, and newer versions bring it only with this part.
@@ -236,6 +263,13 @@ fn is_python_program(p: &Path) -> bool {
         .to_lowercase();
     let stem = name.strip_suffix(".exe").unwrap_or(&name);
     stem.starts_with("python")
+}
+
+/// Whether a Python must be there. A bare name can be anything, and what Windows puts in this folder
+/// for a Python that isn't installed only leads to its shop.
+fn is_a_place(p: &Path) -> bool {
+    let shop = |part: &std::ffi::OsStr| part.eq_ignore_ascii_case("WindowsApps");
+    p.has_root() && !p.iter().any(shop)
 }
 
 fn check_python_within(p: &Path, limit: Duration) -> PythonCheck {
@@ -267,36 +301,39 @@ fn check_python_within(p: &Path, limit: Duration) -> PythonCheck {
 
 /// Waits for the printed word, and no longer than `limit`: a program that hangs is stopped.
 fn wait_and_judge(child: &mut Child, limit: Duration) -> PythonCheck {
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if start.elapsed() < limit => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            unknown => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return match unknown {
-                    Ok(_) => PythonCheck::TooSlow,
-                    Err(_) => PythonCheck::NoAnswer,
-                };
-            }
-        }
+    let (send, said) = channel();
+    if let Some(out) = child.stdout.take() {
+        // It is read while the program runs. One that prints much would wait for that for ever.
+        std::thread::spawn(move || send.send(judge(out)));
     }
-    let mut out = Vec::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        let _ = stdout.by_ref().take(4096).read_to_end(&mut out);
-    }
-    let text = String::from_utf8_lossy(&out);
+    let answer = said.recv_timeout(limit);
+    let _ = child.kill();
+    let _ = child.wait();
+    answer.unwrap_or_else(|e| match e {
+        RecvTimeoutError::Timeout => PythonCheck::TooSlow,
+        RecvTimeoutError::Disconnected => PythonCheck::NoAnswer,
+    })
+}
+
+fn judge(out: impl Read) -> PythonCheck {
     let mut verdict = PythonCheck::NoAnswer;
-    for line in text.lines().map(str::trim) {
-        if line == PYTHON_HAS {
+    let mut line = Vec::new();
+    let bytes = BufReader::new(out).bytes().map_while(Result::ok);
+    for byte in bytes.chain([b'\n']) {
+        if byte != b'\n' {
+            // No more of a long line is kept than shows that it is neither word.
+            if line.len() < 64 {
+                line.push(byte);
+            }
+            continue;
+        }
+        if line.trim_ascii() == PYTHON_HAS.as_bytes() {
             return PythonCheck::Has;
         }
-        if line == PYTHON_LACKS {
+        if line.trim_ascii() == PYTHON_LACKS.as_bytes() {
             verdict = PythonCheck::NoRas;
         }
+        line.clear();
     }
     verdict
 }
@@ -1081,7 +1118,7 @@ mod tests {
 
     #[test]
     fn a_python_that_was_too_slow_is_not_called_missing() {
-        use PythonCheck::{Has, NoRas, TooSlow};
+        use PythonCheck::{Has, NoAnswer, NoRas, TooSlow};
         let answers = |chosen: Option<PythonCheck>, others: &[PythonCheck]| {
             let named = |a| (PathBuf::from(format!("{a:?}")), a);
             let mut tools = Tools::with_python(chosen.map(named), others.iter().map(|a| named(*a)));
@@ -1101,6 +1138,29 @@ mod tests {
         }
         let why = answers(None, &[NoRas]).hec_ras("6.6").unwrap_err();
         assert!(why.contains("pip install"), "{why}");
+        // One that ends without an answer is there, and installing it again is no advice.
+        let place = std::env::temp_dir().join("Python314").join("python.exe");
+        let shop = std::env::temp_dir().join("windowsapps").join("python.exe");
+        let why = |checks: &[(&Path, PythonCheck)]| {
+            let checks = checks.iter().map(|(p, a)| (p.to_path_buf(), *a));
+            let mut tools = Tools::with_python(None, checks);
+            tools.releases = answers(None, &[]).releases;
+            tools.hec_ras("6.6").unwrap_err()
+        };
+        let broken = why(&[(Path::new("python"), NoAnswer), (&place, NoAnswer)]);
+        let named = format!("Python at {} ended without an answer", place.display());
+        assert!(broken.contains(&named), "{broken}");
+        assert!(!broken.contains("pip install"), "{broken}");
+        assert!(why(&[(&place, NoAnswer), (&shop, TooSlow)]).contains("in time"));
+        // Neither a name nor what Windows offers shows that there is one, and one that only lacks
+        // RAS Commander is the easier way.
+        for checks in [
+            [(Path::new("python"), NoAnswer), (&*shop, NoAnswer)],
+            [(&*place, NoAnswer), (Path::new("python3"), NoRas)],
+        ] {
+            let why = why(&checks);
+            assert!(why.contains("pip install"), "{why}");
+        }
         let found = answers(None, &[TooSlow, Has]);
         assert!(!found.python_too_slow && found.hec_ras("6.6").is_ok());
         let chosen = answers(Some(TooSlow), &[Has]).chosen_python_problem;
@@ -1191,6 +1251,42 @@ mod tests {
         }
         assert_eq!(
             check_python_within(&fake, Duration::from_secs(10)),
+            PythonCheck::NoAnswer
+        );
+    }
+
+    #[test]
+    fn a_python_that_prints_much_before_the_word_is_understood() {
+        let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-talks").unwrap();
+        let text = dir.0.join("said.txt");
+        let say = |last: &str| {
+            let much = "a word to begin with ".repeat(50_000);
+            std::fs::write(
+                &text,
+                format!("{much}\r\n{}{last}\r\n", "one\r\n".repeat(9_000)),
+            )
+            .unwrap();
+            let mut child = if cfg!(windows) {
+                quiet(Path::new("cmd"))
+                    .args(["/d", "/c", "type", "said.txt"])
+                    .current_dir(&dir.0)
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            } else {
+                quiet(Path::new("cat"))
+                    .arg(&text)
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            };
+            wait_and_judge(&mut child, Duration::from_secs(20))
+        };
+        assert_eq!(say(PYTHON_HAS), PythonCheck::Has);
+        assert_eq!(say(PYTHON_LACKS), PythonCheck::NoRas);
+        assert_eq!(say("nothing of it"), PythonCheck::NoAnswer);
+        assert_eq!(
+            say(&format!("{PYTHON_HAS}{}", "x".repeat(99))),
             PythonCheck::NoAnswer
         );
     }

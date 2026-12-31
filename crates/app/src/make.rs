@@ -1,6 +1,7 @@
 //! Has the files a plan lacks made, or a plan computed in HEC-RAS.
 
-use super::{App, Input, Job, bad, primary, warn};
+use super::plans::Lead;
+use super::{App, Input, Job, bad, button, warn};
 use eframe::egui::{self, Ui};
 use ras_gui_core::native::{Order, Said, Task, Tools, Work};
 use ras_gui_core::project::{PlanRow, Project};
@@ -401,10 +402,12 @@ impl App {
                 egui::Button::new("Prepare it anyway")
             } else if !missing.is_empty() {
                 egui::Button::new("Try it anyway")
-            } else if lacks_files(p) {
-                primary("Create them")
             } else {
-                primary("Prepare again")
+                let what = match lacks_files(p) {
+                    true => "Create them",
+                    false => "Prepare again",
+                };
+                button(what, self.lead(p) == Lead::Prepare)
             };
             let button = ui.add_enabled(not_now.is_none() && problem.is_none(), button);
             let button = match problem.as_ref().or(not_now.as_ref()) {
@@ -436,7 +439,8 @@ impl App {
         if let Some(why) = &problem {
             ui.small(format!("{why}."));
         }
-        if hec_ras.is_none() {
+        // What stands above it has offered that already.
+        if hec_ras.is_none() && !(useless && self.early_other(p).is_none()) {
             let button = ui.button("Look for HEC-RAS again");
             if button
                 .on_hover_text("After you installed HEC-RAS or Python")

@@ -1,7 +1,7 @@
 //! The choices and report belong to the project as it was when the button was pressed.
 use super::*;
 use ras_gui_core::copy::{Answer, Finished, Inventory, Request, Work};
-use ras_gui_core::native::{TOO_SLOW, Tools};
+use ras_gui_core::native::Tools;
 
 pub(super) struct Dialog {
     project: PathBuf,
@@ -298,10 +298,9 @@ impl App {
 impl Dialog {
     fn begin(&mut self, tools: &Tools, copying: bool) {
         let Some(python) = tools.python.clone() else {
-            self.error = Some(match tools.python_too_slow {
-                true => format!("{TOO_SLOW}."),
-                false => "Choose a Python with RAS Commander in Engine files.".into(),
-            });
+            let why = tools.python_unusable();
+            let why = why.unwrap_or("Choose a Python with RAS Commander in Engine files".into());
+            self.error = Some(format!("{why}."));
             return;
         };
         self.changed = false;
