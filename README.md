@@ -108,13 +108,14 @@ with the engine's message.
 
 ## Agents
 
-**Agent access** lets an MCP client, such as Claude Code, work in the open window. It is off each time
-the program starts. It has six tools: `project_state`, `select_plan`, `start_run`, `run_status`,
+**Agent access** lets an MCP client, such as Claude Code, work in the open window. It has six tools: `project_state`, `select_plan`, `start_run`, `run_status`,
 `view_map` and `snapshot`.
 
-On Windows, add a local MCP server with the full path to `ras-commander-desktop.exe` as the command
-and `["mcp"]` as its arguments. The first tool call finds or opens a window. Turn on **Agent access**
-in just the window you want. After a restart, turn it on again. If a call loses its connection,
+On Windows, choose **Agent access** and **Copy MCP entry**. Add that entry to your agent program
+as a local MCP server. The command is the full path to `ras-commander-desktop.exe` and the arguments
+are `["mcp"]`. The first tool call finds or opens a window. Allow access in just the window you want.
+Agent access stays on until you turn it off. While this is on, any agent program you use on this
+computer can use this window. Each run still needs your click. If a call loses its connection,
 check what happened before asking again. The helper never repeats it.
 
 - Every run an agent asks for waits for **Allow this run** in the window.
@@ -126,7 +127,7 @@ check what happened before asking again. The helper never repeats it.
 
 **If you used it as RAS Commander Fast GUI:** the program is now `ras-commander-desktop.exe`, so change
 shortcuts and scripts that start it. In Claude Code, remove the old connection with
-`claude mcp remove ras-commander-fast-gui` and add the new one with **Copy Claude Code command**. An agent
+`claude mcp remove ras-commander-fast-gui` and use **Copy MCP entry** for the new one on Windows. An agent
 that has a copy of the skill needs the one from `skills/ras-commander-desktop`. The tools are the same.
 
 HEC-RAS files are never changed. Each run gets a new folder,

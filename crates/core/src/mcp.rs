@@ -160,7 +160,9 @@ fn dispatch(body: &[u8], window: &dyn Fn(Message), timeout: Duration) -> Option<
         });
         answered.recv_timeout(timeout).unwrap_or_else(|e| {
             Err(match e {
-                RecvTimeoutError::Timeout => "the window did not answer in time".into(),
+                RecvTimeoutError::Timeout => {
+                    "The window did not answer in time. It may still be done.".into()
+                }
                 RecvTimeoutError::Disconnected => {
                     "the window gave this up without an answer".into()
                 }
@@ -236,7 +238,7 @@ impl Server {
         let send = window.clone();
         let serve = move || {
             let busy = Arc::new(AtomicUsize::new(0));
-            while !flag.load(Ordering::Relaxed) {
+            while !flag.load(Ordering::Acquire) {
                 let request = match http.recv_timeout(Duration::from_millis(100)) {
                     Ok(Some(request)) => request,
                     Ok(None) => continue,
@@ -283,7 +285,7 @@ impl Server {
 
     /// Tells it to stop, without waiting for that.
     pub fn stop(&self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Release);
     }
 
     /// Whether it has ended.

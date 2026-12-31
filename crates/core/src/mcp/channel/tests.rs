@@ -11,7 +11,11 @@ use std::{
 };
 
 fn command(role: &str, dir: &std::path::Path) -> Command {
-    let mut c = Command::new(env::current_exe().unwrap());
+    let mut c = Command::new(if role == "copy" || role == "client" {
+        dir.join("copy.exe")
+    } else {
+        env::current_exe().unwrap()
+    });
     c.args(["--exact", "mcp::channel::tests::child", "--nocapture"])
         .env("CHANNEL_ROLE", role)
         .env("CHANNEL_DIR", dir);
@@ -26,7 +30,7 @@ fn child() {
     let dir = PathBuf::from(env::var_os("CHANNEL_DIR").unwrap());
     let key = dir.file_name().unwrap().to_str().unwrap().to_owned();
     if role == "helper" {
-        stdio_for(&key, move || {
+        stdio_for(&key, move |_| {
             // Count launch attempts even if one window appears before the other.
             fs::OpenOptions::new()
                 .create(true)
@@ -37,8 +41,23 @@ fn child() {
                 .unwrap();
             thread::sleep(Duration::from_millis(200));
             command("auto", &dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            Ok(())
         });
         std::process::exit(0)
+    }
+    if role == "client" {
+        let scope = Scope::new(&key).unwrap();
+        let mut pipe =
+            Pipe::connect_by_path(scope.path(env::var("CHANNEL_CLAIM").unwrap())).unwrap();
+        assert!(!matches!(pipe.read(&mut [0]), Ok(1)));
+        return;
+    }
+    if role == "auto" && dir.join("slow").exists() {
+        thread::sleep(Duration::from_secs(3));
     }
     if let Some(pid) = env::var_os("CHANNEL_CLAIM") {
         let scope = Scope::new(&key).unwrap();
@@ -47,16 +66,23 @@ fn child() {
         until(|| !dir.exists());
         return;
     }
-    let channel = Channel::listen(&key).unwrap();
+    let Some(channel) = Channel::listen(&key, role == "auto").unwrap() else {
+        return;
+    };
+    if role == "loading" {
+        until(|| dir.join("loaded").exists());
+    }
     let server = Server::start(|| {}).unwrap();
     if role != "off" && role != "auto" {
         channel.allow(&server);
     }
+    let wake = dir.join("knock");
+    channel.ready(move || fs::write(&wake, []).unwrap());
     let name = role.to_str().unwrap();
     let record = dir.join(format!("{}-{name}", std::process::id()));
     fs::write(&record, []).unwrap();
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(25) && dir.exists() {
+    while start.elapsed() < Duration::from_secs(25) && dir.exists() && !dir.join("close").exists() {
         for msg in server.messages() {
             if let Message::Call {
                 reply, name: tool, ..
@@ -75,6 +101,7 @@ fn child() {
                     {
                         if dir.join("off").exists() {
                             server.stop();
+                            channel.deny();
                             fs::write(dir.join("stopped"), []).unwrap();
                         }
                         thread::sleep(Duration::from_millis(5))
@@ -139,6 +166,9 @@ impl Trial {
         fs::create_dir(&path).unwrap();
         Self(path)
     }
+    fn scope(&self) -> Scope {
+        Scope::new(self.0.file_name().unwrap().to_str().unwrap()).unwrap()
+    }
     fn helper(&self) -> Client {
         let mut c = command("helper", &self.0)
             .stdin(Stdio::piped())
@@ -190,6 +220,7 @@ fn only_the_allowed_window_and_never_a_guess() {
         "The person hasn't allowed agents yet"
     );
     assert!(!denied.to_string().contains("project"));
+    assert!(t.0.join("knock").is_file());
     let (mut a, _) = t.window("first");
     assert!(h.call().to_string().contains("first"));
     let (mut b, path) = t.window("second");
@@ -258,7 +289,7 @@ fn another_listener_cannot_share_the_name() {
     let scope = Scope::new(key).unwrap();
     let refused = scope.connect(process::id(), Instant::now() + QUICK);
     assert!(matches!(refused,Err(e) if e.kind()==io::ErrorKind::PermissionDenied));
-    assert!(Channel::listen(key).is_err());
+    assert!(Channel::listen(key, false).is_err());
     other.kill().unwrap();
     other.wait().unwrap();
 }
@@ -274,7 +305,10 @@ fn turning_off_withholds_a_pending_answer() {
     fs::write(t.0.join("resume"), []).unwrap();
     let reply = h.read();
     assert_eq!(reply["result"]["isError"], true);
-    assert!(!reply.to_string().contains("first"));
+    assert_eq!(
+        reply["result"]["content"][0]["text"],
+        "Agent access was switched off during this call."
+    );
     h.close();
     a.kill().unwrap();
     a.wait().unwrap();
@@ -284,14 +318,12 @@ fn turning_off_withholds_a_pending_answer() {
 fn verify_both_ends_even_if_the_pipe_name_matches() {
     let mut scope = Scope::new("test").unwrap();
     let pid = process::id();
-    let session = scope.login.session;
-    scope.verify(pid, session).unwrap();
-    assert!(scope.verify(pid, session.wrapping_add(1)).is_err());
+    scope.verify(pid).unwrap();
     scope.image.push('x');
-    assert!(scope.verify(pid, session).is_err());
+    assert!(scope.verify(pid).is_err());
     scope.image.pop();
-    scope.login.user.push('x');
-    assert!(scope.verify(pid, session).is_err());
+    scope.login.push('x');
+    assert!(scope.verify(pid).is_err());
 }
 #[test]
 fn all_six_tools_and_an_image_larger_than_the_pipe_buffer() {
@@ -317,4 +349,182 @@ fn all_six_tools_and_an_image_larger_than_the_pipe_buffer() {
     h.close();
     a.kill().unwrap();
     a.wait().unwrap();
+}
+
+#[test]
+fn other_program_at_either_end() {
+    let t = Trial::new();
+    fs::copy(env::current_exe().unwrap(), t.0.join("copy.exe")).unwrap();
+    let (mut copy, _) = t.window("copy");
+    let scope = t.scope();
+    assert!(scope.connect(copy.id(), Instant::now() + QUICK).is_err());
+    let mut h = t.helper();
+    let only = h.call();
+    let (mut ours, _) = t.window("ours");
+    let both = h.call();
+    let client = command("client", &t.0)
+        .env("CHANNEL_CLAIM", ours.id().to_string())
+        .status()
+        .unwrap();
+    for c in [&mut copy, &mut ours] {
+        c.kill().unwrap();
+        c.wait().unwrap();
+    }
+    assert!(client.success());
+    assert!(only.to_string().contains("another copy"), "{only}");
+    assert!(!t.0.join("starts").exists());
+    assert!(both.to_string().contains("ours"), "{both}");
+}
+
+#[test]
+fn slow_start_and_a_deliberate_close() {
+    let t = Trial::new();
+    fs::write(t.0.join("slow"), []).unwrap();
+    let (mut a, mut b) = (t.helper(), t.helper());
+    a.send(STATE);
+    until(|| t.0.join("starts").exists());
+    b.send(STATE);
+    let first = a.read();
+    let second = b.read();
+    let third = b.call();
+    assert_eq!(fs::read(t.0.join("starts")).unwrap(), b"x");
+    for answer in [first, second] {
+        assert!(
+            answer.to_string().contains("starting")
+                && answer.to_string().contains("Nothing was sent"),
+            "{answer}"
+        );
+    }
+    assert!(!third.to_string().contains("lost"));
+    until(|| a.call().to_string().contains(OFF));
+    fs::write(t.0.join("close"), []).unwrap();
+    until(|| t.scope().windows().unwrap().0.is_empty());
+    assert!(a.call().to_string().contains("closed"));
+    assert_eq!(fs::read(t.0.join("starts")).unwrap(), b"x");
+}
+
+#[test]
+fn wait_until_the_choice_is_known() {
+    let t = Trial::new();
+    let mut h = t.helper();
+    let mut window = command("loading", &t.0).spawn().unwrap();
+    let scope = t.scope();
+    until(|| !scope.windows().unwrap().0.is_empty());
+    let reply = h.call();
+    fs::write(t.0.join("loaded"), []).unwrap();
+    assert!(reply.to_string().contains("starting"), "{reply}");
+    assert!(h.call().to_string().contains("loading"));
+    window.kill().unwrap();
+    window.wait().unwrap();
+}
+
+#[test]
+fn unknown_tool_never_opens_a_window() {
+    let t = Trial::new();
+    let mut h = t.helper();
+    h.send(&STATE.replace("project_state", "unknown"));
+    assert_eq!(h.read()["error"]["code"], -32602);
+    assert!(!t.0.join("starts").exists());
+}
+
+#[test]
+fn eof_completes_the_last_line() {
+    let t = Trial::new();
+    let (mut w, _) = t.window("first");
+    let mut h = t.helper();
+    h.0.stdin
+        .take()
+        .unwrap()
+        .write_all(STATE.as_bytes())
+        .unwrap();
+    let last = h.read();
+    w.kill().unwrap();
+    w.wait().unwrap();
+    assert!(last.to_string().contains("first"), "{last}");
+    h.close();
+}
+
+#[test]
+fn a_late_automatic_start_steps_aside() {
+    let t = Trial::new();
+    let scope = t.scope();
+    let _gate = scope.bind(scope.path("starting")).unwrap();
+    let (mut window, _) = t.window("first");
+    assert!(
+        Channel::listen(t.0.file_name().unwrap().to_str().unwrap(), true)
+            .unwrap()
+            .is_none()
+    );
+    window.kill().unwrap();
+    window.wait().unwrap();
+}
+
+#[test]
+fn busy_at_each_end_before_sending() {
+    let t = Trial::new();
+    let (mut w, _) = t.window("first");
+    let (mut a, mut b) = (t.helper(), t.helper());
+    let scope = t.scope();
+    let mut held = Vec::new();
+    for _ in 0..MAX_AT_ONCE {
+        let pipe = scope.connect(w.id(), Instant::now() + QUICK).unwrap();
+        let mut status = [0];
+        read(&pipe, &mut status, Instant::now() + QUICK).unwrap();
+        assert_eq!(status, [1]);
+        held.push(pipe);
+    }
+    assert!(b.call().to_string().contains("window is busy"));
+    drop(held);
+    until(|| b.call().to_string().contains("first"));
+    for _ in 0..=MAX_AT_ONCE {
+        a.send(ASK);
+    }
+    assert!(a.read().to_string().contains("helper is busy"));
+    w.kill().unwrap();
+    w.wait().unwrap();
+}
+
+#[test]
+fn limits_and_switch_off_before_sending() {
+    let t = Trial::new();
+    let scope = t.scope();
+    let (mut w, file) = t.window("first");
+    let pipe = scope.connect(w.id(), Instant::now() + QUICK).unwrap();
+    assert_eq!(
+        read(&pipe, &mut [0], Instant::now()).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+    read(&pipe, &mut [0], Instant::now() + QUICK).unwrap();
+    let mut h = t.helper();
+    h.send(ASK);
+    until(|| fs::read(&file).unwrap() == b"x");
+    fs::write(t.0.join("off"), []).unwrap();
+    until(|| t.0.join("stopped").exists());
+    fs::write(t.0.join("resume"), []).unwrap();
+    send(&pipe, STATE.as_bytes(), Instant::now() + QUICK).unwrap();
+    let reply = receive(&pipe, MAX_REPLY, Instant::now() + QUICK).unwrap();
+    assert!(String::from_utf8(reply).unwrap().contains("switched off"));
+    assert_eq!(fs::read(file).unwrap(), b"x");
+    w.kill().unwrap();
+    w.wait().unwrap();
+}
+
+#[test]
+fn refuse_oversized_frames_before_reading_or_writing_the_body() {
+    let t = Trial::new();
+    let scope = t.scope();
+    let listener = scope.bind(scope.path(process::id())).unwrap();
+    let mut client = scope
+        .connect(process::id(), Instant::now() + QUICK)
+        .unwrap();
+    let pipe = listener.accept().unwrap();
+    pipe.set_nonblocking(true).unwrap();
+    client
+        .write_all(&(MAX_BODY as u32 + 1).to_le_bytes())
+        .unwrap();
+    let incoming = receive(&pipe, MAX_BODY as usize, Instant::now() + QUICK);
+    let outgoing = send(&pipe, &vec![0; MAX_REPLY + 1], Instant::now());
+    for error in [incoming.unwrap_err(), outgoing.unwrap_err()] {
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
 }

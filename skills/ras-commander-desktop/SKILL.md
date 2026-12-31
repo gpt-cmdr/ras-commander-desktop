@@ -5,9 +5,11 @@ description: Drive an open RAS Commander Desktop window through its MCP tools - 
 
 # Working in an open RAS Commander Desktop window
 
-On Windows, add a local MCP server with the full path to `ras-commander-desktop.exe` as the command
-and `["mcp"]` as its arguments. The first tool call finds or opens a window. Turn on **Agent access**
-in just the window you want. After a restart, turn it on again. If a call loses its connection,
+On Windows, choose **Agent access** and **Copy MCP entry**. Add that entry to your agent program
+as a local MCP server. The command is the full path to `ras-commander-desktop.exe` and the arguments
+are `["mcp"]`. The first tool call finds or opens a window. Allow access in just the window you want.
+Agent access stays on until you turn it off. While this is on, any agent program you use on this
+computer can use this window. Each run still needs your click. If a call loses its connection,
 check what happened before asking again. The helper never repeats it.
 
 The person may be away. The computer must be awake and the person signed in. Keep the window open. It can be minimised. The tools act on the project they have open; there is no tool to open

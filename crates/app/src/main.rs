@@ -26,7 +26,11 @@ fn main() -> eframe::Result {
     }
     // Be discoverable before the graphics driver starts.
     #[cfg(windows)]
-    let channel = ras_gui_core::mcp::channel::Channel::open();
+    let channel = match ras_gui_core::mcp::channel::Channel::open(project.is_none()) {
+        Ok(None) => return Ok(()),
+        Ok(Some(channel)) => Ok(channel),
+        Err(e) => Err(e),
+    };
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("RAS Commander Desktop")
@@ -48,8 +52,6 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let mut app = App::new(ras_commander_desktop::settings::load());
-            #[cfg(windows)]
-            app.agent_channel(channel);
             if let Some(p) = project {
                 // Dropped on the program's icon, a folder arrives here too.
                 if p.is_dir() {
@@ -58,6 +60,8 @@ fn main() -> eframe::Result {
                     app.open_project(&p, &cc.egui_ctx);
                 }
             }
+            #[cfg(windows)]
+            app.agent_channel(channel, &cc.egui_ctx);
             Ok(Box::new(Window(app)))
         }),
     );
