@@ -497,7 +497,7 @@ impl App {
 
     /// The plans, each with a box to run it, grouped by geometry.
     pub(super) fn plan_list(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let Some(project) = self.project.take() else {
+        let Some(project) = self.project.clone() else {
             return;
         };
         ui.add_space(4.0);
@@ -505,10 +505,8 @@ impl App {
         for note in &project.notes {
             ui.colored_label(warn(ui), note);
         }
-        // `state` and the rest read the project from here.
-        let plans = project.plans.clone();
-        self.project = Some(project);
-        self.run_bar(ui, ctx, &plans);
+        let plans = &project.plans;
+        self.run_bar(ui, ctx, plans);
         ui.add_space(4.0);
 
         let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
@@ -542,7 +540,7 @@ impl App {
                         id,
                         true,
                     )
-                    .show_header(ui, |ui| self.group_header(ui, name, geometry, &plans, rows))
+                    .show_header(ui, |ui| self.group_header(ui, name, geometry, plans, rows))
                     .body_unindented(|ui| {
                         for &i in rows {
                             visible.push(self.plan_row(ui, i, &plans[i], &mut chosen));

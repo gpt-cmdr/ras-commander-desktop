@@ -34,7 +34,7 @@ pub(super) fn looked(h: &mut Harness<'static, App>) {
     });
 }
 
-/// A plan that is not prepared has its offers beside it and on the empty map.
+/// Fails unless these words are in the window.
 fn shows(h: &Harness<'static, App>, text: &str) {
     let found = h.query_all_by_label_contains(text).count();
     assert!(found > 0, "{text:?} is not shown");

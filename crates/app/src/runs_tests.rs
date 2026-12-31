@@ -197,7 +197,7 @@ fn the_map_and_the_results_say_whose_they_are() {
     choose(&mut h, 3);
     h.run_steps(3);
     assert_eq!(h.state().error(), None);
-    h.get_by_label("This plan has no HDF to draw yet.");
+    h.get_by_label("There is no map for this plan yet.");
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }
 

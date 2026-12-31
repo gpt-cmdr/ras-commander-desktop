@@ -1,7 +1,7 @@
 //! What the engine says about plans: which solvers can run them, and what stops them.
 
 use super::*;
-use ras_gui_core::engine::Feature;
+use ras_gui_core::engine::{Feature, Omission};
 use ras_gui_core::native::Task;
 use ras_gui_core::project::Companions;
 use ras_gui_core::refusals;
@@ -517,9 +517,7 @@ impl App {
                     let text = format!("{what} Results with this: {}.", f.detail);
                     ui.colored_label(warn(ui), text).on_hover_text(&f.key);
                 }
-                for o in &a.omitted {
-                    ui.colored_label(warn(ui), format!("Will be left out: {o}"));
-                }
+                left_out(ui, "Will be left out", &a.omitted);
                 ui.collapsing(format!("All {} features checked", a.features.len()), |ui| {
                     egui::Grid::new("features")
                         .num_columns(3)
@@ -596,6 +594,18 @@ pub(super) fn refusal_list(ui: &mut Ui, a: &Assessment) {
     }
     let said: Vec<&Feature> = a.blocking.iter().chain(&a.cleared_too).collect();
     details(ui, &said);
+}
+
+/// Outputs a plan does without. One that every plan does without is no warning.
+pub(super) fn left_out(ui: &mut Ui, how: &str, omitted: &[Omission]) {
+    for o in omitted {
+        let text = format!("{how}: {}", o.what);
+        if o.usual {
+            ui.small(text);
+        } else {
+            ui.colored_label(warn(ui), text);
+        }
+    }
 }
 
 /// What the engine said, in its own words.

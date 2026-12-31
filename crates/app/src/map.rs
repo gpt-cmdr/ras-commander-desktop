@@ -804,6 +804,12 @@ impl Map {
         at.unwrap_or_else(|| panic!("no {name}"))
     }
 
+    /// Where the map was last drawn, and in which frame.
+    #[cfg(test)]
+    pub(crate) fn drawn_at(&self) -> Option<(egui::Rect, u64)> {
+        self.gis.map.view_rect
+    }
+
     #[cfg(test)]
     pub(crate) fn scale_bar_in_feet(&self) -> bool {
         self.gis.ui.measurement_imperial

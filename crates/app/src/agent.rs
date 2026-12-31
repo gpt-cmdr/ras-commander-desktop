@@ -472,7 +472,7 @@ impl App {
                     "cleared_by_same_permission":
                         a.cleared_too.iter().map(|f| &f.key).collect::<Vec<_>>(),
                     "needs": a.opt_in.as_ref().map(permission_names),
-                    "omitted_outputs": a.omitted,
+                    "omitted_outputs": a.omitted.iter().map(|o| &o.what).collect::<Vec<_>>(),
                 }),
             })
         };
