@@ -27,6 +27,14 @@ fn compare(args: &[String], case: &str) {
             );
             exit(3);
         }
+        if case == "stop-check" {
+            fs::write(root.join("checking"), "").unwrap();
+            thread::sleep(Duration::from_secs(2));
+        }
+        if second && case == "connection" {
+            println!(r#"{{"refusals":[{{"key":"geometry.sa_2d_gate","support":"refused"}}]}}"#);
+            exit(3);
+        }
         if second && case == "blocked" {
             println!(
                 r#"{{"refusals":[{{"key":"solver.route","support":"refused","detail":"no route"}}]}}"#

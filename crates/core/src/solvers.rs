@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 use std::fs;
 mod table;
+#[cfg(all(test, windows))]
+mod tests;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{RwLock, RwLockReadGuard, TryLockError, TryLockResult};
