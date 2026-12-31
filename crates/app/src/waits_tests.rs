@@ -363,8 +363,10 @@ fn a_field_that_goes_away_leaves_the_next_escape_to_the_window() {
     assert!(h.ctx.text_edit_focused());
     h.key_press(K::End);
     h.key_press(K::Backspace);
-    h.run_steps(2);
-    assert!(h.query_by_label("Coordinate system").is_none());
+    // The very next frame after it went: the window may draw no other one until a key comes.
+    while h.query_by_label("Coordinate system").is_some() {
+        h.step();
+    }
     h.key_press(K::Escape);
     h.step();
     assert!(!h.state().engine_files, "of the text field");
@@ -376,7 +378,7 @@ fn a_field_that_goes_away_leaves_the_next_escape_to_the_window() {
     assert!(h.ctx.text_edit_focused());
     h.state_mut().engine_files = true;
     h.state_mut().hec_ras = true;
-    h.run_steps(2);
+    h.step();
     assert!(h.query_by_label("At once").is_none());
     h.key_press(K::Escape);
     h.step();
