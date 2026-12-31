@@ -269,44 +269,6 @@ const HINTS: [&str; 3] = [
     "The highest water surface of each cell.",
 ];
 
-fn shape_projection(path: &Path) -> Option<String> {
-    ras_gui_core::mapper::projection(&path.with_extension("prj")).ok()
-}
-
-#[test]
-fn older_projection_names_are_read() {
-    let path = std::env::temp_dir().join(format!("shape-projection-{}.prj", std::process::id()));
-    std::fs::write(&path, b"GEOGCS[\"Caf\xe9\"]").unwrap();
-    let text = shape_projection(&path);
-    std::fs::remove_file(path).unwrap();
-    assert_eq!(text.as_deref(), Some("GEOGCS[\"Caf\u{fffd}\"]"));
-}
-
-#[test]
-fn a_shapefile_keeps_its_original_bounds() {
-    let dir = std::env::temp_dir().join(format!("shape-bounds-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("line.shp");
-    let crs = Crs::Epsg(32616);
-    let line = crate::tests::line_layer("Line", &[[405900., 1799900.], [406200., 1800200.]]);
-    let data = dataset(line, crs);
-    let (parts, _) = rustgis_engine::data::io::shapefile_parts_in(&data, crs).unwrap();
-    for (ext, bytes) in parts {
-        std::fs::write(path.with_extension(ext.trim_start_matches('.')), bytes).unwrap();
-    }
-    let place = Place {
-        placed: true,
-        crs: crs.code(),
-        unit: "m".into(),
-    };
-    let drawn = file(&path, "Line", None, &place).unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
-    assert_eq!(
-        drawn.native,
-        Extent::new(405900., 1799900., 406200., 1800200.)
-    );
-}
-
 /// Reads a shapefile.
 pub fn file(path: &Path, name: &str, pen: Option<Pen>, place: &Place) -> Result<Drawn, String> {
     let mut s = Session::new(Project::default());
@@ -314,17 +276,6 @@ pub fn file(path: &Path, name: &str, pen: Option<Pen>, place: &Place) -> Result<
     s.run("layer.addData", &source)?;
     let mut layers = std::mem::take(&mut s.project.map_mut().layers);
     let mut out = Drawn::default();
-    if let [layer] = layers.as_slice() {
-        let data = &layer.dataset;
-        let system = data.coord_crs();
-        out.crs = shape_projection(path).filter(|text| Crs::parse(text).ok() == Some(system));
-        if !data.windowed
-            && !data.crs_incomplete
-            && (out.crs.is_some() || place.system().ok() == Some(system))
-        {
-            out.native = data.extent();
-        }
-    }
     for layer in &mut layers {
         out.color = Some(paint(layer, name, pen));
         out.extent = out.extent.union(&layer.extent());
