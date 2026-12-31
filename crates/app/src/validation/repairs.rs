@@ -126,6 +126,7 @@ fn input_changed_and_recount_refused() {
         date(&m.prj.with_extension("p01"), 100);
         press(h, "Check files");
         wait(h, "input", |a| a.validation.work.is_none());
+        assert_eq!(h.state().validation.percent.load(Ordering::Relaxed), 100);
         assert!(h.state().validation.old);
         assert!(h.state().validation.copy().contains("Out of date"));
         let before = h.state().validation.table.clone().unwrap();

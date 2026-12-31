@@ -1,0 +1,118 @@
+{
+  "schema": 1,
+  "pull_request": 115,
+  "reviewed_commit": "b81ddbdd41dd4257c0ca3402cf0a07ca66c2ae16",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "anthropic",
+      "model": "claude-opus-5-6",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "248 tests of the comparison and 23 unit tests on the reviewed commit",
+        "6,941 made-up pairs of a first result and a repeat with up to two faults each: no wrong repeat kept, no sound one left out",
+        "240 random sets on main and on this commit: every row that differs is explained",
+        "28 real logs of HEC-RAS 6.3.1 to 7.0.2 and 22 distances between real runs, worked out a second time with h5py: the same",
+        "the progress with none to four repeats: it only goes up and ends at 1"
+      ],
+      "tried_to_break": [
+        "a damaged first result with a repeat on another mesh: counted at first, left out now",
+        "Stop at each of 74 words of a comparison, and at 57 with a late rejection: never a result afterwards",
+        "files changed, grown or exchanged while they are compared: named, each with its own reason",
+        "27 safeguards taken out one at a time in the first round and the repairs again in the second: the missing tests were added, one is left (issue 122)"
+      ]
+    }
+  ],
+  "rounds": 2,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A repeat on another mesh was counted when the first result was damaged in the same area.",
+      "at": "crates/core/src/validate/area.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A sound repeat could vanish without a reason, and no test noticed.",
+      "at": "crates/core/src/validate/area.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The second pass after a late rejection got less than 1 % of the progress.",
+      "at": "crates/core/src/validate.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Some steps of the progress had no test.",
+      "at": "crates/core/tests/validate.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "No test held that a rejected repeat ends its pass at once.",
+      "at": "crates/core/tests/validate.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "No test held that flooded cells need a known level in the first run.",
+      "at": "crates/core/tests/validate.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The text said more about permissions than the code does.",
+      "at": "changelog.d/115.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "No test notices when the mesh of a repeat itself is not checked.",
+      "at": "crates/core/src/validate/area.rs",
+      "outcome": "later",
+      "why": "The code is right today and was tried with all 6,941 pairs.",
+      "issue": 122
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Two sentences of the pull request were too broad.",
+      "at": "changelog.d/115.md",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/115.md",
+    "crates/core/src/snapshots.rs",
+    "crates/core/src/solvers.rs",
+    "crates/core/src/validate.rs",
+    "crates/core/src/validate/area.rs",
+    "crates/core/src/validate/identity.rs",
+    "crates/core/src/validate/job.rs",
+    "crates/core/src/validate/origin.rs",
+    "crates/core/src/validate/origin/messages.rs",
+    "crates/core/src/validate/places.rs",
+    "crates/core/src/validate/read.rs",
+    "crates/core/src/validate/repeats.rs",
+    "crates/core/src/validate/table.rs",
+    "crates/core/tests/data/origins.rs",
+    "crates/core/tests/validate.rs",
+    "docs/rules.md"
+  ],
+  "not_checked": "Real results on this commit, a mesh of a million cells, the times and the memory named in the pull request, and Stop during the second reading of a mesh."
+}

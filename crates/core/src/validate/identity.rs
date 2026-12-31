@@ -18,22 +18,16 @@ pub struct ResultFile {
     pub origin: super::Origin,
 }
 
-pub enum Check {
+pub enum Check<'a> {
     SizeAndDate,
-    Contents,
+    Contents {
+        cancel: &'a AtomicBool,
+        say: &'a dyn Fn(f64),
+    },
 }
 
 impl ResultFile {
     pub fn matches(&self, path: &Path, check: Check) -> io::Result<bool> {
-        self.matches_until(path, check, &AtomicBool::new(false))
-    }
-
-    pub fn matches_until(
-        &self,
-        path: &Path,
-        check: Check,
-        cancel: &AtomicBool,
-    ) -> io::Result<bool> {
         let file = match std::fs::File::open(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             f => f?,
@@ -44,7 +38,10 @@ impl ResultFile {
         }
         match check {
             Check::SizeAndDate => Ok(about.modified()? == self.modified),
-            Check::Contents => Ok(hash(file, cancel, None)? == self.sha256),
+            Check::Contents { cancel, say } => {
+                let tick = progress(self.length, say);
+                Ok(hash(file, cancel, None, &tick)? == self.sha256)
+            }
         }
     }
 }
@@ -55,7 +52,7 @@ pub fn inspect(path: &Path, cancel: &AtomicBool) -> Result<Option<ResultFile>, R
         stopped(cancel)?;
         let budget = DecodeBudget::new(ROOM as u64 / 2, Duration::from_secs(10))
             .map_err(|e| e.to_string())?;
-        let file = File::open(path, 0, budget.into(), ROOM / 16, cancel)?;
+        let file = File::open(path, 0, budget.into(), ROOM / 16, cancel, &|_| {})?;
         inspected(&file, cancel)
     };
     let result = read();
@@ -67,7 +64,7 @@ pub fn inspect(path: &Path, cancel: &AtomicBool) -> Result<Option<ResultFile>, R
 }
 
 fn inspected(file: &File, cancel: &AtomicBool) -> Got<ResultFile> {
-    let found = hashes(&[file], cancel, true).remove(0)?;
+    let found = hashes(&[file], cancel, true, &|_| {}).remove(0)?;
     file.unchanged()?;
     Ok(found)
 }
@@ -104,7 +101,7 @@ pub(crate) fn result_hash(path: &Path, cancel: &AtomicBool) -> Result<[u8; 32], 
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     std::fs::File::open(path)
-        .and_then(|file| hash(file, cancel, None))
+        .and_then(|file| hash(file, cancel, None, &|_| {}))
         .map_err(|_| {
             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 HashIssue::Stopped
@@ -114,14 +111,23 @@ pub(crate) fn result_hash(path: &Path, cancel: &AtomicBool) -> Result<[u8; 32], 
         })
 }
 
+pub(super) fn progress(length: u64, say: &dyn Fn(f64)) -> impl Fn(usize) + '_ {
+    let done = std::cell::Cell::new(0_u64);
+    move |n| {
+        done.set(done.get().saturating_add(n as u64));
+        say((done.get() as f64 / length.max(1) as f64).min(1.));
+    }
+}
+
 /// Hash while reading. Small files keep the exact same bytes for the HDF reader.
 pub(crate) fn hash(
     mut file: impl Read,
     cancel: &AtomicBool,
     mut snapshot: Option<&mut Vec<u8>>,
+    tick: &dyn Fn(usize),
 ) -> io::Result<[u8; 32]> {
     let mut digest = Sha256::new();
-    let mut block = vec![0; 1 << 20];
+    let mut block = vec![0; 256 << 10];
     loop {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(io::ErrorKind::Interrupted.into());
@@ -131,6 +137,7 @@ pub(crate) fn hash(
             return Ok(digest.finalize().into());
         }
         digest.update(&block[..n]);
+        tick(n);
         if let Some(data) = &mut snapshot {
             data.extend_from_slice(&block[..n]);
         }
@@ -139,7 +146,12 @@ pub(crate) fn hash(
 
 // The session returns decoded numbers and exposes neither the stored bytes nor a read hook.
 // Stream the raw bytes once per distinct path at each check, with bounded memory.
-pub(super) fn hashes(files: &[&File], cancel: &AtomicBool, initial: bool) -> Vec<Got<ResultFile>> {
+pub(super) fn hashes(
+    files: &[&File],
+    cancel: &AtomicBool,
+    initial: bool,
+    tick: &dyn Fn(usize),
+) -> Vec<Got<ResultFile>> {
     let mut found: Vec<Got<ResultFile>> = Vec::new();
     for file in files {
         let path = file.s.path();
@@ -150,7 +162,7 @@ pub(super) fn hashes(files: &[&File], cancel: &AtomicBool, initial: bool) -> Vec
             }
             let digest = match file.snapshot {
                 Some(digest) if initial => Ok(digest),
-                _ => std::fs::File::open(path).and_then(|f| hash(f, cancel, None)),
+                _ => std::fs::File::open(path).and_then(|f| hash(f, cancel, None, tick)),
             };
             let sha256 = digest.map_err(|e| Not {
                 detail: Some(e.to_string()),
@@ -197,7 +209,7 @@ mod tests {
     fn stop_before_reading_another_block() {
         let go = AtomicBool::new(true);
         let mut bytes = &b"abc"[..];
-        assert!(hash(&mut bytes, &go, None).is_err());
+        assert!(hash(&mut bytes, &go, None, &|_| {}).is_err());
         assert_eq!(bytes, b"abc");
     }
 
@@ -213,7 +225,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("inspect-{}.hdf", std::process::id()));
         std::fs::write(&path, f.bytes()).unwrap();
         let go = AtomicBool::new(false);
-        let files = File::both([&path, &path], &go).unwrap();
+        let files = File::both([&path, &path], &go, &|_| {}).unwrap();
         use std::io::Write;
         std::fs::OpenOptions::new()
             .append(true)

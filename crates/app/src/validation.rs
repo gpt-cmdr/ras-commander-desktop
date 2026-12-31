@@ -121,16 +121,27 @@ fn changed(inputs: &[(PathBuf, Option<u64>)]) -> Result<bool, v::Refused> {
 fn check_files(
     c: &v::Comparison,
     inputs: &[(PathBuf, Option<u64>)],
-    cancel: Option<&AtomicBool>,
+    contents: Option<(&AtomicBool, &AtomicUsize)>,
 ) -> Result<bool, v::Refused> {
     let mut stale = changed(inputs)?;
+    let all: u64 = c.files.iter().map(|f| f.length).sum();
+    let mut before = 0;
     for f in &c.files {
-        let same = match cancel {
-            Some(flag) => f.matches_until(&f.path, v::Check::Contents, flag),
-            None => f.matches(&f.path, v::Check::SizeAndDate),
-        }
-        .map_err(unavailable)?;
-        stale |= !same;
+        let say = |p: f64| {
+            let done = before as f64 + p * f.length as f64;
+            if let Some((_, percent)) = contents {
+                percent.store(
+                    (100. * done / all.max(1) as f64) as usize,
+                    Ordering::Relaxed,
+                );
+            }
+        };
+        let check = match contents {
+            Some((cancel, _)) => v::Check::Contents { cancel, say: &say },
+            None => v::Check::SizeAndDate,
+        };
+        stale |= !f.matches(&f.path, check).map_err(unavailable)?;
+        before += f.length;
     }
     Ok(stale)
 }
@@ -151,11 +162,13 @@ impl Page {
 
     pub(super) fn progress(&self) -> Option<String> {
         self.work.as_ref()?;
-        Some(if self.checking {
-            "Checking files…".into()
+        let what = if self.checking {
+            "Checking files"
         } else {
-            format!("Comparing  {}%", self.percent.load(Ordering::Relaxed))
-        })
+            "Comparing"
+        };
+        let percent = self.percent.load(Ordering::Relaxed);
+        Some(format!("{what}  {percent}%"))
     }
 
     pub(super) fn poll(&mut self, ctx: &egui::Context) {
@@ -262,7 +275,7 @@ impl Page {
         self.work = Some(Job::start(ctx, move || {
             if check {
                 let c = previous.unwrap();
-                let stale = check_files(&c, &inputs, Some(&cancel))?;
+                let stale = check_files(&c, &inputs, Some((&cancel, &percent)))?;
                 return Ok(Some((c, stale || old)));
             }
             let paths: Vec<_> = repeats.iter().map(PathBuf::as_path).collect();
