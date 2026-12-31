@@ -116,6 +116,8 @@ impl App {
             .open(&mut shown)
             .collapsible(false)
             .resizable(false)
+            // As high as what is in it, where there is room.
+            .default_height(under.height())
             .pivot(egui::Align2::CENTER_TOP)
             .default_pos(under.center_top() + egui::vec2(0.0, 24.0))
             .constrain_to(under)

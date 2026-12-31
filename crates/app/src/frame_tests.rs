@@ -767,6 +767,13 @@ fn about_says_what_this_is_and_is_copied_without_paths() {
     press(&mut h, "Include file paths");
     let text = copied(&mut h);
     assert!(text.contains(&engine), "{text}");
+    // With room for all of it there is nothing to scroll.
+    let last = |h: &Harness<'static, App>| h.get_by_label_contains("MIT licence").rect();
+    let before = last(&h);
+    h.key_press(egui::Key::End);
+    h.run_steps(5);
+    assert_eq!(last(&h), before);
+    picture(&mut h, "about, paths");
     // It says why an engine does not start, which can hold a path.
     let why = "C:\\Tools\\engine.exe could not be started";
     h.state_mut().about = Some(Job::Ready(Err(why.into())));
