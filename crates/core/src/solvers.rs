@@ -21,6 +21,7 @@ pub(crate) fn ordinary_job() -> Result<RwLockReadGuard<'static, ()>, String> {
 }
 
 // A solver found on reopening is already running. Don't abandon its watcher.
+#[cfg(windows)]
 pub(crate) fn ordinary_job_blocking() -> RwLockReadGuard<'static, ()> {
     JOBS.read().unwrap_or_else(|e| e.into_inner())
 }
