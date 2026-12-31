@@ -553,11 +553,14 @@ impl App {
     /// What the engine says about this plan: for the chosen solver, then for each of them.
     pub(super) fn solvers(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         if self.engine.is_none() {
-            ui.label("The Fast Unsteady Engine was not found. Use Engine files… at the top to see what can run this plan.");
+            // Whoever runs plans with HEC-RAS needs none, and the button at the top names HEC-RAS.
+            if !self.hec_ras {
+                ui.label("The Fast Unsteady Engine was not found. Press “Engine not found” at the top to choose it.");
+            }
             return;
         }
         if let Some(Err(e)) = self.about.as_ref().and_then(Job::ready) {
-            ui.colored_label(bad(ui), e);
+            look::says(ui, Tone::Bad, e);
             return;
         }
         let Some(key) = self.key() else { return };
@@ -605,18 +608,18 @@ impl App {
                                     ui.spinner();
                                 }
                                 Some(Err(_)) => {
-                                    ui.colored_label(bad(ui), "Could not be checked");
+                                    look::says(ui, Tone::Bad, "Could not be checked");
                                 }
                                 Some(Ok(a)) if a.supported => {
-                                    ui.colored_label(good(ui), "Can run this plan");
+                                    look::says(ui, Tone::Good, "Can run this plan");
                                 }
                                 Some(Ok(a)) => match &a.opt_in {
                                     Some(o) => {
-                                        ui.colored_label(warn(ui), "Needs your permission")
+                                        look::says(ui, Tone::Warn, "Needs your permission")
                                             .on_hover_text(o.names().join("\n"));
                                     }
                                     None => {
-                                        ui.colored_label(bad(ui), "Cannot run this plan");
+                                        look::says(ui, Tone::Bad, "Cannot run this plan");
                                     }
                                 },
                             }
@@ -651,7 +654,7 @@ impl App {
         for f in &a.not_compared {
             let what = refusals::in_words(std::slice::from_ref(&f.key));
             let text = format!("{what} Results with this: {}.", f.detail);
-            ui.colored_label(warn(ui), text).on_hover_text(&f.key);
+            look::says(ui, Tone::Warn, text).on_hover_text(&f.key);
         }
         left_out(ui, "Will be left out", &a.omitted);
         ui.collapsing(format!("All {} features checked", a.features.len()), |ui| {
@@ -660,12 +663,11 @@ impl App {
                 .striped(true)
                 .show(ui, |ui| {
                     for f in &a.features {
-                        let color = if f.support == "refused" {
-                            bad(ui)
-                        } else {
-                            good(ui)
+                        let tone = match f.support == "refused" {
+                            true => Tone::Bad,
+                            false => Tone::Good,
                         };
-                        ui.colored_label(color, &f.support);
+                        look::says(ui, tone, &f.support);
                         ui.label(RichText::new(&f.key).monospace());
                         ui.label(&f.detail);
                         ui.end_row();
@@ -682,7 +684,7 @@ impl App {
         ui.horizontal_wrapped(|ui| match hec_ras {
             Some(None) if !self.hec_ras => {
                 ui.label("HEC-RAS can run it.");
-                self.hec_ras = ui.add(button("Use HEC-RAS", leads)).clicked();
+                self.hec_ras = button(ui, true, "Use HEC-RAS", leads).clicked();
             }
             Some(Some(why)) => {
                 ui.label(format!("Only HEC-RAS can run it. {why}."));
@@ -712,7 +714,7 @@ pub(super) fn left_out(ui: &mut Ui, how: &str, omitted: &[Omission]) {
         let label = if o.usual {
             ui.small(text)
         } else {
-            ui.colored_label(warn(ui), text)
+            look::says(ui, Tone::Warn, text)
         };
         if !o.detail.is_empty() {
             label.on_hover_text(&o.detail);

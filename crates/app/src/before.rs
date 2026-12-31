@@ -5,7 +5,8 @@
 use super::Job;
 use super::checks::{OFFERED, STOPPED, Said, solver_text, unfit_answer, why};
 use super::checks::{consequence, group, helps, names, needs, of_version, runs};
-use super::{App, Key, Look, primary, warn};
+use super::look::{self, Tone, primary};
+use super::{App, Key, Look};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Assessment, Request, Solver, Version};
 use ras_gui_core::native::Task;
@@ -474,7 +475,7 @@ impl App {
 
         let (mut run, mut cancel) = (false, false);
         let screen = ctx.content_rect();
-        egui::Modal::new(egui::Id::unique("before")).show(ctx, |ui| {
+        look::question(ctx, "before").show(ctx, |ui| {
             ui.set_width((screen.width() - 60.0).min(560.0));
             let several = before.several;
             let name = |r: &Row| match several {
@@ -490,6 +491,8 @@ impl App {
             // What can be long is scrolled. What is agreed to stays in view.
             let scrolled = egui::ScrollArea::vertical()
                 .max_height((screen.height() - 100.0 - before.below).max(56.0))
+                // Or the bar would stand beside the longest line.
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
                     let mut lines = Vec::new();
                     for r in &before.rows {
@@ -615,7 +618,7 @@ impl App {
                 group(&mut permissions, consequence(needed), of);
             }
             for (text, of) in permissions {
-                ui.colored_label(warn(ui), format!("{}: {text}", names(&of)));
+                look::says(ui, Tone::Warn, format!("{}: {text}", names(&of)));
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -625,7 +628,7 @@ impl App {
                     _ if several => format!("Start {n} runs"),
                     _ => format!("Run {n} plans"),
                 };
-                run = ui.add_enabled(n > 0, primary(&text)).clicked();
+                run = primary(ui, n > 0, &text).clicked();
                 cancel = ui.button("Cancel").on_hover_text("Esc").clicked();
             });
             before.below = ui.min_rect().bottom() - scrolled.inner_rect.bottom();

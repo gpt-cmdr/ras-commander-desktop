@@ -2,6 +2,7 @@
 
 use super::before::{With, first_reason};
 use super::checks::OFFERED;
+use super::frame_tests::{computed, pair};
 use super::runs_tests::{choose, leading};
 use super::small_window_tests::sized;
 use super::tests::*;
@@ -444,6 +445,68 @@ fn what_no_solver_runs_is_offered_to_hec_ras() {
     end(h, &dir);
 }
 
+/// The version that is named is the one that runs, and one that was chosen and is gone is not replaced.
+#[test]
+fn the_question_names_the_hec_ras_that_runs() {
+    let _window = one_window();
+    let (app, dir) = project("which-hec-ras", &[("03", "refuse")]);
+    let all = app.make.tools.as_ref().unwrap().ready().unwrap().clone();
+    let mut h = harness(app);
+    on_the_card(&mut h);
+    // What Look again finds.
+    let found = |h: &mut Harness<'static, App>, releases: usize| {
+        h.state_mut().make.tools = Some(Job::Ready(Tools {
+            releases: all.releases[..releases].to_vec(),
+            ..all.clone()
+        }));
+        h.run_steps(3);
+    };
+    h.state_mut().make.release = Some("7.0.2".into());
+    ask(&mut h, &["p02", "p03"]);
+    h.get(list_that_shows("HEC-RAS 7.0.2"));
+    none(&h, ": left out");
+    found(&mut h, 2);
+    h.get(list_that_shows("HEC-RAS 7.0.2, not found"));
+    let why = "HEC-RAS 7.0.2 is not found any more. Choose another version.";
+    h.get_by_label(&format!("p03: left out. {why}"));
+    picture(&mut h, "question 4 a version that is gone");
+    let p02 = [ran("p02", "gpu-amg", false)];
+    assert_eq!(run(&mut h, "Run 1 plan"), p02);
+    assert!(computed(&dir).is_empty(), "another version ran");
+    ask(&mut h, &["p03"]);
+    assert!(h.get_by_label("Run").accesskit_node().is_disabled());
+    found(&mut h, 3);
+    h.get(list_that_shows("HEC-RAS 7.0.2"));
+    assert_eq!(run(&mut h, "Run 1 plan"), []);
+    assert_eq!(computed(&dir), [pair("p03", "7.0.2")]);
+    end(h, &dir);
+}
+
+/// The version that a plan is preprocessed as is picked in the question, so none is beside the button.
+#[test]
+fn no_version_is_beside_a_plan_that_is_preprocessed_first() {
+    let _window = one_window();
+    let (mut app, dir) = project("beside", &[("03", "6.4.1 lacks a table")]);
+    // The two plans of the other geometry.
+    for file in ["M.x01", "M.b01", "M.p01.tmp.hdf", "M.b02", "M.p02.tmp.hdf"] {
+        let mut bytes = std::fs::read(dir.join(file)).unwrap();
+        let at = bytes.windows(7).position(|w| w == b"RAS 6.6").unwrap();
+        bytes[at..at + 7].copy_from_slice(b"RAS 7.0");
+        std::fs::write(dir.join(file), bytes).unwrap();
+    }
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    on_the_card(&mut h);
+    h.state_mut().ticked = ["p01".into()].into();
+    choose(&mut h, 2);
+    wait(&mut h, "assessment", checked);
+    h.run_steps(3);
+    h.get(list_that_shows("as 7.0.2"));
+    h.get_by_label("Large storm after Preprocessed with 6.4.1");
+    assert!(h.query_by_label("as 6.6").is_none());
+    end(h, &dir);
+}
+
 /// A person reads names everywhere. The command-line word is under the pointer, and [`picture`] looks for
 /// it in every picture.
 #[test]
@@ -459,6 +522,12 @@ fn a_solver_has_one_name_in_the_whole_window() {
     picture(&mut h, "names, under the pointer");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
+    h.get_by_label("Fast Unsteady Engine, GPU-assisted solver")
+        .hover();
+    h.run_steps(20);
+    let about = Solver::GpuAmg.about();
+    h.get_by_label_contains(&format!("Version 9.9.9\n{about}\n"));
+    picture(&mut h, "names, the button at the top");
     press(&mut h, "Solvers");
     h.run_steps(20);
     for solver in Solver::ALL {
@@ -501,10 +570,6 @@ fn the_lists_of_solvers_say_what_each_is_for() {
             above = item.top();
         }
     };
-    // The names leave the words beside them whole.
-    let words = By::new().role(egui::accesskit::Role::Label);
-    let at_once = h.get(words.value("At once")).rect();
-    assert!(at_once.height() < 25.0, "{at_once:?} is on two lines");
     listed(&mut h, "GPU-assisted", &OFFERED, "HEC-RAS");
     picture(&mut h, "hints in the run bar");
     h.get_all_by_label(&hinted(Solver::GpuAmg))
@@ -516,6 +581,95 @@ fn the_lists_of_solvers_say_what_each_is_for() {
     listed(&mut h, "Pure Rust", &OFFERED[..3], "HEC-RAS 6.4.1");
     picture(&mut h, "hints in the question");
     end(h, &dir);
+}
+
+/// Everything that says what runs and how is whole and on one line, with its number beside it.
+#[test]
+fn the_run_bar_is_whole_in_every_window() {
+    let _window = one_window();
+    let (app, dir) = project("run-bar", &[]);
+    let whole = |h: &Harness<'static, App>, what: &str, words: &[&str]| {
+        let texts = look::tests::texts(&h.output().shapes);
+        let all = h.ctx.content_rect();
+        for word in words {
+            let on = texts.iter().filter(|(t, _)| t.galley.text() == *word);
+            let on: Vec<_> = on.collect();
+            assert!(!on.is_empty(), "{what}: no {word:?}");
+            for (t, _) in on {
+                let one = t.galley.rows.len() == 1 && !t.galley.elided;
+                let place = t.galley.rect.translate(t.pos.to_vec2());
+                assert!(
+                    one && all.contains_rect(place),
+                    "{what}: {word:?} {place:?}"
+                );
+            }
+        }
+    };
+    let line = |h: &Harness<'static, App>, what: &str, words: &[&str]| {
+        let at = |word: &&str| h.get_all_by_label(word).next().unwrap().rect();
+        for pair in words.windows(2) {
+            let (a, b) = (at(&pair[0]), at(&pair[1]));
+            let beside = (a.center().y - b.center().y).abs() < 1.0 && a.right() <= b.left();
+            assert!(beside, "{what}: {pair:?} at {a:?} and {b:?}");
+        }
+    };
+    let sizes = [[900.0, 560.0], [1100.0, 700.0], [1366.0, 768.0]];
+    let tools = app.make.tools.as_ref().unwrap().ready().unwrap().clone();
+    let engine = app.engine.clone();
+    drop(app);
+    for (pixels, sizes) in [(1.0, &sizes[..]), (2.0, &sizes[..1])] {
+        let mut app = App::new(Settings::default());
+        app.make.tools = Some(Job::Ready(tools.clone()));
+        app.engine = engine.clone();
+        open(&mut app, &dir.join("M.prj"));
+        let mut h = sized(app, sizes[0], pixels);
+        on_the_card(&mut h);
+        for dark in [false, true] {
+            h.state_mut().settings.dark = dark;
+            for size in sizes {
+                h.set_size((*size).into());
+                h.run_steps(6);
+                let scale = if pixels == 2.0 { ", 200 %" } else { "" };
+                let what = format!(
+                    "{} wide{scale}{}",
+                    size[0],
+                    if dark { ", dark" } else { "" }
+                );
+                let words = [
+                    "Run 1 ticked plan",
+                    "All",
+                    "None",
+                    "GPU-assisted",
+                    "as 6.6",
+                    "At once",
+                    "Threads each",
+                    plans::FOLLOW,
+                    "Run plan",
+                    "Run with all 5 solvers",
+                ];
+                whole(&h, &what, &words);
+                line(&h, &what, &["Run 1 ticked plan", "All", "None"]);
+                // The word and its number.
+                for word in ["At once", "Threads each"] {
+                    let label = By::new().role(egui::accesskit::Role::Label).value(word);
+                    let (label, number) = (h.get(label).rect(), h.get_by_label(word).rect());
+                    let gap = number.left() - label.right();
+                    let level = (label.center().y - number.center().y).abs() < 1.0;
+                    assert!(level && (0.0..12.0).contains(&gap), "{what}: {word} {gap}");
+                }
+                picture(&mut h, &format!("run bar, {what}"));
+                h.get(list_that_shows("GPU-assisted")).click();
+                h.run_steps(5);
+                let hints = OFFERED.map(|s| [s.label(), s.hint()]);
+                whole(&h, &what, hints.as_flattened());
+                picture(&mut h, &format!("run bar, {what}, solvers"));
+                h.key_press(egui::Key::Escape);
+                h.run_steps(3);
+            }
+        }
+        super::early_tests::looked(&mut h);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// What is agreed to is beside the button, however small the window is and whatever is above it.
@@ -551,6 +705,17 @@ fn a_permission_is_in_view_in_the_smallest_window_and_with_99_plans() {
                 assert!(all.contains_rect(rect), "{name}: {rect:?} in {all:?}");
             }
             assert!(list.bottom() <= permission.top(), "{name}");
+            if open {
+                let shapes = h.output().shapes.iter();
+                let mut bars = shapes.filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.rect.width() < 9.0 => Some(r.rect),
+                    _ => None,
+                });
+                let at = |x: f32| (x - all.center().x).abs() < 290.0;
+                let bar = bars.find(|r| r.height() > 40.0 && at(r.center().x));
+                let bar = bar.expect("nothing to scroll with");
+                assert!(!at(bar.center().x + 20.0), "{name}: scrolled at {bar:?}");
+            }
             let gap = cancel.top() - permission.bottom();
             assert!((0.0..40.0).contains(&gap), "{name}: {gap} apart");
         }

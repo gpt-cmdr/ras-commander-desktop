@@ -434,7 +434,7 @@ impl App {
             }
             let left = egui::Layout::right_to_left(egui::Align::Center);
             ui.with_layout(left, |ui| {
-                close = ui.small_button("Close").on_hover_text("Esc").clicked();
+                close = ui.button("Close").on_hover_text("Esc").clicked();
             });
         });
         let entered = t.field(ui);
@@ -450,7 +450,8 @@ impl App {
         if let Some(why) = &t.wrong {
             let copy = shown.is_some_and(|s| s.table.is_ok());
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(if copy { warn(ui) } else { bad(ui) }, format!("{why}."));
+                let tone = if copy { Tone::Warn } else { Tone::Bad };
+                look::says(ui, tone, format!("{why}."));
                 if copy {
                     ui.label("Copy is off until it is read again.");
                 }
@@ -482,6 +483,7 @@ impl App {
             });
         self.tables = Some(t);
         if zoom {
+            self.enlarged = false;
             self.map.zoom_to_mark();
         }
         if let Some(asked) = ask {
@@ -608,7 +610,7 @@ impl Answer {
             _ => {
                 ui.label("Click a cell, a face, a cross section or a storage area on the map.");
                 if let Some(why) = c.no_tables() {
-                    ui.colored_label(warn(ui), format!("This file has no tables: {why}."));
+                    look::says(ui, Tone::Warn, format!("This file has no tables: {why}."));
                 }
             }
         }
@@ -657,9 +659,9 @@ impl Shown {
         let mut zoom = false;
         ui.horizontal_wrapped(|ui| {
             ui.strong(self.place.to_string());
-            zoom = self.mark.is_some() && ui.small_button("Zoom to it").clicked();
+            zoom = self.mark.is_some() && ui.button("Zoom to it").clicked();
             if let Ok(table) = &self.table {
-                let copy = ui.add_enabled(fresh, egui::Button::new("Copy").small());
+                let copy = ui.add_enabled(fresh, egui::Button::new("Copy"));
                 let copy = copy.on_hover_text("With all digits, for a spreadsheet");
                 let copy = copy.on_disabled_hover_text("Read the file again first");
                 if copy.clicked() {
@@ -668,7 +670,7 @@ impl Shown {
             }
         });
         if self.table.is_ok() && self.mark.is_none() {
-            ui.colored_label(warn(ui), "The map doesn't show this place.");
+            look::says(ui, Tone::Warn, "The map doesn't show this place.");
         }
         zoom
     }

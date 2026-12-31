@@ -1,14 +1,17 @@
 //! The window: a project's plans on the left, the map, the selected plan and the map's layers on the
 //! right, and runs and results below the map.
 
+mod about;
 mod agent;
 mod before;
 mod checks;
 mod copy;
 mod early;
+mod frame;
 mod layer_panel;
 mod layer_properties;
 mod legend;
+mod look;
 pub mod make;
 mod map;
 mod offer;
@@ -24,6 +27,8 @@ mod tree;
 use checks::{Answers, Key, Look};
 use eframe::egui::{self, Color32, RichText, Ui};
 use eframe::egui_wgpu::RenderState;
+use frame::{Mode, Tab};
+use look::{Tone, button, primary};
 use map::{Map, Prepared};
 use ras_gui_core::engine::{
     self, Assessment, Choice, Description, Engine, OptIn, Record, Request, Solver, Status, Version,
@@ -41,89 +46,46 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-// Keep status text legible on both the panel and striped table rows.
-fn good(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(111, 222, 171)
-    } else {
-        Color32::from_rgb(14, 105, 71)
-    }
-}
-fn warn(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(255, 201, 107)
-    } else {
-        Color32::from_rgb(139, 76, 0)
-    }
-}
-fn bad(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(255, 142, 136)
-    } else {
-        Color32::from_rgb(175, 40, 44)
-    }
-}
-
-fn primary(label: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(label).strong().color(Color32::WHITE))
-        .fill(Color32::from_rgb(22, 93, 151))
-        .min_size(egui::vec2(96.0, 28.0))
-}
-
-/// A button that stands out if it is the one that leads on.
-fn button(label: &str, leads: bool) -> egui::Button<'static> {
-    match leads {
-        true => primary(label),
-        false => egui::Button::new(label.to_owned()),
-    }
-}
-
-/// How long the end of the program waits for a slow drive.
-const SAVED_WITHIN: Duration = Duration::from_secs(2);
+/// How long the end of the program waits for a slow drive, or for another window that saves. Its own
+/// window is not on the screen any more then.
+const SAVED_WITHIN: Duration = Duration::from_secs(10);
 const COPYING: &str = "Wait for the copy to finish or stop it before opening another project.";
 const OPENING: &str = "A project is already opening.";
 
-/// The smallest heights of the map and of the panel below it, in points.
-const MAP: f32 = 160.0;
-const BELOW: f32 = 110.0;
 /// The width between the panels at the sides in which the coordinate system takes two rows.
 const BETWEEN: f32 = 330.0;
 
-/// The height there is for other things than the map.
-fn beside_map(ui: &Ui) -> f32 {
-    let margin = egui::Frame::central_panel(ui.style()).total_margin();
-    ui.available_height() - margin.sum().y - MAP
-}
-
 /// The notes above the map: one line of them in a small window, two in others. A screen reader has
 /// all of it. Where that is not all, a button opens the whole list.
-fn short(ui: &mut Ui, notes: &[String], color: Color32) {
+fn short(ui: &mut Ui, notes: &[String], tone: Tone) {
     if notes.is_empty() {
         return;
     }
-    let text = notes.join("\n");
-    let text = match notes.len() {
-        1 => text,
-        n => format!("{n} notes: {text}"),
+    let words = notes.join("\n");
+    let words = match notes.len() {
+        1 => words,
+        n => format!("{n} notes: {words}"),
     };
+    let text = format!("{} {words}", tone.sign());
+    let color = tone.colors(ui).text;
     let font = egui::TextStyle::Body.resolve(ui.style());
     let mut job = egui::text::LayoutJob::simple(text, font, color, ui.available_width());
     let small = ui.ctx().content_rect().height() < 760.0;
     job.wrap.max_rows = if small { 1 } else { 2 };
     let label = egui::Label::new(job.clone()).wrap();
     if !ui.painter().layout_job(job).elided {
-        ui.add(label);
+        look::read_as(&ui.add(label), &words);
         return;
     }
     ui.horizontal_top(|ui| {
-        let button = ui.small_button("Show all");
+        let button = ui.button("Show all");
         egui::Popup::menu(&button)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_width(460.0);
-                all_of(ui, notes, color);
+                all_of(ui, notes, tone);
             });
-        ui.add(label);
+        look::read_as(&ui.add(label), &words);
     });
 }
 
@@ -158,16 +120,21 @@ fn scroll_keys(ui: &mut Ui, height: f32) {
 }
 
 /// A list that can be longer than the window. Page Up, Page Down, Home and End go through it too.
-fn all_of(ui: &mut Ui, notes: &[String], color: Color32) {
+fn all_of(ui: &mut Ui, notes: &[String], tone: Tone) {
     let height = ui.ctx().content_rect().height() * 0.6;
     egui::ScrollArea::vertical()
         .max_height(height)
         .show(ui, |ui| {
             scroll_keys(ui, height);
             for note in notes {
-                ui.add(egui::Label::new(RichText::new(note).color(color)).wrap());
+                look::says(ui, tone, note);
             }
         });
+}
+
+/// What stands for the window in the taskbar.
+pub fn icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()
 }
 
 /// What the user is told when the window cannot be made at all, with what to try.
@@ -247,14 +214,9 @@ impl<T: Send + 'static> Job<Result<T, String>> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    Runs,
-    Results,
-}
-
 /// A project and its earlier runs.
 type Opened = Result<(Project, Vec<Record>), String>;
+type Act = fn(&mut App);
 
 /// A results file being looked at, and its comparison with another of the same plan.
 struct Viewed {
@@ -351,6 +313,7 @@ pub struct App {
     /// What the engine build can do.
     about: Option<Job<Result<Description, String>>>,
     engine_files: bool,
+    about_window: about::About,
     /// Shared, so that what draws it can change the rest of the window.
     project: Option<Arc<Project>>,
     opening: Option<(PathBuf, Job<Opened>)>,
@@ -359,12 +322,17 @@ pub struct App {
     /// The text field that had the keyboard at the end of the last frame.
     typing: Option<egui::Id>,
     selected: usize,
-    /// The panels around the map. `below` is the one under it.
+    mode: Mode,
+    /// The panels around the map. `below` is what the drawer under it shows.
     plan_panel: bool,
     layer_panel: bool,
     /// Shown in place of the plan while it is open.
     tables: Option<tables_panel::Tables>,
     below: Option<Tab>,
+    /// What the drawer showed last.
+    tab: Tab,
+    /// Whether the drawer lies over the map.
+    enlarged: bool,
     checks: HashMap<Key, Look<Answers>>,
     /// What one solver said of a plan that was ticked or was to be run.
     looks: HashMap<(Key, Solver), Look<Result<Assessment, String>>>,
@@ -485,21 +453,26 @@ impl App {
         map.streets = settings.street_map;
         let log = settings.file.as_ref();
         let agent = agent::Agent::new(log.map(|f| f.with_file_name("agent-log.jsonl")));
+        let below = settings.drawer.as_deref().and_then(Tab::named);
         Self {
             engine: find_engine(&settings),
             settings,
             saving: None,
             about: None,
             engine_files: false,
+            about_window: about::About::default(),
             project: None,
             opening: None,
             waits: [None; 6],
             typing: None,
             selected: 0,
+            mode: Mode::Plans,
             plan_panel: true,
             layer_panel: true,
             tables: None,
-            below: None,
+            below,
+            tab: below.unwrap_or(Tab::Runs),
+            enlarged: false,
             checks: HashMap::new(),
             looks: HashMap::new(),
             read: 0,
@@ -903,7 +876,7 @@ impl App {
                 }
                 _ => self.report(
                     Notice::Project,
-                    "The run could not be updated. Reload the project and try again.".into(),
+                    "The run could not be updated. Press F5 and try again.".into(),
                 ),
             }
         }
@@ -938,6 +911,7 @@ impl App {
         }
         self.dropped(ctx);
         self.map.logic(ctx, render);
+        look::apply(ctx, self.settings.dark);
         self.poll(ctx);
         if !self.running.is_empty() || self.make.working() || self.copying() {
             // The elapsed time.
@@ -949,24 +923,31 @@ impl App {
         } else {
             // What it asks about has ended by itself.
             self.confirm_close = false;
+            if ctx.input(|i| i.viewport().close_requested()) {
+                // Or it would stand still until the last choices are saved.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
         }
     }
 
     pub fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        ui.spacing_mut().button_padding = egui::vec2(9.0, 4.0);
-        ui.spacing_mut().item_spacing = egui::vec2(9.0, 5.0);
         self.shortcuts(&ctx);
-        egui::Panel::top("top").show(ui, |ui| self.top(ui, &ctx));
+        egui::Panel::top("top")
+            .frame(look::line(ui, 4))
+            .show(ui, |ui| self.top_bar(ui, &ctx));
+        if !self.notices.is_empty() {
+            egui::Panel::top("notices")
+                .frame(look::line(ui, 4))
+                .show(ui, |ui| self.notices(ui));
+        }
         self.agent_window(&ctx);
         self.engine_window(&ctx);
         self.properties_window(&ctx);
-        egui::Panel::bottom("notice").show(ui, |ui| {
-            ui.label(
-                "Experimental. The Fast Unsteady Engine is not HEC-RAS and its results are not \
-                 for regulatory use. Validate each model against HEC-RAS.",
-            );
-        });
+        self.about_window(&ctx);
+        egui::Panel::bottom("line")
+            .frame(look::line(ui, 1))
+            .show(ui, |ui| self.bottom_line(ui, &ctx));
         if self.project.is_none() {
             egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, &ctx));
             self.offer_question(&ctx);
@@ -981,7 +962,10 @@ impl App {
             .default_size((width * 0.26).clamp(240.0, 350.0))
             .min_size(200.0)
             .max_size((width * 0.5).min(width - 200.0 - BETWEEN).max(200.0))
-            .show(ui, |ui| self.plan_list(ui, &ctx));
+            .frame(look::panel(ui))
+            .show(ui, |ui| match self.mode {
+                Mode::Plans => self.plan_list(ui, &ctx),
+            });
         if self.plan_panel || self.layer_panel || self.tables.is_some() {
             egui::Panel::right("plan")
                 .resizable(true)
@@ -992,26 +976,18 @@ impl App {
                         .min(ui.available_width() - BETWEEN)
                         .max(200.0),
                 )
+                .frame(egui::Frame::new())
                 .show(ui, |ui| self.right_side(ui, height, &ctx));
         }
-        let below = if self.below.is_some() { BELOW } else { 0.0 };
-        let room = beside_map(ui) - below;
-        egui::Panel::top("above the map")
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                // With everything at once in the smallest window, the last row is scrolled to.
-                let margin = egui::Frame::side_top_panel(ui.style()).total_margin();
-                let most = room - margin.sum().y;
-                // Without the least height it would stay as low as the panel was before.
-                egui::ScrollArea::vertical()
-                    .min_scrolled_height(most)
-                    .max_height(most)
-                    .show(ui, |ui| self.above_map(ui, &ctx));
-            });
-        if let Some(tab) = self.below {
-            self.below_map(ui, tab, height, &ctx);
+        match self.below {
+            Some(tab) if self.enlarged => {
+                egui::CentralPanel::default()
+                    .frame(look::panel(ui))
+                    .show(ui, |ui| self.drawer_content(ui, tab, &ctx));
+            }
+            below => self.map_and_drawer(ui, below, height, &ctx),
         }
-        egui::CentralPanel::default().show(ui, |ui| self.map_view(ui, &ctx));
+        self.keep_drawer(&ctx);
         if self.closing {
             self.stopping_notice(&ctx);
         } else if self.confirm_close {
@@ -1029,37 +1005,43 @@ impl App {
         self.typing = typing(&ctx);
     }
 
-    /// The panel below the map, which leaves the map its height.
-    fn below_map(&mut self, ui: &mut Ui, tab: Tab, height: f32, ctx: &egui::Context) {
-        let most = beside_map(ui).min(height * 0.7).floor().max(BELOW);
-        let id = ui.scope_id().with("below");
-        let chosen = egui::PanelState::load(ctx, id);
-        let panel = egui::Panel::bottom("below")
-            .resizable(true)
-            .default_size(height * 0.28)
-            .min_size(BELOW)
-            .max_size(most)
+    fn map_and_drawer(
+        &mut self,
+        ui: &mut Ui,
+        below: Option<Tab>,
+        height: f32,
+        ctx: &egui::Context,
+    ) {
+        let room = frame::beside_map(ui, below.is_some());
+        let above = look::panel(ui);
+        egui::Panel::top("above the map")
+            // Without a map there is nothing to part from these words.
+            .show_separator_line(!self.nothing_drawn())
+            .frame(above)
             .show(ui, |ui| {
-                // Or the panel would shrink to what is in it, and forget the height the user chose.
-                ui.take_available_height();
-                match tab {
-                    Tab::Runs => self.run_list(ui, ctx),
-                    Tab::Results => self.results(ui, ctx),
-                }
+                // With everything at once in the smallest window, the last row is scrolled to. The
+                // line below the panel takes a point too.
+                let most = room - above.total_margin().sum().y - 1.0;
+                // Without the least height it would stay as low as the panel was before.
+                egui::ScrollArea::vertical()
+                    .min_scrolled_height(most)
+                    .max_height(most)
+                    .show(ui, |ui| self.above_map(ui, ctx));
             });
-        // A height there is no room for now is kept until there is.
-        if let Some(chosen) = chosen
-            && chosen.size().y > most
-            && panel.response.rect.height() >= most - 1.0
-        {
-            ctx.data_mut(|d| d.insert_persisted(id, chosen));
+        if let Some(tab) = below {
+            self.drawer(ui, tab, height, ctx);
         }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new())
+            .show(ui, |ui| self.map_view(ui, ctx));
     }
 
     /// The selected plan or a place's tables, and the map's layers below.
     fn right_side(&mut self, ui: &mut Ui, height: f32, ctx: &egui::Context) {
         if !self.plan_panel && self.tables.is_none() {
-            self.layer_list(ui);
+            let ground = look::panel(ui);
+            let panel = egui::CentralPanel::default().frame(ground);
+            panel.show(ui, |ui| self.layer_list(ui));
             return;
         }
         if self.layer_panel {
@@ -1074,13 +1056,15 @@ impl App {
                 .min_size(90.0)
                 // The plan's state and the button for it stay in view.
                 .max_size((height - 260.0).max(90.0))
+                .frame(look::panel(ui))
                 .show(ui, |ui| self.layer_list(ui));
         }
-        if self.tables.is_some() {
-            self.tables_panel(ui, ctx);
-        } else {
-            self.plan_details(ui, ctx);
-        }
+        egui::CentralPanel::default()
+            .frame(look::panel(ui))
+            .show(ui, |ui| match self.tables {
+                Some(_) => self.tables_panel(ui, ctx),
+                None => self.plan_details(ui, ctx),
+            });
     }
 
     fn plan_shown(&self) -> bool {
@@ -1091,37 +1075,6 @@ impl App {
     fn toggle_plan(&mut self) {
         self.plan_panel = !self.plan_shown();
         self.close_tables();
-    }
-
-    /// The buttons that open and close the panels around the map.
-    fn panel_buttons(&mut self, ui: &mut Ui) {
-        let key = |ui: &Ui, key| {
-            ui.ctx()
-                .format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key))
-        };
-        let hint = key(ui, egui::Key::Num1);
-        let plan = ui.selectable_label(self.plan_shown(), "Plan");
-        if plan.on_hover_text(hint).clicked() {
-            self.toggle_plan();
-        }
-        for (tab, name, k) in [
-            (Tab::Runs, "Runs", egui::Key::Num2),
-            (Tab::Results, "Results", egui::Key::Num3),
-        ] {
-            let hint = key(ui, k);
-            let on = self.below == Some(tab);
-            if ui.selectable_label(on, name).on_hover_text(hint).clicked() {
-                self.below = (!on).then_some(tab);
-            }
-        }
-        let hint = key(ui, egui::Key::Num4);
-        ui.toggle_value(&mut self.layer_panel, "Layers")
-            .on_hover_text(hint);
-        let hint = key(ui, egui::Key::Num5);
-        let tables = ui.selectable_label(self.tables.is_some(), "Tables");
-        if tables.on_hover_text(hint).clicked() {
-            self.toggle_tables(ui.ctx());
-        }
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -1163,38 +1116,31 @@ impl App {
             }
             return;
         }
-        if (self.properties.is_some() || self.engine_files || self.agent.shown) && escape() {
+        // The windows, each with what closes it.
+        let windows: [(bool, &str, Act); 4] = [
+            (self.properties.is_some(), "Properties", |a| {
+                a.properties = None
+            }),
+            (self.agent.shown, "Agent access", |a| a.agent.shown = false),
+            (self.engine_files, "Engine files", |a| {
+                a.engine_files = false
+            }),
+            (self.about_window.shown, "About", |a| {
+                a.about_window.shown = false
+            }),
+        ];
+        let open = windows.into_iter().filter(|(open, ..)| *open);
+        if let Some((_, _, first)) = open.clone().next()
+            && escape()
+        {
             // The map legend is another area at the same level as the windows.
-            let properties = egui::Id::unique("Properties");
-            let agent = egui::Id::unique("Agent access");
-            let engine = egui::Id::unique("Engine files");
-            let top = ctx.memory(|m| {
-                m.layer_ids()
-                    .map(|layer| layer.id)
-                    .filter(|&id| {
-                        (self.properties.is_some() && id == properties)
-                            || (self.agent.shown && id == agent)
-                            || (self.engine_files && id == engine)
-                    })
-                    .last()
-            });
+            let of = |layer: egui::LayerId| {
+                let mut open = open.clone();
+                open.find(|(_, name, _)| layer.id == egui::Id::unique(*name))
+            };
+            let top = ctx.memory(|m| m.layer_ids().filter_map(of).last());
             // Escape can arrive before egui records a newly opened window.
-            let top = top.unwrap_or_else(|| {
-                if self.properties.is_some() {
-                    properties
-                } else if self.agent.shown {
-                    agent
-                } else {
-                    engine
-                }
-            });
-            if top == properties {
-                self.properties = None;
-            } else if top == agent {
-                self.agent.shown = false;
-            } else {
-                self.engine_files = false;
-            }
+            top.map_or(first, |(_, _, close)| close)(self);
             return;
         }
         let pressed = |key| {
@@ -1241,7 +1187,7 @@ impl App {
     }
 
     fn close_question(&mut self, ctx: &egui::Context) {
-        egui::Modal::new(egui::Id::unique("close")).show(ctx, |ui| {
+        look::question(ctx, "close").show(ctx, |ui| {
             ui.label(if self.copying() {
                 "Closing the window stops the copy and any running plans."
             } else if self.make.working() {
@@ -1263,7 +1209,7 @@ impl App {
 
     /// Says what the window waits for before it closes.
     fn stopping_notice(&self, ctx: &egui::Context) {
-        egui::Modal::new(egui::Id::unique("stopping")).show(ctx, |ui| {
+        look::question(ctx, "stopping").show(ctx, |ui| {
             if let Some(note) = &self.unfinished_copy {
                 ui.set_max_width(520.0);
                 ui.label(note);
@@ -1457,7 +1403,10 @@ impl App {
     }
 
     fn open_button(&self, ui: &mut Ui, button: egui::Button<'_>) -> egui::Response {
-        let response = ui.add_enabled(self.can_open(), button);
+        self.why_not_open(ui.add_enabled(self.can_open(), button))
+    }
+
+    fn why_not_open(&self, response: egui::Response) -> egui::Response {
         if self.copying() {
             response.on_disabled_hover_text(COPYING)
         } else if self.opening.is_some() {
@@ -1465,178 +1414,6 @@ impl App {
         } else {
             response
         }
-    }
-
-    fn top(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        ui.horizontal_wrapped(|ui| {
-            if self
-                .open_button(ui, egui::Button::new("Open project…"))
-                .on_hover_text("Ctrl+O")
-                .clicked()
-            {
-                self.start_pick(Pick::Project, ctx);
-            }
-            let open = self.project.as_ref().map(|p| p.path.clone());
-            if let Some(path) = open
-                && self
-                    .open_button(ui, egui::Button::new("Reload"))
-                    .on_hover_text("F5")
-                    .clicked()
-            {
-                self.open_project(&path, ctx);
-            }
-            ui.separator();
-            match &self.engine {
-                Some(e) => {
-                    let version = self.description().map(|d| d.version.as_str());
-                    let version = version.filter(|v| !v.is_empty());
-                    let name = e.exe.file_name().unwrap_or_default().to_string_lossy();
-                    ui.label(format!("Engine: {}", version.unwrap_or(&name)))
-                        .on_hover_text(e.exe.display().to_string());
-                    if let Some(Err(e)) = self.about.as_ref().and_then(Job::ready) {
-                        ui.colored_label(bad(ui), "does not start").on_hover_text(e);
-                    }
-                }
-                None => {
-                    ui.colored_label(bad(ui), "Fast Unsteady Engine not found");
-                }
-            }
-            if ui
-                .button("Engine files…")
-                .on_hover_text("Esc to close")
-                .clicked()
-            {
-                self.engine_files = !self.engine_files;
-            }
-            ui.separator();
-            let (color, word) = if self.agent.server.is_some() {
-                (good(ui), "Agent access: on")
-            } else {
-                (ui.visuals().text_color(), "Agent access: off")
-            };
-            if ui
-                .button(RichText::new(word).color(color))
-                .on_hover_text("Let an AI agent on this computer use this window. Esc to close.")
-                .clicked()
-            {
-                self.agent.shown = !self.agent.shown;
-            }
-            if self.project.is_some() {
-                ui.separator();
-                self.panel_buttons(ui);
-            }
-        });
-        self.wait_line(ui);
-        let mut dismissed = None;
-        let mut show = |ui: &mut Ui, i: usize| {
-            let (kind, text) = &self.notices[i];
-            let color = if *kind == Notice::Settings {
-                warn(ui)
-            } else {
-                bad(ui)
-            };
-            ui.push_id(text, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.small_button("Dismiss").clicked() {
-                        dismissed = Some(i);
-                    }
-                    ui.add(egui::Label::new(RichText::new(text).color(color)).truncate());
-                });
-            });
-        };
-        let n = self.notices.len();
-        for i in 0..n.min(3) {
-            show(ui, i);
-        }
-        if n > 3 {
-            ui.menu_button(format!("{} more", n - 3), |ui| {
-                ui.set_width(500.0);
-                egui::ScrollArea::vertical()
-                    .max_height(220.0)
-                    .show(ui, |ui| {
-                        for i in 3..n {
-                            show(ui, i);
-                        }
-                    });
-            });
-        }
-        if let Some(i) = dismissed {
-            self.notices.remove(i);
-        }
-    }
-
-    fn wait_line(&mut self, ui: &mut Ui) {
-        let checking = self.key().is_some_and(|key| {
-            matches!(self.about, Some(Job::Working(_)))
-                || self
-                    .checks
-                    .get(&key)
-                    .is_some_and(|look| look.job.ready().is_none())
-        }) || self.plan().is_some_and(|p| self.early_waits(p));
-        let opening = self.opening.as_ref().map(|(path, _)| {
-            let name = path.file_name().unwrap_or(path.as_os_str());
-            format!("Opening {}…", name.to_string_lossy())
-        });
-        let reading = (self.map_job.is_some() || self.map.busy()).then_some("Reading map data…");
-        if self.copy.as_ref().is_some_and(|d| d.hidden) {
-            ui.label("Making a copy… Use Make a copy… to see progress or stop.");
-        }
-        let work = [
-            opening.as_deref(),
-            self.make
-                .refresh
-                .as_ref()
-                .map(|_| "Reading the project again…"),
-            matches!(self.offer, Some(Job::Working(_))).then_some("Searching the folder…"),
-            checking.then_some("Checking the selected plan…"),
-            reading,
-            self.map.drawing().then_some("Drawing the map…"),
-        ];
-        let now = ui.input(|i| i.time);
-        let mut visible = Vec::new();
-        for (start, text) in self.waits.iter_mut().zip(work) {
-            let Some(text) = text else {
-                *start = None;
-                continue;
-            };
-            let left = 0.3 - (now - *start.get_or_insert(now));
-            if left > 0.0 {
-                ui.ctx()
-                    .request_repaint_after(Duration::from_secs_f64(left));
-            } else {
-                visible.push(text);
-            }
-        }
-        ui.horizontal(|ui| {
-            ui.set_height(18.0);
-            if let Some((first, rest)) = visible.split_first() {
-                let spin = ui.add(egui::Spinner::new().size(16.0));
-                // The hover says it whole, with everything else.
-                let label = egui::Label::new(*first).truncate();
-                let label = ui.add(label.show_tooltip_when_elided(false));
-                let line = spin.union(label);
-                let path = self
-                    .opening
-                    .as_ref()
-                    .filter(|_| Some(*first) == opening.as_deref());
-                let layer = reading
-                    .filter(|s| visible.contains(s))
-                    .and_then(|_| self.map.reading());
-                line.on_hover_ui(|ui| {
-                    if let Some((path, _)) = path {
-                        ui.label(path.display().to_string());
-                    } else {
-                        ui.label(*first);
-                    }
-                    for text in rest {
-                        ui.label(*text);
-                    }
-                    if let Some(layer) = layer {
-                        ui.label(layer);
-                    }
-                });
-            }
-        });
     }
 
     fn engine_window(&mut self, ctx: &egui::Context) {
@@ -1655,6 +1432,7 @@ impl App {
         });
         egui::Window::new("Engine files")
             .id(egui::Id::unique("Engine files"))
+            .constrain_to(frame::under_bar(ctx))
             .open(&mut open)
             .default_width(640.0)
             .show(ctx, |ui| {
@@ -1701,7 +1479,7 @@ impl App {
                 }
                 ui.small("The Python with RAS Commander that runs HEC-RAS.");
                 if let Some(problem) = &python_problem {
-                    ui.colored_label(warn(ui), problem);
+                    look::says(ui, Tone::Warn, problem);
                 }
                 ui.separator();
                 if ui
@@ -1711,27 +1489,29 @@ impl App {
                     look_again = true;
                 }
                 ui.small("Searches for the engine, HEC-RAS and Python again.");
-                ui.separator();
-                match self.about.as_ref().and_then(Job::ready) {
+                let said = self.about.as_ref().and_then(Job::ready);
+                if said.is_some() {
+                    ui.separator();
+                }
+                match said {
                     None => {}
                     Some(Err(e)) => {
-                        ui.colored_label(bad(ui), e);
+                        look::says(ui, Tone::Bad, e);
                     }
                     Some(Ok(d)) => {
                         if d.version.is_empty() {
-                            ui.colored_label(
-                                warn(ui),
+                            look::says(
+                                ui,
+                                Tone::Warn,
                                 "This engine is too old to say which solvers it has. Each is tried \
                                  instead.",
                             );
                         }
-                        match &d.gpu_plugin_problem {
-                            Some(e) => ui.colored_label(warn(ui), format!("GPU solvers: {e}")),
-                            None if !d.version.is_empty() => {
-                                ui.colored_label(good(ui), "The CUDA plugin loads.")
-                            }
-                            None => ui.label(""),
-                        };
+                        if let Some(e) = &d.gpu_plugin_problem {
+                            look::says(ui, Tone::Warn, format!("GPU solvers: {e}"));
+                        } else if d.gpu_plugin_loads {
+                            look::says(ui, Tone::Good, "The CUDA plugin loads.");
+                        }
                     }
                 }
             });
@@ -1775,26 +1555,28 @@ impl App {
     }
 
     fn welcome(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        ui.add_space(ui.available_height() * 0.22);
+        ui.add_space(ui.available_height() * 0.16);
         ui.vertical_centered(|ui| {
-            ui.heading(RichText::new("Open a HEC-RAS project").size(24.0));
-            ui.label("Inspect its plans and run them with the Fast Unsteady Engine.");
+            look::decoration(ui, about::MARK);
+            ui.add_space(8.0);
+            ui.heading(RichText::new("Open a HEC-RAS project").size(look::ALONE));
+            ui.label("Inspect its plans and run them with HEC-RAS or the Fast Unsteady Engine.");
             ui.add_space(12.0);
-            if self
-                .open_button(ui, primary("Choose a .prj file…"))
-                .on_hover_text("Ctrl+O")
-                .clicked()
-            {
+            let choose = primary(ui, self.can_open(), "Choose a .prj file…");
+            if self.why_not_open(choose).on_hover_text("Ctrl+O").clicked() {
                 self.start_pick(Pick::Project, ctx);
             }
             ui.label("or drop its folder or .prj file here");
             let last = self.settings.last_project.clone();
             if let Some(last) = last {
-                ui.add_space(6.0);
-                let reopen = egui::Button::new(format!("Reopen {}", last.display()));
-                if self.open_button(ui, reopen).clicked() {
+                ui.add_space(12.0);
+                let name = last.file_name().unwrap_or(last.as_os_str());
+                let reopen = egui::Button::new(format!("Reopen {}", name.to_string_lossy()));
+                if self.open_button(ui, reopen.truncate()).clicked() {
                     self.open_project(&last, ctx);
                 }
+                let folder = last.parent().unwrap_or(&last).display().to_string();
+                ui.add(egui::Label::new(RichText::new(folder).small().weak()).truncate());
             }
         });
     }
@@ -1872,6 +1654,8 @@ fn path_label(ui: &mut Ui, path: &Path) {
 mod before_tests;
 #[cfg(test)]
 mod early_tests;
+#[cfg(test)]
+mod frame_tests;
 #[cfg(test)]
 mod looks_tests;
 #[cfg(test)]

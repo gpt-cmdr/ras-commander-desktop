@@ -104,6 +104,19 @@ pub(super) fn press(h: &mut Harness<'static, App>, label: &str) {
     h.run_steps(2);
 }
 
+/// Opens Engine files, with the button at the top that says how the engine stands.
+pub(super) fn press_engine(h: &mut Harness<'static, App>) {
+    let (_, word, _) = h.state().engine_state(h.ctx.content_rect().width());
+    press(h, &word);
+}
+
+/// Reads the project again, with the menu behind its name.
+fn press_reload(h: &mut Harness<'static, App>) {
+    let title = h.state().project.as_ref().unwrap().title.clone();
+    press(h, &format!("Project: {title}"));
+    press(h, "Reload");
+}
+
 pub(super) fn wait_for_map(h: &mut Harness<'static, App>) {
     wait(h, "map", |a| a.map_job.is_none());
     assert_eq!(h.state().error(), None);
@@ -201,14 +214,15 @@ pub(super) fn bare_words(h: &Harness<'static, App>) -> Vec<String> {
         match shape {
             egui::Shape::Vec(all) => all.iter().for_each(|s| add(s, found)),
             egui::Shape::Text(t) => {
-                let text = t.galley.text();
                 let mut parts = t.galley.job.sections.iter();
-                let log = parts.any(|s| s.format.font_id.family == egui::FontFamily::Monospace);
-                if log || Solver::ALL.iter().any(|s| s.about() == text) {
+                if parts.any(|s| s.format.font_id.family == egui::FontFamily::Monospace) {
                     return;
                 }
+                let about = |line: &&str| Solver::ALL.iter().any(|s| s.about() == *line);
+                let lines = t.galley.text().lines().filter(|line| !about(line));
                 // The name of a file or folder is one word.
-                let words = text.split(|c: char| !c.is_alphanumeric() && !"-_".contains(c));
+                let words = lines
+                    .flat_map(|l| l.split(|c: char| !c.is_alphanumeric() && !"-_".contains(c)));
                 let bare = words.filter(|w| Solver::from_flag(w).is_some());
                 found.extend(bare.map(str::to_owned));
             }
@@ -222,7 +236,12 @@ pub(super) fn bare_words(h: &Harness<'static, App>) -> Vec<String> {
     found
 }
 
+/// Saves what is in the window, which has a sign wherever a colour says something and no command-line
+/// word for a solver.
 pub(super) fn picture(h: &mut Harness<'static, App>, name: &str) {
+    let dark = h.ctx.global_style().visuals.dark_mode;
+    let alone = look::tests::without_a_sign(dark, &h.output().shapes);
+    assert!(alone.is_empty(), "{name}: no sign before {alone:?}");
     let bare = bare_words(h);
     assert!(bare.is_empty(), "{name} names solvers {bare:?}");
     if let Some(dir) = std::env::var_os("RAS_GUI_TEST_PICTURES") {
@@ -239,6 +258,7 @@ fn without_a_project_the_window_offers_to_open_one() {
     let mut h = harness(App::new(Settings::default()));
     h.run_steps(4);
     h.get_by_label("Open a HEC-RAS project");
+    h.get_by_label("Inspect its plans and run them with HEC-RAS or the Fast Unsteady Engine.");
     picture(&mut h, "welcome");
     h.set_size(egui::vec2(900.0, 560.0));
     h.state_mut().report(
@@ -252,7 +272,7 @@ fn without_a_project_the_window_offers_to_open_one() {
     // The engine's files can be looked at, here with none found.
     h.state_mut().engine = None;
     h.run_steps(2);
-    press(&mut h, "Engine files…");
+    press_engine(&mut h);
     h.run_steps(5);
     picture(&mut h, "engine");
 }
@@ -266,7 +286,7 @@ fn engine_files_can_be_opened_with_a_working_engine() {
     )));
     let mut h = harness(app);
     h.run_steps(4);
-    press(&mut h, "Engine files…");
+    press_engine(&mut h);
     h.run_steps(4);
     h.get_by_label("Engine");
 }
@@ -278,7 +298,7 @@ fn the_engine_files_window_names_a_python_and_looking_again() {
     app.engine = None;
     let mut h = harness(app);
     h.run_steps(4);
-    press(&mut h, "Engine files…");
+    press_engine(&mut h);
     h.run_steps(4);
     h.get_by_label("Python");
     h.get_by_label("Look again");
@@ -326,7 +346,7 @@ fn look_again_in_the_window_searches_again() {
     }));
     let mut h = harness(app);
     h.run_steps(4);
-    press(&mut h, "Engine files…");
+    press_engine(&mut h);
     h.run_steps(4);
     press(&mut h, "Look again");
     h.run_steps(4);
@@ -361,7 +381,7 @@ fn a_bad_chosen_python_is_said_in_the_engine_files_window() {
     }));
     let mut h = harness(app);
     h.run_steps(4);
-    press(&mut h, "Engine files…");
+    press_engine(&mut h);
     h.run_steps(4);
     h.get_by_label("Python");
     h.get_by_label(
@@ -495,7 +515,7 @@ fn look_again_is_not_offered_while_a_chooser_is_open() {
     app.engine = None;
     let mut h = harness(app);
     h.run_steps(4);
-    press(&mut h, "Engine files…");
+    press_engine(&mut h);
     h.run_steps(4);
     let (_keep, rx) = std::sync::mpsc::channel();
     h.state_mut().pick = Some((Pick::Engine, Job::Working(rx)));
@@ -884,8 +904,7 @@ fn a_refused_plan_runs_only_with_a_permission_and_can_be_inspected() {
         h.run_steps(3);
     }
     assert!(h.state().plan_panel && h.state().below == Some(Tab::Runs));
-    // RustGIS follows the operating system, independently of the harness theme.
-    h.input_mut().system_theme = Some(egui::Theme::Dark);
+    h.state_mut().settings.dark = true;
     h.run_steps(5);
     picture(&mut h, "dark");
     h.set_size(SIZE.into());
@@ -1131,7 +1150,7 @@ fn the_window_closes_after_a_map_was_shown() {
 }
 
 /// Presses the window's close button. False when the window stays open.
-fn closes(h: &mut Harness<'static, App>) -> bool {
+pub(super) fn closes(h: &mut Harness<'static, App>) -> bool {
     let root = h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT);
     root.unwrap().events.push(egui::ViewportEvent::Close);
     h.step();
@@ -1204,7 +1223,7 @@ fn a_search_that_breaks_down_does_not_say_that_hec_ras_is_missing() {
     for task in [native::Task::Prepare, native::Task::Compute] {
         let why = app.tools(&ctx).unwrap().problem(task).unwrap();
         assert!(
-            why.ends_with("stopped unexpectedly. Reload searches again"),
+            why.ends_with("stopped unexpectedly. Press F5 to search again"),
             "{why}"
         );
     }
@@ -1614,7 +1633,7 @@ fn ticked_plans_run_together_and_each_shows_how_it_ended() {
     h.run_steps(3);
     picture(&mut h, "ticked-done");
     // Reloading finds the same runs, and keeps what is ticked.
-    press(&mut h, "Reload");
+    press_reload(&mut h);
     wait(&mut h, "reload", |a| a.opening.is_none());
     assert_eq!((h.state().runs.len(), h.state().ticked.len()), (3, 3));
     drop(h);
@@ -1818,7 +1837,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     h.run_steps(3);
     let error = h.state().error().unwrap();
     assert!(
-        error.contains("in use") && error.contains("Reload"),
+        error.contains("in use") && error.contains("Press F5"),
         "{error}"
     );
     assert!(!h.state().make.working());
@@ -1949,13 +1968,13 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     assert!(h.state().runs.is_empty(), "the engine ran too");
     picture(&mut h, "HEC-RAS done");
     // Each is in the list of runs, with the reason of the one that failed.
-    press(&mut h, "Runs");
+    press(&mut h, "Runs and results");
     h.run_steps(3);
     assert_eq!(h.query_all_by_label_contains("(HEC-RAS 7.0.2)").count(), 3);
     h.get_by_label_contains("No boundary at A");
     assert_eq!(h.get_all_by_label("Show on map").count(), 2);
     picture(&mut h, "HEC-RAS runs");
-    press(&mut h, "Runs");
+    press(&mut h, "Runs and results");
     // Computed once more, the results before are still there to compare with.
     h.state_mut().ticked = ["p04".into()].into();
     let before = h.state().project.as_ref().unwrap().plans[3]
@@ -1974,7 +1993,7 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     h.state_mut().ticked = ["p01", "p04", "p05"].map(Into::into).into();
 
     // A reload keeps what is ticked, also a plan that only HEC-RAS can take.
-    press(&mut h, "Reload");
+    press_reload(&mut h);
     wait(&mut h, "reload", |a| a.opening.is_none());
     assert_eq!(h.state().ticked.len(), 3);
     wait(&mut h, "assessment", checked);
@@ -2003,7 +2022,7 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     wait(&mut h, "HEC-RAS a third time", |a| !a.make.working());
     let text = std::fs::read_to_string(dir.join("M.p04")).unwrap();
     std::fs::write(dir.join("M.p04"), text + "Description=edited\n").unwrap();
-    press(&mut h, "Reload");
+    press_reload(&mut h);
     wait(&mut h, "reload", |a| a.opening.is_none());
     let reference = h.state().what_is(&second).unwrap().1;
     h.state_mut()
