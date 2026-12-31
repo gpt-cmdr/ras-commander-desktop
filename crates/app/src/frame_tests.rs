@@ -259,7 +259,13 @@ fn a_picture_that_stands_alone_has_a_name() {
     let mut h = window(&prj, Settings::default(), SIZE);
     assert!(pictures(&h).is_empty(), "{:?}", pictures(&h));
     press(&mut h, ABOUT);
-    h.run_steps(3);
+    assert!(h.state().about_window.shown);
+    // The first drawing of a window can come later on a busy computer.
+    let start = Instant::now();
+    while pictures(&h).is_empty() && start.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
     assert_eq!(pictures(&h), ["CLB Engineering Corporation"]);
     press(&mut h, ABOUT);
     h.set_size([900.0, 560.0].into());
@@ -563,6 +569,7 @@ fn the_top_bar_names_what_runs_the_plans() {
     picture(&mut h, "the engine at the top");
     let (_, _, hint) = h.state().engine_state(1366.0);
     assert!(hint.starts_with("Version 9.9.9\n"), "{hint}");
+    assert!(hint.contains(&Solver::Faer.about()), "{hint}");
     let texts = look::tests::texts(&h.output().shapes);
     for sign in [
         "✔ Fast Unsteady Engine, Pure Rust solver",
@@ -576,7 +583,7 @@ fn the_top_bar_names_what_runs_the_plans() {
     h.state_mut().make.release = Some("7.0.2".into());
     h.state_mut().engine = None;
     says(&mut h, "HEC-RAS 7.0.2");
-    let missed = "engine was not found";
+    let missed = "Engine was not found";
     assert!(h.query_by_label_contains(missed).is_none());
     picture(&mut h, "HEC-RAS at the top");
     h.set_size([900.0, 560.0].into());
@@ -596,7 +603,7 @@ fn the_top_bar_names_what_runs_the_plans() {
 }
 
 /// The plans HEC-RAS computed and the versions, as the project on the drive has them.
-fn computed(dir: &Path) -> Vec<(String, String)> {
+pub(super) fn computed(dir: &Path) -> Vec<(String, String)> {
     let runs = Project::open(&dir.join("M.prj")).unwrap().hec_ras_runs;
     let runs = runs.into_iter().filter(|r| r.output.is_some());
     let mut all: Vec<_> = runs.map(|r| (r.plan, r.hec_ras)).collect();
@@ -604,7 +611,7 @@ fn computed(dir: &Path) -> Vec<(String, String)> {
     all
 }
 
-fn pair(plan: &str, version: &str) -> (String, String) {
+pub(super) fn pair(plan: &str, version: &str) -> (String, String) {
     (plan.into(), version.into())
 }
 

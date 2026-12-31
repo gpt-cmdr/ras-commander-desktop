@@ -81,21 +81,15 @@ fn millis(time: std::time::SystemTime) -> u64 {
 }
 
 fn run_label(r: &Record) -> String {
-    let solver = |s: &str| match s {
-        "native-skyline" => "1D skyline".to_string(),
-        key => Solver::from_flag(key).map_or_else(|| key.to_owned(), |s| s.label().to_owned()),
-    };
     let version = r
         .engine_version()
         .map_or(String::new(), |v| format!(" {v}"));
     let mut name = results_panel::run_name(r);
-    if let Some(s) = r.solver() {
-        // Translate only the solver in parentheses, never a part of the folder name.
-        if let Some(tail) = name.rfind(&format!("({s}")) {
-            name.replace_range(tail + 1..tail + 1 + s.len(), &solver(s));
-        }
-    } else if let Some(s) = r.asked() {
-        name += &format!(" (requested {})", solver(s));
+    if r.solver().is_none()
+        && let Some(key) = r.asked()
+    {
+        let requested = Solver::from_flag(key).map_or(key, Solver::label);
+        name += &format!(" (requested {requested})");
     }
     format!("{name} · Fast Unsteady Engine{version}")
 }

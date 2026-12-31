@@ -657,7 +657,7 @@ fn record_issues_and_requested_solver_are_distinct() {
             serde_json::json!({"solver":"native-skyline"});
         read_again(h);
         h.run_steps(3);
-        assert!(left(h)[1].contains("1D skyline"));
+        assert!(left(h)[1].contains("the engine's own 1D solver"));
         compare_now(h);
         for (issue, msg) in [
             (v::RecordIssue::Unreadable, "Run record unreadable"),

@@ -1,7 +1,8 @@
 //! HEC-RAS can write a catalogue even beside a DSS file it only reads.
 
-use super::{Order, STOPPED, is_plan_result, plan_number};
+use super::{CHANGED, Order, STOPPED, is_plan_result, plan_number};
 use crate::sources;
+use ras_commander_fast_hdf::catalog::SourceDocument;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Error, ErrorKind};
@@ -78,13 +79,24 @@ pub(super) fn include(
     let own = own.file_name().unwrap_or_default();
     let mut mentioned = String::new();
     while let Some(ext) = wanted.pop() {
-        let Some(path) = available.remove(&ext) else {
+        let path = available.get(&ext);
+        // Several plans can name it.
+        if path.is_some_and(|path| texts.contains_key(*path)) {
             continue;
-        };
+        }
         if stopped() {
             return Err(STOPPED.into());
         }
-        let mut bytes = fs::read(path).map_err(|e| unreadable(path, &e))?;
+        let read = path.map(fs::read);
+        // The copy gets this very text, so it has to be the one that a person was asked about.
+        let raw = read.as_ref().and_then(|read| read.as_deref().ok());
+        if order.texts.another(&ext, raw) {
+            return Err(CHANGED.into());
+        }
+        let (Some(path), Some(read)) = (path, read) else {
+            continue;
+        };
+        let mut bytes = read.map_err(|e| unreadable(path, &e))?;
         if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
             return Err(format!(
                 "{} is saved as UTF-16, and this program can't follow which files it names, so \
@@ -96,6 +108,34 @@ pub(super) fn include(
             bytes = whole_lines(bytes);
         }
         let plan = ext.starts_with('p') && ext != "prj";
+        let mut named = Vec::new();
+        if plan {
+            let keys = keys(path, bytes.clone())?;
+            named = beside(&keys);
+            // The list of plans finds a file of another name too, which nobody compares.
+            let mut files = ["Geom File", "Flow File"]
+                .iter()
+                .flat_map(|k| keys.values(k));
+            let unseen = |v: &str| {
+                let compared = named.contains(&v.to_ascii_lowercase());
+                !compared && from.join(v.replace('\\', "/")).is_file()
+            };
+            if !order.texts.is_empty() && files.any(unseen) {
+                return Err(CHANGED.into());
+            }
+        }
+        for name in named {
+            match name.as_bytes()[0] {
+                // Flow, geometry, sediment and water quality.
+                b'u' | b'f' | b'q' | b'g' | b's' | b'w' => wanted.push(name),
+                // A plan whose results this one starts from.
+                b'p' => {
+                    let stem = stem.to_string_lossy().to_ascii_lowercase();
+                    mentioned.push_str(&format!("{stem}.{name}.hdf\n"));
+                }
+                _ => {}
+            }
+        }
         let mut names_dss = false;
         for line in bytes.split(|&b| b == b'\n') {
             if !plan && !line.contains(&b'H') && !line.contains(&b'h') {
@@ -104,22 +144,6 @@ pub(super) fn include(
             let text = String::from_utf8_lossy(line).to_ascii_lowercase();
             names_dss |=
                 plan && text.trim_start().starts_with("dss file") && in_line(line, true).is_some();
-            if plan
-                && let Some((key, value)) = text.split_once('=')
-                && key.trim().ends_with(" file")
-                && let [kind, b'0'..=b'9', b'0'..=b'9'] = value.trim().as_bytes()
-            {
-                match kind {
-                    // Flow, geometry, sediment and water quality.
-                    b'u' | b'f' | b'q' | b'g' | b's' | b'w' => wanted.push(value.trim().to_owned()),
-                    // A plan whose results this one starts from.
-                    b'p' => {
-                        let stem = stem.to_string_lossy().to_ascii_lowercase();
-                        mentioned.push_str(&format!("{stem}.{}.hdf\n", value.trim()));
-                    }
-                    _ => {}
-                }
-            }
             if text.contains(".hdf") {
                 mentioned.push_str(&text);
                 mentioned.push('\n');
@@ -129,7 +153,7 @@ pub(super) fn include(
             outside.writes(to.join(own), &own.to_string_lossy());
         }
         outside.rewrite(&mut bytes, &ext, stopped)?;
-        texts.insert(path.clone(), bytes);
+        texts.insert(path.to_path_buf(), bytes);
     }
     files.retain(|(path, _, _)| {
         let name = path
@@ -167,6 +191,23 @@ pub(super) fn include(
         texts,
         written: outside.written,
     })
+}
+
+/// A plan's keys as the list of plans reads them, so without those in its description.
+pub(super) fn keys(plan: &Path, text: Vec<u8>) -> Result<SourceDocument, String> {
+    SourceDocument::from_bytes(plan, whole_lines(text))
+        .map_err(|e| unreadable(plan, &Error::other(e.message)))
+}
+
+/// The files beside it that a plan names, such as `g04` for `Geom File=g04`.
+pub(super) fn beside(plan: &SourceDocument) -> Vec<String> {
+    let named = plan.records.iter().filter_map(|r| {
+        let name = r.value.as_ref()?.to_ascii_lowercase();
+        let number = name.strip_prefix(|c: char| c.is_ascii_lowercase())?;
+        let numbered = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
+        (numbered && r.key.to_ascii_lowercase().ends_with(" file")).then_some(name)
+    });
+    named.collect()
 }
 
 /// A path as people write it. Windows itself puts `\\?\` in front of some.

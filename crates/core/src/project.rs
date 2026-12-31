@@ -503,7 +503,7 @@ impl PlanRow {
 }
 
 /// `6.4.1` from a plan HDF's `HEC-RAS 6.4.1 June 2023`.
-fn hdf_version(path: &Path) -> Option<String> {
+pub(crate) fn hdf_version(path: &Path) -> Option<String> {
     let session = crate::results::open(path).ok()?;
     let attributes = session.typed_group_attributes("/").ok()?;
     let version = attributes.iter().find(|a| a.name == "File Version")?;

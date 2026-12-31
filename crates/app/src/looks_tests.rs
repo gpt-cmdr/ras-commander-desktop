@@ -127,7 +127,7 @@ fn a_refusal_stands_above_what_hec_ras_said() {
     plan.not_kept = Some("Two.dss (in use)".into());
     plan.also_written = vec![dir.join("made").join("Out.dss")];
     h.run_steps(3);
-    let refused = h.get_by_label("This solver cannot run this plan:").rect();
+    let refused = h.get_by_label("Why?").rect();
     let solvers = h.get_by_label("Solvers").rect();
     for said in [
         "Warning of the preparation",

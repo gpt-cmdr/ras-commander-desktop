@@ -511,7 +511,7 @@ impl App {
             let list = list.selected_text(name(&now)).truncate();
             let list = list.show_ui(ui, |ui| {
                 for file in files {
-                    let choice = ui.selectable_label(*file == now, name(file));
+                    let choice = look::choice(ui, *file == now, name(file));
                     if choice.on_hover_text(file.display().to_string()).clicked() {
                         t.file = Some(file.clone());
                         *ask = Some(t.asked.clone());
@@ -758,7 +758,7 @@ fn show_curve(ui: &mut Ui, curve: &Curve, note: Option<&str>, column: &mut Strin
             let list = list.show_ui(ui, |ui| {
                 for i in others() {
                     let name = &curve.columns[i].name;
-                    if ui.selectable_value(&mut shown, i, name).clicked() {
+                    if look::choose(ui, &mut shown, i, name).clicked() {
                         column.clone_from(&curve.columns[i].stored);
                     }
                 }

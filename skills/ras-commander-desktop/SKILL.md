@@ -10,7 +10,9 @@ another one.
 
 1. `project_state` first. It lists the plans and, for the selected plan, each solver's answer:
    `can_run`, or `refuses` with what blocks the plan and, when a permission would admit it, `needs`.
-   Without `needs`, no permission makes that solver run the plan.
+   Without `needs`, no permission makes that solver run the plan. `known_differences` says how far results
+   with a permission were off in tests of the solver's makers on other models, not on this one. When
+   `can_run` is null, the check failed (`error`): that is no refusal, and the solver may run the plan.
    While `checking` is true, ask again after a second.
    A plan with `cannot_run_even_if_prepared` is not prepared for the engine, and no solver of the engine
    could run it as the HEC-RAS version in `as_hec_ras` if it were. Say so and give the reasons under
@@ -41,6 +43,8 @@ another one.
    Fetch automatic snapshots of job endings, list summaries and HEC-RAS questions before making a duplicate.
    Only the window that started a list makes its summary when it ends. After a restart, check the individual
    runs and request their snapshots. A HEC-RAS run cut off by a crash leaves no record and has no snapshot.
+   Neither has a plan that HEC-RAS did not begin because the model had been changed: the window asks the
+   person about it again.
    Opening the project elsewhere does not end the list.
    **Always send the text with the picture.** If pictures cannot be shown, send the complete text.
    Keep the warnings, including what was not checked against HEC-RAS on this model.
@@ -61,17 +65,32 @@ What HEC-RAS itself computed here is under `hec_ras_runs`, with the HEC-RAS vers
 HEC-RAS computes again keeps its earlier results, so check the time of the results you compare with.
 
 In **Validate** the person can compare two existing results without either program installed. Each
-difference is second minus first, with HEC-RAS first when present. There is no overall rating or agent command.
+difference is second minus first, with HEC-RAS first when present. **Check files** checks the full results.
+**Copy** includes the run details, hashes, tolerances, units and anything left out. There is no overall rating
+or agent command.
 
-Choosing a solver: `mkl` and `faer` run 1D and 2D plans. `amg`, `gpu-amg` and `gpu-amg-vram` are
-experimental and run 2D diffusion-wave plans; the last two need an NVIDIA GPU and the CUDA plugin.
+The window names the solvers in its own words. Pass `solver`, and say `solver_name` to the person:
+
+| `solver` | `solver_name` | Runs |
+|---|---|---|
+| `faer` | Pure Rust | 1D and 2D plans |
+| `mkl` | Intel MKL | the same |
+| `amg` | Multigrid | 2D diffusion-wave plans, experimental |
+| `gpu-amg` | GPU-assisted | the same, with an NVIDIA GPU and the CUDA plugin |
+| `gpu-amg-vram` | Full GPU | the same |
+
+When the solver the person wants cannot run a plan, say why and suggest another from the list, `faer`
+first: one whose `can_run` is true, or else one with `needs`, with that permission and what
+`known_differences` says of it. Stay with the solver the person wants when it only needs a permission and
+no other needs none or was closer to HEC-RAS. Suggest HEC-RAS only when every solver refuses the plan
+without `needs`.
 
 `follow_hec_ras_exactly` decides about 2D time steps that do not converge. Pass true when the run is to be
 compared with HEC-RAS: such steps are kept, as HEC-RAS keeps them. Pass false for the engine's own answer:
 they are taken again in smaller pieces. Without it, the switch in the window decides. It is refused for
 plans without 2D areas and for engines before 0.7.
 
-Name the solver from `solver_that_ran`, not the one asked for. 1D finite-difference plans always use the
+Name the solver that ran, not the one asked for: `solver_name` of a run has both when they differ. 1D finite-difference plans always use the
 engine's own solver, and `gpu-amg` solves small systems on the CPU.
 
 Report honestly:

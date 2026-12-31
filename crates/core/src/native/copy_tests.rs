@@ -11,6 +11,8 @@ fn copy(from: &Path, to: &Path, plans: &[&str]) -> Result<(), String> {
         task: Task::Compute,
         hec_ras: Err(String::new()),
         precompute: None,
+        named: None,
+        texts: Texts::default(),
     };
     copy_project(&order, from, to, &|| false, &|_| {}).map(drop)
 }
@@ -31,6 +33,48 @@ fn contents(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         }
     }
     files
+}
+
+/// They are compared as they are read, before their line ends are made whole.
+#[test]
+fn a_text_that_was_looked_at_is_copied_as_it_was_or_not_at_all() {
+    let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-files").unwrap();
+    let from = dir.0.join("model");
+    fs::create_dir(&from).unwrap();
+    let texts = ["M.prj", "M.p01", "M.g02", "M.u01", "M.p02"].map(|name| {
+        fs::write(from.join(name), "Geom File=g02\nFlow File=u01\n").unwrap();
+        from.join(name)
+    });
+    let [project, plan, .., another] = &texts;
+    // The other plan of the same question is in an order of its own.
+    let looks = [plan, another].map(|p| Texts::of(project, p));
+    let order = Order {
+        project: project.clone(),
+        runs_dir: from.join("runs"),
+        plans: vec![plan.clone()],
+        task: Task::Compute,
+        hec_ras: Err(String::new()),
+        precompute: None,
+        named: None,
+        texts: Texts::all(&looks),
+    };
+    let copied = || {
+        let to = Temporary::new(&dir.0, "copy").unwrap();
+        copy_project(&order, &from, &to.0, &|| false, &|_| {}).map(drop)
+    };
+    for text in &texts[..4] {
+        let old = fs::read_to_string(text).unwrap();
+        for new in [old.replace("01", "03"), old.replace('\n', "\r\n")] {
+            fs::write(text, new).unwrap();
+            assert_eq!(copied(), Err(CHANGED.into()), "{}", text.display());
+        }
+        fs::remove_file(text).unwrap();
+        assert_eq!(copied(), Err(CHANGED.into()), "{}", text.display());
+        fs::write(text, old).unwrap();
+        assert_eq!(copied(), Ok(()));
+    }
+    fs::remove_file(another).unwrap();
+    assert_eq!(copied(), Ok(()));
 }
 
 #[test]
@@ -201,6 +245,8 @@ fn a_copy_can_be_stopped_before_each_file() {
             task: Task::Compute,
             hec_ras: Err(String::new()),
             precompute: None,
+            named: None,
+            texts: Texts::default(),
         };
         let try_it = |stop_at: usize| {
             let to = of(&format!("copy-{stop_at}"));
@@ -362,6 +408,8 @@ fn a_copy_error_keeps_its_reason_in_the_snapshot() {
         task: Task::Compute,
         hec_ras: Err(String::new()),
         precompute: None,
+        named: None,
+        texts: Texts::default(),
     };
     let error = copy_project(&order, &from, &to, &|| false, &|_| {}).unwrap_err();
     assert!(error.contains("terrain"), "{error}");
@@ -659,6 +707,8 @@ fn the_copy_can_be_stopped_and_is_never_half_of_a_changed_file() {
             task: Task::Compute,
             hec_ras: Err(String::new()),
             precompute: None,
+            named: None,
+            texts: Texts::default(),
         };
         copy_project(&order, &from, &to, &stop, &|_| meanwhile()).map(drop)
     };
@@ -778,6 +828,8 @@ fn started(name: &str, dss: &str) -> (Model, Order, Extras) {
         task: Task::Compute,
         hec_ras: Err(String::new()),
         precompute: None,
+        named: None,
+        texts: Texts::default(),
     };
     fs::create_dir_all(made_dir(&order.runs_dir)).unwrap();
     let written = copy_project(&order, &from, &to, &|| false, &|_| {}).unwrap();
@@ -961,7 +1013,11 @@ fn hec_ras_gets_the_ends_of_lines_it_can_read() {
             b"Plan Title=T\r\nGEOM FILE= G01\nFlow File=u01\r\nSediment File=s01\n",
         ),
         ("M.g01", b"Geom Title=G\r\r\n\nRiver Reach=A,B\n"),
-        ("M.p02", b"Plan Title=T\rGeom File=g03\r\rFlow File=u01\r"),
+        // The mark of UTF-8 is no part of the first name.
+        (
+            "M.p02",
+            b"\xef\xbb\xbfGeom File=g03\rPlan Title=T\r\rFlow File=u01\r",
+        ),
         // Not a text, whatever its name says.
         ("M.u01", b"Flow Title=F\n\0\n"),
         ("M.s01", xml),
@@ -976,7 +1032,7 @@ fn hec_ras_gets_the_ends_of_lines_it_can_read() {
     assert_eq!(copy("M.g01"), b"Geom Title=G\r\n\r\nRiver Reach=A,B\r\n");
     assert_eq!(copy("M.u01"), b"Flow Title=F\n\0\n");
     assert_eq!(copy("M.s01"), xml);
-    let plan = b"Plan Title=T\r\nGeom File=g03\r\n\r\nFlow File=u01\r\n";
+    let plan = b"\xef\xbb\xbfGeom File=g03\r\nPlan Title=T\r\n\r\nFlow File=u01\r\n";
     assert_eq!(copy("M.p02"), plan);
     for (plan, geometry) in [("M.p01", "01"), ("M.p02", "03")] {
         let plan = model.dir.0.join("model").join(plan);

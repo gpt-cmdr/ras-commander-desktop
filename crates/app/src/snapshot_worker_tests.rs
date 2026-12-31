@@ -1,6 +1,116 @@
 use super::*;
-use crate::{snapshot_tests::project, tests::one_window};
+use crate::{
+    snapshot_tests::project,
+    tests::{one_window, with_hec_ras},
+};
+use ras_gui_core::native::{CHANGED, HecRas, Release, Texts};
 use std::time::Duration;
+
+impl Service {
+    /// What the snapshots say that were made so far.
+    pub(crate) fn texts(&self) -> Vec<String> {
+        let (tx, rx) = channel();
+        self.send(move |w| {
+            let numbers = 1..=w.store.state().0.unwrap_or(0);
+            let texts =
+                numbers.filter_map(|n| Some(w.store.get(n).ok()?.value["text"].to_string()));
+            tx.send(texts.collect()).unwrap();
+        });
+        rx.recv_timeout(Duration::from_secs(20)).unwrap()
+    }
+}
+
+/// Nothing was begun then, and the window asks about the plan again.
+#[test]
+fn a_model_that_was_changed_is_no_failed_run() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("snapshot-changed");
+    let service = &app.agent.snapshots;
+    let [project, plan] = ["M.prj", "M.p04"].map(|f| dir.join(f));
+    let mut order = Order {
+        texts: Texts::of(&project, &plan),
+        project,
+        runs_dir: dir.join("fast-unsteady-runs"),
+        plans: vec![plan.clone()],
+        task: Task::Compute,
+        hec_ras: Ok(HecRas {
+            release: Release {
+                name: "6.6".into(),
+                exe: PathBuf::new(),
+            },
+            python: app.engine.as_ref().unwrap().exe.clone(),
+        }),
+        precompute: None,
+        named: None,
+    };
+    let text = std::fs::read_to_string(&plan).unwrap();
+    std::fs::write(&plan, text + "Changed=1\n").unwrap();
+    let begin = |order: &Order| {
+        let mut work = service.native(order.clone(), &egui::Context::default());
+        let start = std::time::Instant::now();
+        let end = loop {
+            if let Some(end) = work.finished() {
+                break end;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        while !work.is_done() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        end
+    };
+    let (changed, other) = (native_key("p04"), "p01-mkl");
+    let ends = || {
+        service.send(move |w| {
+            w.finish(other, Status::Written, Facts::default(), None, None);
+        })
+    };
+
+    service.group([changed.clone()].into());
+    assert_eq!(begin(&order), Err(CHANGED.into()));
+    assert_eq!(service.texts(), Vec::<String>::new());
+    // With another run, whichever is over first.
+    for before in [true, false] {
+        service.group([changed.clone(), other.into()].into());
+        if before {
+            ends();
+        }
+        assert_eq!(begin(&order), Err(CHANGED.into()));
+        if !before {
+            ends();
+        }
+    }
+    let texts = service.texts();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    for text in texts {
+        assert!(
+            text.contains("1 runs ended. 1 completed, 0 failed, 0 refused, 0 stopped, 0 unknown."),
+            "{text}"
+        );
+    }
+
+    // The plan is asked for again, and is over, before the first time is looked at.
+    let (go, wait) = channel::<()>();
+    service.send(move |_| {
+        let _ = wait.recv_timeout(Duration::from_secs(40));
+    });
+    for end in [Err(CHANGED.into()), Ok(())] {
+        service.group([changed.clone(), other.into()].into());
+        assert_eq!(begin(&order), end);
+        ends();
+        order.texts = Texts::of(&order.project, &plan);
+    }
+    go.send(()).unwrap();
+    let texts = service.texts();
+    assert_eq!(texts.len(), 4, "{texts:?}");
+    for (text, runs) in texts[2..].iter().zip([1, 2]) {
+        let counted = format!("{runs} runs ended. {runs} completed, 0 failed");
+        assert!(text.contains(&counted), "{text}");
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
 
 #[test]
 fn access_and_project_are_checked_again_before_answering() {
