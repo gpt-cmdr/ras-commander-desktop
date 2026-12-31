@@ -307,18 +307,24 @@ jobs:
             Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
             $element = [Windows.Automation.AutomationElement]
             $window = $element::FromHandle($program.MainWindowHandle)
-            $engine = $null
+            # About asks the engine beside the program for its version, which nothing else does without a project.
+            $names = { $window.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } }
+            $about = New-Object Windows.Automation.PropertyCondition($element::NameProperty, 'CLB Engineering, about this program')
             foreach ($try in 1..20) {
-              foreach ($label in ("Engine: $($report.version)", "Engine: fast-unsteady.exe")) {
-                $name = New-Object Windows.Automation.PropertyCondition($element::NameProperty, $label)
-                $engine = $window.FindFirst('Descendants', $name)
-                if ($engine) { break }
-              }
+              $button = $window.FindFirst('Descendants', $about)
+              if ($button) { break }
+              Start-Sleep 1
+            }
+            if (!$button) { throw 'The window has no button for About.' }
+            $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            foreach ($try in 1..20) {
+              $said = & $names
+              $engine = $said -match "^$([regex]::Escape($report.version))(,|$)"
               if ($engine) { break }
               Start-Sleep 1
             }
-            if (!$engine) { throw 'The window did not find the engine.' }
-            $engine.Current.Name
+            if (!$engine) { throw "The window does not say the engine's version. It says: $($said -join ' | ')" }
+            "Engine: $engine"
           } finally {
             if (!$program.HasExited) { Stop-Process -InputObject $program }
           }

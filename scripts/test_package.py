@@ -272,8 +272,13 @@ class Package(unittest.TestCase):
             self.assertNotRegex("scripts/" + path.replace(".", "-"), pattern)
         smoke = workflow.split("  unpack:\n")[1].split("  built:\n")[0]
         for check in ("$report.version", ".'fast-unsteady'.version", "Start-Sleep 5",
-                      "Engine: ", "FindFirst", "MainWindowHandle"):
+                      "FindAll", "MainWindowHandle"):
             self.assertIn(check, smoke)
+        # The trial presses this button, and runs only when these files change.
+        about = "CLB Engineering, about this program"
+        self.assertIn(f"'{about}'", smoke)
+        frame = (package.HERE.parent / "crates/app/src/frame.rs").read_text(encoding="utf-8")
+        self.assertIn(f'let name = "{about}";', frame)
 
     def test_only_main_signs(self):
         workflow = (package.HERE.parent / ".github/workflows/checks.yml").read_text(encoding="utf-8")
