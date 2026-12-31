@@ -2,7 +2,7 @@
 //! large model, so nothing here runs on the window's thread.
 
 use crate::legend;
-use crate::map::{METRES_PER_FOOT, Place};
+use crate::map::{self, METRES_PER_FOOT, Place};
 use crate::tree::{Drawn, Row};
 use eframe::egui::Color32;
 use ras_gui_core::layers::{self, Column, LayerKind, Layers};
@@ -149,9 +149,9 @@ pub fn rows(mut read: Layers, parts: &[Part], file: &Row, place: &Place) -> Resu
     // On a map with places on the ground, a file that states its own system is drawn with that.
     let crs = read.crs.take();
     let own = crs.as_deref().filter(|_| place.placed);
-    let own = own.and_then(|crs| Crs::parse(crs).ok());
+    let crs = own.and_then(|crs| map::on_the_ground(crs).ok());
+    let own = crs.as_deref().and_then(|crs| Crs::parse(crs).ok());
     let system = own.map_or_else(|| place.system(), Ok)?;
-    let crs = crs.filter(|_| own.is_some());
     let bounds: Vec<_> = read
         .layers
         .iter()
@@ -315,9 +315,46 @@ fn a_shapefile_is_drawn_with_the_coordinate_system_of_its_prj_file() {
         let named = Crs::parse(&drawn.crs.unwrap()).unwrap();
         assert_eq!(named, Crs::parse(&format!("EPSG:{system}")).unwrap());
     }
+    // As ArcGIS writes a system with heights, and with a mark for the encoding.
+    write(26916, &metres);
+    let utm = std::fs::read_to_string(&projection).unwrap();
+    let heights = r#"VERTCS["NAVD_1988",VDATUM["North_American_Vertical_Datum_1988"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Meter",1.0]]"#;
+    for text in [
+        format!("{utm},{heights}"),
+        format!("\u{feff}{utm}"),
+        "\u{feff}26916".into(),
+    ] {
+        std::fs::write(&projection, &text).unwrap();
+        let drawn = read();
+        assert!(drawn.notes.is_empty(), "{text}: {:?}", drawn.notes);
+        near(drawn.extent, right, 1e-6);
+        let named = drawn.crs.unwrap();
+        assert!(!named.contains('\u{feff}') && !named.contains("VERTCS"));
+    }
+    // One that doesn't say how it fits today's coordinates.
+    let old = r#"PROJCS["Survey",GEOGCS["Old",DATUM["Unknown to us",SPHEROID["Clarke_1866",6378206.4,294.9786982]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",500000.0],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",-87.0],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]"#;
+    std::fs::write(&projection, old).unwrap();
+    let drawn = read();
+    assert_eq!(drawn.notes.len(), 1, "{:?}", drawn.notes);
+    assert!(drawn.notes[0].contains("off by up to a few hundred metres"));
+    near(drawn.extent, right, 0.01);
     // One that names no system that can be used is drawn with the project's, and says so.
     write(2965, &feet);
+    let nowhere = "names a coordinate system without a place on a map of the Earth";
     for (text, why) in [
+        (Some(r#"LOCAL_CS["Local",UNIT["metre",1]]"#), nowhere),
+        (Some("ENGINEERING"), nowhere),
+        (Some("EPSG:4978"), nowhere),
+        (
+            Some(
+                r#"GEOGCS["Mars 2000",DATUM["D_Mars_2000",SPHEROID["Mars_2000_IAU_IAG",3396190.0,169.8944472236118]],PRIMEM["Reference_Meridian",0.0],UNIT["Degree",0.0174532925199433]]"#,
+            ),
+            nowhere,
+        ),
+        (
+            Some("EPSG:4326"),
+            "names a coordinate system that the shapefile's numbers don't fit",
+        ),
         (None, "is missing"),
         (Some(" "), "is empty"),
         (
@@ -330,8 +367,10 @@ fn a_shapefile_is_drawn_with_the_coordinate_system_of_its_prj_file() {
             None => std::fs::remove_file(&projection).unwrap(),
         }
         let drawn = read();
-        let said =
-            format!("line.prj {why}. The layer is drawn with the project's coordinate system.");
+        let said = format!(
+            "line.prj {why}. The layer is drawn with the project's coordinate system, so it can \
+             lie in the wrong place."
+        );
         assert_eq!(drawn.notes, [said]);
         near(drawn.extent, right, 1e-6);
         near(
@@ -341,33 +380,63 @@ fn a_shapefile_is_drawn_with_the_coordinate_system_of_its_prj_file() {
         );
         assert_eq!(drawn.crs, None);
     }
+    // The project's own system doesn't fit either.
+    let place = Place {
+        crs: "EPSG:4326".into(),
+        ..place
+    };
+    let refused = file(&path, "Line", None, &place).err().unwrap();
+    assert!(refused.contains("don't fit the project's"), "{refused}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Reads a shapefile. It is drawn with the coordinate system its `.prj` file names. When that names
 /// none that can be used, it is drawn with the project's, and the layer says so.
 pub fn file(path: &Path, name: &str, pen: Option<Pen>, place: &Place) -> Result<Drawn, String> {
-    let known = |text: String| match Crs::parse(&text) {
-        Ok(_) => Ok(text),
-        Err(_) => Err("names a coordinate system this program doesn't know".to_owned()),
+    let add = |crs: &str| -> Result<(Vec<Layer>, bool), String> {
+        let mut s = Session::new(Project::default());
+        // RustGIS takes a system it is given in place of the one in the `.prj` file.
+        let source = json!({"path": path, "name": name, "crs": crs, "zoom": false});
+        s.run("layer.addData", &source)?;
+        let layers = std::mem::take(&mut s.project.map_mut().layers);
+        let fits = !layers.iter().any(|l| l.extent().beyond_lonlat());
+        Ok((layers, fits))
     };
     let projection = path.with_extension("prj");
-    let own = mapper::projection(&projection).and_then(known);
+    let mut own = mapper::projection(&projection).and_then(|text| map::on_the_ground(&text));
+    let mut layers = Vec::new();
+    if let Ok(crs) = &own {
+        let (read, fits) = add(crs)?;
+        layers = read;
+        if !fits {
+            own = Err("names a coordinate system that the shapefile's numbers don't fit".into());
+        }
+    }
+    let file = projection.file_name().unwrap_or_default();
+    let file = file.to_string_lossy();
     let mut out = Drawn::default();
     if let Err(why) = &own {
-        let file = projection.file_name().unwrap_or_default();
         out.notes.push(format!(
-            "{} {why}. The layer is drawn with the project's coordinate system.",
-            file.to_string_lossy()
+            "{file} {why}. The layer is drawn with the project's coordinate system, so it can lie \
+             in the wrong place."
         ));
+        let (read, fits) = add(&place.crs)?;
+        layers = read;
+        if !fits {
+            return Err(format!(
+                "{file} {why}, and the shapefile's numbers don't fit the project's coordinate \
+                 system either"
+            ));
+        }
     }
     let own = own.ok();
-    let mut s = Session::new(Project::default());
-    // RustGIS takes a system it is given in place of the one in the `.prj` file.
     let crs = own.as_deref().unwrap_or(&place.crs);
-    let source = json!({"path": path, "name": name, "crs": crs, "zoom": false});
-    s.run("layer.addData", &source)?;
-    let mut layers = std::mem::take(&mut s.project.map_mut().layers);
+    if own.is_some() && Crs::parse(crs).is_ok_and(Crs::lacks_datum_shift) {
+        out.notes.push(format!(
+            "{file} doesn't say how its coordinate system fits today's. The layer can be off by up \
+             to a few hundred metres."
+        ));
+    }
     if let [layer] = layers.as_slice() {
         let data = &layer.dataset;
         // In the file's own numbers only when they are kept as they were read, and all of them.

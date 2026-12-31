@@ -32,7 +32,9 @@ fn ordinary_path(text: &str) -> Result<String, String> {
             _ => return Err(refused.into()),
         };
     }
-    if path.starts_with(r"\\.\") {
+    // `\\.\` and `\\?\` lead to devices, and `..` is no computer.
+    let server = path.strip_prefix(r"\\").and_then(|p| p.split('\\').next());
+    if matches!(server, Some("" | "." | ".." | "?")) {
         return Err(refused.into());
     }
     Ok(path)
@@ -219,8 +221,11 @@ fn coordinate_unit<'a>(own: Option<&str>, place: &'a Place) -> &'a str {
         return "";
     };
     if crs.is_geographic() {
-        return if (crs.degrees_per_unit() - 1.).abs() < 1e-9 {
+        let degrees = crs.degrees_per_unit();
+        return if (degrees - 1.).abs() < 1e-9 {
             "degrees"
+        } else if (degrees - 0.9).abs() < 1e-9 {
+            "grads"
         } else {
             ""
         };
@@ -251,7 +256,7 @@ fn extent_text(extent: Extent, unit: &str) -> String {
         unit
     };
     let number = |v: f64| {
-        if unit == "degrees" {
+        if matches!(unit, "degrees" | "grads") {
             return format!("{v:.5}");
         }
         if v == v.trunc() {
@@ -271,10 +276,31 @@ fn extent_text(extent: Extent, unit: &str) -> String {
 
 #[cfg(test)]
 #[test]
+fn only_a_computer_has_a_network_name() {
+    let name = |path: &str| computer(Path::new(path));
+    assert_eq!(name(r"\\server\share\a.hdf").as_deref(), Some("server"));
+    for path in [
+        r"\\.\C:\ground.tif",
+        r"\\?\UNC\.\C:\ground.tif",
+        r"\\?\UNC\?\C:\ground.tif",
+        r"\\?\UNC\..\server\share\a.hdf",
+        r"\\?\UNC\\share\a.hdf",
+    ] {
+        assert_eq!(name(path), None, "{path}");
+        assert!(ordinary_path(path).is_err(), "{path}");
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn degrees_keep_five_decimals() {
     assert_eq!(
         coordinate_unit(Some("EPSG:4326"), &Place::default()),
         "degrees"
+    );
+    assert_eq!(
+        coordinate_unit(Some("EPSG:4807"), &Place::default()),
+        "grads"
     );
     let extent = Extent {
         min_x: -85.39123,
@@ -385,6 +411,9 @@ impl App {
         let own = row.crs.as_deref().filter(|s| !s.trim().is_empty());
         let system = match own {
             Some(text) => plain_system(text).to_owned(),
+            None if row.what.is_some() && row.problem.is_none() => {
+                "Known once the layer is switched on".into()
+            }
             None if place.placed => format!("{} (of the project)", plain_system(&place.crs)),
             None => "Not known".into(),
         };

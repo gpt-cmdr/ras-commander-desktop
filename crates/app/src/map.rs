@@ -48,12 +48,41 @@ pub struct Place {
 
 impl Place {
     pub fn system(&self) -> Result<Crs, String> {
-        if self.placed {
-            Crs::parse(&self.crs)
-        } else {
-            Ok(Crs::Engineering)
+        if !self.placed {
+            return Ok(Crs::Engineering);
         }
+        Crs::parse(&self.crs).and_then(|crs| match nowhere(crs) {
+            false => Ok(crs),
+            true => Err(format!("{} {NOWHERE}", self.crs)),
+        })
     }
+}
+
+/// Whether a system's numbers are no places on a map of the Earth. RustGIS reads such systems, and
+/// would draw their layers off the coast of Africa.
+fn nowhere(crs: Crs) -> bool {
+    crs == Crs::Engineering || crs.is_geocentric() || crs.is_planetary()
+}
+
+const NOWHERE: &str = "names a coordinate system without a place on a map of the Earth";
+
+/// The coordinate system in the text of a projection file, as a text that RustGIS reads, or what is
+/// wrong with it.
+pub fn on_the_ground(text: &str) -> Result<String, String> {
+    use rustgis_engine::data::raster::wkt;
+    let text = text.trim();
+    let (crs, text) = match Crs::parse(text) {
+        Ok(crs) => (crs, text.to_owned()),
+        // ArcGIS writes a system for heights behind it.
+        Err(_) => match wkt::read_wkt_noted(text) {
+            Ok((crs, _)) => (crs, crs.definition_or_code()),
+            Err(_) => return Err("names a coordinate system this program doesn't know".into()),
+        },
+    };
+    if nowhere(crs) {
+        return Err(NOWHERE.into());
+    }
+    Ok(text)
 }
 
 /// What the user has chosen for a layer.
@@ -76,6 +105,8 @@ pub struct Picture {
     /// Other geometries and results that are switched on in the window and not in the picture,
     /// each with its file. Two can have the same name.
     pub left_out: Vec<(String, PathBuf)>,
+    /// What the layers in the picture say about themselves, each with its name.
+    pub notes: Vec<String>,
     /// The name of the file's depths and their colours, if they are among its layers.
     pub depths: Option<(String, Vec<DepthClass>)>,
     own: Vec<u32>,
@@ -305,12 +336,12 @@ pub fn make(
     let (mut rows, main) = tree::list(mapper, &wish.files, shown);
     let sources = std::mem::take(&mut read.sources);
     ground(&mut rows, &sources, shown.is_some());
-    let known = |crs: &String| Crs::parse(crs).is_ok();
+    let known = |crs: String| on_the_ground(&crs).ok();
     let typed = Some(wish.crs).filter(|c| !c.is_empty());
-    let mut crs = read.crs.clone().filter(known).or(typed);
+    let mut crs = read.crs.clone().and_then(known).or(typed);
     if crs.is_none() {
         match named {
-            Ok(text) => crs = text.filter(known),
+            Ok(text) => crs = text.and_then(known),
             Err(why) => notes.push(why),
         }
     }
@@ -381,7 +412,7 @@ fn borrowed(rows: &[Row]) -> Option<(&str, String)> {
     rasters.sort_by_key(|r| (!r.used, !terrain(r), !r.on));
     rasters.into_iter().find_map(|r| {
         let crs = mapper::system(r.path.as_deref()?)?;
-        Crs::parse(&crs).is_ok().then_some((r.name.as_str(), crs))
+        Some((r.name.as_str(), on_the_ground(&crs).ok()?))
     })
 }
 
@@ -389,13 +420,12 @@ fn borrowed(rows: &[Row]) -> Option<(&str, String)> {
 pub fn projection(path: &Path) -> Result<String, String> {
     let name = tree::file_name(path);
     let text = mapper::projection(path).map_err(|e| format!("{name} {e}."))?;
-    match Crs::parse(&text) {
-        Ok(_) => Ok(text),
-        Err(_) => Err(format!(
+    on_the_ground(&text).map_err(|_| {
+        format!(
             "{name} holds no coordinate system that this program knows. A HEC-RAS project file ends \
              in .prj too."
-        )),
-    }
+        )
+    })
 }
 
 /// Ticks one terrain: the one the geometry was made with. When it names none that the project has,
@@ -867,6 +897,7 @@ impl Map {
         };
         let (mut layers, mut around, mut left_out) = (Vec::new(), Vec::new(), Vec::new());
         let (mut depths, mut ids, mut hidden) = (None, Vec::new(), Vec::new());
+        let mut notes = Vec::new();
         let mut group = "";
         // Where the rows of another geometry or result end.
         let mut others = 0;
@@ -882,6 +913,9 @@ impl Map {
                 }
             }
             let shows = row.ids.iter().any(drawn);
+            if shows && (own.contains(&i) || i >= others) {
+                notes.extend(row.notes.iter().map(|n| format!("{}: {n}", row.name)));
+            }
             if own.contains(&i) {
                 ids.extend(&row.ids);
                 if shows {
@@ -901,6 +935,7 @@ impl Map {
             layers,
             around,
             left_out,
+            notes,
             depths,
             own: ids,
             session,

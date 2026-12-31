@@ -736,7 +736,8 @@ fn the_layer_menu_opens_a_folder_and_shows_properties() {
     h.run_steps(3);
     picture(&mut h, "layer-properties");
     h.get_by_label("Kind");
-    h.get_by_label("EPSG:2965 (of the project)");
+    // It is off, so its file, which can name another system, was not read.
+    h.get_by_label("Known once the layer is switched on");
     h.get_by_label(&dir.join("cover.hdf").display().to_string());
     h.get_by_label("Yes");
     // Escape closes it.
@@ -834,12 +835,20 @@ fn a_picture_holds_the_results_that_were_asked_for_and_no_others() {
 
     // Another plan's depths have the same name, and would lie in the same place.
     add_results(&mut map, "Before", [8.0; 3]);
+    // What a layer says about itself comes with the picture it is in.
+    for (name, note) in [("Ground", "no prj"), ("Before", "old"), ("Tiles", "off")] {
+        let i = map.row(name);
+        for i in i..tree::end(&map.rows, i) {
+            map.rows[i].notes.push(note.into());
+        }
+    }
     let shown: Vec<String> = showing(&map).into_iter().map(Into::into).collect();
     assert_eq!(shown.iter().filter(|n| *n == "Depth (Max)").count(), 2);
     let picture = map.picture().unwrap();
     assert_eq!(picture.layers, layers);
     let before = ("Results: Before".to_owned(), dir.join("a.p01.hdf"));
     assert_eq!(picture.left_out, [before]);
+    assert_eq!(picture.notes, ["Ground: no prj"]);
     assert!(picture.draw().unwrap() == alone, "the other results show");
     assert_eq!(showing(&map), shown, "the window changed");
 
@@ -1176,6 +1185,10 @@ fn a_file_is_drawn_with_the_coordinate_system_it_states() {
     // On the map of a model in Indiana.
     assert_eq!(left(Some(texas), &place(indiana)), there);
     assert_eq!(left(Some("nonsense"), &place(indiana)), here);
+    // A system without a place on the ground was drawn off the coast of Africa.
+    let local = r#"LOCAL_CS["Local",UNIT["metre",1]]"#;
+    assert_eq!(left(Some(local), &place(indiana)), here);
+    assert!(place("ENGINEERING").system().is_err());
     // A drawing without a place has none to give to this file.
     assert_eq!(left(Some(texas), &place("")), left(None, &place("")));
 }
@@ -1252,6 +1265,18 @@ fn without_a_projection_file_the_terrains_coordinate_system_is_used() {
     assert!(map.notes[1].contains("coordinate system of Ground"));
     read_all(&mut map);
     assert!(showing(&map).contains(&"Ground"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_project_with_a_local_system_has_no_position() {
+    let dir = mapped("local-system");
+    let local = r#"LOCAL_CS["Local",UNIT["metre",1]]"#;
+    std::fs::write(dir.join("a.prj"), local).unwrap();
+    let mut map = Map::default();
+    map.streets = false;
+    show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
+    assert!(!map.placed, "it lies in Africa: {:?}", map.extent());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
