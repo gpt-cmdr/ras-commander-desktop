@@ -83,6 +83,39 @@ fn all_forty_reasons_fit_above_the_decision() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// With all that can be above the decision. The second size is what 1920 x 1080 leaves at 200 %.
+#[test]
+fn the_box_for_snapshots_leaves_the_decision_in_view() {
+    let _window = one_window();
+    let (mut h, dir) = dialog("blocked");
+    let mut outside = Vec::new();
+    for size in [[900.0, 560.0], [960.0, 480.0]] {
+        for changed in [false, true] {
+            let copy = h.state_mut().copy.as_mut().unwrap();
+            copy.inventory.as_mut().unwrap().snapshot_bytes = 12_000_000;
+            copy.changed = changed;
+            h.set_size(size.into());
+            h.run_steps(4);
+            let window = h.ctx.content_rect().shrink(4.0);
+            for label in [
+                "Make a copy",
+                "Include snapshots (12.0 MB)",
+                "Make it anyway",
+                "Cancel",
+            ] {
+                let at = h.get_by_label(label).rect();
+                if !window.contains_rect(at) {
+                    outside.push(format!("{size:?}, changed {changed}: {label} at {at:?}"));
+                }
+            }
+            let more = if changed { ", changed" } else { "" };
+            picture(&mut h, &format!("copy with snapshots, {}{more}", size[1]));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(outside.is_empty(), "{outside:#?}");
+}
+
 #[test]
 fn an_older_library_explains_what_to_update() {
     let _window = one_window();
