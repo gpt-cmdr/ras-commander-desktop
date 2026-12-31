@@ -126,6 +126,16 @@ fn main() {
     if std::env::current_exe().unwrap().file_stem().unwrap() == "hang" {
         std::thread::sleep(std::time::Duration::from_secs(120));
     }
+    // One named `leaves` ends at once, but what it started still holds its pipes.
+    if std::env::current_exe().unwrap().file_stem().unwrap() == "leaves" {
+        if args[0] == "stay" {
+            return std::thread::sleep(std::time::Duration::from_secs(8));
+        }
+        let exe = std::env::current_exe().unwrap();
+        #[expect(clippy::zombie_processes, reason = "it is there to outlive this one")]
+        let _stays = std::process::Command::new(exe).arg("stay").spawn().unwrap();
+        return;
+    }
     let has = |a: &str| args.iter().any(|x| x == a);
     if args[0].ends_with("run.py") {
         return hec_ras(&args[1..]);

@@ -471,7 +471,9 @@ fn hec_ras_run_name(r: &NativeRun) -> String {
 }
 
 pub(super) fn run_name(r: &Record) -> String {
-    let folder = r.folder.file_name().unwrap_or_default().to_string_lossy();
+    // One that broke down has none.
+    let folder = r.folder.file_name();
+    let folder = folder.map_or_else(|| r.plan.as_str().into(), |f| f.to_string_lossy());
     let version = r.solved_as().map(|v| format!(", as {}", v.release()));
     let follows = if r.follows_ras() {
         ", as HEC-RAS steps"

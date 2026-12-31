@@ -26,10 +26,10 @@ use ras_gui_core::engine::{
     self, Assessment, Choice, Description, Engine, Event, OptIn, Record, Request, Solver, Status,
     Version,
 };
-use ras_gui_core::layers;
 use ras_gui_core::project::{Input, InputKind, PlanRow, Project};
 use ras_gui_core::results::{self, Comparison, Difference, Summary};
 use ras_gui_core::stage::Stage;
+use ras_gui_core::{layers, native};
 use results_panel::belongs_to;
 use settings::Settings;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -109,13 +109,7 @@ impl<T: Send + 'static> Job<T> {
     fn start(ctx: &egui::Context, work: impl FnOnce() -> T + Send + 'static) -> Self {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            // Also after a panic the window is to look, and finds that nobody answers.
-            if let Ok(v) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
-                let _ = tx.send(v);
-            }
-            ctx.request_repaint();
-        });
+        std::thread::spawn(move || ras_gui_core::tell(tx, work, || ctx.request_repaint()));
         Self::Working(rx)
     }
 
@@ -153,7 +147,7 @@ impl<T: Send + 'static> Job<T> {
 impl<T: Send + 'static> Job<Result<T, String>> {
     /// Polls `what` is being done. A worker that ended without answering has failed.
     fn poll_doing(&mut self, what: &str) {
-        self.poll_or(|| Err(format!("{what} stopped unexpectedly. Try again.")));
+        self.poll_or(|| Err(format!("{what} stopped unexpectedly")));
     }
 }
 
@@ -304,7 +298,7 @@ pub struct App {
     map: Map,
     map_job: Option<(PathBuf, Job<Result<Prepared, String>>)>,
     /// Gone when the map is to show something else: its reading is given up then.
-    map_wanted: Arc<AtomicUsize>,
+    map_wanted: Arc<()>,
     /// A test answers in place of the reading of files, however fast that is.
     #[cfg(test)]
     hold_maps: bool,
@@ -335,7 +329,7 @@ pub struct App {
 /// nothing it started is left behind.
 enum Stopping {
     Run(Box<engine::Running>),
-    Work(ras_gui_core::native::Work),
+    Work(native::Work),
     Server(ras_gui_core::mcp::Server),
 }
 
@@ -343,7 +337,13 @@ impl Stopping {
     fn what(&self) -> String {
         match self {
             Self::Run(r) => format!("The run of plan {}", r.plan),
-            Self::Work(_) => "HEC-RAS, and clearing away its copy of the project".into(),
+            Self::Work(w) => {
+                let what = match w.task {
+                    native::Task::Prepare => "Preparing the plans",
+                    native::Task::Compute => "HEC-RAS",
+                };
+                format!("{what}, and clearing away the copy of the project")
+            }
             Self::Server(_) => "Agent access".into(),
         }
     }
@@ -584,7 +584,7 @@ impl App {
     }
 
     /// Stops everything, and then closes the window.
-    fn stop_and_close(&mut self) {
+    fn stop_and_close(&mut self, ctx: &egui::Context) {
         self.closing = true;
         self.stop_all();
         self.make.stop();
@@ -596,11 +596,14 @@ impl App {
         if let Some(server) = self.agent.server.take() {
             self.stop_server(server);
         }
-        // A look that nobody waits for any more ends its engine.
+        self.forget_calls();
+        // A look that nobody waits for any more ends its engine, and so does the reading of a map.
         self.checks.clear();
         self.looks.clear();
         self.before = None;
         self.forget_early();
+        self.map_wanted = Arc::default();
+        ctx.request_repaint();
     }
 
     /// Closes the window once everything has ended, or at the second click on its close button. What is
@@ -650,10 +653,7 @@ impl App {
                 }
             }
         }
-        for look in self.checks.values_mut() {
-            let stopped = |s| (s, Err(checks::STOPPED.into()));
-            look.job.poll_or(|| Solver::ALL.map(stopped).into());
-        }
+        self.poll_checks();
         if let Some(v) = &mut self.viewed {
             v.summary.poll_doing("Reading the results");
             if let Some(j) = &mut v.comparison {
@@ -702,6 +702,9 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.confirm_close = true;
             }
+        } else {
+            // What it asks about has ended by itself.
+            self.confirm_close = false;
         }
     }
 
@@ -904,7 +907,7 @@ impl App {
                 }
                 if ui.button("Stop them and close").clicked() {
                     self.confirm_close = false;
-                    self.stop_and_close();
+                    self.stop_and_close(ctx);
                 }
             });
         });
@@ -1270,7 +1273,7 @@ impl App {
         // What the search found for Python, before the window borrows the settings.
         let tools = if open { self.tools(ctx).cloned() } else { None };
         let python_found = tools.as_ref().and_then(|t| t.python.clone());
-        let python_problem = tools.as_ref().and_then(|t| t.chosen_python_problem.clone());
+        let python_problem = tools.and_then(|t| t.broken.or(t.chosen_python_problem));
         egui::Window::new("Engine files")
             .open(&mut open)
             .default_width(640.0)

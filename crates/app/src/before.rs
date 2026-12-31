@@ -158,7 +158,7 @@ impl App {
     fn look_before(&self, solver: Solver, key: &Key, ctx: &egui::Context) -> Option<Look<Answer>> {
         let default = self.description()?.default_solver();
         let default = default.filter(|d| *d != solver);
-        self.look(key, true, 2, ctx, move |ask| {
+        self.look(key, true, ctx, move |ask| {
             let run = ask(solver);
             let stuck = !run
                 .as_ref()

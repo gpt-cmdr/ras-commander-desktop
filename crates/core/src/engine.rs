@@ -97,6 +97,10 @@ impl Engine {
         most: Duration,
         wanted: &dyn Fn() -> bool,
     ) -> Result<(Option<i32>, Value, String), String> {
+        const GONE: &str = "nobody waits for this";
+        if !wanted() {
+            return Err(GONE.into());
+        }
         let mut child = self
             .command()
             .args(args)
@@ -108,15 +112,16 @@ impl Engine {
         let started = Instant::now();
         let status = loop {
             let why = match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if !wanted() => "nobody waits for this".into(),
-                Ok(None) if started.elapsed() > most => {
+                // A program it started can hold the pipes after its own end.
+                Ok(Some(status)) if report.is_finished() && stderr.is_finished() => break status,
+                Ok(_) if !wanted() => GONE.into(),
+                Ok(_) if started.elapsed() > most => {
                     format!(
                         "the engine did not answer within {} seconds",
                         most.as_secs()
                     )
                 }
-                Ok(None) => {
+                Ok(_) => {
                     std::thread::sleep(Duration::from_millis(20));
                     continue;
                 }
@@ -1164,7 +1169,8 @@ pub struct Running {
     cancel: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     events: Receiver<Event>,
-    done: Receiver<Record>,
+    /// `None` once it was asked and answered.
+    done: Option<Receiver<Record>>,
     begun: Record,
     pub plan: String,
     pub solver: Solver,
@@ -1185,18 +1191,19 @@ impl Running {
         let flag = cancel.clone();
         let thread = std::thread::spawn(move || {
             let on_line = wake.clone();
-            let record = run(&req, &flag, move |l| {
-                let _ = event_tx.send(l);
-                on_line();
-            });
-            let _ = done_tx.send(record);
-            wake();
+            let work = || {
+                run(&req, &flag, move |l| {
+                    let _ = event_tx.send(l);
+                    on_line();
+                })
+            };
+            crate::tell(done_tx, work, wake);
         });
         Self {
             cancel,
             thread: Some(thread),
             events,
-            done,
+            done: Some(done),
             begun,
             plan,
             solver,
@@ -1209,16 +1216,19 @@ impl Running {
         self.events.try_iter().collect()
     }
 
-    pub fn finished(&self) -> Option<Record> {
-        match self.done.try_recv() {
-            Ok(record) => Some(record),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Record {
+    /// How it ended. That is said once.
+    pub fn finished(&mut self) -> Option<Record> {
+        let end = match self.done.as_ref()?.try_recv() {
+            Ok(record) => record,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Record {
                 wall_seconds: self.started.elapsed().as_secs_f64(),
                 message: Some("The run stopped unexpectedly. Try again.".into()),
                 ..self.begun.clone()
-            }),
-        }
+            },
+        };
+        self.done = None;
+        Some(end)
     }
 
     pub fn cancel(&self) {
