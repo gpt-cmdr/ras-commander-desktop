@@ -31,6 +31,8 @@ pub struct Row {
     pub on: bool,
     pub open: bool,
     pub path: Option<PathBuf>,
+    /// Whether the file is a geometry or a plan's results, in whatever group it is listed.
+    pub model: bool,
     /// What is still to be read from `path`, once the row is shown.
     pub what: Option<What>,
     /// Why it is not drawn.
@@ -171,6 +173,13 @@ pub fn list(
             let ours = matches!(item.what, What::Geometry(_) | What::Results(_));
             let this = ours && wanted.is_some_and(|w| same(w, &item.path));
             let mut row = row(group.name, item, this);
+            // RAS Mapper can list one file twice, each with its own colours.
+            let key = row.key.clone();
+            let mut n = 1;
+            while rows.iter().any(|r| r.key == row.key) {
+                n += 1;
+                row.key = format!("{key}#{n}");
+            }
             if this && found.is_none() {
                 found = Some(rows.len());
                 (row.on, row.open) = (true, true);
@@ -227,6 +236,7 @@ fn row(group: &str, item: Item, shown: bool) -> Row {
         on: item.on && !ours,
         open: item.open,
         path: named.then_some(path),
+        model: ours,
         dead: problem.is_some(),
         problem,
         transparency: match &item.what {

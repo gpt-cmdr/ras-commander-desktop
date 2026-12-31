@@ -795,6 +795,239 @@ fn a_box_turns_everything_below_it_off_and_everything_above_it_on() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Puts results from RAS Mapper's list on the map, as if they had been read from their file.
+fn add_results(map: &mut Map, name: &str, depths: [f64; 3]) {
+    add_results_at(map, map.row(name), depths);
+}
+
+fn add_results_at(map: &mut Map, i: usize, depths: [f64; 3]) {
+    let place = map::Place {
+        crs: "EPSG:2965".into(),
+        unit: "ft".into(),
+        placed: true,
+    };
+    let read = shapes::rows(results(depths), &[], &map.rows[i], &place).unwrap();
+    let row = &mut map.rows[i];
+    (row.dead, row.problem) = (false, None);
+    let key = row.key.clone();
+    map.turn(i, true);
+    map.add(&key, Ok(read));
+}
+
+#[test]
+fn a_picture_holds_the_results_that_were_asked_for_and_no_others() {
+    let dir = mapped("picture");
+    let mut map = Map::default();
+    map.streets = false;
+    show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
+    read_all(&mut map);
+    let alone = map.picture().unwrap();
+    let layers = ["Cross Sections", "Cell Faces", "Depth (Max)"];
+    assert_eq!(alone.layers, layers);
+    assert_eq!(alone.around, ["Terrains: Ground"]);
+    assert!(alone.left_out.is_empty());
+    assert_eq!(alone.depths.as_ref().unwrap().0, "Depth (Max)");
+    let alone = alone.draw().unwrap();
+
+    // Another plan's depths have the same name, and would lie in the same place.
+    add_results(&mut map, "Before", [8.0; 3]);
+    let shown: Vec<String> = showing(&map).into_iter().map(Into::into).collect();
+    assert_eq!(shown.iter().filter(|n| *n == "Depth (Max)").count(), 2);
+    let picture = map.picture().unwrap();
+    assert_eq!(picture.layers, layers);
+    let before = ("Results: Before".to_owned(), dir.join("a.p01.hdf"));
+    assert_eq!(picture.left_out, [before]);
+    assert!(picture.draw().unwrap() == alone, "the other results show");
+    assert_eq!(showing(&map), shown, "the window changed");
+
+    // Without its own depths, there are none to explain.
+    let own = map.row("a.p02.hdf");
+    let depth = own
+        + map.rows[own..]
+            .iter()
+            .position(|r| r.map == Some(0))
+            .unwrap();
+    map.turn(depth, false);
+    let picture = map.picture().unwrap();
+    assert_eq!(picture.layers, layers[..2]);
+    assert!(picture.depths.is_none());
+    assert!(picture.draw().unwrap() != alone);
+
+    // The street map under it all does not pass for it either.
+    map.set_streets(true).unwrap();
+    assert!(map.picture().unwrap().draw().is_ok());
+    for name in &layers[..2] {
+        let row = map.rows[own..].iter().position(|r| r.name == *name);
+        map.see_through(own + row.unwrap(), 100);
+    }
+    let picture = map.picture().unwrap();
+    assert!(picture.layers.is_empty());
+    assert!(picture.draw().unwrap_err().contains("can be seen"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Changes RAS Mapper's list.
+fn relist(dir: &Path, from: &str, to: &str) {
+    let list = dir.join("a.rasmap");
+    let text = std::fs::read_to_string(&list).unwrap();
+    assert!(text.contains(from));
+    std::fs::write(list, text.replacen(from, to, 1)).unwrap();
+}
+
+#[test]
+fn other_results_stay_out_of_a_picture_wherever_they_are_listed() {
+    let dir = mapped("anywhere");
+    relist(
+        &dir,
+        "<Features />",
+        r#"<Features Checked="True"><Layer Name="Before" Type="RASResults" Filename=".\b.p01.hdf" />
+           </Features>"#,
+    );
+    let mut map = Map::default();
+    map.streets = false;
+    show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
+    read_all(&mut map);
+    let alone = map.picture().unwrap().draw().unwrap();
+    // Two that have the same name.
+    let both = map
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.name == "Before");
+    let both: Vec<usize> = both.map(|(i, _)| i).collect();
+    assert_eq!(both.len(), 2);
+    for i in both.into_iter().rev() {
+        add_results_at(&mut map, i, [8.0; 3]);
+    }
+    let left_out = [
+        ("Features: Before", "b.p01.hdf"),
+        ("Results: Before", "a.p01.hdf"),
+    ];
+    let left_out = left_out.map(|(name, file)| (name.to_owned(), dir.join(file)));
+    let picture = map.picture().unwrap();
+    assert_eq!(picture.left_out, left_out);
+    assert_eq!(picture.around, ["Terrains: Ground"]);
+    assert!(picture.draw().unwrap() == alone, "the other results show");
+    // The window's boxes count, not whether anything can be seen of them there.
+    for i in 0..map.rows.len() {
+        if map.rows[i].draws() && map.rows[i].key.contains("p01") {
+            map.see_through(i, 100);
+        }
+    }
+    assert_eq!(map.picture().unwrap().left_out, left_out);
+    turn(&mut map, "Results", false);
+    turn(&mut map, "Results", true);
+    let i = map
+        .rows
+        .iter()
+        .position(|r| r.key.contains("a.p01"))
+        .unwrap();
+    map.turn(i, false);
+    assert_eq!(map.picture().unwrap().left_out, left_out[..1]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn what_shows_stays_when_the_same_file_is_read_again() {
+    let dir = mapped("again");
+    let mut map = Map::default();
+    map.streets = false;
+    show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
+    add_results(&mut map, "Before", [8.0; 3]);
+    let own = map.row("a.p02.hdf");
+    let of = |map: &Map, i: usize| {
+        let below = i + 1..tree::end(&map.rows, i);
+        let rows = map.rows[below].iter();
+        let rows = rows.map(|r| (r.name.clone(), (r.on, r.open), r.transparency));
+        rows.collect::<Vec<_>>()
+    };
+    let before = of(&map, own);
+    // The other results' depths are switched off, and their cells made see-through.
+    let other = map.row("Before");
+    for i in other + 1..tree::end(&map.rows, other) {
+        match map.rows[i].map {
+            Some(_) => map.turn(i, false),
+            None => map.see_through(i, 70),
+        }
+    }
+    assert_eq!(of(&map, own), before);
+    let there = map.picture().unwrap().layers;
+    show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
+    assert_eq!(of(&map, map.row("a.p02.hdf")), before);
+    assert_eq!(map.picture().unwrap().layers, there);
+    // Also when the other ones are still being read, and their layers not in the list, while the
+    // user changes the ones that are.
+    let depth = |map: &Map, name: &str| {
+        let i = map.row(name);
+        let mut below = i + 1..tree::end(&map.rows, i);
+        below.find(|&k| map.rows[k].map == Some(0)).unwrap()
+    };
+    let other = [8.0; 3];
+    add_results(&mut map, "Before", other);
+    let i = depth(&map, "Before");
+    map.turn(i, true);
+    show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
+    let i = depth(&map, "a.p02.hdf");
+    map.turn(i, false);
+    add_results(&mut map, "Before", other);
+    assert!(map.rows[depth(&map, "Before")].on);
+    assert!(!map.rows[depth(&map, "a.p02.hdf")].on);
+    // One that was folded stays folded when it is read again.
+    map.fold(map.row("Before"), false);
+    show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
+    add_results(&mut map, "Before", other);
+    assert!(!map.rows[map.row("Before")].open);
+
+    // A plan that was not looked at yet gets the choice, and one that was keeps its own.
+    let before = of(&map, map.row("a.p02.hdf"));
+    show_now(&mut map, &dir, "a.p03.hdf", [1.0, 2.0, 3.0]);
+    let new = map.row("a.p03.hdf");
+    assert!(!map.rows[depth(&map, "a.p03.hdf")].on);
+    assert!(of(&map, new).iter().any(|(_, _, through)| *through == 70));
+    for i in new + 1..tree::end(&map.rows, new) {
+        let on = map.rows[i].on;
+        map.turn(i, !on);
+        map.see_through(i, 20);
+        map.fold(i, false);
+    }
+    show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
+    assert_eq!(of(&map, map.row("a.p02.hdf")), before);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_file_that_is_listed_twice_is_read_for_both() {
+    let dir = mapped("twice");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/data");
+    std::fs::copy(data.join("mesh-2d-no-xs.hdf"), dir.join("a.g01.hdf")).unwrap();
+    relist(
+        &dir,
+        r#"<Layer Name="Gone" Type="RASGeometry" Filename=".\a.g09.hdf" />"#,
+        r#"<Layer Name="First" Type="RASGeometry" Filename=".\a.g01.hdf" />
+           <Layer Name="Second" Type="RASGeometry" Filename=".\A.g01.hdf" />"#,
+    );
+    let mut map = Map::default();
+    map.streets = false;
+    show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
+    for name in ["Second", "First"] {
+        turn(&mut map, name, true);
+        read_all(&mut map);
+        assert!(
+            map.rows[map.row(name)].what.is_none(),
+            "{name} was not read"
+        );
+    }
+    let first = map.row("First");
+    map.turn(first, false);
+    assert!(map.rows[map.row("Second")].on);
+    let mut keys: Vec<&str> = map.rows.iter().map(|r| r.key.as_str()).collect();
+    keys.sort_unstable();
+    let all = keys.len();
+    keys.dedup();
+    assert_eq!(keys.len(), all);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_layer_moves_among_those_beside_it() {
     let dir = mapped("order");
@@ -818,7 +1051,7 @@ fn plans_are_drawn_with_the_same_colours_until_the_user_changes_them() {
     let dir = mapped("colours");
     let mut map = Map::default();
     map.streets = false;
-    let highest = |map: &Map| map.depth_classes()[0].1.last().unwrap().2;
+    let highest = |map: &Map| map.depth_classes().last().unwrap().2;
     show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
     assert_eq!(highest(&map), 8.0, "RAS Mapper's own");
     show_now(&mut map, &dir, "a.p02.hdf", [10.0, 20.0, 30.0]);
