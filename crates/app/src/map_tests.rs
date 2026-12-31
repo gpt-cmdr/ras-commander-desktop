@@ -811,6 +811,8 @@ fn add_results_at(map: &mut Map, i: usize, depths: [f64; 3]) {
 
 #[test]
 fn a_picture_holds_the_results_that_were_asked_for_and_no_others() {
+    // It asks for street tiles, and all tests share the places they are kept in.
+    let _window = one_window();
     let dir = mapped("picture");
     let mut map = Map::default();
     show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
@@ -1509,6 +1511,9 @@ fn the_street_map_is_only_there_once_it_was_turned_on() {
             wish("EPSG:2965", "ft"),
         )
     };
+    let mut map = Map::default();
+    map.show("".into(), made().unwrap()).unwrap();
+    assert_eq!(map.tile_sources(), 0);
     let mut app = App::new(Settings::default());
     app.map.show("".into(), made().unwrap()).unwrap();
     let mut h = Harness::builder()
@@ -1529,6 +1534,79 @@ fn the_street_map_is_only_there_once_it_was_turned_on() {
     h.run_steps(3);
     assert_eq!(tiles(h.state()), 0);
     assert!(!h.state().settings.street_map);
+}
+
+/// The person has to see where the tiles come from before ticking it.
+#[test]
+fn the_street_map_says_where_it_comes_from_in_a_narrow_list_and_with_large_text() {
+    let _window = one_window();
+    for (width, text) in [
+        (200.0, 1.0),
+        (200.0, 2.0),
+        (230.0, 1.0),
+        (230.0, 2.0),
+        (300.0, 2.0),
+    ] {
+        let made = map::make(
+            Path::new(""),
+            None,
+            Mapper::default(),
+            wish("EPSG:2965", "ft"),
+        );
+        let mut app = App::new(Settings::default());
+        app.map.show("".into(), made.unwrap()).unwrap();
+        let mut h = Harness::builder()
+            .with_size([width, 700.0])
+            .wgpu()
+            .build_ui_state(|ui, app: &mut App| app.layer_list(ui), app);
+        h.ctx.all_styles_mut(|s| {
+            s.spacing.item_spacing = egui::vec2(9.0, 5.0);
+            for font in s.text_styles.values_mut() {
+                font.size *= text;
+            }
+        });
+        h.run_steps(4);
+        for label in ["Street map", "from openstreetmap.org"] {
+            let end = h.get_by_label(label).rect().right();
+            assert!(end <= width, "{label} ends at {end} of {width}");
+        }
+        picture(&mut h, &format!("street map {width} {text}"));
+    }
+}
+
+/// A picture for an agent takes seconds, and its tiles are asked for last.
+#[test]
+fn a_picture_asks_for_no_tiles_once_the_street_map_was_turned_off() {
+    use rustgis_engine::render::rustgis_tiles::cache;
+    /// The other tests get their tiles as before, also when this one fails.
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            cache::clear_fetcher();
+            cache::clear();
+        }
+    }
+    let _window = one_window();
+    let _restore = Restore;
+    let dir = mapped("street map off");
+    let mut map = Map::default();
+    show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
+    read_all(&mut map);
+    map.set_streets(true).unwrap();
+    let (asked, asks) = std::sync::mpsc::channel();
+    cache::clear();
+    cache::set_fetcher(move |url, done| {
+        let _ = asked.send(url);
+        done(Err("no tiles in tests".into()));
+    });
+    let (stays, off) = (map.picture().unwrap(), map.picture().unwrap());
+    let with = stays.draw().map(|_| asks.try_iter().count());
+    cache::clear();
+    map.set_streets(false).unwrap();
+    let without = off.draw().map(|_| asks.try_iter().count());
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(with.unwrap() > 0, "the test sees no tiles at all");
+    assert_eq!(without.unwrap(), 0);
 }
 
 /// Hundreds of layers, none of which is turned on, are neither read nor slow to list.
