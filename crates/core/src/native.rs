@@ -886,7 +886,9 @@ fn copy_project(
     // The copy itself is gone by the time somebody reads this.
     let full = |p: &Path, e: std::io::Error| {
         let (file, copy) = (outside::shown(p), outside::shown(to));
-        format!("{file} could not be copied to {copy}, so HEC-RAS was not started: {e}")
+        format!(
+            "HEC-RAS was not started because a file could not be copied. ({e})\nFrom: {file}\nTo: {copy}"
+        )
     };
     let mut files = Vec::new();
     let mut folders = vec![(from.to_owned(), to.to_owned())];

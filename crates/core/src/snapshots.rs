@@ -216,22 +216,28 @@ pub fn clean_lines(project: &Path, folders: &[&Path], message: &str) -> Vec<Stri
         .lines()
         .filter(|s| !s.trim().is_empty())
         .map(|line| {
-            let mut text = line.to_owned();
-            for (root, label) in &roots {
-                let folder = root.to_string_lossy();
-                let folder = folder.trim_end_matches(['/', '\\']);
-                if !folder.is_empty() {
-                    text = replace_matches(&text, folder, label, true);
-                }
-            }
-            // A space, dot or apostrophe can be part of the folder name.
+            // A Windows path can contain spaces, but ": " starts the explanation.
             let mut result = String::new();
-            for word in text.split_inclusive(char::is_whitespace) {
-                if contains_path(word.trim_end()) {
-                    result.push_str(OMIT);
-                    break;
+            for (n, part) in line.split(": ").enumerate() {
+                if n != 0 {
+                    result.push_str(": ");
                 }
-                result.push_str(word);
+                let mut text = part.to_owned();
+                for (root, label) in &roots {
+                    let folder = root.to_string_lossy();
+                    let folder = folder.trim_end_matches(['/', '\\']);
+                    if !folder.is_empty() {
+                        text = replace_matches(&text, folder, label, true);
+                    }
+                }
+                // A space, dot or apostrophe can be part of the folder name.
+                for word in text.split_inclusive(char::is_whitespace) {
+                    if contains_path(word.trim_end()) {
+                        result.push_str(OMIT);
+                        break;
+                    }
+                    result.push_str(word);
+                }
             }
             for var in ["USERNAME", "COMPUTERNAME", "USER", "HOSTNAME"] {
                 if let Ok(name) = std::env::var(var)

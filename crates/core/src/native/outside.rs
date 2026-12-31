@@ -183,8 +183,8 @@ pub(super) fn shown(path: &Path) -> String {
 
 pub(super) fn unreadable(path: &Path, e: &Error) -> String {
     format!(
-        "{} can't be read, so HEC-RAS was not started. If another program has the file open, close \
-         that program and try again. ({e})",
+        "HEC-RAS was not started because a file can't be read. If another program has the file open, \
+         close that program and try again. ({e})\n{}",
         shown(path)
     )
 }

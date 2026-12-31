@@ -163,7 +163,7 @@ impl Store {
         f.try_lock()?;
         Ok(f)
     }
-    fn reserve(&mut self) -> io::Result<()> {
+    pub fn reserve(&mut self) -> io::Result<()> {
         for dir in self.parents() {
             ensure(dir)?;
         }

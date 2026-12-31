@@ -206,7 +206,14 @@ impl Service {
         });
     }
     pub fn group(&self, keys: BTreeSet<String>) {
-        self.send(move |w| w.jobs.begin(keys));
+        self.send(move |w| {
+            if !keys.is_empty() {
+                // Claim the writer before another window saves the first snapshot.
+                // A save retries a failed reservation and reports any error.
+                let _ = w.store.reserve();
+                w.jobs.begin(keys);
+            }
+        });
     }
     pub fn stopped(&self, key: String) {
         self.send(move |w| w.missing(&key, Status::Cancelled, "Stopped before the run started."));
