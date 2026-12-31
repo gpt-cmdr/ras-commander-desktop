@@ -61,21 +61,6 @@ pub enum Input {
     },
 }
 
-/// When each of some files was written and how long it is. What was found out about them holds as long
-/// as this is the same.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
-pub struct Stamp(Vec<Option<(SystemTime, u64)>>);
-
-impl Stamp {
-    fn of<'a>(files: impl IntoIterator<Item = &'a Path>) -> Self {
-        let state = |f: &Path| {
-            let about = std::fs::metadata(f).ok()?;
-            Some((about.modified().ok()?, about.len()))
-        };
-        Self(files.into_iter().map(state).collect())
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct PlanRow {
     /// `p04`
@@ -125,8 +110,6 @@ pub struct PlanRow {
     pub edited_ms: Option<u64>,
     pub input_ms: Option<u64>,
     pub results_ms: Option<u64>,
-    /// All that the engine reads for the plan, prepared or not.
-    pub stamp: Stamp,
 }
 
 #[derive(Debug, Clone)]
@@ -277,7 +260,6 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
         edited_ms: None,
         input_ms: None,
         results_ms: None,
-        stamp: Stamp::default(),
     }
 }
 
@@ -350,27 +332,6 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         }
     };
     let edited_ms = sources.iter().filter_map(|s| written_ms(s)).max();
-    let geometry_hdf = plan
-        .geometry
-        .as_ref()
-        .map(|g| {
-            let mut name = g.path.as_os_str().to_owned();
-            name.push(".hdf");
-            PathBuf::from(name)
-        })
-        .filter(|p| p.is_file());
-    let read: Vec<&Path> = match &input {
-        Input::Ready {
-            path, companions, ..
-        } => vec![path, &companions.boundary, &companions.execution],
-        Input::Missing { hdf, .. } => hdf.iter().map(PathBuf::as_path).collect(),
-    };
-    let stamp = Stamp::of(
-        sources
-            .into_iter()
-            .chain(read)
-            .chain(geometry_hdf.as_deref()),
-    );
     let input_ms = match &input {
         Input::Ready { path, .. } => written_ms(path),
         Input::Missing { .. } => None,
@@ -430,7 +391,6 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
             .map(|(k, v)| (k.clone(), v.raw.clone()))
             .collect(),
         input,
-        stamp,
         results_ms: native_results.as_deref().and_then(written_ms),
         also_written: own_results.map(crate::native::beside).unwrap_or_default(),
         not_kept: own_results.and_then(crate::native::not_kept),
@@ -439,7 +399,15 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         native_results,
         edited_ms,
         input_ms,
-        geometry_hdf,
+        geometry_hdf: plan
+            .geometry
+            .as_ref()
+            .map(|g| {
+                let mut name = g.path.as_os_str().to_owned();
+                name.push(".hdf");
+                PathBuf::from(name)
+            })
+            .filter(|p| p.is_file()),
         error: None,
         two_d,
         authored_in,
@@ -818,25 +786,6 @@ mod tests {
         assert!(matches!(plan.input, Input::Ready { .. }));
         assert_eq!((&*plan.authored_in, &*plan.written_by), ("6.4.1", "6.1"));
         assert!(refusals::too_old(&plan.written_by) && !refusals::too_old(&plan.authored_in));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_plan_has_another_stamp_when_one_of_its_files_is_another() {
-        let (dir, write) = stopped("stamp");
-        let stamp = || {
-            let project = Project::open(&dir.join("a.prj")).unwrap();
-            project.plans[0].stamp.clone()
-        };
-        let before = stamp();
-        assert_eq!(before, stamp());
-        for name in ["a.p01", "a.g01", "a.u01", "a.b01", "a.x01", "a.p01.hdf"] {
-            let bytes = std::fs::read(dir.join(name)).unwrap();
-            write(name, &bytes, 100);
-            let same_time = stamp();
-            write(name, &bytes, 101);
-            assert_ne!(same_time, stamp(), "{name}");
-        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

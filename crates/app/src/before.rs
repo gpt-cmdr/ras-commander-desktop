@@ -133,12 +133,14 @@ impl App {
                 run: Err(STOPPED.into()),
                 instead: None,
             });
-            row.answer = look.job.ready().cloned();
-            match &row.answer {
-                None => going += 1,
-                // The list says it from now on, whatever becomes of the run.
-                Some(answer) => self.keep(row.key.clone(), row.solver, answer.run.clone()),
-            }
+            let Some(answer) = look.job.ready().cloned() else {
+                going += 1;
+                continue;
+            };
+            // The list says it from now on, whatever becomes of the run.
+            let look = Look::done(answer.run.clone(), look.asked);
+            self.keep(row.key.clone(), row.solver, look);
+            row.answer = Some(answer);
         }
         if before.rows.iter().any(|r| r.done().is_none()) {
             self.before = Some(before);
@@ -156,7 +158,7 @@ impl App {
     fn look_before(&self, solver: Solver, key: &Key, ctx: &egui::Context) -> Option<Look<Answer>> {
         let default = self.description()?.default_solver();
         let default = default.filter(|d| *d != solver);
-        self.look(key, true, 2, ctx, move |ask| {
+        self.look(key, true, ctx, move |ask| {
             let run = ask(solver);
             let stuck = !run
                 .as_ref()
@@ -179,7 +181,7 @@ impl App {
                 return false;
             };
             if !now.same_files(&row.key) || companions(p) != row.companions {
-                (row.key.input, row.key.files) = (now.input, now.files);
+                (row.key.input, row.key.read) = (now.input, now.read);
                 row.companions = companions(p);
                 (row.look, row.answer) = (None, None);
                 again = true;
