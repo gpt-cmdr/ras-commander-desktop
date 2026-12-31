@@ -168,6 +168,11 @@ pub fn whole(hdf: &Path) -> Result<(), String> {
         Some(_) => return Ok(()),
         None => return Err(cut()),
     };
+    // The newer versions also say whether a program has the file open for writing, by itself or for
+    // others to read along.
+    if matches!(start.get(8), Some(2 | 3)) && start.get(11).is_some_and(|open| open & 5 != 0) {
+        return Err(cut());
+    }
     let at = places.1 + 2 * long;
     let mut end = [0; 8];
     end[..long].copy_from_slice(start.get(at..at + long).ok_or_else(cut)?);
@@ -270,6 +275,12 @@ mod tests {
                 );
                 // Where it ends is counted from the start of the file, not from where it begins.
                 assert_eq!(look(&made(100)), Ok(()), "version {version}, {long} bytes");
+                for open in [1, 4, 5] {
+                    let mut bytes = made(0);
+                    bytes[11] = open;
+                    let expected = if version < 2 { Ok(()) } else { cut() };
+                    assert_eq!(look(&bytes), expected, "version {version}, open {open}");
+                }
                 for size in 0..addresses + 3 * long {
                     assert_eq!(
                         look(&bytes[..size]),

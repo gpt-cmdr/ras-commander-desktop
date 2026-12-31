@@ -1,0 +1,451 @@
+{
+  "schema": 1,
+  "pull_request": 54,
+  "reviewed_commit": "16a7c58ea97c4ab54b8db85259ed3ecdb5d83d52",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "code, files and speed",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the tests of core and of the comparison in a release build: 114 and 105 passed",
+        "97 runs of its own program around the comparison",
+        "15 real results, each against itself: 303,333,563 pairs of values, all equal",
+        "one model computed by HEC-RAS 6.6 and by 7.0, in both directions",
+        "safeguards taken out one at a time: 12 in the second round and 13 in the last, and tests failed each time",
+        "made-up results with a million cells, two million faces and 289 times in the second round: 124 to 204 seconds on a busy computer, at most 233 MB"
+      ],
+      "tried_to_break": [
+        "files that are cut off, still being written, damaged, of impossible size, or changed during the comparison",
+        "lists of cells, faces, areas and lines that contradict each other, names twice and without letters",
+        "tables that were never written, in one file and in both",
+        "Stop in the middle of large results and of 11,000 boundary lines"
+      ]
+    },
+    {
+      "lane": "numbers and words",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the 105 tests of the comparison, and 20 of core",
+        "a program of its own, written from the rules before it read the code: six real pairs in both directions, 12 of 12 agree in every number, place, time and sign",
+        "the end-to-end repeat of its blocker of the second round: 990.0, which is right",
+        "every sentence a person can see, read as an engineer who does not know the program"
+      ],
+      "tried_to_break": [
+        "swapped places, shifted times, other time steps, other meshes, ghost cells in one file only",
+        "dry places with leftover velocities, missing numbers, values exactly on the tolerance, a tolerance of zero",
+        "time windows that overlap only in part, with the largest flow outside of what both cover"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "code, files and speed",
+      "severity": "blocker",
+      "summary": "A damaged list of cells hid a difference of 100 ft.",
+      "at": "crates/core/src/validate/area.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "blocker",
+      "summary": "A boundary table with rows and columns exchanged gave wrong flows.",
+      "at": "crates/core/src/validate/places.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "blocker",
+      "summary": "Times that were never written were taken for measurements when their number had an unusual type.",
+      "at": "crates/core/src/validate/read.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "blocker",
+      "summary": "A cell without a lowest ground gave a flooded area that is no number, called Identical.",
+      "at": "crates/core/src/validate/area.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "blocker",
+      "summary": "A small file with an impossible size ended the program.",
+      "at": "crates/core/src/validate/read.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "major",
+      "summary": "Exchanging the files changed whether an area could be compared.",
+      "at": "crates/core/src/validate/area.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "major",
+      "summary": "Broken lists of places were reported as something the model does not have.",
+      "at": "crates/core/src/validate/places.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "major",
+      "summary": "A broken velocity series hid the water surface, which could be read.",
+      "at": "crates/core/src/validate/area.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "major",
+      "summary": "Tables stored in tall blocks were not compared at all.",
+      "at": "crates/core/src/validate/read.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "major",
+      "summary": "Stop took more than two seconds with some layouts.",
+      "at": "crates/core/src/validate/read.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "major",
+      "summary": "Nothing limited the memory of all parts together.",
+      "at": "crates/core/src/validate/read.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "major",
+      "summary": "Results written only in part were taken for dry cells.",
+      "at": "crates/core/src/validate/read.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "A volume error without unit and percent gave no reason.",
+      "at": "crates/core/src/validate/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "A planned end before the start was accepted, and a failed run was not marked as ended early.",
+      "at": "crates/core/src/validate/read.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "The progress reached its end too early, and some parts did not look at Stop.",
+      "at": "crates/core/src/validate.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "One storage area without a name was accepted.",
+      "at": "crates/core/src/validate/places.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "Reasons contained the words of the HDF library.",
+      "at": "crates/core/src/validate/read.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "blocker",
+      "summary": "A result that another program was still writing could be Identical.",
+      "at": "crates/core/src/validate/read.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "blocker",
+      "summary": "An enormous difference could be Within the tolerance.",
+      "at": "crates/core/src/validate/tally.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "blocker",
+      "summary": "A boundary line that only the results name disappeared with its difference.",
+      "at": "crates/core/src/validate/places.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "blocker",
+      "summary": "Output after the end of the run changed the tolerance.",
+      "at": "crates/core/src/validate/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "blocker",
+      "summary": "Impossible meshes could still be Identical: areas below zero, corner points that are not there, a real cell marked as a ghost.",
+      "at": "crates/core/src/validate/area.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "blocker",
+      "summary": "A table in one piece that was never written was taken for zeros.",
+      "at": "crates/core/src/validate/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "major",
+      "summary": "After Stop a finished comparison could come back.",
+      "at": "crates/core/src/validate/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "major",
+      "summary": "A file of 23 KB got past the limit of the memory.",
+      "at": "crates/core/src/validate/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "major",
+      "summary": "An area that has only highest values was reported as absent.",
+      "at": "crates/core/src/validate/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "major",
+      "summary": "Areas with the same name twice, or without one, could be Identical.",
+      "at": "crates/core/src/validate/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "major",
+      "summary": "Places without numbers were counted but not named.",
+      "at": "crates/core/src/validate/places.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "A stored time of a highest value outside of the run is still compared.",
+      "at": "crates/core/src/validate/places.rs",
+      "outcome": "later",
+      "why": "It needs a file that contradicts itself, or is wording, and changes no number of a usual pair.",
+      "issue": 80
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "A boundary line that is missing from the geometry and called like another one with \" - \" after it is not noticed.",
+      "at": "crates/core/src/validate/places.rs",
+      "outcome": "later",
+      "why": "It needs a file that contradicts itself, or is wording, and changes no number of a usual pair.",
+      "issue": 80
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "Boundary and reference lines give the wrong reason when the times cannot be used.",
+      "at": "crates/core/src/validate/job.rs",
+      "outcome": "later",
+      "why": "It needs a file that contradicts itself, or is wording, and changes no number of a usual pair.",
+      "issue": 80
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "An area with a blank name is compared if the table of names is missing too.",
+      "at": "crates/core/src/validate/job.rs",
+      "outcome": "later",
+      "why": "It needs a file that contradicts itself, or is wording, and changes no number of a usual pair.",
+      "issue": 80
+    },
+    {
+      "lane": "code, files and speed",
+      "severity": "minor",
+      "summary": "The exception for HEC-RAS 5 covers more than its two cross sections.",
+      "at": "crates/core/src/validate/places.rs",
+      "outcome": "later",
+      "why": "It needs a file that contradicts itself, or is wording, and changes no number of a usual pair.",
+      "issue": 80
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "A boundary line without results in one file did not show in the word of its rows.",
+      "at": "crates/core/src/validate/places.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "Flooded cells were Identical although cells had no number in both files.",
+      "at": "crates/core/src/validate.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "Different numbers of ghost cells were refused in one order of the files and not in the other.",
+      "at": "crates/core/src/validate/area.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "The largest flow was looked for only at times that both files have.",
+      "at": "crates/core/src/validate/places.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "A number of time steps stored without a sign was ignored.",
+      "at": "crates/core/src/validate/read.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "Minus zero and zero made two meshes different.",
+      "at": "crates/core/src/validate/area.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "A time far beyond the calendar was accepted for runs before 1970.",
+      "at": "crates/core/src/validate/read.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "A rule was changed without a word in the pull request, and two sentences read badly.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "blocker",
+      "summary": "The size that 99 % of the differences do not exceed was too large when the velocities needed more passes than the water surface.",
+      "at": "crates/core/src/validate/tally.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "With a tolerance of zero, neighbouring numbers counted as inside.",
+      "at": "crates/core/src/validate/tally.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "The two values of the largest difference of a velocity had lost their signs.",
+      "at": "crates/core/src/validate/tally.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "A reason did not say that a water surface can be missing.",
+      "at": "crates/core/src/validate/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "The rules did not say which period the largest flow is taken from.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "The sentence for areas without enough water reads badly on an ordinary dry area.",
+      "at": "crates/core/src/validate/job.rs",
+      "outcome": "later",
+      "why": "It needs a file that contradicts itself, or is wording, and changes no number of a usual pair.",
+      "issue": 80
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "Places and numbers stand inside the quotation marks of a table.",
+      "at": "crates/core/src/validate.rs",
+      "outcome": "later",
+      "why": "It needs a file that contradicts itself, or is wording, and changes no number of a usual pair.",
+      "issue": 80
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "Three words stand without the noun they belong to when the time of a file is not known.",
+      "at": "crates/core/src/validate/read.rs",
+      "outcome": "later",
+      "why": "It needs a file that contradicts itself, or is wording, and changes no number of a usual pair.",
+      "issue": 80
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "Three sentences about a damaged mesh are vague.",
+      "at": "crates/core/src/validate/area.rs",
+      "outcome": "later",
+      "why": "It needs a file that contradicts itself, or is wording, and changes no number of a usual pair.",
+      "issue": 80
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "River, reach and station are joined by spaces only.",
+      "at": "crates/core/src/validate.rs",
+      "outcome": "later",
+      "why": "It needs a file that contradicts itself, or is wording, and changes no number of a usual pair.",
+      "issue": 80
+    }
+  ],
+  "files_reviewed": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "changelog.d/54.md",
+    "crates/core/Cargo.toml",
+    "crates/core/src/lib.rs",
+    "crates/core/src/prepared.rs",
+    "crates/core/src/results.rs",
+    "crates/core/src/tables.rs",
+    "crates/core/src/validate.rs",
+    "crates/core/src/validate/area.rs",
+    "crates/core/src/validate/job.rs",
+    "crates/core/src/validate/places.rs",
+    "crates/core/src/validate/read.rs",
+    "crates/core/src/validate/table.rs",
+    "crates/core/src/validate/tally.rs",
+    "crates/core/tests/data/hdf.rs",
+    "crates/core/tests/validate.rs",
+    "docs/rules.md"
+  ],
+  "not_checked": "The result of a Rust solver, a restart, pipes and a metric model as real files in the last round, and a network folder that goes away. No window uses this yet."
+}
