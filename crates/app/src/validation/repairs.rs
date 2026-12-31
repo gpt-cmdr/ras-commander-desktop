@@ -314,6 +314,7 @@ fn extra(h: &mut Window) {
         within: 2,
         ..Default::default()
     }));
+    c.not_in_model.retain(|s| s != "2D areas");
     c.rows.push(row);
     let vol = c
         .rows
@@ -413,29 +414,56 @@ fn evidence_is_visible_without_opening_a_row() {
         let c = table(h);
         let o = &mut c.files[0].origin;
         o.file.finished = Known(false);
-        o.file.unstable = Known(v::Moment(0));
+        o.file.unstable = Known(v::Moment(1_704_150_000_000));
         o.record = Ok(v::Run {
             steps_redone: Known(7),
             steps_not_converged: Known(9),
             ..Default::default()
         });
         c.files[1].origin.record = Err(v::RecordIssue::Absent);
-        let r = &mut c.rows[0];
+        c.times_left_out[0] = vec![v::Moment(1_704_139_200_000), v::Moment(1_704_142_800_000)];
+        let r = c
+            .rows
+            .iter_mut()
+            .find(|r| r.quantity == v::Quantity::Flow)
+            .unwrap();
         r.left_out.times = [2, 0];
         let Some(Numbers::Differences(d)) = &mut r.numbers else {
             panic!()
         };
         d.missing = [1, 0];
-        d.other_way = 2;
+        let numbers = c.rows[0].numbers.clone();
+        let r = c
+            .rows
+            .iter_mut()
+            .find(|r| r.quantity == v::Quantity::HighestVelocity)
+            .unwrap();
+        r.numbers = numbers;
+        r.reason = None;
+        r.lacks.clear();
+        r.word = Some(v::Word::Differs);
+        let Some(Numbers::Differences(d)) = &mut r.numbers else {
+            panic!()
+        };
+        d.other_way = 1;
+        let largest = d.largest.as_mut().unwrap();
+        largest.values = [-10., 11.];
+        largest.tolerance = c.settings.velocity;
         h.run_steps(5);
         picture(h, "validate-evidence");
+        h.set_size([900., 560.].into());
+        h.state_mut().settings.dark = true;
+        h.run_steps(4);
+        picture(h, "validate-evidence-small");
+        h.set_size(SIZE.into());
+        h.run_steps(4);
         for text in [
-            "Unstable at 1970",
+            "Unstable at 2024",
             "7 steps redone",
             "9 not converged",
             "As found",
             "1 missing in first",
-            "2 reversed",
+            "1 reversed",
             "2 times left out",
             "Upper, 120",
             "Not compared",
@@ -665,7 +693,7 @@ fn record_issues_and_requested_solver_are_distinct() {
                 v::RecordIssue::UnknownSchema,
                 "Run record version not recognised",
             ),
-            (v::RecordIssue::Unverified, "Run record does not match"),
+            (v::RecordIssue::Unverified, "Run record not matched"),
         ] {
             table(h).files[0].origin.record = Err(issue);
             h.run_steps(4);

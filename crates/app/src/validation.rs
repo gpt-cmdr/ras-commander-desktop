@@ -88,7 +88,10 @@ fn run_label(r: &Record) -> String {
     if r.solver().is_none()
         && let Some(key) = r.asked()
     {
-        let requested = Solver::from_flag(key).map_or(key, Solver::label);
+        let requested = match Solver::from_flag(key) {
+            Some(s) => s.label(),
+            None => key,
+        };
         name += &format!(" (requested {requested})");
     }
     format!("{name} · Fast Unsteady Engine{version}")
@@ -209,7 +212,7 @@ impl Page {
                     }
                     let e = &mut self.entries[index];
                     e.date = millis(f.modified);
-                    if Some(&e.path) == self.project_file.as_ref() {
+                    if Some(&e.path) == self.project_file.as_ref() || f.origin.record.is_err() {
                         e.old = self
                             .inputs
                             .iter()
@@ -475,7 +478,7 @@ impl Page {
                 }
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.;
-                    ui.add(egui::Label::new(&e.name).truncate())
+                    ui.add(egui::Label::new(&e.name).wrap())
                         .on_hover_text(&e.name);
                     ui.add(egui::Label::new(egui::RichText::new(&e.when).weak()).truncate())
                         .on_hover_text(&e.when);
@@ -529,6 +532,10 @@ impl App {
             ui.label("No plans");
             return;
         }
+        let version = self
+            .description()
+            .map(|d| d.version.clone())
+            .unwrap_or_default();
         let page = &mut self.validation;
         if page.plan.is_none() {
             page.choose(project, &self.runs, self.selected);
@@ -625,12 +632,16 @@ impl App {
                         }
                         for a in self.running.iter().filter(|a| a.run.plan == plan.number) {
                             let name = a.run.resumed().map(run_label).unwrap_or_else(|| {
-                                format!("Fast Unsteady Engine · requested {}", a.run.solver.label())
+                                format!(
+                                    "Fast Unsteady Engine {version} · requested {}",
+                                    a.run.solver.label()
+                                )
                             });
-                            ui.label(format!(
-                                "{name} · Running ({:.0} s)",
-                                a.run.started.elapsed().as_secs_f64()
-                            ));
+                            let elapsed = a.run.started.elapsed();
+                            ui.label(format!("{name} · Running ({:.0} s)", elapsed.as_secs_f64()));
+                            if let Some(start) = std::time::SystemTime::now().checked_sub(elapsed) {
+                                ui.weak(date_text(millis(start), false));
+                            }
                         }
                         if self.make.stage(&plan.number) == Some(true) {
                             ui.label(format!("HEC-RAS · {} · Running", plan.number));

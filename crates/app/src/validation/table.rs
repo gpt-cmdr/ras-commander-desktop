@@ -47,18 +47,21 @@ pub(super) fn place(r: &Row, p: &v::Place) -> String {
 }
 
 fn location(r: &Row, l: &v::Largest) -> String {
-    let name = match &l.place {
-        v::Place::Name(parts) if parts.len() == 3 => {
-            format!("{}, {} · {}", parts[1], parts[2], parts[0])
-        }
-        _ => place(r, &l.place),
-    };
     let time = when(l.times, ["First", "Second"]);
-    if time.is_empty() {
-        name
-    } else {
-        format!("{time} · {name}")
+    let mut parts = vec![];
+    match &l.place {
+        v::Place::Name(p) if p.len() == 3 => {
+            parts.push(format!("{}, {}", p[1], p[2]));
+            parts.push(time);
+            parts.push(p[0].clone());
+        }
+        _ => {
+            parts.push(place(r, &l.place));
+            parts.push(time);
+        }
     }
+    parts.retain(|s| !s.is_empty());
+    parts.join(" · ")
 }
 
 fn group(row: &Row) -> String {
@@ -127,6 +130,17 @@ pub(super) fn missing(r: &Row) -> String {
         .join(" · ")
 }
 
+fn left_out(r: &Row, unit: &str) -> String {
+    let mut note = missing(r);
+    if let Some(n) = r.wet_depth {
+        if !note.is_empty() {
+            note += " · ";
+        }
+        note += &format!("Wet above {} {unit}", decimal(n));
+    }
+    note
+}
+
 fn short(ui: &mut Ui, text: impl Into<String>) {
     let text = text.into();
     let response = ui.add(egui::Label::new(&text).truncate());
@@ -149,7 +163,7 @@ pub(super) fn details(ui: &mut Ui, c: &v::Comparison, r: &Row) {
     ui.heading(r.quantity.to_string());
     ui.label(group(r));
     if let Some(n) = r.wet_depth {
-        ui.label(format!("Wet above {} {}", size(n), c.unit));
+        ui.label(format!("Wet above {} {}", decimal(n), c.unit));
     }
     if let Some(Numbers::Differences(d)) = &r.numbers {
         let u = r.unit;
@@ -158,7 +172,7 @@ pub(super) fn details(ui: &mut Ui, c: &v::Comparison, r: &Row) {
             d.values, d.places, d.equal
         ));
         if r.quantity == v::Quantity::HighestVelocity {
-            ui.label(format!("By size · {} reversed", d.other_way));
+            ui.label("Compared by size");
         }
         if let Some(l) = &d.largest {
             ui.label(format!(
@@ -273,7 +287,9 @@ fn number(x: f64, unit: &str) -> String {
 
 fn difference(l: &v::Largest, unit: &str) -> String {
     let x = l.difference;
-    if x.abs() > l.tolerance && (x.abs() * 1000.).round() / 1000. <= l.tolerance {
+    if x.abs() > l.tolerance
+        && (!(0.001..1e6).contains(&x.abs()) || (x.abs() * 1000.).round() / 1000. <= l.tolerance)
+    {
         format!("{} {unit}", decimal(x))
     } else {
         number(x, unit)
@@ -396,13 +412,7 @@ impl Columns {
                     });
                 });
             }
-            let mut note = missing(r);
-            if let Some(n) = r.wet_depth {
-                if !note.is_empty() {
-                    note += " · ";
-                }
-                note += &format!("Wet above {} {}", decimal(n), c.unit);
-            }
+            let note = left_out(r, c.unit);
             if !note.is_empty() {
                 ui.weak(note);
             }
@@ -423,7 +433,12 @@ fn measures(ui: &mut Ui, c: &v::Comparison, columns: &Columns, selected: &mut Op
         let mut skipped = Vec::new();
         for &(i, r) in rows {
             if r.numbers.is_none() || r.word == Some(v::Word::NotCompared) {
-                skipped.push((i, reason(r)));
+                let mut why = reason(r);
+                let note = left_out(r, c.unit);
+                if !note.is_empty() {
+                    why += &format!(" {note}");
+                }
+                skipped.push((i, why));
                 continue;
             }
             ui.separator();
@@ -440,6 +455,11 @@ fn measures(ui: &mut Ui, c: &v::Comparison, columns: &Columns, selected: &mut Op
                 .join(", ");
             let line = format!("Not compared: {names}. {}", same[0].1);
             ui.weak(line);
+            for &(i, _) in same {
+                if let Some(d) = &c.rows[i].detail {
+                    ui.push_id(i, |ui| ui.collapsing("Details", |ui| ui.label(d)));
+                }
+            }
         }
     }
 }
@@ -568,7 +588,7 @@ pub(super) fn summary(c: &v::Comparison, i: usize) -> String {
         parts.push(
             match issue {
                 Absent => "As found",
-                Unverified => "Run record does not match this file",
+                Unverified => "Run record not matched to this file",
                 Unreadable => "Run record unreadable",
                 UnknownSchema => "Run record version not recognised",
                 Hash(_) => "Run record could not be verified",
@@ -592,22 +612,24 @@ fn origins(ui: &mut Ui, c: &v::Comparison) {
         let run = &f.origin.file;
         let text = format!("{}  {}", side(i), summary(c, i));
         ui.push_id(i, |ui| {
-            ui.collapsing(text, |ui| {
-                if let Some(Some(w)) = c.windows.get(i) {
-                    ui.label(format!("{} to {}", w.start, w.end));
-                }
-                origin(ui, run);
-                match &f.origin.record {
-                    Ok(r) => {
-                        ui.strong("Run record");
-                        origin(ui, r);
+            egui::CollapsingHeader::new(text)
+                .wrap_mode(egui::TextWrapMode::Wrap)
+                .show(ui, |ui| {
+                    if let Some(Some(w)) = c.windows.get(i) {
+                        ui.label(format!("{} to {}", w.start, w.end));
                     }
-                    Err(v::RecordIssue::Absent) => {
-                        ui.label("Which files it was made from isn't recorded.");
+                    origin(ui, run);
+                    match &f.origin.record {
+                        Ok(r) => {
+                            ui.strong("Run record");
+                            origin(ui, r);
+                        }
+                        Err(v::RecordIssue::Absent) => {
+                            ui.label("Which files it was made from isn't recorded.");
+                        }
+                        Err(_) => (),
                     }
-                    Err(_) => (),
-                }
-            })
+                })
         });
     }
 }
@@ -702,10 +724,8 @@ impl Page {
             } else if i == self.pair[1] {
                 "Second result".into()
             } else {
-                {
-                    repeat += 1;
-                    format!("Repeat {repeat}")
-                }
+                repeat += 1;
+                format!("Repeat {repeat}")
             };
             why = why.replace(&*r.path.to_string_lossy(), &side);
         }
