@@ -112,6 +112,10 @@ fn the_top_bar_and_the_bottom_line_are_one_line_each() {
         let mut heights = names.iter().map(|n| h.get_by_label(n).rect().height());
         let first = heights.next().unwrap();
         assert!(heights.all(|height| (height - first).abs() < 1.0));
+        // The project's name is whole, or takes all the room there is.
+        let name = h.get_by_label(&project).rect().width();
+        let free = h.get_by_label(BAR[1]).rect().left() - h.get_by_label(BAR[0]).rect().right();
+        assert!(name > 600.0 || free < 30.0, "{name} wide, {free} free");
         if size[0] >= 1100.0 {
             let name = h.get_by_label("RAS Commander Desktop").rect();
             assert!(name.right() <= h.get_by_label(&project).rect().left());

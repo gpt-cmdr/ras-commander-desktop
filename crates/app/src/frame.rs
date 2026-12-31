@@ -117,9 +117,7 @@ impl App {
             }
             let gaps = 2.0 * ui.spacing().item_spacing.x;
             let room = ui.available_width() - width_of(ui, "modes") - width_of(ui, "switches");
-            within(ui, (room - gaps).min(420.0), |ui| {
-                self.project_button(ui, ctx)
-            });
+            within(ui, room - gaps, |ui| self.project_button(ui, ctx));
             if self.project.is_some() {
                 measured(ui, "modes", |ui| {
                     for (mode, name) in MODES {
