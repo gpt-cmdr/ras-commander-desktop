@@ -1,20 +1,20 @@
-//! Evidence carried by a result, and by a record of these exact bytes.
-//! Only recognised values leave the reader. Titles, paths, logs and free text stay out.
+//! What the file says, kept separately from a record of the same bytes.
+//! Free text can contain private names. Only recognised values leave this reader.
 use super::job::{Got, Not, stopped};
 use super::read::{File, number, texts};
 use super::{Moment, ROOM, Refused, ResultFile, identity};
-use crate::engine::{self, Record, Solver, Status};
-use crate::native::NativeRun;
+use crate::engine::Solver;
 use ras_commander_fast_hdf::hdf::DecodeBudget;
 use ras_commander_fast_hdf::hdf::metadata::TypedAttribute;
 use ras_commander_fast_hdf::hdf::time::parse_hec_stamp;
 use serde_json::Value;
-use std::fmt;
-use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+mod messages;
+mod record;
+pub(super) use record::read as record;
 const HEC: &str = "HEC-RAS";
 const FAST: &str = "Fast Unsteady Engine";
 const PRODUCER: &str = "ras-commander-fast-unsteady";
@@ -22,37 +22,78 @@ const PRODUCER: &str = "ras-commander-fast-unsteady";
 #[derive(Clone, Debug, PartialEq)]
 pub struct Origin {
     pub file: Run,
-    /// Only a record beside the file with a matching whole-file hash.
-    pub record: Option<Run>,
+    pub record: Result<Run, RecordIssue>,
 }
 
-/// What one source says. Missing fields mean "not recorded", including the step counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordIssue {
+    Absent,
+    /// There is a record but it cannot be tied to these bytes.
+    Unverified,
+    Unreadable,
+    HashFailed,
+    HashStopped,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Fact<T> {
+    #[default]
+    Missing,
+    Known(T),
+    /// Present, but in a form we don't recognise.
+    Unknown,
+    Unreadable,
+    NotApplicable,
+    /// A readable log has no line for this value.
+    NotListed,
+}
+use Fact::*;
+
+impl<T> Fact<T> {
+    fn read<V>(input: Option<V>, parse: impl FnOnce(V) -> Option<T>) -> Self {
+        match input {
+            None => Missing,
+            Some(v) => parse(v).map_or(Unknown, Known),
+        }
+    }
+    fn optional(value: Option<T>) -> Self {
+        value.map_or(Missing, Known)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Distance {
+    pub value: f64,
+    /// ft or m, as stated in the result.
+    pub unit: &'static str,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Run {
-    pub program: Option<&'static str>,
-    pub version: Option<String>,
-    pub solver: Option<&'static str>,
-    pub follow_ras: Option<bool>,
-    pub rules: Option<&'static str>,
-    pub physics: Option<&'static str>,
-    pub rules_allowed: Option<bool>,
-    pub permissions: Option<Vec<&'static str>>,
-    pub features_used: Option<Vec<&'static str>>,
-    pub rain_scale: Option<f64>,
-    pub cores: Option<u64>,
-    pub device: Option<&'static str>,
-    /// Local clock in the HDF, UTC in a run record.
-    pub started: Option<Moment>,
-    pub seconds: Option<f64>,
-    pub slim: Option<bool>,
-    pub finished: Option<bool>,
-    pub unstable: Option<Moment>,
-    /// In the length unit of the result.
-    pub largest_error: Option<f64>,
-    pub steps_not_converged: Option<u64>,
-    pub steps_redone: Option<u64>,
+    pub program: Fact<&'static str>,
+    pub version: Fact<String>,
+    pub solver: Fact<&'static str>,
+    pub requested_solver: Fact<&'static str>,
+    pub follow_ras: Fact<bool>,
+    pub rules: Fact<&'static str>,
+    pub rules_allowed: Fact<bool>,
+    pub permissions: Fact<Vec<&'static str>>,
+    pub rain_scale: Fact<f64>,
+    pub cores: Fact<u64>,
+    pub device: Fact<&'static str>,
+    pub started_local: Fact<Moment>,
+    pub started_utc: Fact<Moment>,
+    pub computation_seconds: Fact<f64>,
+    pub wall_seconds: Fact<f64>,
+    pub slim: Fact<bool>,
+    pub finished: Fact<bool>,
+    pub unstable: Fact<Moment>,
+    pub cross_section_error: Fact<Distance>,
+    pub cell_error: Fact<Distance>,
+    pub storage_area_error: Fact<Distance>,
+    pub steps_not_converged: Fact<u64>,
+    pub steps_redone: Fact<u64>,
 }
-
 /// Inspect one result without starting a comparison. None if cancelled.
 pub fn inspect(path: &Path, cancel: &AtomicBool) -> Result<Option<ResultFile>, Refused> {
     let read = || -> Got<ResultFile> {
@@ -60,9 +101,7 @@ pub fn inspect(path: &Path, cancel: &AtomicBool) -> Result<Option<ResultFile>, R
         let budget = DecodeBudget::new(ROOM as u64 / 2, Duration::from_secs(10))
             .map_err(|e| e.to_string())?;
         let file = File::open(path, 0, budget.into(), ROOM / 16, cancel)?;
-        let found = identity::hashes(&[&file], cancel, true).remove(0)?;
-        file.unchanged()?;
-        Ok(found)
+        inspected(&file, cancel)
     };
     let result = read();
     if stopped(cancel).is_err() {
@@ -72,16 +111,20 @@ pub fn inspect(path: &Path, cancel: &AtomicBool) -> Result<Option<ResultFile>, R
     }
 }
 
-fn text<'a>(attrs: &'a [TypedAttribute], name: &str) -> &'a str {
-    texts(attrs, name).first().map_or("", |t| t.trim())
+fn inspected(file: &File, cancel: &AtomicBool) -> Got<ResultFile> {
+    let found = identity::hashes(&[file], cancel, true).remove(0)?;
+    file.unchanged()?;
+    Ok(found)
+}
+
+fn text<'a>(attrs: &'a [TypedAttribute], name: &str) -> Option<&'a str> {
+    attrs.iter().find(|a| a.name == name)?;
+    Some(texts(attrs, name).first().map_or("", |s| s.trim()))
 }
 
 pub(super) fn placeholder(results: &[TypedAttribute], summary: &[TypedAttribute]) -> bool {
-    let key = "Fast Unsteady Placeholder";
-    text(results, key).eq_ignore_ascii_case("true")
-        || text(results, key) == "1"
-        || number(results, key) == Some(1.)
-        || text(summary, "Solution").starts_with("PLACEHOLDER")
+    text(results, "Fast Unsteady Placeholder") == Some("TRUE")
+        || text(summary, "Solution").is_some_and(|s| s.starts_with("PLACEHOLDER"))
 }
 
 pub(super) fn no_result(path: &Path) -> Not {
@@ -92,37 +135,42 @@ pub(super) fn no_result(path: &Path) -> Not {
     .into()
 }
 
-fn version(value: &str) -> Option<String> {
-    let mut words = value.split_whitespace();
+fn version(input: &str) -> Option<String> {
+    release_number(input, true)
+}
+
+fn release_number(input: &str, hec: bool) -> Option<String> {
+    let mut words = input.split_whitespace();
     let release = words.next()?;
-    // The month of release is not a version. Don't collapse a preview into a final release.
-    if let Some(month) = words.next() {
-        let year = words.next()?;
-        if !matches!(
-            month,
-            "January"
-                | "February"
-                | "March"
-                | "April"
-                | "May"
-                | "June"
-                | "July"
-                | "August"
-                | "September"
-                | "October"
-                | "November"
-                | "December"
-        ) || year.len() != 4
-            || !year.bytes().all(|b| b.is_ascii_digit())
-            || words.next().is_some()
-        {
+    let numeric = release.strip_suffix("-exp").unwrap_or(release);
+    let digits = |s: &str| !s.is_empty() && s.len() <= 4 && s.bytes().all(|b| b.is_ascii_digit());
+    let mut parts = numeric.split('.');
+    if !(2..=4).contains(&parts.clone().count()) || !parts.all(digits) {
+        return None;
+    }
+    let mut v = release.to_string();
+    if hec && numeric == release && numeric.matches('.').count() == 2 && numeric.ends_with(".0") {
+        v.truncate(v.len() - 2);
+    }
+    let mut suffix = words.next();
+    if let Some(stage @ ("Beta" | "Alpha" | "RC")) = suffix {
+        let n = words.next()?;
+        if !digits(n) {
             return None;
         }
+        v = format!("{v} {stage} {n}");
+        suffix = words.next();
     }
-    let mut parts = release.split('.');
-    ((2..=4).contains(&parts.clone().count())
-        && parts.all(|p| !p.is_empty() && p.len() <= 4 && p.bytes().all(|b| b.is_ascii_digit())))
-    .then(|| release.to_owned())
+    let months =
+        "January February March April May June July August September October November December";
+    if let Some(month) = suffix
+        && (!months.split_whitespace().any(|m| m == month)
+            || words.next().is_some_and(|y| y.len() != 4 || !digits(y))
+            || words.next().is_some())
+    {
+        return None;
+    }
+    Some(v)
 }
 
 fn time(value: &str) -> Option<Moment> {
@@ -139,260 +187,220 @@ fn duration(value: &str) -> Option<f64> {
         .then(|| f64::from(h) * 3600. + f64::from(m * 60 + s))
 }
 
-fn count(attrs: &[TypedAttribute], name: &str) -> Option<u64> {
-    if let Some(n) = number(attrs, name) {
-        return (n.fract() == 0. && (0.0..=u32::MAX as f64).contains(&n)).then_some(n as u64);
+fn count(attrs: &[TypedAttribute], name: &str) -> Fact<u64> {
+    Fact::read(text(attrs, name), |s| {
+        let n = number(attrs, name).or_else(|| s.parse().ok())?;
+        (n.fract() == 0. && (0.0..=u32::MAX as f64).contains(&n)).then_some(n as u64)
+    })
+}
+
+fn solver(key: &str) -> Option<&'static str> {
+    match key {
+        "native-skyline" => Some("1D skyline"),
+        _ => Solver::from_flag(key).map(Solver::label),
     }
-    text(attrs, name).parse().ok()
 }
 
 fn device(target: &str) -> Option<&'static str> {
     match target {
-        "host" | "cpu" => Some("processor"),
-        "gpu" | "cuda" | "device" => Some("graphics card"),
+        "host" => Some("processor"),
+        "cuda-resident" => Some("graphics card"),
         _ => None,
     }
 }
 
-fn feature(key: &str) -> &'static str {
-    crate::refusals::feature_text(key).unwrap_or("Unrecognised feature")
+// Choosing a solver grants its own keys. They are not permissions for features of the plan.
+fn permissions<'a>(keys: impl Iterator<Item = &'a str>) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    for key in keys {
+        let name = match key {
+            k if k.starts_with("solver.") => continue,
+            "geometry.2d_bridges" => "2D bridges",
+            "plan.breach" => "A structure that breaches",
+            "physics.ras2025_explicit" => "RAS 2025 explicit",
+            "geometry.direct_1d_2d_interface" => "Direct 1D and 2D connection",
+            "geometry.same_mesh_connection" | "geometry.same_mesh_connection_lines" => {
+                "Connection within a 2D area"
+            }
+            "geometry.storage_areas" => "Storage areas",
+            "geometry.structures" => "Hydraulic structures",
+            "geometry.coupled_bridges" => "Bridges in a coupled model",
+            "geometry.sa_2d_connections" => "Storage area and 2D connections",
+            "geometry.river_crossings" => "River crossings",
+            "geometry.coupled_2d_multiple_areas" => "Multiple coupled 2D areas",
+            "physics.swe_sx" => "SWE-SX",
+            "geometry.2d_multiple_areas" => "Multiple 2D areas",
+            "plan.2d_adaptive_time_step" => "Adaptive time step",
+            "plan.2d_equation_set" => "2D equation set",
+            "plan.flow_roughness_factors" => "Flow roughness factors",
+            "ic.restart_file" => "Restart file",
+            _ => "Unrecognised feature",
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 impl Run {
     pub(super) fn read(
         results: &[TypedAttribute],
         summary: &[TypedAttribute],
-        plan: &[TypedAttribute],
+        plan: Got<Vec<TypedAttribute>>,
         root: &[TypedAttribute],
     ) -> Self {
         let name = text(results, "Program Name");
         let release = text(results, "Program Version");
-        let solution = text(summary, "Solution");
-        let mut run = Self {
-            finished: match solution {
-                "Unsteady Finished Successfully" => Some(true),
-                "Unsteady Went Unstable" | "Unsteady Failed" | "Unsteady Stopped" => Some(false),
-                _ => None,
-            },
-            ..Self::default()
-        };
-        // The solver can inherit HEC-RAS's file format, plan, error, cores and clock.
-        // Its production markers take precedence even when the other labels remain.
-        if name.starts_with(PRODUCER)
-            || release.starts_with(PRODUCER)
+        let fast = name
+            .into_iter()
+            .chain(release)
+            .any(|s| s.starts_with(PRODUCER))
             || results
                 .iter()
                 .chain(summary)
-                .any(|a| a.name.starts_with("Fast Unsteady "))
-        {
-            run.program = Some(FAST);
-            let p: Value =
-                serde_json::from_str(text(results, "Fast Unsteady Provenance")).unwrap_or_default();
-            run.version = [
-                text(results, "Fast Unsteady Producer"),
-                release,
-                p["producer"].as_str().unwrap_or_default(),
-            ]
-            .into_iter()
-            .find_map(|s| version(s.strip_prefix(PRODUCER)?));
-            run.solver = Solver::from_flag(text(results, "Fast Unsteady Solver"))
-                .or_else(|| Solver::from_flag(p["linear_solver"].as_str()?))
-                .map(Solver::label);
-            run.device = device(text(results, "Fast Unsteady Execution Target"))
-                .or_else(|| device(p["execution_target"].as_str()?));
-            run.rain_scale = p["rain_scale"]
-                .as_f64()
-                .or_else(|| number(summary, "Fast Unsteady Rain Scale"));
-            run.physics = match p["physics"]
-                .as_str()
-                .unwrap_or(text(summary, "Fast Unsteady Physics"))
-            {
-                "hecras-702" => Some("7.0.2"),
-                "hecras-66" => Some("6.6"),
+                .any(|a| a.name.starts_with("Fast Unsteady "));
+        let mut run = Self {
+            finished: Fact::read(text(summary, "Solution"), |s| match s {
+                "Unsteady Finished Successfully" => Some(true),
+                "Unsteady Went Unstable" => Some(false),
                 _ => None,
-            };
-            run.features_used = p["unqualified_features_used"]
-                .as_array()
-                .map(|keys| keys.iter().filter_map(Value::as_str).map(feature).collect());
+            }),
+            unstable: match text(summary, "Time Stamp Solution Went Unstable") {
+                Some("Not Applicable") => NotApplicable,
+                stamp => Fact::read(stamp, time),
+            },
+            ..Self::default()
+        };
+        if matches!(run.unstable, Known(_)) {
+            run.finished = Known(false)
+        }
+        if fast {
+            run.program = Known(FAST);
+            let provenance = text(results, "Fast Unsteady Provenance");
+            let p: Value = provenance
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            let producer = text(results, "Fast Unsteady Producer")
+                .or_else(|| release.filter(|s| s.starts_with(PRODUCER)))
+                .or_else(|| p["producer"].as_str());
+            run.version = Fact::read(producer, |s| {
+                release_number(s.strip_prefix(PRODUCER)?, false)
+            });
+            run.solver = Fact::read(
+                text(results, "Fast Unsteady Solver").or_else(|| p["linear_solver"].as_str()),
+                solver,
+            );
+            run.device = Fact::read(
+                text(results, "Fast Unsteady Execution Target")
+                    .or_else(|| p["execution_target"].as_str()),
+                device,
+            );
+            run.permissions = Fact::read(p.get("unqualified_features_used"), |v| {
+                Some(permissions(v.as_array()?.iter().filter_map(Value::as_str)))
+            });
+            if provenance.is_some() && !p.is_object() {
+                run.permissions = Unreadable
+            }
+            run.rain_scale = Fact::read(p.get("rain_scale"), Value::as_f64);
+            if run.rain_scale == Missing {
+                run.rain_scale = Fact::read(text(summary, "Fast Unsteady Rain Scale"), |_| {
+                    number(summary, "Fast Unsteady Rain Scale")
+                });
+            }
+            run.rules = Fact::read(
+                p["physics"]
+                    .as_str()
+                    .or_else(|| text(summary, "Fast Unsteady Physics")),
+                |s| match s {
+                    "hecras-702" => Some("7.0"),
+                    "hecras-66" => Some("6.6"),
+                    "ras2025-explicit" => Some("RAS 2025 explicit"),
+                    _ => None,
+                },
+            );
             let key = "Fast Unsteady Redone Steps";
-            run.steps_redone = count(summary, key).or_else(|| count(results, key));
+            run.steps_redone = count(summary, key);
+            if run.steps_redone == Missing {
+                run.steps_redone = count(results, key);
+            }
+            // The engine writes an empty clock and the plan's core setting, not elapsed time or usage.
             return run;
         }
-        if matches!(name, "HEC-RAS" | "HEC-RAS - River Analysis System")
-            || (name.is_empty() && release.starts_with("HEC-RAS "))
+        if matches!(name, Some("HEC-RAS" | "HEC-RAS - River Analysis System"))
+            || name.is_none() && release.is_some_and(|s| s.starts_with("HEC-RAS "))
         {
-            run.program = Some(HEC);
-            let source = if release.is_empty() {
-                text(root, "File Version")
-            } else {
-                release
+            run.program = Known(HEC);
+            run.version = Fact::read(release.or_else(|| text(root, "File Version")), |s| {
+                version(s.strip_prefix(HEC).unwrap_or(s))
+            });
+            run.device = Known("processor");
+            run.solver = match plan {
+                Err(_) => Unreadable,
+                Ok(plan) => {
+                    let solvers = texts(&plan, "2D Matrix Solver");
+                    Fact::read(text(&plan, "2D Matrix Solver"), |s| match s {
+                        "Pardiso" | "PARDISO"
+                            if solvers.iter().all(|v| v.eq_ignore_ascii_case(s)) =>
+                        {
+                            Some("Pardiso")
+                        }
+                        _ => None,
+                    })
+                }
             };
-            run.version = version(source.strip_prefix(HEC).unwrap_or(source));
-            run.device = Some("processor");
-            let solvers = texts(plan, "2D Matrix Solver");
-            run.solver = match solvers
-                .first()
-                .filter(|s| solvers.iter().all(|other| other == *s))
-                .map(String::as_str)
-                .unwrap_or_default()
-            {
-                "Pardiso" | "PARDISO" => Some("Pardiso"),
-                "SOR" => Some("SOR"),
-                _ => None,
-            };
+        } else if name.is_some() || release.is_some() {
+            run.program = Unknown;
+            run.version = Unknown
         }
-        run.started = text(summary, "Run Time Window")
-            .split_once(" to ")
-            .and_then(|(s, _)| time(s));
-        run.seconds = duration(text(summary, "Computation Time Total"));
-        run.cores = count(summary, "Maximum number of cores").filter(|&n| n > 0);
-        run.largest_error = number(summary, "Maximum WSEL Error").filter(|v| *v >= 0.);
-        run.unstable = time(text(summary, "Time Stamp Solution Went Unstable"));
-        if run.unstable.is_some() {
-            run.finished = Some(false);
+        let window = text(summary, "Run Time Window");
+        let span = window.and_then(|s| s.split_once(" to "));
+        run.started_local = Fact::read(window, |_| time(span?.0));
+        run.computation_seconds = Fact::read(text(summary, "Computation Time Total"), duration);
+        if !matches!(run.computation_seconds, Known(_))
+            && let Some((start, end)) = span
+            && let (Some(a), Some(b)) = (time(start), time(end))
+            && b >= a
+        {
+            run.computation_seconds = Known((b.0 - a.0) as f64 / 1000.);
+        }
+        run.cores = count(summary, "Maximum number of cores");
+        if run.cores == Known(0) {
+            run.cores = Unknown;
         }
         run
     }
-
-    fn solver_record(r: &Record) -> Self {
-        let report = &r.report;
-        let (steps_redone, steps_not_converged) = r.step_counts();
-        let args = &r.arguments;
-        let rules = match report["ruleset"].as_str() {
-            Some("hecras_7_0") => Some("7.0"),
-            Some("hecras_6_6") => Some("6.6"),
-            _ => r.solved_as().map(engine::Version::flag),
-        };
-        let provenance = &report["provenance"];
-        let permissions = provenance["granted"]
-            .as_array()
-            .map(|keys| keys.iter().filter_map(Value::as_str).map(feature).collect())
-            .or_else(|| {
-                (!args.is_empty()).then(|| {
-                    args.windows(2)
-                        .filter(|a| a[0] == "--allow-unqualified-feature")
-                        .map(|a| feature(&a[1]))
-                        .collect()
-                })
-            });
-        Self {
-            program: Some(FAST),
-            version: report["producer"]
-                .as_str()
-                .and_then(|s| version(s.strip_prefix(PRODUCER)?)),
-            solver: r
-                .solver()
-                .or_else(|| provenance["linear_solver"].as_str())
-                .and_then(Solver::from_flag)
-                .map(Solver::label),
-            device: provenance["execution_target"].as_str().and_then(device),
-            rain_scale: provenance["rain_scale"].as_f64(),
-            cores: report["engine_report"]["threads"]
-                .as_u64()
-                .or_else(|| {
-                    args.windows(2).find(|a| a[0] == "--threads")?[1]
-                        .parse()
-                        .ok()
-                })
-                .filter(|&n| n > 0),
-            rules,
-            follow_ras: report["engine_report"]["converged_steps"]["follow_ras_exactly"]
-                .as_bool()
-                .or_else(|| (!args.is_empty()).then(|| r.follows_ras())),
-            rules_allowed: (!args.is_empty())
-                .then(|| args.iter().any(|a| a == "--allow-unqualified-ruleset")),
-            permissions,
-            started: r.started_unix.checked_mul(1000).and_then(started),
-            seconds: r.wall_seconds.filter(|s| *s >= 0.),
-            slim: match report["output_profile"].as_str() {
-                Some("full") => Some(false),
-                Some(s) if s.starts_with("fim-slim") => Some(true),
-                _ => None,
-            },
-            finished: (report["solution"] == "computed").then_some(true),
-            steps_redone,
-            steps_not_converged,
-            ..Self::default()
-        }
-    }
 }
-
-fn started(ms: u64) -> Option<Moment> {
-    i64::try_from(ms).ok().filter(|&ms| ms > 0).map(Moment)
-}
-
-pub(super) fn record(path: &Path, digest: [u8; 32]) -> Got<Option<Run>> {
-    let Some(folder) = path.parent() else {
-        return Ok(None);
-    };
-    let record = folder.join("run.json");
-    let limit = crate::META_BYTES as u64;
-    if !record
-        .symlink_metadata()
-        .is_ok_and(|m| m.is_file() && m.len() <= limit)
-    {
-        return Ok(None);
-    }
-    let mut bytes = Vec::new();
-    if std::fs::File::open(record)
-        .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
-        .is_err()
-        || bytes.len() as u64 > limit
-    {
-        return Ok(None);
-    }
-    if let Some(r) = NativeRun::parse(&bytes) {
-        if r.status() != Status::Written || r.result_sha256 != Some(digest) {
-            return Ok(None);
-        }
-        return Ok(Some(Run {
-            program: Some(HEC),
-            version: version(&r.hec_ras),
-            started: started(r.started_ms),
-            seconds: r.seconds.filter(|s| *s >= 0.),
-            slim: Some(false),
-            ..Run::default()
-        }));
-    }
-    let Ok(r) = serde_json::from_slice::<Record>(&bytes) else {
-        return Ok(None);
-    };
-    if r.schema != engine::SCHEMA
-        || r.status != Status::Written
-        || r.output.is_none()
-        || r.result_sha256 != Some(digest)
-    {
-        return Ok(None);
-    }
-    if r.report["placeholder"] == true || r.report["solution"] == "placeholder" {
-        return Err(no_result(path));
-    }
-    Ok(Some(Run::solver_record(&r)))
-}
-
 impl Origin {
     fn hec_version(&self, which: &str) -> Got<&str> {
-        if self.file.program == Some(FAST)
-            || self
-                .record
-                .as_ref()
-                .is_some_and(|r| r.program == Some(FAST))
+        if self.file.program == Known(FAST)
+            || self.record.as_ref().is_ok_and(|r| r.program == Known(FAST))
         {
             return Err(format!(
                 "The {which} names the {FAST} as its writer. Only HEC-RAS results count as repeats."
             )
             .into());
         }
-        if self.file.program == Some(HEC)
-            && let Some(version) = self.file.version.as_deref()
+        if self.file.program == Known(HEC)
+            && let Known(version) = &self.file.version
         {
-            if let Some(other) = self.record.as_ref().and_then(|r| r.version.as_deref())
+            if let Ok(run) = &self.record
+                && let Known(other) = &run.version
                 && other != version
             {
                 return Err(format!(
                     "The {which} says HEC-RAS {version} and its run record says HEC-RAS {other}."
                 )
                 .into());
+            }
+            if self
+                .record
+                .as_ref()
+                .is_ok_and(|r| matches!(r.version, Unknown | Unreadable))
+            {
+                return Err(
+                    format!("The version in the record of the {which} is not understood.").into(),
+                );
             }
             return Ok(version);
         }
@@ -410,97 +418,40 @@ impl Origin {
         }
         Ok(())
     }
-
-    pub fn source(&self) -> &'static str {
-        match self.record {
-            Some(_) => "Made here, with its run record",
-            None => "as found: which files it was made from isn't recorded",
-        }
-    }
 }
 
-// Show both sources when they differ. A clock time in the file has no time zone.
-impl fmt::Display for Origin {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "{}", self.source())?;
-        let blank = Run::default();
-        let a = &self.file;
-        let b = self.record.as_ref().unwrap_or(&blank);
-        let yes = |v: bool| if v { "yes" } else { "no" };
-        let list = |keys: &Vec<&str>| {
-            if keys.is_empty() {
-                "0".to_string()
-            } else {
-                keys.join(" ")
-            }
-        };
-        fn line<T: fmt::Display + PartialEq>(
-            f: &mut fmt::Formatter<'_>,
-            label: &str,
-            file: Option<T>,
-            record: Option<T>,
-        ) -> fmt::Result {
-            write!(f, "{label}: ")?;
-            match (file, record) {
-                (Some(x), Some(y)) if x != y => writeln!(f, "file {x}, run record {y}"),
-                (Some(x), _) | (_, Some(x)) => writeln!(f, "{x}"),
-                _ => writeln!(f, "not recorded"),
-            }
-        }
-        line(f, "Program", a.program, b.program)?;
-        line(f, "Version", a.version.as_ref(), b.version.as_ref())?;
-        line(f, "Solver", a.solver, b.solver)?;
-        line(
-            f,
-            "Follow HEC-RAS exactly",
-            a.follow_ras.map(yes),
-            b.follow_ras.map(yes),
-        )?;
-        line(f, "HEC-RAS rules", a.rules, b.rules)?;
-        line(f, "HEC-RAS physics", a.physics, b.physics)?;
-        line(
-            f,
-            "Permission to use these rules",
-            a.rules_allowed.map(yes),
-            b.rules_allowed.map(yes),
-        )?;
-        line(
-            f,
-            "Permissions",
-            a.permissions.as_ref().map(list),
-            b.permissions.as_ref().map(list),
-        )?;
-        line(
-            f,
-            "Features used with permission",
-            a.features_used.as_ref().map(list),
-            b.features_used.as_ref().map(list),
-        )?;
-        line(f, "Rain multiplier", a.rain_scale, b.rain_scale)?;
-        line(f, "Cores", a.cores, b.cores)?;
-        line(f, "Processor or graphics card", a.device, b.device)?;
-        line(
-            f,
-            "Started",
-            a.started.map(|m| m.to_string()),
-            b.started.map(|m| format!("{m} UTC")),
-        )?;
-        line(f, "Duration in seconds", a.seconds, b.seconds)?;
-        line(f, "Slimmed", a.slim.map(yes), b.slim.map(yes))?;
-        line(f, "Finished", a.finished.map(yes), b.finished.map(yes))?;
-        line(f, "Went unstable", a.unstable, b.unstable)?;
-        line(
-            f,
-            "Largest water surface error",
-            a.largest_error,
-            b.largest_error,
-        )?;
-        line(
-            f,
-            "Steps that did not converge",
-            a.steps_not_converged,
-            b.steps_not_converged,
-        )?;
-        line(f, "Steps done again", a.steps_redone, b.steps_redone)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::validate::read::made_up::{self, Values};
+
+    #[test]
+    fn a_change_after_opening_is_seen_before_inspection_returns() {
+        let mut f = made_up::File::default();
+        f.put(
+            &format!("{}/Time", crate::validate::TIME),
+            &[1],
+            Values::F64(vec![0.]),
+        );
+        f.put("Geometry/Area", &[1], Values::I32(vec![1]));
+        let path = std::env::temp_dir().join(format!("inspect-{}.hdf", std::process::id()));
+        std::fs::write(&path, f.bytes()).unwrap();
+        let go = AtomicBool::new(false);
+        let files = File::both([&path, &path], &go).unwrap();
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"x")
+            .unwrap();
+        assert!(
+            inspected(&files[0], &go)
+                .unwrap_err()
+                .reason
+                .contains("changed")
+        );
+        drop(files);
+        std::fs::remove_file(&path).unwrap();
     }
 }

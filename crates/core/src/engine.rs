@@ -777,6 +777,8 @@ pub struct Record {
     /// The result as written, before another file can take its place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_sha256: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_hash_issue: Option<crate::validate::HashIssue>,
     /// Outputs the plan asks for that this run left out.
     #[serde(default)]
     pub omitted: Vec<String>,
@@ -1209,6 +1211,7 @@ fn begun(req: &Request) -> Record {
         exit_code: None,
         output: None,
         result_sha256: None,
+        result_hash_issue: None,
         omitted: Vec::new(),
         prepared: None,
         message: None,
@@ -1240,6 +1243,13 @@ pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 's
     #[cfg(all(test, windows))]
     crash_tests::pause("complete", req);
     record.wall_seconds = Some(started.elapsed().as_secs_f64());
+    // Only a run we watched finish can vouch for the output. Recovery cannot.
+    if let Some(output) = &record.output {
+        match crate::validate::result_hash(output, cancel) {
+            Ok(digest) => record.result_sha256 = Some(digest),
+            Err(issue) => record.result_hash_issue = Some(issue),
+        }
+    }
     recovery::finish(&mut record, &req.notes);
     record.owner = None;
     record
@@ -1360,10 +1370,6 @@ fn judge(record: &mut Record, cancelled: bool, end: &str, recovered: bool) -> Re
         if partial.is_file() {
             if output.exists() {
                 return Err("Another result already has this name.".into());
-            }
-            // A recovered output could already have been replaced.
-            if !recovered {
-                record.result_sha256 = crate::validate::result_hash(&partial);
             }
             name_results(folder, &partial, &output)
                 .map_err(|e| format!("The results could not be named: {e}"))?;
@@ -1878,6 +1884,7 @@ mod tests {
             exit_code: Some(0),
             output: None,
             result_sha256: None,
+            result_hash_issue: None,
             omitted: Vec::new(),
             prepared: None,
             message: None,

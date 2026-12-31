@@ -220,8 +220,8 @@ impl File {
             return Err(refused("holds no geometry", None));
         }
         let about = attrs("/")?;
-        let plan = attrs("Plan Data/Plan Parameters").unwrap_or_default();
-        let run = super::Run::read(&results, &summary, &plan, &about);
+        let plan = attrs("Plan Data/Plan Parameters");
+        let run = super::Run::read(&results, &summary, plan, &about);
         let mut file = Self {
             s,
             which,
@@ -234,12 +234,13 @@ impl File {
             before,
             snapshot,
         };
+        file.run.errors(&file.s, &summary);
         let planned = planned(&file);
         file.planned_end = planned.as_ref().ok().map(|p| Moment(p[1]));
         file.times = Times::read(&file, &planned);
         file.window = window(&file, planned);
         if file.window.as_ref().is_ok_and(|w| w.ended_early) {
-            file.run.finished = Some(false);
+            file.run.finished = super::Fact::Known(false);
         }
         Ok(file)
     }
@@ -365,7 +366,7 @@ fn window(file: &File, planned: Got<[i64; 2]>) -> Got<Window> {
     let times = file.times.as_ref().map_err(Clone::clone)?;
     let last = times.all[times.all.len() - 1];
     let [start, end] = planned?;
-    let failed = file.run.finished == Some(false);
+    let failed = file.run.finished == super::Fact::Known(false);
     // The planned end can lie between two outputs. Then the last one before it is no early end.
     let one_more = times.interval.is_none_or(|step| last + step <= end);
     let ended_early = failed || last < end && one_more;

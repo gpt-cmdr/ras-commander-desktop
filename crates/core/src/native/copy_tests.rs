@@ -775,7 +775,13 @@ fn a_file_in_use_does_not_cost_the_results() {
         fs::write(&out, "output").unwrap();
         let mut held = fs::OpenOptions::new();
         let _held = held.read(true).share_mode(others_may).open(&out).unwrap();
-        keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
+        keep(
+            &copy,
+            &order.plans[0],
+            &order,
+            Some((&mut extras, true, &AtomicBool::new(false))),
+        )
+        .unwrap();
         let kept = kept(&order);
         assert!(
             kept.contains(&"M.p02.02JAN2000 0000.rst".to_owned()),
@@ -802,12 +808,23 @@ fn results_that_cannot_be_kept_are_no_good_run() {
     extras.run = Some(Going::new(&order.plans[0], "6.6", 0));
     let mut held = fs::OpenOptions::new();
     let held = held.read(true).share_mode(0).open(copy.join("M.x04"));
-    let kept = keep(&copy, &order.plans[0], &order, Some((&mut extras, true)));
+    let kept = keep(
+        &copy,
+        &order.plans[0],
+        &order,
+        Some((&mut extras, true, &AtomicBool::new(false))),
+    );
     assert!(kept.unwrap_err().contains("could not keep the files"));
     assert_eq!(runs(&order.runs_dir, &order.project), []);
     drop(held.unwrap());
     computed(&copy);
-    keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
+    keep(
+        &copy,
+        &order.plans[0],
+        &order,
+        Some((&mut extras, true, &AtomicBool::new(false))),
+    )
+    .unwrap();
     let listed = runs(&order.runs_dir, &order.project);
     let [run] = &listed[..] else {
         panic!("{listed:?}")
@@ -849,7 +866,13 @@ fn a_plan_that_was_changed_or_deleted_meanwhile_does_not_cost_its_results() {
             Some(text) => fs::write(&order.plans[0], text).unwrap(),
             None => fs::remove_file(&order.plans[0]).unwrap(),
         }
-        keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
+        keep(
+            &copy,
+            &order.plans[0],
+            &order,
+            Some((&mut extras, true, &AtomicBool::new(false))),
+        )
+        .unwrap();
         let kept = kept(&order);
         for file in ["M.p02.hdf", "M.x04", "M.b02"] {
             assert!(kept.contains(&file.to_owned()), "{now:?}: {kept:?}");
@@ -881,7 +904,13 @@ fn what_hec_ras_wrote_is_told_from_what_it_only_opened() {
         let own = fs::File::options().write(true).open(copy.join("M.dss"));
         own.unwrap().set_modified(SystemTime::now()).unwrap();
         fs::write(copy.join(wrote), "output").unwrap();
-        keep(&copy, &order.plans[0], &order, Some((&mut extras, true))).unwrap();
+        keep(
+            &copy,
+            &order.plans[0],
+            &order,
+            Some((&mut extras, true, &AtomicBool::new(false))),
+        )
+        .unwrap();
         let mut dss = kept(&order);
         dss.retain(|f| f.ends_with(".dss") || f.starts_with("2-"));
         assert_eq!(dss, [name]);

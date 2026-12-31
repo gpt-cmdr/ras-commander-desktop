@@ -122,6 +122,7 @@ fn complete() {
     let s = state(&req);
     assert_eq!(s["status"], "written");
     assert!(s["exit_code"].is_null());
+    assert!(s["result_sha256"].is_null());
     assert_eq!(read(&p)["later"], r["later"]);
     assert!(!s["message"].as_str().unwrap().contains("exit code"));
 }

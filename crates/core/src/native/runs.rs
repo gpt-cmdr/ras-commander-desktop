@@ -26,6 +26,8 @@ pub struct NativeRun {
     pub seconds: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_sha256: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_hash_issue: Option<crate::validate::HashIssue>,
     /// Why it made no results.
     error: Option<String>,
     /// Its results file, when all of it is there.
@@ -67,6 +69,7 @@ impl Going {
                 read_ms,
                 seconds: None,
                 result_sha256: None,
+                result_hash_issue: None,
                 error: None,
                 output: None,
                 not_read: None,
@@ -83,29 +86,36 @@ impl Going {
     pub fn failed(&self, runs_dir: &Path, why: &str) {
         let folder = new_name(runs_dir, &self.plan);
         if std::fs::create_dir(&folder).is_ok() {
-            self.note(&folder, Err(why));
+            let mut run = self.run.clone();
+            run.error = Some(why.into());
+            run.seconds = Some(self.since.elapsed().as_secs_f64());
+            run.note(&folder);
         }
     }
 
-    /// Writes down how it ended. The results count without this too, so it never fails a run.
-    pub fn note(&self, folder: &Path, result: Result<Option<[u8; 32]>, &str>) {
-        let run = NativeRun {
-            seconds: Some(self.since.elapsed().as_secs_f64()),
-            result_sha256: result.ok().flatten(),
-            error: result.err().map(Into::into),
-            ..self.run.clone()
-        };
+    pub fn finished(&self, path: &Path, cancel: &std::sync::atomic::AtomicBool) -> NativeRun {
+        let mut run = self.run.clone();
+        run.seconds = Some(self.since.elapsed().as_secs_f64());
+        match crate::validate::result_hash(path, cancel) {
+            Ok(digest) => run.result_sha256 = Some(digest),
+            Err(issue) => run.result_hash_issue = Some(issue),
+        }
+        run
+    }
+}
+
+impl NativeRun {
+    /// The results count without a record too, so a write failure never fails a run.
+    pub(super) fn note(&self, folder: &Path) {
         // Under another name first, so that there is never half a record.
         let part = folder.join("run.json.part");
-        if let Ok(text) = serde_json::to_string_pretty(&run)
+        if let Ok(text) = serde_json::to_string_pretty(self)
             && std::fs::write(&part, text).is_ok()
         {
             let _ = std::fs::rename(&part, folder.join(FILE));
         }
     }
-}
 
-impl NativeRun {
     pub(crate) fn parse(bytes: &[u8]) -> Option<Self> {
         let run: Self = serde_json::from_slice(bytes).ok()?;
         (run.schema == SCHEMA).then_some(run)

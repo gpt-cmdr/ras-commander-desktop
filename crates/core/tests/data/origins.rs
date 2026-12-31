@@ -1,7 +1,10 @@
 //! Made-up results and records for 2.8 and 2.8a.
 use super::*;
 use ras_gui_core::engine::Solver;
-use ras_gui_core::validate::inspect;
+use ras_gui_core::validate::{Distance, Fact::*, RecordIssue, inspect};
+fn feet(value: f64) -> ras_gui_core::validate::Fact<Distance> {
+    Known(Distance { value, unit: "ft" })
+}
 const RESULTS: &str = "Results/Unsteady";
 const SUMMARY: &str = "Results/Unsteady/Summary";
 
@@ -31,7 +34,7 @@ fn solver() -> File {
 #[test]
 fn a_solver_result_copied_over_hec_ras_is_still_the_solvers() {
     let mut f = solver();
-    // The solver can keep the original file's summary and write an empty clock.
+    // The error is computed. The core setting and the empty clock are not measurements.
     say(&mut f, SUMMARY, "Computation Time Total", "00:00:00");
     f.say(SUMMARY, "Maximum WSEL Error", &[], Values::F32(vec![0.75]));
     f.say(
@@ -49,16 +52,16 @@ fn a_solver_result_copied_over_hec_ras_is_still_the_solvers() {
     );
     let c = both(&mixed(), &f);
     let run = &c.files[1].origin.file;
-    assert_eq!(run.program, Some("Fast Unsteady Engine"));
-    assert_eq!(run.version.as_deref(), Some("0.7.1"));
-    assert_eq!(run.solver, Some(Solver::Faer.label()));
-    assert_eq!(run.device, Some("processor"));
-    assert_eq!(run.physics, Some("7.0.2"));
-    assert_eq!(run.rain_scale, Some(1.5));
-    assert!(run.features_used.as_ref().unwrap()[0].contains("breach"));
+    assert_eq!(run.program, Known("Fast Unsteady Engine"));
+    assert_eq!(run.version, Known("0.7.1".to_owned()));
+    assert_eq!(run.solver, Known(Solver::Faer.label()));
+    assert_eq!(run.device, Known("processor"));
+    assert_eq!(run.rules, Known("7.0"));
+    assert_eq!(run.rain_scale, Known(1.5));
+    assert_eq!(run.permissions, Known(vec!["A structure that breaches"]));
     assert_eq!(
-        (run.cores, run.seconds, run.largest_error),
-        (None, None, None)
+        (run.cores, run.computation_seconds, run.cross_section_error),
+        (Missing, Missing, feet(0.75))
     );
 }
 
@@ -94,7 +97,7 @@ fn only_hec_ras_of_the_same_version_counts_as_a_repeat() {
     say(&mut unknown, "", "File Version", "HEC-RAS 7.0.2");
     let c = repeated(&mixed(), &solver(), &unknown, &mixed());
     assert_eq!(c.files.len(), 3);
-    assert_eq!(c.files[2].origin.file.program, Some("HEC-RAS"));
+    assert_eq!(c.files[2].origin.file.program, Known("HEC-RAS"));
 }
 
 #[test]
@@ -110,9 +113,15 @@ fn when_it_went_unstable_and_the_largest_error() {
     f.say(SUMMARY, "Maximum WSEL Error", &[], Values::F32(vec![0.125]));
     let c = both(&f, &mixed());
     let run = &c.files[0].origin.file;
-    assert_eq!(run.largest_error, Some(0.125));
-    assert_eq!(run.finished, Some(false));
-    assert_eq!(run.unstable.unwrap().to_string(), "2024-01-01 23:00:00");
+    assert_eq!(run.cross_section_error, feet(0.125));
+    assert_eq!(run.finished, Known(false));
+    assert_eq!(
+        {
+            let Known(at) = run.unstable else { panic!() };
+            at.to_string()
+        },
+        "2024-01-01 23:00:00"
+    );
 }
 
 #[test]
@@ -125,7 +134,7 @@ fn steps_done_again_and_steps_not_recorded() {
         Values::I32(vec![3]),
     );
     let c = both(&f, &mixed());
-    assert_eq!(c.files[0].origin.file.steps_redone, Some(3));
+    assert_eq!(c.files[0].origin.file.steps_redone, Known(3));
     let found = &c.files[1].origin;
     assert_eq!(
         (
@@ -133,20 +142,11 @@ fn steps_done_again_and_steps_not_recorded() {
             found.file.steps_not_converged,
             found.file.finished
         ),
-        (None, None, None)
+        (Missing, Missing, Missing)
     );
-    let words = found.to_string();
-    for label in [
-        "Steps done again",
-        "Steps that did not converge",
-        "Finished",
-        "Largest water surface error",
-        "Went unstable",
-        "Slimmed",
-    ] {
-        assert!(words.contains(&format!("{label}: not recorded")), "{words}");
-    }
-    assert!(!words.contains("none"));
+    assert_eq!(found.file.unstable, Missing);
+    assert_eq!(found.file.slim, Missing);
+    assert_eq!(found.file.cross_section_error, Missing);
 }
 
 use serde_json::{Value, json};
@@ -233,24 +233,34 @@ fn a_native_run_made_here_and_a_result_found_in_the_project() {
     );
     let c = with_record(&f, native_record());
     let here = &c.files[0].origin;
-    assert_eq!(here.file.program, Some("HEC-RAS"));
-    assert_eq!(here.file.version.as_deref(), Some("7.0.2"));
-    assert_eq!(here.file.solver, Some("Pardiso"));
+    assert_eq!(here.file.program, Known("HEC-RAS"));
+    assert_eq!(here.file.version, Known("7.0.2".to_owned()));
+    assert_eq!(here.file.solver, Known("Pardiso"));
     assert_eq!(
-        here.file.started.unwrap().to_string(),
+        {
+            let Known(at) = here.file.started_local else {
+                panic!()
+            };
+            at.to_string()
+        },
         "2026-12-25 08:41:06"
     );
     assert_eq!(
-        (here.file.cores, here.file.seconds, here.file.finished),
-        (Some(4), Some(230.), Some(true))
+        (
+            here.file.cores,
+            here.file.computation_seconds,
+            here.file.finished
+        ),
+        (Known(4), Known(230.), Known(true))
     );
-    assert_eq!(here.record.as_ref().unwrap().seconds, Some(27.5));
-    assert!(here.source().contains("Made here"));
-    assert!(here.to_string().contains("file 230, run record 27.5"));
+    let r = here.record.as_ref().unwrap();
+    assert_eq!(r.wall_seconds, Known(27.5));
     assert_eq!(
-        c.files[1].origin.source(),
-        "as found: which files it was made from isn't recorded"
+        r.started_utc,
+        Known(ras_gui_core::validate::Moment(1700000000000))
     );
+    assert_eq!(r.started_local, Missing);
+    assert_eq!(c.files[1].origin.record, Err(RecordIssue::Absent));
 }
 
 #[test]
@@ -258,20 +268,24 @@ fn a_solver_run_made_here_keeps_both_accounts() {
     let c = with_record(&solver(), engine_record());
     let here = &c.files[0].origin;
     let r = here.record.as_ref().unwrap();
-    assert_eq!(r.seconds, Some(41.5));
-    assert_eq!(r.cores, Some(3));
-    assert_eq!(r.solver, Some(Solver::Mkl.label()));
+    assert_eq!(r.wall_seconds, Known(41.5));
+    assert_eq!(r.cores, Known(3));
+    assert_eq!(r.solver, Known(Solver::Mkl.label()));
     assert_eq!(
         (r.rules, r.rules_allowed, r.follow_ras),
-        (Some("7.0"), Some(true), Some(true))
+        (Known("7.0"), Known(true), Known(true))
     );
-    assert!(r.permissions.as_ref().unwrap()[0].contains("breach"));
-    assert_eq!((r.steps_redone, r.steps_not_converged), (Some(0), Some(2)));
-    assert_eq!(r.slim, Some(false));
-    let words = here.to_string();
-    assert!(words.contains("file 0.7.1, run record 0.7.0"));
-    assert!(words.contains(Solver::Faer.label()) && words.contains(Solver::Mkl.label()));
-    assert!(!words.contains("private"));
+    assert_eq!(r.permissions, Known(vec!["A structure that breaches"]));
+    assert_eq!(
+        (r.steps_redone, r.steps_not_converged),
+        (Known(0), Known(2))
+    );
+    assert_eq!(r.slim, Known(false));
+    assert_eq!(here.file.version, Known("0.7.1".to_owned()));
+    assert_eq!(r.version, Known("0.7.0".to_owned()));
+    assert_eq!(here.file.solver, Known(Solver::Faer.label()));
+    assert_eq!(r.requested_solver, Known(Solver::Mkl.label()));
+    assert!(!format!("{here:?}").contains("private"));
 }
 
 #[test]
@@ -279,7 +293,7 @@ fn a_run_that_ended_early_without_a_solution_message() {
     let mut f = mixed();
     say(&mut f, PLAN, "Simulation End Time", "02JAN2024 03:00:00");
     let c = both(&f, &mixed());
-    assert_eq!(c.files[0].origin.file.finished, Some(false));
+    assert_eq!(c.files[0].origin.file.finished, Known(false));
 }
 
 #[test]
@@ -295,19 +309,19 @@ fn no_record_for_other_bytes_or_an_old_or_failed_run() {
             with_record(&solver(), r.clone()).files[0]
                 .origin
                 .record
-                .is_none()
+                .is_err()
         );
         r["result_sha256"] = Value::Null;
         assert!(
             with_record(&solver(), r.clone()).files[0]
                 .origin
                 .record
-                .is_none()
+                .is_err()
         );
         r.as_object_mut().unwrap().remove("result_sha256");
         r["status"] = json!("failed");
         r["error"] = json!("private");
-        assert!(with_record(&solver(), r).files[0].origin.record.is_none());
+        assert!(with_record(&solver(), r).files[0].origin.record.is_err());
     }
 }
 
@@ -340,7 +354,7 @@ fn only_recognised_words_leave_the_file_and_record() {
         .extend([json!("--allow-unqualified-feature"), json!("private-key")]);
     let c = with_record(&f, r);
     let origin = &c.files[0].origin;
-    assert!(!format!("{origin:?} {origin}").contains("private"));
+    assert!(!format!("{origin:?}").contains("private"));
 }
 
 #[test]
@@ -374,22 +388,27 @@ fn older_hec_ras_releases_and_a_slim_solver_profile() {
         );
         let c = repeated(&f, &mixed(), &f, &f);
         assert_eq!(c.files.len(), 4);
-        assert_eq!(c.files[3].origin.file.version.as_deref(), Some(version));
+        assert_eq!(c.files[3].origin.file.version, Known(version.to_owned()));
     }
     let mut r = engine_record();
     r["report"]["output_profile"] = json!("fim-slim");
     r["report"]["engine_report"]["converged_steps"] = Value::Null;
     let mut f = solver();
-    say(&mut f, RESULTS, "Fast Unsteady Execution Target", "cuda");
+    say(
+        &mut f,
+        RESULTS,
+        "Fast Unsteady Execution Target",
+        "cuda-resident",
+    );
     say(&mut f, RESULTS, "Fast Unsteady Solver", "gpu-amg-vram");
     let c = with_record(&f, r);
     let origin = &c.files[0].origin;
-    assert_eq!(origin.file.device, Some("graphics card"));
-    assert_eq!(origin.file.solver, Some(Solver::GpuAmgVram.label()));
+    assert_eq!(origin.file.device, Known("graphics card"));
+    assert_eq!(origin.file.solver, Known(Solver::GpuAmgVram.label()));
     let r = origin.record.as_ref().unwrap();
     assert_eq!(
         (r.slim, r.steps_redone, r.steps_not_converged),
-        (Some(true), None, None)
+        (Known(true), Missing, Missing)
     );
 }
 
@@ -399,7 +418,7 @@ fn an_unknown_solution_and_a_preview_version_are_not_proof() {
     say(&mut f, SUMMARY, "Solution", "not recorded");
     say(&mut f, RESULTS, "Program Version", "HEC-RAS 7.0.2 Beta 5");
     let c = both(&f, &mixed());
-    assert_eq!(c.files[0].origin.file.finished, None);
+    assert_eq!(c.files[0].origin.file.finished, Unknown);
     assert_eq!(repeated(&mixed(), &solver(), &f, &mixed()).files.len(), 3);
 }
 
@@ -410,15 +429,334 @@ fn a_solver_record_excludes_a_repeat_even_when_the_file_says_hec_ras() {
     recorded(&f, engine_record(), |path, pair| {
         let go = AtomicBool::new(false);
         let result = inspect(path, &go).unwrap().unwrap();
-        assert_eq!(result.origin.file.program, Some("HEC-RAS"));
+        assert_eq!(result.origin.file.program, Known("HEC-RAS"));
         assert_eq!(
             result.origin.record.unwrap().program,
-            Some("Fast Unsteady Engine")
+            Known("Fast Unsteady Engine")
         );
         let c = compare_with_repeats(&pair.0[0], &pair.0[1], &[path], None, &go, &|_| {})
             .unwrap()
             .unwrap();
         assert_eq!(c.files.len(), 2);
         assert!(c.excluded[0].reason.contains("Fast Unsteady Engine"));
+    });
+}
+
+const LOG: &str = "Results/Summary/Compute Messages (text)";
+fn log(f: &mut File, line: &str) {
+    f.put(LOG, &[1], Values::Text(texts(&[line])));
+}
+
+#[test]
+fn the_zero_for_an_unsolved_reach_is_not_a_cell_error() {
+    let mut f = pure([1.; 3]);
+    f.say(SUMMARY, "Maximum WSEL Error", &[], Values::F32(vec![0.]));
+    log(
+        &mut f,
+        "Maximum iteration location\t\tCell\t WSEL\tERROR\tITERATIONS\r\n\r\n01JAN2024 22:10:00  Area\tCell #\t  12\t  5.23\t   0.380\t20\r\n\r\n01JAN2024 22:10:20  Area\tCell #\t  13\t  5.63\t   0.426\t21\r\n\r\nThe maximum cell wsel error was     6.50\r\n",
+    );
+    let c = both(&f, &mixed());
+    let run = &c.files[0].origin.file;
+    assert_eq!(run.cross_section_error, NotApplicable);
+    assert_eq!(run.steps_not_converged, Known(2));
+    assert_eq!(run.cell_error, feet(6.5));
+    assert_eq!(run.storage_area_error, NotListed);
+}
+
+#[test]
+fn storage_and_cross_sections_have_separate_errors() {
+    let mut f = mixed();
+    f.say(SUMMARY, "Maximum WSEL Error", &[], Values::F32(vec![0.125]));
+    log(&mut f, "The maximum storage area wsel error was     0.145");
+    let c = both(&f, &mixed());
+    assert_eq!(c.files[0].origin.file.storage_area_error, feet(0.145));
+    assert_eq!(c.files[0].origin.file.cross_section_error, feet(0.125));
+}
+
+#[test]
+fn a_version_without_a_year_and_a_preview_keep_their_identity() {
+    for (one, two, want) in [
+        ("6.1 September", "6.1.0 September 2021", "6.1"),
+        ("5.0.6 November", "5.0.6", "5.0.6"),
+        ("6.7 Beta 5 October 2025", "6.7 Beta 5", "6.7 Beta 5"),
+        ("6.3.1 September 2022", "6.3.1 October 2022", "6.3.1"),
+    ] {
+        let mut a = mixed();
+        let mut b = mixed();
+        say(
+            &mut a,
+            RESULTS,
+            "Program Version",
+            &format!("HEC-RAS {one}"),
+        );
+        say(
+            &mut b,
+            RESULTS,
+            "Program Version",
+            &format!("HEC-RAS {two}"),
+        );
+        let c = repeated(&a, &mixed(), &b, &b);
+        assert_eq!(c.files.len(), 4);
+        assert_eq!(c.files[0].origin.file.version, Known(want.to_owned()));
+    }
+}
+
+#[test]
+fn the_one_dimensional_method_and_its_log() {
+    let mut f = solver();
+    say(
+        &mut f,
+        RESULTS,
+        "Fast Unsteady Producer",
+        "ras-commander-fast-unsteady 0.4.0-exp",
+    );
+    say(&mut f, RESULTS, "Fast Unsteady Solver", "native-skyline");
+    log(
+        &mut f,
+        "Computation steps: 800; linear solves: 1234; non-converged steps: 0",
+    );
+    let c = both(&f, &mixed());
+    let run = &c.files[0].origin.file;
+    assert_eq!(run.version, Known("0.4.0-exp".to_owned()));
+    assert_eq!(run.steps_not_converged, Known(0));
+    assert_eq!(run.solver, Known("1D skyline"));
+}
+
+#[test]
+fn no_advice_or_automatic_solver_grants_in_permissions() {
+    let keys = json!([
+        "solver.gpu_dw_vram",
+        "solver.gpu_swe",
+        "physics.ras2025_explicit",
+        "geometry.2d_bridges",
+        "plan.breach"
+    ]);
+    let mut r = engine_record();
+    r["report"]["provenance"]["granted"] = keys.clone();
+    let mut f = solver();
+    say(
+        &mut f,
+        RESULTS,
+        "Fast Unsteady Provenance",
+        &json!({"unqualified_features_used":keys}).to_string(),
+    );
+    let c = with_record(&f, r);
+    let words = format!("{:?}", c.files[0].origin);
+    for word in ["Choose", "not covered", "prepare"] {
+        assert!(!words.contains(word));
+    }
+    let expected = Known(vec![
+        "RAS 2025 explicit",
+        "2D bridges",
+        "A structure that breaches",
+    ]);
+    assert_eq!(c.files[0].origin.file.permissions, expected);
+    assert_eq!(
+        c.files[0].origin.record.as_ref().unwrap().permissions,
+        expected
+    );
+}
+
+#[test]
+fn a_long_run_and_an_explicit_no_instability() {
+    let mut f = mixed();
+    say(&mut f, SUMMARY, "Computation Time Total", "**:**:**");
+    say(
+        &mut f,
+        SUMMARY,
+        "Run Time Window",
+        "01JAN2024 08:00:00 to 02JAN2024 22:00:00",
+    );
+    say(
+        &mut f,
+        SUMMARY,
+        "Time Stamp Solution Went Unstable",
+        "Not Applicable",
+    );
+    let c = both(&f, &mixed());
+    assert_eq!(
+        c.files[0].origin.file.computation_seconds,
+        Known(38. * 3600.)
+    );
+    assert_eq!(c.files[0].origin.file.unstable, NotApplicable);
+}
+
+#[test]
+fn a_present_record_cannot_always_be_tied_to_this_result() {
+    let mut r = engine_record();
+    r["result_sha256"] = Value::Null;
+    let c = with_record(&solver(), r);
+    assert_eq!(c.files[0].origin.record, Err(RecordIssue::Unverified));
+    assert_eq!(c.files[1].origin.record, Err(RecordIssue::Absent));
+}
+
+#[test]
+fn versions_in_the_file_and_record_must_agree_before_counting_a_repeat() {
+    for (release, accepted) in [("6.1", true), ("6.6", false)] {
+        let mut r = native_record();
+        r["hec_ras"] = json!(release);
+        let mut a = mixed();
+        say(
+            &mut a,
+            RESULTS,
+            "Program Version",
+            "HEC-RAS 6.1.0 September 2021",
+        );
+        let mut b = a.clone();
+        say(&mut b, RESULTS, "Program Version", "HEC-RAS 6.1 September");
+        let paths = written(&a, &solver());
+        recorded(&b, r, |path, _| {
+            let c = compare_with_repeats(
+                &paths.0[0],
+                &paths.0[1],
+                &[path],
+                None,
+                &AtomicBool::new(false),
+                &|_| {},
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(c.excluded.is_empty(), accepted);
+            if !accepted {
+                assert!(c.excluded[0].reason.contains("6.6"));
+            }
+        });
+    }
+}
+
+#[test]
+fn an_unknown_or_mixed_matrix_solver_is_not_the_first_areas_solver() {
+    for (second, want) in [("PARDISO", Known("Pardiso")), ("other", Unknown)] {
+        let mut f = mixed();
+        f.say(
+            "Plan Data/Plan Parameters",
+            "2D Matrix Solver",
+            &[2],
+            Values::Text(texts(&["PARDISO", second])),
+        );
+        f.say(SUMMARY, "Maximum WSEL Error", &[], Values::F32(vec![-0.5]));
+        let c = both(&f, &mixed());
+        assert_eq!(c.files[0].origin.file.solver, want);
+        assert_eq!(c.files[0].origin.file.cross_section_error, Unknown);
+    }
+}
+
+#[test]
+fn a_log_with_unrecognised_lines_or_without_an_error_is_not_a_zero() {
+    let mut f = mixed();
+    log(
+        &mut f,
+        "The maximum cell wsel error was about 6 ft\nThe maximum storage area wsel error was ***",
+    );
+    let c = both(&f, &mixed());
+    let a = &c.files[0].origin.file;
+    assert_eq!(
+        (a.cell_error, a.storage_area_error, a.steps_not_converged),
+        (Unknown, Unknown, NotListed)
+    );
+    let b = &c.files[1].origin.file;
+    assert_eq!(
+        (b.cell_error, b.storage_area_error, b.steps_not_converged),
+        (Missing, Missing, Missing)
+    );
+    f.put(LOG, &[1], Values::I32(vec![1]));
+    assert_eq!(
+        both(&f, &mixed()).files[0].origin.file.cell_error,
+        Unreadable
+    );
+}
+
+#[test]
+fn errors_in_metres_keep_their_unit() {
+    let mut f = mixed();
+    say(&mut f, "", "Units System", "SI Units");
+    f.say(SUMMARY, "Maximum WSEL Error", &[], Values::F32(vec![0.25]));
+    log(
+        &mut f,
+        "The maximum cell wsel error was     0.12\nThe maximum storage area wsel error was     0.145",
+    );
+    let c = both(&f, &f);
+    let a = &c.files[0].origin.file;
+    let metres = |value| Known(Distance { value, unit: "m" });
+    assert_eq!(
+        (a.cell_error, a.storage_area_error, a.cross_section_error),
+        (metres(0.12), metres(0.145), metres(0.25))
+    );
+}
+
+#[test]
+fn a_placeholder_in_the_solution_alone_is_refused() {
+    let mut f = solver();
+    say(
+        &mut f,
+        SUMMARY,
+        "Solution",
+        "PLACEHOLDER - fast-unsteady P0 skeleton, no hydraulics computed",
+    );
+    assert!(tried(&mixed(), &f, None).is_err_and(|e| e.contains("placeholder")));
+}
+
+#[test]
+fn a_missing_output_and_another_schema_cannot_claim_a_result() {
+    for (key, v) in [("output", Value::Null), ("schema", json!("other"))] {
+        let mut r = engine_record();
+        r[key] = v;
+        assert_eq!(
+            with_record(&solver(), r).files[0].origin.record,
+            Err(RecordIssue::Unverified)
+        );
+    }
+}
+
+#[test]
+fn hash_failures_stay_distinct_from_an_old_record() {
+    for mut r in [native_record(), engine_record()] {
+        for (reason, want) in [
+            ("read_failed", RecordIssue::HashFailed),
+            ("stopped", RecordIssue::HashStopped),
+        ] {
+            r["result_sha256"] = Value::Null;
+            r["result_hash_issue"] = json!(reason);
+            assert_eq!(
+                with_record(&mixed(), r.clone()).files[0].origin.record,
+                Err(want)
+            );
+        }
+    }
+}
+
+#[test]
+fn an_oversized_record_is_not_read() {
+    recorded(&mixed(), native_record(), |path, _| {
+        let record = path.with_file_name("run.json");
+        let mut file = fs::OpenOptions::new().append(true).open(&record).unwrap();
+        use std::io::Write;
+        let spaces = vec![b' '; 1024 * 1024];
+        for _ in 0..64 {
+            file.write_all(&spaces).unwrap();
+        }
+        drop(file);
+        let r = inspect(path, &AtomicBool::new(false)).unwrap().unwrap();
+        assert_eq!(r.origin.record, Err(RecordIssue::Unreadable));
+    });
+}
+
+#[test]
+fn a_link_cannot_supply_the_run_record() {
+    recorded(&mixed(), native_record(), |path, _| {
+        let actual = path.with_file_name("actual.json");
+        let record = path.with_file_name("run.json");
+        fs::rename(&record, &actual).unwrap();
+        #[cfg(windows)]
+        if let Err(e) = std::os::windows::fs::symlink_file(&actual, &record) {
+            if e.raw_os_error() == Some(1314) {
+                return;
+            }
+            panic!("{e}");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&actual, &record).unwrap();
+        let r = inspect(path, &AtomicBool::new(false)).unwrap().unwrap();
+        assert_eq!(r.origin.record, Err(RecordIssue::Unreadable));
     });
 }

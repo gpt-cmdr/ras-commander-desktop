@@ -78,8 +78,15 @@ fn sentence(f: &Feature) -> String {
         Some((key, _)) if f.key == "route.unqualified_feature" => key,
         _ => &f.key,
     };
-    if let Some(text) = feature_text(key) {
-        return text.to_owned();
+    let mut known = SENTENCES.iter();
+    let known = known.find(|(names, _)| {
+        names.split(' ').any(|name| match name.strip_suffix('*') {
+            Some(start) => key.starts_with(start),
+            None => key == name,
+        })
+    });
+    if let Some((_, text)) = known {
+        return (*text).to_owned();
     }
     if key.contains(".unknown_") {
         // Its detail ends with the group's name: `unrecognised 'Geometry/Name'`.
@@ -87,19 +94,6 @@ fn sentence(f: &Feature) -> String {
         return format!("The plan holds data the engine does not know: {name}.");
     }
     f.detail.clone()
-}
-
-/// Only fixed wording can go into a result's origin. An unknown key can contain a private name.
-pub(crate) fn feature_text(key: &str) -> Option<&'static str> {
-    let mut known = SENTENCES.iter();
-    known
-        .find(|(names, _)| {
-            names.split(' ').any(|name| match name.strip_suffix('*') {
-                Some(start) => key.starts_with(start),
-                None => key == name,
-            })
-        })
-        .map(|(_, text)| *text)
 }
 
 /// Keys, or their beginnings, and what they say about the model. The first that fits counts. All

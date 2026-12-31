@@ -39,8 +39,23 @@ impl ResultFile {
 }
 
 /// A missing hash leaves a usable result, but no proof of which run wrote it.
-pub(crate) fn result_hash(path: &Path) -> Option<[u8; 32]> {
-    hash(std::fs::File::open(path).ok()?, &AtomicBool::new(false)).ok()
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HashIssue {
+    ReadFailed,
+    Stopped,
+}
+
+pub(crate) fn result_hash(path: &Path, cancel: &AtomicBool) -> Result<[u8; 32], HashIssue> {
+    std::fs::File::open(path)
+        .and_then(|file| hash(file, cancel))
+        .map_err(|_| {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                HashIssue::Stopped
+            } else {
+                HashIssue::ReadFailed
+            }
+        })
 }
 
 fn hash(mut file: impl Read, cancel: &AtomicBool) -> io::Result<[u8; 32]> {
@@ -87,7 +102,7 @@ pub(super) fn hashes(files: &[&File], cancel: &AtomicBool, initial: bool) -> Vec
                     record: if initial {
                         super::origin::record(path, sha256)?
                     } else {
-                        None
+                        Err(super::RecordIssue::Absent)
                     },
                 },
             })
@@ -100,6 +115,19 @@ pub(super) fn hashes(files: &[&File], cancel: &AtomicBool, initial: bool) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_failed_hash_is_not_an_earlier_run_without_a_hash() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert_eq!(
+            result_hash(&path, &AtomicBool::new(true)),
+            Err(HashIssue::Stopped)
+        );
+        assert_eq!(
+            result_hash(&path.join("missing"), &AtomicBool::new(false)),
+            Err(HashIssue::ReadFailed)
+        );
+    }
+
     #[test]
     fn stop_before_reading_another_block() {
         let go = AtomicBool::new(true);
