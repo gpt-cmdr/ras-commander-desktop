@@ -278,6 +278,11 @@ fn a_run_can_follow_hec_ras_where_steps_do_not_converge() {
     shows(&h, "3 time steps did not converge and were kept");
     let named = results_panel::run_name(&second);
     assert!(named.ends_with(", as HEC-RAS steps)"), "{named}");
+    // One that broke down before it had a folder is called by its plan.
+    let mut lost = second.clone();
+    lost.folder = PathBuf::new();
+    let named = results_panel::run_name(&lost);
+    assert!(named.starts_with(&lost.plan), "{named}");
 
     // An agent can set it for its own run, and is told how a run went.
     let without = StartRun {

@@ -745,7 +745,7 @@ fn a_run_of_hec_ras_that_was_stopped_or_broke_down_stays_in_the_list() {
 fn what_hec_ras_asks_is_said_at_once_and_with_the_failure() {
     let (end, news, _) = computed("asks", &["p08"], false);
     assert_eq!(end, Ok(()));
-    let asks = |n: &Said| matches!(n, Said::Doing(w) if w.contains("answer: RAS: Which one?"));
+    let asks = |n: &Said| matches!(n, Said::Stuck(w, _) if w.ends_with("answer: RAS: Which one?"));
     assert!(news.iter().any(asks), "{news:?}");
     let Some(Said::Ended(_, Some(why))) = news.last() else {
         panic!("{news:?}")
