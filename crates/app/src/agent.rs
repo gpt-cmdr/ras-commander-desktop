@@ -528,9 +528,9 @@ impl App {
         let about = self.description();
         let tools = self.make.tools.as_ref().and_then(Job::ready);
         let hec_ras = tools.map(|t| t.problem(Task::Compute));
-        // Those that keep a plan from being started come first.
+        // Those that keep a plan from being started come first, and those that wait for a person.
         let mut hec_ras_runs: Vec<_> = project.hec_ras_runs.iter().collect();
-        hec_ras_runs.sort_by_key(|r| !r.unresolved());
+        hec_ras_runs.sort_by_key(|r| !(r.unresolved() || r.waits));
         json!({
             "project": project.title,
             "error": self.error(),

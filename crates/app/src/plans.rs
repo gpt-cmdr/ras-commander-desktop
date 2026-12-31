@@ -31,6 +31,9 @@ pub(super) const FOLLOW_HINT: &str = "When a time step of a 2D area does not con
 const SETTLE_HINT: &str =
     "\nUnder Runs, choose “It isn't running any more” only if you know it has stopped.";
 
+/// Said of a run that HEC-RAS has finished while something is in the way of its files.
+pub(super) const NOT_KEPT: &str = "Not kept yet";
+
 /// What is known about a run of HEC-RAS that nobody in this window can say the end of.
 fn unresolved(r: &NativeRun) -> String {
     let hint = if r.other_window { "" } else { SETTLE_HINT };
@@ -374,6 +377,7 @@ impl App {
         if let Some(r) = self.without_results_in_hec_ras(p) {
             let why = r.why().unwrap_or_default().into();
             return match r.status() {
+                _ if r.waits => state(NOT_KEPT, warn(ui), why),
                 Status::Failed => state("Failed", bad(ui), why),
                 _ => state("Unknown", warn(ui), why),
             };
@@ -1083,6 +1087,7 @@ impl App {
         let last = files.max(solver) < Some(run.started_ms);
         let counts = match run.status() {
             Status::Unknown => true,
+            _ if run.waits => true,
             Status::Failed => !self.edited_since(run),
             _ => false,
         };

@@ -289,7 +289,10 @@ impl App {
         }
         if let Some(run) = settle_hec_ras {
             let notes = self.settings.attempts();
-            self.make.settling = Some(Job::start(ctx, move || run.settle(&notes)));
+            self.make.settling = Some(Job::start(ctx, move || match run.waits {
+                true => run.leave(&notes),
+                false => run.settle(&notes),
+            }));
         }
         if let Some((plan, out)) = view {
             // A run may be of a plan other than the selected one: compare it with its own.
@@ -314,7 +317,10 @@ impl App {
     ) {
         ui.group(|ui| {
             ui.horizontal_wrapped(|ui| {
-                let (color, word) = status(ui, r.status());
+                let (color, word) = match r.waits {
+                    true => (warn(ui), plans::NOT_KEPT),
+                    false => status(ui, r.status()),
+                };
                 ui.colored_label(color, word);
                 ui.strong(hec_ras_run_name(r));
                 if let Some(s) = r.seconds {
@@ -339,7 +345,9 @@ impl App {
                 ui.colored_label(warn(ui), why);
             }
             let free = self.settling.is_none() && self.make.settling.is_none();
-            if r.unresolved() && !r.other_window && settle_button(ui, free, "it") {
+            if r.unresolved() && !r.other_window && settle_button(ui, free, "it")
+                || r.waits && leave_button(ui, free)
+            {
                 *settle = Some(r.clone());
             }
             results_buttons(ui, &r.plan, r.output.as_deref(), view, show);
@@ -505,6 +513,15 @@ fn settle_button(ui: &mut Ui, free: bool, what: &str) -> bool {
          plan again."
     );
     ui.add_enabled(free, egui::Button::new("It isn't running any more"))
+        .on_hover_text(hint)
+        .clicked()
+}
+
+/// The click with which a person gives up files that can't be kept.
+fn leave_button(ui: &mut Ui, free: bool) -> bool {
+    let hint = "The files stay in that folder until you delete it, and the program doesn't try again to \
+                keep them with the project.";
+    ui.add_enabled(free, egui::Button::new("Leave them there"))
         .on_hover_text(hint)
         .clicked()
 }

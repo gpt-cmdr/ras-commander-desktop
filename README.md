@@ -147,7 +147,8 @@ that before the next plan. Then it ends, and **Runs** says of the plans that are
 begin with them.
 
 Results that can't be kept yet, because another program has them open or the drive is full, stay in the
-copy, and **Runs** says so. Reload the project to try again.
+copy, and **Runs** says where that is and what is in the way. **Reload** tries again. **Leave them there**
+ends the waiting: the run counts as failed, and the copy stays until you delete it.
 
 A plan is worked on in one place at a time: while the engine or HEC-RAS has it, or it waits for one of
 them, the buttons that would start it again say so.

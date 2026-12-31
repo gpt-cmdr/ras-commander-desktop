@@ -564,7 +564,7 @@ impl App {
         let file = path.to_path_buf();
         let notes = self.settings.attempts();
         let job = Job::start(ctx, move || {
-            let (project, left) = make::read(&file, &notes, false)?;
+            let (project, left) = make::read(&file, &notes, false, true)?;
             let runs = engine::reopen(&project.runs_dir(), &notes);
             Ok((project, runs, left))
         });

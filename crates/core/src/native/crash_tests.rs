@@ -129,11 +129,16 @@ impl Model {
 
     /// What a window finds that opens the project.
     fn open(&self) -> Opened {
-        let job = recover(&self.project(), &self.notes());
+        let job = recover(&self.project(), &self.notes(), true);
+        (job, self.list())
+    }
+
+    /// The list of runs, without another try to keep what waits.
+    fn list(&self) -> Vec<NativeRun> {
         let mut runs = Project::open(&self.project()).unwrap().hec_ras_runs;
         look(&mut runs, &self.notes());
         runs.sort_by(|a, b| b.plan.cmp(&a.plan));
-        (job, runs)
+        runs
     }
 
     /// Lets a job go on to its end in this window.
@@ -256,7 +261,12 @@ fn runs_on(id: &attempt::Identity) -> bool {
 #[test]
 fn helper() {
     if let Some(root) = std::env::var_os("JOB_ROOT") {
-        let order = Model(root.into()).order(&std::env::var("JOB_ORDER").unwrap());
+        let (model, what) = (Model(root.into()), std::env::var("JOB_ORDER").unwrap());
+        if what == "leave" {
+            model.list().remove(0).leave(&model.notes());
+            return;
+        }
+        let order = model.order(&what);
         pause("before", &order.project);
         let number = attempt::new_key().unwrap();
         let _ = carry_out(&order, &number, &Control::default(), &|_| ());
@@ -553,7 +563,7 @@ fn a_copy_of_the_project() {
     }
     let record = to.join(from.file_name().unwrap()).join("run.json");
     fs::copy(from.join("run.json"), record).unwrap();
-    assert!(recover(&away.project(), &model.notes()).is_none());
+    assert!(recover(&away.project(), &model.notes(), true).is_none());
     let mut runs = Project::open(&away.project()).unwrap().hec_ras_runs;
     look(&mut runs, &model.notes());
     assert_eq!(runs[0].status(), Status::Unknown);
@@ -585,6 +595,27 @@ fn one_window_looks_after_a_job() {
     model.go();
     assert_eq!(model.finish(job).0, Ok(()));
     model.assert_results(&model.open().1, "p07", "plan 07\n");
+}
+
+/// The record of the first plan can't be saved. The folder of the next one isn't of this job yet.
+#[test]
+fn a_record_that_cannot_be_saved_at_the_start() {
+    let model = Model::new("no record");
+    let mut window = model.window("compute 07 04", "noted");
+    let noted = read(&model.note());
+    let folder = |n: usize| PathBuf::from(noted["left"][n]["folder"].as_str().unwrap());
+    let others = folder(1).join("of another window");
+    fs::create_dir(folder(1)).unwrap();
+    fs::write(&others, "").unwrap();
+    // Folders can be made there, but no files in them.
+    let made = folder(0).parent().unwrap().to_owned();
+    rights(&made, &["/deny", "*S-1-1-0:(OI)(CI)(IO)(WD)"]);
+    fs::write(model.0.join("release"), "").unwrap();
+    window.wait().unwrap();
+    rights(&made, &["/remove:d", "*S-1-1-0"]);
+    assert!(others.exists());
+    assert!(!folder(0).exists());
+    model.assert_clean("no record");
 }
 
 /// Without the note in the settings nobody can say anything about it but a person.
@@ -804,6 +835,42 @@ fn own_files(model: &Model) -> Vec<(PathBuf, Vec<u8>)> {
     all
 }
 
+/// A link in the copy has the name of a file that is to be kept.
+#[test]
+fn a_link_in_the_place_of_a_file() {
+    let file_link = |link: &Path, to: &Path| std::os::windows::fs::symlink_file(to, link);
+    for name in ["M.p07.hdf", "M.b07", "M.x02"] {
+        for file in [false, true] {
+            let model = finished_alone("link for a file");
+            let source = model.copies()[0].join(name);
+            let own = model.0.join("model").join(name);
+            fs::copy(&source, &own).unwrap();
+            let away = model.0.join("away");
+            fs::rename(&source, &away).unwrap();
+            if !file {
+                junction(&source, own.parent().unwrap());
+            } else if let Err(e) = file_link(&source, &own) {
+                // Windows allows it to administrators, as on the computers that test this program.
+                assert!(std::env::var_os("CI").is_none(), "{e}");
+                continue;
+            }
+            let before = own_files(&model);
+            let (_, runs) = model.open();
+            assert!(own_files(&model) == before);
+            let why = runs[0].why().unwrap();
+            assert!(why.contains(&format!("{name} leads to another")), "{why}");
+            // The real one is back.
+            fs::remove_file(&source)
+                .or_else(|_| fs::remove_dir(&source))
+                .unwrap();
+            fs::rename(&away, &source).unwrap();
+            model.assert_results(&model.open().1, "p07", "plan 07\n");
+            assert!(own_files(&model) == before);
+            model.assert_clean(name);
+        }
+    }
+}
+
 /// Somebody moved the copy away, and a link into the project has its name.
 #[test]
 fn a_link_in_the_place_of_the_copy() {
@@ -960,14 +1027,24 @@ fn alone(p: &Path) -> fs::File {
     file.read(true).share_mode(0).open(p).unwrap()
 }
 
+fn rights(p: &Path, change: &[&str]) {
+    let mut c = quiet(Path::new("icacls"));
+    let c = c.arg(p).args(change).stdout(Stdio::null());
+    assert!(c.status().unwrap().success());
+}
+
 /// Results that can't be taken now are neither lost nor called unusable.
 #[test]
 fn results_that_cannot_be_kept_yet() {
-    for what in ["results", "a part", "plan", "words", "place"] {
+    for what in ["results", "a part", "plan", "denied", "words", "place"] {
         let model = finished_alone(&format!("held {what}"));
         let source = model.copies()[0].join("M.p07.hdf");
         let place = model.folder("p07").join("M.p07.hdf");
         let held = match what {
+            "denied" => {
+                rights(&source, &["/deny", "*S-1-1-0:(R)"]);
+                None
+            }
             "results" => Some(alone(&source)),
             "a part" => {
                 // It can be opened, but not read.
@@ -984,20 +1061,140 @@ fn results_that_cannot_be_kept_yet() {
         };
         let (job, runs) = model.open();
         assert!(job.is_none());
-        assert!(runs[0].unresolved() && !runs[0].other_window, "{runs:?}");
+        assert_eq!(runs[0].status(), Status::Unknown);
+        assert_eq!(runs[0].waits, what != "words", "{runs:?}");
         let why = runs[0].why().unwrap();
+        let file = if what == "plan" {
+            "M.p07:"
+        } else {
+            "M.p07.hdf:"
+        };
         assert!(
-            why.contains("HEC-RAS has finished") || what == "words",
+            why.contains("HEC-RAS has finished") && why.contains(file) || what == "words",
             "{why}"
         );
         // Nor does a person's word cost them.
-        let settled = runs[0].clone().settle(&model.notes());
-        assert!(!settled.unresolved() && source.exists());
+        runs[0].clone().settle(&model.notes());
+        assert!(source.symlink_metadata().is_ok());
         drop(held);
+        if what == "denied" {
+            rights(&source, &["/remove:d", "*S-1-1-0"]);
+        }
         let _ = fs::remove_dir(&place);
         model.assert_results(&model.open().1, "p07", "plan 07\n");
         model.assert_clean(what);
     }
+}
+
+fn assert_waits(model: &Model, run: &NativeRun) {
+    // So nobody is asked whether it is still running.
+    assert!(run.waits && !run.unresolved() && !run.other_window);
+    let why = run.why().unwrap();
+    let copy = model.copies()[0].file_name().unwrap().to_owned();
+    for words in ["HEC-RAS has finished", "M.p07.hdf", copy.to_str().unwrap()] {
+        assert!(why.contains(words), "{why}");
+    }
+    assert!(why.ends_with("Reload tries again."), "{why}");
+}
+
+/// They wait until they can be kept, whatever a person said about the run meanwhile.
+#[test]
+fn results_go_on_waiting() {
+    // In this window, and in one with other settings, which knows nothing about the job.
+    for notes in ["notes", "no notes"] {
+        let model = finished_alone(&format!("waits, {notes}"));
+        let held = alone(&model.copies()[0].join("M.p07.hdf"));
+        let (_, runs) = model.open();
+        assert_waits(&model, &runs[0]);
+        let record = model.folder("p07").join("run.json");
+        runs[0].clone().settle(&model.0.join(notes));
+        let settled = read(&record);
+        assert_eq!(settled["ended"] == true, notes == "no notes", "{settled}");
+        for _ in 0..2 {
+            let (job, runs) = model.open();
+            assert!(job.is_none());
+            assert_waits(&model, &runs[0]);
+            let now = read(&record);
+            if settled["ended"] == true {
+                assert_eq!(now, settled);
+            }
+        }
+        drop(held);
+        // Trying takes time, so it is done only when a person opens or reloads the project.
+        assert!(recover(&model.project(), &model.notes(), false).is_none());
+        assert_waits(&model, &model.list()[0]);
+        model.assert_results(&model.open().1, "p07", "plan 07\n");
+        model.assert_clean(notes);
+    }
+}
+
+/// A person doesn't want to wait for them any more. Also when the window is ended by force meanwhile.
+#[test]
+fn files_that_wait_are_left_where_they_are() {
+    for at in ["", "written", "settled", "clearing", "cleared"] {
+        let model = Model::new(&format!("left there {at}-"));
+        fs::write(model.0.join("nobody"), "").unwrap();
+        model.go();
+        model.ended_at("compute 07 04", "ended");
+        wait("the script", || !runs_on(&model.script()));
+        let copy = model.copies().remove(0);
+        let made = contents(&copy);
+        let held = alone(&copy.join("M.p07.hdf"));
+        let (_, runs) = model.open();
+        assert_eq!(model.records(), ["p07 running", "p04 failed"]);
+        assert_waits(&model, &runs[0]);
+        if !at.is_empty() {
+            model.ended_at("leave", at);
+        }
+        if at == "written" {
+            // The record says so, but not yet the job.
+            assert_waits(&model, &model.open().1[0]);
+        }
+        let left = runs[0].clone().leave(&model.notes());
+        let whole = |run: &NativeRun| {
+            let why = run.why().unwrap();
+            assert!(why.contains(&*outside::shown(&copy)), "{why}");
+            assert!(why.contains("They were left in"), "{why}");
+            assert_eq!(run.status(), Status::Failed);
+            assert!(!run.unresolved() && !run.waits && run.output.is_none());
+        };
+        whole(&left);
+        // Nothing tries again, whether it could be kept or not.
+        let began = Instant::now();
+        for held in [Some(held), None] {
+            let (job, runs) = model.open();
+            assert!(job.is_none());
+            whole(&runs[0]);
+            let notes = fs::read_dir(model.notes()).unwrap().count();
+            assert_eq!(notes, 0, "{at}");
+            drop(held);
+        }
+        assert!(began.elapsed() < Duration::from_secs(2));
+        assert_eq!(model.records(), ["p07 failed", "p04 failed"]);
+        assert!(contents(&copy) == made, "{at}");
+    }
+    // They could be kept before the person said so.
+    let model = finished_alone("left too late");
+    let held = alone(&model.copies()[0].join("M.p07.hdf"));
+    let (_, runs) = model.open();
+    drop(held);
+    model.open();
+    let kept = runs[0].clone().leave(&model.notes());
+    assert_eq!(kept.status(), Status::Written);
+    model.assert_results(&[kept], "p07", "plan 07\n");
+    model.assert_clean("left too late");
+}
+
+/// A person's word that it is over, while something is in the way of results that nobody tried to keep.
+#[test]
+fn a_person_settles_a_run_that_has_results() {
+    let model = finished_alone("settled with results");
+    let held = alone(&model.copies()[0].join("M.p07.hdf"));
+    let settled = model.list().remove(0).settle(&model.notes());
+    assert_waits(&model, &settled);
+    drop(held);
+    model.assert_results(&model.open().1, "p07", "plan 07\n");
+    model.assert_clean("settled with results");
 }
 
 /// The same in an ordinary run: another program has them for a moment, or for longer.
@@ -1075,6 +1272,18 @@ fn half_of_the_results_are_there() {
         assert_eq!(boundary, crate::made_up::boundary("07"));
         model.assert_clean("torn");
     }
+    // Without a better one in the copy it is not the results either.
+    let model = finished_alone("torn only");
+    let source = model.copies()[0].join("M.p07.hdf");
+    let whole = fs::read(&source).unwrap();
+    fs::remove_file(source).unwrap();
+    let kept = model.folder("p07").join("M.p07.hdf");
+    fs::write(kept, &whole[..12]).unwrap();
+    let (_, runs) = model.open();
+    assert_eq!(runs[0].status(), Status::Failed);
+    let why = runs[0].why().unwrap();
+    assert!(why.contains("cannot be used"), "{why}");
+    model.assert_clean("torn only");
     // A preparation that is no good would not even be in the list.
     let model = Model::new("torn preparation");
     model.go();
@@ -1126,11 +1335,8 @@ fn the_go_ahead_cannot_be_written() {
     let model = Model::new("go-ahead");
     let work = Work::start(model.order("compute 07 04"), || ());
     wait("HEC-RAS", || model.0.join("hec-ras.pid").exists());
-    let mut c = quiet(Path::new("icacls"));
-    c.arg(model.note().parent().unwrap());
     // Nobody can make new files there.
-    c.args(["/deny", "*S-1-1-0:(WD)"]).stdout(Stdio::null());
-    assert!(c.status().unwrap().success());
+    rights(model.note().parent().unwrap(), &["/deny", "*S-1-1-0:(WD)"]);
     model.go();
     let (end, news) = ended(work);
     assert_eq!(end, Ok(()));

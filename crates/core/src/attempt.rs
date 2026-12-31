@@ -109,15 +109,8 @@ pub(crate) fn inside(dir: &Path) -> std::io::Result<()> {
         .parent()
         .ok_or(std::io::ErrorKind::InvalidInput)?
         .canonicalize()?;
-    let entry = fs::symlink_metadata(dir)?;
-    #[cfg(windows)]
-    let linked = {
-        use std::os::windows::fs::MetadataExt;
-        // A file server marks the files it stores in a shorter form in the same way.
-        entry.is_symlink() || entry.is_dir() && entry.file_attributes() & 0x400 != 0
-    };
-    #[cfg(not(windows))]
-    let linked = entry.is_symlink();
+    // A folder in the cloud is none, although Windows marks it in a similar way.
+    let linked = fs::symlink_metadata(dir)?.is_symlink();
     if real.parent() != Some(&parent) || linked {
         return Err(std::io::Error::other(format!(
             "{} leads to another folder",

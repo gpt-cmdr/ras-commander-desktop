@@ -11,6 +11,7 @@ use std::process::Child;
 use std::time::{Duration, Instant};
 
 const SETTLE: &str = "It isn't running any more";
+const LEAVE: &str = "Leave them there";
 
 /// The folder with the project's folder.
 fn beside(prj: &Path) -> &Path {
@@ -157,11 +158,9 @@ fn hec_ras_goes_on_in_a_new_window_and_its_results_are_kept() {
     std::fs::remove_dir_all(beside(&prj)).unwrap();
 }
 
-/// Something is in the way of finished results. The window names it and says where they are.
-#[test]
-fn results_that_cannot_be_kept_yet_wait_for_a_reload() {
-    let _window = one_window();
-    let (mut child, app, prj) = elsewhere("hec-ras-results-wait");
+/// A window that shows a run of p07 whose results wait, and what is in the way of them.
+fn results_wait(name: &str) -> (Harness<'static, App>, PathBuf, PathBuf) {
+    let (mut child, app, prj) = elsewhere(name);
     child.kill().unwrap();
     child.wait().unwrap();
     let mut h = look_at(app, &prj);
@@ -172,19 +171,83 @@ fn results_that_cannot_be_kept_yet_wait_for_a_reload() {
     std::fs::create_dir(&in_the_way).unwrap();
     std::fs::write(beside(&prj).join("go"), "").unwrap();
     wait(&mut h, "its end", |a| !a.make.working());
-    let run = &h.state().project.as_ref().unwrap().hec_ras_runs[0];
-    assert_eq!(run.status(), Status::Unknown);
-    let why = run.why().unwrap().to_owned();
-    assert!(why.contains("could not be kept yet") && why.contains("M.p07.hdf"));
-    assert!(h.query_all_by_label_contains(&why).count() > 0);
+    h.run_steps(3);
+    (h, prj, in_the_way)
+}
+
+fn hec_ras_run(a: &App) -> &ras_gui_core::native::NativeRun {
+    &a.project.as_ref().unwrap().hec_ras_runs[0]
+}
+
+/// Something is in the way of finished results. The window names it and says where they are.
+#[test]
+fn results_that_cannot_be_kept_yet_wait_for_a_reload() {
+    let _window = one_window();
+    let (mut h, prj, in_the_way) = results_wait("hec-ras-results-wait");
+    let why = hec_ras_run(h.state()).why().unwrap().to_owned();
+    let copy = std::fs::read_dir(beside(&prj)).unwrap().flatten();
+    let copy = copy.map(|e| e.file_name().into_string().unwrap());
+    let copy = copy.into_iter().find(|n| n.starts_with('.')).unwrap();
+    for words in [
+        "HEC-RAS has finished",
+        "M.p07.hdf",
+        &copy,
+        "Reload tries again.",
+    ] {
+        assert!(why.contains(words), "{why}");
+    }
+    // In the list of plans, on the plan's page and under Runs.
+    assert!(h.query_all_by_label("Not kept yet").count() >= 2);
+    assert!(h.query_all_by_label_contains(&why).count() >= 2);
+    // Nobody is asked whether it still goes on, and the plan can be run again.
+    assert!(h.query_by_label(SETTLE).is_none());
+    assert!(h.query_by_label_contains("Under Runs, choose").is_none());
+    let app = h.state();
+    assert_eq!(app.not_now(&[app.plan().unwrap()]), None);
+    h.get_by_label(LEAVE);
+    assert!(state(&mut h)["hec_ras_runs"][0]["message"] == why);
     picture(&mut h, "HEC-RAS results that wait");
+    // Only a person's Reload tries again.
     std::fs::remove_dir(&in_the_way).unwrap();
+    h.state_mut().make.more = true;
+    wait(&mut h, "another look", |a| !a.make.working());
+    assert!(hec_ras_run(h.state()).waits);
     press(&mut h, "Reload");
     wait(&mut h, "the results", |a| {
         let runs = &a.project.as_ref().unwrap().hec_ras_runs;
         runs.iter().any(|r| r.status() == Status::Written)
     });
     assert_finished(&h, &prj);
+    drop(h);
+    std::fs::remove_dir_all(beside(&prj)).unwrap();
+}
+
+/// The person doesn't want to wait for them.
+#[test]
+fn results_that_wait_can_be_left_where_they_are() {
+    let _window = one_window();
+    let (mut h, prj, in_the_way) = results_wait("hec-ras-results-left");
+    press(&mut h, LEAVE);
+    wait(&mut h, "the end of the waiting", |a| {
+        !a.make.working() && a.make.settling.is_none() && !hec_ras_run(a).waits
+    });
+    h.run_steps(3);
+    let run = hec_ras_run(h.state());
+    let why = run.why().unwrap().to_owned();
+    assert_eq!(run.status(), Status::Failed);
+    assert!(why.contains("They were left in"), "{why}");
+    assert!(h.query_all_by_label_contains(&why).count() >= 2);
+    assert!(h.query_by_label(LEAVE).is_none() && h.query_by_label(SETTLE).is_none());
+    picture(&mut h, "HEC-RAS results that were left");
+    std::fs::remove_dir(&in_the_way).unwrap();
+    press(&mut h, "Reload");
+    wait(&mut h, "the project", |a| a.opening.is_none());
+    assert_eq!(hec_ras_run(h.state()).why(), Some(&*why));
+    let left = std::fs::read_dir(beside(&prj)).unwrap().flatten();
+    let left = left.filter(|e| e.path().join("M.p07.hdf").is_file());
+    assert_eq!(left.count(), 1);
+    let notes = std::fs::read_dir(beside(&prj).join("settings/attempts"));
+    assert_eq!(notes.unwrap().count(), 0);
     drop(h);
     std::fs::remove_dir_all(beside(&prj)).unwrap();
 }

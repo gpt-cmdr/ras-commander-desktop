@@ -154,7 +154,11 @@ impl Job {
                 self.left.truncate(n);
                 return Err(why);
             }
-            self.write(a, |_| ()).1?;
+            if let Err(e) = self.write(a, |_| ()).1 {
+                // Nor are the folders of the plans after it.
+                self.left.truncate(n + 1);
+                return Err(e);
+            }
         }
         self.pause("recorded");
         Ok(())
@@ -511,8 +515,8 @@ impl Job {
                 match keep(&copy, &plan, &folder, self.task, extras) {
                     Err(NotKept::NotYet(why)) => {
                         self.waits = Some(format!(
-                            "HEC-RAS has finished this plan, but what it made could not be kept yet. \
-                             {why} It is still in {}. Reload the project to try again.",
+                            "HEC-RAS has finished this plan, but the files it made could not be kept \
+                             yet. {why} The files are in {}. Reload tries again.",
                             outside::shown(&copy)
                         ));
                         return;
@@ -662,6 +666,21 @@ impl Job {
         }
     }
 
+    /// Ends a plan whose files wait, because a person doesn't want to wait for that. They stay where they
+    /// are.
+    fn leave(mut self) {
+        let copy = std::mem::take(&mut self.extras.copy);
+        self.copies.retain(|c| *c != copy);
+        self.waits = None;
+        let why = format!(
+            "HEC-RAS has finished this plan, but the files it made were not kept. They were left in {}. \
+             Delete that folder when you no longer need them.",
+            outside::shown(&copy)
+        );
+        self.end(0, Status::Failed, Some(&why), None);
+        self.close(1);
+    }
+
     fn read(place: &Path) -> Option<Self> {
         let mut job: Self = serde_json::from_slice(&fs::read(place.join(NOTE)).ok()?).ok()?;
         job.place = place.to_owned();
@@ -787,8 +806,9 @@ fn forget(place: &Path, owner: Option<Arc<File>>, tries: u32) {
 }
 
 /// Looks after the jobs of a project whose window is gone. Those that are over are brought to their end,
-/// before the project is read. One that still goes on is returned for [`super::Work::resume`].
-pub fn recover(project: &Path, notes: &Path) -> Option<Job> {
+/// before the project is read. One that still goes on is returned for [`super::Work::resume`]. Files that
+/// could not be kept before are tried `again` or left waiting: each try can take seconds.
+pub fn recover(project: &Path, notes: &Path, again: bool) -> Option<Job> {
     let project = project.canonicalize().ok()?;
     let mut going = None;
     for entry in fs::read_dir(notes).ok()?.flatten() {
@@ -813,16 +833,17 @@ pub fn recover(project: &Path, notes: &Path) -> Option<Job> {
                 job.identified();
                 going = Some(job);
             }
-            Some(false) => job.conclude(false),
+            Some(false) if again || job.waits.is_none() => job.conclude(false),
             _ => {}
         }
     }
     going
 }
 
-/// Says of the runs without an end what the user's settings on this computer know about them.
+/// Says of the runs without an end, and of those whose files wait, what the user's settings on this
+/// computer know about them.
 pub fn look(runs: &mut [NativeRun], notes: &Path) {
-    for run in runs.iter_mut().filter(|r| r.unresolved()) {
+    for run in runs {
         look_at(run, notes);
     }
 }
@@ -843,6 +864,22 @@ fn here(computer: &str) -> bool {
 }
 
 fn look_at(run: &mut NativeRun, notes: &Path) {
+    run.waits = false;
+    if run.unresolved() {
+        ask(run, notes);
+    }
+    // They do so too when a person said that the run was over.
+    let ours = |j: &Job| here(&j.computer) && j.has(&run.folder);
+    if !run.other_window
+        && let Some(job) = place(run, notes).and_then(|p| Job::read(&p)).filter(ours)
+        && job.waits.is_some()
+    {
+        (run.error, run.waits) = (job.waits, true);
+    }
+}
+
+/// Asks the settings about a run without an end.
+fn ask(run: &mut NativeRun, notes: &Path) {
     let told = |run: &mut NativeRun, why: &str| run.error = Some(why.into());
     run.other_window = false;
     if let Some(computer) = run.computer().filter(|c| !here(c)) {
@@ -877,7 +914,7 @@ fn look_at(run: &mut NativeRun, notes: &Path) {
             run.other_window = true;
             told(run, STILL);
         }
-        Ok(_) => told(run, job.waits.as_deref().unwrap_or(attempt::UNCONFIRMED)),
+        Ok(_) => {}
     }
 }
 
@@ -888,22 +925,34 @@ impl NativeRun {
         place(self, notes).is_some_and(|p| !p.exists() || lock(&p).is_ok())
     }
 
+    /// Has the files that wait stay where they are, and doesn't wait for them any more.
+    pub fn leave(self, notes: &Path) -> Self {
+        let ours = |j: &Job| here(&j.computer) && j.has(&self.folder) && j.waits.is_some();
+        if let Some(job) = place(&self, notes).and_then(|p| Job::hold(&p, ours)) {
+            job.leave();
+        }
+        self.now(notes)
+    }
+
+    /// The same as it is by now.
+    fn now(self, notes: &Path) -> Self {
+        let mut run = self.again().unwrap_or(self);
+        look_at(&mut run, notes);
+        run
+    }
+
     /// Takes a person's word that it isn't running any more, unless this computer knows better.
     pub fn settle(self, notes: &Path) -> Self {
-        // It may have ended since it was read.
-        let mut run = self.again().unwrap_or(self);
-        if !run.unresolved() {
-            return run;
-        }
-        look_at(&mut run, notes);
+        let mut run = self.now(notes);
         if !run.unresolved() || run.other_window {
             return run;
         }
         let ours = |j: &Job| here(&j.computer) && j.has(&run.folder);
         if let Some(job) = place(&run, notes).and_then(|p| Job::hold(&p, ours)) {
             job.conclude(true);
-            if let Some(now) = run.again().filter(|r| !r.unresolved()) {
-                return now;
+            run = run.now(notes);
+            if !run.unresolved() {
+                return run;
             }
         }
         run.settled();

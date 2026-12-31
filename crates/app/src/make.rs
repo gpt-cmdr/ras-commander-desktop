@@ -31,7 +31,7 @@ pub(super) struct Make {
     pub all_the_same: bool,
     /// When to look whether the window that has a run is still there.
     others: Option<Instant>,
-    /// A run of which a person says that it isn't running any more.
+    /// A run of which a person says that it isn't running any more, or that its files stay where they are.
     pub settling: Option<Job<NativeRun>>,
     /// The ones that could not be saved so.
     settled_here: Vec<NativeRun>,
@@ -41,9 +41,10 @@ pub(super) struct Make {
 type Read = Result<(Project, Option<native::Job>), String>;
 
 /// Reads a project. What HEC-RAS left behind in it is brought to its end before. A window that is `busy`
-/// with HEC-RAS doesn't look after what goes on.
-pub(super) fn read(file: &Path, notes: &Path, busy: bool) -> Read {
-    let left = native::recover(file, notes).filter(|_| !busy);
+/// with HEC-RAS doesn't look after what goes on. Files that could not be kept before are tried `again`
+/// when a person opens or reloads the project.
+pub(super) fn read(file: &Path, notes: &Path, busy: bool, again: bool) -> Read {
+    let left = native::recover(file, notes, again).filter(|_| !busy);
     let mut project = Project::open(file)?;
     native::look(&mut project.hec_ras_runs, notes);
     Ok((project, left))
@@ -325,7 +326,7 @@ impl App {
             let path = p.path.clone();
             let notes = self.settings.attempts();
             let busy = self.make.work.is_some();
-            self.make.refresh = Some(Job::start(ctx, move || read(&path, &notes, busy)));
+            self.make.refresh = Some(Job::start(ctx, move || read(&path, &notes, busy, false)));
         }
         if let Some(job) = &mut self.make.refresh {
             job.poll_doing("Reading the project again");

@@ -54,6 +54,10 @@ pub struct NativeRun {
     /// Whether a window looks after it, or this one will.
     #[serde(skip)]
     pub other_window: bool,
+    /// Whether HEC-RAS has finished it, and only something in the way of its files keeps them where they
+    /// were made.
+    #[serde(skip)]
+    pub waits: bool,
     /// What of this record could not be saved, and why.
     #[serde(skip)]
     pub unsaved: Option<String>,
@@ -91,6 +95,7 @@ impl NativeRun {
             not_kept: None,
             folder: PathBuf::new(),
             other_window: false,
+            waits: false,
             unsaved: None,
         }
     }
@@ -117,8 +122,11 @@ impl NativeRun {
         self.extra.insert("program".into(), json!(id.program));
     }
 
+    /// A window that takes over hears of the start again, also when the end is in the record.
     pub(super) fn running(&mut self, ms: u64) {
-        (self.status, self.started_ms) = (Some(Status::Running), ms);
+        if !self.extra.contains_key("ended") {
+            (self.status, self.started_ms) = (Some(Status::Running), ms);
+        }
     }
 
     pub(super) fn end(&mut self, status: Status, why: Option<&str>, ms: Option<u64>) {
@@ -143,9 +151,10 @@ impl NativeRun {
         self.extra.get("computer")?.as_str()
     }
 
-    /// Whether nobody has said how it ended.
+    /// Whether nobody has said how it ended, so that it may still be going.
     pub fn unresolved(&self) -> bool {
         self.status == Some(Status::Unknown)
+            && !self.waits
             && self.attempt().is_some()
             && !self.extra.contains_key("ended")
     }

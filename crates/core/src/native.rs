@@ -618,7 +618,12 @@ fn keep(
         inside(dir).map_err(leads)?;
     }
     let read = |p: &Path| {
-        let once = || std::io::copy(&mut File::open(p)?, &mut std::io::sink());
+        // Another try goes on where the last one had to stop.
+        let mut file = None;
+        let once = || {
+            let from = file.take().map_or_else(|| File::open(p), Ok)?;
+            std::io::copy(file.insert(from), &mut std::io::sink())
+        };
         match extras::patient(once) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(not_yet(p, e)),
             _ => Ok(()),
@@ -639,7 +644,11 @@ fn keep(
         let [boundary, execution] = companions.each_ref().map(|name| folder.join(name));
         let files = [hdf.clone(), boundary.clone(), execution.clone()];
         for file in files.iter().filter(|f| f.symlink_metadata().is_ok()) {
-            inside(file).map_err(leads)?;
+            // Only what this program itself says about a link names the file.
+            inside(file).map_err(|e| match e.raw_os_error() {
+                Some(_) => not_yet(file, e),
+                None => leads(e),
+            })?;
         }
         let its_own = Companions {
             boundary,

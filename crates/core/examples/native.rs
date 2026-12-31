@@ -11,7 +11,7 @@ fn main() -> Result<(), String> {
         return Err("give a project, prepare or compute, a release and plans".into());
     };
     let notes = std::env::temp_dir().join("ras-commander-desktop-example");
-    let left = recover(Path::new(path), &notes);
+    let left = recover(Path::new(path), &notes, true);
     let project = Project::open(Path::new(path))?;
     let result = match (left, more) {
         (Some(job), _) => {

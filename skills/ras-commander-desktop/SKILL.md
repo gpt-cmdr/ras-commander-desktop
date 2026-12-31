@@ -39,7 +39,8 @@ another one.
 What HEC-RAS itself did here is under `hec_ras_runs`, with the HEC-RAS version and a `status` as in `runs`.
 `task` is `compute` or `prepare`. A preparation is listed only when it did not succeed. What HEC-RAS is
 doing now is in `hec_ras_now`, also after an unexpected close. `runs` and `hec_ras_runs` list up to 20
-each. Reconnected solver runs, and HEC-RAS runs whose end isn't known, come first. `run_status` and
+each. Reconnected solver runs, and HEC-RAS runs whose end isn't known or whose files could not be kept yet,
+come first. `run_status` and
 `view_map` take these names too; `run_status` says why one failed. You cannot start HEC-RAS; the person can, in the window. A plan that
 HEC-RAS computes again keeps its earlier results, so check the time of the results you compare with.
 
