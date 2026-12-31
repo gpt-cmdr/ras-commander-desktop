@@ -1,0 +1,1 @@
+Click a 2D cell or a cell face on the map to see its geometry table and curve beside it. The panel names the file the numbers come from, lets you take another of the plan's files, says when the file has changed since it was read, and copies the table with all digits.

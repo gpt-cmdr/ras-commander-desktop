@@ -129,7 +129,7 @@ impl App {
             let files = "The files that hold its geometry and inputs are";
             lines.push(if self.make.stage(&p.number).is_some() {
                 format!("{files} being created.")
-            } else if self.plan_panel {
+            } else if self.plan_shown() {
                 format!("{files} not there yet. The button that creates them is on the right.")
             } else {
                 format!(
@@ -197,7 +197,14 @@ impl App {
             return;
         }
         let rect = ui.available_rect_before_wrap();
-        self.map.view(ui);
+        // With its own id it is still the same map when a panel appears between two clicks.
+        let own = egui::UiBuilder::new().scope_id(egui::Id::unique("map"));
+        let clicked = ui.scope_builder(own, |ui| self.map.view(ui)).inner;
+        if let Some((at, double)) = clicked
+            && self.map_job.is_none()
+        {
+            self.click_map(at, double, ctx);
+        }
         let shown = self.map.shown.as_ref();
         if self.map_job.is_some() && shown.is_some_and(|f| self.of_another_plan(f)) {
             // The map of the plan before stays until this one's is read, but does not pass for it.

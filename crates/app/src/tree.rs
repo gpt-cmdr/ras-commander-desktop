@@ -58,6 +58,8 @@ pub struct Row {
     pub layers: Vec<Layer>,
     /// RustGIS's layers on the map.
     pub ids: Vec<u32>,
+    /// The 2D areas of its file, and how many cells of each are drawn.
+    pub areas: Vec<(String, usize)>,
 }
 
 impl Row {
