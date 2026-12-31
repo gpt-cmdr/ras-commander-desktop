@@ -464,6 +464,8 @@ impl App {
                        "current": p.current, "window": p.window, "authored_in_hec_ras": p.authored_in, "input": input,
                        "no_input_because": missing, "newer_input_not_used_because": passed_over,
                        "edited_since_input": edited, "hec_ras_results": p.native_results,
+                       "newer_hec_ras_results_not_used_because":
+                           (!p.results_not_read.is_empty()).then(|| p.results_not_read.join("; ")),
                        "hec_ras_also_wrote": p.also_written,
                        "hec_ras_wrote_but_not_kept": p.not_kept, "hec_ras_messages": p.messages,
                        "hec_ras_messages_when_prepared": p.input_messages,
@@ -531,7 +533,7 @@ impl App {
             })).collect::<Vec<_>>(),
             "hec_ras_runs": project.hec_ras_runs.iter().take(20).map(|r| json!({
                 "run": hec_ras_name(r), "plan": r.plan, "hec_ras": r.hec_ras,
-                "has_results": r.output.is_some(),
+                "has_results": r.output.is_some(), "message": r.why(),
             })).collect::<Vec<_>>(),
         })
     }
