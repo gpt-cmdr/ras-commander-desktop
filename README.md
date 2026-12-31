@@ -113,7 +113,13 @@ that has a copy of the skill needs the one from `skills/ras-commander-desktop`. 
 
 HEC-RAS files are never changed. Each run gets a new folder,
 `<project>/fast-unsteady-runs/<plan>-<UTC time>/`, with the results HDF, `run.json` (the request and
-the engine's report) and `engine.log`.
+the engine's report) and `engine.log`. After an unexpected close on Windows, reopen the original project
+to check on a Rust solver run. **Runs** shows a solver that is still working and lets you stop it. A run
+in another window appears here automatically when that window closes or the run ends.
+If you know an **Unknown** run has stopped, choose **It isn't running any more** under **Runs**.
+The program checks again for a live local solver and recovers complete results. Otherwise the run
+stays **Unknown** with no results to view or compare, and the plan is free to run again.
+A copy cannot control the original run.
 
 HEC-RAS keeps one `.x##` file per geometry and marks it with the plan it computed last, and the engine
 refuses it for any other plan. For such a plan this program gives the engine a copy marked with the

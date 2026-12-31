@@ -400,6 +400,9 @@ pub struct App {
     make: make::Make,
     copy: Option<copy::Dialog>,
     runs: Vec<Record>,
+    settling: Option<Job<Vec<Record>>>,
+    check_owners: Option<Instant>,
+    settled_here: Vec<Record>,
     viewed: Option<Viewed>,
     map: Map,
     map_job: Option<(PathBuf, Job<Result<Prepared, String>>)>,
@@ -519,6 +522,9 @@ impl App {
             make: make::Make::default(),
             copy: None,
             runs: Vec::new(),
+            settling: None,
+            check_owners: None,
+            settled_here: Vec::new(),
             viewed: None,
             map,
             map_job: None,
@@ -555,9 +561,10 @@ impl App {
             self.pick = None;
         }
         let file = path.to_path_buf();
+        let notes = self.settings.attempts();
         let job = Job::start(ctx, move || {
             let project = Project::open(&file)?;
-            let runs = engine::history(&project.runs_dir());
+            let runs = engine::reopen(&project.runs_dir(), &notes);
             Ok((project, runs))
         });
         self.opening = Some((path.to_path_buf(), job));
@@ -575,6 +582,14 @@ impl App {
                 // Sibling projects share fast-unsteady-runs and can both have a p01.
                 // Match the input name, not the parent directory (projects can move).
                 runs.retain(|r| belongs_to(&p, r));
+                for row in runs
+                    .iter_mut()
+                    .filter(|r| r.unresolved() && !r.other_window)
+                {
+                    if let Some(saved) = self.settled_here.iter().find(|s| s.same_attempt(row)) {
+                        *row = saved.clone();
+                    }
+                }
                 let same = self.project.as_ref().is_some_and(|old| old.path == p.path);
                 // One that cannot be read has nothing to show.
                 let readable = |r: &PlanRow| r.error.is_none();
@@ -599,6 +614,7 @@ impl App {
                 self.compared.clear();
                 self.to_compare.clear();
                 self.runs = runs;
+                self.watch_runs(ctx);
                 if !same {
                     // Another project's plans have the same numbers.
                     self.make.failed.clear();
@@ -640,6 +656,25 @@ impl App {
                 format!("Could not open {}: {e}", path.display()),
             ),
         }
+    }
+
+    fn watch_runs(&mut self, _ctx: &egui::Context) {
+        #[cfg(windows)]
+        for record in self.runs.extract_if(.., |r| r.status == Status::Running) {
+            let wake = _ctx.clone();
+            self.running.push(plans::Active {
+                run: engine::Running::resume(record, self.settings.attempts(), move || {
+                    wake.request_repaint()
+                }),
+                progress: None,
+                log: VecDeque::new(),
+            });
+        }
+        self.check_owners = self
+            .runs
+            .iter()
+            .any(|r| r.other_window)
+            .then(|| Instant::now() + Duration::from_secs(1));
     }
 
     fn save_settings(&mut self, ctx: &egui::Context) {
@@ -728,12 +763,14 @@ impl App {
     /// Stops everything, and then closes the window.
     fn stop_and_close(&mut self, ctx: &egui::Context) {
         self.closing = true;
-        self.stop_all();
+        self.queue.clear();
         self.make.stop();
         self.dismiss_copy();
         let runs = std::mem::take(&mut self.running).into_iter();
-        self.stopping
-            .extend(runs.map(|a| Stopping::Run(Box::new(a.run))));
+        self.stopping.extend(runs.map(|a| {
+            a.run.close();
+            Stopping::Run(Box::new(a.run))
+        }));
         let work = self.make.work.take();
         self.stopping.extend(work.map(Stopping::Work));
         if let Some(server) = self.agent.server.take() {
@@ -840,6 +877,56 @@ impl App {
         self.poll_early(ctx);
         self.poll_before(ctx);
         self.look_at_ticked(ctx);
+        if let Some(job) = &mut self.settling {
+            job.poll();
+        }
+        if let Some(result) = self.settling.take_if(|j| !matches!(j, Job::Working(_))) {
+            match result {
+                Job::Ready(records) => {
+                    for record in records {
+                        let Some(i) = self.runs.iter().position(|r| r.same_attempt(&record)) else {
+                            continue;
+                        };
+                        if record.status == Status::Running {
+                            if let Some(message) = &record.message {
+                                self.report(Notice::Project, message.clone());
+                            }
+                        } else if !record.unresolved() && record.unsaved.is_some() {
+                            self.settled_here.push(record.clone());
+                        }
+                        if record.status == Status::Written {
+                            self.compare_with_native(&record);
+                        }
+                        self.runs[i] = record;
+                    }
+                    self.watch_runs(ctx);
+                }
+                _ => self.report(
+                    Notice::Project,
+                    "The run could not be updated. Reload the project and try again.".into(),
+                ),
+            }
+        }
+        if let Some(at) = self.check_owners
+            && self.settling.is_none()
+            && self.opening.is_none()
+        {
+            let left = at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                let held: Vec<_> = self
+                    .runs
+                    .iter()
+                    .filter(|r| r.other_window)
+                    .cloned()
+                    .collect();
+                let notes = self.settings.attempts();
+                self.settling = Some(Job::start(ctx, move || {
+                    held.into_iter().map(|r| r.recheck(&notes)).collect()
+                }));
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
         self.poll_runs(ctx);
         self.poll_make(ctx);
         self.poll_copy(ctx);
@@ -1357,7 +1444,8 @@ impl App {
     }
 
     fn can_open(&self) -> bool {
-        !self.copying()
+        self.settling.is_none()
+            && !self.copying()
             && !self.busy()
             && !self.make.working()
             && self.opening.is_none()
