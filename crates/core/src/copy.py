@@ -101,4 +101,3 @@ except (ValueError, OSError) as error:
     say(error=f"Check the project files and choose a new folder with enough space. {reason}".strip())
 except Exception:
     say(error="RAS Commander couldn't finish. Check the project and your Python installation, then try again.")
-

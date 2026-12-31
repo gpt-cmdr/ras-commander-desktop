@@ -200,3 +200,23 @@ fn opening_the_inventory_leaves_a_running_plan_alone() {
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_relative_project_stays_the_same_when_python_changes_folder() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("copy-relative");
+    let mut project = app.project.as_ref().unwrap().as_ref().clone();
+    project.path = PathBuf::from("Small/M.prj");
+    app.start_copy(&egui::Context::default(), &project);
+    assert_eq!(
+        app.copy.as_ref().unwrap().project,
+        std::env::current_dir().unwrap().join("Small/M.prj")
+    );
+    app.dismiss_copy();
+    for name in ["Small copy", "Small copy 2"] {
+        std::fs::create_dir(dir.join(name)).unwrap();
+    }
+    assert_eq!(beside(&dir.join("Small/M.prj")), dir.join("Small copy 3"));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}

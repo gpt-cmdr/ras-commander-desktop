@@ -41,7 +41,14 @@ impl App {
             .filter(|p| self.can_tick(p) && self.ticked.contains(&p.number))
             .map(|p| p.number.clone())
             .collect();
-        let path = project.path.clone();
+        // Python runs in its own directory, even when Desktop opened a relative path.
+        let Ok(path) = std::path::absolute(&project.path) else {
+            self.report(
+                Notice::General,
+                "Couldn't find the project folder. Open the project again.".into(),
+            );
+            return;
+        };
         self.copy = Some(Dialog {
             project: path.clone(),
             total: project.plans.len(),
