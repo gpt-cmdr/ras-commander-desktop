@@ -612,6 +612,25 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_is_cut_off_is_called_that() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/mesh-2d-no-xs.hdf");
+        let bytes = std::fs::read(data).unwrap();
+        let file = std::env::temp_dir().join(format!("ras-gui-cut-{}.hdf", std::process::id()));
+        let name = file.file_name().unwrap().to_string_lossy();
+        let said = Err(format!("{name} is cut off or still being written"));
+        for size in [0, bytes.len() / 2, bytes.len() - 1] {
+            std::fs::write(&file, &bytes[..size]).unwrap();
+            assert_eq!(read(&file).map(drop), said);
+            assert_eq!(crate::results::summary(&file).map(drop), said);
+        }
+        std::fs::write(&file, &bytes).unwrap();
+        assert!(read(&file).is_ok());
+        std::fs::remove_file(&file).unwrap();
+        let gone = read(&file).map(drop).unwrap_err();
+        assert!(gone.contains("cannot be read"), "{gone}");
+    }
+
+    #[test]
     fn reading_ends_when_nobody_waits_for_it_any_more() {
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/mesh-2d-no-xs.hdf");
         let asked = std::cell::Cell::new(0);

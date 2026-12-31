@@ -266,7 +266,7 @@ impl App {
             .show(ui, |ui| {
                 // They belong to the field while something is typed.
                 if t.typed.is_empty() {
-                    page_keys(ui, ui.clip_rect().height());
+                    scroll_keys(ui, ui.clip_rect().height());
                 }
                 ui.horizontal(|ui| {
                     ui.strong("Geometry tables");
