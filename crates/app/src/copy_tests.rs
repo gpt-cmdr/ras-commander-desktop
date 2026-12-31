@@ -441,17 +441,11 @@ fn a_corrected_destination_needs_no_new_inventory() {
 fn the_title_of_the_window_names_the_project_and_its_folder_once() {
     let dir = std::env::temp_dir().join(format!("ras-gui-title-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    for (title, named) in [("Mill Creek", "Mill Creek"), ("", "M")] {
-        std::fs::write(
-            dir.join("M.prj"),
-            format!("Proj Title={title}\nEnglish Units\n"),
-        )
-        .unwrap();
-        let project = Project::open(&dir.join("M.prj")).unwrap();
-        assert_eq!(
-            window_title(&project),
-            format!("{named} — {} — RAS Commander Desktop", dir.display())
-        );
-    }
+    let file = dir.join("M.prj");
+    std::fs::write(&file, "Proj Title=Mill Creek \nEnglish Units\n").unwrap();
+    assert_eq!(
+        window_title(&Project::open(&file).unwrap()),
+        format!("Mill Creek — {} — RAS Commander Desktop", dir.display())
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }

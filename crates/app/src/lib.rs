@@ -121,11 +121,7 @@ fn short(ui: &mut Ui, notes: &[String], color: Color32) {
 /// The project and its folder, so that a copy and its original can be told apart in the taskbar.
 fn window_title(project: &Project) -> String {
     let full = std::path::absolute(&project.path).unwrap_or_else(|_| project.path.clone());
-    let file = full.file_stem().unwrap_or_default().to_string_lossy();
-    let title = match project.title.trim() {
-        "" => &*file,
-        title => title,
-    };
+    let title = project.title.trim();
     let folder = full.parent().unwrap_or(&full).display();
     format!("{title} — {folder} — RAS Commander Desktop")
 }
