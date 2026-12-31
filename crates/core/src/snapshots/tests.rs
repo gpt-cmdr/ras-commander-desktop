@@ -381,6 +381,10 @@ fn slashes_in_a_reason_and_paths_on_separate_lines() {
             "Cannot open D:PrivateFolder/sub",
             "Cannot open [path omitted]",
         ),
+        (
+            r"Cannot open D:\Hidden Site\Project's Private",
+            "Cannot open [path omitted]",
+        ),
         ("url=file:C:SecretFolder", "[path omitted]"),
         ("error:D:/Hidden Site/M.p01.hdf", "error:[path omitted]"),
         (

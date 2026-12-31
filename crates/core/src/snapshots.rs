@@ -256,7 +256,14 @@ fn path_start(word: &str) -> Option<usize> {
     };
     let w = word.trim_start_matches(['(', '[', '"', '\'', '“']);
     let lower = w.to_ascii_lowercase();
-    if lower.contains("file:") || lower.contains("%5c") || lower.contains("%2f") {
+    // An embedded scheme has a target. A label such as dss_file: does not.
+    if lower.starts_with("file:")
+        || lower
+            .split_once("file:")
+            .is_some_and(|(_, target)| !target.is_empty())
+        || lower.contains("%5c")
+        || lower.contains("%2f")
+    {
         return Some(0);
     }
     for (i, letter) in w.char_indices() {
@@ -313,7 +320,11 @@ fn replace_matches(s: &str, name: &str, replacement: &str, folder: bool) -> Stri
             let end = i + j + next.len_utf8();
             let rest = &s[end..];
             let boundary = if folder {
-                rest.is_empty() || rest.starts_with(['/', '\\', '"', '\'', '“', '”'])
+                rest.is_empty()
+                    || rest.starts_with(['/', '\\', '"', '“', '”'])
+                    || rest
+                        .strip_prefix('\'')
+                        .is_some_and(|after| !after.starts_with(word))
             } else {
                 !rest.starts_with(word)
             };
