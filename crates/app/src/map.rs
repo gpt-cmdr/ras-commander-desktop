@@ -70,7 +70,8 @@ const NOWHERE: &str = "names a coordinate system without a place on a map of the
 /// wrong with it.
 pub fn on_the_ground(text: &str) -> Result<String, String> {
     use rustgis_engine::data::raster::wkt;
-    let text = text.trim();
+    // Some begin with a mark for the encoding.
+    let text = text.trim_start_matches('\u{feff}').trim();
     let (crs, text) = match Crs::parse(text) {
         Ok(crs) => (crs, text.to_owned()),
         // ArcGIS writes a system for heights behind it.
@@ -337,11 +338,20 @@ pub fn make(
     let sources = std::mem::take(&mut read.sources);
     ground(&mut rows, &sources, shown.is_some());
     let known = |crs: String| on_the_ground(&crs).ok();
-    let typed = Some(wish.crs).filter(|c| !c.is_empty());
-    let mut crs = read.crs.clone().and_then(known).or(typed);
+    let mut crs = read.crs.clone().and_then(known);
+    if crs.is_none() && !wish.crs.trim().is_empty() {
+        // A whole text of ArcGIS is too long for a message.
+        let typed = match wish.crs.trim() {
+            text if text.chars().count() > 40 => "The text",
+            text => text,
+        };
+        crs = Some(on_the_ground(&wish.crs).map_err(|why| format!("{typed} {why}."))?);
+    }
     if crs.is_none() {
-        match named {
-            Ok(text) => crs = text.and_then(known),
+        match named.map(|text| text.map(|text| on_the_ground(&text))) {
+            Ok(None) => {}
+            Ok(Some(Ok(text))) => crs = Some(text),
+            Ok(Some(Err(why))) => notes.push(format!("The project's projection file {why}.")),
             Err(why) => notes.push(why),
         }
     }

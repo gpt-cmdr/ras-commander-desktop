@@ -1277,7 +1277,65 @@ fn a_project_with_a_local_system_has_no_position() {
     map.streets = false;
     show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
     assert!(!map.placed, "it lies in Africa: {:?}", map.extent());
+    let why = "The project's projection file names a coordinate system without a place on a map of \
+               the Earth.";
+    assert_eq!(map.notes[0], why);
+    // A terrain can still have a place. The map says why the project has none.
+    let vrt = "<VRTDataset><SRS>EPSG:2965</SRS></VRTDataset>";
+    std::fs::write(dir.join("ground.vrt"), vrt).unwrap();
+    show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
+    assert!(map.placed);
+    assert_eq!(map.notes[0], why);
+    assert!(map.notes[1].contains("coordinate system of Ground"));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Without a geometry to check it, any text went through, and a shapefile was drawn in Africa.
+#[test]
+fn a_typed_system_is_checked_before_anything_is_drawn_with_it() {
+    let line = || Layers {
+        layers: vec![line_layer(
+            "Lines",
+            &[[405950.0, 1799950.0], [406150.0, 1800150.0]],
+        )],
+        ..Layers::default()
+    };
+    let make = |text: &str, read: Option<Layers>| {
+        map::make(
+            Path::new("a.g01.hdf"),
+            read,
+            Mapper::default(),
+            wish(text, "ft"),
+        )
+    };
+    let local = r#"LOCAL_CS["Local",UNIT["metre",1]]"#;
+    let without = "a coordinate system without a place on a map of the Earth.";
+    for read in [None, Some(line())] {
+        for (text, says) in [
+            ("ENGINEERING", format!("ENGINEERING names {without}")),
+            (local, format!("{local} names {without}")),
+            ("EPSG:4978", format!("EPSG:4978 names {without}")),
+            (
+                "nonsense",
+                "nonsense names a coordinate system this program doesn't know.".into(),
+            ),
+            (
+                &format!("{local}{}", " ".repeat(40) + "x"),
+                "The text names a coordinate system this program doesn't know.".into(),
+            ),
+        ] {
+            assert_eq!(make(text, read.clone()).err(), Some(says));
+        }
+        // As ArcGIS writes it with a system for heights, and with a mark for the encoding.
+        let feet = r#"PROJCS["NAD_1983_StatePlane_Indiana_East_FIPS_1301_Feet",GEOGCS["GCS_North_American_1983",DATUM["D_North_American_1983",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",328083.3333333333],PARAMETER["False_Northing",820208.3333333333],PARAMETER["Central_Meridian",-85.66666666666667],PARAMETER["Scale_Factor",0.9999666666666667],PARAMETER["Latitude_Of_Origin",37.5],UNIT["Foot_US",0.3048006096012192]]"#;
+        let heights = r#"VERTCS["NAVD_1988",VDATUM["North_American_Vertical_Datum_1988"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Meter",1.0]]"#;
+        for text in [format!("{feet},{heights}"), "\u{feff}EPSG:2965".into()] {
+            let mut map = Map::default();
+            let made = make(&text, read.clone()).unwrap();
+            map.show("a.g01.hdf".into(), made).unwrap();
+            assert!(map.placed);
+        }
+    }
 }
 
 #[test]

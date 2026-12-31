@@ -380,6 +380,45 @@ fn a_shapefile_is_drawn_with_the_coordinate_system_of_its_prj_file() {
         );
         assert_eq!(drawn.crs, None);
     }
+    // Most of its points decide whether the numbers fit, and those of the Pacific may count on
+    // beyond 180 degrees.
+    let points = |system: u16, points: &[[f64; 2]]| {
+        let crs = Crs::Epsg(system);
+        let mut layer = crate::tests::line_layer("Line", &[]);
+        layer.kind = LayerKind::Points;
+        layer.shapes = Default::default();
+        for point in points {
+            layer.shapes.push([[*point]]);
+        }
+        let data = dataset(layer, crs);
+        let (parts, _) = rustgis_engine::data::io::shapefile_parts_in(&data, crs).unwrap();
+        for (ending, bytes) in parts {
+            std::fs::write(path.with_extension(ending.trim_start_matches('.')), bytes).unwrap();
+        }
+    };
+    let [a, b] = degrees;
+    for wrong in [[999., 999.], [-9999., -9999.]] {
+        points(4326, &[a, b, a, b, wrong]);
+        let drawn = read();
+        assert!(drawn.notes.is_empty(), "{:?}", drawn.notes);
+        assert!(drawn.extent.contains(Coord::new(a[0], a[1])));
+    }
+    points(4326, &[[179.5, 51.], [181., 52.], [220., 58.]]);
+    let drawn = read();
+    assert!(drawn.notes.is_empty(), "{:?}", drawn.notes);
+    near(drawn.extent, Extent::new(179.5, 51., 220., 58.), 1e-6);
+    points(2965, &[feet[0], [0., 0.], feet[1]]);
+    std::fs::write(&projection, "EPSG:4326").unwrap();
+    assert_eq!(read().notes.len(), 1);
+    // Numbers that are no place in either system.
+    for system in [26916, 3857] {
+        points(26916, &[[1e12, 1e12], [-1e12, 1e12]]);
+        std::fs::write(&projection, format!("EPSG:{system}")).unwrap();
+        let refused = file(&path, "Line", None, &place).err().unwrap();
+        assert!(refused.contains("don't fit the project's"), "{refused}");
+    }
+    write(2965, &feet);
+    std::fs::write(&projection, "EPSG:4326").unwrap();
     // The project's own system doesn't fit either.
     let place = Place {
         crs: "EPSG:4326".into(),
@@ -388,6 +427,32 @@ fn a_shapefile_is_drawn_with_the_coordinate_system_of_its_prj_file() {
     let refused = file(&path, "Line", None, &place).err().unwrap();
     assert!(refused.contains("don't fit the project's"), "{refused}");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Whether a layer's shapes lie on the Earth. A few wrong points among them say nothing about the
+/// coordinate system, so it goes by most of the first ones.
+fn lands(layer: &Layer) -> bool {
+    let data = &layer.dataset;
+    let Ok(to) = data.lonlat_conversion() else {
+        return false;
+    };
+    let on_earth = |e: Extent| {
+        // Files about the Pacific count on beyond 180 degrees.
+        let (west, east) = (e.min_x >= -180.5, e.max_x <= 360.5);
+        !e.is_empty() && west && east && e.min_y >= -90.5 && e.max_y <= 90.5
+    };
+    let shapes = data.features.rows().filter_map(|row| row.geometry());
+    let (mut all, mut landed) = (0, 0);
+    for shape in shapes.filter(|g| !g.extent().is_empty()).take(1000) {
+        all += 1;
+        let place = Dataset::converted_to_lonlat(&to, &shape);
+        landed += usize::from(place.is_some_and(|g| on_earth(g.extent())));
+    }
+    match all {
+        // Of a large file, only what is in view is read.
+        0 => layer.extent().is_empty() || on_earth(layer.extent()),
+        _ => landed * 2 >= all,
+    }
 }
 
 /// Reads a shapefile. It is drawn with the coordinate system its `.prj` file names. When that names
@@ -399,7 +464,7 @@ pub fn file(path: &Path, name: &str, pen: Option<Pen>, place: &Place) -> Result<
         let source = json!({"path": path, "name": name, "crs": crs, "zoom": false});
         s.run("layer.addData", &source)?;
         let layers = std::mem::take(&mut s.project.map_mut().layers);
-        let fits = !layers.iter().any(|l| l.extent().beyond_lonlat());
+        let fits = layers.iter().all(lands);
         Ok((layers, fits))
     };
     let projection = path.with_extension("prj");
@@ -407,8 +472,9 @@ pub fn file(path: &Path, name: &str, pen: Option<Pen>, place: &Place) -> Result<
     let mut layers = Vec::new();
     if let Ok(crs) = &own {
         let (read, fits) = add(crs)?;
-        layers = read;
-        if !fits {
+        if fits {
+            layers = read;
+        } else {
             own = Err("names a coordinate system that the shapefile's numbers don't fit".into());
         }
     }

@@ -32,9 +32,9 @@ fn ordinary_path(text: &str) -> Result<String, String> {
             _ => return Err(refused.into()),
         };
     }
-    // `\\.\` and `\\?\` lead to devices, and `..` is no computer.
+    // `\\.\` and `\\?\` lead to devices, and neither `..` nor `C:` is a computer.
     let server = path.strip_prefix(r"\\").and_then(|p| p.split('\\').next());
-    if matches!(server, Some("" | "." | ".." | "?")) {
+    if server.is_some_and(|s| matches!(s, "" | "." | ".." | "?") || s.contains(':')) {
         return Err(refused.into());
     }
     Ok(path)
@@ -285,6 +285,8 @@ fn only_a_computer_has_a_network_name() {
         r"\\?\UNC\?\C:\ground.tif",
         r"\\?\UNC\..\server\share\a.hdf",
         r"\\?\UNC\\share\a.hdf",
+        r"\\?\UNC\C:\ground.tif",
+        r"\\C:\ground.tif",
     ] {
         assert_eq!(name(path), None, "{path}");
         assert!(ordinary_path(path).is_err(), "{path}");
