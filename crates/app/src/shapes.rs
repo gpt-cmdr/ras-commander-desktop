@@ -201,12 +201,11 @@ pub fn rows(mut read: Layers, parts: &[Part], file: &Row, place: &Place) -> Resu
         })
         .collect();
     to_metres(&mut read, place);
-    let metres = match place.unit.as_str() {
+    let metres = match system {
         _ if !place.placed => 1.0,
         // A degree of latitude.
         _ if system.is_geographic() => 111_320.0,
-        "ft" => METRES_PER_FOOT,
-        _ => 1.0,
+        _ => system.metres_per_unit(),
     };
     let areas = std::mem::take(&mut read.areas);
     let part = |name: &str| parts.iter().find(|p| p.name == name);
@@ -306,6 +305,25 @@ const HINTS: [&str; 3] = [
     "The highest velocity at any face of each cell.",
     "The highest water surface of each cell.",
 ];
+
+#[cfg(test)]
+#[test]
+fn cells_are_drawn_from_the_same_scale_whatever_the_unit_of_the_heights_is() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/data");
+    let scale = |unit: &str| {
+        let read = layers::read(&data.join("places-metric.hdf")).unwrap();
+        let place = Place {
+            placed: true,
+            crs: "EPSG:26916".into(),
+            unit: unit.into(),
+        };
+        let drawn = rows(read, &[], &Row::default(), &place).unwrap();
+        let cells = drawn.rows.iter().find(|r| r.name == CELL_FACES).unwrap();
+        cells.layers[0].min_scale.unwrap()
+    };
+    // The coordinates of this system are in metres.
+    assert_eq!(scale("ft"), scale("m"));
+}
 
 #[cfg(test)]
 #[test]
