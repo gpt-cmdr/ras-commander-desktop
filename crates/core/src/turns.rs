@@ -13,6 +13,9 @@ pub static LOOKS: Line = Line::new(4);
 /// the one the user has just gone past.
 pub static MAPS: Line = Line::new(2);
 
+/// Files that are read for a geometry table. Only what was asked for last is waited for.
+pub static TABLES: Line = Line::new(1);
+
 struct State {
     going: usize,
     /// How many wait that go before the others.
@@ -61,6 +64,13 @@ impl Line {
         // One that went before the others, or gave up, lets them look again.
         self.moved.notify_all();
         turn
+    }
+
+    /// Sends those home at once that wait for nobody any more.
+    pub fn look_again(&self) {
+        // One that has just looked waits as soon as this can be had.
+        drop(self.state());
+        self.moved.notify_all();
     }
 
     /// How many wait for a turn before the others.
@@ -116,5 +126,22 @@ mod tests {
         let mut order: Vec<_> = (0..3).map(|_| went.recv().unwrap()).collect();
         order.retain(|(name, gone)| *gone || *name != "given up");
         assert_eq!(order, [("first", true), ("later", true)]);
+    }
+
+    #[test]
+    fn those_given_up_go_home_while_another_one_is_still_going() {
+        static LINE: Line = Line::new(1);
+        let count = Arc::new(());
+        let _held = LINE.turn(false, &Arc::downgrade(&count)).unwrap();
+        let (send, went) = channel();
+        for _ in 0..20 {
+            let (wanted, send) = (Arc::new(()), send.clone());
+            let waiting = Arc::downgrade(&wanted);
+            std::thread::spawn(move || send.send(LINE.turn(false, &waiting).is_some()));
+            std::thread::sleep(Duration::from_millis(5));
+            drop(wanted);
+            LINE.look_again();
+            assert_eq!(went.recv_timeout(Duration::from_secs(10)), Ok(false));
+        }
     }
 }
