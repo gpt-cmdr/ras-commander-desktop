@@ -606,6 +606,23 @@ fn the_list_and_the_legend_are_used_in_the_window() {
     let id = egui::Id::unique("legend");
     let legend = h.ctx.memory(|m| m.area_rect(id)).unwrap();
     assert!(legend.contains_rect(last.rect()), "it is cut off");
+    // Escape leaves a number of the colours' range first, then the range, then the window.
+    turn(&mut h.state_mut().map, "Results", true);
+    h.run_steps(3);
+    h.state_mut().engine_files = true;
+    h.step();
+    press(&mut h, "Range…");
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::Role::SpinButton, "Highest")
+        .focus();
+    h.run_steps(2);
+    assert!(h.ctx.text_edit_focused());
+    for (range, engine) in [(true, true), (false, true), (false, false)] {
+        h.key_press(egui::Key::Escape);
+        h.step();
+        let left = (egui::Popup::is_any_open(&h.ctx), h.state().engine_files);
+        assert_eq!(left, (range, engine));
+    }
     // The legend can be hidden.
     press(&mut h, "Legend");
     assert!(h.query_by_label("Class 9").is_none());

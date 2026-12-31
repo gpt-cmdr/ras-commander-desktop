@@ -227,6 +227,12 @@ impl Drop for App {
     }
 }
 
+/// The text field that has the keyboard.
+fn typing(ctx: &egui::Context) -> Option<egui::Id> {
+    let focused = ctx.memory(|m| m.focused());
+    focused.filter(|_| ctx.text_edit_focused())
+}
+
 #[derive(PartialEq)]
 enum Notice {
     Settings,
@@ -250,8 +256,8 @@ pub struct App {
     opening: Option<(PathBuf, Job<Opened>)>,
     /// When each wait started, including ones hidden behind a longer wait.
     waits: [Option<f64>; 6],
-    /// Whether a text field had the keyboard at the end of the last frame.
-    typing: bool,
+    /// The text field that had the keyboard at the end of the last frame.
+    typing: Option<egui::Id>,
     selected: usize,
     /// The panels around the map. `below` is the one under it.
     plan_panel: bool,
@@ -374,7 +380,7 @@ impl App {
             project: None,
             opening: None,
             waits: [None; 6],
-            typing: false,
+            typing: None,
             selected: 0,
             plan_panel: true,
             layer_panel: true,
@@ -723,7 +729,7 @@ impl App {
             egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, &ctx));
             self.offer_question(&ctx);
             offer::hint(&ctx);
-            self.typing = ctx.text_edit_focused();
+            self.typing = typing(&ctx);
             return;
         }
         // Every panel can be resized. The limits leave some of the map in view.
@@ -766,7 +772,7 @@ impl App {
             self.offer_question(&ctx);
         }
         offer::hint(&ctx);
-        self.typing = ctx.text_edit_focused();
+        self.typing = typing(&ctx);
     }
 
     /// The selected plan, and the map's layers below it.
@@ -811,12 +817,17 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.closing || egui::Popup::is_any_open(ctx) {
+        if self.closing {
             return;
         }
         let escape = || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        // egui has left the field at this press already. That is all it does.
-        if self.typing && escape() {
+        // egui has left the field at this press already. That is all it does, in a list too. A field
+        // that went away with the last frame had the keys no more.
+        let typing = self.typing;
+        if typing.is_some_and(|id| ctx.memory(|m| m.had_focus_last_frame(id))) && escape() {
+            return;
+        }
+        if egui::Popup::is_any_open(ctx) {
             return;
         }
         if self.confirm_close || self.agent.ask.is_some() || self.question().is_some() {
@@ -1272,6 +1283,7 @@ impl App {
         let python_found = tools.as_ref().and_then(|t| t.python.clone());
         let python_problem = tools.and_then(|t| t.broken.or(t.chosen_python_problem));
         egui::Window::new("Engine files")
+            .id(egui::Id::unique("Engine files"))
             .open(&mut open)
             .default_width(640.0)
             .show(ctx, |ui| {
