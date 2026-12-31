@@ -20,18 +20,17 @@ impl Service {
     }
 }
 
-/// Nothing was begun then, and the window asks about the plan again.
-#[test]
-fn a_model_that_was_changed_is_no_failed_run() {
-    let _window = one_window();
-    let (app, dir) = with_hec_ras("snapshot-changed");
-    let service = &app.agent.snapshots;
-    let [project, plan] = ["M.prj", "M.p04"].map(|f| dir.join(f));
-    let mut order = Order {
-        texts: Texts::of(&project, &plan),
+/// Has HEC-RAS compute plans of a project from [`with_hec_ras`].
+fn order(app: &crate::App, dir: &Path, plans: &[&str]) -> Order {
+    let plans: Vec<_> = plans.iter().map(|n| dir.join(format!("M.{n}"))).collect();
+    let project = dir.join("M.prj");
+    Order {
+        texts: Texts::of(&project, &plans[0]),
         project,
         runs_dir: dir.join("fast-unsteady-runs"),
-        plans: vec![plan.clone()],
+        // HEC-RAS gets a copy of all that is in the project's folder.
+        notes: dir.with_extension("notes"),
+        plans,
         task: Task::Compute,
         hec_ras: Ok(HecRas {
             release: Release {
@@ -42,24 +41,81 @@ fn a_model_that_was_changed_is_no_failed_run() {
         }),
         precompute: None,
         named: None,
-    };
+    }
+}
+
+fn wait(what: &str, mut done: impl FnMut() -> bool) {
+    let start = std::time::Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn end_of(mut work: native::Work) -> Result<(), String> {
+    let mut end = None;
+    wait("its end", || {
+        end = work.finished();
+        end.is_some()
+    });
+    wait("it clears up", || work.is_done());
+    end.unwrap()
+}
+
+/// Something is in the way of the files of the first plan, so HEC-RAS does not begin with those after it.
+#[cfg(windows)]
+#[test]
+fn a_plan_whose_files_wait_is_told_once_and_with_the_reason() {
+    let _window = one_window();
+    for (plans, told) in [
+        (&["p07"][..], &["could not be kept yet"][..]),
+        (
+            &["p07", "p04", "p05"],
+            &[
+                "did not begin",
+                "3 runs ended. 0 completed, 2 failed, 0 refused, 0 stopped, 1 unknown.",
+            ],
+        ),
+    ] {
+        let beside = std::env::temp_dir().join("ras-gui-snapshot-waits");
+        let _ = std::fs::remove_dir_all(&beside);
+        let (app, dir) = with_hec_ras("snapshot-waits/model");
+        let text = std::fs::read_to_string(dir.join("M.p04")).unwrap();
+        std::fs::write(dir.join("M.p07"), text.replace("04", "07")).unwrap();
+        let service = &app.agent.snapshots;
+        service.group(plans.iter().map(|p| native_key(p)).collect());
+        let mut order = order(&app, &dir, plans);
+        order.texts = Texts::default();
+        let made = order.runs_dir.join("hec-ras");
+        let work = service.native(order, &egui::Context::default());
+        wait("HEC-RAS", || beside.join("hec-ras.pid").exists());
+        let mut folders = std::fs::read_dir(made).unwrap().flatten();
+        let first = |name: &std::ffi::OsStr| name.to_string_lossy().starts_with("M.p07-");
+        let folder = folders.find(|e| first(&e.file_name())).unwrap().path();
+        std::fs::create_dir(folder.join("M.p07.hdf")).unwrap();
+        std::fs::write(beside.join("go"), "").unwrap();
+        assert_eq!(end_of(work), Ok(()));
+        let texts = service.texts();
+        assert_eq!(texts.len(), told.len(), "{texts:?}");
+        for (text, words) in texts.iter().zip(told) {
+            assert!(text.contains(words), "{text}");
+        }
+        drop(app);
+        std::fs::remove_dir_all(beside).unwrap();
+    }
+}
+
+/// Nothing was begun then, and the window asks about the plan again.
+#[test]
+fn a_model_that_was_changed_is_no_failed_run() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("snapshot-changed");
+    let service = &app.agent.snapshots;
+    let plan = dir.join("M.p04");
+    let mut order = order(&app, &dir, &["p04"]);
     let text = std::fs::read_to_string(&plan).unwrap();
     std::fs::write(&plan, text + "Changed=1\n").unwrap();
-    let begin = |order: &Order| {
-        let mut work = service.native(order.clone(), &egui::Context::default());
-        let start = std::time::Instant::now();
-        let end = loop {
-            if let Some(end) = work.finished() {
-                break end;
-            }
-            assert!(start.elapsed() < Duration::from_secs(20));
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        while !work.is_done() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        end
-    };
+    let begin = |order: &Order| end_of(service.native(order.clone(), &egui::Context::default()));
     let (changed, other) = (native_key("p04"), "p01-mkl");
     let ends = || {
         service.send(move |w| {
@@ -109,6 +165,7 @@ fn a_model_that_was_changed_is_no_failed_run() {
         assert!(text.contains(&counted), "{text}");
     }
     drop(app);
+    std::fs::remove_dir_all(order.notes).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
 

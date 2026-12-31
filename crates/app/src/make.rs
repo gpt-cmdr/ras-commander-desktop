@@ -7,11 +7,12 @@ use super::plans::{HEC_RAS, ITSELF, Lead};
 use super::{App, Input, Job};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::Version;
-use ras_gui_core::native::{CHANGED, Order, Said, Task, Texts, Tools, Work};
+use ras_gui_core::native::{self, CHANGED, NativeRun, Order, Said, Task, Texts, Tools, Work};
 use ras_gui_core::project::{PlanRow, Project};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What is asked to be made, and how that went.
 #[derive(Default)]
@@ -32,11 +33,30 @@ pub(super) struct Make {
     /// The installed HEC-RAS chosen to run plans. `None` is the one each plan was authored in, or the
     /// nearest to it.
     pub release: Option<String>,
-    pub refresh: Option<Job<Result<Project, String>>>,
+    pub refresh: Option<Job<Read>>,
     /// Whether more was made since the project began to be read again.
     pub more: bool,
     /// Whether to prepare plans too that no solver of the engine can run.
     pub all_the_same: bool,
+    /// When to look whether the window that has a run is still there.
+    others: Option<Instant>,
+    /// A run of which a person says that it isn't running any more.
+    pub settling: Option<Job<NativeRun>>,
+    /// The ones that could not be saved so.
+    settled_here: Vec<NativeRun>,
+}
+
+/// A project, and a job of HEC-RAS in it that goes on although its window is gone.
+type Read = Result<(Project, Option<native::Job>), String>;
+
+/// Reads a project. What HEC-RAS left behind in it is brought to its end before. A window that is `busy`
+/// with HEC-RAS doesn't look after what goes on. Files that could not be kept before are tried `again`
+/// when a person opens or reloads the project.
+pub(super) fn read(file: &Path, notes: &Path, busy: bool, again: bool) -> Read {
+    let left = native::recover(file, notes, again).filter(|_| !busy);
+    let mut project = Project::open(file)?;
+    native::look(&mut project.hec_ras_runs, notes);
+    Ok((project, left))
 }
 
 /// The search that found nothing because it broke down.
@@ -346,6 +366,10 @@ impl App {
                     self.later.clear();
                 }
             });
+            if self.make.work.as_ref().is_some_and(Work::stop_denied) {
+                let denied = "Windows did not allow it to stop. It is still running.";
+                look::says(ui, Tone::Warn, denied);
+            }
             ui.small(self.make.now().unwrap_or_default());
             if left > 1 {
                 ui.small(format!("{left} plans left"));
@@ -365,6 +389,7 @@ impl App {
     ) {
         let Some(project) = &self.project else { return };
         let (path, runs_dir) = (project.path.clone(), project.runs_dir());
+        let notes = self.settings.attempts();
         let named: Vec<_> = plans
             .iter()
             .map(|p| {
@@ -392,6 +417,7 @@ impl App {
                 None => orders.push(Order {
                     project: path.clone(),
                     runs_dir: runs_dir.clone(),
+                    notes: notes.clone(),
                     plans: vec![plan.path.clone()],
                     task,
                     hec_ras,
@@ -460,20 +486,38 @@ impl App {
             self.make.more |= made;
             ctx.request_repaint_after(Duration::from_millis(500));
         }
+        if let Some(job) = &mut self.make.settling {
+            job.poll();
+        }
+        if let Some(job) = self
+            .make
+            .settling
+            .take_if(|j| !matches!(j, Job::Working(_)))
+        {
+            match job {
+                Job::Ready(run) if run.unsaved.is_some() => self.make.settled_here.push(run),
+                Job::Ready(_) => {}
+                _ => self.report(super::Notice::Project, super::NOT_UPDATED.into()),
+            }
+            self.make.more = true;
+        }
+        self.look_at_others(ctx);
         // One at a time: reading a large project takes longer than some plans.
         if self.make.refresh.is_none()
             && std::mem::take(&mut self.make.more)
             && let Some(p) = &self.project
         {
             let path = p.path.clone();
-            self.make.refresh = Some(Job::start(ctx, move || Project::open(&path)));
+            let notes = self.settings.attempts();
+            let busy = self.make.work.is_some();
+            self.make.refresh = Some(Job::start(ctx, move || read(&path, &notes, busy, false)));
         }
         if let Some(job) = &mut self.make.refresh {
             job.poll_doing("Reading the project again");
         }
         let done = self.make.refresh.take_if(|j| matches!(j, Job::Ready(_)));
         match done {
-            Some(Job::Ready(Ok(project))) => self.refreshed(project, ctx),
+            Some(Job::Ready(Ok((project, left)))) => self.refreshed(project, left, ctx),
             Some(Job::Ready(Err(e))) => {
                 // Nobody can be asked about what cannot be read.
                 self.before.take_if(|b| b.waits_for_project());
@@ -486,13 +530,62 @@ impl App {
         }
     }
 
+    /// Goes on with a job whose window is gone, and sees to the runs of a project that was just read.
+    pub(super) fn look_after(
+        &mut self,
+        project: &mut Project,
+        left: Option<native::Job>,
+        ctx: &egui::Context,
+    ) {
+        if self.make.work.is_none()
+            && let Some(job) = left
+        {
+            let wake = ctx.clone();
+            (self.make.doing, self.make.help) = ("Starting".into(), "");
+            self.make.work = Some(Work::resume(job, move || wake.request_repaint()));
+        }
+        let runs = &mut project.hec_ras_runs;
+        // Those that go on in this window are above the list of plans.
+        let own = |r: &NativeRun| self.make.work.as_ref().is_some_and(|w| w.has(r));
+        runs.retain(|r| !r.unresolved() || !own(r));
+        for run in runs.iter_mut().filter(|r| r.unresolved()) {
+            let mut settled = self.make.settled_here.iter();
+            if let Some(known) = settled.find(|s| s.same_attempt(run)) {
+                *run = known.clone();
+            }
+        }
+        let others = runs.iter().any(|r| r.other_window);
+        self.make.others = others.then(|| Instant::now() + Duration::from_secs(1));
+    }
+
+    /// Reads the project again when the window is gone that has one of its runs.
+    fn look_at_others(&mut self, ctx: &egui::Context) {
+        let Some(at) = self.make.others else { return };
+        let left = at.saturating_duration_since(Instant::now());
+        if !left.is_zero() {
+            return ctx.request_repaint_after(left);
+        }
+        let notes = self.settings.attempts();
+        let mut runs = self.project.iter().flat_map(|p| &p.hec_ras_runs);
+        let free = runs.any(|r| r.other_window && r.free(&notes));
+        self.make.more |= free && self.make.work.is_none();
+        self.make.others = Some(Instant::now() + Duration::from_secs(1));
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
     /// Takes in new files of the open project, and shows nothing any more that was about the old ones.
     /// What the user chose stays.
-    pub(super) fn refreshed(&mut self, new: Project, ctx: &egui::Context) {
+    pub(super) fn refreshed(
+        &mut self,
+        mut new: Project,
+        left: Option<native::Job>,
+        ctx: &egui::Context,
+    ) {
         let (source, files) = (self.map_source(), self.table_files());
         let Some(old) = self.project.take_if(|p| p.path == new.path) else {
             return;
         };
+        self.look_after(&mut new, left, ctx);
         self.properties = None;
         self.folder_job = None;
         let ready = |p: &PlanRow| matches!(p.input, Input::Ready { .. });

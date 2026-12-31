@@ -1149,7 +1149,7 @@ fn reloading_keeps_what_was_chosen_for_the_map_and_another_project_does_not() {
     let ctx = egui::Context::default();
     let mut app = App::new(Settings::default());
     let open = |app: &mut App, name: &str| {
-        app.opened(Path::new(name), Ok((project(name), vec![])), &ctx);
+        app.opened(Path::new(name), Ok((project(name), vec![], None)), &ctx);
         show_now(&mut app.map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
         turn(&mut app.map, "WSE (Max)", true);
         assert!(!app.map.streets, "the street map came back by itself");
@@ -1179,7 +1179,11 @@ fn reloading_keeps_what_was_chosen_for_the_map_and_another_project_does_not() {
     app.open_properties(app.map.row("Depth (Max)"), &ctx);
     assert_eq!(state(&app), kept);
     assert_eq!(app.crs, "EPSG:2965");
-    app.opened(Path::new("b.prj"), Ok((project("b.prj"), vec![])), &ctx);
+    app.opened(
+        Path::new("b.prj"),
+        Ok((project("b.prj"), vec![], None)),
+        &ctx,
+    );
     assert!(app.properties.is_none());
     assert!(app.map.empty(), "another project's map is still there");
     open(&mut app, "b.prj");
@@ -1263,7 +1267,7 @@ fn the_coordinate_system_can_be_entered_where_only_a_terrain_waits_for_it() {
     let path = dir.join("a.prj");
     app.opened(
         &path,
-        Ok((project(vec![]), vec![])),
+        Ok((project(vec![]), vec![], None)),
         &egui::Context::default(),
     );
     let mut h = harness(app);
@@ -1719,7 +1723,7 @@ pub(super) fn started_in(window: HarnessBuilder<App>, dir: &Path) -> Harness<'st
     };
     let ctx = egui::Context::default();
     app.start_agent_access(&ctx);
-    app.opened(&dir.join("a.prj"), Ok((project, vec![])), &ctx);
+    app.opened(&dir.join("a.prj"), Ok((project, vec![], None)), &ctx);
     app.map_job = None;
     let model = Some(results([1.0, 2.0, 3.0]));
     let file = dir.join("a.p01.hdf");

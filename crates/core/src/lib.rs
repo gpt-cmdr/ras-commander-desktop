@@ -15,6 +15,7 @@
 //!
 //! Nothing here writes to a HEC-RAS file. Runs go into new folders under `fast-unsteady-runs`.
 
+mod attempt;
 pub mod commands;
 pub mod consents;
 pub mod copy;
