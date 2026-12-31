@@ -118,8 +118,9 @@ fn watch_with(
         Ok((created, ..)) if u64::from(created) == id.created => {
             match p.QueryFullProcessImageName(co::PROCESS_NAME::WIN32) {
                 Ok(path) => Path::new(&path) == id.program,
-                // Windows takes the name from one that ends, a moment before it is over.
-                Err(_) if matches!(p.WaitForSingleObject(Some(1000)), Ok(co::WAIT::OBJECT_0)) => {
+                // Windows takes the name from one that ends, a moment before it is over. On a busy computer
+                // the moment is longer.
+                Err(_) if matches!(p.WaitForSingleObject(Some(10_000)), Ok(co::WAIT::OBJECT_0)) => {
                     return Ok(EndState::Gone);
                 }
                 Err(co::ERROR::ACCESS_DENIED) => false,

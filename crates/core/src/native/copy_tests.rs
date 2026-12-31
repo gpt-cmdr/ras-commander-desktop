@@ -1,5 +1,4 @@
 use super::*;
-use crate::engine::Status;
 use std::collections::BTreeMap;
 use std::fs;
 use std::sync::atomic::AtomicBool;
@@ -821,7 +820,7 @@ fn results_that_cannot_be_kept_are_no_good_run() {
     let kept = keep_all(&copy, &order, &mut extras);
     assert!(kept.unwrap_err().contains("could not keep the files"));
     let listed = runs(&order.runs_dir, &order.project);
-    assert!(listed[0].status() != Status::Written && listed[0].why().is_some());
+    assert!(listed[0].status() != crate::engine::Status::Written && listed[0].why().is_some());
     drop(held.unwrap());
     computed(&copy);
     keep_all(&copy, &order, &mut extras).unwrap();

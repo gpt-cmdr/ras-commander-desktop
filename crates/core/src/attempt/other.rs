@@ -11,11 +11,17 @@ pub(crate) fn identify(_: u32) -> Option<Identity> {
     None
 }
 
-pub(crate) fn scan(_: &str) -> Option<()> {
+pub(crate) enum Candidate {}
+
+pub(crate) fn scan(_: &str) -> Option<Vec<Candidate>> {
     None
 }
 
-pub(crate) fn find(_: &(), _: &[String], _: Option<&Path>) -> Result<Option<Identity>, ()> {
+pub(crate) fn find(
+    _: &[Candidate],
+    _: &[String],
+    _: Option<&Path>,
+) -> Result<Option<Identity>, ()> {
     Err(())
 }
 

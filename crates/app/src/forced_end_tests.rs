@@ -119,8 +119,8 @@ fn assert_finished(h: &Harness<'static, App>, prj: &Path) {
 
 fn assert_nothing_beside(prj: &Path) {
     let names = std::fs::read_dir(beside(prj)).unwrap().flatten();
-    let copy = |e: std::fs::DirEntry| e.file_name().to_string_lossy().starts_with('.');
-    assert!(!names.map(copy).any(|copy| copy));
+    let copies = names.filter(|e| e.file_name().to_string_lossy().starts_with('.'));
+    assert_eq!(copies.count(), 0);
 }
 
 /// Until the window that had it is gone, and this one looks after it.
