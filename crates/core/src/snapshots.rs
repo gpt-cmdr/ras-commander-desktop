@@ -172,12 +172,18 @@ pub fn now() -> u64 {
         .as_secs()
 }
 fn digest(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(64);
+    for byte in Sha256::digest(data) {
+        write!(&mut hex, "{byte:02x}").unwrap();
+    }
+    hex
 }
-fn fingerprint(path: &Path) -> io::Result<String> {
-    let mut hash = Sha256::new();
-    io::copy(&mut fs::File::open(path)?, &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
+fn fingerprint(path: &Path) -> io::Result<[u8; 32]> {
+    crate::validate::hash(
+        fs::File::open(path)?,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
 }
 
 pub fn unchanged<T>(file: &Path, make: impl FnOnce() -> Result<T, String>) -> Result<T, String> {

@@ -1,5 +1,5 @@
 //! Validate: two results of the same plan side by side. What must be true is in `docs/rules.md`,
-//! rules 2.1 to 2.7 and 2.13. Every difference is second minus first.
+//! rules 2.1 to 2.7b and 2.13. Every difference is second minus first.
 
 use crate::results::{length_unit, tolerance};
 use job::{Job, Not, from_each, stopped};
@@ -10,9 +10,13 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 mod area;
+mod identity;
+pub(crate) use identity::hash;
+pub use identity::{Check, ResultFile};
 mod job;
 mod places;
 mod read;
+mod repeats;
 mod table;
 mod tally;
 
@@ -112,6 +116,7 @@ impl fmt::Display for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Number(number) => write!(f, "{number}"),
+            Self::Name(parts) if parts.len() == 3 => f.write_str(&parts.join(", ")),
             Self::Name(parts) => f.write_str(&parts.join(" ")),
         }
     }
@@ -205,6 +210,7 @@ impl Tolerance {
 pub enum Word {
     Identical,
     WithinTolerance,
+    SameAsRepeats,
     Differs,
     NotCompared,
 }
@@ -214,6 +220,7 @@ impl fmt::Display for Word {
         f.write_str(match self {
             Self::Identical => "Identical",
             Self::WithinTolerance => "Within the tolerance",
+            Self::SameAsRepeats => "Same as HEC-RAS repeats itself",
             Self::Differs => "Differs",
             Self::NotCompared => "Not compared",
         })
@@ -243,12 +250,23 @@ impl fmt::Display for Lack {
         let file = NAMES[self.file];
         match self.why {
             Why::NotInModel => write!(f, "The {file} has no {}: not in this model.", self.what),
-            Why::Unknown => write!(f, "The {file} has no \"{}\": unknown why.", self.what),
+            Why::Unknown => {
+                let (name, rest) = self
+                    .what
+                    .split_once(": ")
+                    .or_else(|| self.what.split_once(" for "))
+                    .unwrap_or((&self.what, ""));
+                write!(f, "The {file} has no \"{name}\"")?;
+                if !rest.is_empty() {
+                    write!(f, " for {rest}")?;
+                }
+                f.write_str(": unknown why.")
+            }
         }
     }
 }
 
-const NAMES: [&str; 2] = ["first result", "second result"];
+const NAMES: [&str; 3] = ["first result", "second result", "repeat"];
 
 /// What only one of the files has, or what may not be compared.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -379,7 +397,21 @@ pub enum Numbers {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct Spread {
+    /// Runs with the lowest and highest values. Zero is the first result.
+    /// Only repeats used in the comparison count, starting at one (entry two in `Comparison::files`).
+    pub runs: [usize; 2],
+    /// For flooded cells, the widest water surface difference where the runs disagree
+    /// about wetness. For volume, the absolute error spread.
+    pub distance: f64,
+    pub unit: String,
+    pub place: Option<Place>,
+    pub times: [Option<Moment>; 2],
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Row {
+    pub repeats: Option<Spread>,
     pub quantity: Quantity,
     pub kind: Kind,
     /// Of the values and differences. Volume errors have the units of their files.
@@ -408,6 +440,8 @@ pub struct Refused {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Comparison {
+    pub files: Vec<ResultFile>,
+    pub excluded: Vec<Refused>,
     /// `ft` or `m`, as both files say.
     pub unit: &'static str,
     pub settings: Settings,
@@ -432,7 +466,20 @@ pub fn compare(
     cancel: &AtomicBool,
     say: &dyn Fn(f64),
 ) -> Result<Option<Comparison>, Refused> {
-    match side_by_side([first, second], settings, cancel, say) {
+    compare_with_repeats(first, second, &[], settings, cancel, say)
+}
+
+/// The caller must supply only HEC-RAS results for `first` and `repeats`, all from the same inputs.
+/// This comparison does not verify which program wrote them.
+pub fn compare_with_repeats(
+    first: &Path,
+    second: &Path,
+    repeats: &[&Path],
+    settings: Option<Settings>,
+    cancel: &AtomicBool,
+    say: &dyn Fn(f64),
+) -> Result<Option<Comparison>, Refused> {
+    match side_by_side([first, second], repeats, settings, cancel, say) {
         Ok(found) => Ok(Some(found)),
         // Whatever else is against it then comes from breaking off.
         Err(_) if stopped(cancel).is_err() => Ok(None),
@@ -442,20 +489,21 @@ pub fn compare(
 
 fn side_by_side(
     paths: [&Path; 2],
+    repeats: &[&Path],
     settings: Option<Settings>,
     cancel: &AtomicBool,
     say: &dyn Fn(f64),
 ) -> Result<Comparison, Not> {
     let files = File::both(paths, cancel)?;
-    let [unit, other] = from_each(|i| {
-        length_unit(&files[i].s).map_err(|e| Not {
+    let units = |file: &File, name: &str| {
+        length_unit(&file.s).map_err(|e| Not {
             detail: Some(e),
             ..Not::from(format!(
-                "Whether the {} is in feet or in metres isn't known.",
-                NAMES[i]
+                "Whether the {name} is in feet or in metres isn't known."
             ))
         })
-    })?;
+    };
+    let [unit, other] = from_each(|i| units(&files[i], NAMES[i]))?;
     if unit != other {
         let [one, other] = [unit, other].map(|u| if u == "ft" { "feet" } else { "metres" });
         let why = format!(
@@ -464,12 +512,122 @@ fn side_by_side(
         return Err(why.into());
     }
     let set = settings.unwrap_or(Settings::of(unit));
-    let mut job = Job::new(&files, unit, set, cancel, say);
-    job.run()?;
-    from_each::<_, 2>(|i| files[i].unchanged())?;
+    let mut excluded = Vec::new();
+    let mut extra = Vec::new();
+    for path in repeats {
+        stopped(cancel)?;
+        let opened = File::open(
+            path,
+            2,
+            files[0].s.decode_budget(),
+            ROOM / 8 / repeats.len(),
+            cancel,
+        )
+        .and_then(|file| {
+            if units(&file, "repeat")? != unit {
+                return Err("The units differ from those of the first result."
+                    .to_owned()
+                    .into());
+            }
+            Ok(file)
+        });
+        match opened {
+            Ok(file) => extra.push(file),
+            Err(why) => excluded.push(repeats::refusal(path, why)),
+        }
+    }
+    let all: Vec<_> = files.iter().chain(&extra).collect();
+    let mut active: Vec<_> = (2..all.len()).collect();
+    // A late read error invalidates even the earlier contributions of that repeat.
+    let progress = std::cell::Cell::new(0.0_f64);
+    let report = |value: f64| {
+        progress.set(value.max(progress.get()));
+        say(progress.get());
+    };
+    let records = identity::hashes(&all, cancel, true);
+    active.retain(|&i| {
+        let Ok(file) = &records[i] else { return true };
+        if let Some(same) = records[..i]
+            .iter()
+            .flatten()
+            .find(|r| r.sha256 == file.sha256)
+        {
+            excluded.push(Refused {
+                reason: format!(
+                    "{} has the same contents as {}.",
+                    file.path.display(),
+                    same.path.display()
+                ),
+                detail: None,
+            });
+            return false;
+        }
+        true
+    });
+    let mut job = loop {
+        stopped(cancel)?;
+        let mut job = Job::new(files.each_ref(), unit, set, cancel, &report);
+        for &i in &active {
+            let repeat = Job::new([&files[0], all[i]], unit, set, cancel, &report);
+            repeat.usable(
+                records[i]
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|_| repeat.check_repeat()),
+            );
+            job.repeats.push(repeat);
+        }
+        if job.repeats.iter().all(|r| r.rejected.borrow().is_none()) {
+            job.run()?;
+            stopped(cancel)?;
+            // A writer can restore the original length and date after changing a block.
+            let current: Vec<_> = files.iter().chain(active.iter().map(|&i| all[i])).collect();
+            let after = identity::hashes(&current, cancel, false);
+            let check = |i: usize, j: usize| {
+                all[i].unchanged()?;
+                let before = records[i].as_ref().map_err(Clone::clone)?;
+                let now = after[j].as_ref().map_err(Clone::clone)?;
+                if before.sha256 != now.sha256 {
+                    return Err(format!(
+                        "{} changed while it was compared.",
+                        before.path.display()
+                    )
+                    .into());
+                }
+                Ok(())
+            };
+            from_each::<_, 2>(|i| check(i, i))?;
+            for (j, &i) in active.iter().enumerate() {
+                job.repeats[j].usable(check(i, j + 2));
+            }
+        }
+        stopped(cancel)?;
+        let before = active.len();
+        let mut jobs = job.repeats.iter();
+        active.retain(|&i| {
+            let repeat = jobs.next().unwrap();
+            if let Some(why) = repeat.rejected.take() {
+                excluded.push(repeats::refusal(all[i].s.path(), why));
+                false
+            } else {
+                true
+            }
+        });
+        if before == active.len() {
+            break job;
+        }
+    };
+    let records = records
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, record)| (i < 2 || active.contains(&i)).then_some(record))
+        .collect::<Result<Vec<_>, Not>>()?;
+    say(1.0);
     // The sort is stable, so the kinds of places stay in the order of the table too.
     job.rows.sort_by_key(|r| r.quantity);
     Ok(Comparison {
+        files: records,
+        excluded,
         unit,
         settings: job.set,
         windows: [0, 1].map(|i| files[i].window.as_ref().ok().copied()),

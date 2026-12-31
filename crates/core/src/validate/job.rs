@@ -1,7 +1,7 @@
 //! One comparison while it is worked out: what both files need for every row, and the rows.
 
 use super::places::{Places, distinct};
-use super::read::{File, Times, bad, broken, last_part, moment, number, texts, there};
+use super::read::{File, bad, broken, last_part, moment, number, texts, there};
 use super::table::{Holds, Side, Table};
 use super::{
     AREA, BLOCKS, HIGHEST, Kind, Lack, LeftOut, Moment, NAMES, Numbers, Place, Quantity, RESULTS,
@@ -26,7 +26,7 @@ pub(super) struct Not {
 pub(super) type Got<T> = Result<T, Not>;
 
 /// The numbers of a row, and what isn't in them.
-pub(super) type Found = (Numbers, Not);
+pub(super) type Found = (Numbers, Not, super::repeats::Ranges);
 
 impl From<String> for Not {
     fn from(reason: String) -> Self {
@@ -156,11 +156,16 @@ pub(super) struct Common {
     pub(super) ms: Vec<i64>,
 }
 
-fn common_times(files: &[File; 2]) -> Got<Common> {
+fn common_times(files: [&File; 2]) -> Got<Common> {
     let [a, b] = from_each(|i| {
         let times = files[i].times.as_ref();
         times.map_err(|not| {
-            let whole = |why: &str| format!("The times of the {} can't be used: {why}.", NAMES[i]);
+            let whole = |why: &str| {
+                format!(
+                    "The times of the {} can't be used: {why}.",
+                    NAMES[files[i].which]
+                )
+            };
             not.clone().within(whole)
         })
     })?;
@@ -194,7 +199,9 @@ impl Highest {
 }
 
 pub(super) struct Job<'a> {
-    pub(super) files: &'a [File; 2],
+    pub(super) repeats: Vec<Job<'a>>,
+    pub(super) rejected: std::cell::RefCell<Option<Not>>,
+    pub(super) files: [&'a File; 2],
     times: Got<Common>,
     unit: &'static str,
     pub(super) set: Settings,
@@ -214,13 +221,15 @@ pub(super) struct Job<'a> {
 
 impl<'a> Job<'a> {
     pub(super) fn new(
-        files: &'a [File; 2],
+        files: [&'a File; 2],
         unit: &'static str,
         set: Settings,
         cancel: &'a AtomicBool,
         say: &'a dyn Fn(f64),
     ) -> Self {
         Self {
+            repeats: Vec::new(),
+            rejected: Default::default(),
             files,
             times: common_times(files),
             unit,
@@ -297,7 +306,7 @@ impl<'a> Job<'a> {
             self.told(0);
         }
         self.go_on()?;
-        (self.say)(1.0);
+
         Ok(())
     }
 
@@ -307,10 +316,10 @@ impl<'a> Job<'a> {
 
     /// The 2D areas that a file speaks of, also those of which it holds only a part, and what is
     /// against its list of them.
-    fn areas(&self, file: usize) -> Got<(Vec<String>, Got<()>)> {
-        let from = &self.files[file];
+    pub(super) fn areas(&self, file: usize) -> Got<(Vec<String>, Got<()>)> {
+        let from = self.files[file];
         let named = self.geometry_names(file, AREA, ["Name"]);
-        let named = named.and_then(|all| distinct(file, "2D areas", &all).map(|()| all));
+        let named = named.and_then(|all| distinct(from.which, "2D areas", &all).map(|()| all));
         let mut all = Vec::new();
         for path in ["Geometry", TIME, HIGHEST] {
             all.extend(from.groups(&format!("{path}/{AREA}"))?);
@@ -318,7 +327,14 @@ impl<'a> Job<'a> {
         all.extend(named.iter().flatten().map(ToString::to_string));
         all.sort();
         all.dedup();
-        let listed = named.map(|_| ());
+        let listed = named.and_then(|_| {
+            if all.iter().any(|s| s.trim().is_empty()) {
+                return Err(
+                    format!("The {} has a 2D area without a name.", NAMES[from.which]).into(),
+                );
+            }
+            Ok(())
+        });
         // Without any area to show, nobody would see that the list of them is damaged.
         if all.is_empty() {
             listed.clone()?;
@@ -348,8 +364,9 @@ impl<'a> Job<'a> {
 
     pub(super) fn table(&self, file: usize, path: &str, holds: Holds) -> Got<Table<'a>> {
         self.go_on()?;
-        let table = Table::open(&self.files[file], path, holds)?;
-        table.ok_or_else(|| vec![lack(file, last_part(path), Why::Unknown)].into())
+        let table = Table::open(self.files[file], path, holds)?;
+        table
+            .ok_or_else(|| vec![lack(self.files[file].which, last_part(path), Why::Unknown)].into())
     }
 
     /// The times that both files have. There has to be one.
@@ -386,8 +403,12 @@ impl<'a> Job<'a> {
     pub(super) fn same_window(&self) -> Got<i64> {
         let [a, b] = from_each(|i| {
             self.files[i].window.as_ref().map_err(|not| {
-                let whole =
-                    |why: &str| format!("Which time the {} covers isn't known: {why}.", NAMES[i]);
+                let whole = |why: &str| {
+                    format!(
+                        "Which time the {} covers isn't known: {why}.",
+                        NAMES[self.files[i].which]
+                    )
+                };
                 not.clone().within(whole)
             })
         })?;
@@ -400,13 +421,15 @@ impl<'a> Job<'a> {
             format!("{} to {}{early}", w.start, w.end)
         };
         let (a, b) = (show(a), show(b));
-        Err(format!("The runs cover different times: the first {a}, the second {b}.").into())
+        let other = self.files[1].short_name();
+        Err(format!("The runs cover different times: the first {a}, the {other} {b}.").into())
     }
 
     /// A table over time, with a row for each time and as many columns as one of these.
     pub(super) fn over_time(&self, file: usize, path: &str, columns: &[usize]) -> Got<Table<'a>> {
         let table = self.table(file, path, Holds::Decimals)?;
-        let rows = self.files[file].times.as_ref().map_or(0, |t| t.rows);
+        self.times.as_ref().map_err(Clone::clone)?;
+        let rows = self.files[file].times.as_ref().map_err(Clone::clone)?.rows;
         table.fits(table.rows, &[rows], "times")?;
         table.fits(table.columns, columns, "columns")?;
         Ok(table)
@@ -417,14 +440,48 @@ impl<'a> Job<'a> {
         let table = self.table(file, path, Holds::Decimals)?;
         table.fits(table.columns, columns, "columns")?;
         if table.rows == 0 {
-            return Err(vec![lack(file, last_part(path), Why::Unknown)].into());
+            return Err(vec![lack(self.files[file].which, last_part(path), Why::Unknown)].into());
+        }
+        if !path.contains("/2D Flow Areas/") {
+            self.check_times(&table, table.columns)?;
         }
         Ok(table)
     }
 
+    pub(super) fn check_times(&self, table: &Table, columns: usize) -> Got<()> {
+        self.peak_outside(table, columns)?.map_or(Ok(()), Err)
+    }
+
+    /// An unreadable time and a time that contradicts its table have different consequences.
+    pub(super) fn peak_outside(&self, table: &Table, columns: usize) -> Got<Option<Not>> {
+        let mut outside = None;
+        if table.rows > 1 {
+            let w = table.file.window.as_ref().map_err(Clone::clone)?;
+            let end = table.file.planned_end.unwrap_or(w.end);
+            let last = [[table.rows - 1]];
+            self.through([table], Side::Of(&last), Side::First(columns), |tile| {
+                tile.each(|_, _, [days]| {
+                    if let Some(ms) = moment(w.start.0, days, table.single)
+                        && !(w.start.0..=end.0).contains(&ms)
+                    {
+                        outside.get_or_insert(Moment(ms));
+                    }
+                });
+                Ok(())
+            })?;
+            if let Some(time) = outside {
+                return Ok(Some(table.bad(&format!(
+                    "has a highest value at {time}, outside the run from {} to {}",
+                    w.start, end
+                ))));
+            }
+        }
+        Ok(None)
+    }
+
     /// When the highest value in this column was. With a single row the file doesn't say.
     pub(super) fn when(&self, table: &Table, column: usize) -> Got<Option<i64>> {
-        let start = self.same_window()?;
+        let start = table.file.window.as_ref().map_err(Clone::clone)?.start.0;
         let mut days = f64::NAN;
         if table.rows > 1 {
             let (rows, columns) = ([[table.rows - 1]], [[column]]);
@@ -433,7 +490,7 @@ impl<'a> Job<'a> {
                 Ok(())
             })?;
         }
-        Ok(moment(start, days))
+        Ok(moment(start, days, table.single))
     }
 
     /// The unit of a quantity and what its differences are counted against.
@@ -453,7 +510,7 @@ impl<'a> Job<'a> {
             }
             Quantity::HighestFlowTime => {
                 let times = self.files.iter().filter_map(|f| f.times.as_ref().ok());
-                let longer = times.filter_map(Times::interval).max();
+                let longer = times.filter_map(|t| t.interval).max();
                 let longer = longer.map(|ms| ms as f64 / 1000.0);
                 let time = self.set.highest_flow_time.or(longer);
                 ("s", time.map(Tolerance::Fixed))
@@ -471,9 +528,9 @@ impl<'a> Job<'a> {
         beside: Option<&Not>,
     ) {
         let (unit, tolerance) = self.tolerance(quantity);
-        let (numbers, mut not) = match got {
-            Ok((numbers, not)) => (Some(numbers), not),
-            Err(not) => (None, not),
+        let (numbers, mut not, span) = match got {
+            Ok((numbers, not, span)) => (Some(numbers), not, span),
+            Err(not) => (None, not, Default::default()),
         };
         if let Some(beside) = beside {
             not.add(beside);
@@ -497,7 +554,25 @@ impl<'a> Job<'a> {
             reason = format!("{reason} {}", self.nothing(numbers)).trim().into();
         }
         let by_depth = quantity == Quantity::FloodedCells || matches!(kind, Kind::Faces(_));
+        let mut word = word;
+        let complete = match &numbers {
+            Some(Numbers::Differences(d)) => d.missing == [0; 2],
+            Some(Numbers::Flooded(f)) => f.missing == [0; 2],
+            _ => false,
+        };
+        if word == Some(Word::Differs) && complete && !span.outside && span.widest.is_some() {
+            word = Some(Word::SameAsRepeats);
+        }
+        let repeats = span.widest.map(|mut spread| {
+            spread.unit = match &numbers {
+                Some(Numbers::Flooded(_)) => self.unit.to_owned(),
+                Some(Numbers::Volume(pair)) => pair[0].unit.clone(),
+                _ => unit.to_owned(),
+            };
+            spread
+        });
         self.rows.push(Row {
+            repeats,
             quantity,
             kind,
             unit,
@@ -530,7 +605,7 @@ impl<'a> Job<'a> {
         match why[..] {
             [] => "No place is left that both results have.".into(),
             [_] if d.too_shallow > 0 => format!(
-                "At every face the water is at most {} {} deep in both results, or has no water \
+                "At every face the water is at most {} {} deep in both results, or a cell beside it has no water \
                  surface.",
                 self.set.wet_depth, self.unit
             ),
@@ -545,12 +620,35 @@ impl<'a> Job<'a> {
         let both = self.same_window();
         let both = both.and_then(|_| from_each(|file| self.volume_in(file, of, &mut beside)));
         let quantity = Quantity::VolumeError;
-        let both = both.map(|both| (Numbers::Volume(both), Not::default()));
+        let both = both.map(|both| {
+            let mut span = super::repeats::Ranges::default();
+            if !self.repeats.is_empty() && !both[0].unit.is_empty() {
+                let more = self.repeats.iter().map(|r| {
+                    let value = r.volume_in(1, of, &mut Not::default()).and_then(|v| {
+                        if v.unit != both[0].unit {
+                            return Err("The volume errors have different units."
+                                .to_owned()
+                                .into());
+                        }
+                        Ok(v)
+                    });
+                    r.usable(value).and_then(|v| v.error).unwrap_or(f64::NAN)
+                });
+                span.see(
+                    both[0].error.unwrap_or(f64::NAN),
+                    more,
+                    (0, 0),
+                    || None,
+                    |_| [None; 2],
+                );
+            }
+            span.finish((Numbers::Volume(both), Not::default()))
+        });
         self.push(quantity, kind, both, Some(&beside));
     }
 
     fn volume_in(&self, file: usize, of: &str, beside: &mut Not) -> Got<Volume> {
-        let from = &self.files[file];
+        let from = self.files[file];
         let name = "Volume Accounting";
         let read = |of: &str| {
             let path = format!("{RESULTS}/Summary/{name}{of}");
@@ -565,14 +663,14 @@ impl<'a> Job<'a> {
         let unit = unit[0].or(unit[1]).cloned().unwrap_or_default();
         let has = |name: &str| about.iter().any(|a| a.name == name);
         if !has("Error") {
-            return Err(vec![lack(file, name, Why::Unknown)].into());
+            return Err(vec![lack(from.which, name, Why::Unknown)].into());
         }
         let mut lacks = Vec::new();
         if !has("Error Percent") {
-            lacks.push(lack(file, "Error Percent", Why::Unknown));
+            lacks.push(lack(from.which, "Error Percent", Why::Unknown));
         }
         if unit.is_empty() {
-            lacks.push(lack(file, "unit of the volume error", Why::Unknown));
+            lacks.push(lack(from.which, "unit of the volume error", Why::Unknown));
         }
         beside.add(&lacks.into());
         for name in ["Error", "Error Percent"] {
@@ -700,7 +798,7 @@ mod tests {
         let files = File::both(paths.each_ref().map(|p| &**p), &go).unwrap();
         // Of 648 and of 864 differences, 7 and 9 have to be held, with 10 bytes for each.
         for sizes in [super::super::SIZES, 80, 0] {
-            let mut job = Job::new(&files, "ft", Settings::of("ft"), &go, &|_| {});
+            let mut job = Job::new(files.each_ref(), "ft", Settings::of("ft"), &go, &|_| {});
             job.sizes = sizes;
             job.run().unwrap();
             let size = |quantity| {
