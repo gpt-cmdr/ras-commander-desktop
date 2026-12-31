@@ -158,7 +158,7 @@ impl App {
     fn look_before(&self, solver: Solver, key: &Key, ctx: &egui::Context) -> Option<Look<Answer>> {
         let default = self.description()?.default_solver();
         let default = default.filter(|d| *d != solver);
-        self.look(key, true, 2, ctx, move |ask| {
+        self.look(key, true, ctx, move |ask| {
             let run = ask(solver);
             let stuck = !run
                 .as_ref()
@@ -230,7 +230,6 @@ impl App {
     }
 
     /// What the open question would run, when there is one.
-    #[cfg(test)]
     pub(super) fn question(&self) -> Option<[bool; 3]> {
         self.before.as_ref()?.choice
     }
@@ -361,7 +360,7 @@ impl App {
                     _ => format!("Run {n} plans"),
                 };
                 run = ui.add_enabled(n > 0, primary(&text)).clicked();
-                cancel = ui.button("Cancel").clicked();
+                cancel = ui.button("Cancel").on_hover_text("Esc").clicked();
             });
         });
         if run

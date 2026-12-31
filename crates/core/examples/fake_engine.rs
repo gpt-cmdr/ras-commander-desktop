@@ -22,6 +22,9 @@ const DESCRIBE: &str = r#"{"schema":"fast-unsteady-describe/v1","version":"9.9.9
 
 const OMITTED: &str =
     r#""omitted_outputs":{"entries":[{"output":"dss_file","reason":"no DSS file"}]}"#;
+/// The same for a plan that asks for a restart file too.
+const NO_RESTART: &str = r#""omitted_outputs":{"entries":[{"output":"dss_file","reason":"no DSS file"},
+{"output":"restart_file_at_sim_end","reason":"no restart file"}]}"#;
 
 /// Writes what HEC-RAS leaves for a plan, prepared or computed.
 fn made(folder: &std::path::Path, n: &str, prepared: bool) {
@@ -122,6 +125,20 @@ fn pre_compute(plan: &str, out: &str) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // One named `hang` never answers, whatever it is asked.
+    if std::env::current_exe().unwrap().file_stem().unwrap() == "hang" {
+        std::thread::sleep(std::time::Duration::from_secs(120));
+    }
+    // One named `leaves` ends at once, but what it started still holds its pipes.
+    if std::env::current_exe().unwrap().file_stem().unwrap() == "leaves" {
+        if args[0] == "stay" {
+            return std::thread::sleep(std::time::Duration::from_secs(8));
+        }
+        let exe = std::env::current_exe().unwrap();
+        #[expect(clippy::zombie_processes, reason = "it is there to outlive this one")]
+        let _stays = std::process::Command::new(exe).arg("stay").spawn().unwrap();
+        return;
+    }
     let has = |a: &str| args.iter().any(|x| x == a);
     if args[0].ends_with("run.py") {
         return hec_ras(&args[1..]);
@@ -163,6 +180,11 @@ fn main() {
         );
         std::process::exit(if refused { 3 } else { 0 });
     }
+    let omitted = if mode == "restart" {
+        NO_RESTART
+    } else {
+        OMITTED
+    };
     let refused = mode == "refuse" || (mode == "breach" && !has("plan.breach"));
     if args[0] == "capabilities" {
         note(&args[3]);
@@ -190,7 +212,7 @@ fn main() {
             ""
         };
         println!(
-            r#"{{{hint}{OMITTED},"features":[{{"key":"plan.breach","detail":"breach","support":"{support}"}}]}}"#
+            r#"{{{hint}{omitted},"features":[{{"key":"plan.breach","detail":"breach","support":"{support}"}}]}}"#
         );
         std::process::exit(if refused { 3 } else { 4 });
     }
@@ -228,16 +250,27 @@ fn main() {
                 3 - redone
             );
         }
-        "omit" | "breach" => {
+        "omit" | "breach" | "restart" => {
             std::fs::write(out, "results").unwrap();
             std::fs::write(format!("{out}.omitted_outputs.json"), "{}").unwrap();
             println!(
-                r#"{{"verdict":"written",{OMITTED},"unqualified_features_used":["plan.breach"]}}"#
+                r#"{{"verdict":"written",{omitted},"unqualified_features_used":["plan.breach"]}}"#
             );
             std::process::exit(4);
         }
         "crash" => {
             std::fs::write(out, "half").unwrap();
+            std::process::exit(101);
+        }
+        // Says a lot, some of it without a line end, and at last why it stops.
+        "talk" => {
+            let mut err = std::io::BufWriter::new(std::io::stderr());
+            for i in 0..5000 {
+                writeln!(err, "step {i}").unwrap();
+            }
+            writeln!(err, "{}", ".".repeat(100_000)).unwrap();
+            writeln!(err, "\nno boundary at A\nstopped").unwrap();
+            err.flush().unwrap();
             std::process::exit(101);
         }
         "invalid" => {

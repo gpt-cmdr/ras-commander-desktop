@@ -7,7 +7,6 @@ use std::fs;
 use std::io::{Error, ErrorKind};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) fn loops_back(path: &Path, from: &Path, to: &Path) -> std::io::Result<bool> {
     let about = fs::symlink_metadata(path)?;
@@ -52,7 +51,7 @@ pub(super) fn include(
     from: &Path,
     to: &Path,
     files: &mut Vec<File>,
-    cancel: &AtomicBool,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<Contents, String> {
     let mut outside = Outside {
         root: from.canonicalize().map_err(|e| unreadable(from, &e))?,
@@ -82,6 +81,9 @@ pub(super) fn include(
         let Some(path) = available.remove(&ext) else {
             continue;
         };
+        if stopped() {
+            return Err(STOPPED.into());
+        }
         let mut bytes = fs::read(path).map_err(|e| unreadable(path, &e))?;
         if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
             return Err(format!(
@@ -96,9 +98,6 @@ pub(super) fn include(
         let plan = ext.starts_with('p') && ext != "prj";
         let mut names_dss = false;
         for line in bytes.split(|&b| b == b'\n') {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(STOPPED.into());
-            }
             if !plan && !line.contains(&b'H') && !line.contains(&b'h') {
                 continue;
             }
@@ -129,7 +128,7 @@ pub(super) fn include(
         if plan && !names_dss {
             outside.writes(to.join(own), &own.to_string_lossy());
         }
-        outside.rewrite(&mut bytes, &ext, cancel)?;
+        outside.rewrite(&mut bytes, &ext, stopped)?;
         texts.insert(path.clone(), bytes);
     }
     files.retain(|(path, _, _)| {
@@ -141,6 +140,9 @@ pub(super) fn include(
         !is_plan_result(&name) || mentioned.contains(&name)
     });
     for mut name in outside.names.into_values().filter(|n| n.read) {
+        if stopped() {
+            return Err(STOPPED.into());
+        }
         // HEC-DSS adds the ending itself.
         if name.source.extension().is_none() && !name.source.exists() {
             name.source.set_extension("dss");
@@ -218,11 +220,14 @@ impl Outside<'_> {
         &mut self,
         bytes: &mut Vec<u8>,
         ext: &str,
-        cancel: &AtomicBool,
+        stopped: &dyn Fn() -> bool,
     ) -> Result<(), String> {
         let xml = is_xml(bytes);
         let mut changes = Vec::new();
-        for (range, kind) in names(bytes, xml, ext, cancel)? {
+        for (range, kind) in names(bytes, xml, ext) {
+            if stopped() {
+                return Err(STOPPED.into());
+            }
             let named = self.named(&bytes[range.clone()], xml);
             let path = &named.path;
             if kind == Use::InPlace {
@@ -469,14 +474,9 @@ fn windows_1252(b: u8) -> char {
 }
 
 /// The names of files in a text, and what it wants of each.
-fn names(
-    text: &[u8],
-    xml: bool,
-    ext: &str,
-    cancel: &AtomicBool,
-) -> Result<Vec<(Range<usize>, Use)>, String> {
+fn names(text: &[u8], xml: bool, ext: &str) -> Vec<(Range<usize>, Use)> {
     if xml {
-        return Ok(in_xml(text));
+        return in_xml(text);
     }
     let writes = ext == "prj" || ext.starts_with('p');
     let off = if ext.starts_with('u') {
@@ -487,9 +487,6 @@ fn names(
     let mut found = Vec::new();
     let mut offset = 0;
     for (n, line) in text.split_inclusive(|&b| b == b'\n').enumerate() {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(STOPPED.into());
-        }
         if let Some((value, mut kind)) = in_line(line, writes) {
             if off.contains(&n) {
                 kind = Use::Off;
@@ -498,7 +495,7 @@ fn names(
         }
         offset += line.len();
     }
-    Ok(found)
+    found
 }
 
 /// Sediment and quasi-steady flow files: `<DSS File="rain.dss" Path="/A/B/"/>`.

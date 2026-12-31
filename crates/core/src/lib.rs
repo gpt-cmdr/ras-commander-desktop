@@ -30,6 +30,16 @@ pub mod stage;
 pub mod turns;
 pub mod validate;
 
+/// Does the work of a thread and tells what came of it, or nothing after a panic. Whoever is woken then
+/// finds one or the other at once.
+pub fn tell<T>(end: std::sync::mpsc::Sender<T>, work: impl FnOnce() -> T, wake: impl FnOnce()) {
+    if let Ok(v) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        let _ = end.send(v);
+    }
+    drop(end);
+    wake();
+}
+
 #[cfg(test)]
 #[path = "../tests/data/prepared.rs"]
 mod made_up;
@@ -38,3 +48,17 @@ mod made_up;
 pub(crate) const META_BYTES: usize = 64 << 20;
 /// Read budget for one array of values.
 pub(crate) const VALUE_BYTES: usize = 512 << 20;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{TryRecvError, channel};
+
+    #[test]
+    fn whoever_is_woken_finds_the_answer_or_that_there_is_none() {
+        let (end, answer) = channel();
+        super::tell(end, || 7, || assert_eq!(answer.try_recv(), Ok(7)));
+        let (end, answer) = channel::<u8>();
+        let gone = || assert_eq!(answer.try_recv(), Err(TryRecvError::Disconnected));
+        super::tell(end, || panic!("on purpose"), gone);
+    }
+}

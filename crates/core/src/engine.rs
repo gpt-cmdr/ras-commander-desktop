@@ -4,21 +4,26 @@
 //! the child's, Cancel can stop it at any time, and the GUI works with any engine build (oneMKL,
 //! faer or CUDA) without being rebuilt.
 
+use crate::native::read_to_end;
 use crate::project::Companions;
 use crate::refusals;
 use crate::stage::Stage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Read};
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const EXE_ENV: &str = "FAST_UNSTEADY_EXE";
+
+/// The engine says what it can do without reading any model.
+const DESCRIBES_WITHIN: Duration = Duration::from_secs(30);
 
 /// The engine's file name on this platform.
 pub fn exe_name() -> String {
@@ -85,21 +90,61 @@ impl Engine {
         c
     }
 
-    /// Runs a short command to its end and reads its JSON.
-    fn ask(&self, args: &[String]) -> Result<(Option<i32>, Value, String), String> {
-        let out = self
+    /// Runs a command that writes nothing to its end and reads its JSON. The engine is ended when it
+    /// takes longer than `most`, or once nobody wants its answer any more.
+    fn ask(
+        &self,
+        args: &[String],
+        most: Duration,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<(Option<i32>, Value, String), String> {
+        const GONE: &str = "nobody waits for this";
+        if !wanted() {
+            return Err(GONE.into());
+        }
+        let mut child = self
             .command()
             .args(args)
-            .output()
+            .spawn()
             .map_err(|e| format!("could not start {}: {e}", self.exe.display()))?;
-        let report = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        Ok((out.status.code(), report, stderr))
+        // Both pipes are read while it works: a full one would stop it.
+        let report = read_to_end(child.stdout.take());
+        let stderr = read_to_end(child.stderr.take());
+        let started = Instant::now();
+        let status = loop {
+            let why = match child.try_wait() {
+                // A program it started can hold the pipes after its own end.
+                Ok(Some(status)) if report.is_finished() && stderr.is_finished() => break status,
+                Ok(_) if !wanted() => GONE.into(),
+                Ok(_) if started.elapsed() > most => {
+                    format!(
+                        "the engine did not answer within {} seconds",
+                        most.as_secs()
+                    )
+                }
+                Ok(_) => {
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+                Err(e) => format!("lost track of the engine: {e}"),
+            };
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(why);
+        };
+        let report = report.join().unwrap_or_default();
+        let report = serde_json::from_str(&report).unwrap_or(Value::Null);
+        let mut end = End::default();
+        for line in stderr.join().unwrap_or_default().lines() {
+            end.add(line);
+            end.line();
+        }
+        Ok((status.code(), report, end.text()))
     }
 
     /// What this build can do. An engine from before `describe` gives [`Description::unknown`].
     pub fn describe(&self) -> Result<Description, String> {
-        let (code, report, stderr) = self.ask(&["describe".into()])?;
+        let (code, report, stderr) = self.ask(&["describe".into()], DESCRIBES_WITHIN, &|| true)?;
         if code == Some(0) && report["schema"] == "fast-unsteady-describe/v1" {
             return Ok(Description::read(&report));
         }
@@ -111,13 +156,18 @@ impl Engine {
     }
 
     /// What no solver runs of a plan that is not prepared yet, from its text file and geometry. Takes a
-    /// moment where the preparation can take hours. Writes nothing.
-    pub fn early_check(&self, plan: &Path, version: Option<Version>) -> Result<Early, String> {
+    /// moment where the preparation can take hours. Writes nothing. Gives up once it is not `wanted`.
+    pub fn early_check(
+        &self,
+        plan: &Path,
+        version: Option<Version>,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Early, String> {
         let mut args = vec!["early-check".to_owned(), plan.display().to_string()];
         if let Some(version) = version {
             args.extend(["--ruleset".to_owned(), version.flag().to_owned()]);
         }
-        let (code, report, stderr) = self.ask(&args)?;
+        let (code, report, stderr) = self.ask(&args, Duration::MAX, wanted)?;
         if !matches!(code, Some(0 | 3)) || report["schema"] != "fast-unsteady-early-check/v1" {
             return Err(failure_text(&report, &stderr, code));
         }
@@ -127,11 +177,17 @@ impl Engine {
         })
     }
 
-    /// Asks which of the plan's features the engine supports with these choices. Writes nothing.
-    pub fn assess(&self, input: &Path, choice: &Choice) -> Result<Assessment, String> {
+    /// Asks which of the plan's features the engine supports with these choices. Writes nothing. It
+    /// reads the plan's whole HDF, which can take minutes, and gives up once it is not `wanted`.
+    pub fn assess(
+        &self,
+        input: &Path,
+        choice: &Choice,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Assessment, String> {
         let mut args = vec!["capabilities".to_owned(), input.display().to_string()];
         args.extend(choice.arguments());
-        let (code, report, stderr) = self.ask(&args)?;
+        let (code, report, stderr) = self.ask(&args, Duration::MAX, wanted)?;
         let list = |key: &str| {
             serde_json::from_value::<Vec<Feature>>(report[key].clone()).unwrap_or_default()
         };
@@ -172,7 +228,7 @@ impl Engine {
                 };
                 listed.map(feature).collect()
             },
-            omitted: omissions(&report),
+            omitted: omissions(&report).collect(),
         })
     }
 
@@ -184,6 +240,7 @@ impl Engine {
         solver: Solver,
         version: Option<Version>,
         opt_ins: &OptIn,
+        wanted: &dyn Fn() -> bool,
     ) -> Result<Assessment, String> {
         let choice = Choice {
             solver,
@@ -191,7 +248,7 @@ impl Engine {
             opt_in: description.grants(solver, opt_ins),
             follow_ras: false,
         };
-        self.assess(input, &choice)
+        self.assess(input, &choice, wanted)
     }
 }
 
@@ -213,15 +270,26 @@ fn known(value: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Outputs the plan asks for that the engine does not write.
-fn omissions(report: &Value) -> Vec<String> {
+/// The engine's name for the DSS file with a plan's results. HEC-RAS has every plan ask for it.
+const DSS_FILE: &str = "dss_file";
+
+/// An output the plan asks for that the engine does not write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Omission {
+    pub what: String,
+    /// Whether every plan asks for it, so that it says nothing about this one.
+    pub usual: bool,
+}
+
+fn omissions(report: &Value) -> impl Iterator<Item = Omission> {
     let entries = report["omitted_outputs"]["entries"].as_array();
-    entries
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e["reason"].as_str().or_else(|| e["output"].as_str()))
-        .map(Into::into)
-        .collect()
+    entries.into_iter().flatten().filter_map(|e| {
+        let what = e["reason"].as_str().or_else(|| e["output"].as_str())?;
+        Some(Omission {
+            what: what.into(),
+            usual: e["output"] == DSS_FILE,
+        })
+    })
 }
 
 /// Exit code of a run, or an assessment, whose results hold everything but some outputs the plan
@@ -499,7 +567,7 @@ pub struct Assessment {
     /// What runs although it is not qualified against HEC-RAS, and what is known of it.
     pub not_compared: Vec<Feature>,
     /// Outputs the plan asks for that a run would leave out.
-    pub omitted: Vec<String>,
+    pub omitted: Vec<Omission>,
 }
 
 impl Assessment {
@@ -760,6 +828,11 @@ impl Record {
         self.report["engine_report"]["accuracy_tier"].as_str()
     }
 
+    /// What this run left out, with what every run does.
+    pub fn omissions(&self) -> Vec<Omission> {
+        omissions(&self.report).collect()
+    }
+
     /// What the engine refused.
     pub fn refusals(&self) -> Vec<Feature> {
         refused(&self.report)
@@ -837,7 +910,8 @@ fn output_name(input: &Path) -> String {
     }
 }
 
-fn failure_text(report: &Value, stderr: &str, code: Option<i32>) -> String {
+/// Why the engine failed, from its report or else the [`End`] of its log.
+fn failure_text(report: &Value, end: &str, code: Option<i32>) -> String {
     // An invalid bundle's report lists its checks; the failed ones say what is wrong.
     let checks: Vec<String> = report["validation"]
         .as_array()
@@ -867,19 +941,166 @@ fn failure_text(report: &Value, stderr: &str, code: Option<i32>) -> String {
     if !report["error"].is_null() {
         return report["error"].to_string();
     }
-    let text = stderr.trim();
-    if text.is_empty() {
-        match code {
-            // STATUS_DLL_NOT_FOUND.
-            Some(c) if c as u32 == 0xC000_0135 => "Windows could not start the engine because a \
-                library it needs was not found. A oneMKL build needs the folder that holds \
-                mkl_rt.3.dll: choose its folder under Engine files."
-                .into(),
-            Some(c) => format!("the engine stopped with exit code {c} and no message"),
-            None => "the engine was stopped by the system".into(),
+    if !end.is_empty() {
+        return end.into();
+    }
+    match code {
+        // STATUS_DLL_NOT_FOUND.
+        Some(c) if c as u32 == 0xC000_0135 => "Windows could not start the engine because a \
+            library it needs was not found. A oneMKL build needs the folder that holds \
+            mkl_rt.3.dll: choose its folder under Engine files."
+            .into(),
+        Some(c) => format!("the engine stopped with exit code {c} and no message"),
+        None => "the engine was stopped by the system".into(),
+    }
+}
+
+/// The most lines of a running engine's log that are kept in memory. The run's folder has them all.
+pub const LOG_LINES: usize = 2000;
+/// A longer line is shown in parts.
+const LINE_BYTES: usize = 8 << 10;
+/// The most lines of the log that are given as the reason why a run failed.
+const WHY_LINES: usize = 12;
+/// The characters kept of the beginning of such a line, and as many of its end.
+const WHY_CHARS: usize = 500;
+
+/// The last lines of a log that say something. Of a very long one the middle is left out.
+#[derive(Default)]
+struct End {
+    lines: VecDeque<String>,
+    /// The line that is being added to.
+    start: String,
+    rest: VecDeque<char>,
+    cut: bool,
+    /// Whether there is more on it than blanks, also in what was left out.
+    says: bool,
+}
+
+impl End {
+    /// Adds to the last line.
+    fn add(&mut self, text: &str) {
+        self.says |= !text.trim().is_empty();
+        let room = WHY_CHARS.saturating_sub(self.start.chars().count());
+        let mut text = text.chars();
+        self.start.extend(text.by_ref().take(room));
+        for c in text {
+            if self.rest.len() == WHY_CHARS {
+                self.rest.pop_front();
+                self.cut = true;
+            }
+            self.rest.push_back(c);
         }
-    } else {
-        text.lines().take(12).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Ends the last line.
+    fn line(&mut self) {
+        let mut line = std::mem::take(&mut self.start);
+        if std::mem::take(&mut self.cut) {
+            line.push_str(" [...] ");
+        }
+        line.extend(self.rest.drain(..));
+        if !std::mem::take(&mut self.says) {
+            return;
+        }
+        if self.lines.len() == WHY_LINES {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(line.trim_end().into());
+    }
+
+    fn text(mut self) -> String {
+        self.line();
+        Vec::from(self.lines).join("\n")
+    }
+}
+
+/// How many bytes at the end are the beginning of a character that is not whole yet.
+fn unfinished(bytes: &[u8]) -> usize {
+    let last = bytes.utf8_chunks().last();
+    let open = last.map_or(&[][..], |c| c.invalid());
+    let whole = std::str::from_utf8(open).err().and_then(|e| e.error_len());
+    if whole.is_none() { open.len() } else { 0 }
+}
+
+/// Passes on what the engine says and writes its log to `file` as it comes. Returns the end of the
+/// log, and why the file does not have all of it. The engine is heard out when the file cannot be
+/// written: it would stop otherwise.
+fn listen(
+    engine: impl Read,
+    mut file: std::io::Result<impl Write>,
+    event: impl Fn(Event),
+) -> (String, Option<String>) {
+    let mut reader = BufReader::new(engine);
+    // What was read and not shown. It is a whole line, or else a part of a longer one.
+    let mut bytes = Vec::new();
+    let mut part = false;
+    let mut end = End::default();
+    loop {
+        let shown = bytes.len();
+        let mut rest = reader.by_ref().take((LINE_BYTES - shown) as u64);
+        let mut broken = rest.read_until(b'\n', &mut bytes).err();
+        let ended = bytes.ends_with(b"\n");
+        let mut last = broken.is_some() || !ended && bytes.len() < LINE_BYTES;
+        if !ended && !last && !part {
+            // Only what comes next tells whether this is the whole line.
+            match reader.fill_buf() {
+                Ok(more) => last = more.is_empty(),
+                Err(e) => (last, broken) = (true, Some(e)),
+            }
+        }
+        if !part
+            && broken.is_none()
+            && (ended || last)
+            && let Ok(line) = std::str::from_utf8(&bytes)
+            && let Some(progress) = Progress::parse(line)
+        {
+            event(Event::Progress(progress));
+            bytes.clear();
+        }
+        if let Ok(f) = &mut file
+            && let Err(e) = f.write_all(&bytes[shown.min(bytes.len())..])
+        {
+            file = Err(e);
+        }
+        // The next part begins with the character or the line end that this one ends in the middle
+        // of.
+        let next = match ended || last {
+            true => Vec::new(),
+            false if bytes.ends_with(b"\r") => bytes.split_off(bytes.len() - 1),
+            false => bytes.split_off(bytes.len() - unfinished(&bytes)),
+        };
+        if !bytes.is_empty() {
+            let mut text = String::from_utf8_lossy(&bytes).into_owned();
+            if ended {
+                text.truncate(text.trim_end().len());
+            }
+            end.add(&text);
+            if ended {
+                end.line();
+            }
+            if !(part && text.is_empty()) {
+                event(Event::Line(text));
+            }
+        }
+        part = !ended;
+        bytes = next;
+        if last {
+            let unsaved = file
+                .err()
+                .map(|e| format!("The engine's log could not be saved: {e}"));
+            let unheard = broken.map(|e| {
+                format!("The engine's log is not whole, because it could not be read on: {e}")
+            });
+            return (end.text(), both(unsaved, unheard));
+        }
+    }
+}
+
+/// Both messages, when there are two.
+fn both(a: Option<String>, b: Option<String>) -> Option<String> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+        (a, b) => a.or(b),
     }
 }
 
@@ -910,22 +1131,19 @@ fn name_results(folder: &Path, partial: &Path, output: &Path) -> std::io::Result
 
 const PARTIAL: &str = "results.partial";
 
-/// Carries out one run in a new folder of its own, and saves its record and log there. Whatever goes
-/// wrong is in the record.
-pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 'static) -> Record {
-    let started = Instant::now();
-    let unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let mut record = Record {
+/// The record of a run that starts now.
+fn begun(req: &Request) -> Record {
+    Record {
         schema: SCHEMA.into(),
         status: Status::Failed,
         plan: req.plan.clone(),
         engine: req.engine.exe.clone(),
         input: req.input.clone(),
-        input_written_ms: written_ms(&req.input),
+        input_written_ms: None,
         arguments: req.choice.arguments(),
-        started_unix: unix,
+        started_unix: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
         wall_seconds: 0.0,
         exit_code: None,
         output: None,
@@ -935,30 +1153,39 @@ pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 's
         report: Value::Null,
         folder: PathBuf::new(),
         unsaved: None,
-    };
-    record.folder = match new_folder(req, unix) {
+    }
+}
+
+/// Carries out one run in a new folder of its own, and saves its record and log there. Whatever goes
+/// wrong is in the record.
+pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 'static) -> Record {
+    let started = Instant::now();
+    let mut record = begun(req);
+    record.input_written_ms = written_ms(&req.input);
+    record.folder = match new_folder(req, record.started_unix) {
         Ok(folder) => folder,
         Err(e) => {
             record.message = Some(e);
             return record;
         }
     };
-    let log = solve(req, cancel, event, &mut record).unwrap_or_else(|e| {
-        record.message = Some(e.clone());
-        e
-    });
+    if let Err(e) = solve(req, cancel, event, &mut record) {
+        record.message = Some(e);
+    }
     record.wall_seconds = started.elapsed().as_secs_f64();
-    record.unsaved = save(&record, &log).err();
+    if let Err(e) = save(&record) {
+        record.unsaved = both(record.unsaved.take(), Some(e));
+    }
     record
 }
 
-/// Runs the engine, notes in the record how that went, and returns the engine's log.
+/// Runs the engine, and notes in the record how that went.
 fn solve(
     req: &Request,
     cancel: &AtomicBool,
     event: impl Fn(Event) + Send + 'static,
     record: &mut Record,
-) -> Result<String, String> {
+) -> Result<(), String> {
     let folder = &record.folder;
     let output = folder.join(output_name(&req.input));
     let partial = folder.join(PARTIAL);
@@ -993,25 +1220,8 @@ fn solve(
         }
         bytes
     });
-    let log = std::thread::spawn(move || {
-        let mut all = String::new();
-        if let Some(s) = stderr {
-            let mut reader = BufReader::new(s);
-            let mut bytes = Vec::new();
-            while reader.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
-                let text = String::from_utf8_lossy(&bytes).trim_end().to_owned();
-                bytes.clear();
-                if let Some(progress) = Progress::parse(&text) {
-                    event(Event::Progress(progress));
-                    continue;
-                }
-                all.push_str(&text);
-                all.push('\n');
-                event(Event::Line(text));
-            }
-        }
-        all
-    });
+    let file = std::fs::File::create(folder.join("engine.log"));
+    let log = std::thread::spawn(move || stderr.map(|s| listen(s, file, event)));
     let mut cancelled = false;
     let status = loop {
         if !cancelled && cancel.load(Ordering::Relaxed) {
@@ -1029,7 +1239,14 @@ fn solve(
     };
     let report: Value =
         serde_json::from_slice(&report.join().unwrap_or_default()).unwrap_or(Value::Null);
-    let log = log.join().unwrap_or_default();
+    let (end, unsaved) = match log.join() {
+        Ok(heard) => heard.unwrap_or_default(),
+        Err(_) => {
+            let why = "The engine's log is not whole, because reading it broke down.";
+            (String::new(), Some(why.into()))
+        }
+    };
+    record.unsaved = unsaved;
 
     let finished = matches!(status.code(), Some(0 | WITH_OMISSIONS));
     let written = finished && report["verdict"] == "written" && partial.is_file();
@@ -1049,7 +1266,7 @@ fn solve(
     } else {
         (
             Status::Failed,
-            Some(failure_text(&report, &log, status.code())),
+            Some(failure_text(&report, &end, status.code())),
         )
     };
     if record.status != Status::Written {
@@ -1060,13 +1277,13 @@ fn solve(
     }
     record.output = (record.status == Status::Written).then_some(output);
     record.exit_code = status.code();
-    record.omitted = omissions(&report);
+    record.omitted = omissions(&report).map(|o| o.what).collect();
     record.report = report;
-    Ok(log)
+    Ok(())
 }
 
-/// Saves the record and the log, or says what could not be saved.
-fn save(record: &Record, log: &str) -> Result<(), String> {
+/// Saves the record, or says why it could not be.
+fn save(record: &Record) -> Result<(), String> {
     let file = record.folder.join("run.json");
     // Under another name first: half a record would hide the run.
     let part = record.folder.join("run.json.part");
@@ -1079,9 +1296,7 @@ fn save(record: &Record, log: &str) -> Result<(), String> {
                 "The record of this run could not be saved, so the run is not listed any more after \
                  Reload: {e}"
             )
-        })?;
-    std::fs::write(record.folder.join("engine.log"), log)
-        .map_err(|e| format!("The engine's log could not be saved: {e}"))
+        })
 }
 
 /// The runs recorded for a project, newest first. Folders without a readable record are left out.
@@ -1108,12 +1323,36 @@ pub fn history(runs_dir: &Path) -> Vec<Record> {
     runs
 }
 
+/// What a running engine has said since somebody asked last.
+#[derive(Debug, Default)]
+pub struct News {
+    /// The latest lines of its log, [`LOG_LINES`] at most.
+    pub lines: VecDeque<String>,
+    pub progress: Option<Progress>,
+}
+
+impl News {
+    fn add(&mut self, event: Event) {
+        match event {
+            Event::Progress(p) => self.progress = Some(p),
+            Event::Line(line) => {
+                if self.lines.len() == LOG_LINES {
+                    self.lines.pop_front();
+                }
+                self.lines.push_back(line);
+            }
+        }
+    }
+}
+
 /// A run on its own thread.
 pub struct Running {
     cancel: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-    events: Receiver<Event>,
-    done: Receiver<Record>,
+    news: Arc<Mutex<News>>,
+    /// `None` once it was asked and answered.
+    done: Option<Receiver<Record>>,
+    begun: Record,
     pub plan: String,
     pub solver: Solver,
     pub threads: usize,
@@ -1124,26 +1363,30 @@ impl Running {
     /// Starts a run; `wake` is called when there is something new to show.
     pub fn start(req: Request, wake: impl Fn() + Clone + Send + 'static) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
-        let (event_tx, events) = channel();
+        let news = Arc::new(Mutex::new(News::default()));
         let (done_tx, done) = channel();
+        let begun = begun(&req);
         let plan = req.plan.clone();
         let solver = req.choice.solver;
         let threads = req.threads.max(1);
         let flag = cancel.clone();
+        let told = news.clone();
         let thread = std::thread::spawn(move || {
             let on_line = wake.clone();
-            let record = run(&req, &flag, move |l| {
-                let _ = event_tx.send(l);
-                on_line();
-            });
-            let _ = done_tx.send(record);
-            wake();
+            let work = || {
+                run(&req, &flag, move |e| {
+                    told.lock().unwrap().add(e);
+                    on_line();
+                })
+            };
+            crate::tell(done_tx, work, wake);
         });
         Self {
             cancel,
             thread: Some(thread),
-            events,
-            done,
+            news,
+            done: Some(done),
+            begun,
             plan,
             solver,
             threads,
@@ -1151,16 +1394,32 @@ impl Running {
         }
     }
 
-    pub fn new_events(&self) -> Vec<Event> {
-        self.events.try_iter().collect()
+    pub fn news(&self) -> News {
+        std::mem::take(&mut self.news.lock().unwrap())
     }
 
-    pub fn finished(&self) -> Option<Record> {
-        self.done.try_recv().ok()
+    /// How it ended. That is said once.
+    pub fn finished(&mut self) -> Option<Record> {
+        let end = match self.done.as_ref()?.try_recv() {
+            Ok(record) => record,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Record {
+                wall_seconds: self.started.elapsed().as_secs_f64(),
+                message: Some("The run stopped unexpectedly. Try again.".into()),
+                ..self.begun.clone()
+            },
+        };
+        self.done = None;
+        Some(end)
     }
 
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether nothing of it goes on any more.
+    pub fn is_done(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
 }
 
@@ -1184,6 +1443,161 @@ mod tests {
         assert_eq!(Progress::parse(line).unwrap().fraction(), 0.5);
         assert_eq!(Progress::parse("[progress] loop start"), None);
         assert_eq!(Progress::parse(r#"{"schema":"other"}"#), None);
+    }
+
+    const PROGRESS: &str = r#"{"schema":"fast-unsteady-progress/v1","sim_hours":3,"total_hours":6,"steps":90,"step_seconds":120,"wall_seconds":1.5,"done":false}"#;
+
+    /// A file that takes this many bytes.
+    struct Disk(Vec<u8>, usize);
+
+    impl Write for &mut Disk {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.0.len() + bytes.len() > self.1 {
+                return Err(std::io::Error::other("the disk is full"));
+            }
+            self.0.extend(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A pipe that breaks once these bytes were read.
+    struct Breaks<'a>(&'a [u8]);
+
+    impl Read for Breaks<'_> {
+        fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.read(to)? {
+                0 => Err(std::io::Error::other("the pipe broke")),
+                n => Ok(n),
+            }
+        }
+    }
+
+    /// What was saved, what was shown, how much progress was told, the end and what went wrong.
+    fn heard(said: impl Read) -> (Vec<u8>, Vec<String>, usize, String, Option<String>) {
+        let mut disk = Disk(Vec::new(), usize::MAX);
+        let events = Mutex::new(Vec::new());
+        let (end, unsaved) = listen(said, Ok(&mut disk), |e| events.lock().unwrap().push(e));
+        let mut lines = Vec::new();
+        let mut progress = 0;
+        for event in events.into_inner().unwrap() {
+            match event {
+                Event::Line(line) => lines.push(line),
+                Event::Progress(_) => progress += 1,
+            }
+        }
+        (disk.0, lines, progress, end, unsaved)
+    }
+
+    #[test]
+    fn a_long_line_or_an_empty_one_does_not_hide_why_the_engine_stopped() {
+        let why = "no boundary at A";
+        let long = format!("{why}\nbegins {} ends", "x".repeat(10 << 20));
+        let (saved, lines, _, end, _) = heard(long.as_bytes());
+        assert!(saved == long.as_bytes());
+        assert!(lines.iter().all(|l| l.len() <= LINE_BYTES));
+        assert!(end.starts_with(&format!("{why}\nbegins xx")), "{end}");
+        assert!(end.contains("xx [...] xx") && end.ends_with("xx ends"));
+        assert!(end.len() < 1100, "{}", end.len());
+
+        let (_, _, _, end, _) = heard(format!("{why}\r\n{}", " \r\n".repeat(14)).as_bytes());
+        assert_eq!(end, why);
+        let many: String = (0..20).map(|i| format!("line {i}\n\n")).collect();
+        let (_, _, _, end, _) = heard(many.as_bytes());
+        assert_eq!(end.lines().next(), Some("line 8"));
+        assert_eq!(end.lines().count(), WHY_LINES);
+        let blank = format!("{why}\n{}", format!("{}\n", " ".repeat(9000)).repeat(13));
+        assert_eq!(heard(blank.as_bytes()).3, why);
+        // A line that is not cut is given as it is.
+        let line = "y".repeat(2 * WHY_CHARS);
+        assert_eq!(heard(line.as_bytes()).3, line);
+    }
+
+    #[test]
+    fn only_a_whole_line_is_progress() {
+        let said = format!("a\r\n{PROGRESS}\r\nb\n{PROGRESS}");
+        let (saved, lines, progress, end, unsaved) = heard(said.as_bytes());
+        assert_eq!((saved, progress), (b"a\r\nb\n".to_vec(), 2));
+        assert_eq!((lines.join("|"), end.as_str()), ("a|b".into(), "a\nb"));
+        assert_eq!(unsaved, None);
+        // The end of a longer line, wherever that line is cut.
+        for before in LINE_BYTES - 200..=LINE_BYTES + 1 {
+            let said = format!("{}{PROGRESS}\n", "x".repeat(before));
+            let (saved, lines, progress, ..) = heard(said.as_bytes());
+            assert!(saved == said.as_bytes() && progress == 0, "{before}");
+            assert_eq!(lines.concat(), said.trim_end());
+        }
+        // What a broken pipe leaves of a line may be only a part of it.
+        assert_eq!(heard(Breaks(PROGRESS.as_bytes())).2, 0);
+        // As long as a line may be, and longer. Its end is not part of what is said.
+        let blank = " ".repeat(LINE_BYTES - PROGRESS.len());
+        let most = format!("{PROGRESS}{blank}");
+        assert_eq!(heard(most.as_bytes()).2, 1);
+        assert_eq!(heard(Breaks(most.as_bytes())).2, 0);
+        let (saved, lines, progress, ..) = heard(format!("{most} ").as_bytes());
+        assert_eq!((saved.len(), progress), (LINE_BYTES + 1, 0));
+        assert_eq!(lines.concat(), format!("{most} "));
+    }
+
+    #[test]
+    fn a_line_end_at_the_limit_is_no_line_of_its_own() {
+        for length in LINE_BYTES - 3..LINE_BYTES + 2 {
+            for end in ["\n", "\r\n"] {
+                let line = "x".repeat(length);
+                let said = format!("{line}{end}next{end}");
+                let (saved, lines, ..) = heard(said.as_bytes());
+                assert!(saved == said.as_bytes());
+                assert_eq!(lines.concat(), format!("{line}next"), "{length} {end:?}");
+                assert!(!lines.iter().any(String::is_empty), "{length} {end:?}");
+            }
+        }
+        // One that ends no line is kept.
+        let said = format!("{}\rnext", "x".repeat(LINE_BYTES - 1));
+        assert_eq!(heard(said.as_bytes()).1.concat(), said);
+    }
+
+    #[test]
+    fn a_character_is_not_cut_in_two() {
+        for sign in ["\u{e9}", "\u{20ac}", "\u{1f30a}"] {
+            for before in LINE_BYTES - 5..LINE_BYTES + 2 {
+                let said = format!("{}{sign} {}", "x".repeat(before), sign.repeat(9000));
+                let (saved, lines, _, end, _) = heard(said.as_bytes());
+                assert!(saved == said.as_bytes());
+                assert!(lines.concat() == said, "{sign} after {before}");
+                assert!(end.ends_with(sign));
+            }
+        }
+        // One that never becomes whole, and one that is none, show as what they are.
+        for (odd, shown) in [(&b"\xe2\x82"[..], 1), (b"\xff\xff", 2)] {
+            let said = [&b"x".repeat(LINE_BYTES - odd.len()), odd].concat();
+            let (saved, lines, ..) = heard(&said[..]);
+            assert!(saved == said);
+            assert_eq!(lines.concat().matches('\u{fffd}').count(), shown);
+        }
+    }
+
+    #[test]
+    fn a_log_that_is_not_whole_says_so() {
+        let (saved, lines, _, end, unsaved) = heard(Breaks(b"fatal\nmore"));
+        assert_eq!(saved, b"fatal\nmore");
+        assert_eq!((lines.len(), end.as_str()), (2, "fatal\nmore"));
+        let unsaved = unsaved.unwrap();
+        assert!(unsaved.contains("the pipe broke"), "{unsaved}");
+        // Nor can the file take it, and what was said is heard all the same.
+        let mut disk = Disk(Vec::new(), 6);
+        let (end, unsaved) = listen(Breaks(b"fatal\nmore"), Ok(&mut disk), |_| ());
+        assert_eq!(
+            (&disk.0[..], end.as_str()),
+            (&b"fatal\n"[..], "fatal\nmore")
+        );
+        let unsaved = unsaved.unwrap();
+        assert!(
+            unsaved.contains("the disk is full") && unsaved.contains("the pipe broke"),
+            "{unsaved}"
+        );
     }
 
     #[test]

@@ -80,7 +80,7 @@ impl App {
             unit: unit.into(),
             files: self.map_files(&path),
         };
-        self.map_wanted = Arc::new(AtomicUsize::new(1));
+        self.map_wanted = Arc::new(());
         let wanted = Arc::downgrade(&self.map_wanted);
         let read = move || {
             // Nobody sees the answer of one that is given up.
@@ -89,7 +89,10 @@ impl App {
         };
         #[cfg(test)]
         if self.hold_maps {
-            self.map_job = Some((path, Job::Working(std::sync::mpsc::channel().1)));
+            // Held, not ended: its sender is kept, so it never answers and never closes.
+            let (send, receive) = std::sync::mpsc::channel();
+            std::mem::forget(send);
+            self.map_job = Some((path, Job::Working(receive)));
             return;
         }
         self.map_job = Some((path, Job::start(ctx, read)));
@@ -101,7 +104,42 @@ impl App {
         self.load_map(self.map_source().unwrap_or_default(), ctx);
     }
 
-    pub(super) fn map_view(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    /// Whether there is no map at all. The project's terrain can be looked at without a plan.
+    fn nothing_drawn(&self) -> bool {
+        self.map.shown.is_none() && self.map.empty()
+    }
+
+    /// Why the selected plan is not on the map, when it isn't.
+    fn undrawn(&self) -> Vec<String> {
+        let source = self.map_source();
+        let undrawn = match &self.map.shown {
+            None => source.is_none() || self.map_job.is_none(),
+            Some(shown) => source.is_none() && self.of_another_plan(shown),
+        };
+        if !undrawn {
+            return Vec::new();
+        }
+        if let Some(e) = &self.map_error {
+            return vec![format!("This plan could not be drawn: {e}")];
+        }
+        let mut lines = vec!["There is no map for this plan yet.".to_owned()];
+        if let Some(p) = self.plan().filter(|p| make::lacks_files(p)) {
+            let files = "The files that hold its geometry and inputs are";
+            lines.push(if self.make.stage(&p.number).is_some() {
+                format!("{files} being created.")
+            } else if self.plan_panel {
+                format!("{files} not there yet. The button that creates them is on the right.")
+            } else {
+                format!(
+                    "{files} not there yet. Press Plan at the top for the button that creates them."
+                )
+            });
+        }
+        lines
+    }
+
+    /// What stands above the map: what it shows, what to know about it, and its coordinate system.
+    pub(super) fn above_map(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let mut result = Ok(());
         let source = self.map_source();
         ui.horizontal(|ui| {
@@ -112,13 +150,6 @@ impl App {
                     .clicked()
             {
                 self.load_map(path.clone(), ctx);
-            }
-            if self.map_job.is_some() {
-                ui.spinner();
-                ui.label("Reading layers…");
-            } else if let Some(name) = self.map.reading() {
-                ui.spinner();
-                ui.label(format!("Reading {name}…"));
             }
             if !self.map.empty() && ui.button("Full extent").clicked() {
                 result = self.map.zoom_full();
@@ -132,33 +163,35 @@ impl App {
             }
         });
         if let Err(e) = result {
-            self.error = Some(e);
+            self.report(Notice::Project, e);
         }
-        for n in &self.map.notes {
-            ui.colored_label(warn(ui), n);
-        }
-        let undrawn = match &self.map.shown {
-            None => source.is_none() || self.map_job.is_none(),
-            Some(shown) => source.is_none() && self.of_another_plan(shown),
+        let nothing = self.nothing_drawn();
+        // Where there is no map, there is room for the first of these below.
+        let mut notes = if nothing { Vec::new() } else { self.undrawn() };
+        let color = if !notes.is_empty() && self.map_error.is_some() {
+            bad(ui)
+        } else {
+            warn(ui)
         };
-        if undrawn {
-            if let Some(e) = &self.map_error {
-                ui.colored_label(bad(ui), format!("This plan could not be drawn: {e}"));
-            } else {
-                ui.label("This plan has no HDF to draw yet.");
-                if let Some(p) = self.plan().filter(|p| make::lacks_files(p)).cloned() {
-                    ui.label("The files that hold its geometry and inputs are not there yet.");
-                    self.make_box(ui, &p, ctx);
-                }
-            }
-        }
-        // The project's terrain can be looked at without a plan.
-        let nothing = self.map.shown.is_none() && self.map.empty();
+        notes.extend(self.map.notes.iter().cloned());
+        short(ui, &notes, color);
         // Also after a system was entered, so that a wrong one can be corrected.
         if self.map.waits_for_a_place() || !nothing && !self.map.placed || !self.crs.is_empty() {
-            ui.horizontal(|ui| self.coordinate_system(ui, ctx));
+            ui.horizontal_wrapped(|ui| self.coordinate_system(ui, ctx));
         }
-        if nothing {
+    }
+
+    pub(super) fn map_view(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        if self.nothing_drawn() {
+            let color = match self.map_error {
+                Some(_) => bad(ui),
+                None => ui.visuals().text_color(),
+            };
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for line in self.undrawn() {
+                    ui.colored_label(color, line);
+                }
+            });
             return;
         }
         let rect = ui.available_rect_before_wrap();
@@ -178,7 +211,7 @@ impl App {
     fn coordinate_system(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let label = ui.label("Coordinate system");
         let field = egui::TextEdit::singleline(&mut self.crs).hint_text("EPSG:2965");
-        let field = ui.add(field.desired_width(160.0)).labelled_by(label.id);
+        let field = ui.add(field.desired_width(95.0)).labelled_by(label.id);
         let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let idle = self.map_job.is_none() && !self.crs.trim().is_empty();
         let mut apply = ui.add_enabled(idle, egui::Button::new("Apply")).clicked();
@@ -262,11 +295,11 @@ impl App {
             if row.changed() {
                 result = self.map.set_streets(streets);
                 self.settings.no_street_map = !streets;
-                self.save_settings();
+                self.save_settings(ui.ctx());
             }
         }
         if let Err(e) = result {
-            self.error = Some(e);
+            self.report(Notice::Project, e);
         }
     }
 
@@ -301,9 +334,7 @@ impl App {
             if let Some(color) = row.color {
                 line_sample(ui, color);
             }
-            if self.map.is_reading(row) {
-                ui.spinner();
-            } else if let Some(why) = row.problem.as_ref().filter(|_| row.dead) {
+            if let Some(why) = row.problem.as_ref().filter(|_| row.dead) {
                 ui.add(egui::Label::new(RichText::new(why).small().weak()).truncate())
                     .on_hover_text(why);
             } else if on && self.map.too_small(i) {

@@ -5,12 +5,13 @@ use super::{App, Input, InputKind, Job, bad, good, path_label, primary, warn};
 use eframe::egui::{self, Atom, AtomExt as _, Color32, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
 use ras_gui_core::engine::{
-    Assessment, Progress, Record, Request, Running, Solver, Status, Version,
+    self, Assessment, Progress, Record, Request, Running, Solver, Status, Version,
 };
 use ras_gui_core::native::Task;
 use ras_gui_core::project::{Age, PlanRow};
 use ras_gui_core::refusals;
 use ras_gui_core::results::{self, Difference};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 /// Comparisons with HEC-RAS that are read at the same time.
@@ -32,7 +33,7 @@ const ROW: f32 = 27.0;
 pub(super) struct Active {
     pub run: Running,
     pub progress: Option<Progress>,
-    pub log: Vec<String>,
+    pub log: VecDeque<String>,
 }
 
 impl Active {
@@ -176,7 +177,7 @@ impl App {
             self.running.push(Active {
                 run: Running::start(request, move || wake.request_repaint()),
                 progress: None,
-                log: Vec::new(),
+                log: VecDeque::new(),
             });
         }
     }
@@ -193,14 +194,10 @@ impl App {
         let mut ended = Vec::new();
         self.running.retain_mut(|a| {
             let result = a.run.finished();
-            for event in a.run.new_events() {
-                match event {
-                    super::Event::Line(line) => a.log.push(line),
-                    super::Event::Progress(p) => a.progress = Some(p),
-                }
-            }
-            let extra = a.log.len().saturating_sub(super::LOG_LINES);
-            a.log.drain(..extra);
+            let news = a.run.news();
+            a.log.extend(news.lines);
+            a.log.drain(..a.log.len().saturating_sub(engine::LOG_LINES));
+            a.progress = news.progress.or(a.progress.take());
             let going = result.is_none();
             ended.extend(result);
             going
@@ -209,7 +206,10 @@ impl App {
             for record in ended {
                 self.finished += 1;
                 if let Some(why) = &record.unsaved {
-                    self.error = Some(format!("{}: {why}", run_name(&record)));
+                    self.report(
+                        super::Notice::Project,
+                        format!("{}: {why}", run_name(&record)),
+                    );
                 }
                 self.compare_with_native(&record);
                 self.runs.insert(0, record);
@@ -217,7 +217,7 @@ impl App {
             self.start_waiting(ctx);
         }
         for job in self.compared.values_mut() {
-            job.poll();
+            job.poll_doing("Comparing the results with HEC-RAS");
         }
         let mut working = self
             .compared
@@ -497,7 +497,7 @@ impl App {
 
     /// The plans, each with a box to run it, grouped by geometry.
     pub(super) fn plan_list(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let Some(project) = self.project.take() else {
+        let Some(project) = self.project.clone() else {
             return;
         };
         ui.add_space(4.0);
@@ -505,10 +505,8 @@ impl App {
         for note in &project.notes {
             ui.colored_label(warn(ui), note);
         }
-        // `state` and the rest read the project from here.
-        let plans = project.plans.clone();
-        self.project = Some(project);
-        self.run_bar(ui, ctx, &plans);
+        let plans = &project.plans;
+        self.run_bar(ui, ctx, plans);
         ui.add_space(4.0);
 
         let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
@@ -519,17 +517,18 @@ impl App {
             }
         }
         let mut chosen = None;
+        let mut visible = Vec::new();
         egui::ScrollArea::vertical()
             .id_salt("plans")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                if let [(_, rows)] = groups.as_slice() {
-                    for &i in rows {
-                        self.plan_row(ui, i, &plans[i], &mut chosen);
-                    }
-                    return;
-                }
                 for (geometry, rows) in &groups {
+                    if groups.len() == 1 {
+                        for &i in rows {
+                            visible.push(self.plan_row(ui, i, &plans[i], &mut chosen));
+                        }
+                        continue;
+                    }
                     let id = ui.make_persistent_id(("geometry", geometry));
                     let name = match plans[rows[0]].geometry_title.as_str() {
                         "" if geometry.is_empty() => "No geometry",
@@ -541,12 +540,32 @@ impl App {
                         id,
                         true,
                     )
-                    .show_header(ui, |ui| self.group_header(ui, name, geometry, &plans, rows))
+                    .show_header(ui, |ui| self.group_header(ui, name, geometry, plans, rows))
                     .body_unindented(|ui| {
                         for &i in rows {
-                            self.plan_row(ui, i, &plans[i], &mut chosen);
+                            visible.push(self.plan_row(ui, i, &plans[i], &mut chosen));
                         }
                     });
+                }
+                // In list order, skipping folded groups. Leave keys in every other widget alone.
+                if let Some(at) = visible
+                    .iter()
+                    .position(|(_, row, tick)| row.has_focus() || tick.has_focus())
+                {
+                    let pressed =
+                        |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+                    let next = if pressed(egui::Key::ArrowDown) {
+                        (at + 1).min(visible.len() - 1)
+                    } else if pressed(egui::Key::ArrowUp) {
+                        at.saturating_sub(1)
+                    } else {
+                        return;
+                    };
+                    ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+                    let (i, row, _) = &visible[next];
+                    row.request_focus();
+                    row.scroll_to_me(None);
+                    chosen = Some(*i);
                 }
             });
         if let Some(i) = chosen {
@@ -586,24 +605,28 @@ impl App {
         }
     }
 
-    fn plan_row(&mut self, ui: &mut Ui, i: usize, p: &PlanRow, chosen: &mut Option<usize>) {
+    fn plan_row(
+        &mut self,
+        ui: &mut Ui,
+        i: usize,
+        p: &PlanRow,
+        chosen: &mut Option<usize>,
+    ) -> (usize, egui::Response, egui::Response) {
         let state = self.state(ui, p);
         let size = egui::vec2(ui.available_width(), ROW);
         let across = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(size, across, |ui| {
             let ready = self.can_tick(p);
             let mut on = ready && self.ticked.contains(&p.number);
-            let tick = ui.add_enabled(ready, egui::Checkbox::without_text(&mut on));
+            let tick = ui
+                .add_enabled(ready, egui::Checkbox::without_text(&mut on))
+                .on_hover_text("Space to tick or clear");
             tick.widget_info(|| {
                 let name = format!("Tick {}", p.title);
                 egui::WidgetInfo::selected(egui::Role::CheckBox, ready, on, name)
             });
-            if tick.changed() {
-                if on {
-                    self.ticked.insert(p.number.clone());
-                } else {
-                    self.ticked.remove(&p.number);
-                }
+            if tick.clicked() {
+                tick.request_focus();
             }
             let selected = i == self.selected;
             let title = if selected {
@@ -627,10 +650,28 @@ impl App {
                 .corner_radius(5.0)
                 .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
                 .min_size(egui::vec2(ui.available_width(), ROW));
-            if ui.add(row).on_hover_text(hint.trim_end()).clicked() {
+            hint.push_str("\nUp and Down to select, Space to tick or clear");
+            let row = ui.add(row).on_hover_text(hint);
+            // egui also counts Space as a click on the focused button.
+            let space = row.has_focus()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+            if row.clicked() && !space {
+                row.request_focus();
                 *chosen = Some(i);
             }
-        });
+            if ready && space {
+                on = !on;
+            }
+            if tick.changed() || ready && space {
+                if on {
+                    self.ticked.insert(p.number.clone());
+                } else {
+                    self.ticked.remove(&p.number);
+                }
+            }
+            (i, row, tick)
+        })
+        .inner
     }
 
     /// The button that runs the ticked plans, how they run, and how far they are.

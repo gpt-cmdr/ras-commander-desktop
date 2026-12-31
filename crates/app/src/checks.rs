@@ -1,7 +1,7 @@
 //! What the engine says about plans: which solvers can run them, and what stops them.
 
 use super::*;
-use ras_gui_core::engine::Feature;
+use ras_gui_core::engine::{Feature, Omission};
 use ras_gui_core::native::Task;
 use ras_gui_core::project::Companions;
 use ras_gui_core::refusals;
@@ -89,12 +89,6 @@ impl App {
             return;
         }
         self.ask_about(ctx);
-        // What still waits its turn for a plan the user has gone past is not asked any more.
-        let selected = self.key();
-        let asked = self.agent.ask.as_ref().map(|a| &a.key);
-        self.checks.retain(|k, look| {
-            look.waiting() == 0 || Some(k) == selected.as_ref() || Some(k) == asked
-        });
         if self.checks.contains_key(&key) {
             return;
         }
@@ -104,7 +98,7 @@ impl App {
             .filter(|s| self.unfit(*s, plan).is_none());
         let fit: Vec<Solver> = fit.collect();
         // Without the description there is no job yet, and `poll` comes back here when it is in.
-        let look = self.look(&key, false, fit.len(), ctx, move |ask| {
+        let look = self.look(&key, false, ctx, move |ask| {
             std::thread::scope(|scope| {
                 let ask = &ask;
                 let asked = fit.into_iter().map(|s| (s, scope.spawn(move || ask(s))));
@@ -120,20 +114,32 @@ impl App {
         }
     }
 
+    /// Takes in what the engine said of the selected plan and the one an agent asks to run. A look at
+    /// one the user has gone past is ended.
+    pub(super) fn poll_checks(&mut self) {
+        for look in self.checks.values_mut() {
+            let stopped = |s| (s, Err(STOPPED.into()));
+            look.job.poll_or(|| Solver::ALL.map(stopped).into());
+        }
+        let selected = self.key();
+        let asked = self.agent.ask.as_ref().map(|a| &a.key);
+        self.checks.retain(|k, look| {
+            look.job.ready().is_some() || Some(k) == selected.as_ref() || Some(k) == asked
+        });
+    }
+
     /// The plan that has this input.
     fn plan_of(&self, key: &Key) -> Option<&PlanRow> {
         let mut plans = self.project.iter().flat_map(|p| &p.plans);
         plans.find(|p| matches!(&p.input, Input::Ready { path, .. } if *path == key.input))
     }
 
-    /// Asks the engine about a plan and at most `most` solvers, away from the window; `first` before
-    /// what others wait for. A plan that needs files of its own for that has them only until the
+    /// Asks the engine about a plan, away from the window; `first` before what others wait for. A plan that needs files of its own for that has them only until the
     /// answer is in.
     pub(super) fn look<T: Send + 'static>(
         &self,
         key: &Key,
         first: bool,
-        most: usize,
         ctx: &egui::Context,
         answer: impl FnOnce(&(dyn Fn(Solver) -> Result<Assessment, String> + Sync)) -> T
         + Send
@@ -152,7 +158,7 @@ impl App {
             version,
             ..
         } = key.clone();
-        Some(Look::start(ctx, most, move |waiting| {
+        Some(Look::start(ctx, move |wanted| {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
             let dir = runs.join(format!(".check-{}-{n}", std::process::id()));
@@ -160,11 +166,12 @@ impl App {
             let stage = OnceLock::new();
             let answer = answer(&|solver| {
                 let _turn = turns::LOOKS
-                    .turn(first, waiting)
+                    .turn(first, wanted)
                     .ok_or("nobody waits for this")?;
                 let stage = stage.get_or_init(|| Stage::new(&input, &companions, &dir));
                 let input = stage.as_ref().map_err(Clone::clone)?.input();
-                engine.assess_solver(input, &about, solver, version, &allowed)
+                let wanted = || wanted.strong_count() > 0;
+                engine.assess_solver(input, &about, solver, version, &allowed, &wanted)
             });
             drop(stage);
             if new {
@@ -222,8 +229,9 @@ impl App {
             let plans = plans.filter(|p| self.unfit(solver, [*p]).is_none());
             wanted.extend(plans.filter_map(|p| self.key_of(p)));
         }
-        self.looks
-            .retain(|(k, s), look| look.waiting() == 0 || *s == solver && wanted.contains(k));
+        self.looks.retain(|(k, s), look| {
+            look.job.ready().is_some() || *s == solver && wanted.contains(k)
+        });
         for key in wanted {
             let going = self.looks.values().filter(|l| l.job.ready().is_none());
             if going.count() >= turns::LOOKS.at_once {
@@ -236,7 +244,7 @@ impl App {
             self.ask_about(ctx);
             let place = (key, solver);
             if !self.looks.contains_key(&place)
-                && let Some(look) = self.look(&place.0, false, 1, ctx, move |ask| ask(solver))
+                && let Some(look) = self.look(&place.0, false, ctx, move |ask| ask(solver))
             {
                 self.looks.insert(place, look);
             }
@@ -509,9 +517,7 @@ impl App {
                     let text = format!("{what} Results with this: {}.", f.detail);
                     ui.colored_label(warn(ui), text).on_hover_text(&f.key);
                 }
-                for o in &a.omitted {
-                    ui.colored_label(warn(ui), format!("Will be left out: {o}"));
-                }
+                left_out(ui, "Will be left out", &a.omitted);
                 ui.collapsing(format!("All {} features checked", a.features.len()), |ui| {
                     egui::Grid::new("features")
                         .num_columns(3)
@@ -590,6 +596,18 @@ pub(super) fn refusal_list(ui: &mut Ui, a: &Assessment) {
     details(ui, &said);
 }
 
+/// Outputs a plan does without. One that every plan does without is no warning.
+pub(super) fn left_out(ui: &mut Ui, how: &str, omitted: &[Omission]) {
+    for o in omitted {
+        let text = format!("{how}: {}", o.what);
+        if o.usual {
+            ui.small(text);
+        } else {
+            ui.colored_label(warn(ui), text);
+        }
+    }
+}
+
 /// What the engine said, in its own words.
 pub(super) fn details(ui: &mut Ui, said: &[&Feature]) {
     ui.collapsing("Details", |ui| {
@@ -599,41 +617,40 @@ pub(super) fn details(ui: &mut Ui, said: &[&Feature]) {
     });
 }
 
-/// Questions to the engine about a plan. Those that still wait their turn when this is dropped are
-/// never put.
+/// Questions to the engine about a plan. When this is dropped, those that still wait their turn are
+/// never put, and the others end.
 pub(super) struct Look<T> {
     pub(super) job: Job<T>,
-    wanted: Arc<AtomicUsize>,
+    _wanted: Arc<()>,
     /// Which of all looks it is. Of two answers the one that was asked for later holds.
     pub(super) asked: usize,
 }
 
 impl<T: Send + 'static> Look<T> {
-    /// Asks away from the window. `most` turns are waited for, with what `ask` is given.
+    /// Asks away from the window. What `ask` is given lasts as long as somebody waits for the answer.
     pub(super) fn start(
         ctx: &egui::Context,
-        most: usize,
-        ask: impl FnOnce(&Weak<AtomicUsize>) -> T + Send + 'static,
+        ask: impl FnOnce(&Weak<()>) -> T + Send + 'static,
     ) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let asked = NEXT.fetch_add(1, Ordering::Relaxed);
-        let wanted = Arc::new(AtomicUsize::new(most));
-        let waiting = Arc::downgrade(&wanted);
-        let job = Job::start(ctx, move || ask(&waiting));
-        Self { job, wanted, asked }
+        let wanted = Arc::new(());
+        let still = Arc::downgrade(&wanted);
+        let job = Job::start(ctx, move || ask(&still));
+        Self {
+            job,
+            _wanted: wanted,
+            asked,
+        }
     }
 
     /// One that is over.
     pub(super) fn done(answer: T, asked: usize) -> Self {
         Self {
             job: Job::Ready(answer),
-            wanted: Arc::default(),
+            _wanted: Arc::default(),
             asked,
         }
-    }
-
-    fn waiting(&self) -> usize {
-        self.wanted.load(Ordering::Relaxed)
     }
 }
 

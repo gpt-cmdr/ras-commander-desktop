@@ -4,7 +4,7 @@
 //! allows it in the window, and every call is shown and logged.
 
 use super::checks::refusal_list;
-use super::{App, Key, bad, good, warn};
+use super::{App, Key, Writes, bad, good, warn};
 use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
@@ -14,12 +14,16 @@ use ras_gui_core::project::Input;
 use ras_gui_core::refusals;
 use serde_json::{Value, json};
 use std::io::Write as _;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 type Answer = Result<Reply, String>;
 const LOG_ENTRIES: usize = 200;
+const REPLACED: &str = "another map was asked for before this one was drawn; ask for it again";
 /// Log lines a status answer carries.
 const LOG_TAIL: usize = 15;
 /// The permission name for a plan's HEC-RAS version, which has a switch of its own in the engine.
@@ -53,8 +57,12 @@ pub(super) struct Agent {
     map: Option<(PathBuf, Sender<Answer>)>,
     /// How that file loaded.
     loaded: Option<Result<(), String>>,
+    /// Whether a picture is being drawn for it. One at a time: each can fill much memory, and goes
+    /// on when nobody waits for it any more.
+    pub(super) drawing: Arc<AtomicBool>,
     log: Vec<Entry>,
     log_file: Option<PathBuf>,
+    pub(super) writing: Option<Writes<Value>>,
 }
 
 impl Agent {
@@ -65,7 +73,7 @@ impl Agent {
         }
     }
 
-    fn record(&mut self, what: String, outcome: &Result<(), String>) {
+    fn record(&mut self, ctx: &egui::Context, what: String, outcome: &Result<(), String>) {
         let unix = SystemTime::now().duration_since(UNIX_EPOCH);
         let entry = Entry {
             unix: unix.map_or(0, |d| d.as_secs()),
@@ -75,22 +83,32 @@ impl Agent {
         };
         if let Some(path) = &self.log_file {
             let line = json!({"unix": entry.unix, "call": entry.what, "outcome": entry.outcome});
-            let written = path
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| {
-                    let mut file = std::fs::OpenOptions::new();
-                    writeln!(file.create(true).append(true).open(path)?, "{line}")
-                });
-            if written.is_err() {
-                // Shown once per launch; the window still lists every call.
-                self.log_file = None;
+            let log = self.writing.get_or_insert_with(|| {
+                let path = path.clone();
+                Writes::new(ctx, move |line| {
+                    path.parent()
+                        .map_or(Ok(()), std::fs::create_dir_all)
+                        .and_then(|()| {
+                            let mut file = std::fs::OpenOptions::new();
+                            writeln!(file.create(true).append(true).open(&path)?, "{line}")
+                        })
+                        .map_err(|e| format!("Could not save the agent log: {e}"))
+                })
+            });
+            if log.queue.send(line).is_err() {
+                ctx.request_repaint();
             }
         }
         self.log.push(entry);
         let extra = self.log.len().saturating_sub(LOG_ENTRIES);
         self.log.drain(..extra);
     }
+}
+
+/// Draws a picture, and says so when that breaks down.
+pub(super) fn drawn(draw: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<Vec<u8>, String> {
+    std::panic::catch_unwind(AssertUnwindSafe(draw))
+        .unwrap_or_else(|_| Err("drawing the picture broke down; ask for it again".into()))
 }
 
 fn permission_names(o: &OptIn) -> Vec<String> {
@@ -170,28 +188,48 @@ impl App {
             let ctx = ctx.clone();
             match Server::start(move || ctx.request_repaint()) {
                 Ok(server) => self.agent.server = Some(server),
-                Err(e) => self.error = Some(e),
+                Err(e) => self.report(super::Notice::General, e),
             }
-        } else {
-            self.agent.server = None;
-            self.agent.ask = None;
-            self.agent.map = None;
-            self.agent.loaded = None;
+        } else if let Some(server) = self.agent.server.take() {
+            self.stop_server(server);
+            self.forget_calls();
         }
         let what = if on {
             "access switched on"
         } else {
             "access switched off"
         };
-        self.agent.record(what.into(), &Ok(()));
+        self.agent.record(ctx, what.into(), &Ok(()));
+    }
+
+    /// Lets go of the calls that still wait for an answer.
+    pub(super) fn forget_calls(&mut self) {
+        self.agent.ask = None;
+        self.agent.map = None;
+        self.agent.loaded = None;
     }
 
     pub(super) fn answer_agent(&mut self, ctx: &egui::Context) {
+        if self.agent.server.as_ref().is_some_and(Server::is_done) {
+            // It ended without being switched off.
+            self.agent.server = None;
+            self.forget_calls();
+            self.report(
+                super::Notice::General,
+                "Agent access stopped unexpectedly. Switch it on again to retry.".into(),
+            );
+            return;
+        }
+        if let Some(e) = Writes::error(&mut self.agent.writing) {
+            self.agent.log_file = None;
+            self.agent.writing = None;
+            self.report(super::Notice::General, e);
+        }
         let messages = self.agent.server.as_ref().map(Server::messages);
         for message in messages.unwrap_or_default() {
             match message {
                 Message::Rejected(why) => {
-                    self.agent.record("request".into(), &Err(why));
+                    self.agent.record(ctx, "request".into(), &Err(why));
                 }
                 Message::Call {
                     command,
@@ -206,9 +244,12 @@ impl App {
                     let answer = if let Command::ViewMap { run } = command {
                         match self.agent_map(run.as_deref(), ctx) {
                             Ok(file) => {
-                                self.agent.record(what, &Ok(()));
+                                self.agent.record(ctx, what, &Ok(()));
                                 // Answered when the layers are read. An earlier wait ends here.
-                                self.agent.map = Some((file, reply));
+                                let earlier = self.agent.map.replace((file, reply));
+                                if let Some((_, reply)) = earlier {
+                                    let _ = reply.send(Err(REPLACED.into()));
+                                }
                                 self.agent.loaded = None;
                                 continue;
                             }
@@ -218,7 +259,7 @@ impl App {
                         self.perform(command, ctx)
                     };
                     let outcome = answer.as_ref().map(|_| ()).map_err(Clone::clone);
-                    self.agent.record(what, &outcome);
+                    self.agent.record(ctx, what, &outcome);
                     let _ = reply.send(answer);
                 }
             }
@@ -377,7 +418,7 @@ impl App {
                     "solver": a.run.solver.flag(),
                     "seconds": a.run.started.elapsed().as_secs(),
                     "progress": a.progress.map(|p| p.fraction()),
-                    "log": a.log[tail..],
+                    "log": a.log.range(tail..).collect::<Vec<_>>(),
                 })
             });
             // The person can start others while an agent waits for a yes.
@@ -447,7 +488,7 @@ impl App {
                     "cleared_by_same_permission":
                         a.cleared_too.iter().map(|f| &f.key).collect::<Vec<_>>(),
                     "needs": a.opt_in.as_ref().map(permission_names),
-                    "omitted_outputs": a.omitted,
+                    "omitted_outputs": a.omitted.iter().map(|o| &o.what).collect::<Vec<_>>(),
                 }),
             })
         };
@@ -465,6 +506,8 @@ impl App {
         let about = self.description();
         json!({
             "project": project.title,
+            "error": self.error(),
+            "errors": self.notices.iter().map(|(_, text)| text).collect::<Vec<_>>(),
             "path": project.path,
             "units": project.units,
             "engine": {
@@ -523,8 +566,8 @@ impl App {
     }
 
     /// Sends an agent the map it asked for, once the layers that are on have been made.
-    pub(super) fn answer_map(&mut self) {
-        if self.map.busy() || self.map_job.is_some() {
+    pub(super) fn answer_map(&mut self, ctx: &egui::Context) {
+        if self.map.busy() || self.map_job.is_some() || self.agent.drawing.load(Ordering::Acquire) {
             return;
         }
         let Some((file, reply)) = self.agent.map.take() else {
@@ -536,22 +579,43 @@ impl App {
             _ if self.map.shown.as_ref() != Some(&file) => {
                 Err("the window went on to show something else; ask for the map again".into())
             }
-            _ => self.map.picture().map(|png| Reply {
-                value: json!({
-                    "shown": file,
-                    "plan": self.what_is(&file).map(|(plan, _)| plan),
-                    "is": self.what_is(&file).map(|(_, what)| what),
-                    "notes": self.map.notes,
-                    "has_real_position": self.map.placed,
-                    "max_depth_classes": self.map.depth_classes().iter().map(|(name, classes)| {
-                        let ranges: Vec<_> = classes.iter().map(|(_, a, b)| [a, b]).collect();
-                        json!({"layer": name, "ranges": ranges})
-                    }).collect::<Vec<_>>(),
-                }),
-                png: Some(png),
-            }),
+            _ => self.map.picture(),
         };
-        let _ = reply.send(answer);
+        let picture = match answer {
+            Ok(picture) => picture,
+            Err(e) => {
+                let _ = reply.send(Err(e));
+                return;
+            }
+        };
+        let value = json!({
+            "shown": file,
+            "plan": self.what_is(&file).map(|(plan, _)| plan),
+            "is": self.what_is(&file).map(|(_, what)| what),
+            "notes": self.map.notes,
+            "layers": picture.layers,
+            "drawn_around_it": picture.around,
+            "left_out": picture.left_out.iter().map(|(name, file)| {
+                json!({"name": name, "file": file})
+            }).collect::<Vec<_>>(),
+            "has_real_position": self.map.placed,
+            "max_depth_classes": picture.depths.iter().map(|(name, classes)| {
+                let ranges: Vec<_> = classes.iter().map(|(_, a, b)| [a, b]).collect();
+                json!({"layer": name, "ranges": ranges})
+            }).collect::<Vec<_>>(),
+        });
+        let (drawing, ctx) = (self.agent.drawing.clone(), ctx.clone());
+        drawing.store(true, Ordering::Release);
+        std::thread::spawn(move || {
+            let drawn = drawn(|| picture.draw()).map(|png| Reply {
+                value,
+                png: Some(png),
+            });
+            let _ = reply.send(drawn);
+            drawing.store(false, Ordering::Release);
+            // Another one may wait for this.
+            ctx.request_repaint();
+        });
     }
 
     /// Asks the user about a run the agent wants.
@@ -620,14 +684,11 @@ impl App {
                 allow = ui
                     .add_enabled(ready, egui::Button::new("Allow this run"))
                     .clicked();
-                decline = ui.button("Decline").clicked();
+                decline = ui.button("Decline").on_hover_text("Esc").clicked();
             });
         });
         if decline {
-            self.agent.ask = None;
-            self.agent.declined = true;
-            let no = Err("declined in the window".into());
-            self.agent.record("run".into(), &no);
+            self.decline_run(ctx);
         } else if allow && let Some(ask) = self.agent.ask.take() {
             let request = self.plan_index(Some(&ask.plan)).ok();
             let request = request
@@ -643,17 +704,28 @@ impl App {
                 }
             };
             if let Err(e) = &started {
-                self.error = Some(format!("The run did not start: {e}"));
+                self.report(
+                    super::Notice::Project,
+                    format!("The run did not start: {e}"),
+                );
             }
             self.agent
-                .record("run approved in the window".into(), &started);
+                .record(ctx, "run approved in the window".into(), &started);
         }
+    }
+
+    pub(super) fn decline_run(&mut self, ctx: &egui::Context) {
+        self.agent.ask = None;
+        self.agent.declined = true;
+        let no = Err("declined in the window".into());
+        self.agent.record(ctx, "run".into(), &no);
     }
 
     pub(super) fn agent_window(&mut self, ctx: &egui::Context) {
         let mut shown = self.agent.shown;
         let mut on = self.agent.server.is_some();
         egui::Window::new("Agent access")
+            .id(egui::Id::unique("Agent access"))
             .open(&mut shown)
             .default_width(560.0)
             .show(ctx, |ui| self.agent_panel(ui, &mut on));

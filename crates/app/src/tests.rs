@@ -117,7 +117,7 @@ pub(super) fn press(h: &mut Harness<'static, App>, label: &str) {
 
 pub(super) fn wait_for_map(h: &mut Harness<'static, App>) {
     wait(h, "map", |a| a.map_job.is_none());
-    assert_eq!(h.state().error, None);
+    assert_eq!(h.state().error(), None);
     println!("map notes: {:?}", h.state().map.notes);
     assert!(h.state().map.shown.is_some());
     assert!(!h.state().map.layer_names().is_empty());
@@ -163,7 +163,8 @@ fn a_large_mesh_leaves_the_window_free() {
     let mut h = harness(App::new(Settings::default()));
     h.run_steps(4);
     let ctx = h.ctx.clone();
-    h.state_mut().project = Some(Project::open(&small_project("mesh").0).unwrap());
+    let project = Project::open(&small_project("mesh").0).unwrap();
+    h.state_mut().project = Some(Arc::new(project));
     h.state_mut().map.streets = false;
     h.state_mut().load_map(file.into(), &ctx);
     let start = std::time::Instant::now();
@@ -222,11 +223,14 @@ fn without_a_project_the_window_offers_to_open_one() {
     h.get_by_label("Open a HEC-RAS project");
     picture(&mut h, "welcome");
     h.set_size(egui::vec2(900.0, 560.0));
-    h.state_mut().error = Some("Could not open project. The plan file is missing.".into());
+    h.state_mut().report(
+        Notice::General,
+        "Could not open project. The plan file is missing.".into(),
+    );
     h.run_steps(5);
     picture(&mut h, "error");
     press(&mut h, "Dismiss");
-    assert!(h.state().error.is_none());
+    assert!(h.state().error().is_none());
     // The engine's files can be looked at, here with none found.
     h.state_mut().engine = None;
     h.run_steps(2);
@@ -290,7 +294,7 @@ fn damaged_settings_are_shown_in_the_window() {
     h.run_steps(4);
     h.get_by_label(&notice);
     press(&mut h, "Dismiss");
-    assert!(h.state().settings_notice.is_none());
+    assert!(h.state().notices.is_empty());
 }
 
 #[test]
@@ -375,7 +379,7 @@ fn a_chooser_that_died_is_freed_and_said() {
     app.pick = Some((Pick::Engine, Job::Working(std::sync::mpsc::channel().1)));
     app.poll(&ctx);
     assert!(app.pick.is_none());
-    let notice = app.error.clone().expect("a word about it");
+    let notice = app.error().expect("a word about it");
     assert!(
         notice.contains("file window could not be opened"),
         "{notice}"
@@ -414,19 +418,17 @@ fn a_second_chooser_cannot_open_and_a_late_answer_changes_nothing_while_busy() {
     app.start_pick(Pick::Python, &ctx);
     assert!(matches!(app.pick, Some((Pick::Engine, _))));
     // While another project is being opened, a finished pick changes nothing.
-    app.opening = Some((
-        PathBuf::from("other.prj"),
-        Job::Working(std::sync::mpsc::channel().1),
-    ));
+    let (_opening, opening) = std::sync::mpsc::channel();
+    app.opening = Some((PathBuf::from("other.prj"), Job::Working(opening)));
     app.engine_files = true;
     app.pick = Some((Pick::Engine, Job::Ready(Some(PathBuf::from("late.exe")))));
     app.poll(&ctx);
     assert_eq!(app.settings.engine, None);
     assert!(app.pick.is_none());
     // And the user is told that it was not taken.
-    let error = app.error.clone().expect("told");
+    let error = app.error().expect("told");
     assert!(error.contains("not taken"), "{error}");
-    app.error = None;
+    app.notices.clear();
     app.engine_files = true;
     // Idle again, the same answer is taken.
     app.opening = None;
@@ -434,10 +436,8 @@ fn a_second_chooser_cannot_open_and_a_late_answer_changes_nothing_while_busy() {
     app.poll(&ctx);
     assert_eq!(app.settings.engine, Some(PathBuf::from("late.exe")));
     // A project pick that finishes while another project is being opened changes nothing.
-    app.opening = Some((
-        PathBuf::from("other.prj"),
-        Job::Working(std::sync::mpsc::channel().1),
-    ));
+    let (_opening, opening) = std::sync::mpsc::channel();
+    app.opening = Some((PathBuf::from("other.prj"), Job::Working(opening)));
     app.pick = Some((Pick::Project, Job::Ready(Some(PathBuf::from("late.prj")))));
     app.poll(&ctx);
     let opening = app.opening.as_ref().map(|(p, _)| p.clone());
@@ -501,7 +501,7 @@ fn a_file_that_is_no_project_is_an_error_not_a_crash() {
     let mut app = App::new(Settings::default());
     open(&mut app, Path::new(file!()));
     assert!(app.project.is_none());
-    assert!(app.error.is_some());
+    assert!(app.error().is_some());
 }
 
 #[test]
@@ -551,9 +551,7 @@ fn layers_land_on_the_map_in_the_models_coordinates() {
     assert!(map.placed);
     assert!(map.notes.is_empty(), "{:?}", map.notes);
     assert_eq!(map.layer_names(), names);
-    let classes = map.depth_classes();
-    assert_eq!(classes.len(), 1, "one layer of depths");
-    assert_eq!(classes[0].1.last().unwrap().2, 15.0);
+    assert_eq!(map.depth_classes().last().unwrap().2, 15.0);
     let [west, south, east, north] = map.extent();
     assert!((-86.0..-84.0).contains(&west) && (-86.0..-84.0).contains(&east));
     assert!((39.0..41.0).contains(&south) && (39.0..41.0).contains(&north));
@@ -567,7 +565,7 @@ fn a_plan_is_opened_run_compared_and_mapped() {
     let mut app = App::new(engine_settings());
     assert!(app.engine.is_some(), "no engine");
     open(&mut app, &prj);
-    assert_eq!(app.error, None);
+    assert_eq!(app.error(), None);
     let before = app.runs.len();
     let mut h = harness(app);
     wait(&mut h, "assessment", checked);
@@ -595,7 +593,7 @@ fn a_plan_is_opened_run_compared_and_mapped() {
     wait(&mut h, "runs", |a| {
         a.running.is_empty() && a.queue.is_empty()
     });
-    assert_eq!(h.state().error, None);
+    assert_eq!(h.state().error(), None);
     assert_eq!(h.state().runs.len(), before + able.len());
     for (run, solver) in h.state().runs.iter().zip(able.iter().rev()) {
         assert_eq!(run.status, Status::Written, "{run:?}");
@@ -668,7 +666,7 @@ fn a_plan_is_opened_run_compared_and_mapped() {
 }
 
 /// Sends one tool call as an agent would, and gives its result.
-fn agent_call(url: &str, token: &str, name: &str, arguments: &str) -> serde_json::Value {
+pub(super) fn agent_call(url: &str, token: &str, name: &str, arguments: &str) -> serde_json::Value {
     use std::io::{Read as _, Write as _};
     let host = url.strip_prefix("http://").unwrap();
     let host = host.strip_suffix("/mcp").unwrap();
@@ -690,6 +688,11 @@ fn agent_call(url: &str, token: &str, name: &str, arguments: &str) -> serde_json
     let mut all = serde_json::Deserializer::from_str(&json[start..]).into_iter();
     let answer: serde_json::Value = all.next().unwrap().unwrap();
     answer["result"].clone()
+}
+
+/// The picture of the map that an agent would get.
+fn png_of(h: &mut Harness<'static, App>) -> Vec<u8> {
+    h.state_mut().map.picture().unwrap().draw().unwrap()
 }
 
 /// The text of a tool's answer, and whether it is an error.
@@ -813,7 +816,7 @@ fn an_agent_runs_a_plan_only_with_approval() {
     println!("map: {text}, {size} characters");
     assert!(size > 20_000, "the picture is empty");
     if let Some(dir) = std::env::var_os("RAS_GUI_TEST_PICTURES") {
-        let png = h.state_mut().map.picture().unwrap();
+        let png = png_of(&mut h);
         std::fs::write(PathBuf::from(dir).join("agent-map.png"), png).unwrap();
     }
 }
@@ -1002,9 +1005,9 @@ fn ras_mapper_layers_turn_on_and_off() {
             continue;
         }
         let name = row.name.clone();
-        let drawn = h.state_mut().map.picture().unwrap();
+        let drawn = png_of(&mut h);
         h.state_mut().map.turn(i, false);
-        let without = h.state_mut().map.picture().unwrap();
+        let without = png_of(&mut h);
         if drawn == without {
             println!("{name}: hidden under other layers");
         }
@@ -1027,9 +1030,9 @@ fn ras_mapper_layers_turn_on_and_off() {
         }
         settle(&mut h);
         picture(&mut h, &format!("raster-{i}"));
-        let drawn = h.state_mut().map.picture().unwrap();
+        let drawn = png_of(&mut h);
         h.state_mut().map.turn(i, false);
-        let without = h.state_mut().map.picture().unwrap();
+        let without = png_of(&mut h);
         assert_ne!(drawn, without, "{name} changed nothing on the map");
     }
     assert_ne!(extent, [0.0; 4]);
@@ -1153,6 +1156,116 @@ fn closing_while_plans_run_asks_and_then_stops_them() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn the_question_before_closing_goes_when_the_work_has_ended() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("ended-meanwhile");
+    let mut h = harness(app);
+    let (project, answer) = channel();
+    h.state_mut().make.refresh = Some(Job::Working(answer));
+    assert!(!closes(&mut h) && h.state().confirm_close);
+    h.run_steps(2);
+    h.get_by_label("Keep running");
+    project.send(Err("In use".into())).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Keep running").is_none());
+    assert!(!h.state().closing);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_search_that_breaks_down_does_not_say_that_hec_ras_is_missing() {
+    let _window = one_window();
+    let mut app = App::new(Settings::default());
+    app.engine_files = true;
+    app.make.tools = Some(Job::Working(channel().1));
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label_contains("The search for HEC-RAS and Python stopped unexpectedly");
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    for task in [native::Task::Prepare, native::Task::Compute] {
+        let why = app.tools(&ctx).unwrap().problem(task).unwrap();
+        assert!(why.contains("stopped unexpectedly"), "{why}");
+    }
+    // Reload searches again.
+    app.make.look_again_if_missing();
+    assert!(app.make.tools.is_none());
+}
+
+#[test]
+fn a_background_check_that_dies_is_a_failure_the_user_can_try_again() {
+    let mut app = App::new(Settings::default());
+    let ctx = egui::Context::default();
+    let (woke, wakes) = channel();
+    ctx.set_request_repaint_callback(move |_| {
+        let _ = woke.send(());
+    });
+    app.about = Some(Job::start(&ctx, || -> Result<Description, String> {
+        panic!("the stand-in dies")
+    }));
+    // As in the window, which looks once when it is woken.
+    wakes.recv_timeout(Duration::from_secs(20)).unwrap();
+    app.poll(&ctx);
+    let answer = app.about.as_ref().and_then(Job::ready);
+    assert!(
+        matches!(answer, Some(Err(e)) if e.contains("stopped unexpectedly")),
+        "a dead check stays working for ever: {answer:?}"
+    );
+    // Trying again is possible: a new answer is taken as usual.
+    app.about = Some(Job::Ready(Ok(Description::default())));
+    app.poll(&ctx);
+    assert!(app.description().is_some());
+}
+
+#[test]
+fn stopping_to_close_draws_stopping_and_then_closes_without_a_child() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("close-stop");
+    let mut h = harness(app);
+    let ctx = egui::Context::default();
+    h.state_mut().select(5, &ctx);
+    h.run_steps(3);
+    super::early_tests::looked(&mut h);
+    press(&mut h, "Create them");
+    wait(&mut h, "HEC-RAS on plan 06", |a| {
+        a.make.stage("p06") == Some(true) && copies()
+    });
+    assert!(!closes(&mut h), "closed without asking");
+    h.run_steps(2);
+    let stop = h.get_all_by_label("Stop them and close").next().unwrap();
+    stop.click();
+    h.step();
+    // That frame did not wait for HEC-RAS. Its copy is cleared away while the window goes on drawing.
+    assert_eq!(h.state().stopping.len(), 1);
+    let closed = |h: &Harness<'static, App>| {
+        let window = &h.output().viewport_output[&egui::ViewportId::ROOT];
+        window.commands.contains(&egui::ViewportCommand::Close)
+    };
+    assert!(!closed(&h), "it closed and left HEC-RAS behind");
+    let (start, mut said) = (Instant::now(), false);
+    while !closed(&h) {
+        assert!(start.elapsed() < Duration::from_secs(60), "it stays open");
+        if !said && h.query_by_label("Stopping…").is_some() {
+            said = true;
+            picture(&mut h, "stopping");
+        }
+        h.step();
+    }
+    assert!(said, "nothing said what the window waits for");
+    assert!(
+        !copies(),
+        "the temporary copy of the project is still there"
+    );
+    assert!(
+        !h.state().busy() && !h.state().make.working(),
+        "work is still shown as going after the window closed"
+    );
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[derive(Debug)]
 struct Dropped(PathBuf);
 
@@ -1201,7 +1314,7 @@ fn a_dropped_folder_or_project_file_is_opened_after_asking() {
 
     drop_on_window(&mut h, &dir.join("Texas.prj"));
     assert!(h.state().offer.is_none());
-    let error = h.state().error.clone().unwrap();
+    let error = h.state().error().unwrap();
     assert!(error.contains("Map projection files"), "{error}");
 
     drop_on_window(&mut h, &prj);
@@ -1209,7 +1322,7 @@ fn a_dropped_folder_or_project_file_is_opened_after_asking() {
     wait(&mut h, "opening", |a| a.opening.is_none());
     assert_eq!(h.state().project.as_ref().unwrap().path, prj);
 
-    // A search that still runs shows nothing, so it does not take the keys.
+    // A search that still runs does not take the keys.
     let (_search, unfinished) = channel();
     h.state_mut().offer = Some(Job::Working(unfinished));
     let shown = h.state().layer_panel;
@@ -1435,7 +1548,7 @@ fn ticked_plans_run_together_and_each_shows_how_it_ended() {
     let mut app = App::new(Settings::default());
     app.engine = Some(engine);
     open(&mut app, &prj);
-    assert_eq!(app.error, None);
+    assert_eq!(app.error(), None);
     assert_eq!(app.ticked, HashSet::from(["p02".to_owned()]));
     assert!(app.at_once >= 1);
     app.at_once = 2;
@@ -1446,7 +1559,7 @@ fn ticked_plans_run_together_and_each_shows_how_it_ended() {
     assert!(!runs.exists(), "looking at a plan left something behind");
     // The drawing of a file that is no HDF is refused, and that is not what is tested here.
     wait(&mut h, "map", |a| a.map_job.is_none());
-    h.state_mut().error = None;
+    h.state_mut().notices.clear();
     h.run_steps(3);
     h.get_by_label("Tick Never computed");
     press(&mut h, "All");
@@ -1464,7 +1577,7 @@ fn ticked_plans_run_together_and_each_shows_how_it_ended() {
     wait(&mut h, "start", |a| a.before.is_none());
     assert!(h.state().running.len() <= 2);
     wait(&mut h, "runs", |a| !a.busy());
-    assert_eq!(h.state().error, None);
+    assert_eq!(h.state().error(), None);
     assert_eq!(h.state().finished, 3);
     for n in ["p01", "p02", "p03"] {
         let run = h.state().runs.iter().find(|r| r.plan == n).unwrap();
@@ -1549,7 +1662,7 @@ fn every_plan_of_a_project_runs_and_is_compared() {
     });
     picture(&mut h, "many-done");
     let app = h.state();
-    assert_eq!((app.runs.len(), &app.error), (n, &None));
+    assert_eq!((app.runs.len(), app.error()), (n, None));
     for r in &app.runs {
         let verdict = match r.output.as_deref().map(|o| app.verdict(o)) {
             Some(plans::Verdict::Matches(d, _)) => format!("matches, {:.5}", d.largest),
@@ -1580,8 +1693,7 @@ pub(super) fn with_hec_ras(name: &str) -> (App, PathBuf) {
     app.make.tools = Some(Job::Ready(Tools {
         releases: releases.into(),
         python: Some(engine.exe.clone()),
-        chosen_python_problem: None,
-        precompute: None,
+        ..Tools::default()
     }));
     app.engine = Some(engine);
     open(&mut app, &prj);
@@ -1616,9 +1728,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     h.run_steps(3);
     h.get_by_label("Not prepared");
     picture(&mut h, "not prepared");
-    // Offered beside the plan and on the empty map.
-    assert_eq!(h.get_all_by_label("Create them").count(), 2);
-    h.get_all_by_label("Create them").next().unwrap().click();
+    press(&mut h, "Create them");
     wait(&mut h, "files", |a| {
         !a.make.working() && matches!(a.plan().unwrap().input, Input::Ready { .. })
     });
@@ -1672,7 +1782,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     // New files the window could not take in are not passed over.
     h.state_mut().make.refresh = Some(Job::Ready(Err("in use".into())));
     h.run_steps(3);
-    let error = h.state().error.clone().unwrap();
+    let error = h.state().error().unwrap();
     assert!(
         error.contains("in use") && error.contains("Reload"),
         "{error}"
@@ -1948,7 +2058,8 @@ fn a_plan_with_new_files_is_looked_at_again_before_it_runs() {
     // HEC-RAS finishes with the plan while the question is open.
     let new = dir.join("M.p02.new.hdf");
     std::fs::write(&new, "refuse").unwrap();
-    let plan = &mut h.state_mut().project.as_mut().unwrap().plans[1];
+    let project = Arc::make_mut(h.state_mut().project.as_mut().unwrap());
+    let plan = &mut project.plans[1];
     let Input::Ready { path, .. } = &mut plan.input else {
         panic!("{:?}", plan.input)
     };
@@ -1987,7 +2098,8 @@ fn a_run_an_agent_waits_for_is_looked_at_again_when_the_plan_has_new_files() {
     // HEC-RAS finishes with the plan while the question is open.
     let new = dir.join("M.p02.new.hdf");
     std::fs::write(&new, "refuse").unwrap();
-    let row = &mut h.state_mut().project.as_mut().unwrap().plans[plan];
+    let project = Arc::make_mut(h.state_mut().project.as_mut().unwrap());
+    let row = &mut project.plans[plan];
     let Input::Ready { path, .. } = &mut row.input else {
         panic!("{:?}", row.input)
     };
@@ -2037,7 +2149,8 @@ fn a_hec_ras_failure_shows_until_the_engine_runs_the_plan() {
     assert_eq!(shown(&h), 0);
 
     // Results of HEC-RAS are named also when the engine lacks files for the plan.
-    let plan = &mut h.state_mut().project.as_mut().unwrap().plans[3];
+    let project = Arc::make_mut(h.state_mut().project.as_mut().unwrap());
+    let plan = &mut project.plans[3];
     assert!(matches!(plan.input, Input::Missing { .. }));
     plan.native_results = Some(dir.join("M.p04.hdf"));
     h.run_steps(2);

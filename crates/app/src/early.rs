@@ -84,13 +84,14 @@ impl App {
         let versions = self.description().map(|d| d.versions.clone());
         let versions = versions.unwrap_or_default();
         let engine = engine.clone();
-        Look::start(ctx, 1 + versions.len(), move |waiting| {
+        Look::start(ctx, move |wanted| {
             let (plan, version) = key;
             let look = |v| {
                 let _turn = turns::LOOKS
-                    .turn(false, waiting)
+                    .turn(false, wanted)
                     .ok_or("nobody waits for this")?;
-                engine.early_check(&plan, v)
+                let wanted = || wanted.strong_count() > 0;
+                engine.early_check(&plan, v, &wanted)
             };
             let mut found = Found::new();
             let first = look(version);

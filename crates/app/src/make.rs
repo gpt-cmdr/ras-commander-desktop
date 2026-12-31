@@ -5,6 +5,7 @@ use eframe::egui::{self, Ui};
 use ras_gui_core::native::{Order, Said, Task, Tools, Work};
 use ras_gui_core::project::{PlanRow, Project};
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// What is asked to be made, and how that went.
@@ -25,6 +26,9 @@ pub(super) struct Make {
     /// Whether to prepare plans too that no solver of the engine can run.
     pub all_the_same: bool,
 }
+
+const BROKEN: &str =
+    "The search for HEC-RAS and Python stopped unexpectedly. Reload searches again";
 
 impl Make {
     /// What HEC-RAS or the pre-compute program is doing, while one of them works.
@@ -80,7 +84,10 @@ impl App {
         let tools = &mut self.make.tools;
         let job = tools
             .get_or_insert_with(|| Job::start(ctx, move || Tools::find_with(chosen.as_deref())));
-        job.poll();
+        job.poll_or(|| Tools {
+            broken: Some(BROKEN.into()),
+            ..Tools::default()
+        });
         job.ready()
     }
 
@@ -267,16 +274,19 @@ impl App {
             self.make.refresh = Some(Job::start(ctx, move || Project::open(&path)));
         }
         if let Some(job) = &mut self.make.refresh {
-            job.poll();
+            job.poll_doing("Reading the project again");
         }
         let done = self.make.refresh.take_if(|j| matches!(j, Job::Ready(_)));
         match done {
             Some(Job::Ready(Ok(project))) => self.refreshed(project, ctx),
             Some(Job::Ready(Err(e))) => {
-                self.error = Some(format!(
-                    "The files were made, but the project could not be read again: {e}. Press \
-                     Reload to use them."
-                ));
+                self.report(
+                    super::Notice::Rereading,
+                    format!(
+                        "The files were made, but the project could not be read again: {e}. Press \
+                         Reload to use them."
+                    ),
+                );
             }
             _ => {}
         }
@@ -306,7 +316,9 @@ impl App {
         let mut plans = new.plans.iter();
         let same = plans.position(|p| selected.is_some_and(|s| s.number == p.number));
         self.selected = same.unwrap_or(0);
-        self.project = Some(new);
+        self.project = Some(Arc::new(new));
+        self.notices
+            .retain(|(kind, _)| *kind != super::Notice::Rereading);
         self.fit_solver();
         self.compare_again(&computed);
         self.look_at_new_files(ctx);
@@ -344,9 +356,7 @@ impl App {
 
     /// The offer to make the files the selected plan lacks.
     pub(super) fn make_box(&mut self, ui: &mut Ui, p: &PlanRow, ctx: &egui::Context) {
-        if self.make.stage(&p.number).is_none() {
-            self.make_button(ui, p, ctx);
-        }
+        self.make_button(ui, p, ctx);
         self.made(ui, p);
     }
 

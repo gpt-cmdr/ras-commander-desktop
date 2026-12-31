@@ -34,7 +34,7 @@ pub(super) fn looked(h: &mut Harness<'static, App>) {
     });
 }
 
-/// A plan that is not prepared has its offers beside it and on the empty map.
+/// Fails unless these words are in the window.
 fn shows(h: &Harness<'static, App>, text: &str) {
     let found = h.query_all_by_label_contains(text).count();
     assert!(found > 0, "{text:?} is not shown");
@@ -257,7 +257,7 @@ fn a_run_can_follow_hec_ras_where_steps_do_not_converge() {
         press(h, "Run plan");
         wait(h, "start", |a| a.before.is_none());
         wait(h, "run", |a| !a.busy());
-        h.state_mut().error = None;
+        h.state_mut().notices.clear();
         h.state_mut().below = Some(Tab::Runs);
         h.run_steps(3);
         h.state().runs[0].clone()
@@ -353,7 +353,7 @@ fn plans_are_looked_at_a_few_at_a_time_and_only_while_somebody_wants_to_know() {
 
     // Others look at plans, as many as may.
     let line = &turns::LOOKS;
-    let count = Arc::new(AtomicUsize::new(line.at_once));
+    let count = Arc::new(());
     let held = (0..line.at_once).map(|_| line.turn(false, &Arc::downgrade(&count)).unwrap());
     let held: Vec<_> = held.collect();
     open(&mut app, &dir.join("M.prj"));
