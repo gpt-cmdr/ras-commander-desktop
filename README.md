@@ -68,8 +68,9 @@ HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you
   The selected plan and the terrain its geometry names are on at first.
 - **Geometry tables**: click a cell, a cell face, a cross section or a storage area on the map to see
   its table and curve at the right, with the file they come from. **Tables** (Ctrl+5) finds the same
-  places by number or name, for example `west 12` for a cell or face in the 2D area West, or a river,
-  reach and station. Cells and faces are numbered as in the file, from 0. **Copy** takes all digits.
+  places by number or name: `west 12` lists the cell and the face 12 of the 2D area West to choose from.
+  Cells and faces are numbered as in the file, from 0. With the keyboard, Tab goes to the table and the
+  left and right arrows show its other columns. **Copy** takes all digits.
 - **Legend**: in a corner of the map, for the coloured layer on top. Every plan and run is drawn with
   the same colours, so that you can compare two of them. **Range…** changes the values.
 
