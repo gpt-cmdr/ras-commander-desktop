@@ -26,7 +26,18 @@ fn child() {
     let dir = PathBuf::from(env::var_os("CHANNEL_DIR").unwrap());
     let key = dir.file_name().unwrap().to_str().unwrap().to_owned();
     if role == "helper" {
-        stdio_for(&key, move || command("auto", &dir));
+        stdio_for(&key, move || {
+            // Count launch attempts even if one window appears before the other.
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("starts"))
+                .unwrap()
+                .write_all(b"x")
+                .unwrap();
+            thread::sleep(Duration::from_millis(200));
+            command("auto", &dir)
+        });
         std::process::exit(0)
     }
     if let Some(pid) = env::var_os("CHANNEL_CLAIM") {
@@ -164,8 +175,7 @@ fn two_helpers_start_one_window() {
     for reply in [a.read(), b.read()] {
         assert_eq!(reply["result"]["content"][0]["text"], OFF, "{reply}");
     }
-    until(|| fs::read_dir(&t.0).unwrap().count() == 1);
-    assert_eq!(fs::read_dir(&t.0).unwrap().count(), 1);
+    assert_eq!(fs::read(t.0.join("starts")).unwrap(), b"x");
     a.close();
     b.close();
 }
@@ -204,7 +214,9 @@ fn no_replay_after_a_kill_and_no_wait_on_eof() {
     a.kill().unwrap();
     a.wait().unwrap();
     let (mut b, file) = t.window("second");
+    fs::write(t.0.join("resume"), []).unwrap();
     let error = h.read();
+    fs::remove_file(t.0.join("resume")).unwrap();
     assert_eq!(error["id"], 8);
     assert!(error.to_string().contains("lost"), "{error}");
     assert!(h.call().to_string().contains("second"));
@@ -225,8 +237,9 @@ fn malformed_and_oversize_lines_are_not_dispatched() {
     assert!(start.elapsed() < Duration::from_secs(2));
     h.send("{");
     assert_eq!(h.read()["error"]["code"], -32700);
-    h.send(&format!("{}{STATE}", " ".repeat(90000)));
-    assert!(h.read()["error"].is_object());
+    h.send(&format!("{STATE}{}", " ".repeat(90000)));
+    assert_eq!(h.read()["error"]["code"], -32600);
+    assert_eq!(fs::read_dir(&t.0).unwrap().count(), 0);
     h.send(r#"{"id":2,"method":"tools/list"}"#);
     assert_eq!(h.read()["result"]["tools"].as_array().unwrap().len(), 6);
     h.close();
