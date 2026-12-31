@@ -7,10 +7,14 @@ use crate::{Job, shapes};
 use eframe::{egui, egui_wgpu};
 use ras_gui_core::layers::{self, Layers};
 use ras_gui_core::mapper::{self, Colors, Mapper, What};
+use ras_gui_core::tables;
 use rustgis_engine::cmd::share::map_png;
-use rustgis_engine::data::raster::Crs;
-use rustgis_engine::geom::Extent;
-use rustgis_engine::{Project, Session};
+use rustgis_engine::data::value::ValueRef;
+use rustgis_engine::data::{Dataset, Geometry, raster::Crs};
+use rustgis_engine::geom::{Coord, Extent};
+use rustgis_engine::map::{Camera, Layer};
+use rustgis_engine::render::clip_near;
+use rustgis_engine::{Project, Session, Tool};
 use rustgis_ui_egui::RustGisApp;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -34,6 +38,10 @@ const UNSEEN: &str = "nothing of it can be seen in a picture of the whole model:
                       switched on are transparent, too fine or covered there, or have no values. \
                       Ask the person at the window to switch another one on";
 const UNPLACED: &str = "enter the model's coordinate system first";
+
+const SECTIONS: &str = "Cross Sections";
+const STORAGE: &str = "Storage Areas";
+pub(crate) const MARK: egui::Color32 = egui::Color32::from_rgb(200, 0, 140);
 
 /// Colour, lower bound and upper bound.
 pub type DepthClass = (egui::Color32, f64, f64);
@@ -161,7 +169,166 @@ pub enum Move {
     Bottom,
 }
 
+/// How close to a line on the screen a click counts for it, in points.
+pub const REACH: f32 = 6.0;
+/// More cells than this within [`REACH`] can't be told apart.
+const CROWD: f64 = 24.0;
+
+/// What the map shows, and a point in the window.
+#[derive(Clone, Copy)]
+pub struct View {
+    camera: Camera,
+    rect: egui::Rect,
+    at: egui::Pos2,
+}
+
+impl View {
+    /// Where the parts of a line in front of the camera are in the window, from the point.
+    fn seen(&self, line: &[Coord]) -> Vec<Vec<egui::Vec2>> {
+        let (w, h) = (self.rect.width().into(), self.rect.height().into());
+        let at = self.at - self.rect.min;
+        let mut parts: Vec<Vec<egui::Vec2>> = Vec::new();
+        for ends in line.windows(2) {
+            let ends = [ends[0], ends[1]].map(|p| self.camera.ground_px(p));
+            // This is for polygons: what comes back after the two ends is the way back.
+            let ends = clip_near(&ends, self.camera.near_v(0.0, h));
+            let ends = ends.into_iter().take(2).filter_map(|(u, v)| {
+                let (x, y) = self.camera.project_raised(u, v, 0.0, w, h)?;
+                let (x, y) = (x - f64::from(at.x), y - f64::from(at.y));
+                Some(egui::vec2(x as f32, y as f32))
+            });
+            let [a, b] = ends.collect::<Vec<_>>()[..] else {
+                continue;
+            };
+            match parts.last_mut() {
+                Some(part) if part.last() == Some(&a) => part.push(b),
+                _ => parts.push(vec![a, b]),
+            }
+        }
+        parts
+    }
+
+    fn on_map(&self, up: f32) -> Option<Coord> {
+        let (w, h) = (self.rect.width().into(), self.rect.height().into());
+        let at = self.at - self.rect.min - egui::vec2(0.0, up);
+        self.camera.try_to_map(at.x.into(), at.y.into(), w, h)
+    }
+
+    /// How far lines are from the point, in points of the window.
+    pub fn distance(&self, lines: &[Vec<Coord>]) -> f32 {
+        let parts: Vec<_> = lines.iter().flat_map(|line| self.seen(line)).collect();
+        let far = parts.iter().flat_map(|part| part.windows(2)).map(|ends| {
+            let (a, along) = (ends[0], ends[1] - ends[0]);
+            let part = -a.dot(along) / along.length_sq().max(f32::MIN_POSITIVE);
+            (a + part.clamp(0.0, 1.0) * along).length()
+        });
+        far.fold(f32::INFINITY, f32::min)
+    }
+}
+
+/// Something with a table that is drawn within [`REACH`] of a click.
+#[derive(Clone)]
+pub struct Hit {
+    pub place: tables::Place,
+    pub lines: Vec<Vec<Coord>>,
+    /// Whether the click was inside it, or on its edge.
+    pub inside: bool,
+}
+
+/// What is drawn of the file on the map where it was clicked.
+#[derive(Clone)]
+pub struct Near {
+    pub view: View,
+    pub hits: Vec<Hit>,
+    /// How many times closer the map must be to tell the cells here apart. If that is more than 1,
+    /// they are not among the hits.
+    pub closer: f64,
+}
+
+pub enum Click {
+    One(Near),
+    Double,
+}
+
+/// The place that is drawn as a row of a layer, by its numbers and names in the file.
+fn place_of(row: &Row, data: &Dataset, i: usize) -> Option<tables::Place> {
+    let value = |name| Some(data.value(i, data.field_index(name)?));
+    let text = |name| match value(name)? {
+        ValueRef::Text(text) => Some(text.to_owned()),
+        _ => None,
+    };
+    if row.name == SECTIONS {
+        let (river, reach) = (text("river")?, text("reach")?);
+        return Some(tables::Place::Section(river, reach, text("station")?));
+    }
+    if row.name == STORAGE {
+        return text("name").map(tables::Place::Storage);
+    }
+    let ValueRef::Int(number) = value("cell_id")? else {
+        return None;
+    };
+    // Cells that can't be drawn have no row, and the cells of the next area follow.
+    let mut end = 0;
+    let own = |(_, cells): &&(String, usize)| {
+        end += cells;
+        i < end
+    };
+    let (area, _) = row.areas.iter().find(own)?;
+    Some(tables::Place::Cell(area.clone(), number as usize))
+}
+
+/// The row that draws a place, the other way round.
+fn row_of(row: &Row, data: &Dataset, place: &tables::Place) -> Option<usize> {
+    let mut all = 0..data.features.len();
+    let tables::Place::Cell(area, number) = place else {
+        return all.find(|i| place_of(row, data, *i).as_ref() == Some(place));
+    };
+    let field = data.field_index("cell_id")?;
+    let k = row.areas.iter().position(|(name, _)| name == area)?;
+    let start: usize = row.areas[..k].iter().map(|(_, cells)| cells).sum();
+    // Only cells without a row can be missing before it.
+    let mut own = (start..start + row.areas[k].1).take(number + 1);
+    own.rfind(|i| matches!(data.value(*i, field), ValueRef::Int(n) if n as usize == *number))
+}
+
+/// The lines of a shape on the map.
+fn lines_of(shape: &Geometry) -> Vec<Vec<Coord>> {
+    match shape {
+        Geometry::Line(parts) => parts.clone(),
+        Geometry::Polygon(polygons) => polygons.concat(),
+        _ => Vec::new(),
+    }
+}
+
+/// What the map shows of its file, to hold another reading against it away from the window.
+pub struct Outlines {
+    crs: Option<String>,
+    place: Place,
+    layers: Vec<(Row, Layer)>,
+}
+
+impl Outlines {
+    /// The lines a place is drawn with, if it is on the map.
+    pub fn of(&self, place: &tables::Place) -> Option<Vec<Vec<Coord>>> {
+        self.layers.iter().find_map(|(row, layer)| {
+            let i = row_of(row, &layer.dataset, place)?;
+            layer.projected_cache().get(i).map(|shape| lines_of(&shape))
+        })
+    }
+
+    /// Where lines of a file with the same coordinates are drawn.
+    pub fn draw(&self, lines: &[tables::Line]) -> Result<Vec<Vec<Coord>>, String> {
+        shapes::on_map(lines, self.crs.as_deref(), &self.place)
+    }
+}
+
 pub struct Map {
+    /// The lines around the place whose tables are shown.
+    pub mark: Vec<Vec<Coord>>,
+    /// Whether what is drawn stays where it is in the window when the map next changes its size.
+    pub keep_still: bool,
+    /// Where it was clicked last. In a tilted view only this point can stay exactly.
+    clicked: egui::Pos2,
     #[cfg(test)]
     pub hold_drawing: bool,
     gis: RustGisApp,
@@ -223,6 +390,9 @@ fn new_gis() -> RustGisApp {
 impl Default for Map {
     fn default() -> Self {
         Self {
+            mark: Vec::new(),
+            keep_still: false,
+            clicked: egui::Pos2::ZERO,
             #[cfg(test)]
             hold_drawing: false,
             gis: new_gis(),
@@ -495,7 +665,11 @@ fn ground(rows: &mut [Row], sources: &[String], geometry: bool) {
 fn zoom(session: &mut Session, e: Extent) -> Result<(), String> {
     if e.min_x < e.max_x && e.min_y < e.max_y {
         let extent = [e.min_x, e.min_y, e.max_x, e.max_y];
-        session.run("map.zoomToExtent", &json!({"extent": extent}))
+        let zoomed = session.run("map.zoomToExtent", &json!({"extent": extent}));
+        zoomed.map_err(|_| {
+            "The map can't show this, because it isn't on the Earth. Check the coordinate system."
+                .into()
+        })
     } else {
         session.run("map.zoomFull", &json!({}))
     }
@@ -832,6 +1006,7 @@ impl Map {
         self.shown = None;
         self.model = Extent::EMPTY;
         self.reading = None;
+        self.mark.clear();
         self.notes.clear();
         let mut old = std::mem::take(&mut self.gis.session.project);
         for row in self.rows.drain(..) {
@@ -888,6 +1063,92 @@ impl Map {
         let main = self.main.as_ref()?;
         let i = self.rows.iter().position(|r| r.key == *main)?;
         Some(i..tree::end(&self.rows, i))
+    }
+
+    pub fn outlines(&self) -> Outlines {
+        let rows = self.own().map_or(&[][..], |own| &self.rows[own]);
+        let map = self.gis.session.map();
+        let mut layers = Vec::new();
+        for row in rows {
+            if [shapes::CELL_FACES, SECTIONS, STORAGE].contains(&row.name.as_str()) {
+                let there = row.ids.iter().filter_map(|id| map.layer(*id));
+                let all = row.layers.iter().chain(there);
+                layers.extend(all.map(|layer| (row.clone(), layer.clone())));
+            }
+        }
+        Outlines {
+            crs: rows.first().and_then(|r| r.crs.clone()),
+            place: self.place.clone(),
+            layers,
+        }
+    }
+
+    /// The view as it is now.
+    fn view_from(&self, at: impl Fn(egui::Rect) -> egui::Pos2) -> Option<View> {
+        let (rect, _) = self.gis.map.view_rect?;
+        Some(View {
+            camera: self.gis.session.map().camera,
+            rect,
+            at: at(rect),
+        })
+    }
+
+    /// What has a table and is drawn at this point of the window.
+    pub fn near(&mut self, at: egui::Pos2) -> Option<Near> {
+        self.clicked = at;
+        let view = self.view_from(|_| at)?;
+        let here = view.on_map(0.0)?;
+        // In a tilted view, a point further up is the furthest away.
+        let up = view.on_map(REACH)?;
+        let reach = (up.x - here.x).hypot(up.y - here.y);
+        let rows = &self.rows[self.own()?];
+        let map = self.gis.session.project.map_mut();
+        let scale = map.scale();
+        // The scale from which the cells are drawn. Their depths are drawn at every scale.
+        let mesh = rows.iter().find(|r| r.name == shapes::CELL_FACES);
+        let drawn = mesh.and_then(|r| map.layer(*r.ids.first()?)?.min_scale);
+        let drawn = drawn.map_or(scale, |d| d.min(scale));
+        let (mut hits, mut cells) = (Vec::<Hit>::new(), 0);
+        for row in rows {
+            let is_mesh = row.map.is_some() || row.name == shapes::CELL_FACES;
+            if !is_mesh && row.name != SECTIONS && row.name != STORAGE {
+                continue;
+            }
+            for &id in &row.ids {
+                let scale = if is_mesh { drawn } else { scale };
+                let found = map.hits_at(here, reach, scale, |l| l.id == id, false, 1000);
+                let Some(layer) = map.layer(id) else { continue };
+                for (_, i) in found {
+                    let shape = layer.projected_cache().get(i);
+                    let place = place_of(row, &layer.dataset, i);
+                    let (Some(shape), Some(place)) = (shape, place) else {
+                        continue;
+                    };
+                    // A cell is drawn once more with each of its results.
+                    if hits.iter().any(|h| h.place == place) {
+                        continue;
+                    }
+                    let (inside, lines) = (shape.hit(here, 0.0), lines_of(&shape));
+                    let close = row.name != STORAGE && view.distance(&lines) <= REACH;
+                    if close || inside {
+                        cells += usize::from(is_mesh);
+                        hits.push(Hit {
+                            place,
+                            lines,
+                            inside,
+                        });
+                    }
+                }
+            }
+        }
+        let closer = match cells {
+            0 => 1.0,
+            _ => (scale / drawn).max((cells as f64 / CROWD).sqrt()),
+        };
+        if closer > 1.0 {
+            hits.retain(|h| !matches!(h.place, tables::Place::Cell(..)));
+        }
+        Some(Near { view, hits, closer })
     }
 
     /// A picture of the whole model with the file on the map, for an agent. The window goes on
@@ -987,8 +1248,37 @@ impl Map {
         !self.rows.iter().any(Row::draws)
     }
 
-    pub fn view(&mut self, ui: &mut egui::Ui) {
+    /// Draws the map, and returns how it was clicked.
+    pub fn view(&mut self, ui: &mut egui::Ui) -> Option<Click> {
+        // This is known before the map is drawn.
+        let clicked = ui.ctx().read_response(ui.next_auto_id());
+        let clicked = clicked.filter(egui::Response::clicked).and_then(|r| {
+            if r.double_clicked() {
+                return Some(Click::Double);
+            }
+            self.near(r.interact_pointer_pos()?).map(Click::One)
+        });
+        let rect = ui.available_rect_before_wrap();
+        if self.keep_still
+            && let Some(old) = self.view_from(|_| self.clicked)
+            && old.rect != rect
+        {
+            self.keep_still = false;
+            if let (Some(was), Some(is)) = (old.on_map(0.0), View { rect, ..old }.on_map(0.0)) {
+                let center = &mut self.gis.session.map_mut().camera.center;
+                center.x += was.x - is.x;
+                center.y += was.y - is.y;
+            }
+        }
+        if matches!(&clicked, Some(Click::One(near)) if !near.hits.is_empty() || near.closer > 1.0)
+        {
+            // With this tool RustGIS doesn't answer a click with a list of the layer's columns.
+            self.gis.session.tool = Tool::MoveLabel;
+            self.close_popup();
+        }
         self.gis.map_view(ui);
+        self.gis.session.tool = Tool::Explore;
+        self.draw_mark(ui);
         if self.fit > 0 {
             self.fit -= 1;
             if self.fit > 1
@@ -1002,6 +1292,108 @@ impl Map {
             }
             ui.ctx().request_repaint();
         }
+        clicked
+    }
+
+    /// Whether RustGIS's own answer to a click is seen. It isn't drawn while the point is outside
+    /// the window.
+    pub fn popup_is_seen(&self) -> bool {
+        let map = self.gis.session.map();
+        let (w, h) = self.gis.session.view_size;
+        let at = self.gis.map.popup.as_ref();
+        let at = at.and_then(|p| map.camera.try_to_screen(map.to_map(p.at)?, w, h));
+        at.is_some_and(|(x, y)| (0.0..=w).contains(&x) && (0.0..=h).contains(&y))
+    }
+
+    pub fn close_popup(&mut self) {
+        self.gis.map.popup = None;
+    }
+
+    pub fn zoom_to_mark(&mut self) {
+        let mut around = Extent::EMPTY;
+        for p in self.mark.iter().flatten() {
+            around.expand(*p);
+        }
+        // A face can lie along an axis, and what is around it is to be seen too. The ends of a
+        // section can be one point.
+        let more = match around.width().max(around.height()) {
+            size if size > 0.01 => size,
+            _ => 10.0,
+        };
+        around.min_x -= more;
+        around.min_y -= more;
+        around.max_x += more;
+        around.max_y += more;
+        let (w, h) = self.gis.session.view_size;
+        self.gis.session.map_mut().fit_map_extent(&around, w, h);
+    }
+
+    fn draw_mark(&self, ui: &egui::Ui) {
+        let Some(view) = self.view_from(|rect| rect.min) else {
+            return;
+        };
+        let painter = ui.painter_at(view.rect);
+        let parts = self.mark.iter().flat_map(|line| view.seen(line));
+        let on_screen = |part: Vec<_>| part.into_iter().map(|p| view.at + p).collect();
+        let parts: Vec<Vec<egui::Pos2>> = parts.map(on_screen).collect();
+        let around = egui::Rect::from_points(&parts.concat());
+        // Seen on dark water, on a street map and on white.
+        for (width, color) in [(6.0, egui::Color32::WHITE), (3.0, MARK)] {
+            for part in &parts {
+                painter.line(part.clone(), egui::Stroke::new(width, color));
+            }
+            if !parts.is_empty() && around.size().max_elem() < 1.0 {
+                painter.circle_filled(around.center(), width, color);
+            }
+        }
+    }
+
+    /// Where a place in the model's coordinates is in the window.
+    #[cfg(test)]
+    pub(crate) fn seen_at(&self, place: [f64; 2]) -> egui::Pos2 {
+        let line = self.outlines().draw(&[vec![place, place]]).unwrap();
+        self.on_screen(line[0][0])
+    }
+
+    #[cfg(test)]
+    fn on_screen(&self, p: Coord) -> egui::Pos2 {
+        let view = self.view_from(|rect| rect.min).unwrap();
+        view.at + view.seen(&[p, p])[0][0]
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_on_screen(&self) -> egui::Rect {
+        let all = self.mark.iter().flatten();
+        egui::Rect::from_points(&all.map(|p| self.on_screen(*p)).collect::<Vec<_>>())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn turn_view(&mut self, bearing: f64, pitch: f64) {
+        let camera = &mut self.gis.session.map_mut().camera;
+        camera.set_bearing(bearing);
+        camera.set_pitch(pitch);
+    }
+
+    /// Puts a place in the model's coordinates in the middle, that many times closer.
+    #[cfg(test)]
+    pub(crate) fn look_at(&mut self, place: [f64; 2], closer: f64) {
+        let line = self.outlines().draw(&[vec![place, place]]).unwrap();
+        let camera = &mut self.gis.session.map_mut().camera;
+        camera.center = line[0][0];
+        camera.res /= closer;
+    }
+
+    /// Whether a place in the model's coordinates is in front of the camera.
+    #[cfg(test)]
+    pub(crate) fn in_front(&self, place: [f64; 2]) -> bool {
+        let line = self.outlines().draw(&[vec![place, place]]).unwrap();
+        let (w, h) = self.gis.session.view_size;
+        self.camera().try_to_screen(line[0][0], w, h).is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn zoom_out(&mut self, by: f64) {
+        self.gis.session.map_mut().camera.res *= by;
     }
 
     #[cfg(test)]
@@ -1026,7 +1418,7 @@ impl Map {
 
     /// Where the user is on the map.
     #[cfg(test)]
-    pub(crate) fn camera(&self) -> impl PartialEq + std::fmt::Debug + use<> {
+    pub(crate) fn camera(&self) -> Camera {
         self.gis.session.map().camera
     }
 

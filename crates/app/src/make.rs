@@ -375,7 +375,7 @@ impl App {
     /// Takes in new files of the open project, and shows nothing any more that was about the old ones.
     /// What the user chose stays.
     pub(super) fn refreshed(&mut self, new: Project, ctx: &egui::Context) {
-        let source = self.map_source();
+        let (source, files) = (self.map_source(), self.table_files());
         let Some(old) = self.project.take_if(|p| p.path == new.path) else {
             return;
         };
@@ -399,6 +399,13 @@ impl App {
         let same = plans.position(|p| selected.is_some_and(|s| s.number == p.number));
         self.selected = same.unwrap_or(0);
         self.project = Some(Arc::new(new));
+        if self.table_files() != files
+            && let Some(t) = &mut self.tables
+        {
+            // What it shows can be from a file that is no longer the plan's.
+            *t = Default::default();
+            self.mark_again(ctx);
+        }
         self.notices
             .retain(|(kind, _)| *kind != super::Notice::Rereading);
         self.fit_solver();

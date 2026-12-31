@@ -84,7 +84,7 @@ fn all_notes(app: &mut App) {
 }
 
 /// Where the map is. Fails unless it is high enough, inside the window and not covered.
-fn map_in_view(h: &Harness<'static, App>, what: &str) -> egui::Rect {
+pub(super) fn map_in_view(h: &Harness<'static, App>, what: &str) -> egui::Rect {
     let (map, frame) = h.state().map.drawn_at().expect("no map was drawn");
     let now = h.ctx.cumulative_frame_nr();
     assert!(
