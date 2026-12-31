@@ -344,14 +344,14 @@ fn an_open_list_takes_the_keys_before_the_window() {
         title: "Other".into(),
     };
     for offered in [false, true] {
-        press(&mut h, "Engine files…");
-        assert!(h.state().engine_files);
         h.query_all_by(|n| n.role() == egui::Role::ComboBox)
             .next()
             .unwrap()
             .click();
         h.run_steps(2);
         assert!(egui::Popup::is_any_open(&h.ctx));
+        h.state_mut().engine_files = true;
+        h.step();
         if offered {
             h.state_mut().offer = Some(Job::Ready(Ok(vec![found.clone()])));
         }
