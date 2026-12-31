@@ -3,7 +3,6 @@
 use super::runs_tests::{earlier, input_of};
 use super::tests::*;
 use super::*;
-use egui::epaint::Shape;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
 use ras_gui_core::layers::Layers;
@@ -134,7 +133,7 @@ pub(super) fn map_in_view(h: &Harness<'static, App>, what: &str) -> egui::Rect {
 /// Fails unless all of a widget is in view, between the map and the line at the bottom.
 fn in_panel(h: &Harness<'static, App>, label: &str, map: egui::Rect) {
     let bottom = h
-        .get_by_label_contains("Experimental. The fast-unsteady")
+        .get_by_label_contains("Experimental. The Fast Unsteady")
         .rect();
     let nodes = h.get_all_by_label_contains(label);
     let found: Vec<egui::Rect> = nodes.map(|n| n.rect()).collect();
@@ -158,7 +157,7 @@ fn click(h: &mut Harness<'static, App>, label: &str) {
     h.run_steps(2);
 }
 
-fn wheel(h: &mut Harness<'static, App>, at: egui::Pos2, by: f32) {
+pub(super) fn wheel(h: &mut Harness<'static, App>, at: egui::Pos2, by: f32) {
     h.hover_at(at);
     h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
@@ -208,9 +207,9 @@ fn map_stays(name: &str, size: [f32; 2], pixels: f32) {
     // Also between the widest panels at the sides.
     all_notes(h.state_mut());
     h.run_steps(5);
-    drag_edge(&mut h, map.left_center(), egui::vec2(600.0, 0.0));
-    let map = map_in_view(&h, "wide at the left");
     drag_edge(&mut h, map.right_center(), egui::vec2(-600.0, 0.0));
+    let map = map_in_view(&h, "wide at the right");
+    drag_edge(&mut h, map.left_center(), egui::vec2(600.0, 0.0));
     picture(&mut h, &format!("{name}, wide sides"));
     let map = map_in_view(&h, "wide sides");
     let below = egui::pos2(map.center().x, window(&h).bottom() - 60.0);
@@ -263,6 +262,8 @@ fn every_note_can_be_brought_into_view() {
     notes.push(last.into());
     h.run_steps(5);
     map_in_view(&h, "many notes");
+    let height = |name: &str| h.get_by_label(name).rect().height();
+    assert_eq!(height("Show all"), height("Full extent"));
     click(&mut h, "Show all");
     h.run_steps(5);
     picture(&mut h, "all notes, open");
@@ -310,7 +311,7 @@ fn every_note_can_be_brought_into_view() {
 
 /// The height of the panel below the map, from its edge to the line at the bottom of the window.
 fn below(h: &Harness<'static, App>, map: egui::Rect) -> f32 {
-    let bottom = h.get_by_label_contains("Experimental. The fast-unsteady");
+    let bottom = h.get_by_label_contains("Experimental. The Fast Unsteady");
     bottom.rect().top() - map.bottom()
 }
 
@@ -321,7 +322,8 @@ fn drag_edge(h: &mut Harness<'static, App>, near: egui::Pos2, by: egui::Vec2) {
     let level = |r: &egui::Rect| r.width() > r.height();
     let mut edges = edges.iter().filter(|r| level(r) == (by.x == 0.0));
     let edge = edges.find(|r| r.expand(14.0).contains(near));
-    let from = edge.expect("no edge there").center();
+    let edge = *edge.expect("no edge there");
+    let from = edge.center();
     h.hover_at(from);
     h.run_steps(2);
     h.drag_at(from);
@@ -332,10 +334,13 @@ fn drag_edge(h: &mut Harness<'static, App>, near: egui::Pos2, by: egui::Vec2) {
     }
     h.drop_at(from + by);
     h.run_steps(3);
+    let mut edges = h.get_all_by_role(egui::accesskit::Role::Splitter);
+    let stayed = edges.any(|n| n.rect() == edge);
+    assert!(!stayed, "the edge at {from:?} did not move");
 }
 
 /// Drags the edge between the map and the panel below it up or down.
-fn drag_below(h: &mut Harness<'static, App>, by: f32) {
+pub(super) fn drag_below(h: &mut Harness<'static, App>, by: f32) {
     let map = map_in_view(h, "before dragging");
     drag_edge(h, map.center_bottom(), egui::vec2(0.0, by));
 }
@@ -450,25 +455,10 @@ fn a_plan_that_is_not_prepared_has_one_button_for_that() {
 
 /// The colour and size of the text on the screen that holds these words.
 fn looks(h: &Harness<'static, App>, words: &str) -> (Color32, f32) {
-    fn find(shape: &Shape, words: &str) -> Option<(Color32, f32)> {
-        match shape {
-            Shape::Vec(all) => all.iter().find_map(|s| find(s, words)),
-            Shape::Text(t) if t.galley.text().contains(words) => {
-                let format = &t.galley.job.sections[0].format;
-                let own = t.override_text_color.unwrap_or(format.color);
-                let color = if own == Color32::PLACEHOLDER {
-                    t.fallback_color
-                } else {
-                    own
-                };
-                Some((color, format.font_id.size))
-            }
-            _ => None,
-        }
-    }
-    let mut shapes = h.output().shapes.iter();
-    let found = shapes.find_map(|s| find(&s.shape, words));
-    found.unwrap_or_else(|| panic!("{words:?} is not on the screen"))
+    let texts = look::tests::texts(&h.output().shapes);
+    let found = texts.iter().find(|(t, _)| t.galley.text().contains(words));
+    let (t, color) = found.unwrap_or_else(|| panic!("{words:?} is not on the screen"));
+    (*color, t.galley.job.sections[0].format.font_id.size)
 }
 
 #[test]
@@ -486,7 +476,7 @@ fn only_an_output_this_plan_asks_for_is_a_warning() {
     let style = h.ctx.global_style();
     let small = egui::TextStyle::Small.resolve(&style).size;
     let normal = style.visuals.text_color();
-    let amber = Color32::from_rgb(139, 76, 0);
+    let amber = look::LIGHT.warn.text;
     assert!(!style.visuals.dark_mode);
     for plan in [0, 1] {
         h.state_mut().select(plan, &ctx);

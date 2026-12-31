@@ -330,6 +330,8 @@ pub struct Description {
     /// Empty when the engine is too old to say.
     pub version: String,
     solvers: Vec<(Solver, SolverInfo)>,
+    /// Whether the engine said that the CUDA plugin loads.
+    pub gpu_plugin_loads: bool,
     /// Why the CUDA plugin does not load; `None` when it does, or when the engine did not say.
     pub gpu_plugin_problem: Option<String>,
     /// Whether `solve` takes `--progress`.
@@ -389,6 +391,7 @@ impl Description {
                 commands.any(|c| c["name"] == "early-check")
             },
             follow_ras: from_0_7(version),
+            gpu_plugin_loads: plugin["loads"] == true,
             gpu_plugin_problem: (plugin["loads"] == false).then(|| {
                 let detail = plugin["detail"].as_str();
                 detail.unwrap_or("the CUDA plugin does not load").into()
@@ -667,11 +670,11 @@ impl Solver {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Mkl => "oneMKL PARDISO",
-            Self::Faer => "faer",
-            Self::Amg => "AMG on the CPU",
-            Self::GpuAmg => "AMG on the GPU",
-            Self::GpuAmgVram => "Whole 2D solve on the GPU",
+            Self::Mkl => "Intel MKL",
+            Self::Faer => "Pure Rust",
+            Self::Amg => "Multigrid",
+            Self::GpuAmg => "GPU-assisted",
+            Self::GpuAmgVram => "Full GPU",
         }
     }
 
@@ -1024,7 +1027,7 @@ fn failure_text(report: &Value, end: &str, code: Option<i32>) -> String {
         // STATUS_DLL_NOT_FOUND.
         Some(c) if c as u32 == 0xC000_0135 => "Windows could not start the engine because a \
             library it needs was not found. A oneMKL build needs the folder that holds \
-            mkl_rt.3.dll: choose its folder under Engine files."
+            mkl_rt.3.dll: choose its folder in Engine files (at the top, left of Agent access)."
             .into(),
         Some(_) => "The solver stopped without saying why.".into(),
         None => "the engine was stopped by the system".into(),
@@ -1735,7 +1738,7 @@ impl Running {
                     .is_none()
                     .then(|| self.started.elapsed().as_secs_f64()),
                 message: Some(
-                    "The program lost track of this run. Reload the project to check on it.".into(),
+                    "The program lost track of this run. Press F5 to check on it.".into(),
                 ),
                 ..self.begun.clone()
             },
@@ -2061,6 +2064,18 @@ mod tests {
         assert_eq!(stamp(0), "19700101T000000Z");
         assert_eq!(stamp(951_782_400), "20000229T000000Z");
         assert_eq!(stamp(1_798_209_005), "20261225T143005Z");
+    }
+
+    #[test]
+    fn a_plugin_loads_only_when_the_engine_says_so() {
+        let read = |plugin: Value| {
+            let d = Description::read(&json!({"version": "1.0", "gpu_plugin": plugin}));
+            (d.gpu_plugin_loads, d.gpu_plugin_problem)
+        };
+        assert_eq!(read(json!({"loads": true})), (true, None));
+        let no = json!({"loads": false, "detail": "no card"});
+        assert_eq!(read(no), (false, Some("no card".into())));
+        assert_eq!(read(Value::Null), (false, None));
     }
 
     #[test]

@@ -107,7 +107,7 @@ impl App {
     }
 
     /// Whether there is no map at all. The project's terrain can be looked at without a plan.
-    fn nothing_drawn(&self) -> bool {
+    pub(super) fn nothing_drawn(&self) -> bool {
         self.map.shown.is_none() && self.map.empty()
     }
 
@@ -144,39 +144,41 @@ impl App {
     pub(super) fn above_map(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let mut result = Ok(());
         let source = self.map_source();
-        ui.horizontal(|ui| {
-            if let Some(path) = &source
-                && self.map.shown.as_ref() != Some(path)
-                && ui
-                    .add_enabled(self.map_job.is_none(), egui::Button::new("Show this plan"))
-                    .clicked()
-            {
-                self.load_map(path.clone(), ctx);
-            }
-            if !self.map.empty() && ui.button("Full extent").clicked() {
-                result = self.map.zoom_full();
-            }
-            if self.map.explained().is_some() {
-                ui.toggle_value(&mut self.map.legend, "Legend")
-                    .on_hover_text("What the colours of the top layer mean");
-            }
-            if let Some(shown) = self.map.shown.clone() {
-                self.file_label(ui, &shown);
-            }
-        });
+        let nothing = self.nothing_drawn();
+        if source.is_some() || !nothing {
+            ui.horizontal(|ui| {
+                if let Some(path) = &source
+                    && self.map.shown.as_ref() != Some(path)
+                    && ui
+                        .add_enabled(self.map_job.is_none(), egui::Button::new("Show this plan"))
+                        .clicked()
+                {
+                    self.load_map(path.clone(), ctx);
+                }
+                if !self.map.empty() && ui.button("Full extent").clicked() {
+                    result = self.map.zoom_full();
+                }
+                if self.map.explained().is_some() {
+                    ui.toggle_value(&mut self.map.legend, "Legend")
+                        .on_hover_text("What the colours of the top layer mean");
+                }
+                if let Some(shown) = self.map.shown.clone() {
+                    self.file_label(ui, &shown);
+                }
+            });
+        }
         if let Err(e) = result {
             self.report(Notice::Project, e);
         }
-        let nothing = self.nothing_drawn();
         // Where there is no map, there is room for the first of these below.
         let mut notes = if nothing { Vec::new() } else { self.undrawn() };
-        let color = if !notes.is_empty() && self.map_error.is_some() {
-            bad(ui)
+        let tone = if !notes.is_empty() && self.map_error.is_some() {
+            Tone::Bad
         } else {
-            warn(ui)
+            Tone::Warn
         };
         notes.extend(self.map.notes.iter().cloned());
-        short(ui, &notes, color);
+        short(ui, &notes, tone);
         // Also after a system was entered, so that a wrong one can be corrected.
         if self.map.waits_for_a_place() || !nothing && !self.map.placed || !self.crs.is_empty() {
             ui.horizontal_wrapped(|ui| self.coordinate_system(ui, ctx));
@@ -185,14 +187,15 @@ impl App {
 
     pub(super) fn map_view(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         if self.nothing_drawn() {
-            let color = match self.map_error {
-                Some(_) => bad(ui),
-                None => ui.visuals().text_color(),
-            };
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for line in self.undrawn() {
-                    ui.colored_label(color, line);
-                }
+            look::panel(ui).show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for line in self.undrawn() {
+                        match self.map_error {
+                            Some(_) => look::says(ui, Tone::Bad, line),
+                            None => ui.label(line),
+                        };
+                    }
+                });
             });
             return;
         }
@@ -208,7 +211,7 @@ impl App {
         let shown = self.map.shown.as_ref();
         if self.map_job.is_some() && shown.is_some_and(|f| self.of_another_plan(f)) {
             // The map of the plan before stays until this one's is read, but does not pass for it.
-            let veil = ui.visuals().panel_fill.gamma_multiply(0.7);
+            let veil = look::of(ui).canvas.gamma_multiply(0.7);
             ui.painter().rect_filled(rect, 0.0, veil);
         }
         if self.map.legend {
@@ -257,11 +260,13 @@ impl App {
 
     /// The map's layers as RAS Mapper lists them.
     pub(super) fn layer_list(&mut self, ui: &mut Ui) {
+        ui.label(look::header(ui, "Layers"));
         egui::ScrollArea::vertical()
             .id_salt("layers")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
+                ui.spacing_mut().interact_size.y = look::TREE;
                 self.layer_rows(ui);
             });
     }
@@ -287,7 +292,10 @@ impl App {
         match change {
             Some((i, Change::Turn(on))) => self.map.turn(i, on),
             Some((i, Change::Fold(open))) => self.map.fold(i, open),
-            Some((i, Change::Zoom)) => result = self.map.zoom(self.map.extent_of(i)),
+            Some((i, Change::Zoom)) => {
+                self.enlarged = false;
+                result = self.map.zoom(self.map.extent_of(i));
+            }
             Some((i, Change::SeeThrough(percent))) => self.map.see_through(i, percent),
             Some((i, Change::Shift(to))) => self.map.shift(i, to),
             Some((i, Change::OpenFolder)) => self.open_layer_folder(i, &ctx),
@@ -363,15 +371,17 @@ impl App {
                 change = Some(c);
             }
         });
-        let color = warn(ui);
+        let problem = row.problem.as_ref().filter(|_| !row.dead);
+        let problem = problem.map(|why| (Tone::Warn.text(ui, why), why));
         let mut below = |text: RichText| {
-            ui.horizontal(|ui| {
+            let line = ui.horizontal(|ui| {
                 ui.add_space(indent + FOLD + ui.spacing().item_spacing.x);
-                ui.add(egui::Label::new(text.small()).wrap());
+                ui.add(egui::Label::new(text.small()).wrap())
             });
+            line.inner
         };
-        if let Some(why) = row.problem.as_ref().filter(|_| !row.dead) {
-            below(RichText::new(why).color(color));
+        if let Some((text, why)) = problem {
+            look::read_as(&below(text), why);
         }
         for note in row.notes.iter().filter(|_| row.on) {
             below(RichText::new(note));
@@ -382,7 +392,18 @@ impl App {
     /// The menu of a layer, with RAS Mapper's names for what is in it.
     fn layer_menu(&self, label: &egui::Response, i: usize, row: &Row) -> Option<Change> {
         let mut change = None;
-        Popup::context_menu(label)
+        let (ctx, id) = (&label.ctx, Popup::default_response_id(label));
+        let keys = |i: &egui::InputState| {
+            i.key_pressed(egui::Key::Menu) || i.modifiers.shift && i.key_pressed(egui::Key::F10)
+        };
+        if label.has_focus() && ctx.input(keys) {
+            Popup::open_id(ctx, id);
+        }
+        let menu = Popup::context_menu(label);
+        // Opened with the keyboard it is below the name, for there it has no place of its own.
+        let placed = !Popup::is_id_open(ctx, id) || Popup::position_of_id(ctx, id).is_some();
+        let menu = if placed { menu } else { menu.anchor(label) };
+        menu
             // The slider is dragged inside it.
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
@@ -421,6 +442,7 @@ impl App {
                 if row.draws() {
                     let mut percent = row.transparency;
                     let slider = egui::Slider::new(&mut percent, 0..=100).suffix("%");
+                    look::slider(ui);
                     if ui.add(slider.text("Transparency")).changed() {
                         change = Some(Change::SeeThrough(percent));
                     }
