@@ -119,10 +119,10 @@ impl Map {
             None if section => 2,
             _ => 0,
         };
-        let layer = layers
+        let index = layers
             .layers
-            .drain(..)
-            .find(|l| {
+            .iter()
+            .position(|l| {
                 if section {
                     l.name == "Cross Sections"
                 } else {
@@ -130,6 +130,7 @@ impl Map {
                 }
             })
             .ok_or("There is no geometry for this map in these results.")?;
+        let layer = layers.layers.swap_remove(index);
         let field = layer
             .columns
             .iter()

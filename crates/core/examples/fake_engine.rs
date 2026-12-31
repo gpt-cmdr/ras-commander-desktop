@@ -232,8 +232,8 @@ fn main() {
         std::process::exit(3);
     }
     match mode {
-        "ok" | "no record" | "hold" => {
-            if mode == "hold" {
+        "ok" | "no record" | "hold" | "snapshot" => {
+            if matches!(mode, "hold" | "snapshot") {
                 std::fs::write(out, "half").unwrap();
                 for _ in 0..600 {
                     if let Ok(action) =
@@ -248,7 +248,11 @@ fn main() {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
             }
-            std::fs::write(out, "results").unwrap();
+            if mode == "snapshot" {
+                std::fs::write(out, include_bytes!("../tests/data/turned.hdf")).unwrap();
+            } else {
+                std::fs::write(out, "results").unwrap();
+            }
             if mode == "no record" {
                 // Something else has the name of the record.
                 let p = std::path::Path::new(out).with_file_name("run.json");

@@ -24,5 +24,8 @@ tiny-skia = "=0.12.0"
 ab_glyph = "=0.2.33"
 epaint_default_fonts = "=0.38.1"
 
+[target.'cfg(windows)'.dev-dependencies]
+winit = { version = "=0.30.13", default-features = false }
+
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }

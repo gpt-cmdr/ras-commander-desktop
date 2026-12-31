@@ -292,10 +292,14 @@ struct Group {
     started: u64,
 }
 impl Jobs {
-    pub fn begin(&mut self, keys: BTreeSet<String>) {
+    pub fn begin(&mut self, keys: BTreeSet<String>, list: bool) {
+        // One action can feed both queues. The group is registered before either queue starts.
+        if self.groups.iter().any(|g| keys.is_subset(&g.left)) {
+            return;
+        }
         if !keys.is_empty() {
             self.groups.push(Group {
-                list: keys.len() > 1,
+                list: list || keys.len() > 1,
                 left: keys,
                 totals: List::default(),
                 started: now(),

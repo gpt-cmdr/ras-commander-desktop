@@ -31,6 +31,8 @@ pub struct Sizes {
 #[derive(Debug, Deserialize)]
 pub struct Inventory {
     pub fingerprint: String,
+    #[serde(skip)]
+    pub snapshot_bytes: u64,
     pub answer: String,
     pub blocked: Blockers,
     pub files: usize,
@@ -80,6 +82,9 @@ const FAILED: &str = "Python didn't confirm the result. Check the folder and you
 
 impl Work {
     pub fn start(python: PathBuf, request: Request) -> Self {
+        Self::including_snapshots(python, request, false)
+    }
+    pub fn including_snapshots(python: PathBuf, request: Request, snapshots: bool) -> Self {
         let copying = request.destination.is_some();
         let stop = Arc::new(AtomicBool::new(false));
         let closing = Arc::new(AtomicBool::new(false));
@@ -111,7 +116,7 @@ impl Work {
                 .stderr(Stdio::null())
                 .spawn()
                 .map_err(|_| "Couldn't start Python. Check the Python choice in Engine files.")?;
-            watch(
+            let mut answer = watch(
                 child,
                 copying,
                 &flag,
@@ -119,7 +124,30 @@ impl Work {
                 &left,
                 |s| *status.lock().unwrap() = s,
                 Duration::from_secs(300),
-            )
+            )?;
+            use crate::snapshots::Store;
+            match &mut answer {
+                Answer::Inventory(i) | Answer::Changed(i) => {
+                    i.snapshot_bytes = Store::size(&request.project)
+                }
+                Answer::Done(done) if snapshots => {
+                    *status.lock().unwrap() = "Copying snapshots…".into();
+                    let dest = request.destination.as_deref().ok_or(FAILED)?;
+                    if !done.project.starts_with(dest)
+                        || done
+                            .project
+                            .components()
+                            .any(|c| c == std::path::Component::ParentDir)
+                        || Store::copy_to(&request.project, &done.project).is_err()
+                    {
+                        done.inventory.warnings.push(
+                            "The project was copied, but not all snapshots could be copied.".into(),
+                        );
+                    }
+                }
+                _ => {}
+            }
+            Ok(answer)
         });
         Self {
             stop,

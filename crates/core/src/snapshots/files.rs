@@ -54,7 +54,7 @@ fn paths(dir: &Path, n: u64) -> [PathBuf; 2] {
 }
 
 impl Store {
-    pub fn open(project: &Path) -> Self {
+    fn reader(project: &Path) -> Self {
         let key = project.file_name().unwrap_or_default().to_string_lossy();
         let root = project
             .parent()
@@ -63,16 +63,55 @@ impl Store {
         let dir = root
             .join("snapshots")
             .join(digest(key.to_lowercase().as_bytes()));
-        let mut store = Self {
+        Self {
             dir,
             writer: None,
             next: 1,
             limit: LIMIT,
-        };
+        }
+    }
+    pub fn open(project: &Path) -> Self {
+        let mut store = Self::reader(project);
         store.writer = store.claim().ok();
         store.next = store.state().0.unwrap_or(0).saturating_add(1);
         store
     }
+    pub fn size(project: &Path) -> u64 {
+        Self::reader(project)
+            .index()
+            .unwrap_or_default()
+            .values()
+            .map(|s| s.text + s.picture)
+            .sum()
+    }
+
+    /// Only the listed pairs, never job records, locks or another project's history.
+    pub fn copy_to(project: &Path, to: &Path) -> io::Result<()> {
+        inside(to.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        inside(to)?;
+        let source = Self::reader(project);
+        let dest = Self::open(to);
+        dest.check()?;
+        if !dest.index()?.is_empty() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        for n in source.index()?.keys().copied() {
+            let record = source.get(n).map_err(io::Error::other)?;
+            let src = source.dir.join(n.to_string());
+            let folder = dest.dir.join(n.to_string());
+            let [txt, png] = paths(&folder, n);
+            dest.check()?;
+            fs::create_dir(&folder)?;
+            inside(&folder)?;
+            if let Some(bytes) = record.png {
+                write(&png, &bytes)?;
+            }
+            write(&txt, &read(&paths(&src, n)[0])?)?;
+            write(&folder.join(MANIFEST), &read(&src.join(MANIFEST))?)?;
+        }
+        Ok(())
+    }
+
     fn parents(&self) -> impl Iterator<Item = &Path> {
         self.dir
             .ancestors()

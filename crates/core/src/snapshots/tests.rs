@@ -163,7 +163,7 @@ fn messages_leave_out_folders_computer_and_user() {
         r"Failure in D:\Private Site\Project\work\file",
         &format!(
             r"Access denied: {}SecretHost\private\a",
-            std::path::MAIN_SEPARATOR.to_string().repeat(2)
+            std::path::MAIN_SEPARATOR_STR.repeat(2)
         ),
         r"Failed at D:\Secret Site\file with error",
         r"Error in /secret/folder/a",
@@ -194,4 +194,94 @@ fn known_areas_cells_and_faces() {
             .unwrap();
         assert!(Map::read(&file, &r).is_ok());
     }
+}
+
+#[test]
+fn exactly_one_end_and_a_first_failure_for_each_list() {
+    let mut jobs = Jobs::default();
+    jobs.begin((0..8).map(|i| i.to_string()).collect(), true);
+    let mut pictures = 0;
+    for n in 0..8 {
+        if n == 4 {
+            jobs = serde_json::from_value(json!(jobs)).unwrap();
+        }
+        let key = n.to_string();
+        pictures += usize::from(jobs.waiting(&key, "box"));
+        assert!(!jobs.waiting(&key, "box"));
+        let status = if n == 7 {
+            Status::Failed
+        } else {
+            Status::Written
+        };
+        let (one, end) = jobs.finish(&key, status, "failure");
+        pictures += usize::from(one) + usize::from(end.is_some());
+        if let Some(totals) = end {
+            assert_eq!(
+                (n, totals.failed, totals.completed, totals.boxes),
+                (7, 1, 7, 8)
+            );
+        }
+    }
+    assert_eq!(pictures, 3);
+    for state in [
+        Status::Written,
+        Status::Unknown,
+        Status::Cancelled,
+        Status::Failed,
+    ] {
+        jobs.begin(["single".into()].into(), false);
+        assert!(jobs.waiting("single", "first"));
+        assert!(jobs.waiting("single", "second"));
+        let (one, end) = jobs.finish("single", state, "why");
+        assert!(one && end.is_none());
+        assert!(!jobs.finish("single", state, "why").0);
+    }
+}
+
+#[test]
+fn a_link_in_place_of_the_snapshot_folder_is_never_followed() {
+    let dir = folder();
+    let runs = dir.join("fast-unsteady-runs");
+    fs::create_dir(&runs).unwrap();
+    let target = dir.join("outside");
+    fs::create_dir(&target).unwrap();
+    let link = runs.join("snapshots");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut s = Store::open(&dir.join("a.prj"));
+    assert!(s.save(1, "never", &json!({}), b"no").is_err());
+    assert_eq!(fs::read_dir(target).unwrap().count(), 0);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn copying_keeps_only_this_projects_listed_pairs() {
+    let dir = folder();
+    let src = dir.join("a.prj");
+    fs::write(&src, "").unwrap();
+    let mut store = Store::open(&src);
+    store
+        .save(1, "first", &json!({"plan":"p01"}), b"picture")
+        .unwrap();
+    assert!(Store::size(&src) > 10);
+    let to = dir.join("copy");
+    fs::create_dir(&to).unwrap();
+    let file = to.join("a.prj");
+    fs::write(&file, "").unwrap();
+    assert_eq!(Store::size(&file), 0);
+    Store::copy_to(&src, &file).unwrap();
+    let copy = Store::open(&file);
+    assert_eq!(copy.get(1).unwrap().value["facts"]["plan"], "p01");
+    drop((store, copy));
+    fs::remove_dir_all(dir).unwrap();
 }

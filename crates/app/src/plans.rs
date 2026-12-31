@@ -151,7 +151,19 @@ impl App {
         let plans = self.project.iter().flat_map(|p| p.plans.iter().enumerate());
         let ticked = plans.filter(|(_, p)| self.can_tick(p) && self.ticked.contains(&p.number));
         let ticked: Vec<usize> = ticked.map(|(i, _)| i).collect();
-        self.run_chosen(&ticked, ctx);
+        if self.hec_ras {
+            let keys = self
+                .project
+                .iter()
+                .flat_map(|p| p.plans.iter().enumerate())
+                .filter(|(i, _)| ticked.contains(i))
+                .map(|(_, p)| super::snapshots::native_key(&p.number))
+                .collect();
+            self.agent.snapshots.group(keys, true);
+            self.run_in_hec_ras(&ticked, ctx);
+        } else {
+            self.ask_group(&ticked, &[self.solver], true, ctx);
+        }
     }
 
     pub(super) fn enqueue(

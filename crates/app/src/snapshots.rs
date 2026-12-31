@@ -111,7 +111,7 @@ impl Service {
     pub fn reports(&self) -> Vec<Report> {
         std::mem::take(&mut self.0.lock().unwrap().reports)
     }
-    pub fn route(&self) -> impl Fn(&Message) -> bool + Send + Sync + 'static {
+    pub fn route(&self) -> impl Fn(&Message) -> bool + Send + Sync + 'static + use<> {
         let shared = self.0.clone();
         move |message| {
             let Message::Call {
@@ -155,8 +155,14 @@ impl Service {
     }
 
     pub fn begin(&self, keys: BTreeSet<String>) {
+        self.group(keys, false);
+    }
+    pub fn group(&self, keys: BTreeSet<String>, list: bool) {
+        if keys.is_empty() {
+            return;
+        }
         self.send(move |w| {
-            w.jobs.begin(keys);
+            w.jobs.begin(keys, list);
             w.keep();
         });
     }
@@ -204,7 +210,7 @@ impl Service {
             self.ended(),
         )
     }
-    pub fn ended(&self) -> impl FnOnce(&Record) + Send + 'static {
+    pub fn ended(&self) -> impl FnOnce(&Record) + Send + 'static + use<> {
         let service = self.clone();
         move |r| {
             let r = r.clone();

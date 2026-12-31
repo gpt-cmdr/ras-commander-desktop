@@ -154,3 +154,134 @@ fn unavailable_places_times_and_results_are_refused() {
         success(request(&app, args).join().unwrap());
     }
 }
+
+fn run_and_fetch(app: &mut App, ctx: &egui::Context, engine: Engine) {
+    let p = app.project.as_ref().unwrap();
+    let dir = p.dir().to_owned();
+    let row = &p.plans[1];
+    let Input::Ready {
+        path, companions, ..
+    } = &row.input
+    else {
+        panic!("no input")
+    };
+    let req = Request {
+        engine,
+        input: path.clone(),
+        companions: companions.clone(),
+        runs_dir: p.runs_dir(),
+        notes: app.settings.attempts(),
+        plan: row.number.clone(),
+        choice: Choice::default(),
+        threads: 1,
+        progress: true,
+    };
+    super::tests::does(&dir, "02", "snapshot");
+    let before = (app.selected, app.map.camera(), app.map.layer_names());
+    app.enqueue([req], ctx);
+    let map = request(app, json!({"kind":"map","run":"turned"}));
+    let run = request(app, json!({"kind":"run","plan":"p02"}));
+    assert_eq!(success(map.join().unwrap())["facts"]["run"], "turned");
+    assert_eq!(
+        success(run.join().unwrap())["facts"]["outcome"],
+        "The run is in progress."
+    );
+    let start = Instant::now();
+    loop {
+        let folder = fs::read_dir(dir.join("fast-unsteady-runs"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.join("results.partial").exists());
+        if let Some(path) = folder {
+            fs::write(path.join("go"), "finish").unwrap();
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(25),
+            "the stand-in did not start"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    while !app.running[0].run.is_done() {
+        assert!(start.elapsed() < Duration::from_secs(45));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let list = success(request(app, json!({"kind":"list"})).join().unwrap());
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3, "{list}");
+    let latest = success(
+        request(app, json!({"kind":"get","number":items[0]["number"]}))
+            .join()
+            .unwrap(),
+    );
+    assert_eq!(latest["facts"]["plan"], "p02");
+    assert_eq!(latest["facts"]["map"]["count"], 16);
+    assert_eq!(
+        before,
+        (app.selected, app.map.camera(), app.map.layer_names())
+    );
+}
+
+#[test]
+fn a_finished_job_is_available_without_polling_the_window() {
+    let _window = one_window();
+    let mut app = project("snapshot-finished");
+    let (_, engine) = small_project("snapshot-engine");
+    run_and_fetch(&mut app, &egui::Context::default(), engine);
+}
+
+#[cfg(windows)]
+#[test]
+fn minimised_from_the_first_call_through_the_automatic_picture() {
+    use winit::platform::windows::EventLoopBuilderExtWindows as _;
+    let _window = one_window();
+    struct Probe {
+        app: App,
+        engine: Option<Engine>,
+        start: Instant,
+        frames: usize,
+    }
+    impl eframe::App for Probe {
+        fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+            assert!(self.start.elapsed() < Duration::from_secs(90));
+            if self.engine.is_none() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                // Deliberately do not call App::logic or App::ui while the requests run.
+                run_and_fetch(&mut self.app, ctx, self.engine.take().unwrap());
+                assert!(ctx.input(|i| i.viewport().minimized == Some(true)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+            self.frames += 1;
+            if self.frames == 3 {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+        }
+    }
+    let options = eframe::NativeOptions {
+        event_loop_builder: Some(Box::new(|b| {
+            b.with_any_thread(true);
+        })),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Snapshot test",
+        options,
+        Box::new(|_| {
+            let (_, engine) = small_project("snapshot-mini-engine");
+            Ok(Box::new(Probe {
+                app: project("snapshot-mini"),
+                engine: Some(engine),
+                start: Instant::now(),
+                frames: 0,
+            }))
+        }),
+    )
+    .unwrap();
+}
