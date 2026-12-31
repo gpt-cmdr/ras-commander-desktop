@@ -324,6 +324,11 @@ def put_together(commit, main):
 
 def check_review():
     name, number = receipt_name(), pr_number()
+    # GitHub merges a change that was built on another one into that one's branch, also when that
+    # branch has long been merged. It would look merged, and main would not have it.
+    into = os.environ.get("GITHUB_BASE_REF") or "main"
+    if into != "main":
+        return [f"this pull request goes into {into}, not into main: change its target, then push again"]
     if not Path(name).is_file():
         return [f"{name} is missing: nobody of another provider has accepted this change yet"]
     try:

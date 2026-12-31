@@ -204,6 +204,7 @@ class Repository(unittest.TestCase):
         inside.__enter__()
         self.addCleanup(inside.__exit__, None, None, None)
         env = {"BASE": "main", "PR_NUMBER": "7", "PRIVATE_WORDS_FILE": "", "GITHUB_EVENT_PATH": ""}
+        env["GITHUB_BASE_REF"] = "main"
         env |= {f"GIT_{who}_{what}": "x" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
         env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
         changed = mock.patch.dict(os.environ, env)
@@ -231,6 +232,13 @@ class Repository(unittest.TestCase):
     def test_a_change_waits_for_its_review(self):
         self.assertIn("is missing", checks.check_review()[0])
         self.receipt()
+        self.assertEqual(checks.check_review(), [])
+
+    def test_a_change_that_goes_elsewhere_than_into_main_waits(self):
+        self.receipt()
+        with mock.patch.dict(os.environ, GITHUB_BASE_REF="fix/below"):
+            self.assertIn("into fix/below, not into main", " ".join(checks.check_review()))
+        del os.environ["GITHUB_BASE_REF"]
         self.assertEqual(checks.check_review(), [])
 
     def test_a_key_that_is_there_twice_is_refused(self):
