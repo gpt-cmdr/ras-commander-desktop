@@ -642,7 +642,10 @@ impl Shown {
         };
         for single in &table.singles {
             let name = format!("{}: ", single.column.name);
-            number(ui, &name, single.value, &single.column.unit);
+            let unit = &single.column.unit;
+            // Words that say why there is no unit.
+            let said = unit.contains(' ').then(|| format!("({unit})"));
+            number(ui, &name, single.value, said.as_ref().unwrap_or(unit));
         }
         for name in &table.not_recorded {
             ui.label(format!("{name}: not recorded"));

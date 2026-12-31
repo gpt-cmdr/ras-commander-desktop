@@ -1072,6 +1072,7 @@ fn a_new_coordinate_system_marks_the_place_again() {
     let _window = one_window();
     let (mut h, dir) = opened("places-metric", "tables-system", SIZE, 1.0);
     click_at(&mut h, "places-metric", 375.0, 125.0);
+    assert!(says(&h, "Lowest ground: 1 (unit not recorded)"));
     let before = h.state().map.mark.clone();
     let ctx = h.ctx.clone();
     h.state_mut().crs = "EPSG:32616".into();
