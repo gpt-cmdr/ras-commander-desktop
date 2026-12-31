@@ -133,7 +133,7 @@ pub(super) fn map_in_view(h: &Harness<'static, App>, what: &str) -> egui::Rect {
 /// Fails unless all of a widget is in view, between the map and the line at the bottom.
 fn in_panel(h: &Harness<'static, App>, label: &str, map: egui::Rect) {
     let bottom = h
-        .get_by_label_contains("Experimental. The fast-unsteady")
+        .get_by_label_contains("Experimental. The Fast Unsteady")
         .rect();
     let nodes = h.get_all_by_label_contains(label);
     let found: Vec<egui::Rect> = nodes.map(|n| n.rect()).collect();
@@ -311,7 +311,7 @@ fn every_note_can_be_brought_into_view() {
 
 /// The height of the panel below the map, from its edge to the line at the bottom of the window.
 fn below(h: &Harness<'static, App>, map: egui::Rect) -> f32 {
-    let bottom = h.get_by_label_contains("Experimental. The fast-unsteady");
+    let bottom = h.get_by_label_contains("Experimental. The Fast Unsteady");
     bottom.rect().top() - map.bottom()
 }
 

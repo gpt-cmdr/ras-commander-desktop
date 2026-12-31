@@ -9,13 +9,15 @@ use ras_gui_core::native::Task;
 const MARK: &[u8] = include_bytes!("../assets/mark-small.png");
 const CLB: &[u8] = include_bytes!("../assets/clb-small.png");
 
-const EXPERIMENTAL: &str = "Experimental. The fast-unsteady engine is not HEC-RAS and its results \
+const EXPERIMENTAL: &str = "Experimental. The Fast Unsteady Engine is not HEC-RAS and its results \
                             are not for regulatory use. Validate each model against HEC-RAS.";
 /// The same where there is no room for all of it.
 const SHORTER: &str = "Experimental. Not for regulatory use.";
 
 /// The narrowest window that has room for the program's name, in points without the margins.
 const NAMED: f32 = 1060.0;
+/// The narrowest window that has room for the whole name of the engine and its solver.
+const ENGINE_NAMED: f32 = 1250.0;
 
 /// The smallest heights of the map and of the drawer below it, in points.
 const MAP: f32 = 160.0;
@@ -168,8 +170,9 @@ impl App {
             .accessible_name(format!("Project: {}", project.title));
     }
 
-    /// What runs the plans and whether it can, in a few words, and what to know about it.
-    pub(super) fn engine_state(&self) -> (Tone, String, String) {
+    /// What runs the plans and whether it can, in words for a window of this width, and what to know
+    /// about it.
+    pub(super) fn engine_state(&self, width: f32) -> (Tone, String, String) {
         if self.hec_ras {
             return self.hec_ras_state();
         }
@@ -178,7 +181,12 @@ impl App {
             return (Tone::Bad, "Engine not found".into(), hint.into());
         };
         let path = engine.exe.display().to_string();
-        let solver = self.solver.flag();
+        let solver = self.solver.label();
+        let name = if width >= ENGINE_NAMED {
+            format!("Fast Unsteady Engine, {solver} solver")
+        } else {
+            format!("Fast Unsteady, {solver}")
+        };
         match self.about.as_ref().and_then(Job::ready) {
             Some(Err(e)) => (
                 Tone::Bad,
@@ -186,15 +194,15 @@ impl App {
                 format!("{e}\n{path}"),
             ),
             Some(Ok(d)) if !d.version.is_empty() => {
-                (Tone::Good, format!("Engine {}, {solver}", d.version), path)
+                (Tone::Good, name, format!("Version {}\n{path}", d.version))
             }
             // It has not been asked yet, or is too old to say.
-            _ => (Tone::Idle, format!("Engine found, {solver}"), path),
+            _ => (Tone::Idle, name, path),
         }
     }
 
     fn switches(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let (tone, word, hint) = self.engine_state();
+        let (tone, word, hint) = self.engine_state(ctx.content_rect().width());
         let engine = ui.button(tone.text(ui, &word));
         let engine = engine.on_hover_text(format!("{hint}\nOpens Engine files."));
         if engine.accessible_name(word).clicked() {
@@ -363,9 +371,10 @@ impl App {
             Some(tab) => self.tab = tab,
             None => self.enlarged = false,
         }
-        let open = self.below.map(|t| t.name().to_owned());
-        if self.settings.drawer != open {
-            self.settings.drawer = open;
+        // The name of a tab that only a later version has stays until the drawer is changed.
+        let saved = self.settings.drawer.as_deref().and_then(Tab::named);
+        if saved != self.below {
+            self.settings.drawer = self.below.map(|t| t.name().to_owned());
             self.keep_layout(ctx);
         }
     }

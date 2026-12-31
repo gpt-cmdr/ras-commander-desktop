@@ -46,8 +46,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-/// How long the end of the program waits for a slow drive.
-const SAVED_WITHIN: Duration = Duration::from_secs(2);
+/// How long the end of the program waits for a slow drive, or for another window that saves. Its own
+/// window is not on the screen any more then.
+const SAVED_WITHIN: Duration = Duration::from_secs(10);
 const COPYING: &str = "Wait for the copy to finish or stop it before opening another project.";
 const OPENING: &str = "A project is already opening.";
 
@@ -922,6 +923,10 @@ impl App {
         } else {
             // What it asks about has ended by itself.
             self.confirm_close = false;
+            if ctx.input(|i| i.viewport().close_requested()) {
+                // Or it would stand still until the last choices are saved.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
         }
     }
 

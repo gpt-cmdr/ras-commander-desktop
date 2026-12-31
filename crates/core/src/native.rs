@@ -180,8 +180,9 @@ impl Tools {
     /// The release of this name, or the nearest later one, or the latest.
     pub fn nearest(&self, name: &str) -> Option<&Release> {
         let wanted = number(name);
-        let later = self.releases.iter().find(|r| number(&r.name) >= wanted);
-        later.or(self.releases.last())
+        let named = self.releases.iter().find(|r| r.name == name);
+        let mut later = self.releases.iter().filter(|r| number(&r.name) >= wanted);
+        named.or_else(|| later.next()).or(self.releases.last())
     }
 }
 
@@ -1094,6 +1095,13 @@ mod tests {
         assert_eq!(nearest("6.5"), "6.6");
         assert_eq!(nearest("6.7"), "7.0.2");
         assert_eq!(nearest("7.1"), "7.0.2");
+        // Two betas of one release are as near.
+        let beta = |n| release(&format!("6.7 Beta {n}"));
+        let betas = Tools {
+            releases: [4, 5].map(beta).to_vec(),
+            ..Tools::default()
+        };
+        assert_eq!(betas.nearest("6.7 Beta 5").unwrap().name, "6.7 Beta 5");
         let problem = |tools: &Tools, task| tools.problem(task).unwrap_or_default();
         assert!(problem(&tools, Task::Compute).contains("Python"));
         assert!(problem(&tools, Task::Prepare).contains("Python"));

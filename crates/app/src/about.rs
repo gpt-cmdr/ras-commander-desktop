@@ -159,8 +159,12 @@ impl App {
                         scroll_keys(ui, room);
                         egui::Grid::new("facts").num_columns(2).show(ui, |ui| {
                             for (name, value) in &facts {
-                                ui.weak(*name);
-                                ui.add(egui::Label::new(value).wrap());
+                                // The table itself puts a name in the middle of a high row.
+                                ui.vertical(|ui| {
+                                    let name = egui::RichText::new(*name).weak();
+                                    ui.add(egui::Label::new(name).extend());
+                                });
+                                ui.vertical(|ui| ui.add(egui::Label::new(value).wrap()));
                                 ui.end_row();
                             }
                         });

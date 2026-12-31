@@ -13,7 +13,7 @@ use ras_gui_core::native::Tools;
 
 const LONG: &str = "Lower river with both tributaries, the levees, nine bridges and the gated \
                     diversion, existing conditions, second calibration";
-const EXPERIMENTAL: &str = "Experimental. The fast-unsteady engine is not HEC-RAS and its results \
+const EXPERIMENTAL: &str = "Experimental. The Fast Unsteady Engine is not HEC-RAS and its results \
                             are not for regulatory use. Validate each model against HEC-RAS.";
 const DRAWER: &str = "Runs and results";
 const ABOUT: &str = "CLB Engineering, about this program";
@@ -522,22 +522,53 @@ fn the_top_bar_names_what_runs_the_plans() {
     app.hold_maps = true;
     let mut h = harness(app);
     wait(&mut h, "engine", |a| a.description().is_some());
-    let says = |h: &mut Harness<'static, App>, word: &str| {
-        for size in [[900.0, 560.0], [1366.0, 768.0]] {
-            h.set_size(size.into());
+    let says_in = |h: &mut Harness<'static, App>, words: &[(f32, &str)]| {
+        for (width, word) in words {
+            h.set_size(egui::vec2(*width, 0.56 * *width + 56.0));
             h.run_steps(4);
             let mut names = BAR;
             names[1] = word;
             in_one_line(h, &names);
+            let project = h.get_by_label("Project: Small").rect();
+            assert!(project.width() > 60.0, "{word}: {project}");
         }
     };
-    says(&mut h, "Engine 9.9.9, faer");
+    let says = |h: &mut Harness<'static, App>, word: &str| {
+        says_in(h, &[(900.0, word), (1366.0, word)]);
+    };
+    for (solver, name) in [
+        (Solver::Mkl, "Intel MKL"),
+        (Solver::Amg, "Multigrid"),
+        (Solver::GpuAmg, "GPU-assisted"),
+        (Solver::GpuAmgVram, "Full GPU"),
+        (Solver::Faer, "Pure Rust"),
+    ] {
+        h.state_mut().solver = solver;
+        let short = format!("Fast Unsteady, {name}");
+        let whole = format!("Fast Unsteady Engine, {name} solver");
+        let widths = [(900.0, &*short), (1100.0, &short), (1250.0, &whole)];
+        says_in(&mut h, &widths);
+        if solver == Solver::GpuAmg {
+            // The longest name.
+            picture(&mut h, "the engine at the top, 1250 wide");
+        }
+    }
+    says_in(&mut h, &[(900.0, "Fast Unsteady, Pure Rust")]);
+    picture(&mut h, "the engine at the top, 900 wide");
+    says_in(
+        &mut h,
+        &[(1366.0, "Fast Unsteady Engine, Pure Rust solver")],
+    );
+    picture(&mut h, "the engine at the top");
+    let (_, _, hint) = h.state().engine_state(1366.0);
+    assert!(hint.starts_with("Version 9.9.9\n"), "{hint}");
     let texts = look::tests::texts(&h.output().shapes);
-    for sign in ["✔ Engine 9.9.9, faer", "○ Agent access: off"] {
+    for sign in [
+        "✔ Fast Unsteady Engine, Pure Rust solver",
+        "○ Agent access: off",
+    ] {
         assert!(texts.iter().any(|(t, _)| t.galley.text() == sign), "{sign}");
     }
-    h.state_mut().solver = Solver::GpuAmgVram;
-    says(&mut h, "Engine 9.9.9, gpu-amg-vram");
     h.state_mut().hec_ras = true;
     // The version the plan was authored in, until another one is chosen.
     says(&mut h, "HEC-RAS 6.4.1");
@@ -563,6 +594,215 @@ fn the_top_bar_names_what_runs_the_plans() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The plans HEC-RAS computed and the versions, as the project on the drive has them.
+fn computed(dir: &Path) -> Vec<(String, String)> {
+    let runs = Project::open(&dir.join("M.prj")).unwrap().hec_ras_runs;
+    let runs = runs.into_iter().filter(|r| r.output.is_some());
+    let mut all: Vec<_> = runs.map(|r| (r.plan, r.hec_ras)).collect();
+    all.sort();
+    all
+}
+
+fn pair(plan: &str, version: &str) -> (String, String) {
+    (plan.into(), version.into())
+}
+
+#[test]
+fn a_version_is_named_only_where_it_is_the_one_that_runs() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("versions");
+    let text = std::fs::read_to_string(dir.join("M.p01")).unwrap();
+    std::fs::write(dir.join("M.p01"), text.replace("=6.41", "=6.60")).unwrap();
+    // The engine solves a plan as the version that prepared it.
+    for file in ["M.b03", "M.x02", "M.p03.tmp.hdf"] {
+        let mut bytes = std::fs::read(dir.join(file)).unwrap();
+        let at = bytes.windows(7).position(|w| w == b"RAS 6.6").unwrap();
+        bytes[at..at + 7].copy_from_slice(b"RAS 7.0");
+        std::fs::write(dir.join(file), bytes).unwrap();
+    }
+    app.hold_maps = true;
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    wait(&mut h, "engine", |a| a.description().is_some());
+    let ctx = h.ctx.clone();
+    let top = |h: &Harness<'static, App>| {
+        let (_, word, hint) = h.state().engine_state(SIZE[0]);
+        (word, hint)
+    };
+    let beside = |h: &Harness<'static, App>, version: &str| {
+        let (run, own) = (h.get_by_label("Run plan"), h.get_by_label(version));
+        let (run, own) = (run.rect(), own.rect());
+        let same_line = (run.center().y - own.center().y).abs() < 3.0;
+        assert!(same_line && own.left() >= run.right(), "{run} {own}");
+    };
+
+    // The ticked plan is the selected one.
+    h.state_mut().hec_ras = true;
+    h.run_steps(3);
+    assert_eq!(top(&h).0, "HEC-RAS 6.4.1");
+    assert_eq!(h.query_all_by_label("HEC-RAS 6.4.1").count(), 1);
+    h.state_mut().select(0, &ctx);
+    h.run_steps(3);
+    let each = "Each plan's version\n6.4.1: p02\n6.6: p01";
+    assert_eq!(top(&h), pair("HEC-RAS", each));
+    h.get_by_role_and_label(egui::Role::Button, "HEC-RAS");
+    h.get(list_that_shows("6.4.1"));
+    beside(&h, "HEC-RAS 6.6");
+    picture(&mut h, "two versions");
+    h.set_size([900.0, 560.0].into());
+    h.run_steps(4);
+    beside(&h, "HEC-RAS 6.6");
+    picture(&mut h, "two versions, 900 wide");
+    h.set_size(SIZE.into());
+    h.run_steps(4);
+    press(&mut h, "Run plan");
+    wait(&mut h, "HEC-RAS", |a| !a.make.working());
+    assert_eq!(computed(&dir), [pair("p01", "6.6")]);
+    press(&mut h, "Run 1 ticked plan");
+    wait(&mut h, "HEC-RAS again", |a| !a.make.working());
+    let both = [pair("p01", "6.6"), pair("p02", "6.4.1")];
+    assert_eq!(computed(&dir), both);
+
+    h.state_mut().ticked = ["p01", "p02"].map(Into::into).into();
+    h.run_steps(3);
+    assert_eq!(top(&h).0, "HEC-RAS");
+    h.get(list_that_shows("Each plan's version")).hover();
+    h.run_steps(5);
+    let hovers = h.query_all_by_label_contains(each).count();
+    assert!(hovers > 0, "nothing says which plan uses which");
+    beside(&h, "HEC-RAS 6.6");
+    // One that is chosen runs them all.
+    pick(&mut h, "Each plan's version", "7.0.2");
+    assert_eq!(top(&h).0, "HEC-RAS 7.0.2");
+    assert_eq!(h.query_all_by_label("HEC-RAS 7.0.2").count(), 1);
+
+    // The engine has a version for each plan too.
+    h.state_mut().hec_ras = false;
+    h.state_mut().ticked = ["p02".into()].into();
+    h.run_steps(3);
+    h.get(list_that_shows("as 6.6"));
+    assert!(h.query_by_label("as 6.6").is_none(), "both run as that");
+    h.state_mut().select(2, &ctx);
+    wait(&mut h, "assessment", checked);
+    h.get(list_that_shows("as 6.6"));
+    beside(&h, "as 7.0.2");
+    press(&mut h, "Run plan");
+    wait(&mut h, "run", |a| a.before.is_none() && !a.busy());
+    let run = &h.state().runs[0];
+    assert_eq!(
+        (run.plan.as_str(), run.solved_as()),
+        ("p03", Some(Version::V70))
+    );
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_chosen_version_that_is_gone_is_not_replaced() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("gone");
+    app.hold_maps = true;
+    app.hec_ras = true;
+    let all = app.make.tools.as_ref().unwrap().ready().unwrap().clone();
+    let mut h = harness(app);
+    h.run_steps(3);
+    pick(&mut h, "6.4.1", "7.0.2");
+    let can_run = |h: &Harness<'static, App>| {
+        ["Run plan", "Run 1 ticked plan"].map(|name| {
+            let button = h.get_by_label(name);
+            !button.accesskit_node().is_disabled()
+        })
+    };
+    assert_eq!(can_run(&h), [true; 2]);
+    // What Look again finds.
+    let found = |h: &mut Harness<'static, App>, releases: usize| {
+        h.state_mut().make.tools = Some(Job::Ready(Tools {
+            releases: all.releases[..releases].to_vec(),
+            ..all.clone()
+        }));
+        h.run_steps(3);
+    };
+    found(&mut h, 2);
+    h.get(list_that_shows("7.0.2, not found"));
+    assert_eq!(can_run(&h), [false; 2]);
+    let (tone, word, why) = h.state().engine_state(SIZE[0]);
+    assert!(tone == Tone::Bad && word == "HEC-RAS not ready" && why.contains("7.0.2"));
+    picture(&mut h, "a version that is gone");
+    // Nor by another way to HEC-RAS.
+    let ctx = h.ctx.clone();
+    h.state_mut().run_in_hec_ras(&[1], &ctx);
+    wait(&mut h, "HEC-RAS", |a| !a.make.working());
+    assert!(computed(&dir).is_empty(), "another version ran");
+    let why = &h.state().make.failed["p02"];
+    assert!(why.contains("7.0.2 is not found any more"), "{why}");
+    found(&mut h, 3);
+    h.get(list_that_shows("7.0.2"));
+    assert_eq!(can_run(&h), [true; 2]);
+    found(&mut h, 2);
+    pick(&mut h, "7.0.2, not found", "6.6");
+    assert_eq!(can_run(&h), [true; 2]);
+    press(&mut h, "Run 1 ticked plan");
+    wait(&mut h, "HEC-RAS", |a| !a.make.working());
+    assert_eq!(computed(&dir), [pair("p02", "6.6")]);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The street map turned off is the choice that must not get lost: tiles tell another server where the
+/// model is.
+#[test]
+fn a_choice_made_just_before_closing_is_saved_however_long_another_window_saves() {
+    let _window = one_window();
+    let prj = titled("closing", "Small");
+    let base = prj.parent().unwrap().to_owned();
+    let saved = || settings::load_from(Some(base.clone()));
+    let mut first = saved();
+    first.street_map = true;
+    first.save().unwrap();
+    let mut h = window(&prj, saved(), SIZE);
+    wait(&mut h, "saving", |_| saved().last_project.is_some());
+    let lock = first.file.as_ref().unwrap().with_extension("lock");
+    let lock = std::fs::File::options().write(true).open(lock).unwrap();
+    lock.lock().unwrap();
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        drop(lock);
+    });
+    let ctx = h.ctx.clone();
+    h.state_mut().settings.street_map = false;
+    h.state_mut().save_settings(&ctx);
+    assert!(closes(&mut h));
+    let commands = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
+    let hidden = egui::ViewportCommand::Visible(false);
+    assert!(commands.contains(&hidden), "it would stand still meanwhile");
+    drop(h);
+    assert!(!saved().street_map, "it is on again at the next start");
+    other.join().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn a_tab_of_a_later_version_is_kept_until_the_drawer_is_changed() {
+    let _window = one_window();
+    let prj = titled("later tab", "Small");
+    let base = prj.parent().unwrap().to_owned();
+    let saved = || settings::load_from(Some(base.clone()));
+    let mut later = saved();
+    later.drawer = Some("Profiles".into());
+    later.save().unwrap();
+    let mut h = window(&prj, saved(), SIZE);
+    press(&mut h, "Dark colours");
+    wait(&mut h, "saving", |_| saved().dark);
+    assert_eq!(saved().drawer.as_deref(), Some("Profiles"));
+    press(&mut h, DRAWER);
+    wait(&mut h, "saving", |_| {
+        saved().drawer.as_deref() == Some("Runs")
+    });
+    press(&mut h, DRAWER);
+    wait(&mut h, "saving", |_| saved().drawer.is_none());
+    end(h, &prj);
+}
+
 #[test]
 fn about_can_be_read_to_its_end_whatever_the_engine_said() {
     let _window = one_window();
@@ -582,6 +822,19 @@ fn about_can_be_read_to_its_end_whatever_the_engine_said() {
         press(&mut h, "Include file paths");
         h.run_steps(3);
         picture(&mut h, &format!("about, long, {} high", size[1]));
+        // Each name is beside the first line of what it is for, also in a high row.
+        for (name, value) in [
+            ("Python", "found, with RAS Commander"),
+            ("The engine said", "part 1 could"),
+        ] {
+            let name = h.get_by_label(name).rect();
+            let beside = h.get_all_by_label_contains(value).any(|v| {
+                let v = v.rect();
+                (v.top() - name.top()).abs() < 1.0
+                    && (0.0..100.0).contains(&(v.left() - name.right()))
+            });
+            assert!(beside, "{value} is not beside {name}");
+        }
         let inside = |h: &Harness<'static, App>, name: &str| {
             let rect = h.get_by_label_contains(name).rect();
             h.ctx.content_rect().contains_rect(rect)

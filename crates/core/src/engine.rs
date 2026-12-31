@@ -667,11 +667,11 @@ impl Solver {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Mkl => "oneMKL PARDISO",
-            Self::Faer => "faer",
-            Self::Amg => "AMG on the CPU",
-            Self::GpuAmg => "AMG on the GPU",
-            Self::GpuAmgVram => "Whole 2D solve on the GPU",
+            Self::Mkl => "Intel MKL",
+            Self::Faer => "Pure Rust",
+            Self::Amg => "Multigrid",
+            Self::GpuAmg => "GPU-assisted",
+            Self::GpuAmgVram => "Full GPU",
         }
     }
 

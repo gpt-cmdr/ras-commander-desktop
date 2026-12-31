@@ -117,7 +117,7 @@ pub(super) fn press(h: &mut Harness<'static, App>, label: &str) {
 
 /// Opens Engine files, with the button at the top that says how the engine stands.
 pub(super) fn press_engine(h: &mut Harness<'static, App>) {
-    let (_, word, _) = h.state().engine_state();
+    let (_, word, _) = h.state().engine_state(h.ctx.content_rect().width());
     press(h, &word);
 }
 
@@ -1131,7 +1131,7 @@ fn the_window_closes_after_a_map_was_shown() {
 }
 
 /// Presses the window's close button. False when the window stays open.
-fn closes(h: &mut Harness<'static, App>) -> bool {
+pub(super) fn closes(h: &mut Harness<'static, App>) -> bool {
     let root = h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT);
     root.unwrap().events.push(egui::ViewportEvent::Close);
     h.step();
@@ -1893,7 +1893,7 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-fn list_that_shows(value: &str) -> By<'_> {
+pub(super) fn list_that_shows(value: &str) -> By<'_> {
     By::new().role(egui::accesskit::Role::ComboBox).value(value)
 }
 

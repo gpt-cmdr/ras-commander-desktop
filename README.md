@@ -46,7 +46,9 @@ HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you
   for plans with 2D areas, on an engine from 0.7.
 - **HEC-RAS as the solver**: HEC-RAS is the last entry in the list of solvers. The list beside it then
   has the installed versions, with the one the plans were authored in, or the nearest to it, picked. It
-  also runs plans the engine has no input for.
+  also runs plans the engine has no input for. Where **Run plan** would use another version than the
+  ticked plans, that version is beside it. When the version you picked is not found any more, no plan runs
+  in HEC-RAS until you pick another one.
 - **Create them**: makes the files the engine reads for a plan that lacks them, with the Rust pre-compute
   program or HEC-RAS. It first says which files the plan names are not there.
 - **Early check**: HEC-RAS can take hours to prepare a large plan. Before that, the engine looks at each

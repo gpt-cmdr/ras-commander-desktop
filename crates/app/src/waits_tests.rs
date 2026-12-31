@@ -567,7 +567,7 @@ fn a_choice_made_just_before_the_end_is_saved_unless_the_drive_hangs() {
     };
     assert_eq!(ends(Duration::from_millis(100)).0, [false, true]);
     let (saved, waited) = ends(Duration::from_secs(20));
-    assert!(saved.is_empty() && waited < Duration::from_secs(10));
+    assert!(saved.is_empty() && waited < Duration::from_secs(15));
 }
 
 #[test]

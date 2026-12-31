@@ -44,7 +44,33 @@ fn common(tools: &Tools, plans: &[&PlanRow]) -> Option<String> {
     own.all(|r| r.name == *first).then(|| first.clone())
 }
 
+/// Which plans each installed HEC-RAS runs, where not all have the same.
+fn by_version(tools: &Tools, plans: &[&PlanRow]) -> String {
+    let mut all: Vec<_> = tools.releases.iter().map(|r| (r, Vec::new())).collect();
+    for p in plans {
+        let own = tools.nearest(&p.authored_in);
+        let own = all.iter_mut().find(|(r, _)| Some(*r) == own);
+        own.into_iter().for_each(|(_, l)| l.push(p.number.as_str()));
+    }
+    all.retain(|(_, plans)| !plans.is_empty());
+    let lines = all.iter();
+    let lines = lines.map(|(r, plans)| format!("\n{}: {}", r.name, plans.join(", ")));
+    EACH.to_owned() + &lines.collect::<String>()
+}
+
 impl Make {
+    /// The version the user chose, once a search does not find it any more.
+    fn gone(&self, tools: &Tools) -> Option<&str> {
+        let chosen = self.release.as_deref()?;
+        let mut releases = tools.releases.iter();
+        (!releases.any(|r| r.name == chosen)).then_some(chosen)
+    }
+
+    /// The installed HEC-RAS that runs these plans, when it is the same for all of them.
+    fn release_of(&self, tools: &Tools, plans: &[&PlanRow]) -> Option<String> {
+        self.release.clone().or_else(|| common(tools, plans))
+    }
+
     /// What HEC-RAS or the pre-compute program is doing, while one of them works.
     pub fn now(&self) -> Option<String> {
         self.work.as_ref()?;
@@ -137,20 +163,47 @@ impl App {
         }
     }
 
-    /// Whether HEC-RAS can run plans, in a few words, and what to know about it.
+    /// Why HEC-RAS cannot run plans now. Another version than the one the user chose never does.
+    pub(super) fn native_problem(&self) -> Option<String> {
+        let Some(tools) = self.make.tools.as_ref().and_then(Job::ready) else {
+            return Some("Looking for HEC-RAS".into());
+        };
+        let gone = |v| format!("HEC-RAS {v} is not found any more. Choose another version");
+        let problem = tools.problem(Task::Compute);
+        problem.or_else(|| self.make.gone(tools).map(gone))
+    }
+
+    /// Whether HEC-RAS can run plans, in a few words, and what to know about it. A version is named
+    /// only when everything that can be started now runs as that one.
     pub(super) fn hec_ras_state(&self) -> (Tone, String, String) {
         let Some(tools) = self.make.tools.as_ref().and_then(Job::ready) else {
             return (Tone::Idle, HEC_RAS.into(), "Looking for HEC-RAS".into());
         };
-        if let Some(why) = tools.problem(Task::Compute) {
+        if let Some(why) = self.native_problem() {
             return (Tone::Bad, "HEC-RAS not ready".into(), why);
         }
-        let plans = self.project.as_ref().map(|p| self.chosen_for(&p.plans));
-        let chosen = self.make.release.clone();
-        match chosen.or_else(|| common(tools, &plans.unwrap_or_default())) {
+        let plans = self.startable();
+        match self.make.release_of(tools, &plans) {
             Some(release) => (Tone::Good, format!("{HEC_RAS} {release}"), ITSELF.into()),
-            None => (Tone::Good, HEC_RAS.into(), EACH.into()),
+            None => (Tone::Good, HEC_RAS.into(), by_version(tools, &plans)),
         }
+    }
+
+    /// The version the selected plan runs as, when that is not what the list for the ticked plans
+    /// shows.
+    pub(super) fn own_version(&self, p: &PlanRow) -> Option<String> {
+        let version = |p: &PlanRow| {
+            if !self.hec_ras {
+                return Some(format!("as {}", self.version_for(p)?.release()));
+            }
+            let tools = self.make.tools.as_ref()?.ready()?;
+            let release = self.make.release_of(tools, &[p])?;
+            Some(format!("{HEC_RAS} {release}"))
+        };
+        let own = version(p);
+        let listed = self.chosen_for(&self.project.as_ref()?.plans);
+        let same = listed.iter().all(|p| version(p) == own);
+        own.filter(|_| !same)
     }
 
     /// The installed HEC-RAS that runs the plans.
@@ -161,6 +214,10 @@ impl App {
         let common = common(&tools, plans);
         let shown = self.make.release.clone().or(common.clone());
         let shown = shown.unwrap_or(EACH.into());
+        let shown = match self.make.gone(&tools) {
+            Some(gone) => format!("{gone}, not found"),
+            None => shown,
+        };
         // The one it was authored in may not be installed.
         let authored = plans.iter().map(|p| p.authored_in.as_str());
         let absent = authored
@@ -172,6 +229,10 @@ impl App {
                  installed here."
             ),
             None => "The installed HEC-RAS that runs the plans".into(),
+        };
+        let hint = match shown == EACH {
+            true => format!("{hint}\n{}", by_version(&tools, plans)),
+            false => hint,
         };
         egui::ComboBox::from_id_salt("HEC-RAS release")
             .width(70.0)
@@ -233,10 +294,14 @@ impl App {
         let Some(tools) = self.tools(ctx).cloned() else {
             return;
         };
+        let problem = self.native_problem().filter(|_| task == Task::Compute);
         // The plans of one version share a copy of the project.
         let mut orders: Vec<Order> = Vec::new();
         for (name, plan) in named {
-            let hec_ras = tools.hec_ras(&name);
+            let hec_ras = match &problem {
+                Some(why) => Err(why.clone()),
+                None => tools.hec_ras(&name),
+            };
             self.make.failed.remove(&plan.number);
             match orders.iter_mut().find(|o| o.hec_ras == hec_ras) {
                 Some(o) => o.plans.push(plan.path.clone()),

@@ -151,6 +151,14 @@ impl App {
         }
     }
 
+    /// The plans HEC-RAS can be asked to compute now: the ticked ones and the selected one.
+    pub(super) fn startable(&self) -> Vec<&PlanRow> {
+        let plans = self.project.iter().flat_map(|p| p.plans.iter().enumerate());
+        let ticked = |p: &PlanRow| self.can_tick(p) && self.ticked.contains(&p.number);
+        let now = plans.filter(|(i, p)| ticked(p) || *i == self.selected && can_be_computed(p));
+        now.map(|(_, p)| p).collect()
+    }
+
     /// Runs plans with the chosen solver, or in HEC-RAS when that is chosen.
     fn run_chosen(&mut self, plans: &[usize], ctx: &egui::Context) {
         if self.hec_ras {
@@ -1104,10 +1112,8 @@ impl App {
             return Some(why);
         }
         if self.hec_ras {
-            return match self.tools(ctx) {
-                None => Some("Looking for HEC-RAS".into()),
-                Some(tools) => tools.problem(Task::Compute),
-            };
+            self.tools(ctx);
+            return self.native_problem();
         }
         if self.description().is_none() {
             return Some("The engine is not ready".into());
@@ -1139,6 +1145,9 @@ impl App {
             }
             if run.clicked() {
                 self.run_chosen(&[self.selected], ctx);
+            }
+            if let Some(version) = self.own_version(p) {
+                ui.add(egui::Label::new(version).extend());
             }
             if able.len() > 1 && !one && !self.hec_ras {
                 let text = format!("Run with all {} solvers", able.len());
