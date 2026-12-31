@@ -10,16 +10,18 @@ SCRIPT = Path(__file__).resolve().parents[1] / "crates/core/src/copy.py"
 
 
 class Copy(unittest.TestCase):
-    def ask(self, module, **options):
+    def ask(self, module, *, lines=False, startup="", **options):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "ras_commander.py").write_text(module, encoding="utf8")
             request = dict(project=str(root / "M.prj"), plans=["p02"], full=True,
-                           destination=None, approval=None)
+                           destination=None, reviewed="seen", make_anyway=False)
             (root / "request").write_text(json.dumps(request | options))
-            run = subprocess.run([sys.executable, "-c", SCRIPT.read_text(encoding="utf8"),
+            run = subprocess.run([sys.executable, "-c", startup + SCRIPT.read_text(encoding="utf8"),
                                   "request"], cwd=root,
-                                 capture_output=True, timeout=10, text=True, check=True)
+                                 input="", capture_output=True, timeout=10, text=True, check=True)
+            if lines:
+                return [json.loads(s) for s in run.stdout.splitlines() if s.startswith("{")]
             return json.loads(run.stdout.splitlines()[-1])
 
     def test_old_release(self):
@@ -40,21 +42,54 @@ class Copy(unittest.TestCase):
         self.assertEqual(info["missing"], ["Rain.dss"])
         self.assertEqual(info["sizes"], {"none": 4, "full": 9})
 
-    def test_only_the_reviewed_reasons_are_approved(self):
+
+    def test_only_the_reviewed_list_is_approved(self):
         destination = str(Path.cwd() / "unused")
-        reply = self.ask(LIBRARY, destination=destination, approval={"02": ["Old reason"]})
-        self.assertIn("changed", reply["error"])
-        reply = self.ask(LIBRARY, destination=destination)
-        self.assertIn("Check the list", reply["error"])
-        reply = self.ask(LIBRARY, destination=destination,
-                         approval={"02": ["Plan 02 — Flow file u02, line 17."]})
+        for override in [False, True]:
+            reply = self.ask(LIBRARY, destination=destination, reviewed="old", make_anyway=override)
+            self.assertEqual(reply["changed"]["fingerprint"], "seen")
+        reply = self.ask(LIBRARY, destination=destination, make_anyway=True)
         self.assertEqual(reply["done"]["changed"], ["M.prj"])
         self.assertEqual(reply["done"]["inventory"]["missing"], ["Rain.dss", "Other.dss"])
         self.assertEqual(reply["done"]["inventory"]["warnings"], ["Prepare again.", "Recent save."])
 
+    def test_old_copy_api(self):
+        reply = self.ask('__version__="2.1"\nclass RasCopy:\n    def copy(): pass')
+        self.assertIn("2.1",reply["error"])
+
+    def test_noise_before_and_during_import(self):
+        noisy = 'import os; os.write(1,b"noise")\n'
+        self.assertIn("inventory",self.ask(noisy + LIBRARY))
+        self.assertIn("inventory",self.ask(LIBRARY, startup=noisy))
+
+    def test_long_file_signals_progress(self):
+        module = LIBRARY.replace('progress("copy", "M.prj")',
+            'import time; time.monotonic = lambda: 1e20; stopped()')
+        lines = self.ask(module, destination=str(Path.cwd() / "unused"), make_anyway=True, lines=True)
+        self.assertIn({"alive": True}, lines)
+
+    def test_eof_stops_work(self):
+        reply = self.ask(LIBRARY.replace('progress("copy", "M.prj")',
+                         'import time; time.sleep(0.2)\n        if stopped(): raise InterruptedError()'),
+                         destination=str(Path.cwd() / "unused"), make_anyway=True)
+        self.assertIn("stopped",reply["error"])
+
+    def test_normalized_staging_and_missing_parent(self):
+        folder = Path.cwd() / "sub" / ".." / "unused"
+        module = LIBRARY.replace('progress("copy", "M.prj")',
+            'import sys; sys.audit("os.mkdir", str(folder.resolve().parent / ".ras-test"), 0, -1)')
+        lines = self.ask(module, destination=str(folder), make_anyway=True, lines=True)
+        self.assertEqual(lines[0]["staging"],str(folder.resolve().parent / ".ras-test"))
+        error = self.ask(LIBRARY, destination=str(Path.cwd() / "absent-folder" / "out"))
+        self.assertIn("absent-folder",error["error"])
+
 
 LIBRARY = """
 from types import SimpleNamespace
+
+class CopyChanged(ValueError):
+    def __init__(self, report):
+        self.report = report
 
 class CopyBlocked(ValueError):
     pass
@@ -64,14 +99,16 @@ class RasCopy:
     def plan(project, plans, results):
         assert plans == ["p02"] and results == "full"
         issue = dict(message="Plan 02 — Flow file u02, line 17.")
-        return SimpleNamespace(files=[dict(source=str(project), kind="project", destination="M.prj"),
+        return SimpleNamespace(fingerprint="seen", files=[dict(source=str(project), kind="project", destination="M.prj"),
                                       dict(source=str(project.parent.parent / "Flow.dss"))],
             plans={"02": dict(can_run=False, blockers=[issue])}, answer="Can't be run as it is",
             sizes={"none": 4, "full": 9}, limitations=["Prepare again."],
             omitted=[dict(source="Rain.dss", reason="already missing")])
 
     @staticmethod
-    def copy(project, folder, plans, results, make_anyway, progress, stopped):
+    def copy(project, folder, plans, results, make_anyway, progress, stopped, reviewed):
+        if reviewed != "seen":
+            raise CopyChanged(RasCopy.plan(project, plans, results))
         if not make_anyway:
             raise CopyBlocked()
         progress("copy", "M.prj")

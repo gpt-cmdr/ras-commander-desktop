@@ -14,12 +14,17 @@ pub(super) struct Dialog {
     inventory: Option<Inventory>,
     done: Option<Finished>,
     error: Option<String>,
+    failed_folder: Option<String>,
+    changed: bool,
     pub(super) hidden: bool,
 }
 
 fn beside(project: &Path) -> PathBuf {
     let folder = project.parent().unwrap_or(project);
-    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    let Some(name) = folder.file_name() else {
+        return PathBuf::new();
+    };
+    let name = name.to_string_lossy();
     let mut next = folder.with_file_name(format!("{name} copy"));
     let mut n = 2;
     while next.try_exists().unwrap_or(false) {
@@ -61,6 +66,8 @@ impl App {
             inventory: None,
             done: None,
             error: None,
+            failed_folder: None,
+            changed: false,
             hidden: false,
         });
         self.poll_copy(ctx);
@@ -83,7 +90,7 @@ impl App {
 
     pub(super) fn dismiss_copy(&mut self) {
         if let Some(w) = self.copy.take().and_then(|d| d.work) {
-            w.cancel();
+            w.shutdown();
             self.stopping.push(Stopping::Copy(w));
         }
     }
@@ -104,10 +111,17 @@ impl App {
             }
         }
         if let Some(result) = d.work.as_mut().and_then(Work::finished) {
+            if result.is_err() && d.work.as_ref().is_some_and(|w| w.copying) {
+                d.failed_folder = Some(d.folder.clone());
+            }
             d.work = None;
             d.hidden = false;
             match result {
                 Ok(Answer::Inventory(i)) => d.inventory = Some(i),
+                Ok(Answer::Changed(i)) => {
+                    d.changed = true;
+                    d.inventory = Some(i);
+                }
                 Ok(Answer::Done(done)) => d.done = Some(done),
                 Err(e) => d.error = Some(e),
             }
@@ -137,15 +151,14 @@ impl App {
                 "Make a copy"
             });
             ui.add(
-                egui::Label::new(
-                    d.project
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string(),
-                )
+                egui::Label::new(format!(
+                    "From {}  ·  {}",
+                    folder_name(&d.project),
+                    d.project.file_name().unwrap_or_default().to_string_lossy()
+                ))
                 .truncate(),
-            );
+            )
+            .on_hover_text(d.project.display().to_string());
             ui.separator();
             if let Some(done) = &d.done {
                 let folder = done.project.parent().unwrap_or(&done.project);
@@ -202,7 +215,13 @@ impl App {
             } else {
                 let old = (d.all, d.full);
                 d.choices(ui, ctx);
+                if d.failed_folder.as_ref().is_some_and(|old| old != &d.folder) {
+                    d.failed_folder = None;
+                    d.error = None;
+                }
                 if old != (d.all, d.full) {
+                    d.changed = false;
+                    d.failed_folder = None;
                     // Each worker owns its answer. A late one can never fill the new list.
                     if let Some(w) = d.work.take() {
                         w.cancel();
@@ -213,7 +232,14 @@ impl App {
                     ctx.request_repaint();
                 }
                 ui.separator();
-                scroll(ui, 166.0, |ui| {
+                if d.changed {
+                    ui.colored_label(
+                        warn(ui),
+                        "The list has changed since you saw it. Review it again before copying.",
+                    );
+                }
+                let height = if d.changed { 114.0 } else { 138.0 };
+                scroll(ui, height, |ui| {
                     if let Some(e) = &d.error {
                         ui.colored_label(warn(ui), e);
                     } else if let Some(i) = &d.inventory {
@@ -244,7 +270,9 @@ impl App {
                         };
                         if ui
                             .add_enabled(
-                                d.choosing.is_none() && !d.folder.trim().is_empty(),
+                                d.choosing.is_none()
+                                    && self.opening.is_none()
+                                    && !d.folder.trim().is_empty(),
                                 primary(action),
                             )
                             .clicked()
@@ -269,18 +297,20 @@ impl Dialog {
             self.error = Some("Choose a Python with RAS Commander in Engine files.".into());
             return;
         };
+        self.changed = false;
         self.work = Some(Work::start(
             python,
             Request {
                 project: self.project.clone(),
                 plans: (!self.all).then(|| self.ticked.clone()),
                 full: self.full,
-                destination: copying.then(|| PathBuf::from(&self.folder)),
-                approval: self
-                    .inventory
-                    .as_ref()
-                    .filter(|i| copying && !i.blocked.is_empty())
-                    .map(|i| i.blocked.clone()),
+                destination: copying.then(|| PathBuf::from(self.folder.trim())),
+                reviewed: self.inventory.as_ref().map(|i| i.fingerprint.clone()),
+                make_anyway: copying
+                    && self
+                        .inventory
+                        .as_ref()
+                        .is_some_and(|i| !i.blocked.is_empty()),
             },
         ));
     }
@@ -310,6 +340,7 @@ impl Dialog {
                 ui.label(size(i.sizes.full));
             }
         });
+        ui.label("HEC-RAS will prepare all plans again.");
         ui.label("With None, you won’t see differences from HEC-RAS until it has run in the copy.");
         ui.horizontal(|ui| {
             ui.strong("Where");
@@ -318,13 +349,10 @@ impl Dialog {
                 egui::TextEdit::singleline(&mut self.folder).desired_width(392.0),
             );
             if ui
-                .add_enabled(self.choosing.is_none(), egui::Button::new("Choose parent…"))
+                .add_enabled(self.choosing.is_none(), egui::Button::new("Choose where…"))
                 .clicked()
             {
-                let name = Path::new(&self.folder)
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_owned();
+                let name = destination_name(&self.folder, &self.project);
                 self.choosing = Some(Job::start(ctx, move || {
                     rfd::FileDialog::new().pick_folder().map(|p| p.join(name))
                 }));
@@ -333,12 +361,31 @@ impl Dialog {
     }
 }
 
+fn destination_name(folder: &str, project: &Path) -> std::ffi::OsString {
+    Path::new(folder.trim())
+        .file_name()
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| {
+            let name = project
+                .parent()
+                .and_then(Path::file_name)
+                .or_else(|| project.file_stem())
+                .unwrap_or_default();
+            format!("{} copy", name.to_string_lossy()).into()
+        })
+}
+
 fn scroll(ui: &mut Ui, height: f32, show: impl FnOnce(&mut Ui)) {
     egui::ScrollArea::vertical()
         .min_scrolled_height(height)
         .max_height(height)
         .auto_shrink([false, false])
-        .show(ui, show);
+        .show(ui, |ui| {
+            if !ui.ctx().text_edit_focused() {
+                scroll_keys(ui, height);
+            }
+            show(ui);
+        });
 }
 
 fn size(bytes: u64) -> String {
@@ -365,7 +412,12 @@ fn report(ui: &mut Ui, i: &Inventory, full: bool) {
         ui.colored_label(good(ui), &i.answer);
     } else {
         ui.colored_label(warn(ui), &i.answer);
-        let numbers = i.blocked.keys().cloned().collect::<Vec<_>>().join(", ");
+        let numbers = i
+            .blocked
+            .keys()
+            .map(|n| format!("p{n}"))
+            .collect::<Vec<_>>()
+            .join(", ");
         ui.label(format!("These plans won’t run — {numbers}"));
         for reason in i.blocked.values().flatten() {
             ui.label(reason);

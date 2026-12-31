@@ -689,7 +689,7 @@ fn follow(
 }
 
 /// Ends the script and the HEC-RAS it started, and no other HEC-RAS.
-fn stop(child: &mut Child) {
+pub(crate) fn stop(child: &mut Child) {
     #[cfg(windows)]
     {
         let mut c = quiet(Path::new("taskkill"));

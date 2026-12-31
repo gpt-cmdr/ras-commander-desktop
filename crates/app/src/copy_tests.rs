@@ -395,6 +395,9 @@ fn review_open_the_copy_identifies_which_folder_is_open() {
 
 #[test]
 fn drive_root_needs_a_destination_on_another_drive() {
+    for folder in ["", r"D:\"] {
+        assert_eq!(destination_name(folder, Path::new(r"D:\M.prj")), "M copy");
+    }
     assert!(beside(Path::new(r"D:\M.prj")).as_os_str().is_empty());
 }
 

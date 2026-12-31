@@ -18,7 +18,8 @@ pub struct Request {
     pub plans: Option<Vec<String>>,
     pub full: bool,
     pub destination: Option<PathBuf>,
-    pub approval: Option<Blockers>,
+    pub reviewed: Option<String>,
+    pub make_anyway: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -29,6 +30,7 @@ pub struct Sizes {
 
 #[derive(Debug, Deserialize)]
 pub struct Inventory {
+    pub fingerprint: String,
     pub answer: String,
     pub blocked: Blockers,
     pub files: usize,
@@ -50,12 +52,14 @@ pub struct Finished {
 pub enum Answer {
     Inventory(Inventory),
     Done(Finished),
+    Changed(Inventory),
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Line {
     Doing(String),
+    Alive(bool),
     Staging(PathBuf),
     Error(String),
     #[serde(untagged)]
@@ -64,6 +68,7 @@ enum Line {
 
 pub struct Work {
     stop: Arc<AtomicBool>,
+    closing: Arc<AtomicBool>,
     doing: Arc<Mutex<String>>,
     thread: Option<JoinHandle<Result<Answer, String>>>,
     pub copying: bool,
@@ -77,6 +82,8 @@ impl Work {
     pub fn start(python: PathBuf, request: Request) -> Self {
         let copying = request.destination.is_some();
         let stop = Arc::new(AtomicBool::new(false));
+        let closing = Arc::new(AtomicBool::new(false));
+        let exiting = closing.clone();
         let doing = Arc::new(Mutex::new("Checking the plans…".to_owned()));
         let (flag, status) = (stop.clone(), doing.clone());
         let unfinished = Arc::new(AtomicBool::new(false));
@@ -108,6 +115,7 @@ impl Work {
                 child,
                 copying,
                 &flag,
+                &exiting,
                 &left,
                 |s| *status.lock().unwrap() = s,
                 Duration::from_secs(300),
@@ -115,6 +123,7 @@ impl Work {
         });
         Self {
             stop,
+            closing,
             doing,
             thread: Some(thread),
             copying,
@@ -122,6 +131,10 @@ impl Work {
         }
     }
 
+    pub fn shutdown(&self) {
+        self.closing.store(true, Ordering::Relaxed);
+        self.cancel();
+    }
     pub fn cancel(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
@@ -153,7 +166,7 @@ impl Work {
 
 impl Drop for Work {
     fn drop(&mut self) {
-        self.cancel();
+        self.shutdown();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -164,6 +177,7 @@ fn watch(
     mut child: Child,
     copying: bool,
     stop: &AtomicBool,
+    closing: &AtomicBool,
     unfinished: &AtomicBool,
     doing: impl Fn(String),
     limit: Duration,
@@ -194,9 +208,14 @@ fn watch(
             }
             stopping = Some(Instant::now());
         }
-        if stopping.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) {
-            let _ = child.kill();
-            let _ = child.wait();
+        // Manual Stop allows large staging trees to be removed. Shutdown stays bounded.
+        let grace = if copying && !closing.load(Ordering::Relaxed) {
+            15
+        } else {
+            3
+        };
+        if stopping.is_some_and(|t| t.elapsed() > Duration::from_secs(grace)) {
+            crate::native::stop(&mut child);
             break;
         }
         if closed {
@@ -211,8 +230,7 @@ fn watch(
                 }
                 Ok(None) => thread::sleep(Duration::from_millis(25)),
                 Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    crate::native::stop(&mut child);
                     break;
                 }
             }
@@ -222,10 +240,13 @@ fn watch(
             Ok(Some(line)) => {
                 last = Instant::now();
                 match line {
+                    Line::Alive(true) => (),
                     Line::Doing(s) => doing(s),
                     Line::Staging(p) => staging = Some(p),
                     Line::Error(s) => answer = Some(Err(s)),
-                    Line::Answer(a) if matches!(a, Answer::Done(_)) == copying => {
+                    Line::Answer(a)
+                        if matches!(a, Answer::Done(_) | Answer::Changed(_)) == copying =>
+                    {
                         answer = Some(Ok(a))
                     }
                     _ => answer = Some(Err(FAILED.into())),
@@ -306,6 +327,7 @@ mod tests {
             child,
             true,
             &AtomicBool::new(true),
+            &AtomicBool::new(true),
             &AtomicBool::new(false),
             |_| {},
             Duration::from_secs(1),
@@ -322,6 +344,11 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_split_message_is_read_to_its_end() {
+        assert_eq!(run_fake("split", false).unwrap_err(), "two parts");
+    }
+
     fn run_fake(mode: &str, stop: bool) -> Result<Answer, String> {
         let child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "copy::tests::stand_in", "--nocapture"])
@@ -335,6 +362,7 @@ mod tests {
             false,
             &AtomicBool::new(stop),
             &AtomicBool::new(false),
+            &AtomicBool::new(false),
             |_| {},
             Duration::from_secs(1),
         )
@@ -344,7 +372,7 @@ mod tests {
     fn stand_in() {
         match std::env::var("COPY_TEST").as_deref() {
             Ok("good" | "after" | "wrong-kind") => {
-                let info = serde_json::json!({"answer":"Every plan can be run","blocked":{},
+                let info = serde_json::json!({"fingerprint":"seen","answer":"Every plan can be run","blocked":{},
                     "files":1,"outside":0,"sizes":{"none":1,"full":2},"warnings":[],"missing":[]});
                 let mode = std::env::var("COPY_TEST").unwrap();
                 let line = if mode == "wrong-kind" {
@@ -356,6 +384,12 @@ mod tests {
                 if mode == "after" {
                     std::process::exit(1);
                 }
+            }
+            Ok("split") => {
+                print!("\nnoise\n{{\"error\":\"two ");
+                std::io::stdout().flush().unwrap();
+                thread::sleep(Duration::from_millis(50));
+                println!("parts\"}}");
             }
             Ok("left") => {
                 println!("\n{{\"staging\":\"src\"}}");

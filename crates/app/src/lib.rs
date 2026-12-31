@@ -70,6 +70,7 @@ fn primary(label: &str) -> egui::Button<'static> {
 
 /// How long the end of the program waits for a slow drive.
 const SAVED_WITHIN: Duration = Duration::from_secs(2);
+const COPYING: &str = "Wait for the copy to finish or stop it before opening another project.";
 const OPENING: &str = "A project is already opening.";
 
 /// The smallest heights of the map and of the panel below it, in points.
@@ -116,24 +117,34 @@ fn short(ui: &mut Ui, notes: &[String], color: Color32) {
     });
 }
 
+fn folder_name(project: &Path) -> String {
+    let folder = project.parent().unwrap_or(project);
+    folder
+        .file_name()
+        .unwrap_or(folder.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn scroll_keys(ui: &mut Ui, height: f32) {
+    let step = ui.input(|i| {
+        let by = |key, step| if i.key_pressed(key) { step } else { 0.0 };
+        by(egui::Key::PageUp, 0.8 * height) - by(egui::Key::PageDown, 0.8 * height)
+            + by(egui::Key::Home, 1.0e6)
+            - by(egui::Key::End, 1.0e6)
+    });
+    if step != 0.0 {
+        ui.scroll_with_delta_animation(egui::vec2(0.0, step), egui::style::ScrollAnimation::none());
+    }
+}
+
 /// A list that can be longer than the window. Page Up, Page Down, Home and End go through it too.
 fn all_of(ui: &mut Ui, notes: &[String], color: Color32) {
     let height = ui.ctx().content_rect().height() * 0.6;
     egui::ScrollArea::vertical()
         .max_height(height)
         .show(ui, |ui| {
-            let step = ui.input(|i| {
-                let by = |key, step| if i.key_pressed(key) { step } else { 0.0 };
-                by(egui::Key::PageUp, 0.8 * height) - by(egui::Key::PageDown, 0.8 * height)
-                    + by(egui::Key::Home, 1.0e6)
-                    - by(egui::Key::End, 1.0e6)
-            });
-            if step != 0.0 {
-                ui.scroll_with_delta_animation(
-                    egui::vec2(0.0, step),
-                    egui::style::ScrollAnimation::none(),
-                );
-            }
+            scroll_keys(ui, height);
             for note in notes {
                 ui.add(egui::Label::new(RichText::new(note).color(color)).wrap());
             }
@@ -507,6 +518,10 @@ impl App {
 
     /// Reads a project in the background: on a network folder that can take seconds.
     pub fn open_project(&mut self, path: &Path, ctx: &egui::Context) {
+        if self.copying() {
+            self.report(Notice::General, COPYING.into());
+            return;
+        }
         // Opening a project another way drops a project choice that is still open.
         if matches!(self.pick, Some((Pick::Project, _))) {
             self.pick = None;
@@ -525,6 +540,16 @@ impl App {
     fn opened(&mut self, path: &Path, result: Opened, ctx: &egui::Context) {
         match result {
             Ok((p, mut runs)) => {
+                if !self.copying() {
+                    self.dismiss_copy();
+                }
+                let full = std::path::absolute(&p.path).unwrap_or_else(|_| p.path.clone());
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
+                    "{} — {} — {} — RAS Commander Desktop",
+                    p.title,
+                    folder_name(&full),
+                    full.display()
+                )));
                 // Sibling projects share fast-unsteady-runs and can both have a p01.
                 // Match the input name, not the parent directory (projects can move).
                 runs.retain(|r| belongs_to(&p, r));
@@ -1012,6 +1037,10 @@ impl App {
             let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key);
             ctx.input_mut(|i| i.consume_shortcut(&shortcut))
         };
+        if self.copying() && (pressed(egui::Key::O) || ctx.input(|i| i.key_pressed(egui::Key::F5)))
+        {
+            self.report(Notice::General, COPYING.into());
+        }
         if self.can_open() {
             if pressed(egui::Key::O) {
                 self.start_pick(Pick::Project, ctx);
@@ -1186,6 +1215,18 @@ impl App {
         let Some(path) = path else { return };
         // A question on screen, or work that has started, keeps its say.
         let working = self.busy() || self.opening.is_some() || self.make.working();
+        if self.copy.is_some() {
+            self.report(
+                Notice::General,
+                if self.copying() {
+                    COPYING
+                } else {
+                    "Finish choosing the copy first, then choose the file again."
+                }
+                .into(),
+            );
+            return;
+        }
         let blocked = working
             || self.offer_is_shown()
             || self.agent.ask.is_some()
@@ -1234,7 +1275,8 @@ impl App {
     }
 
     fn can_open(&self) -> bool {
-        !self.busy()
+        !self.copying()
+            && !self.busy()
             && !self.make.working()
             && self.opening.is_none()
             && self.before.is_none()
@@ -1244,7 +1286,9 @@ impl App {
 
     fn open_button(&self, ui: &mut Ui, button: egui::Button<'_>) -> egui::Response {
         let response = ui.add_enabled(self.can_open(), button);
-        if self.opening.is_some() {
+        if self.copying() {
+            response.on_disabled_hover_text(COPYING)
+        } else if self.opening.is_some() {
             response.on_disabled_hover_text(OPENING)
         } else {
             response
@@ -1262,8 +1306,8 @@ impl App {
             }
             let open = self.project.as_ref().map(|p| p.path.clone());
             if let Some(path) = open
-                && ui
-                    .add_enabled(self.can_open(), egui::Button::new("Reload"))
+                && self
+                    .open_button(ui, egui::Button::new("Reload"))
                     .on_hover_text("F5")
                     .clicked()
             {

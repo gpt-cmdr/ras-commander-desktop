@@ -511,6 +511,9 @@ impl App {
                 self.start_copy(ctx, &project);
             }
         });
+        let path = std::path::absolute(&project.path).unwrap_or_else(|_| project.path.clone());
+        ui.add(egui::Label::new(super::folder_name(&path)).truncate())
+            .on_hover_text(path.display().to_string());
         for note in &project.notes {
             ui.colored_label(warn(ui), note);
         }

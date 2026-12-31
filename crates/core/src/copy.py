@@ -1,22 +1,26 @@
 """Run as bridge.py in a private working directory. Keep library output off the wire."""
+import inspect
 import json
+import time
 import os
 from pathlib import Path
 import sys
 import threading
 
-wire, sys.stdout = sys.stdout, sys.stderr
+wire = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
+os.dup2(2, 1)
+sys.stdout = sys.stderr
 
 
 def say(**fields):
-    print(json.dumps(fields), file=wire, flush=True)
+    print("\n" + json.dumps(fields), file=wire, flush=True)
 
 
 def inventory(report):
     root = next(Path(f["source"]).parent for f in report.files if f["kind"] == "project")
     blocked = {n: [b["message"] for b in plan["blockers"]]
                for n, plan in report.plans.items() if not plan["can_run"]}
-    return dict(answer=report.answer, blocked=blocked, files=len(report.files),
+    return dict(fingerprint=report.fingerprint, answer=report.answer, blocked=blocked, files=len(report.files),
                 outside=sum(not Path(f["source"]).is_relative_to(root) for f in report.files),
                 sizes=report.sizes,
                 missing=[f["source"] for f in report.omitted if f["reason"] == "already missing"],
@@ -26,7 +30,8 @@ def inventory(report):
 
 def main(request):
     import ras_commander as ras
-    if not hasattr(getattr(ras, "RasCopy", None), "copy"):
+    copy = getattr(getattr(ras, "RasCopy", None), "copy", None)
+    if copy is None or "reviewed" not in inspect.signature(copy).parameters:
         version = getattr(ras, "__version__", "version unknown")
         say(error=f"Making a copy needs a newer RAS Commander than the one found ({version}).")
         return
@@ -41,10 +46,15 @@ def main(request):
         say(error="Give the full path to a new folder.")
         return
 
+    folder = Path(os.path.abspath(folder))
+    if not folder.parent.is_dir():
+        say(error=f"Can't reach {folder.parent}. Check the folder name and network connection.")
+        return
+
     # Observe the library's own staging directory before creation, even if Python
     # dies during the first write. Never claim or remove a neighbour's folder.
     def observe(event, args):
-        if event == "os.mkdir":
+        if event == "os.mkdir" and isinstance(args[0], (str, os.PathLike)):
             path = Path(args[0])
             if path.parent == folder.parent and path.name.startswith(".ras-"):
                 say(staging=str(path))
@@ -53,7 +63,9 @@ def main(request):
     stop = threading.Event()
 
     def listen():
-        if os.read(sys.stdin.fileno(), 1):
+        try:
+            os.read(sys.stdin.fileno(), 1)
+        finally:
             stop.set()
 
     threading.Thread(target=listen, daemon=True).start()
@@ -63,17 +75,26 @@ def main(request):
               "verify": "Checking the copy", "publish": "Finishing the copy"}
 
     def progress(stage, name):
-        say(doing=stages.get(stage, "Making the copy") + (f" — {name}" if name else "…"))
+        say(doing=stages.get(stage, "Making the copy") + (f" â€” {name}" if name else "â€¦"))
 
-    approval = request["approval"]
-    if approval:
-        current = inventory(ras.RasCopy.plan(project, **options))
-        if current["blocked"] != approval:
-            say(error="The plans have changed. Check the list again before copying.")
-            return
+    last = time.monotonic()
+
+    def stopped():
+        nonlocal last
+        if time.monotonic() - last >= 5:
+            say(alive=True)
+            last = time.monotonic()
+        return stop.is_set()
+
+    if not request.get("reviewed"):
+        say(error="Check the list again before copying.")
+        return
     try:
-        result = ras.RasCopy.copy(project, folder, make_anyway=bool(approval),
-                                  progress=progress, stopped=stop.is_set, **options)
+        result = copy(project, folder, reviewed=request["reviewed"],
+                      make_anyway=request["make_anyway"], progress=progress, stopped=stopped, **options)
+    except ras.CopyChanged as changed:
+        say(changed=inventory(changed.report))
+        return
     except ras.CopyBlocked:
         say(error="A plan can no longer run. Check the list again before copying.")
         return

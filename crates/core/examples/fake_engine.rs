@@ -326,7 +326,7 @@ fn project_copy() {
     } else {
         "Can't be run as it is"
     };
-    let info = json!({"answer":answer,"blocked":blocked,"files":if mode == "blocked" {92} else if all {if full {27} else {21}} else {8},
+    let mut info = json!({"fingerprint":"seen","answer":answer,"blocked":blocked,"files":if mode == "blocked" {92} else if all {if full {27} else {21}} else {8},
         "outside":2,"sizes":{"none":12000000,"full":34000000},"missing":["Rain.dss"],"warnings":["Prepare all plans again."]});
     let Some(folder) = request["destination"].as_str() else {
         if mode == "late" && all && !full {
@@ -335,10 +335,14 @@ fn project_copy() {
         send(json!({"inventory":info}));
         return;
     };
-    if blocked.is_empty() {
-        assert!(request["approval"].is_null());
-    } else {
-        assert_eq!(request["approval"], json!(blocked));
+    assert_eq!(request["reviewed"], "seen");
+    assert_eq!(request["make_anyway"], !blocked.is_empty());
+    if mode == "changed" {
+        info["fingerprint"] = json!("new");
+        info["answer"] = json!("Can't be run as it is");
+        info["blocked"] = json!({"02":["Plan 02 — Rain.dss is missing."]});
+        send(json!({"changed":info}));
+        return;
     }
     if mode == "stop" || mode == "left" {
         if mode == "left" {
