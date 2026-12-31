@@ -1,0 +1,315 @@
+{
+  "schema": 1,
+  "pull_request": 88,
+  "reviewed_commit": "1cea4fc089880449fb528e7b6325773165293431",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "files and recovery",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the core tests of each round, and its own cases with a stand-in for HEC-RAS that is ended by force at every step",
+        "files of 256 MiB kept by moving, by copying and with another program holding them",
+        "a run left waiting, with the results locked, freed, exchanged and deleted by hand: nothing was lost and nothing was asked for ever",
+        "the join with main: the named HEC-RAS version, the check that the model is unchanged, and jobs that are taken over"
+      ],
+      "tried_to_break": [
+        "links in place of the temporary copy, the runs folder and the folders above them: at first files of the model were moved, not now",
+        "results cut off, exchanged or held by another program while they are kept",
+        "numbers of processes that Windows uses again, and a stop at every point of a job",
+        "more than 20 safeguards taken out one at a time: a test fails each time, or got one"
+      ]
+    },
+    {
+      "lane": "window and agents",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the window tests on GitHub with its own cases added, and 47 pictures in three sizes, light and dark",
+        "every state of a run in the bottom line, the plan list, the plan, the runs and the answer to an agent, side by side"
+      ],
+      "tried_to_break": [
+        "closing by force while HEC-RAS computes, prepares and copies, with one and with several plans",
+        "two windows on one project, and a second leftover job",
+        "the keyboard and the smallest window: a button was out of sight; it was taken out and comes back in a change of its own"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "files and recovery",
+      "severity": "blocker",
+      "summary": "A link in place of the temporary copy made recovery move and delete files of the model itself.",
+      "at": "crates/core/src/attempt.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files and recovery",
+      "severity": "blocker",
+      "summary": "A finished result was lost when another program held it open.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files and recovery",
+      "severity": "blocker",
+      "summary": "A cut-off file counted as kept, and the whole one was deleted.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files and recovery",
+      "severity": "blocker",
+      "summary": "A runs folder that had become a link got results written outside of the project.",
+      "at": "crates/core/src/attempt.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files and recovery",
+      "severity": "minor",
+      "summary": "When Windows gave no answer about a program, it counted as ended.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files and recovery",
+      "severity": "minor",
+      "summary": "A second DSS file appeared after a crash at the last plan.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files and recovery",
+      "severity": "minor",
+      "summary": "An error while telling the script to go on was not noticed.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files and recovery",
+      "severity": "minor",
+      "summary": "A test did not cover the number of a program that Windows uses again.",
+      "at": "crates/core/src/native/crash_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files and recovery",
+      "severity": "minor",
+      "summary": "A cut-off results file made a run look written.",
+      "at": "crates/core/src/native/runs.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window and agents",
+      "severity": "major",
+      "summary": "Several plans could wait for ever when nobody opened the project again.",
+      "at": "crates/core/src/native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window and agents",
+      "severity": "major",
+      "summary": "A lost run was hidden behind older results.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window and agents",
+      "severity": "major",
+      "summary": "The error of one plan was given to all plans that had not begun.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window and agents",
+      "severity": "minor",
+      "summary": "Texts and small states of the first round: \"Starting\" that stayed, a wrong program name, another window that was not there.",
+      "at": "crates/app/src/make.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window and agents",
+      "severity": "major",
+      "summary": "Freeing a run that waited for its files damaged its record and made every opening slow.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files and recovery",
+      "severity": "minor",
+      "summary": "Folders of a cloud service could be taken for links.",
+      "at": "crates/core/src/attempt.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files and recovery",
+      "severity": "minor",
+      "summary": "Two safeguards had no test.",
+      "at": "crates/core/src/native/crash_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files and recovery",
+      "severity": "minor",
+      "summary": "A list of plans kept one too many after a failed note.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window and agents",
+      "severity": "major",
+      "summary": "The button that leaves files behind was out of sight in small windows.",
+      "at": "crates/app/src/results_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window and agents",
+      "severity": "major",
+      "summary": "A finished run whose files were left behind was called Failed.",
+      "at": "crates/app/src/results_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window and agents",
+      "severity": "minor",
+      "summary": "An agent gets the status unknown for a run that is not kept yet.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "later",
+      "why": "The pull request that follows this one settles it.",
+      "issue": 124
+    },
+    {
+      "lane": "window and agents",
+      "severity": "minor",
+      "summary": "Plans can be started for a moment while the project is being read again.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "later",
+      "why": "The pull request that follows this one settles it.",
+      "issue": 124
+    },
+    {
+      "lane": "window and agents",
+      "severity": "minor",
+      "summary": "No test notices when a job that goes on is listed twice.",
+      "at": "crates/app/src/make.rs",
+      "outcome": "later",
+      "why": "The pull request that follows this one settles it.",
+      "issue": 124
+    },
+    {
+      "lane": "window and agents",
+      "severity": "minor",
+      "summary": "A run whose record cannot be read says Failed and names an internal file.",
+      "at": "crates/core/src/native/runs.rs",
+      "outcome": "later",
+      "why": "The pull request that follows this one settles it.",
+      "issue": 124
+    },
+    {
+      "lane": "window and agents",
+      "severity": "minor",
+      "summary": "The running job in the list of runs does not say how many plans are left.",
+      "at": "crates/app/src/results_panel.rs",
+      "outcome": "later",
+      "why": "The pull request that follows this one settles it.",
+      "issue": 124
+    },
+    {
+      "lane": "files and recovery",
+      "severity": "minor",
+      "summary": "A run goes on saying Not kept yet when its files were deleted by hand and their place is blocked.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "later",
+      "why": "Two rare things have to come together, and nothing is lost by it.",
+      "issue": 124
+    },
+    {
+      "lane": "files and recovery",
+      "severity": "minor",
+      "summary": "Files of another version made while no window was open end without their reason.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "later",
+      "why": "Nothing is kept from such a run, and the plan can be prepared again.",
+      "issue": 124
+    },
+    {
+      "lane": "files and recovery",
+      "severity": "minor",
+      "summary": "A second comparison is not held back by a job that was taken over during the first.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "later",
+      "why": "It can only disturb times, and needs a crash just before two comparisons.",
+      "issue": 124
+    },
+    {
+      "lane": "files and recovery",
+      "severity": "minor",
+      "summary": "A file exchanged and locked within two seconds makes a run Failed.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "later",
+      "why": "The file lies in a private temporary copy that no other program knows.",
+      "issue": 124
+    },
+    {
+      "lane": "window and agents",
+      "severity": "minor",
+      "summary": "The snapshot of a run that waits for its files says the outcome is unknown, above the right reason.",
+      "at": "crates/app/src/snapshots.rs",
+      "outcome": "later",
+      "why": "The reason below it is right, and the next change gives this state its own word.",
+      "issue": 124
+    }
+  ],
+  "files_reviewed": [
+    "README.md",
+    "changelog.d/88.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/before.rs",
+    "crates/app/src/before_tests.rs",
+    "crates/app/src/forced_end_tests.rs",
+    "crates/app/src/frame.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/map_tests.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/app/src/snapshot_worker_tests.rs",
+    "crates/app/src/snapshots.rs",
+    "crates/app/src/tests.rs",
+    "crates/app/src/waits_tests.rs",
+    "crates/core/examples/fake_engine.rs",
+    "crates/core/examples/native.rs",
+    "crates/core/src/attempt.rs",
+    "crates/core/src/attempt/other.rs",
+    "crates/core/src/attempt/windows.rs",
+    "crates/core/src/engine.rs",
+    "crates/core/src/engine/crash_tests.rs",
+    "crates/core/src/engine/recovery.rs",
+    "crates/core/src/engine/recovery/windows.rs",
+    "crates/core/src/lib.rs",
+    "crates/core/src/native.py",
+    "crates/core/src/native.rs",
+    "crates/core/src/native/copy_tests.rs",
+    "crates/core/src/native/crash_tests.rs",
+    "crates/core/src/native/extras.rs",
+    "crates/core/src/native/job.rs",
+    "crates/core/src/native/runs.rs",
+    "crates/core/src/snapshots/files.rs",
+    "crates/core/src/solvers.rs",
+    "crates/core/src/solvers/table.rs",
+    "crates/core/tests/engine.rs",
+    "crates/core/tests/validate/solvers.rs",
+    "scripts/test_native.py",
+    "skills/ras-commander-desktop/SKILL.md"
+  ],
+  "not_checked": "A drive that is really full, a real cloud folder, and closing the window the usual way with the real HEC-RAS. HEC-RAS that goes on is not noticed by a comparison that was started before the project is opened again."
+}

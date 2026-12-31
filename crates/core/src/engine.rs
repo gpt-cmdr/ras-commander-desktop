@@ -4,14 +4,14 @@
 //! the child's, Cancel can stop it at any time, and the GUI works with any engine build (oneMKL,
 //! faer or CUDA) without being rebuilt.
 
-pub(crate) mod recovery;
+mod recovery;
+use crate::attempt::{self, Control, inside, reason, way};
 use crate::native::read_to_end;
 use crate::project::Companions;
 use crate::refusals;
 use crate::stage::{Stage, contents};
 #[cfg(windows)]
 pub(crate) use recovery::other_solver;
-pub(crate) use recovery::{inside, reason, replace};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -103,7 +103,7 @@ impl Engine {
 
     /// Runs a command that writes nothing to its end and reads its JSON. The engine is ended when it
     /// takes longer than `most`, or once nobody wants its answer any more.
-    fn ask(
+    pub(crate) fn ask(
         &self,
         args: &[String],
         most: Duration,
@@ -1048,7 +1048,7 @@ pub fn written_ms(file: &Path) -> Option<u64> {
 fn new_folder(req: &Request, unix: u64) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&req.runs_dir)
         .map_err(|e| format!("could not create {}: {e}", req.runs_dir.display()))?;
-    recovery::inside(&req.runs_dir).map_err(|e| e.to_string())?;
+    inside(&req.runs_dir).map_err(|e| e.to_string())?;
     for n in 0..1000 {
         let suffix = if n == 0 {
             String::new()
@@ -1277,12 +1277,9 @@ fn listen(
         part = !ended;
         bytes = next;
         if last {
-            let unsaved = file.err().map(|e| {
-                format!(
-                    "The solver's log could not be saved. {}",
-                    recovery::reason(e)
-                )
-            });
+            let unsaved = file
+                .err()
+                .map(|e| format!("The solver's log could not be saved. {}", reason(e)));
             let unheard = broken.map(|e| {
                 format!("The solver's log is not whole, because it could not be read on: {e}")
             });
@@ -1428,7 +1425,7 @@ fn solve(
 ) -> Result<(), String> {
     let dir = record.folder.clone();
     let folder = &dir;
-    recovery::inside(folder).map_err(|e| e.to_string())?;
+    inside(folder).map_err(|e| e.to_string())?;
     let partial = folder.join(PARTIAL);
     let stage = Stage::new(&req.input, &req.companions, &folder.join("input"))?;
     // Size and time can be the same for other contents.
@@ -1458,15 +1455,11 @@ fn solve(
     #[cfg(all(test, windows))]
     crash_tests::pause("starting", req);
     let create = |name: &str, what: &str| {
-        std::fs::File::create_new(folder.join(name)).map_err(|e| {
-            format!(
-                "The solver's {what} could not be saved. {}",
-                recovery::reason(e)
-            )
-        })
+        std::fs::File::create_new(folder.join(name))
+            .map_err(|e| format!("The solver's {what} could not be saved. {}", reason(e)))
     };
     let stderr = create("engine.stderr", "log")?;
-    let reader = std::fs::File::open(folder.join("engine.stderr")).map_err(recovery::reason)?;
+    let reader = std::fs::File::open(folder.join("engine.stderr")).map_err(reason)?;
     if cancel.load(Ordering::Relaxed) {
         record.status = Status::Cancelled;
         record.message = Some("Stopped before the solver started.".into());
@@ -1485,7 +1478,7 @@ fn solve(
     crash_tests::pause("spawned", req);
 
     #[cfg(windows)]
-    if let Err(e) = recovery::identify(child.id())
+    if let Err(e) = attempt::identify(child.id())
         .ok_or_else(|| {
             "Windows could not identify the solver. Keep the window open until the run ends."
                 .to_owned()
@@ -1535,9 +1528,7 @@ fn solve(
 // The same report and files decide a run whether we launched the process or found it again.
 fn judge(record: &mut Record, cancelled: bool, end: &str, recovered: bool) -> Result<(), String> {
     let folder = &record.folder;
-    recovery::inside(folder.parent().unwrap())
-        .and_then(|_| recovery::inside(folder))
-        .map_err(|e| e.to_string())?;
+    way(folder, 2).map_err(|e| e.to_string())?;
     let output = folder.join(output_name(&record.input));
     let partial = folder.join(PARTIAL);
     let report = recovery::read_report(folder);
@@ -1601,19 +1592,6 @@ impl Read for Tail {
         }
     }
 }
-fn save(record: &Record) -> Result<(), String> {
-    let folder = &record.folder;
-    recovery::inside(folder.parent().unwrap())
-        .and_then(|_| recovery::inside(folder))
-        .and_then(|_| recovery::replace(&folder.join("run.json"), record))
-        .map_err(|e| {
-            format!(
-                "The record of this run could not be saved. {}",
-                recovery::reason(e)
-            )
-        })
-}
-
 /// Run history and result inspection both read only bounded, regular records.
 pub(crate) fn run_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
     let info = path.symlink_metadata()?;
@@ -1706,12 +1684,6 @@ impl News {
     }
 }
 
-#[derive(Default)]
-struct Control {
-    stop: AtomicBool,
-    denied: AtomicBool,
-    closing: AtomicBool,
-}
 /// A run on its own thread.
 pub struct Running {
     cancel: Arc<Control>,
@@ -1859,9 +1831,7 @@ impl Running {
                     .resumed()
                     .is_none()
                     .then(|| self.started.elapsed().as_secs_f64()),
-                message: Some(
-                    "The program lost track of this run. Press F5 to check on it.".into(),
-                ),
+                message: Some(attempt::LOST.into()),
                 ..self.begun.clone()
             },
         };
@@ -2263,4 +2233,4 @@ mod tests {
 }
 
 #[cfg(all(test, windows))]
-mod crash_tests;
+pub(crate) mod crash_tests;

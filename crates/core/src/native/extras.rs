@@ -1,11 +1,13 @@
 //! DSS and restart files that HEC-RAS writes into its copy of the project, beside the results.
 
 use super::outside::one_case;
+use crate::attempt::way;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Result;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, UNIX_EPOCH};
 
 /// Lies beside results when something HEC-RAS wrote with them could not be kept, and says what.
 const NOT_KEPT: &str = "not kept.txt";
@@ -16,17 +18,19 @@ const MESSAGES: &str = "messages of HEC-RAS.txt";
 /// Lies beside results and says which run they are of ([`super::runs`]).
 pub(super) const RUN: &str = "run.json";
 
-type State = (u64, Option<SystemTime>);
+/// The size and the time.
+type State = (u64, Option<Duration>);
 
+/// Noted with the job, so that a later window can go on with it.
+#[derive(Default, Serialize, Deserialize)]
 pub(super) struct Extras {
     pub copy: PathBuf,
     /// The files the plans say they write: where in the copy, and the names they have in the project.
     written: HashMap<PathBuf, String>,
     known: HashMap<PathBuf, State>,
     /// What HEC-RAS showed while it worked on the plan that just ended.
+    #[serde(skip)]
     pub messages: Vec<String>,
-    /// The run of that plan, when it is computed.
-    pub run: Option<super::Going>,
 }
 
 fn is(path: &Path, extension: &str) -> bool {
@@ -39,35 +43,45 @@ fn name(path: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
-/// Moves a file, or copies it. Virus scanners and HEC-RAS itself can still have it open for a moment,
-/// and others can have it open for reading.
+/// Virus scanners and HEC-RAS itself can still have a file open for a moment.
+pub(super) fn patient<T>(mut once: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut tries = 0;
+    loop {
+        match once() {
+            // Access denied, in use, or a part of it locked.
+            Err(e) if tries < 20 && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Moves a file, or copies it: others can have it open for reading.
 pub(super) fn take(from: &Path, to: &Path, stays: bool) -> Result<()> {
     // Under its name it is always whole.
     let part = to.with_extension("part");
-    let once = || {
+    patient(|| {
         if !stays && fs::rename(from, to).is_ok() {
             return Ok(());
         }
         fs::copy(from, &part)?;
+        // The first one is removed soon, and the computer can lose its power.
+        fs::File::options().write(true).open(&part)?.sync_all()?;
         fs::rename(&part, to)
-    };
-    let mut tries = 0;
-    loop {
-        let result = once();
-        // Access denied, in use, or a part of it locked.
-        let busy = |e: &std::io::Error| matches!(e.raw_os_error(), Some(5 | 32 | 33));
-        match result {
-            Err(e) if tries < 20 && busy(&e) => {
-                tries += 1;
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Err(e) => {
-                let _ = fs::remove_file(&part);
-                return Err(e);
-            }
-            Ok(()) => return Ok(()),
-        }
-    }
+    })
+    .inspect_err(|_| {
+        let _ = fs::remove_file(&part);
+    })
+}
+
+/// Nothing when there is no such file.
+fn state(path: &Path) -> Option<State> {
+    let about = fs::metadata(path).ok().filter(|a| a.is_file())?;
+    let time = about.modified().ok();
+    let time = time.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+    Some((about.len(), time))
 }
 
 impl Extras {
@@ -79,7 +93,6 @@ impl Extras {
             written: written.map(|(p, name)| (one_case(&p), name)).collect(),
             known: HashMap::new(),
             messages: Vec::new(),
-            run: None,
         };
         extras.known = extras.now();
         extras
@@ -90,10 +103,7 @@ impl Extras {
         let here = here.map(|e| one_case(&e.path()));
         here.filter(|p| is(p, "dss") || is(p, "rst"))
             .chain(self.written.keys().cloned())
-            .filter_map(|p| {
-                let about = fs::metadata(&p).ok().filter(|a| a.is_file())?;
-                Some((p, (about.len(), about.modified().ok())))
-            })
+            .filter_map(|p| state(&p).map(|state| (p, state)))
             .collect()
     }
 
@@ -107,6 +117,7 @@ impl Extras {
     /// the results count without it.
     pub fn keep(&mut self, to: &Path, last: bool) -> Result<()> {
         let now = self.now();
+        let copy = one_case(&self.copy);
         let mut new: Vec<&PathBuf> = now
             .iter()
             // HEC-RAS also touches DSS files it only reads.
@@ -120,6 +131,7 @@ impl Extras {
             .collect();
         new.sort();
         let mut lost = String::new();
+        let mut used = Vec::new();
         for path in new {
             // As written on disk, not in one case.
             let real = path
@@ -132,10 +144,20 @@ impl Extras {
             // These are written last.
             let taken = |p: &Path| {
                 let same = |own: &str| name(p).eq_ignore_ascii_case(own);
-                p.exists() || same(NOT_KEPT) || same(MESSAGES) || same(RUN)
+                // A window that was ended on the way can have kept this one, or another of that name.
+                let other = state(p).is_some_and(|there| there != now[path]);
+                other
+                    || used.contains(&one_case(p))
+                    || same(NOT_KEPT)
+                    || same(MESSAGES)
+                    || same(RUN)
             };
             let new = names.find(|p| !taken(p)).unwrap_or_default();
-            if let Err(e) = take(path, &new, !last) {
+            used.push(one_case(&new));
+            // A link can have come into the copy since, and lead even into the project.
+            let below = path.strip_prefix(&copy);
+            let deep = below.map_or(usize::MAX, |p| p.components().count() + 1);
+            if let Err(e) = way(path, deep).and_then(|()| take(path, &new, !last)) {
                 lost.push_str(&format!("{wanted} ({e})\n"));
             }
         }
