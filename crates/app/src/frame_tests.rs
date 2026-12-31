@@ -50,7 +50,6 @@ fn window(prj: &Path, settings: Settings, size: [f32; 2]) -> Harness<'static, Ap
     open(&mut app, prj);
     let mut h = sized(app, size, 1.0);
     let app = h.state_mut();
-    app.map.streets = false;
     let layers = Layers {
         layers: vec![line_layer("Cross sections", &[[0.0, 0.0], [100.0, 50.0]])],
         ..Layers::default()
@@ -446,7 +445,6 @@ fn what_is_open_and_how_high_is_kept_for_the_next_start() {
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }
 
-/// Tiles tell another server where the model is, so what was turned off has to stay off.
 #[test]
 fn a_change_of_the_drawer_takes_back_nothing_of_another_window() {
     let _window = one_window();
@@ -454,11 +452,10 @@ fn a_change_of_the_drawer_takes_back_nothing_of_another_window() {
     let base = prj.parent().unwrap().to_owned();
     let saved = || settings::load_from(Some(base.clone()));
     let mut other = saved();
-    other.street_map = true;
+    other.mkl_dir = Some("before".into());
     other.save().unwrap();
     let mut h = window(&prj, saved(), SIZE);
-    assert!(h.state().settings.street_map);
-    other.street_map = false;
+    other.mkl_dir = None;
     other.dark = true;
     other.save().unwrap();
 
@@ -469,7 +466,7 @@ fn a_change_of_the_drawer_takes_back_nothing_of_another_window() {
     assert!(height.is_some());
     wait(&mut h, "saving", |_| saved().drawer_height == height);
     let now = saved();
-    assert_eq!((now.street_map, now.dark), (false, true));
+    assert_eq!((now.mkl_dir, now.dark), (None, true));
     assert_eq!(now.drawer.as_deref(), Some("Results"));
 
     // Nor does the other one take back what was chosen here.
@@ -483,7 +480,7 @@ fn a_change_of_the_drawer_takes_back_nothing_of_another_window() {
         saved().drawer.as_deref() == Some("Runs")
     });
     let now = saved();
-    assert_eq!((now.street_map, now.dark), (false, true));
+    assert_eq!((now.mkl_dir, now.dark), (None, true));
     assert_eq!(now.python, Some("chosen-python.exe".into()));
     end(h, &prj);
 }
@@ -755,16 +752,13 @@ fn a_chosen_version_that_is_gone_is_not_replaced() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The street map turned off is the choice that must not get lost: tiles tell another server where the
-/// model is.
 #[test]
 fn a_choice_made_just_before_closing_is_saved_however_long_another_window_saves() {
     let _window = one_window();
     let prj = titled("closing", "Small");
     let base = prj.parent().unwrap().to_owned();
     let saved = || settings::load_from(Some(base.clone()));
-    let mut first = saved();
-    first.street_map = true;
+    let first = saved();
     first.save().unwrap();
     let mut h = window(&prj, saved(), SIZE);
     wait(&mut h, "saving", |_| saved().last_project.is_some());
@@ -776,14 +770,14 @@ fn a_choice_made_just_before_closing_is_saved_however_long_another_window_saves(
         drop(lock);
     });
     let ctx = h.ctx.clone();
-    h.state_mut().settings.street_map = false;
+    h.state_mut().settings.dark = true;
     h.state_mut().save_settings(&ctx);
     assert!(closes(&mut h));
     let commands = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
     let hidden = egui::ViewportCommand::Visible(false);
     assert!(commands.contains(&hidden), "it would stand still meanwhile");
     drop(h);
-    assert!(!saved().street_map, "it is on again at the next start");
+    assert!(saved().dark, "it is light again at the next start");
     other.join().unwrap();
     std::fs::remove_dir_all(base).unwrap();
 }
