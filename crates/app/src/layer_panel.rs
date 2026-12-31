@@ -80,7 +80,7 @@ impl App {
             unit: unit.into(),
             files: self.map_files(&path),
         };
-        self.map_wanted = Arc::new(AtomicUsize::new(1));
+        self.map_wanted = Arc::new(());
         let wanted = Arc::downgrade(&self.map_wanted);
         let read = move || {
             // Nobody sees the answer of one that is given up.
@@ -89,7 +89,10 @@ impl App {
         };
         #[cfg(test)]
         if self.hold_maps {
-            self.map_job = Some((path, Job::Working(std::sync::mpsc::channel().1)));
+            // Held, not ended: its sender is kept, so it never answers and never closes.
+            let (send, receive) = std::sync::mpsc::channel();
+            std::mem::forget(send);
+            self.map_job = Some((path, Job::Working(receive)));
             return;
         }
         self.map_job = Some((path, Job::start(ctx, read)));

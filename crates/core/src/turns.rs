@@ -4,7 +4,6 @@
 //! whole meshes. A click on every plan of a list would start dozens of them, which slows them all and
 //! whatever else runs.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, Weak};
 
 /// Engine processes that look at plans.
@@ -42,21 +41,19 @@ impl Line {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits for a turn, `first` before the others. `waiting` belongs to whoever asked and counts what
-    /// it still has to wait for: this takes one off, or gives `None` once that count is gone.
-    pub fn turn(&'static self, first: bool, waiting: &Weak<AtomicUsize>) -> Option<Turn> {
+    /// Waits for a turn, `first` before the others. `wanted` belongs to whoever asked: once that is
+    /// gone, there is no turn.
+    pub fn turn(&'static self, first: bool, wanted: &Weak<()>) -> Option<Turn> {
         let mut state = self.state();
         state.first += usize::from(first);
         let turn = loop {
-            let Some(waiting) = waiting.upgrade() else {
+            if wanted.strong_count() == 0 {
                 break None;
-            };
+            }
             if state.going < self.at_once && (first || state.first == 0) {
                 state.going += 1;
-                waiting.fetch_sub(1, Ordering::Relaxed);
                 break Some(Turn(self));
             }
-            drop(waiting);
             let moved = self.moved.wait(state);
             state = moved.unwrap_or_else(PoisonError::into_inner);
         };
@@ -89,15 +86,14 @@ mod tests {
     #[test]
     fn a_few_go_at_once_the_first_ones_first_and_those_given_up_never() {
         static LINE: Line = Line::new(3);
-        let count = Arc::new(AtomicUsize::new(LINE.at_once));
+        let count = Arc::new(());
         let mut held: Vec<Turn> = (0..LINE.at_once)
             .map(|_| LINE.turn(false, &Arc::downgrade(&count)).unwrap())
             .collect();
-        assert_eq!(count.load(Ordering::Relaxed), 0);
 
         let (send, went) = channel();
         let ask = |name: &'static str, first: bool| {
-            let wanted = Arc::new(AtomicUsize::new(1));
+            let wanted = Arc::new(());
             let (waiting, send) = (Arc::downgrade(&wanted), send.clone());
             std::thread::spawn(move || {
                 let turn = LINE.turn(first, &waiting);

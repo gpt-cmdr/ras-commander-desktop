@@ -414,10 +414,8 @@ fn a_second_chooser_cannot_open_and_a_late_answer_changes_nothing_while_busy() {
     app.start_pick(Pick::Python, &ctx);
     assert!(matches!(app.pick, Some((Pick::Engine, _))));
     // While another project is being opened, a finished pick changes nothing.
-    app.opening = Some((
-        PathBuf::from("other.prj"),
-        Job::Working(std::sync::mpsc::channel().1),
-    ));
+    let (_opening, opening) = std::sync::mpsc::channel();
+    app.opening = Some((PathBuf::from("other.prj"), Job::Working(opening)));
     app.engine_files = true;
     app.pick = Some((Pick::Engine, Job::Ready(Some(PathBuf::from("late.exe")))));
     app.poll(&ctx);
@@ -434,10 +432,8 @@ fn a_second_chooser_cannot_open_and_a_late_answer_changes_nothing_while_busy() {
     app.poll(&ctx);
     assert_eq!(app.settings.engine, Some(PathBuf::from("late.exe")));
     // A project pick that finishes while another project is being opened changes nothing.
-    app.opening = Some((
-        PathBuf::from("other.prj"),
-        Job::Working(std::sync::mpsc::channel().1),
-    ));
+    let (_opening, opening) = std::sync::mpsc::channel();
+    app.opening = Some((PathBuf::from("other.prj"), Job::Working(opening)));
     app.pick = Some((Pick::Project, Job::Ready(Some(PathBuf::from("late.prj")))));
     app.poll(&ctx);
     let opening = app.opening.as_ref().map(|(p, _)| p.clone());
@@ -1153,6 +1149,116 @@ fn closing_while_plans_run_asks_and_then_stops_them() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn the_question_before_closing_goes_when_the_work_has_ended() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("ended-meanwhile");
+    let mut h = harness(app);
+    let (project, answer) = channel();
+    h.state_mut().make.refresh = Some(Job::Working(answer));
+    assert!(!closes(&mut h) && h.state().confirm_close);
+    h.run_steps(2);
+    h.get_by_label("Keep running");
+    project.send(Err("In use".into())).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Keep running").is_none());
+    assert!(!h.state().closing);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_search_that_breaks_down_does_not_say_that_hec_ras_is_missing() {
+    let _window = one_window();
+    let mut app = App::new(Settings::default());
+    app.engine_files = true;
+    app.make.tools = Some(Job::Working(channel().1));
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label_contains("The search for HEC-RAS and Python stopped unexpectedly");
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    for task in [native::Task::Prepare, native::Task::Compute] {
+        let why = app.tools(&ctx).unwrap().problem(task).unwrap();
+        assert!(why.contains("stopped unexpectedly"), "{why}");
+    }
+    // Reload searches again.
+    app.make.look_again_if_missing();
+    assert!(app.make.tools.is_none());
+}
+
+#[test]
+fn a_background_check_that_dies_is_a_failure_the_user_can_try_again() {
+    let mut app = App::new(Settings::default());
+    let ctx = egui::Context::default();
+    let (woke, wakes) = channel();
+    ctx.set_request_repaint_callback(move |_| {
+        let _ = woke.send(());
+    });
+    app.about = Some(Job::start(&ctx, || -> Result<Description, String> {
+        panic!("the stand-in dies")
+    }));
+    // As in the window, which looks once when it is woken.
+    wakes.recv_timeout(Duration::from_secs(20)).unwrap();
+    app.poll(&ctx);
+    let answer = app.about.as_ref().and_then(Job::ready);
+    assert!(
+        matches!(answer, Some(Err(e)) if e.contains("stopped unexpectedly")),
+        "a dead check stays working for ever: {answer:?}"
+    );
+    // Trying again is possible: a new answer is taken as usual.
+    app.about = Some(Job::Ready(Ok(Description::default())));
+    app.poll(&ctx);
+    assert!(app.description().is_some());
+}
+
+#[test]
+fn stopping_to_close_draws_stopping_and_then_closes_without_a_child() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("close-stop");
+    let mut h = harness(app);
+    let ctx = egui::Context::default();
+    h.state_mut().select(5, &ctx);
+    h.run_steps(3);
+    super::early_tests::looked(&mut h);
+    press(&mut h, "Create them");
+    wait(&mut h, "HEC-RAS on plan 06", |a| {
+        a.make.stage("p06") == Some(true) && copies()
+    });
+    assert!(!closes(&mut h), "closed without asking");
+    h.run_steps(2);
+    let stop = h.get_all_by_label("Stop them and close").next().unwrap();
+    stop.click();
+    h.step();
+    // That frame did not wait for HEC-RAS. Its copy is cleared away while the window goes on drawing.
+    assert_eq!(h.state().stopping.len(), 1);
+    let closed = |h: &Harness<'static, App>| {
+        let window = &h.output().viewport_output[&egui::ViewportId::ROOT];
+        window.commands.contains(&egui::ViewportCommand::Close)
+    };
+    assert!(!closed(&h), "it closed and left HEC-RAS behind");
+    let (start, mut said) = (Instant::now(), false);
+    while !closed(&h) {
+        assert!(start.elapsed() < Duration::from_secs(60), "it stays open");
+        if !said && h.query_by_label("Stopping…").is_some() {
+            said = true;
+            picture(&mut h, "stopping");
+        }
+        h.step();
+    }
+    assert!(said, "nothing said what the window waits for");
+    assert!(
+        !copies(),
+        "the temporary copy of the project is still there"
+    );
+    assert!(
+        !h.state().busy() && !h.state().make.working(),
+        "work is still shown as going after the window closed"
+    );
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[derive(Debug)]
 struct Dropped(PathBuf);
 
@@ -1580,8 +1686,7 @@ pub(super) fn with_hec_ras(name: &str) -> (App, PathBuf) {
     app.make.tools = Some(Job::Ready(Tools {
         releases: releases.into(),
         python: Some(engine.exe.clone()),
-        chosen_python_problem: None,
-        precompute: None,
+        ..Tools::default()
     }));
     app.engine = Some(engine);
     open(&mut app, &prj);

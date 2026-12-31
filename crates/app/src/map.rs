@@ -383,7 +383,7 @@ impl Map {
         self.gis.logic(ctx);
         self.free();
         if let Some((_, job)) = &mut self.reading {
-            job.poll();
+            job.poll_doing("Reading a layer for the map");
         }
         if let Some((key, Job::Ready(drawn))) =
             self.reading.take_if(|(_, j)| matches!(j, Job::Ready(_)))

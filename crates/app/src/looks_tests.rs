@@ -191,7 +191,7 @@ fn a_look_that_breaks_down_is_over() {
     assert!(stopped(&h, 0), "a ticked plan");
     h.state_mut().ticked.clear();
 
-    let count = Arc::new(AtomicUsize::new(turns::LOOKS.at_once));
+    let count = Arc::new(());
     let held = (0..turns::LOOKS.at_once)
         .map(|_| turns::LOOKS.turn(false, &Arc::downgrade(&count)).unwrap());
     let held: Vec<_> = held.collect();
@@ -228,7 +228,7 @@ fn many_plans_to_be_run_wait_without_a_thread_each() {
     let (prj, engine, more) = many_plans("many-runs");
     let mut h = window(&prj, engine);
     let line = &turns::LOOKS;
-    let count = Arc::new(AtomicUsize::new(line.at_once));
+    let count = Arc::new(());
     let held = (0..line.at_once).map(|_| line.turn(false, &Arc::downgrade(&count)).unwrap());
     let held: Vec<_> = held.collect();
     // The last ones are refused, so that none is started.
@@ -242,6 +242,46 @@ fn many_plans_to_be_run_wait_without_a_thread_each() {
     wait(&mut h, "question", |a| a.question().is_some());
     assert_eq!(h.state().looks.len(), more, "some were not looked at");
     press(&mut h, "Cancel");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_look_ends_when_the_user_goes_past_the_plan_or_unticks_it() {
+    let _window = one_window();
+    let (prj, engine) = small_project("gone-past");
+    let dir = prj.parent().unwrap().to_owned();
+    let hang = dir.join(format!("hang{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(&engine.exe, &hang).unwrap();
+    // Windows does not let anybody write to a program that runs.
+    let runs = || std::fs::File::options().write(true).open(&hang).is_err();
+    let mut h = window(&prj, engine.clone());
+    h.state_mut().solver = Solver::Faer;
+    h.state_mut().ticked.clear();
+    // The plan that is not prepared is looked at whatever the user does.
+    super::early_tests::looked(&mut h);
+    let ctx = h.ctx.clone();
+    for ticked in [false, true] {
+        h.state_mut().engine = Some(Engine::new(hang.clone()));
+        if ticked {
+            h.state_mut().ticked = ["p03".to_owned()].into();
+        } else {
+            choose(&mut h, 0);
+        }
+        wait(&mut h, "the engine to hang", |_| runs());
+        h.state_mut().engine = Some(engine.clone());
+        if ticked {
+            assert_eq!(h.state().looks.len(), 1);
+            h.state_mut().ticked.clear();
+        } else {
+            // This one is not prepared, so nothing is asked about it.
+            h.state_mut().select(3, &ctx);
+        }
+        h.step();
+        let mut left = h.state().checks.values().map(|l| l.job.ready().is_none());
+        assert!(!left.any(|left| left) && h.state().looks.is_empty());
+        wait(&mut h, "the engine to end", |_| !runs());
+    }
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
