@@ -3,7 +3,8 @@
 
 use super::checks::{Look, STOPPED, details, old_files};
 use super::make::lacks_files;
-use super::{App, Job, bad, warn};
+use super::plans::Lead;
+use super::{App, Job, bad, button, warn};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Description, Early, Engine, Version};
 use ras_gui_core::project::PlanRow;
@@ -185,7 +186,8 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 let name = other.release();
                 ui.label(format!("Nothing was found against running it as {name}."));
-                let button = ui.button(format!("Run as {name}"));
+                let leads = self.lead(p) == Lead::Another;
+                let button = ui.add(button(&format!("Run as {name}"), leads));
                 let hint = "The engine then solves every plan by the rules of that HEC-RAS version";
                 if button.on_hover_text(hint).clicked() {
                     self.version = Some(other);
@@ -193,7 +195,7 @@ impl App {
                 }
             });
         } else {
-            self.other_ways(ui, ctx);
+            self.other_ways(ui, true, ctx);
         }
         true
     }
