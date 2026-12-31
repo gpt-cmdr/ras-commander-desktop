@@ -648,7 +648,8 @@ fn find_input(
         .filter_map(|(p, kind)| Some((modified(&p)?, p, kind)))
         .collect();
     found.sort_by_key(|(written, ..)| std::cmp::Reverse(*written));
-    let (mut why, mut newest) = (Vec::new(), None);
+    // The newest file that can still be drawn is kept, should none be of use.
+    let (mut why, mut drawable) = (Vec::new(), None);
     for (written, path, kind) in found {
         let hdf = path.clone();
         let input = Input::Ready {
@@ -664,20 +665,20 @@ fn find_input(
         };
         // Each folder of this program holds one set.
         let beside = hdf.parent() == plan.parent();
-        let reason = match complete(input, plan, geometry) {
-            Input::Missing { reason, .. } => reason,
+        let (reason, whole) = match complete(input, plan, geometry) {
+            Input::Missing { reason, hdf } => (reason, hdf),
             ready => {
                 let Input::Ready { companions, .. } = &ready else {
                     unreachable!()
                 };
                 match mixed(&hdf, companions, geometry).filter(|_| beside) {
-                    Some(reason) => reason,
+                    Some(reason) => (reason, Some(hdf)),
                     None => return ready,
                 }
             }
         };
         why.push(reason);
-        newest.get_or_insert(hdf);
+        drawable = drawable.or(whole);
     }
     let reason = if why.is_empty() {
         "there is no plan HDF, which holds the geometry tables and boundary conditions the engine reads"
@@ -687,7 +688,7 @@ fn find_input(
     };
     Input::Missing {
         reason,
-        hdf: newest,
+        hdf: drawable,
     }
 }
 
@@ -873,7 +874,11 @@ mod tests {
                 assert!(reason.contains(&mixed), "{reason}");
                 let cut = "a.p01.tmp.hdf is cut off or still being written";
                 assert_eq!(reason.contains(cut), newest, "{reason}");
-                assert!(hdf.is_some());
+                assert_eq!(
+                    hdf,
+                    Some(dir.join("a.p01.hdf")),
+                    "drawn, not the one cut off"
+                );
                 // This program keeps each set in a folder of its own, so that one is never mixed.
                 let own = |name: &str| format!("fast-unsteady-runs/hec-ras/a.p01-1/{name}");
                 write(&own("a.p01.tmp.hdf"), &made_up::hdf("01", ""), 50);
