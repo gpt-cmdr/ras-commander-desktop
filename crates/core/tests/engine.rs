@@ -133,7 +133,7 @@ fn an_invalid_bundle_names_the_failed_check() {
 
 #[test]
 fn cancel_stops_the_engine_and_removes_its_partial_file() {
-    let running = Running::start(request("cancel", "hang"), || {});
+    let mut running = Running::start(request("cancel", "hang"), || {});
     let start = Instant::now();
     while running.new_events().is_empty() {
         assert!(
@@ -155,6 +155,10 @@ fn cancel_stops_the_engine_and_removes_its_partial_file() {
     };
     assert_eq!(record.status, Status::Cancelled);
     assert!(!record.folder.join("results.partial").exists());
+    while !running.is_done() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(running.finished().is_none(), "a second end");
 }
 
 #[test]
@@ -329,7 +333,7 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
     // The stand-in never ends with this one.
     let plan = folder.join("M.p06");
     std::fs::write(&plan, "Plan Title=Storm\nGeom File=g01\n").unwrap();
-    let work = Work::start(
+    let mut work = Work::start(
         Order {
             project: folder.join("M.prj"),
             runs_dir: req.runs_dir.clone(),
@@ -356,14 +360,40 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
     };
     assert_eq!(end, Ok(()));
     assert!(!half_made() && made(&req.runs_dir, &plan).is_empty());
+    while !work.is_done() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(work.finished().is_none(), "a second end");
+}
+
+/// The stand-in engine under a name that makes it behave badly.
+fn named(req: &Request, name: &str) -> Engine {
+    let exe = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let exe = req.input.with_file_name(exe);
+    std::fs::hard_link(fake(), &exe).unwrap();
+    Engine::new(exe)
 }
 
 /// An engine that never answers, whatever it is asked.
 fn silent(req: &Request) -> Engine {
-    let hang = format!("hang{}", std::env::consts::EXE_SUFFIX);
-    let hang = req.input.with_file_name(hang);
-    std::fs::hard_link(fake(), &hang).unwrap();
-    Engine::new(hang)
+    named(req, "hang")
+}
+
+#[test]
+fn an_engine_whose_child_holds_its_pipes_is_given_up() {
+    let req = request("leaves", "ok");
+    let start = Instant::now();
+    let wanted = || start.elapsed() < Duration::from_millis(500);
+    let look = named(&req, "leaves").early_check(&req.input, None, &wanted);
+    assert_eq!(look.err().as_deref(), Some("nobody waits for this"));
+    assert!(start.elapsed() < Duration::from_secs(5), "waited for it");
+}
+
+#[test]
+fn an_engine_nobody_waits_for_is_not_started() {
+    let none = Engine::new("no-such-engine".into());
+    let look = none.early_check("M.p04".as_ref(), None, &|| false);
+    assert_eq!(look.err().as_deref(), Some("nobody waits for this"));
 }
 
 #[test]

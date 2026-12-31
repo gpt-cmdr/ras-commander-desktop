@@ -1150,19 +1150,54 @@ fn closing_while_plans_run_asks_and_then_stops_them() {
 }
 
 #[test]
+fn the_question_before_closing_goes_when_the_work_has_ended() {
+    let _window = one_window();
+    let mut h = harness(App::new(Settings::default()));
+    let (project, answer) = channel();
+    h.state_mut().make.refresh = Some(Job::Working(answer));
+    assert!(!closes(&mut h) && h.state().confirm_close);
+    h.run_steps(2);
+    h.get_by_label("Keep running");
+    project.send(Err("In use".into())).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Keep running").is_none());
+    assert!(!h.state().closing);
+}
+
+#[test]
+fn a_search_that_breaks_down_does_not_say_that_hec_ras_is_missing() {
+    let _window = one_window();
+    let mut app = App::new(Settings::default());
+    app.engine_files = true;
+    app.make.tools = Some(Job::Working(channel().1));
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label_contains("The search for HEC-RAS and Python stopped unexpectedly");
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    for task in [native::Task::Prepare, native::Task::Compute] {
+        let why = app.tools(&ctx).unwrap().problem(task).unwrap();
+        assert!(why.contains("stopped unexpectedly"), "{why}");
+    }
+    // Reload searches again.
+    app.make.look_again_if_missing();
+    assert!(app.make.tools.is_none());
+}
+
+#[test]
 fn a_background_check_that_dies_is_a_failure_the_user_can_try_again() {
     let mut app = App::new(Settings::default());
     let ctx = egui::Context::default();
+    let (woke, wakes) = channel();
+    ctx.set_request_repaint_callback(move |_| {
+        let _ = woke.send(());
+    });
     app.about = Some(Job::start(&ctx, || -> Result<Description, String> {
         panic!("the stand-in dies")
     }));
-    // As in the window, it is polled frame after frame until it answers or is gone.
-    let start = Instant::now();
-    while app.about.as_ref().and_then(Job::ready).is_none() {
-        assert!(start.elapsed() < Duration::from_secs(20), "it never ended");
-        std::thread::sleep(Duration::from_millis(10));
-        app.poll(&ctx);
-    }
+    // As in the window, which looks once when it is woken.
+    wakes.recv_timeout(Duration::from_secs(20)).unwrap();
+    app.poll(&ctx);
     let answer = app.about.as_ref().and_then(Job::ready);
     assert!(
         matches!(answer, Some(Err(e)) if e.contains("stopped unexpectedly")),
@@ -1648,8 +1683,7 @@ pub(super) fn with_hec_ras(name: &str) -> (App, PathBuf) {
     app.make.tools = Some(Job::Ready(Tools {
         releases: releases.into(),
         python: Some(engine.exe.clone()),
-        chosen_python_problem: None,
-        precompute: None,
+        ..Tools::default()
     }));
     app.engine = Some(engine);
     open(&mut app, &prj);

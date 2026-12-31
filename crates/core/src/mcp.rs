@@ -13,7 +13,7 @@ use std::io::Read as _;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use tiny_http::{Header, Method, Request, Response};
@@ -185,11 +185,12 @@ pub struct Server {
     token: String,
     messages: Receiver<Message>,
     stop: Arc<AtomicBool>,
+    done: Receiver<()>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Server {
-    /// Starts on a free port; `wake` is called when there is a message to take.
+    /// Starts on a free port; `wake` is called when there is a message to take, and at the end.
     pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
         let failed = |e: &dyn std::fmt::Display| format!("agent access could not start: {e}");
         let http = tiny_http::Server::http((Ipv4Addr::LOCALHOST, 0)).map_err(|e| failed(&e))?;
@@ -201,11 +202,16 @@ impl Server {
         let stop = Arc::new(AtomicBool::new(false));
         let (flag, secret) = (stop.clone(), Arc::new(token.clone()));
         let wake = Arc::new(wake);
-        let thread = std::thread::spawn(move || {
+        let (done_tx, done) = channel();
+        let at_the_end = wake.clone();
+        let serve = move || {
             let busy = Arc::new(AtomicUsize::new(0));
             while !flag.load(Ordering::Relaxed) {
-                let Ok(Some(request)) = http.recv_timeout(Duration::from_millis(100)) else {
-                    continue;
+                let request = match http.recv_timeout(Duration::from_millis(100)) {
+                    Ok(Some(request)) => request,
+                    Ok(None) => continue,
+                    // It takes no calls any more.
+                    Err(_) => break,
                 };
                 if busy.fetch_add(1, Ordering::Relaxed) >= MAX_AT_ONCE {
                     busy.fetch_sub(1, Ordering::Relaxed);
@@ -222,12 +228,14 @@ impl Server {
                     busy.fetch_sub(1, Ordering::Relaxed);
                 });
             }
-        });
+        };
+        let thread = std::thread::spawn(move || crate::tell(done_tx, serve, || at_the_end()));
         Ok(Self {
             port,
             token,
             messages,
             stop,
+            done,
             thread: Some(thread),
         })
     }
@@ -251,7 +259,7 @@ impl Server {
 
     /// Whether it has ended.
     pub fn is_done(&self) -> bool {
-        self.thread.as_ref().is_none_or(|t| t.is_finished())
+        !matches!(self.done.try_recv(), Err(TryRecvError::Empty))
     }
 }
 
@@ -280,6 +288,16 @@ mod tests {
             _ => Err("no project is open".to_owned()),
         };
         respond(body.to_string().as_bytes(), call).unwrap()
+    }
+
+    #[test]
+    fn a_server_that_ends_wakes_whoever_looks_and_is_over_by_then() {
+        let (woke, wakes) = channel();
+        let server = Server::start(move || woke.send(()).unwrap()).unwrap();
+        assert!(!server.is_done());
+        server.stop();
+        wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(server.is_done() && server.is_done());
     }
 
     #[test]

@@ -61,6 +61,8 @@ pub struct Tools {
     pub chosen_python_problem: Option<String>,
     /// The Rust pre-compute program beside this one.
     pub precompute: Option<PathBuf>,
+    /// Why nothing is known, when the search itself broke down.
+    pub broken: Option<String>,
 }
 
 /// An installed HEC-RAS and the Python that runs it.
@@ -102,11 +104,15 @@ impl Tools {
             python,
             chosen_python_problem,
             precompute,
+            broken: None,
         }
     }
 
     /// The HEC-RAS nearest to this name, or what is missing, in words.
     pub fn hec_ras(&self, name: &str) -> Result<HecRas, String> {
+        if let Some(why) = &self.broken {
+            return Err(why.clone());
+        }
         let release = self.nearest(name).cloned();
         Ok(HecRas {
             release: release.ok_or("HEC-RAS is not installed on this computer")?,
@@ -452,7 +458,8 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
     let HecRas { release, python } = order.hec_ras.as_ref().map_err(Clone::clone)?;
     let copy = Temporary::new(beside, &format!(".hec-ras-copy-of-{stem}"))?;
     let read_ms = now_ms();
-    let written = copy_project(order, folder, &copy.0, cancel, say)?;
+    let stopped = || cancel.load(Ordering::Relaxed);
+    let written = copy_project(order, folder, &copy.0, &stopped, say)?;
     let mut extras = Extras::new(&copy.0, written);
 
     let script = Temporary::new(&std::env::temp_dir(), "ras-gui-native")?;
@@ -795,7 +802,7 @@ fn copy_project(
     order: &Order,
     from: &Path,
     to: &Path,
-    cancel: &AtomicBool,
+    stopped: &dyn Fn() -> bool,
     say: &dyn Fn(Said),
 ) -> Result<HashMap<PathBuf, String>, String> {
     let failed = |p: &Path, e: std::io::Error| outside::unreadable(p, &e);
@@ -807,11 +814,8 @@ fn copy_project(
     let mut files = Vec::new();
     let mut folders = vec![(from.to_owned(), to.to_owned())];
     while let Some((dir, new)) = folders.pop() {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(STOPPED.into());
-        }
         for entry in std::fs::read_dir(&dir).map_err(|e| failed(&dir, e))? {
-            if cancel.load(Ordering::Relaxed) {
+            if stopped() {
                 return Err(STOPPED.into());
             }
             let path = entry.map_err(|e| failed(&dir, e))?.path();
@@ -833,15 +837,12 @@ fn copy_project(
         }
     }
     let outside::Contents { mut texts, written } =
-        outside::include(order, from, to, &mut files, cancel)?;
+        outside::include(order, from, to, &mut files, stopped)?;
     let total: u64 = files.iter().map(|(.., about)| about.len()).sum();
     let mut done = 0;
     let mut buffer = vec![0; 4 << 20];
     let mut told: Option<Instant> = None;
     for (path, new, about) in files {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(STOPPED.into());
-        }
         // Use the very text we checked, even if someone has since saved the plan again.
         let text = texts.remove(&path);
         let data = text.is_none()
@@ -855,7 +856,7 @@ fn copy_project(
         };
         let mut write = std::fs::File::create(&new).map_err(|e| full(&path, e))?;
         loop {
-            if cancel.load(Ordering::Relaxed) {
+            if stopped() {
                 return Err(STOPPED.into());
             }
             let n = read.read(&mut buffer).map_err(|e| failed(&path, e))?;
@@ -906,7 +907,8 @@ pub struct Work {
     cancel: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     said: Receiver<Said>,
-    done: Receiver<Result<(), String>>,
+    /// `None` once it was asked and answered.
+    done: Option<Receiver<Result<(), String>>>,
     pub started: Instant,
     /// The plans by number (`p02`) that have not ended yet.
     pub left: Vec<String>,
@@ -922,18 +924,20 @@ impl Work {
         let task = order.task;
         let flag = cancel.clone();
         let thread = std::thread::spawn(move || {
-            let result = carry_out(&order, &flag, &|s| {
-                let _ = said_tx.send(s);
-                wake();
-            });
-            let _ = done_tx.send(result);
-            wake();
+            let news = wake.clone();
+            let work = || {
+                carry_out(&order, &flag, &|s| {
+                    let _ = said_tx.send(s);
+                    news();
+                })
+            };
+            crate::tell(done_tx, work, wake);
         });
         Self {
             cancel,
             thread: Some(thread),
             said,
-            done,
+            done: Some(done),
             started: Instant::now(),
             left,
             task,
@@ -950,9 +954,9 @@ impl Work {
         news
     }
 
-    /// The end, with what went wrong. Being stopped is not an error.
-    pub fn finished(&self) -> Option<Result<(), String>> {
-        let result = match self.done.try_recv() {
+    /// The end, with what went wrong. Being stopped is not an error. That is said once.
+    pub fn finished(&mut self) -> Option<Result<(), String>> {
+        let result = match self.done.as_ref()?.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Err(match self.task {
@@ -962,6 +966,7 @@ impl Work {
                 }
             }),
         };
+        self.done = None;
         Some(result.or_else(|e| if e == STOPPED { Ok(()) } else { Err(e) }))
     }
 
@@ -1198,7 +1203,7 @@ mod tests {
             hec_ras: Err(String::new()),
             precompute: None,
         };
-        copy_project(&order, &from, &to, &AtomicBool::new(false), &|_| ()).unwrap();
+        copy_project(&order, &from, &to, &|| false, &|_| ()).unwrap();
         for (name, there) in [
             ("M.u01", true),
             ("M.p03.hdf", true),

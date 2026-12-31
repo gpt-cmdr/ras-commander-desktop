@@ -26,6 +26,9 @@ pub(super) struct Make {
     pub all_the_same: bool,
 }
 
+const BROKEN: &str =
+    "The search for HEC-RAS and Python stopped unexpectedly. Reload searches again";
+
 impl Make {
     /// What HEC-RAS or the pre-compute program is doing, while one of them works.
     pub fn now(&self) -> Option<&str> {
@@ -80,8 +83,10 @@ impl App {
         let tools = &mut self.make.tools;
         let job = tools
             .get_or_insert_with(|| Job::start(ctx, move || Tools::find_with(chosen.as_deref())));
-        // A search that broke down found nothing. Every place that says so offers another one.
-        job.poll_or(Tools::default);
+        job.poll_or(|| Tools {
+            broken: Some(BROKEN.into()),
+            ..Tools::default()
+        });
         job.ready()
     }
 
