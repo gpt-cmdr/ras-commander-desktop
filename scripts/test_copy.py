@@ -16,8 +16,9 @@ class Copy(unittest.TestCase):
             (root / "ras_commander.py").write_text(module)
             request = dict(project=str(root / "M.prj"), plans=["p02"], full=True,
                            destination=None, approval=None)
+            (root / "request").write_text(json.dumps(request | options))
             run = subprocess.run([sys.executable, "-c", SCRIPT.read_text(encoding="utf8"),
-                                  json.dumps(request | options)], cwd=root,
+                                  "request"], cwd=root,
                                  capture_output=True, timeout=10, text=True, check=True)
             return json.loads(run.stdout.splitlines()[-1])
 

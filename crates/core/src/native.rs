@@ -318,7 +318,7 @@ fn pythons(places: impl Iterator<Item = PathBuf>) -> impl Iterator<Item = PathBu
     found.filter(|p| p.is_file())
 }
 
-fn quiet(program: &Path) -> Command {
+pub(crate) fn quiet(program: &Path) -> Command {
     let mut c = Command::new(program);
     c.stdin(Stdio::null());
     #[cfg(windows)]
@@ -392,10 +392,10 @@ pub fn made(runs_dir: &Path, plan: &Path) -> Vec<PathBuf> {
 }
 
 /// Removed with everything in it when dropped.
-struct Temporary(PathBuf);
+pub(crate) struct Temporary(pub(crate) PathBuf);
 
 impl Temporary {
-    fn new(parent: &Path, name: &str) -> Result<Self, String> {
+    pub(crate) fn new(parent: &Path, name: &str) -> Result<Self, String> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = parent.join(format!("{name}-{}-{n}", std::process::id()));
