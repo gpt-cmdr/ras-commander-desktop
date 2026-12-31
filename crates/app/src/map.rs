@@ -783,9 +783,8 @@ impl Map {
         String,
     > {
         let own = self.own().unwrap_or(0..self.rows.len());
-        let rows = self.rows.iter().zip(tree::showing(&self.rows));
-        let mut rows = rows.skip(own.start).take(own.len());
-        if !rows.any(|(r, on)| on && r.draws()) {
+        let on: Vec<bool> = tree::showing(&self.rows).collect();
+        if !own.clone().any(|i| on[i] && self.rows[i].draws()) {
             return Err(match self.rows[own].iter().any(Row::draws) {
                 true => SWITCHED_OFF.into(),
                 false => "nothing of it can be drawn".into(),

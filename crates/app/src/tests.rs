@@ -691,6 +691,12 @@ pub(super) fn agent_call(url: &str, token: &str, name: &str, arguments: &str) ->
     answer["result"].clone()
 }
 
+/// The picture of the map that an agent would get.
+fn png_of(h: &mut Harness<'static, App>) -> Vec<u8> {
+    let (_, draw) = h.state_mut().map.picture().unwrap();
+    draw().unwrap()
+}
+
 /// The text of a tool's answer, and whether it is an error.
 pub(super) fn said(result: &serde_json::Value) -> (String, bool) {
     let text = result["content"][0]["text"].as_str().unwrap().to_owned();
@@ -812,7 +818,7 @@ fn an_agent_runs_a_plan_only_with_approval() {
     println!("map: {text}, {size} characters");
     assert!(size > 20_000, "the picture is empty");
     if let Some(dir) = std::env::var_os("RAS_GUI_TEST_PICTURES") {
-        let png = h.state_mut().map.picture().unwrap()().unwrap();
+        let png = png_of(&mut h);
         std::fs::write(PathBuf::from(dir).join("agent-map.png"), png).unwrap();
     }
 }
@@ -1001,9 +1007,9 @@ fn ras_mapper_layers_turn_on_and_off() {
             continue;
         }
         let name = row.name.clone();
-        let drawn = h.state_mut().map.picture().unwrap()().unwrap();
+        let drawn = png_of(&mut h);
         h.state_mut().map.turn(i, false);
-        let without = h.state_mut().map.picture().unwrap()().unwrap();
+        let without = png_of(&mut h);
         if drawn == without {
             println!("{name}: hidden under other layers");
         }
@@ -1026,9 +1032,9 @@ fn ras_mapper_layers_turn_on_and_off() {
         }
         settle(&mut h);
         picture(&mut h, &format!("raster-{i}"));
-        let drawn = h.state_mut().map.picture().unwrap()().unwrap();
+        let drawn = png_of(&mut h);
         h.state_mut().map.turn(i, false);
-        let without = h.state_mut().map.picture().unwrap()().unwrap();
+        let without = png_of(&mut h);
         assert_ne!(drawn, without, "{name} changed nothing on the map");
     }
     assert_ne!(extent, [0.0; 4]);

@@ -358,7 +358,7 @@ fn an_agent_is_told_why_it_gets_no_picture() {
     );
 
     // Nothing of the run shows: a picture of the empty map would pass for the run's.
-    let mut ask = |h: &mut Harness<'static, App>, layers: &dyn Fn() -> Vec<layers::Layer>| {
+    let ask = |h: &mut Harness<'static, App>, layers: &dyn Fn() -> Vec<layers::Layer>| {
         let mut sent = false;
         let answer = call_while(h, "view_map", run, |h| {
             if !sent && h.state().map_job.is_some() {
