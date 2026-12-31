@@ -357,6 +357,115 @@ fn slashes_in_a_reason_and_paths_on_separate_lines() {
     let project = Path::new(r"D:\Hidden Site\Project");
     for (input, expected) in [
         (
+            r"Cannot open D:\Site's Private Floodplain",
+            "Cannot open [path omitted]",
+        ),
+        (
+            &format!(r"Cannot open {}Share\A'B Confidential", "\\".repeat(2)),
+            "Cannot open [path omitted]",
+        ),
+        (
+            r"Cannot open D:\St. Site's Dam",
+            "Cannot open [path omitted]",
+        ),
+        (
+            r"Cannot open D:\Dr. Test Secret Project",
+            "Cannot open [path omitted]",
+        ),
+        (
+            r"Cannot open D:\Client v2.0 Confidential",
+            "Cannot open [path omitted]",
+        ),
+        (
+            &format!(r"Cannot open {}Share\Proj 1.5 Private", "\\".repeat(2)),
+            "Cannot open [path omitted]",
+        ),
+        (
+            r"Cannot open D:\Hidden Site\Project\Site's Private Floodplain",
+            "Cannot open the project's folder",
+        ),
+        (
+            r"Cannot open D:\Hidden Site\Project\St. Site's Dam",
+            "Cannot open the project's folder",
+        ),
+        (
+            r"Cannot open D:\Hidden Site\Project v2.0 Confidential",
+            "Cannot open [path omitted]",
+        ),
+        (
+            "Cannot open D:PrivateFolder/sub",
+            "Cannot open [path omitted]",
+        ),
+        ("url=file:C:SecretFolder", "[path omitted]"),
+        ("error:D:/Hidden Site/M.p01.hdf", "error:[path omitted]"),
+        (
+            "Failed in D:/Hidden Site/Project/model.prj",
+            "Failed in the project's folder",
+        ),
+        (
+            "Flow did not converge at step 57 in D:/folder",
+            "Flow did not converge at step 57 in [path omitted]",
+        ),
+        ("Read Client/model.b01", "Read [path omitted]"),
+        ("Read Client/model.x01", "Read [path omitted]"),
+        ("Read Client/model.vrt", "Read [path omitted]"),
+        ("Read Client/model.gpkg", "Read [path omitted]"),
+        ("Read Client/model.tmp", "Read [path omitted]"),
+        ("Read Client/model.p01", "Read [path omitted]"),
+        ("Read Client/model.g01", "Read [path omitted]"),
+        ("Read Client/model.f01", "Read [path omitted]"),
+        ("Read Client/model.u01", "Read [path omitted]"),
+        ("Read Client/model.prj", "Read [path omitted]"),
+        ("Read Client/model.dss", "Read [path omitted]"),
+        ("Read folder/data/file", "Read folder/data/file"),
+        (
+            "Manning n:0.035 out of range at cell 12",
+            "Manning n:0.035 out of range at cell 12",
+        ),
+        (
+            "Depth d:3.5 ft exceeded bank elevation",
+            "Depth d:3.5 ft exceeded bank elevation",
+        ),
+        (
+            "At x:100.5 y:200.0 z:945.2 ft",
+            "At x:100.5 y:200.0 z:945.2 ft",
+        ),
+        (
+            "Courant number c:0.85 exceeded limit",
+            "Courant number c:0.85 exceeded limit",
+        ),
+        ("Time step t:0.25s unstable", "Time step t:0.25s unstable"),
+        (
+            "Discharge Q:1250.5 cfs across weir",
+            "Discharge Q:1250.5 cfs across weir",
+        ),
+        (
+            "LOB/Channel/ROB bank stations invalid",
+            "LOB/Channel/ROB bank stations invalid",
+        ),
+        (
+            "1D/2D/SA connection failed at step 57",
+            "1D/2D/SA connection failed at step 57",
+        ),
+        (
+            "Min/Avg/Max depth did not converge",
+            "Min/Avg/Max depth did not converge",
+        ),
+        (
+            "Flow 450 cfs/ft/s across lateral structure",
+            "Flow 450 cfs/ft/s across lateral structure",
+        ),
+        (
+            "Specific discharge 12.5 m^3/s/m at weir",
+            "Specific discharge 12.5 m^3/s/m at weir",
+        ),
+        ("Rain intensity 25 mm/hr/km2", "Rain intensity 25 mm/hr/km2"),
+        ("(L/C/R) wet/dry/missing", "(L/C/R) wet/dry/missing"),
+        (
+            "HEC-RAS 6.5/6.6 H/D Q/Qmax m/s/s",
+            "HEC-RAS 6.5/6.6 H/D Q/Qmax m/s/s",
+        ),
+        (
             "An SA/2D connection has a weir, gate or culvert.\nA structure breaches.",
             "An SA/2D connection has a weir, gate or culvert. A structure breaches.",
         ),
@@ -382,13 +491,10 @@ fn slashes_in_a_reason_and_paths_on_separate_lines() {
         ("Read ../hidden/plan", "Read [path omitted]"),
         ("Read hidden/file.txt", "Read [path omitted]"),
         ("Read hidden/file", "Read hidden/file"),
-        (
-            r#"Read "D:\Private Site" now"#,
-            r#"Read "[path omitted]" now"#,
-        ),
+        (r#"Read "D:\Private Site" now"#, "Read [path omitted]"),
         (
             r"Read D:\Private Site\run.dss failed",
-            "Read [path omitted] failed",
+            "Read [path omitted]",
         ),
         (
             "Folder not writable: D:\\Hidden Site\\Project",
@@ -396,23 +502,22 @@ fn slashes_in_a_reason_and_paths_on_separate_lines() {
         ),
         (
             r"Could not copy D:\Outside\a.dss to D:\Hidden Site\Project\a.dss",
-            "Could not copy [path omitted] to the project's folder",
+            "Could not copy [path omitted]",
         ),
         (
             "Cannot open D:\\PrivateClient\\\nSubfolder",
             "Cannot open [path omitted]",
         ),
         ("%5C%5CServer%5CShare%5Ca.hdf", "[path omitted]"),
-        ("Open file:///D:/Site/a.hdf now", "Open [path omitted] now"),
+        ("Open file:///D:/Site/a.hdf now", "Open [path omitted]"),
         ("Read A%2FB", "Read [path omitted]"),
         (
             r#"Open "D:\Private folder\file.dss" at step 57"#,
-            r#"Open "[path omitted]" at step 57"#,
+            "Open [path omitted]",
         ),
         ("Read ~/folder", "Read [path omitted]"),
         ("Read ./folder", "Read [path omitted]"),
-        ("Read folder/data/file", "Read [path omitted]"),
-        ("Read folder/input.hdf failed", "Read [path omitted] failed"),
+        ("Read folder/input.hdf failed", "Read [path omitted]"),
         (
             "Plan A: failed to converge at step 57",
             "Plan A: failed to converge at step 57",
@@ -472,7 +577,12 @@ fn slashes_in_a_reason_and_paths_on_separate_lines() {
             "Open [path omitted]",
         ),
     ] {
-        assert_eq!(clean(project, input), expected);
+        assert_eq!(clean(project, input), expected, "{input}");
+        assert_eq!(
+            clean(Path::new("D:/Hidden Site/Project/"), input),
+            expected,
+            "{input}"
+        );
     }
     assert_eq!(
         without_name("User Straße failed; STRASSE", "Straße"),
@@ -482,9 +592,9 @@ fn slashes_in_a_reason_and_paths_on_separate_lines() {
         clean_lines(
             project,
             &[Path::new("Notes Folder"), Path::new("Solver Folder")],
-            "Failure at Notes Folder in Solver Folder"
+            r#"Failure at "Notes Folder" in Solver Folder"#
         ),
-        ["Failure at [path omitted] in [path omitted]"]
+        [r#"Failure at "[path omitted]" in [path omitted]"#]
     );
     assert_eq!(without_name("failed Ed ED", "ed"), "failed … …");
     assert_eq!(without_name("ÉTÉ ÉtéX", "été"), "… ÉtéX");

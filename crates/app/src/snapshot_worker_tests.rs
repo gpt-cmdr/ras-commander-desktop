@@ -96,3 +96,77 @@ fn the_velocity_explanation_is_our_own() {
             .contains("\nVelocity is the highest speed")
     );
 }
+
+#[test]
+fn opening_elsewhere_does_not_end_a_running_list() {
+    use crate::{App, Settings, tests::open};
+    let _window = one_window();
+    let history = |service: &Service| {
+        let (tx, rx) = channel();
+        service.send(move |w| {
+            let list = w.store.list(None).unwrap();
+            tx.send(list.value["items"].clone()).unwrap();
+        });
+        rx.recv_timeout(Duration::from_secs(20)).unwrap()
+    };
+    if let Some(file) = std::env::var_os("SNAPSHOT_OTHER_WINDOW") {
+        let mut app = App::new(Settings::default());
+        open(&mut app, Path::new(&file));
+        assert_eq!(history(&app.agent.snapshots), json!([]));
+        return;
+    }
+    let app = project("snapshot-active-list");
+    let service = &app.agent.snapshots;
+    let keys = ["p11-mkl", "p12-mkl", "p13-mkl"];
+    service.group(keys.map(String::from).into());
+    assert_eq!(history(service), json!([]));
+    let project = app.project.as_ref().unwrap();
+    let temp = project.dir().join("other-temp");
+    std::fs::create_dir(&temp).unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "snapshots::tests::opening_elsewhere_does_not_end_a_running_list",
+        ])
+        .env("SNAPSHOT_OTHER_WINDOW", &project.path)
+        .env("COMPUTERNAME", format!("test-{}", std::process::id()))
+        .env("TEMP", &temp)
+        .env("TMP", &temp)
+        .env("TMPDIR", &temp)
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&child.stdout);
+    assert!(child.status.success() && log.contains("1 passed"), "{log}");
+    assert_eq!(history(service), json!([]));
+    service.send(move |w| {
+        for key in keys {
+            w.finish(key, Status::Written, Facts::default(), None, None);
+        }
+    });
+    let items = history(service);
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    let (tx, rx) = channel();
+    service.send(move |w| {
+        let end = w.store.get(1).unwrap();
+        tx.send(end.value["facts"]["counts"]["completed"].clone())
+            .unwrap();
+    });
+    assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), 3);
+}
+
+#[test]
+fn refusal_reasons_keep_their_order() {
+    let _window = one_window();
+    let app = project("snapshot-refused");
+    let (tx, rx) = channel();
+    app.agent.snapshots.send(move |w| {
+        let mut record = w.runs[0].clone();
+        record.status = Status::Refused;
+        record.message = Some("An SA/2D connection has a weir.\nA structure breaches.".into());
+        tx.send(w.engine_facts(&record).reason).unwrap();
+    });
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(20)).unwrap(),
+        "An SA/2D connection has a weir. A structure breaches."
+    );
+}
