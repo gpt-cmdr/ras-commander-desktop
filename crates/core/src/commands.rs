@@ -73,7 +73,10 @@ pub const COMMANDS: [Spec; 5] = [
     Spec {
         name: "view_map",
         summary: "Show a finished run, or the selected plan's input file, on the window's map and \
-                  return a picture of it.",
+                  return a picture of the whole model with it. `layers` are its layers in the \
+                  picture, `drawn_around_it` the others, such as a terrain. A layer can lie under \
+                  another one. Other runs and geometries are not in the picture; `left_out` names \
+                  those that are switched on in the window.",
         read_only: false,
         properties: || {
             json!({"run": {"type": "string",

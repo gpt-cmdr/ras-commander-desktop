@@ -12,7 +12,7 @@ fn copy(from: &Path, to: &Path, plans: &[&str]) -> Result<(), String> {
         hec_ras: Err(String::new()),
         precompute: None,
     };
-    copy_project(&order, from, to, &AtomicBool::new(false), &|_| {}).map(drop)
+    copy_project(&order, from, to, &|| false, &|_| {}).map(drop)
 }
 
 fn contents(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -172,26 +172,58 @@ fn both_plans_read_and_write_only_in_the_copy() {
     assert!(!files.values().any(|b| b == b"output only"));
 }
 
+/// How often a copy asks whether to stop, and that it does so every time.
 #[test]
-fn a_copy_stopped_before_it_starts_makes_nothing() {
+fn a_copy_can_be_stopped_before_each_file() {
     let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-stopped-copy").unwrap();
-    let from = dir.0.join("model");
-    let to = dir.0.join("copy");
-    fs::create_dir(&from).unwrap();
-    fs::create_dir(&to).unwrap();
-    fs::write(from.join("M.prj"), "Plan File=p01\n").unwrap();
-    fs::write(from.join("M.p01"), "Flow File=u01\n").unwrap();
-    let order = Order {
-        project: from.join("M.prj"),
-        runs_dir: from.join("runs"),
-        plans: vec![from.join("M.p01")],
-        task: Task::Compute,
-        hec_ras: Err(String::new()),
-        precompute: None,
+    let asked = |plans: usize, outside: usize| {
+        let of = |what: &str| dir.0.join(format!("{what}-{plans}-{outside}"));
+        let (from, shared) = (of("model"), of("shared"));
+        fs::create_dir(&from).unwrap();
+        fs::create_dir(&shared).unwrap();
+        let mut project = String::new();
+        let mut names = String::new();
+        for n in 1..=outside {
+            fs::write(shared.join(format!("{n}.dss")), "rain").unwrap();
+            let name = format!("shared-{plans}-{outside}\\{n}.dss");
+            names.push_str(&format!("DSS File=..\\{name}\n"));
+        }
+        for n in 1..=plans {
+            project.push_str(&format!("Plan File=p0{n}\n"));
+            fs::write(from.join(format!("M.p0{n}")), "Flow File=u01\n").unwrap();
+        }
+        fs::write(from.join("M.prj"), project).unwrap();
+        fs::write(from.join("M.u01"), names).unwrap();
+        let order = Order {
+            project: from.join("M.prj"),
+            runs_dir: from.join("runs"),
+            plans: (1..=plans).map(|n| from.join(format!("M.p0{n}"))).collect(),
+            task: Task::Compute,
+            hec_ras: Err(String::new()),
+            precompute: None,
+        };
+        let try_it = |stop_at: usize| {
+            let to = of(&format!("copy-{stop_at}"));
+            fs::create_dir(&to).unwrap();
+            let asked = std::cell::Cell::new(0);
+            let stopped = || asked.replace(asked.get() + 1) == stop_at;
+            (
+                copy_project(&order, &from, &to, &stopped, &|_| {}).map(drop),
+                asked.get(),
+            )
+        };
+        let (done, times) = try_it(usize::MAX);
+        done.unwrap();
+        for n in 0..times {
+            assert_eq!(try_it(n), (Err(STOPPED.into()), n + 1));
+        }
+        times
     };
-    let error = copy_project(&order, &from, &to, &AtomicBool::new(true), &|_| {}).unwrap_err();
-    assert_eq!(error, STOPPED);
-    assert!(contents(&to).is_empty(), "a stopped copy still wrote files");
+    let least = asked(1, 1);
+    // When its folder is listed, when it is read for names, and before and after its bytes are copied.
+    assert_eq!(asked(2, 1) - least, 4, "a plan");
+    // When it is named, when it is looked for, and before and after its bytes are copied.
+    assert_eq!(asked(1, 2) - least, 4, "a file outside");
 }
 
 #[test]
@@ -561,6 +593,7 @@ fn the_copy_can_be_stopped_and_is_never_half_of_a_changed_file() {
         .unwrap();
     let from = model.dir.0.join("model");
     let cancel = AtomicBool::new(false);
+    let stop = || cancel.load(Ordering::Relaxed);
     let try_it = |to: &str, meanwhile: &dyn Fn()| {
         let to = model.dir.0.join(to);
         fs::create_dir(&to).unwrap();
@@ -572,7 +605,7 @@ fn the_copy_can_be_stopped_and_is_never_half_of_a_changed_file() {
             hec_ras: Err(String::new()),
             precompute: None,
         };
-        copy_project(&order, &from, &to, &cancel, &|_| meanwhile()).map(drop)
+        copy_project(&order, &from, &to, &stop, &|_| meanwhile()).map(drop)
     };
     try_it("whole", &|| ()).unwrap();
     let error = try_it("changed", &|| fs::write(&big, "new").unwrap()).unwrap_err();
@@ -692,7 +725,7 @@ fn started(name: &str, dss: &str) -> (Model, Order, Extras) {
         precompute: None,
     };
     fs::create_dir_all(made_dir(&order.runs_dir)).unwrap();
-    let written = copy_project(&order, &from, &to, &AtomicBool::new(false), &|_| {}).unwrap();
+    let written = copy_project(&order, &from, &to, &|| false, &|_| {}).unwrap();
     let extras = Extras::new(&to, written);
     (model, order, extras)
 }

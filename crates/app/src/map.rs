@@ -60,6 +60,54 @@ struct Choice {
     transparency: Option<u8>,
 }
 
+/// A picture of a file's layers and what lies around them, still to be drawn. A layer that is
+/// named here is switched on and drawn at that scale. Another one can lie over it.
+pub struct Picture {
+    /// The file's layers. The one on top is first.
+    pub layers: Vec<String>,
+    /// The other layers, such as a terrain, with their group.
+    pub around: Vec<String>,
+    /// Other geometries and results that are switched on in the window and not in the picture.
+    pub left_out: Vec<String>,
+    /// The name of the file's depths and their colours, if they are among its layers.
+    pub depths: Option<(String, Vec<DepthClass>)>,
+    own: Vec<u32>,
+    session: Session,
+}
+
+impl Picture {
+    /// The PNG image. This can take seconds, so it is not for the window's thread.
+    pub fn draw(self) -> Result<Vec<u8>, String> {
+        let png = |of: &mut Session| map_png(of, None, None, Some(96.0));
+        let mut whole = self.session;
+        // A layer that is switched on can have no values, or lie below another one. Only a picture
+        // without the file tells whether anything of it is seen. The street map stays out of both:
+        // a tile that arrives between them would pass for the file.
+        let mut plain = Session::new(Project::default());
+        plain.view_size = whole.view_size;
+        *plain.map_mut() = whole.map().clone();
+        let streets = !std::mem::take(&mut plain.map_mut().tiles).is_empty();
+        let with = png(&mut plain)?;
+        hide(&mut plain, &self.own);
+        if png(&mut plain)? == with {
+            return Err(UNSEEN.into());
+        }
+        if streets {
+            png(&mut whole)
+        } else {
+            Ok(with)
+        }
+    }
+}
+
+fn hide(session: &mut Session, layers: &[u32]) {
+    for id in layers {
+        if let Some(layer) = session.map_mut().layer_mut(*id) {
+            layer.visible = false;
+        }
+    }
+}
+
 /// Where a layer moves among those beside it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Move {
@@ -770,19 +818,11 @@ impl Map {
         Some(i..tree::end(&self.rows, i))
     }
 
-    /// Gives the names of the layers in a picture of the whole model, and what draws it as a PNG
-    /// image. That can take seconds, so it is not for the window's thread. The window goes on
-    /// showing what the user looks at. There is no picture without the file on it.
-    pub fn picture(
-        &mut self,
-    ) -> Result<
-        (
-            Vec<String>,
-            impl FnOnce() -> Result<Vec<u8>, String> + Send + use<>,
-        ),
-        String,
-    > {
-        let own = self.own().unwrap_or(0..self.rows.len());
+    /// A picture of the whole model with the file on the map, for an agent. The window goes on
+    /// showing what the user looks at. There is no picture without the file on it. Other geometries
+    /// and results are left out: nothing in a picture tells whose depths it shows.
+    pub fn picture(&mut self) -> Result<Picture, String> {
+        let own = self.own().ok_or("nothing is on the map")?;
         let on: Vec<bool> = tree::showing(&self.rows).collect();
         if !own.clone().any(|i| on[i] && self.rows[i].draws()) {
             return Err(match self.rows[own].iter().any(Row::draws) {
@@ -797,48 +837,62 @@ impl Map {
                 self.zoom_full()?;
             }
         }
-        let own = self.rows[own].iter().flat_map(|r| r.ids.iter().copied());
-        let own: Vec<u32> = own.collect();
-        let mut copy = Session::new(Project::default());
-        copy.view_size = self.gis.session.view_size;
-        *copy.map_mut() = self.gis.session.map().clone();
-        zoom(&mut copy, self.model)?;
-        let map = copy.map();
+        let mut session = Session::new(Project::default());
+        session.view_size = self.gis.session.view_size;
+        *session.map_mut() = self.gis.session.map().clone();
+        zoom(&mut session, self.model)?;
+        let map = session.map();
         let drawn = |id: &u32| {
             let layer = map.layer(*id);
             layer.is_some_and(|l| map.draws_at(l, map.scale()) && l.transparency < 100.0)
         };
-        let names = self.rows.iter().filter(|r| r.ids.iter().any(drawn));
-        let names = names.map(|r| r.name.clone()).collect();
-        let draw = |of: &mut Session| map_png(of, None, None, Some(96.0));
-        Ok((names, move || {
-            let picture = draw(&mut copy)?;
-            // A layer that is switched on can have no values, or lie below another one. Only a
-            // picture without the file tells whether anything of it is seen.
-            for id in own {
-                if let Some(layer) = copy.map_mut().layer_mut(id) {
-                    layer.visible = false;
+        let (mut layers, mut around, mut left_out) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut depths, mut ids, mut hidden) = (None, Vec::new(), Vec::new());
+        let (mut group, mut item) = ("", "");
+        for (i, row) in self.rows.iter().enumerate() {
+            match row.level {
+                0 => group = &row.name,
+                1 => item = &row.name,
+                _ => {}
+            }
+            let shows = row.ids.iter().any(drawn);
+            if own.contains(&i) {
+                ids.extend(&row.ids);
+                if shows {
+                    layers.push(row.name.clone());
+                    if row.map == Some(0) {
+                        depths = Some((row.name.clone(), self.depth_classes()));
+                    }
                 }
+            } else if group == "Geometries" || group == "Results" {
+                hidden.extend(&row.ids);
+                let name = format!("{group}: {item}");
+                if shows && left_out.last() != Some(&name) {
+                    left_out.push(name);
+                }
+            } else if shows {
+                around.push(format!("{group}: {}", row.name));
             }
-            if draw(&mut copy)? == picture {
-                return Err(UNSEEN.into());
-            }
-            Ok(picture)
-        }))
+        }
+        hide(&mut session, &hidden);
+        Ok(Picture {
+            layers,
+            around,
+            left_out,
+            depths,
+            own: ids,
+            session,
+        })
     }
 
-    /// The depth layers that show, with the colours of their depths.
-    pub fn depth_classes(&self) -> Vec<(String, Vec<DepthClass>)> {
-        let stops = legend::labelled(&self.ramps[0].stops());
+    /// The colours of the depths.
+    pub fn depth_classes(&self) -> Vec<DepthClass> {
         let class = |p: &[(f64, [u8; 4])]| {
             let [r, g, b, _] = p[1].1;
             (egui::Color32::from_rgb(r, g, b), p[0].0, p[1].0)
         };
-        let classes: Vec<DepthClass> = stops.windows(2).map(class).collect();
-        let rows = self.rows.iter().zip(tree::showing(&self.rows));
-        rows.filter(|(r, on)| *on && r.map == Some(0))
-            .map(|(r, _)| (r.name.clone(), classes.clone()))
-            .collect()
+        let stops = legend::labelled(&self.ramps[0].stops());
+        stops.windows(2).map(class).collect()
     }
 
     /// Whether a layer can be drawn only once the model's coordinate system is known.

@@ -160,7 +160,7 @@ jobs:
         with:
           save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo build --locked --release -p ras-commander-desktop
-      - name: It opens a window and keeps it open
+      - name: It opens a window, keeps it open and can be read out
         shell: pwsh
         run: |
           $program = Start-Process target\release\ras-commander-desktop.exe -PassThru
@@ -176,6 +176,18 @@ jobs:
           $program.Refresh()
           if ($program.HasExited) { throw "it closed again with code $($program.ExitCode)" }
           "'$title' was there after $second s"
+          # What a screen reader asks for, and a program that presses buttons for a person.
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+          $element = [Windows.Automation.AutomationElement]
+          $name = New-Object Windows.Automation.PropertyCondition($element::NameProperty, 'Open project…')
+          $button = $null
+          foreach ($try in 1..20) {
+            $button = $element::FromHandle($program.MainWindowHandle).FindFirst('Descendants', $name)
+            if ($button) { break }
+            Start-Sleep 1
+          }
+          if (-not $button) { throw 'a screen reader finds no button "Open project…"' }
+          "a screen reader finds the $($button.Current.LocalizedControlType) '$($button.Current.Name)'"
           Stop-Process $program
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

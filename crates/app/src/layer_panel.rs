@@ -80,7 +80,7 @@ impl App {
             unit: unit.into(),
             files: self.map_files(&path),
         };
-        self.map_wanted = Arc::new(AtomicUsize::new(1));
+        self.map_wanted = Arc::new(());
         let wanted = Arc::downgrade(&self.map_wanted);
         let read = move || {
             // Nobody sees the answer of one that is given up.

@@ -1,0 +1,59 @@
+# Tries something out without a pull request. Compiling the map library on one's own computer
+# can take an hour. A trial is a test somebody wrote to break a change, or a change with one repair taken
+# back. Push a branch `trial/<anything>` and look at its run. Delete the branch afterwards. Nothing
+# here counts for "ready to merge". What is pushed is public.
+name: trial
+
+on:
+  push:
+    branches: ["trial/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trial-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  # `core:` and `window:` themselves, the system and the CARGO_ settings above choose the libraries a
+  # job finds built already, so they are the same as in checks.yml. A trial leaves none of its own.
+  core:
+    name: core
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - run: cargo test --locked --no-fail-fast -p ras-gui-core
+
+  window:
+    name: window
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      RAS_GUI_TEST_PICTURES: ${{ github.workspace }}\pictures
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - run: mkdir pictures
+      - run: cargo build --locked -p ras-gui-core --example fake_engine
+      - run: cargo test --locked --no-fail-fast -p ras-commander-desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures
+          path: pictures
+          retention-days: 7
