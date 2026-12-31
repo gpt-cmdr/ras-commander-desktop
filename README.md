@@ -155,8 +155,8 @@ can't be answered, the window says so; whether to stop it is up to you.
 - Engines before `describe` and `--progress` were added (2026-12-25) work, but show elapsed time only.
 - Cell faces and computation points are drawn once the map is close enough to tell them apart. The
   layer list says **zoom in to see** until then.
-- The street map downloads tiles from openstreetmap.org, which shows that server the area on screen.
-  **Street map** turns it off, and it stays off until you turn it on again.
+- The street map is off until you tick **Street map** under the layers. Its tiles come from
+  openstreetmap.org, which then sees the area on your screen. Your choice is kept.
 - Terrain modifications are not drawn: the terrain is shown as it was before them.
 - Event conditions and web maps are listed but not drawn. Of a plan's results, only the highest values
   are mapped.
