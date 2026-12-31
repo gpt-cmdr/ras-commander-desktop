@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "pull_request": 75,
+  "reviewed_commit": "54d8268ebb30e8cc9cbf4200d03d3524ea3a122c",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "program",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the logs of the reviewed commit on GitHub: 147 tests of core on Windows, 216 of the window and 111 of the scripts passed",
+        "its own tests of the window on GitHub in the first two rounds, which measured the height of the buttons in each state of a plan",
+        "a real Python with good, bad and no answers, one that takes 21 seconds, and one that prints a million characters",
+        "repairs taken back: in the first round each of six on its own, in the last one the way the answer is read, and tests fail each time",
+        "the state and the refusal that an agent reads when Python was too slow"
+      ],
+      "tried_to_break": [
+        "a Python that crashes, that hangs, that never stops printing, that prints a longer line which begins with the word, and that leaves a program behind for 29 seconds",
+        "two looks at the same time, 100 pictures of the window during a look, and Check again during a look",
+        "a temporary folder that cannot be written, and an answer that another program holds"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A plan page could have two buttons that stand out, or none where one should.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A Python that crashes was called missing, and one that prints much was called slow.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Agents were told that HEC-RAS can run a plan although Python had not answered.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A Python that leaves a program behind was called slow, and a part of the program went on waiting for it.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "The beginning of a longer line could be taken for the answer.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "The text and the change note promised more than the program does.",
+      "at": "changelog.d/75.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A temporary file that cannot be written or read is taken for a broken Python, a long lock leaves a small file behind, and one sentence of the change note is too broad.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "later",
+      "why": "It is rare, and a second look settles it.",
+      "issue": 79
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/75.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/checks.rs",
+    "crates/app/src/copy.rs",
+    "crates/app/src/copy_tests.rs",
+    "crates/app/src/early.rs",
+    "crates/app/src/early_tests.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/core/src/engine.rs",
+    "crates/core/src/native.rs",
+    "skills/ras-commander-desktop/SKILL.md"
+  ],
+  "not_checked": "Real HEC-RAS, a virus scanner itself, a slow disk, and every layout of a plan page while a plan is running."
+}

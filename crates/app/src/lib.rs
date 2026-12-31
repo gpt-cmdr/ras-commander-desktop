@@ -69,6 +69,14 @@ fn primary(label: &str) -> egui::Button<'static> {
         .min_size(egui::vec2(96.0, 28.0))
 }
 
+/// A button that stands out if it is the one that leads on.
+fn button(label: &str, leads: bool) -> egui::Button<'static> {
+    match leads {
+        true => primary(label),
+        false => egui::Button::new(label.to_owned()),
+    }
+}
+
 /// How long the end of the program waits for a slow drive.
 const SAVED_WITHIN: Duration = Duration::from_secs(2);
 const COPYING: &str = "Wait for the copy to finish or stop it before opening another project.";

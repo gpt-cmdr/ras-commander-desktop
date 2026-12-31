@@ -522,6 +522,9 @@ fn explorer_does_not_substitute_a_different_file() {
     for path in [
         r"\\?\Volume{1234}\ground.tif",
         r"\\?\C:\ground.tif.",
+        r"\\.\C:\ground.tif",
+        "//./C:/ground.tif",
+        r"\\?\UNC\.\C:\ground.tif",
         r"C:\ground.tif ",
         r"C:\data.\ground.tif",
     ] {
@@ -733,7 +736,8 @@ fn the_layer_menu_opens_a_folder_and_shows_properties() {
     h.run_steps(3);
     picture(&mut h, "layer-properties");
     h.get_by_label("Kind");
-    h.get_by_label("EPSG:2965 (of the project)");
+    // It is off, so its file, which can name another system, was not read.
+    h.get_by_label("Known once the layer is switched on");
     h.get_by_label(&dir.join("cover.hdf").display().to_string());
     h.get_by_label("Yes");
     // Escape closes it.
@@ -831,12 +835,20 @@ fn a_picture_holds_the_results_that_were_asked_for_and_no_others() {
 
     // Another plan's depths have the same name, and would lie in the same place.
     add_results(&mut map, "Before", [8.0; 3]);
+    // What a layer says about itself comes with the picture it is in.
+    for (name, note) in [("Ground", "no prj"), ("Before", "old"), ("Tiles", "off")] {
+        let i = map.row(name);
+        for i in i..tree::end(&map.rows, i) {
+            map.rows[i].notes.push(note.into());
+        }
+    }
     let shown: Vec<String> = showing(&map).into_iter().map(Into::into).collect();
     assert_eq!(shown.iter().filter(|n| *n == "Depth (Max)").count(), 2);
     let picture = map.picture().unwrap();
     assert_eq!(picture.layers, layers);
     let before = ("Results: Before".to_owned(), dir.join("a.p01.hdf"));
     assert_eq!(picture.left_out, [before]);
+    assert_eq!(picture.notes, ["Ground: no prj"]);
     assert!(picture.draw().unwrap() == alone, "the other results show");
     assert_eq!(showing(&map), shown, "the window changed");
 
@@ -1173,6 +1185,10 @@ fn a_file_is_drawn_with_the_coordinate_system_it_states() {
     // On the map of a model in Indiana.
     assert_eq!(left(Some(texas), &place(indiana)), there);
     assert_eq!(left(Some("nonsense"), &place(indiana)), here);
+    // A system without a place on the ground was drawn off the coast of Africa.
+    let local = r#"LOCAL_CS["Local",UNIT["metre",1]]"#;
+    assert_eq!(left(Some(local), &place(indiana)), here);
+    assert!(place("ENGINEERING").system().is_err());
     // A drawing without a place has none to give to this file.
     assert_eq!(left(Some(texas), &place("")), left(None, &place("")));
 }
@@ -1250,6 +1266,76 @@ fn without_a_projection_file_the_terrains_coordinate_system_is_used() {
     read_all(&mut map);
     assert!(showing(&map).contains(&"Ground"));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_project_with_a_local_system_has_no_position() {
+    let dir = mapped("local-system");
+    let local = r#"LOCAL_CS["Local",UNIT["metre",1]]"#;
+    std::fs::write(dir.join("a.prj"), local).unwrap();
+    let mut map = Map::default();
+    map.streets = false;
+    show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
+    assert!(!map.placed, "it lies in Africa: {:?}", map.extent());
+    let why = "The project's projection file names a coordinate system without a place on a map of \
+               the Earth.";
+    assert_eq!(map.notes[0], why);
+    // A terrain can still have a place. The map says why the project has none.
+    let vrt = "<VRTDataset><SRS>EPSG:2965</SRS></VRTDataset>";
+    std::fs::write(dir.join("ground.vrt"), vrt).unwrap();
+    show_now(&mut map, &dir, "a.p01.hdf", [1.0, 2.0, 3.0]);
+    assert!(map.placed);
+    assert_eq!(map.notes[0], why);
+    assert!(map.notes[1].contains("coordinate system of Ground"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Without a geometry to check it, any text went through, and a shapefile was drawn in Africa.
+#[test]
+fn a_typed_system_is_checked_before_anything_is_drawn_with_it() {
+    let line = || Layers {
+        layers: vec![line_layer(
+            "Lines",
+            &[[405950.0, 1799950.0], [406150.0, 1800150.0]],
+        )],
+        ..Layers::default()
+    };
+    let make = |text: &str, read: Option<Layers>| {
+        map::make(
+            Path::new("a.g01.hdf"),
+            read,
+            Mapper::default(),
+            wish(text, "ft"),
+        )
+    };
+    let local = r#"LOCAL_CS["Local",UNIT["metre",1]]"#;
+    let without = "a coordinate system without a place on a map of the Earth.";
+    for read in [None, Some(line())] {
+        for (text, says) in [
+            ("ENGINEERING", format!("ENGINEERING names {without}")),
+            (local, format!("{local} names {without}")),
+            ("EPSG:4978", format!("EPSG:4978 names {without}")),
+            (
+                "nonsense",
+                "nonsense names a coordinate system this program doesn't know.".into(),
+            ),
+            (
+                &format!("{local}{}", " ".repeat(40) + "x"),
+                "The text names a coordinate system this program doesn't know.".into(),
+            ),
+        ] {
+            assert_eq!(make(text, read.clone()).err(), Some(says));
+        }
+        // As ArcGIS writes it with a system for heights, and with a mark for the encoding.
+        let feet = r#"PROJCS["NAD_1983_StatePlane_Indiana_East_FIPS_1301_Feet",GEOGCS["GCS_North_American_1983",DATUM["D_North_American_1983",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",328083.3333333333],PARAMETER["False_Northing",820208.3333333333],PARAMETER["Central_Meridian",-85.66666666666667],PARAMETER["Scale_Factor",0.9999666666666667],PARAMETER["Latitude_Of_Origin",37.5],UNIT["Foot_US",0.3048006096012192]]"#;
+        let heights = r#"VERTCS["NAVD_1988",VDATUM["North_American_Vertical_Datum_1988"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Meter",1.0]]"#;
+        for text in [format!("{feet},{heights}"), "\u{feff}2965".into()] {
+            let mut map = Map::default();
+            let made = make(&text, read.clone()).unwrap();
+            map.show("a.g01.hdf".into(), made).unwrap();
+            assert!(map.placed);
+        }
+    }
 }
 
 #[test]
@@ -1402,6 +1488,41 @@ fn the_list_and_the_legend_are_used_in_the_window() {
     press(&mut h, "Legend");
     assert!(h.query_by_label("Class 9").is_none());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_layer_without_a_file_says_so_once() {
+    let _window = one_window();
+    let layer = |name: &str, what| mapper::Item {
+        name: name.into(),
+        on: false,
+        open: false,
+        path: PathBuf::new(),
+        what,
+    };
+    let mut mapper = Mapper::default();
+    mapper.group("Map Layers").items = vec![
+        layer("Unnamed", mapper::What::Shapes(None)),
+        layer("From the web", mapper::What::Other("Not drawn here.")),
+    ];
+    let made = map::make(Path::new(""), None, mapper, wish("EPSG:2965", "ft")).unwrap();
+    let mut app = App::new(Settings::default());
+    app.map.streets = false;
+    app.map.show("".into(), made).unwrap();
+    let mut h = harness(app);
+    let ctx = h.ctx.clone();
+    for (name, more) in [("Unnamed", None), ("From the web", Some("Not drawn here."))] {
+        let rows = &h.state().map.rows;
+        let i = rows.iter().position(|r| r.name == name).unwrap();
+        h.state_mut().open_properties(i, &ctx);
+        h.run_steps(3);
+        // Fails when it is there twice.
+        h.get_by_label("No file of its own.");
+        assert_eq!(
+            h.query_by_label("Not drawn here.").is_some(),
+            more.is_some()
+        );
+    }
 }
 
 /// Hundreds of layers, none of which is turned on, are neither read nor slow to list.

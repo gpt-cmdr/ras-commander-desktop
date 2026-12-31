@@ -1,7 +1,9 @@
 //! The plan list beside the map, the details of the selected plan, and the runs that are going.
 
+use super::checks::old_files;
+use super::make::lacks_files;
 use super::results_panel::{MADE_AGAIN, OLD_RESULTS, run_name};
-use super::{App, Input, InputKind, Job, bad, good, path_label, primary, warn};
+use super::{App, Input, InputKind, Job, bad, button, good, path_label, primary, warn};
 use eframe::egui::{self, Atom, AtomExt as _, Color32, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
 use ras_gui_core::engine::{
@@ -91,6 +93,16 @@ fn on_gpu(solver: Solver) -> bool {
 
 pub(super) fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// What leads on from a plan's page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lead {
+    Run,
+    /// Making the plan's files, for the first time or again.
+    Prepare,
+    /// Another solver, HEC-RAS or another version.
+    Another,
 }
 
 impl App {
@@ -991,6 +1003,26 @@ impl App {
         }
     }
 
+    /// The one button on a plan's page that leads on, and so stands out. It is none of them where the
+    /// person has to decide about a risk or to install something first.
+    pub(super) fn lead(&self, p: &PlanRow) -> Lead {
+        if self.hec_ras {
+            // It prepares the plan by itself.
+            return Lead::Run;
+        }
+        if lacks_files(p) {
+            return match self.early(p) {
+                Some(_) => Lead::Another,
+                None => Lead::Prepare,
+            };
+        }
+        match self.can_run(p) {
+            Can::No(..) if old_files(p).is_some() => Lead::Prepare,
+            Can::No(..) => Lead::Another,
+            _ => Lead::Run,
+        }
+    }
+
     /// Why these plans cannot be run with what is chosen, as far as that is known without a look at
     /// them.
     fn why_not(&mut self, plans: &[&PlanRow], ctx: &egui::Context) -> Option<String> {
@@ -1052,11 +1084,12 @@ impl App {
         let lacks = self.hec_ras && !p.missing_files().is_empty();
         let unfit = self.why_not(&[p], ctx);
         let not_now = self.why_not_now(&[p], ctx);
+        let leads = self.lead(p) == Lead::Run;
         ui.horizontal_wrapped(|ui| {
             let run = if lacks {
                 egui::Button::new("Run it anyway")
             } else {
-                primary("Run plan")
+                button("Run plan", leads)
             };
             let mut run = ui.add_enabled(unfit.is_none(), run);
             if let Some(why) = &unfit {

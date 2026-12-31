@@ -192,16 +192,49 @@ pub fn read(project: &Path) -> Mapper {
     out
 }
 
+#[cfg(test)]
+#[test]
+fn a_projection_file_is_read_or_says_what_is_wrong() {
+    let dir = std::env::temp_dir().join(format!("ras-gui-projection-{}", std::process::id()));
+    let folder = dir.join("folder.prj");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = dir.join("a.prj");
+    let read = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        projection(&file)
+    };
+    assert_eq!(read("\u{feff} EPSG:2965\r\n").unwrap(), "EPSG:2965");
+    assert_eq!(read("\u{feff}  ").unwrap_err(), "is empty");
+    let large = read(&" ".repeat((1 << 20) + 1)).unwrap_err();
+    assert_eq!(large, "is too large for a projection file");
+    assert_eq!(projection(&folder).unwrap_err(), "is a folder, not a file");
+    let gone = projection(&dir.join("gone.prj")).unwrap_err();
+    assert_eq!(gone, "is missing");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The text of a projection file, or what is wrong with it.
 pub fn projection(path: &Path) -> Result<String, String> {
-    match std::fs::read(path) {
-        // Some hold a name with letters of an older encoding.
-        Ok(bytes) => match String::from_utf8_lossy(&bytes).trim() {
-            "" => Err("is empty".into()),
-            text => Ok(text.to_owned()),
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("is missing".into()),
-        Err(e) => Err(format!("cannot be read: {e}")),
+    let problem = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound => "is missing".to_owned(),
+        _ => format!("cannot be read: {e}"),
+    };
+    let about = std::fs::metadata(path).map_err(problem)?;
+    if about.is_dir() {
+        return Err("is a folder, not a file".into());
+    }
+    if about.len() > 1 << 20 {
+        return Err("is too large for a projection file".into());
+    }
+    let bytes = std::fs::read(path).map_err(problem)?;
+    // Some hold a name with letters of an older encoding, and some begin with a mark for the
+    // encoding.
+    match String::from_utf8_lossy(&bytes)
+        .trim_start_matches('\u{feff}')
+        .trim()
+    {
+        "" => Err("is empty".into()),
+        text => Ok(text.to_owned()),
     }
 }
 

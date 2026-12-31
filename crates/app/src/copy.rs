@@ -1,6 +1,7 @@
 //! The choices and report belong to the project as it was when the button was pressed.
 use super::*;
 use ras_gui_core::copy::{Answer, Finished, Inventory, Request, Work};
+use ras_gui_core::native::Tools;
 
 pub(super) struct Dialog {
     project: PathBuf,
@@ -132,7 +133,7 @@ impl App {
             && d.done.is_none()
             && let Some(tools) = self.tools(ctx)
         {
-            d.begin(tools.python.clone(), false);
+            d.begin(tools, false);
         }
         if d.work.is_some() || d.choosing.is_some() || d.inventory.is_none() && d.error.is_none() {
             ctx.request_repaint_after(Duration::from_millis(80));
@@ -258,6 +259,7 @@ impl App {
                 ui.horizontal(|ui| {
                     if d.error.is_some() {
                         if ui.button("Check again").clicked() {
+                            self.make.look_again_if_missing();
                             d.inventory = None;
                             d.error = None;
                             d.failed_folder = None;
@@ -277,8 +279,9 @@ impl App {
                                 primary(action),
                             )
                             .clicked()
+                            && let Some(tools) = self.tools(ctx)
                         {
-                            d.begin(self.tools(ctx).and_then(|t| t.python.clone()), true);
+                            d.begin(tools, true);
                         }
                     }
                     close = ui.button("Cancel").clicked();
@@ -293,9 +296,11 @@ impl App {
 }
 
 impl Dialog {
-    fn begin(&mut self, python: Option<PathBuf>, copying: bool) {
-        let Some(python) = python else {
-            self.error = Some("Choose a Python with RAS Commander in Engine files.".into());
+    fn begin(&mut self, tools: &Tools, copying: bool) {
+        let Some(python) = tools.python.clone() else {
+            let why = tools.python_unusable();
+            let why = why.unwrap_or("Choose a Python with RAS Commander in Engine files".into());
+            self.error = Some(format!("{why}."));
             return;
         };
         self.changed = false;
