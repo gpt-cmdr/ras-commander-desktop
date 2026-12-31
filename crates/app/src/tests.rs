@@ -1152,7 +1152,8 @@ fn closing_while_plans_run_asks_and_then_stops_them() {
 #[test]
 fn the_question_before_closing_goes_when_the_work_has_ended() {
     let _window = one_window();
-    let mut h = harness(App::new(Settings::default()));
+    let (app, dir) = with_hec_ras("ended-meanwhile");
+    let mut h = harness(app);
     let (project, answer) = channel();
     h.state_mut().make.refresh = Some(Job::Working(answer));
     assert!(!closes(&mut h) && h.state().confirm_close);
@@ -1162,6 +1163,8 @@ fn the_question_before_closing_goes_when_the_work_has_ended() {
     h.run_steps(3);
     assert!(h.query_by_label("Keep running").is_none());
     assert!(!h.state().closing);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

@@ -257,6 +257,7 @@ fn a_look_ends_when_the_user_goes_past_the_plan_or_unticks_it() {
     let runs = || std::fs::File::options().write(true).open(&hang).is_err();
     let mut h = window(&prj, engine.clone());
     h.state_mut().solver = Solver::Faer;
+    h.state_mut().ticked.clear();
     let ctx = h.ctx.clone();
     for ticked in [false, true] {
         h.state_mut().forget_answers();
