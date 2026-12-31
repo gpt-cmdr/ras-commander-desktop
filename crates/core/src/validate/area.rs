@@ -482,7 +482,7 @@ impl<'a> Job<'a> {
             let tally = Tally::new(mesh.faces, times.ms.len());
             Ok((speed, tally))
         });
-        // As many times as the largest chunks hold, so that none is unpacked twice.
+        // As many times as the largest chunks hold, if there is room: a cut chunk is unpacked twice.
         let chunk = [0, 1].map(|f| {
             let speed = speed.as_ref().map_or(1, |(speed, _)| speed[f].high());
             level[f].high().max(speed)
