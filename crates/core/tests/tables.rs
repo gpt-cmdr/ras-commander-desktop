@@ -482,8 +482,8 @@ fn every_place_has_its_shape() {
     assert_eq!(shape(Cell("West", 2)).len(), 5);
     assert_eq!(f.beside("West", 1).unwrap(), [0, 2]);
     assert_eq!(f.beside("West", 5).unwrap(), [2]);
-    // A cell that doesn't have the face, none at all, and one that isn't there.
-    for face in [5, 4, 6] {
+    // A cell that doesn't have the face, none at all, one that isn't there, and the same one twice.
+    for face in [5, 4, 6, 1] {
         let e = file("places-damaged").beside("West", face).unwrap_err();
         assert!(e.to_string().contains("contradicts itself"), "{e}");
     }

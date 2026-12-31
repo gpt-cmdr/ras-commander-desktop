@@ -254,7 +254,7 @@ fn clicked(catalog: &Catalog, near: &Near, map: &Outlines) -> Result<Vec<Chosen>
 
 impl App {
     /// The files that can hold tables for the selected plan: the one it would run from first.
-    fn table_files(&self) -> Vec<PathBuf> {
+    pub(super) fn table_files(&self) -> Vec<PathBuf> {
         let Some(plan) = self.plan() else {
             return Vec::new();
         };

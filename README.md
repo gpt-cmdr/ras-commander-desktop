@@ -76,7 +76,8 @@ HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you
   places by number or name: `west 12` lists the cell and the face 12 of the 2D area West to choose from.
   Cells and faces are numbered as in the file, from 0. With the keyboard, Tab goes to the table and the
   left and right arrows show its other columns. **Zoom to it** puts the place in the middle of the map,
-  and **Copy** takes all digits.
+  and **Copy** takes all digits. When preparing or HEC-RAS gives the plan other files, the panel is
+  empty again.
 - **Legend**: in a corner of the map, for the coloured layer on top. Every plan and run is drawn with
   the same colours, so that you can compare two of them. **Range…** changes the values.
 
