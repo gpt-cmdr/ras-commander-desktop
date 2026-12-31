@@ -163,3 +163,99 @@ with h5py.File("precision.hdf", "w") as f:
         a = cell(g, name)
         del a["Cells Volume Elevation Values"]
         dataset(a, "Cells Volume Elevation Values", ["Elevation", "Volume"], [[1, value]], dtype)
+
+
+# Known places. "West" is a square (cell 0) and a pentagon (cell 2) that meet at a curved face (1); its cell 1
+# has too few faces to be drawn. "East" has three squares with the same numbers. Cross section 900 crosses
+# cell 0 of West, the storage area Basin covers cell 2 of East, and Lake and Pond lie below.
+WEST = ([(0, 100), (100, 100), (200, 100), (200, 200), (100, 200), (0, 200), (250, 150)],
+        [(0, 1), (1, 4), (4, 5), (5, 0), (1, 2), (2, 6), (6, 3), (3, 4)],
+        {1: [(120, 130), (120, 170)]},
+        [[0, 1, 2, 3], [2, 3], [4, 5, 6, 7, 1], [0], [7]], 3)
+EAST = ([(x, y) for y in (100, 150) for x in (300, 350, 400, 450)],
+        [(0, 1), (1, 2), (2, 3), (4, 5), (5, 6), (6, 7), (0, 4), (1, 5), (2, 6), (3, 7)], {},
+        [[0, 7, 3, 6], [1, 8, 4, 7], [2, 9, 5, 8], [6]], 3)
+
+
+def lines(group, kind, shapes, to_file):
+    starts = np.cumsum([0] + [len(s) for s in shapes])
+    dataset(group, kind + " Info", ["Point Starting Index", "Point Count", "Part Starting Index", "Part Count"],
+            [[starts[i], len(s), i, 1] for i, s in enumerate(shapes)], "i4")
+    dataset(group, kind + " Parts", ["Point Starting Index", "Point Count"], [[0, len(s)] for s in shapes], "i4")
+    dataset(group, kind + " Points", ["X", "Y"], [to_file(p) for s in shapes for p in s], "f8")
+
+
+def mesh(g, name, first, to_file, points, faces, between, cells, real):
+    index = ["Starting Index", "Count"]
+    a = g.create_group("2D Flow Areas/" + name)
+    dataset(a, "FacePoints Coordinate", ["X", "Y"], [to_file(p) for p in points], "f8")
+    dataset(a, "Faces FacePoint Indexes", ["Face Point A", "Face Point B"], faces, "i4")
+    curved = [between.get(i, []) for i in range(len(faces))]
+    ends = np.cumsum([0] + [len(c) for c in curved])
+    dataset(a, "Faces Perimeter Info", index, [[ends[i], len(c)] for i, c in enumerate(curved)], "i4")
+    dataset(a, "Faces Perimeter Values", ["X", "Y"], [to_file(p) for c in curved for p in c] or np.empty((0, 2)), "f8")
+    ends = np.cumsum([0] + [len(c) for c in cells])
+    dataset(a, "Cells Face and Orientation Info", index, [[ends[i], len(c)] for i, c in enumerate(cells)], "i4")
+    dataset(a, "Cells Face and Orientation Values", ["Face Index", "Orientation"], [[f, 1] for c in cells for f in c], "i4")
+    # The volume of the second row is the area's first number plus the cell's or face's.
+    n, m = len(cells), len(faces)
+    dataset(a, "Cells Volume Elevation Info", index, [[2*i, 2] for i in range(real)] + [[0, 0]]*(n - real), "i4")
+    dataset(a, "Cells Volume Elevation Values", ["Elevation", "Volume"],
+            [row for i in range(real) for row in ([1, 0], [2, first + i])])
+    dataset(a, "Cells Minimum Elevation", ["Minimum Elevation"], [1]*n)
+    dataset(a, "Cells Surface Area", ["Surface Area"], [10000]*n)
+    dataset(a, "Faces Area Elevation Info", index, [[2*i, 2] for i in range(m)], "i4")
+    dataset(a, "Faces Area Elevation Values", ["Z", "Area", "Wetted Perimeter", "Manning's n"],
+            [row for i in range(m) for row in ([1, 0, 0, 0.05], [2, first + i, 100, 0.035])])
+    a.attrs["Composite LC"] = np.uint8(1)
+
+
+def places(name, to_file, metric=False, projection=None, west=WEST):
+    with h5py.File(name, "w") as f:
+        f.attrs["File Version"] = np.bytes_("HEC-RAS 6.6")
+        f.attrs["Units System"] = np.bytes_("SI" if metric else "US Customary")
+        if projection:
+            f.attrs["Projection"] = np.bytes_(projection)
+        g = f.create_group("Geometry")
+        g.attrs["Property Tables Last Computed"] = np.bytes_("01Jan2026 10:00:00")
+        mesh(g, "West", 100, to_file, *west)
+        mesh(g, "East", 200, to_file, *EAST)
+        areas = g["2D Flow Areas"]
+        areas["Attributes"] = np.array([(b"West", 3), (b"East", 3)], [("Name", "S8"), ("Cell Count", "i4")])
+        lines(areas, "Polygon", [[(0, 100), (200, 100), (250, 150), (200, 200), (0, 200)],
+                                 [(300, 100), (450, 100), (450, 150), (300, 150)]], to_file)
+        xs = g.create_group("Cross Sections")
+        xs["Attributes"] = np.array([(b"White", b"Upper", b"1000"), (b"White", b"Upper", b"900")],
+                                    [("River", "S8"), ("Reach", "S8"), ("RS", "S8")])
+        lines(xs, "Polyline", [[(-50, 250), (250, 250)], [(50, 60), (50, 240)]], to_file)
+        t = g.create_group("GeomPreprocess/Property Tables")
+        dataset(t, "XSEC Info", ["Starting Index", "Count"], [[0, 2], [2, 2]], "i4", "Column=")
+        dataset(t, "XSEC Value", [["Elevation", ""], ["Area Chan", ""], ["Conv Chan", ""]],
+                [[1, 0, 0], [2, 301, 3300000.5], [1, 0, 0], [2, 302, 1.2345678]], key="Variables")
+        sa = g.create_group("Storage Areas")
+        sa["Attributes"] = np.array([(b"Lake", b"Elev Vol RC", 0, 0), (b"Pond", b"Simple Area", 5, 2),
+                                     (b"Basin", b"Elev Vol RC", 0, 0)],
+            [("Name", "S8"), ("Mode", "S16"), ("Avg Area", "f4"), ("Min Elev", "f4")])
+        lines(sa, "Polygon", [[(0, -100), (100, -100), (100, 0), (0, 0)], [(150, -100), (250, -100), (250, 0), (150, 0)],
+                              [(400, 100), (450, 100), (450, 150), (400, 150)]], to_file)
+        dataset(sa, "Volume Elevation Info", ["Starting Index", "Count"], [[0, 2], [0, 0], [2, 2]], "i4")
+        dataset(sa, "Volume Elevation Values", ["Volume", "Elevation"], [[0, 1], [401, 2], [0, 1], [403, 2]])
+
+
+def turned(degrees, x0, y0, size=1.0):
+    c, s = np.cos(np.radians(degrees)) * size, np.sin(np.radians(degrees)) * size
+    return lambda p: (x0 + c*p[0] - s*p[1], y0 + s*p[0] + c*p[1])
+
+
+places("places.hdf", turned(30, 406000, 1800000), projection="EPSG:2965")
+places("places-metric.hdf", turned(-50, 635000, 4450000), metric=True)
+places("places-degrees.hdf", turned(0, -85.4, 40.2, 1e-5))
+moved = (WEST[0][:6] + [(250, 160)], *WEST[1:])
+places("places-moved.hdf", turned(30, 406000, 1800000), projection="EPSG:2965", west=moved)
+places("places-no-tables.hdf", turned(30, 406000, 1800000), projection="EPSG:2965")
+with h5py.File("places-no-tables.hdf", "r+") as f:
+    g = f["Geometry"]
+    del g["GeomPreprocess"], g["Storage Areas/Volume Elevation Info"], g.attrs["Property Tables Last Computed"]
+    for name in ("West", "East"):
+        for table in ("Cells Volume", "Faces Area"):
+            del g[f"2D Flow Areas/{name}/{table} Elevation Info"], g[f"2D Flow Areas/{name}/{table} Elevation Values"]

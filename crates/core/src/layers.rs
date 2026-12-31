@@ -135,6 +135,8 @@ pub struct Layers {
     pub notes: Vec<String>,
     /// The terrain, land cover and other layers the geometry was made with, as the file names them.
     pub sources: Vec<String>,
+    /// The name of each 2D area and how many of the drawn cells are its own, in their order.
+    pub areas: Vec<(String, usize)>,
 }
 
 impl Layers {
@@ -258,7 +260,7 @@ fn cell_max_velocity(s: &ReadOnlyHdfSession, area: &str, mesh: &Topology) -> Opt
 }
 
 /// The ring's points, with the first one again at the end.
-fn close(ring: &[[f64; 2]]) -> impl Iterator<Item = [f64; 2]> {
+pub(crate) fn close(ring: &[[f64; 2]]) -> impl Iterator<Item = [f64; 2]> {
     let first = ring.first().filter(|p| ring.last() != Some(p));
     ring.iter().chain(first).copied()
 }
@@ -563,6 +565,7 @@ pub fn read_while(path: &Path, wanted: &dyn Fn() -> bool) -> Result<Layers, Stri
     }
     go_on()?;
     out.results = cells.results;
+    out.areas = cells.areas.clone();
     out.layers.push(cells.layer());
     go_on()?;
     match families(&s, &mut out, &go_on) {

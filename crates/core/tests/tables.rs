@@ -1,4 +1,5 @@
-use ras_gui_core::tables::{Catalog, Kind, Number, Place::*, open};
+use ras_gui_core::layers::Column;
+use ras_gui_core::tables::{Catalog, Kind, Number, Place, Place::*, open};
 use std::path::Path;
 
 fn file(name: &str) -> Catalog {
@@ -325,5 +326,141 @@ fn inconsistent_columns_and_singles() {
         ),
     ] {
         assert!(f.read(Cell(area, 0)).unwrap_err().contains(why), "{area}");
+    }
+}
+
+/// The volume or area in the last row, which the made-up file has only at this place.
+fn last(f: &Catalog, place: Place<&str>) -> Number {
+    let c = f.read(place).unwrap().curve.unwrap();
+    let column = usize::from(c.elevation == 0);
+    c.values[c.values.len() - c.columns.len() + column]
+}
+
+fn sorted(points: impl IntoIterator<Item = [f64; 2]>) -> Vec<[u64; 2]> {
+    let mut all: Vec<_> = points.into_iter().map(|p| p.map(f64::to_bits)).collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// What is drawn has the numbers its tables have: the same corners stand at both.
+#[test]
+fn a_drawn_cell_is_the_cell_with_that_number() {
+    for name in ["places", "places-metric", "places-degrees"] {
+        let f = file(name);
+        let drawn = ras_gui_core::layers::read(&f.path).unwrap();
+        assert_eq!(
+            drawn.areas,
+            [("East".to_owned(), 3), ("West".to_owned(), 2)]
+        );
+        let mesh = drawn
+            .layers
+            .iter()
+            .find(|l| l.name == "Cell Faces")
+            .unwrap();
+        let areas = drawn
+            .areas
+            .iter()
+            .flat_map(|(a, n)| std::iter::repeat_n(a, *n));
+        let Column::Row(ids) = &mesh.columns[0].1 else {
+            panic!("no numbers")
+        };
+        // Cell 1 of West can't be drawn, so its second drawn cell is number 2.
+        assert_eq!(ids, &[0, 1, 2, 0, 2]);
+        for ((area, id), mut ring) in areas.zip(ids).zip(mesh.shapes.iter()) {
+            let id = *id as usize;
+            let faces = f.faces(&[(area, id)]).unwrap().remove(0);
+            assert_eq!(
+                sorted(ring.next().unwrap().iter().copied()),
+                sorted(faces.into_iter().flat_map(|(_, line)| line)),
+                "{name} {area} {id}"
+            );
+            let first = if area == "West" { 100 } else { 200 };
+            assert_eq!(last(&f, Cell(area, id)), Number::Float((first + id) as f32));
+        }
+    }
+}
+
+#[test]
+fn every_place_has_its_shape() {
+    let f = file("places-degrees");
+    let at = |x: f64, y: f64| [-85.4 + x * 1e-5, 40.2 + y * 1e-5];
+    let near = |a: &[[f64; 2]], b: &[[f64; 2]]| {
+        a.len() == b.len()
+            && a.iter()
+                .flatten()
+                .zip(b.iter().flatten())
+                .all(|(a, b)| (a - b).abs() < 1e-9)
+    };
+    let shape = |place| f.shape(place).unwrap();
+    // The face between two cells, with the points between its ends.
+    let bent = [
+        at(100., 100.),
+        at(120., 130.),
+        at(120., 170.),
+        at(100., 200.),
+    ];
+    let face = shape(Face("West", 1));
+    assert!(face.len() == 1 && near(&face[0], &bent), "{face:?}");
+    let faces = f.faces(&[("West", 0), ("West", 2)]).unwrap();
+    let numbers = |i: usize| faces[i].iter().map(|f| f.0).collect::<Vec<_>>();
+    assert_eq!(
+        (numbers(0), numbers(1)),
+        (vec![0, 1, 2, 3], vec![4, 5, 6, 7, 1])
+    );
+    assert_eq!(shape(Cell("West", 2)).len(), 5);
+    // A ghost cell is the outer side of a face.
+    assert!(near(
+        &shape(Cell("West", 3))[0],
+        &[at(0., 100.), at(100., 100.)]
+    ));
+    assert!(near(
+        &shape(Section("White", "Upper", "900"))[0],
+        &[at(50., 60.), at(50., 240.)]
+    ));
+    let pond = shape(Storage("Pond"));
+    let round = [
+        (150., -100.),
+        (250., -100.),
+        (250., 0.),
+        (150., 0.),
+        (150., -100.),
+    ];
+    assert!(near(&pond[0], &round.map(|(x, y)| at(x, y))), "{pond:?}");
+    for (place, why) in [
+        (Cell("West", 9), "outside"),
+        (Face("West", 8), "outside"),
+        (Face("North", 0), "not in this file"),
+        (Storage("Sea"), "not in this file"),
+    ] {
+        let e = f.shape(place).unwrap_err();
+        assert!(e.contains(why), "{e}");
+    }
+    // This file has the tables of a cell without its faces, and the next one a mesh without tables.
+    assert!(file("tables").shape(Cell("Pool", 0)).is_err());
+    assert_eq!(
+        file("places-no-tables")
+            .shape(Cell("West", 2))
+            .unwrap()
+            .len(),
+        5
+    );
+}
+
+#[test]
+fn a_rounded_number_says_so() {
+    for (number, text) in [
+        (Number::Float(0.035), "0.035"),
+        (Number::Float(937.12), "937.12"),
+        (Number::Float(3300000.5), "3300000.5"),
+        (Number::Double(937.123456789), "≈ 937.123"),
+        (Number::Double(-1234567.25), "≈ -1234567"),
+        (Number::Double(0.000123456789), "≈ 0.000123457"),
+        (Number::Double(1e40), "≈ 1.00000e40"),
+        (Number::Double(1.23e-17), "≈ 1.23000e-17"),
+        (Number::Float(f32::NAN), "missing"),
+        (Number::Signed(9007199254740993), "9007199254740993"),
+    ] {
+        assert_eq!(number.short(), text);
     }
 }
