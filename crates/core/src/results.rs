@@ -76,7 +76,7 @@ pub(crate) fn areas(s: &ReadOnlyHdfSession) -> Result<Vec<String>, String> {
 
 /// Cells of an area that HEC-RAS computes: the ones after them in the tables are ghost cells,
 /// which list a single face.
-fn real_cells(s: &ReadOnlyHdfSession, area: &str) -> Result<usize, String> {
+pub(crate) fn real_cells(s: &ReadOnlyHdfSession, area: &str) -> Result<usize, String> {
     let info = s
         .read_numeric_bounded(
             &format!("{AREAS}/{area}/Cells Face and Orientation Info"),
@@ -311,7 +311,7 @@ fn other_mesh(
     }))
 }
 
-fn length_unit(s: &ReadOnlyHdfSession) -> Result<&'static str, String> {
+pub(crate) fn length_unit(s: &ReadOnlyHdfSession) -> Result<&'static str, String> {
     let stated = s.unit_system_evidence("/").map_err(|e| e.to_string())?;
     match stated.value.value().map_or("", |s| s.trim()) {
         "US Customary" => Ok("ft"),
