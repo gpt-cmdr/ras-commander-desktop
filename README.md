@@ -19,6 +19,10 @@ Keep the files together. Work in a copy of your project.
 The zip includes the Rust engine, oneMKL and fast-precompute. It leaves out the CUDA plugin,
 HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you need them.
 
+If Windows says that `VCRUNTIME140.dll` was not found, install Microsoft's free
+[Visual C++ runtime](https://aka.ms/vc14/vc_redist.x64.exe). HEC-RAS 6.6 and 7.0.2 need it too, so
+most PCs with HEC-RAS have it.
+
 ## What it does
 
 - **Plans**: the project's plans in a list beside the map, grouped by geometry. Tick the ones to run
@@ -162,8 +166,8 @@ can't be answered, the window says so; whether to stop it is up to you.
 - Engines before `describe` and `--progress` were added (2026-12-25) work, but show elapsed time only.
 - Cell faces and computation points are drawn once the map is close enough to tell them apart. The
   layer list says **zoom in to see** until then.
-- The street map is off until you tick **Street map** under the layers. Its tiles come from
-  openstreetmap.org, which then sees the area on your screen. Your choice is kept.
+- The street map is off at every start. Tick **Street map** to turn it on for this window. Its tiles
+  come from openstreetmap.org, which then sees the area on your screen.
 - Terrain modifications are not drawn: the terrain is shown as it was before them.
 - Event conditions and web maps are listed but not drawn. Of a plan's results, only the highest values
   are mapped.

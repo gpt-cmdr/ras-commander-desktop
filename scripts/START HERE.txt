@@ -14,7 +14,11 @@ START
 
 WHAT ELSE IT NEEDS
 
-- Nothing, to look at a project and its results, and to run a plan that
+- Microsoft's Visual C++ runtime. HEC-RAS 6.6 and 7.0.2 need it too, so
+  most PCs with HEC-RAS have it. If Windows says that VCRUNTIME140.dll was
+  not found, install it from Microsoft, free of charge:
+  https://aka.ms/vc14/vc_redist.x64.exe
+- Nothing more, to look at a project and its results, and to run a plan that
   HEC-RAS 6.6 or 7.0.2 has computed.
 - HEC-RAS 6.6 or 7.0.2, and Python with RAS Commander
   (pip install "ras-commander[compute]"), to run plans in HEC-RAS and to
