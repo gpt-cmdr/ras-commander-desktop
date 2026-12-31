@@ -552,14 +552,14 @@ impl App {
         ui.horizontal_wrapped(|ui| match (able, hec_ras) {
             (Some(solver), _) => {
                 ui.label(format!("{} can run it.", solver.flag()));
-                if ui.button(format!("Use {}", solver.flag())).clicked() {
+                if ui.add(primary(&format!("Use {}", solver.flag()))).clicked() {
                     self.solver = solver;
                     self.hec_ras = false;
                 }
             }
             (None, Some(None)) if !self.hec_ras => {
                 ui.label("HEC-RAS can run it.");
-                self.hec_ras = ui.button("Use HEC-RAS").clicked();
+                self.hec_ras = ui.add(primary("Use HEC-RAS")).clicked();
             }
             (None, Some(Some(why))) => {
                 ui.label(format!("Only HEC-RAS can run it. {why}."));
@@ -600,10 +600,13 @@ pub(super) fn refusal_list(ui: &mut Ui, a: &Assessment) {
 pub(super) fn left_out(ui: &mut Ui, how: &str, omitted: &[Omission]) {
     for o in omitted {
         let text = format!("{how}: {}", o.what);
-        if o.usual {
-            ui.small(text);
+        let label = if o.usual {
+            ui.small(text)
         } else {
-            ui.colored_label(warn(ui), text);
+            ui.colored_label(warn(ui), text)
+        };
+        if !o.detail.is_empty() {
+            label.on_hover_text(&o.detail);
         }
     }
 }

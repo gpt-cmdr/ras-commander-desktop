@@ -2,6 +2,7 @@ use super::*;
 use crate::tests::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
+use ras_gui_core::native::Tools;
 
 fn dialog(mode: &str) -> (Harness<'static, App>, PathBuf) {
     let (mut app, dir) = with_hec_ras(&format!("copy-{mode}"));
@@ -89,6 +90,37 @@ fn an_older_library_explains_what_to_update() {
     h.get_by_label("Making a copy needs a newer RAS Commander than the one found (1.2.3).");
     assert!(h.query_by_label("Copy").is_none());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_python_that_was_too_slow_is_looked_for_again() {
+    let _window = one_window();
+    let mut app = App::new(Settings::default());
+    app.engine = None;
+    let (prj, _) = small_project("copy-slow-python");
+    open(&mut app, &prj);
+    app.make.tools = Some(Job::Ready(Tools {
+        python_too_slow: true,
+        ..Tools::default()
+    }));
+    let mut h = harness(app);
+    h.run_steps(3);
+    press(&mut h, "Make a copy…");
+    wait(&mut h, "message", |a| {
+        a.copy.as_ref().is_some_and(|d| d.error.is_some())
+    });
+    h.run_steps(3);
+    h.get_by_label_contains("did not answer in time");
+    assert!(h.query_by_label_contains("Choose a Python").is_none());
+    picture(&mut h, "copy-slow-python");
+    press(&mut h, "Check again");
+    let kept = |a: &App| {
+        let tools = a.make.tools.as_ref().and_then(Job::ready);
+        tools.is_some_and(|t| t.python_too_slow && t.releases.is_empty())
+    };
+    assert!(!kept(h.state()), "the old answer was used again");
+    drop(h);
+    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }
 
 #[test]

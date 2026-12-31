@@ -712,8 +712,13 @@ fn a_refusal_is_said_in_words_with_what_to_do_about_it() {
     h.get_by_label("This solver cannot run this plan:");
     h.get_by_label("HEC-RAS can run it.");
     picture(&mut h, "a refusal in words");
+    // The button that leads on is the one that stands out.
+    let tall = |h: &Harness<'static, App>, name: &str| h.get_by_label(name).rect().height() >= 28.0;
+    assert!(tall(&h, "Use HEC-RAS") && !tall(&h, "Run plan"));
     press(&mut h, "Use HEC-RAS");
     assert!(h.state().hec_ras);
+    h.run_steps(3);
+    assert!(tall(&h, "Run plan"));
     h.state_mut().hec_ras = false;
 
     choose(&mut h, 2);

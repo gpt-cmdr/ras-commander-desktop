@@ -57,6 +57,8 @@ pub struct Tools {
     pub releases: Vec<Release>,
     /// The Python that has RAS Commander.
     pub python: Option<PathBuf>,
+    /// Whether none was found and one of them did not answer in time, as on a busy computer.
+    pub python_too_slow: bool,
     /// Why the chosen Python is not the one used, in one sentence.
     pub chosen_python_problem: Option<String>,
     /// The Rust pre-compute program beside this one.
@@ -98,13 +100,26 @@ impl Tools {
         let candidates: Vec<_> = python_candidates().into_iter().map(check).collect();
         let chosen = chosen.map(|(p, answer)| (p, answer()));
         let candidates = candidates.into_iter().map(|(p, answer)| (p, answer()));
-        let (python, chosen_python_problem) = resolve_from(chosen, candidates);
         Self {
             releases,
+            precompute,
+            ..Self::with_python(chosen, candidates)
+        }
+    }
+
+    /// What the answers say about Python.
+    fn with_python(
+        chosen: Option<(PathBuf, PythonCheck)>,
+        candidates: impl Iterator<Item = (PathBuf, PythonCheck)>,
+    ) -> Self {
+        let mut slow = matches!(chosen, Some((_, PythonCheck::TooSlow)));
+        let candidates = candidates.inspect(|(_, a)| slow |= *a == PythonCheck::TooSlow);
+        let (python, chosen_python_problem) = resolve_from(chosen, candidates);
+        Self {
+            python_too_slow: slow && python.is_none(),
             python,
             chosen_python_problem,
-            precompute,
-            broken: None,
+            ..Self::default()
         }
     }
 
@@ -117,6 +132,9 @@ impl Tools {
         Ok(HecRas {
             release: release.ok_or("HEC-RAS is not installed on this computer")?,
             python: self.python.clone().ok_or_else(|| {
+                if self.python_too_slow {
+                    return format!("HEC-RAS is here, but {TOO_SLOW}");
+                }
                 format!(
                     "HEC-RAS is here, but the Python with RAS Commander that runs it is not. Install \
                      Python and run {INSTALL}. If it is in a place of its own, \
@@ -196,7 +214,12 @@ enum PythonCheck {
     NotPython,
     NotThere,
     NoAnswer,
+    TooSlow,
 }
+
+/// Said where a Python is needed and one of them did not answer in time.
+pub const TOO_SLOW: &str = "Python, which is needed for this, did not answer in time. The computer \
+                            may be busy with other work. Look again in a moment";
 
 /// RAS Commander needs psutil to run HEC-RAS, and newer versions bring it only with this part.
 const INSTALL: &str = "pip install \"ras-commander[compute]\"";
@@ -251,10 +274,13 @@ fn wait_and_judge(child: &mut Child, limit: Duration) -> PythonCheck {
             Ok(None) if start.elapsed() < limit => {
                 std::thread::sleep(Duration::from_millis(20));
             }
-            Ok(None) | Err(_) => {
+            unknown => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return PythonCheck::NoAnswer;
+                return match unknown {
+                    Ok(_) => PythonCheck::TooSlow,
+                    Err(_) => PythonCheck::NoAnswer,
+                };
             }
         }
     }
@@ -295,6 +321,7 @@ fn resolve_from(
                 PythonCheck::NotPython => "is not a Python program",
                 PythonCheck::NotThere => "is not there",
                 PythonCheck::NoAnswer => "did not answer",
+                PythonCheck::TooSlow => "did not answer in time",
                 _ => "has no RAS Commander, or not its part for running HEC-RAS",
             };
             let problem = match &found {
@@ -1053,6 +1080,34 @@ mod tests {
     }
 
     #[test]
+    fn a_python_that_was_too_slow_is_not_called_missing() {
+        use PythonCheck::{Has, NoRas, TooSlow};
+        let answers = |chosen: Option<PythonCheck>, others: &[PythonCheck]| {
+            let named = |a| (PathBuf::from(format!("{a:?}")), a);
+            let mut tools = Tools::with_python(chosen.map(named), others.iter().map(|a| named(*a)));
+            tools.releases = vec![Release {
+                name: "6.6".into(),
+                exe: PathBuf::new(),
+            }];
+            tools
+        };
+        for tools in [
+            answers(None, &[NoRas, TooSlow]),
+            answers(Some(TooSlow), &[]),
+        ] {
+            let why = tools.hec_ras("6.6").unwrap_err();
+            assert!(why.contains("did not answer in time"), "{why}");
+            assert!(!why.contains("pip install"), "{why}");
+        }
+        let why = answers(None, &[NoRas]).hec_ras("6.6").unwrap_err();
+        assert!(why.contains("pip install"), "{why}");
+        let found = answers(None, &[TooSlow, Has]);
+        assert!(!found.python_too_slow && found.hec_ras("6.6").is_ok());
+        let chosen = answers(Some(TooSlow), &[Has]).chosen_python_problem;
+        assert!(chosen.unwrap().contains("did not answer in time"));
+    }
+
+    #[test]
     fn a_chosen_python_is_tried_first_and_a_bad_one_falls_back() {
         use PythonCheck::{Has, NoAnswer, NoRas, NotPython, NotThere};
         let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-choice").unwrap();
@@ -1158,7 +1213,7 @@ mod tests {
         let start = Instant::now();
         assert_eq!(
             wait_and_judge(&mut child, Duration::from_millis(300)),
-            PythonCheck::NoAnswer
+            PythonCheck::TooSlow
         );
         assert!(
             start.elapsed() < Duration::from_secs(10),

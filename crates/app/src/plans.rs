@@ -1052,9 +1052,13 @@ impl App {
         let lacks = self.hec_ras && !p.missing_files().is_empty();
         let unfit = self.why_not(&[p], ctx);
         let not_now = self.why_not_now(&[p], ctx);
+        // Then another button leads on.
+        let refused = matches!(self.can_run(p), Can::No(..));
         ui.horizontal_wrapped(|ui| {
             let run = if lacks {
                 egui::Button::new("Run it anyway")
+            } else if refused {
+                egui::Button::new("Run plan")
             } else {
                 primary("Run plan")
             };
