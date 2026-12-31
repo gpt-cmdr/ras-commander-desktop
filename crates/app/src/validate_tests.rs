@@ -18,6 +18,9 @@ fn validate_starts_with_only_the_results_that_exist() {
     app.engine = None;
     app.hold_maps = true;
     open(&mut app, &prj);
+    for run in &mut app.runs {
+        run.started_unix = date / 1000;
+    }
     let mut running = app.runs[0].clone();
     running.status = Status::Running;
     app.runs.push(running);
@@ -27,6 +30,16 @@ fn validate_starts_with_only_the_results_that_exist() {
     h.key_press(egui::Key::Enter);
     h.run_steps(5);
     picture(&mut h, "validate-one");
+    for label in [
+        "First",
+        "Second",
+        "Repeat",
+        "Fast Unsteady Engine, Pure Rust",
+    ] {
+        h.get_all_by_label(label)
+            .next()
+            .unwrap_or_else(|| panic!("Missing {label}"));
+    }
     h.get_by_label("One more result needed");
     h.get_by_label("Running");
     h.get_by_label("Unknown");
@@ -83,7 +96,12 @@ fn result(path: &Path, rise: f64, solver: bool) {
         say(results, "Fast Unsteady Solver", "faer");
     }
     let columns = Columns(vec![
-        ("River", texts(&["White"])),
+        (
+            "River",
+            texts(&[
+                "White River downstream of the northern railway crossing at the lower reservoir outlet",
+            ]),
+        ),
         ("Reach", texts(&["Upper"])),
         ("RS", texts(&["120"])),
     ]);
@@ -100,6 +118,13 @@ fn result(path: &Path, rise: f64, solver: bool) {
         &[2, 1],
         F64(vec![10. + rise, 1. / 24.]),
     );
+    if !solver {
+        file.put(
+            &format!("{base}/Summary Output/Cross Sections/Maximum Channel Velocity"),
+            &[2, 1],
+            F64(vec![1., 1. / 24.]),
+        );
+    }
     for (name, n) in [
         ("Water Surface", if solver { 0.005 } else { 0. }),
         ("Flow", if solver { 5. } else { 0. }),
@@ -118,6 +143,7 @@ fn result(path: &Path, rise: f64, solver: bool) {
 fn validate_without_either_program() {
     let _window = one_window();
     let (prj, _) = small_project("compare files");
+    fs::write(prj.with_extension("p03"), "Plan Title=Large storm after reconstruction of the northern crossing and the downstream bridge with additional storage").unwrap();
     let solver = earlier(&prj, "p02", "solver", "written", input_of(&prj, "p02"));
     let first = prj.with_extension("p02.hdf");
     let repeat = prj.with_file_name("fast-unsteady-runs/hec-ras/M.p02-1/M.p02.hdf");
@@ -133,21 +159,48 @@ fn validate_without_either_program() {
     app.engine = None;
     app.hold_maps = true;
     open(&mut app, &prj);
+    app.runs[0].report["version"] = serde_json::json!("0.7.1");
     app.runs[0].started_unix = engine::written_ms(&solver).unwrap() / 1000;
     let mut h = sized(app, SIZE, 2.);
     press(&mut h, "Validate");
     h.run_steps(5);
     picture(&mut h, "validate-pair");
     assert!(h.state().validation.work.is_none() && h.state().validation.table.is_none());
-    press(&mut h, "Repeat 2");
+    h.get_by_label_contains("First · Project result · ");
+    h.get_by_label_contains("Second · Fast Unsteady Engine 0.7.1, Pure Rust · ");
+    press(&mut h, "Compare");
+    wait(&mut h, "pair without repeats", |a| {
+        a.validation.work.is_none()
+    });
+    h.get_by_label("Largest difference");
+    assert!(h.query_by_label("HEC-RAS repeats").is_none());
+    h.get_by_label_contains("Repeat · ").click();
+    h.run_steps(3);
     press(&mut h, "Compare");
     wait(&mut h, "table", |a| a.validation.work.is_none());
+    h.run_steps(4);
+    for label in [
+        "Cross sections",
+        "Whole model",
+        "HEC-RAS repeats",
+        "Where and when",
+        "Result",
+    ] {
+        h.get_by_label(label);
+    }
+    assert!(h.query_by_label_contains("unknown why").is_none());
+    assert!(h.query_by_label_contains("Neither result").is_none());
+    press(&mut h, "3 not compared");
+    h.run_steps(6);
+    h.get_by_label("Neither result has Maximum Flow.");
+    h.get_by_label("The second result has no Maximum Channel Velocity.");
+    press(&mut h, "3 not compared");
+    h.run_steps(6);
     for word in [
-        "Same as HEC-RAS repeats itself",
+        "Within HEC-RAS's own repeats",
         "Identical",
         "Within the tolerance",
         "Differs",
-        "Not compared",
     ] {
         assert!(h.get_all_by_label(word).next().is_some(), "{word}");
     }
@@ -157,6 +210,7 @@ fn validate_without_either_program() {
     h.get_by_label("Mean  1 ft");
     picture(&mut h, "validate-row");
     let copy = super::frame_tests::copied(&mut h);
+    assert!(copy.contains("Within HEC-RAS's own repeats") && !copy.contains("unknown why"));
     assert!(copy.contains("\t1\tft\t") && copy.contains("\t10\t11\t"));
     for dark in [false, true] {
         h.state_mut().settings.dark = dark;
@@ -193,7 +247,7 @@ fn validate_without_either_program() {
     press(&mut h, "Count again");
     wait(&mut h, "recount", |a| a.validation.work.is_none());
     h.get_by_label("Usual tolerances");
-    assert!(!h.state().validation.copy().contains("Same as HEC-RAS"));
+    assert!(!h.state().validation.copy().contains("Within HEC-RAS's"));
     picture(&mut h, "validate-changed");
     let date = solver.metadata().unwrap().modified().unwrap();
     result(&solver, 3., true);

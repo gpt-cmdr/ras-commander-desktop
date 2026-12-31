@@ -6,9 +6,12 @@ use std::sync::atomic::AtomicBool;
 mod table;
 use table::*;
 
+const CHOICES: [(&str, f32); 3] = [("First", 30.), ("Second", 42.), ("Repeat", 40.)];
+
 struct Entry {
     path: PathBuf,
     name: String,
+    when: String,
     date: u64,
     hec: bool,
     old: bool,
@@ -193,16 +196,26 @@ impl Page {
         let p = &project.plans[i];
         self.inputs = p.source_dates.clone();
         let old = |ms| p.edited_ms.is_some_and(|t| t > ms);
-        let mut add = |path: &Path, mut name: String, date: u64, hec, old: bool| {
+        let mut add = |path: &Path, name: String, date: u64, hec, old: bool| {
+            let mut when = i64::try_from(date)
+                .ok()
+                .filter(|&ms| ms > 0)
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map_or_else(
+                    || "Date not recorded".into(),
+                    |t| {
+                        t.with_timezone(&chrono::Local)
+                            .format("%Y-%m-%d %H:%M:%S")
+                            .to_string()
+                    },
+                );
             if old {
-                name.insert_str(0, "Out of date · ");
-            }
-            if let Ok(ms @ 1..) = i64::try_from(date) {
-                name += &format!(" · {} UTC", v::Moment(ms));
+                when += " · Out of date";
             }
             self.entries.push(Entry {
                 path: path.into(),
                 name,
+                when,
                 date,
                 hec,
                 old,
@@ -210,14 +223,9 @@ impl Page {
             });
         };
         if let Some((path, date)) = &p.project_result {
-            let version = if p.native_results.as_ref() == Some(path) {
-                &p.results_from
-            } else {
-                ""
-            };
             add(
                 path,
-                format!("Project result {version} · as found"),
+                "Project result".into(),
                 date.unwrap_or_default(),
                 true,
                 date.is_some_and(old),
@@ -231,7 +239,7 @@ impl Page {
             if let Some(path) = &r.output {
                 add(
                     path,
-                    format!("HEC-RAS {} · finished", r.hec_ras),
+                    format!("HEC-RAS {}", r.hec_ras),
                     r.started_ms,
                     true,
                     old(r.read_ms),
@@ -251,11 +259,13 @@ impl Page {
                     .or_else(|| r.asked())
                     .and_then(Solver::from_flag)
                     .map_or("solver not recorded", Solver::label);
-                let version = r.engine_version().unwrap_or("");
+                let version = r
+                    .engine_version()
+                    .map_or(String::new(), |v| format!(" {v}"));
                 let date = r.started_unix.saturating_mul(1000);
                 add(
                     path,
-                    format!("Fast Unsteady {version} · {solver} · finished"),
+                    format!("Fast Unsteady Engine{version}, {solver}"),
                     date,
                     false,
                     old(r.input_written_ms.unwrap_or(date)),
@@ -277,36 +287,49 @@ impl Page {
     }
 
     fn pick(&mut self, ui: &mut Ui) {
-        let sides = self.entries.len().min(2);
         let mut pair = self.pair;
         let mut changed = false;
         let can_repeat = self.entries.get(pair[0]).is_some_and(|e| e.hec && !e.old);
         let mut repeats = false;
+        let count = self.entries.len();
+
         for (i, e) in self.entries.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                for (j, side) in ["First", "Second"].iter().enumerate().take(sides) {
-                    if ui
-                        .selectable_label(pair[j] == i, (j + 1).to_string())
-                        .accessible_name(format!("{side} · {}", e.name))
-                        .clicked()
-                    {
-                        if pair[1 - j] == i {
-                            pair.swap(0, 1)
-                        } else {
-                            pair[j] = i
-                        }
-                    }
+                for (j, (side, width)) in CHOICES.into_iter().enumerate() {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, 31.),
+                        egui::Layout::top_down(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(width);
+                            ui.add_space(5.);
+                            let label = format!("{side} · {} · {}", e.name, e.when);
+                            if j < 2 && j < count {
+                                if ui.radio(pair[j] == i, "").accessible_name(label).clicked() {
+                                    if pair[1 - j] == i {
+                                        pair.swap(0, 1);
+                                    } else {
+                                        pair[j] = i;
+                                    }
+                                }
+                            } else if j == 2 && can_repeat && e.hec && !e.old && !pair.contains(&i)
+                            {
+                                repeats = true;
+                                changed |= ui
+                                    .checkbox(&mut e.repeat, "")
+                                    .on_hover_text("Repeat with the same inputs")
+                                    .accessible_name(label)
+                                    .changed();
+                            }
+                        },
+                    );
                 }
-                if can_repeat && e.hec && !e.old && !pair.contains(&i) {
-                    repeats = true;
-                    changed |= ui
-                        .checkbox(&mut e.repeat, "")
-                        .on_hover_text("Repeat with the same inputs")
-                        .accessible_name(format!("Repeat {}", i + 1))
-                        .changed();
-                }
-                ui.add(egui::Label::new(&e.name).truncate())
-                    .on_hover_text(&e.name);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.;
+                    ui.add(egui::Label::new(&e.name).truncate())
+                        .on_hover_text(&e.name);
+                    ui.add(egui::Label::new(egui::RichText::new(&e.when).weak()).truncate())
+                        .on_hover_text(&e.when);
+                });
             });
         }
         if pair != self.pair {
@@ -343,8 +366,9 @@ impl App {
         }
         let width = ui.available_width();
         egui::Panel::left("validation")
-            .default_size((width * 0.28).clamp(240., 380.))
-            .max_size((width * 0.32).min((width - 680.).max(225.)))
+            .min_size(320.)
+            .default_size(380.)
+            .max_size((width * 0.32).max(344.))
             .frame(look::panel(ui))
             .show(ui, |ui| {
                 ui.heading("Choose a plan");
@@ -367,20 +391,23 @@ impl App {
                         }
                     });
                 ui.separator();
-                ui.horizontal(|ui| {
-                    ui.heading("Results");
-                    if primary(
-                        ui,
-                        page.entries.len() >= 2 && page.work.is_none(),
-                        "Compare",
-                    )
-                    .clicked()
-                    {
-                        page.start(ui.ctx(), None, false)
-                    }
-                });
+                ui.heading("Results");
+                look::dense(ui);
+                ui.spacing_mut().item_spacing.x = 2.;
+                if !page.entries.is_empty() {
+                    ui.horizontal(|ui| {
+                        for (side, width) in CHOICES {
+                            ui.add_sized(
+                                [width, 16.],
+                                egui::Label::new(egui::RichText::new(side).strong()),
+                            );
+                        }
+                    });
+                }
                 egui::ScrollArea::vertical()
                     .id_salt("files")
+                    .max_height((ui.available_height() - 34.).max(40.))
+                    .min_scrolled_height(40.)
                     .show(ui, |ui| {
                         ui.add_enabled_ui(page.work.is_none(), |ui| page.pick(ui));
                         let plan = &project.plans[page.plan.unwrap()];
@@ -412,13 +439,22 @@ impl App {
                             ui.label("Running");
                         }
                     });
+                if primary(
+                    ui,
+                    page.entries.len() >= 2 && page.work.is_none(),
+                    "Compare",
+                )
+                .clicked()
+                {
+                    page.start(ui.ctx(), None, false)
+                }
             });
         if let Some(c) = page.table.clone()
             && let Some(i) = page.row
         {
             egui::Panel::right("row")
                 .default_size(238.)
-                .max_size((width * 0.23).clamp(200., 300.))
+                .max_size((width * 0.22).clamp(180., 300.))
                 .frame(look::panel(ui))
                 .show(ui, |ui| {
                     if ui.button("Close details").clicked() {
