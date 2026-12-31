@@ -4,12 +4,12 @@
 //! allows it in the window, and every call is shown and logged.
 
 use super::checks::refusal_list;
-use super::{App, Key, Writes, bad, good, warn};
+use super::{App, Job, Key, Writes, bad, good, warn};
 use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
-use ras_gui_core::native::NativeRun;
+use ras_gui_core::native::{NativeRun, Task};
 use ras_gui_core::project::Input;
 use ras_gui_core::refusals;
 use serde_json::{Value, json};
@@ -275,7 +275,10 @@ impl App {
             return Err("no project is open in the window".into());
         }
         match command {
-            Command::ProjectState => Ok(self.project_json().into()),
+            Command::ProjectState => {
+                self.tools(ctx);
+                Ok(self.project_json().into())
+            }
             Command::SelectPlan { plan } => {
                 let i = self.plan_index(plan.as_deref())?;
                 self.select(i, ctx);
@@ -343,6 +346,7 @@ impl App {
         if self.agent.ask.is_some() {
             return Err("an earlier run is still waiting for approval".into());
         }
+        let hec_ras = self.tools(ctx).map(|t| t.problem(Task::Compute));
         let solver = match &run.solver {
             None => self.solver,
             Some(name) => {
@@ -377,7 +381,11 @@ impl App {
                      window",
                     v.release()
                 ),
-                None => "HEC-RAS can run it".into(),
+                None => match &hec_ras {
+                    Some(None) => "HEC-RAS can run it".into(),
+                    Some(Some(why)) => format!("Only HEC-RAS can run it. {why}"),
+                    None => "HEC-RAS can run it if it is installed, which is still being looked at".into(),
+                },
             };
             format!(
                 "this plan is not prepared, and no solver of the engine could run it{} if it were: \
@@ -517,6 +525,8 @@ impl App {
             .filter_map(|s| unfit(s).or_else(|| answer(s)))
             .collect();
         let about = self.description();
+        let tools = self.make.tools.as_ref().and_then(Job::ready);
+        let hec_ras = tools.map(|t| t.problem(Task::Compute));
         json!({
             "project": project.title,
             "error": self.error(),
@@ -538,6 +548,8 @@ impl App {
             "follow_hec_ras_exactly": self.follow_ras,
             "solved_as_hec_ras": key.as_ref().and_then(|k| k.version).map(Version::release),
             "hec_ras_now": self.make.now(),
+            "hec_ras_ready": hec_ras.as_ref().map(Option::is_none),
+            "hec_ras_not_ready_because": hec_ras.flatten(),
             "runs": self.running.iter().filter_map(|a|a.run.resumed()).chain(&self.runs).take(20).map(|r| json!({
                 "run": r.folder.file_name().unwrap_or_default().to_string_lossy(),
                 "status": status(r.status), "message": r.message, "plan": r.plan,
@@ -607,6 +619,7 @@ impl App {
             "plan": self.what_is(&file).map(|(plan, _)| plan),
             "is": self.what_is(&file).map(|(_, what)| what),
             "notes": self.map.notes,
+            "layer_notes": picture.notes,
             "layers": picture.layers,
             "drawn_around_it": picture.around,
             "left_out": picture.left_out.iter().map(|(name, file)| {

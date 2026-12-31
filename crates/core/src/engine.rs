@@ -278,6 +278,8 @@ const DSS_FILE: &str = "dss_file";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Omission {
     pub what: String,
+    /// What exactly, one thing in a line.
+    pub detail: String,
     /// Whether every plan asks for it, so that it says nothing about this one.
     pub usual: bool,
 }
@@ -286,8 +288,11 @@ fn omissions(report: &Value) -> impl Iterator<Item = Omission> {
     let entries = report["omitted_outputs"]["entries"].as_array();
     entries.into_iter().flatten().filter_map(|e| {
         let what = e["reason"].as_str().or_else(|| e["output"].as_str())?;
+        let detail = strings(&e["detail"]);
         Some(Omission {
-            what: what.into(),
+            // The field is in the engine's report, which nobody sees here.
+            what: what.replace("; `detail` names what is missing", ""),
+            detail: detail.join("\n"),
             usual: e["output"] == DSS_FILE,
         })
     })
@@ -1602,6 +1607,27 @@ mod tests {
         assert_eq!(Progress::parse(line).unwrap().fraction(), 0.5);
         assert_eq!(Progress::parse("[progress] loop start"), None);
         assert_eq!(Progress::parse(r#"{"schema":"other"}"#), None);
+    }
+
+    #[test]
+    fn what_is_left_out_names_no_field_of_the_report() {
+        let report: Value = serde_json::from_str(
+            r#"{"omitted_outputs":{"entries":[{"output":"dss_file",
+                "reason":"Not every record of the DSS file; `detail` names what is missing. The results are not affected.",
+                "detail":["file: M.dss","not written: lateral structure"]},
+                {"output":"restart"}]}}"#,
+        )
+        .unwrap();
+        let left_out: Vec<_> = omissions(&report).collect();
+        assert_eq!(
+            left_out[0].what,
+            "Not every record of the DSS file. The results are not affected."
+        );
+        assert_eq!(
+            left_out[0].detail,
+            "file: M.dss\nnot written: lateral structure"
+        );
+        assert_eq!((&*left_out[1].what, &*left_out[1].detail), ("restart", ""));
     }
 
     const PROGRESS: &str = r#"{"schema":"fast-unsteady-progress/v1","sim_hours":3,"total_hours":6,"steps":90,"step_seconds":120,"wall_seconds":1.5,"done":false}"#;

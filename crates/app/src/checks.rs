@@ -1,5 +1,6 @@
 //! What the engine says about plans: which solvers can run them, and what stops them.
 
+use super::plans::Lead;
 use super::*;
 use ras_gui_core::engine::{Feature, Omission};
 use ras_gui_core::native::Task;
@@ -511,7 +512,7 @@ impl App {
                     }
                 }
                 if stuck(a) {
-                    self.other_ways(ui, ctx);
+                    self.other_ways(ui, old.is_none(), ctx);
                 }
                 for f in &a.not_compared {
                     let what = refusals::in_words(std::slice::from_ref(&f.key));
@@ -546,25 +547,28 @@ impl App {
         }
     }
 
-    /// Offers what can run the selected plan when the chosen solver cannot.
-    pub(super) fn other_ways(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    /// Offers what can run the selected plan when the chosen solver cannot. `look` is whether it also
+    /// offers to look for HEC-RAS again, which the offer to prepare the plan does too.
+    pub(super) fn other_ways(&mut self, ui: &mut Ui, look: bool, ctx: &egui::Context) {
         let able = self.able().first().copied();
+        let leads = self.plan().is_some_and(|p| self.lead(p) == Lead::Another);
         let hec_ras = self.tools(ctx).map(|t| t.problem(Task::Compute));
         ui.horizontal_wrapped(|ui| match (able, hec_ras) {
             (Some(solver), _) => {
                 ui.label(format!("{} can run it.", solver.flag()));
-                if ui.button(format!("Use {}", solver.flag())).clicked() {
+                let use_it = button(&format!("Use {}", solver.flag()), leads);
+                if ui.add(use_it).clicked() {
                     self.solver = solver;
                     self.hec_ras = false;
                 }
             }
             (None, Some(None)) if !self.hec_ras => {
                 ui.label("HEC-RAS can run it.");
-                self.hec_ras = ui.button("Use HEC-RAS").clicked();
+                self.hec_ras = ui.add(button("Use HEC-RAS", leads)).clicked();
             }
             (None, Some(Some(why))) => {
                 ui.label(format!("Only HEC-RAS can run it. {why}."));
-                if ui.button("Look for HEC-RAS again").clicked() {
+                if look && ui.button("Look for HEC-RAS again").clicked() {
                     self.make.look_again();
                 }
             }
@@ -601,10 +605,13 @@ pub(super) fn refusal_list(ui: &mut Ui, a: &Assessment) {
 pub(super) fn left_out(ui: &mut Ui, how: &str, omitted: &[Omission]) {
     for o in omitted {
         let text = format!("{how}: {}", o.what);
-        if o.usual {
-            ui.small(text);
+        let label = if o.usual {
+            ui.small(text)
         } else {
-            ui.colored_label(warn(ui), text);
+            ui.colored_label(warn(ui), text)
+        };
+        if !o.detail.is_empty() {
+            label.on_hover_text(&o.detail);
         }
     }
 }
