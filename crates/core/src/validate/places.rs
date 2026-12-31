@@ -2,6 +2,7 @@
 
 use super::job::{Found, Got, Highest, Job, Not, from_each, lack, lacking};
 use super::read::{bad, broken, moment, texts, there};
+use super::repeats::{Extra, Ranges};
 use super::table::{Side, Table};
 use super::tally::{Seen, Tally};
 use super::{AREA, HIGHEST, Kind, NAMES, Place, Quantity, TIME, WSE, Why};
@@ -150,7 +151,7 @@ impl<'a> Job<'a> {
     /// The places of a kind that a file names, in the order of its tables. None if its model has
     /// no such place. A file with results for places that it doesn't name is an error.
     pub(super) fn names(&self, file: usize, kind: &Kind) -> Got<Vec<Named>> {
-        let from = &self.files[file];
+        let from = self.files[file];
         let in_tables = |all: Vec<Place>| {
             let all = all.into_iter().enumerate();
             all.map(|(i, name)| (name, Some(i))).collect::<Vec<_>>()
@@ -175,7 +176,7 @@ impl<'a> Job<'a> {
             Kind::StorageAreas => in_tables(self.geometry_names(file, group, ["Name"])?),
             Kind::ReferenceLines => {
                 let model = self.geometry_names(file, group, ["SA-2D", "Name"])?;
-                distinct(file, kind, &model)?;
+                distinct(from.which, kind, &model)?;
                 match from.list(&format!("{TIME}/{group}/Name"))? {
                     Some(all) => {
                         // The results name them as `line|area`.
@@ -199,7 +200,7 @@ impl<'a> Job<'a> {
                     }
                     None => {
                         if !model.is_empty() {
-                            return Err(vec![lack(file, group, Why::Unknown)].into());
+                            return Err(vec![lack(from.which, group, Why::Unknown)].into());
                         }
                         Vec::new()
                     }
@@ -212,34 +213,45 @@ impl<'a> Job<'a> {
                 all.into_iter().map(|name| (name, None)).collect()
             }
         };
-        distinct(file, kind, all.iter().map(|(name, _)| name))?;
+        distinct(from.which, kind, all.iter().map(|(name, _)| name))?;
         if !all.is_empty() {
             return Ok(all);
         }
         let mut held = from.members(&format!("{TIME}/{group}"))?;
         // HEC-RAS 5 writes highest values for two cross sections that a 2D model doesn't have.
-        if *kind != Kind::CrossSections || !from.version.starts_with("HEC-RAS 5") {
-            held.extend(from.members(&format!("{HIGHEST}/{group}"))?);
+        let path = format!("{HIGHEST}/{group}");
+        for table in from.members(&path)? {
+            if *kind == Kind::CrossSections
+                && from.version.starts_with("HEC-RAS 5.")
+                && there(from.s.numeric_capability(&format!("{path}/{table}")))
+                    .map_err(|e| broken(from, &table, &e))?
+                    .is_some_and(|t| matches!(t.shape[..], [_, 2]))
+            {
+                continue;
+            }
+            held.push(table);
         }
         if held.is_empty() {
             return Ok(all);
         }
-        let file = NAMES[file];
+        let file = NAMES[from.which];
         Err(format!("The {file} has results for {kind} and doesn't name them.").into())
     }
 
     /// An error if a file holds results for a boundary line that its geometry doesn't name.
     fn boundary_tables(&self, file: usize, group: &str, lines: &[Place]) -> Got<()> {
-        let from = &self.files[file];
+        let from = self.files[file];
         let known: BTreeSet<_> = lines.iter().map(table_of).collect();
         for area in from.groups(&format!("{TIME}/{AREA}"))? {
             for table in from.members(&format!("{TIME}/{AREA}/{area}/{group}"))? {
                 // HEC-RAS keeps more beside the table of a line, such as `line - Flow per Face`.
-                let mut parts = table.match_indices(" - ").map(|(i, _)| &table[..i]);
+                let mut parts = [" - Flow per Face", " - Stage per Face"]
+                    .into_iter()
+                    .filter_map(|end| table.strip_suffix(end));
                 let own = name([&area, &table]);
                 if !known.contains(&own) && !parts.any(|line| known.contains(&name([&*area, line])))
                 {
-                    let file = NAMES[file];
+                    let file = NAMES[from.which];
                     let why = "and its geometry doesn't name that line";
                     return Err(
                         format!("The {file} has results for boundary line {own}, {why}.").into(),
@@ -256,7 +268,7 @@ impl<'a> Job<'a> {
         group: &str,
         columns: [&str; N],
     ) -> Got<Vec<Place>> {
-        let from = &self.files[file];
+        let from = self.files[file];
         let path = format!("Geometry/{group}/Attributes");
         let table = there(from.s.simple_compound(&path, META_BYTES));
         let Some(table) = table.map_err(|e| broken(from, group, &e))? else {
@@ -302,11 +314,47 @@ impl<'a> Job<'a> {
                     };
                     self.series(*quantity, &sources, places, largest.as_ref())
                 } else {
-                    self.same_window()?;
+                    let start = self.same_window()?;
                     let path = format!("{HIGHEST}/{group}/{name}");
                     let tables = from_each(|f| self.highest(f, &path, &columns[f]))?;
-                    let highest = self.kept(&tables, places)?;
-                    self.at_highest(*quantity, &highest, places)
+                    let highest = self.kept(&tables, places, start)?;
+                    let more = self
+                        .repeats
+                        .iter()
+                        .map(|r| {
+                            let read = || {
+                                let (columns, n) = r.match_names(places)?;
+                                let table = r.highest(1, &path, &[n])?;
+                                let mut out = Highest::new(columns.len());
+                                let cols: Vec<_> = columns.iter().flatten().map(|c| [*c]).collect();
+                                let to: Vec<_> = columns
+                                    .iter()
+                                    .enumerate()
+                                    .filter_map(|(i, c)| c.map(|_| i))
+                                    .collect();
+                                let last = table.rows - 1;
+                                r.through(
+                                    [&table],
+                                    Side::Of(&[[0], [last]]),
+                                    Side::Of(&cols),
+                                    |tile| {
+                                        tile.each(|row, i, [value]| {
+                                            if row == 0 {
+                                                out.values[to[i]][1] = value;
+                                            } else if last > 0 {
+                                                out.ms[to[i]][1] =
+                                                    moment(start, value, table.single);
+                                            }
+                                        });
+                                        Ok(())
+                                    },
+                                )?;
+                                Ok(out)
+                            };
+                            r.usable(read())
+                        })
+                        .collect::<Vec<_>>();
+                    self.at_highest(*quantity, &highest, places, start, &more)
                 }
             });
             let beside = places.as_ref().ok().map(|p| &p.beside);
@@ -355,6 +403,14 @@ impl<'a> Job<'a> {
             let highest = self.furthest(&sources, count)?;
             Ok((sources, highest))
         });
+        let more = match &places {
+            Ok(p) if ready.is_ok() => self
+                .repeats
+                .iter()
+                .map(|r| r.usable(r.line_highs(p)))
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
         for quantity in [
             Quantity::HighestFlow,
             Quantity::HighestFlowTime,
@@ -365,11 +421,59 @@ impl<'a> Job<'a> {
                 if quantity == Quantity::Flow {
                     return self.series(quantity, sources, places, Some(highest));
                 }
-                self.at_highest(quantity, highest, places)
+                self.at_highest(quantity, highest, places, self.same_window()?, &more)
             });
             let beside = places.as_ref().ok().map(|p| &p.beside);
             self.push(quantity, kind.clone(), got, beside);
         }
+    }
+
+    fn match_names(&self, places: &Places) -> Got<(Vec<Option<usize>>, usize)> {
+        let names = self.names(1, &places.kind)?;
+        let n = names.iter().filter(|(_, c)| c.is_some()).count();
+        let columns: BTreeMap<_, _> = names.into_iter().collect();
+        let aligned = places
+            .names
+            .iter()
+            .map(|p| columns.get(p).copied().flatten())
+            .collect();
+        Ok((aligned, n))
+    }
+
+    fn line_highs(&self, places: &Places) -> Got<Highest> {
+        let mut sources = Vec::new();
+        if places.kind == Kind::BoundaryLines {
+            let names: BTreeSet<_> = self
+                .names(1, &places.kind)?
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect();
+            for (i, name) in places.names.iter().enumerate() {
+                if names.contains(name)
+                    && let Some((table, c)) = self.boundary_flow(1, name)?
+                {
+                    sources.push(Source {
+                        tables: [None, Some(table)],
+                        places: vec![i],
+                        columns: vec![[0, c]],
+                    });
+                }
+            }
+        } else {
+            let (columns, n) = self.match_names(places)?;
+            let table = self.over_time(1, &format!("{TIME}/Reference Lines/Flow"), &[n])?;
+            let (places, columns) = columns
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, c)| Some((i, [0, c?])))
+                .unzip();
+            sources.push(Source {
+                tables: [None, Some(table)],
+                places,
+                columns,
+            });
+        }
+        self.furthest(&sources, places.names.len())
     }
 
     /// Each boundary line has a table of its own.
@@ -405,7 +509,7 @@ impl<'a> Job<'a> {
         };
         let (area, name) = (&parts[0], &parts[1]);
         let path = format!("{TIME}/{AREA}/{area}/Boundary Conditions/{name}");
-        let from = &self.files[file];
+        let from = self.files[file];
         let about = there(from.s.typed_dataset_attributes(&path, META_BYTES));
         let about = about.map_err(|e| broken(from, name, &e))?;
         if about.as_ref().is_none_or(|a| a.is_unavailable()) {
@@ -455,8 +559,7 @@ impl<'a> Job<'a> {
     }
 
     /// The highest values that the files keep, and when they were.
-    fn kept(&self, tables: &[Table; 2], places: &Places) -> Got<Highest> {
-        let start = self.same_window()?;
+    fn kept(&self, tables: &[Table; 2], places: &Places, start: i64) -> Got<Highest> {
         let columns: Vec<_> = places
             .columns
             .iter()
@@ -471,7 +574,8 @@ impl<'a> Job<'a> {
                 0 => out.values[place] = pair,
                 // With a single row the file doesn't say when.
                 _ => {
-                    let when = |f: usize| moment(start, pair[f]).filter(|_| last[f] > 0);
+                    let when =
+                        |f: usize| moment(start, pair[f], tables[f].single).filter(|_| last[f] > 0);
                     out.ms[place] = [0, 1].map(when);
                 }
             });
@@ -495,20 +599,61 @@ impl<'a> Job<'a> {
         let tolerance = self.counted_against(quantity)?;
         let tolerance = |i| tolerance.at(largest.map_or([0.0; 2], |l| l.values[i]));
         let tolerances: Vec<_> = (0..n).map(tolerance).collect();
+        let mut span = Ranges::default();
+        let aligned: Vec<_> = self
+            .repeats
+            .iter()
+            .map(|r| r.usable(r.match_names(places)))
+            .collect();
         loop {
             for source in sources {
                 let single = source.tables.each_ref();
                 let single = single.map(|t| t.as_ref().is_some_and(|t| t.single));
-                let mut see = |time: usize, i: usize, pair: [f64; 2]| {
-                    let place = source.places[i];
-                    let seen = Seen::Values(pair, single);
-                    tally.see(time, place, seen, tolerances[place]);
-                };
+                let tables: Vec<_> = self
+                    .repeats
+                    .iter()
+                    .zip(&aligned)
+                    .map(|(r, aligned)| {
+                        let (columns, n) = aligned.as_ref()?;
+                        let a = source.tables[0].as_ref()?;
+                        if places.kind == Kind::BoundaryLines {
+                            let name = &places.names[source.places[0]];
+                            let (table, column) = r.usable(r.boundary_flow(1, name))??;
+                            Some(Extra {
+                                table,
+                                columns: vec![Some(column)],
+                            })
+                        } else {
+                            let table = r.usable(r.over_time(1, &a.path, &[*n]))?;
+                            let columns = source.places.iter().map(|&i| columns[i]).collect();
+                            Some(Extra { table, columns })
+                        }
+                    })
+                    .collect();
+                let mut see =
+                    |time: usize, i: usize, pair: [f64; 2], more: &[Vec<f64>], at: usize| {
+                        let place = source.places[i];
+                        let seen = Seen::Values(pair, single);
+                        tally.see(time, place, seen, tolerances[place]);
+                        if !more.is_empty() {
+                            let ends = span.see(
+                                pair[0],
+                                more.iter().map(|v| v[at]),
+                                (times.ms[time], place),
+                                || Some(places.names[place].clone()),
+                                |_| [Some(times.ms[time]); 2],
+                            );
+                            span.check(ends, pair, single, tolerances[place]);
+                        }
+                    };
                 let both = Side::Of(&source.columns);
                 match &source.tables {
                     [Some(a), Some(b)] => {
                         self.through([a, b], Side::Of(&times.rows), both, |tile| {
-                            tile.each(&mut see);
+                            let more = tile.extra(self, &tables, Some(&times.ms));
+                            tile.each(|time, i, pair| {
+                                see(time, i, pair, &more, tile.offset(time, i));
+                            });
                             Ok(())
                         })?;
                     }
@@ -519,10 +664,11 @@ impl<'a> Job<'a> {
                             |all: &[[usize; 2]]| all.iter().map(|i| [i[file]]).collect::<Vec<_>>();
                         let (rows, columns) = (of(&times.rows), of(&source.columns));
                         self.through([table], Side::Of(&rows), Side::Of(&columns), |tile| {
+                            let more = tile.extra(self, &tables, Some(&times.ms));
                             tile.each(|time, i, [value]| {
                                 let mut pair = [f64::NAN; 2];
                                 pair[file] = value;
-                                see(time, i, pair);
+                                see(time, i, pair, &more, tile.offset(time, i));
                             });
                             Ok(())
                         })?;
@@ -536,23 +682,61 @@ impl<'a> Job<'a> {
         }
         let when = tally.most().map(|(time, _)| times.ms[time]);
         let name = |i: usize| places.names[i].clone();
-        Ok(tally.done(quantity, &places.kind, name, [when; 2]))
+        Ok(span.finish(tally.done(quantity, &places.kind, name, [when; 2])))
     }
 
     /// The differences of places with a name between their highest values, or the times of them.
-    fn at_highest(&self, quantity: Quantity, highest: &Highest, places: &Places) -> Got<Found> {
-        let start = self.same_window()?;
+    fn at_highest(
+        &self,
+        quantity: Quantity,
+        highest: &Highest,
+        places: &Places,
+        start: i64,
+        more: &[Option<Highest>],
+    ) -> Got<Found> {
+        let mut span = Ranges::default();
         let tolerance = self.counted_against(quantity)?;
         let mut tally = Tally::new(places.names.len(), 1);
         for (i, (values, ms)) in highest.values.iter().zip(&highest.ms).enumerate() {
-            let seconds = |file: usize| match ms[file] {
-                Some(ms) if values[file].is_finite() => (ms - start) as f64 / 1000.0,
-                _ => f64::NAN,
+            let number = |v: f64, t: Option<i64>| match quantity {
+                Quantity::HighestVelocity => v.abs(),
+                Quantity::HighestFlowTime => t
+                    .filter(|_| v.is_finite())
+                    .map_or(f64::NAN, |t| (t - start) as f64 / 1000.),
+                _ => v,
             };
+            let pair = [0, 1].map(|f| number(values[f], ms[f]));
             let single = highest.single[i];
+            if !more.is_empty() {
+                let at = |run: usize| {
+                    if run == 0 {
+                        return (values[0], ms[0]);
+                    }
+                    more[run - 1]
+                        .as_ref()
+                        .map_or((f64::NAN, None), |h| (h.values[i][1], h.ms[i][1]))
+                };
+                let other = (1..=more.len()).map(|run| {
+                    let (v, t) = at(run);
+                    number(v, t)
+                });
+                let ends = span.see(
+                    pair[0],
+                    other,
+                    (0, i),
+                    || Some(places.names[i].clone()),
+                    |runs| runs.map(|run| at(run).1),
+                );
+                let digits = if quantity == Quantity::HighestFlowTime {
+                    [false; 2]
+                } else {
+                    single
+                };
+                span.check(ends, pair, digits, tolerance.at(*values));
+            }
             match quantity {
                 Quantity::HighestFlowTime => {
-                    let seen = Seen::Values([0, 1].map(seconds), [false; 2]);
+                    let seen = Seen::Values(pair, [false; 2]);
                     tally.see(0, i, seen, tolerance.at([0.0; 2]));
                 }
                 Quantity::HighestVelocity => {
@@ -563,7 +747,7 @@ impl<'a> Job<'a> {
         }
         let when = tally.most().map_or([None; 2], |(_, i)| highest.ms[i]);
         let name = |i: usize| places.names[i].clone();
-        Ok(tally.done(quantity, &places.kind, name, when))
+        Ok(span.finish(tally.done(quantity, &places.kind, name, when)))
     }
 }
 
