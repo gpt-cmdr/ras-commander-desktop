@@ -462,7 +462,7 @@ fn stop_after_the_window_was_ended() {
     let mut c = quiet(&stand_in());
     c.arg("hec-ras")
         .arg(other.project())
-        .args(["compute", "07"]);
+        .args(["6.6", "compute", "07"]);
     let mut other_hec_ras = c.stdin(Stdio::piped()).spawn().unwrap();
     let script = model.script();
     let work = Work::resume(model.open().0.unwrap(), || ());
@@ -732,11 +732,9 @@ fn files_of_another_version_than_the_named_one() {
     let model = Model::new("rust named");
     model.ended_at("rust 07", "identified");
     change(&model.note(), |v| v["named"] = json!("7.0.2"));
+    let job = model.open().0.unwrap();
     model.go();
-    let (job, _) = model.open();
-    if let Some(job) = job {
-        assert_eq!(model.finish(job).0, Ok(()));
-    }
+    assert_eq!(model.finish(job).0, Ok(()));
     let (_, runs) = model.open();
     let [run] = &runs[..] else { panic!("{runs:?}") };
     let why = run.why().unwrap();

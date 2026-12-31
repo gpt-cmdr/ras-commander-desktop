@@ -101,7 +101,8 @@ fn script(args: &[String]) {
     };
     for n in plans {
         if n != "10" {
-            println!(r#"RAS-GUI {{"started": "{n}"}}"#);
+            let since = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis();
+            println!(r#"RAS-GUI {{"started": "{n}", "at": {since}}}"#);
         }
         match n.as_str() {
             "05" => {
