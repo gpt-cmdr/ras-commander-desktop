@@ -9,6 +9,9 @@ use crate::native::read_to_end;
 use crate::project::Companions;
 use crate::refusals;
 use crate::stage::{Stage, contents};
+#[cfg(windows)]
+pub(crate) use recovery::other_solver;
+pub(crate) use recovery::{inside, reason, replace};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -1329,7 +1332,24 @@ fn begun(req: &Request) -> Record {
 /// Carries out one run in a new folder of its own, and saves its record and log there. Whatever goes
 /// wrong is in the record.
 pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 'static) -> Record {
-    let started = Instant::now();
+    let _job = match crate::solvers::solver_job(&req.notes) {
+        Ok(job) => job,
+        Err(e) => {
+            let mut record = begun(req);
+            record.message = Some(e);
+            return record;
+        }
+    };
+    run_observed(req, cancel, event, |_| Ok(()))
+}
+
+/// A comparison already holds the job slot. Save its link to this run before the child starts.
+pub(crate) fn run_observed(
+    req: &Request,
+    cancel: &AtomicBool,
+    event: impl Fn(Event) + Send + 'static,
+    starting: impl FnOnce(&Record) -> Result<(), String>,
+) -> Record {
     let mut record = begun(req);
     record.input_written_ms = written_ms(&req.input);
     record.folder = match new_folder(req, record.started_unix) {
@@ -1341,13 +1361,12 @@ pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 's
     };
     #[cfg(all(test, windows))]
     crash_tests::pause("before", req);
-    if let Err(e) = solve(req, cancel, event, &mut record) {
+    if let Err(e) = starting(&record).and_then(|()| solve(req, cancel, event, &mut record)) {
         record.status = Status::Failed;
         record.message = Some(e);
     }
     #[cfg(all(test, windows))]
     crash_tests::pause("complete", req);
-    record.wall_seconds = Some(started.elapsed().as_secs_f64());
     recovery::finish(&mut record, &req.notes);
     record.owner = None;
     record
@@ -1401,6 +1420,12 @@ fn solve(
     };
     let stderr = create("engine.stderr", "log")?;
     let reader = std::fs::File::open(folder.join("engine.stderr")).map_err(recovery::reason)?;
+    if cancel.load(Ordering::Relaxed) {
+        record.status = Status::Cancelled;
+        record.message = Some("Stopped before the solver started.".into());
+        return Ok(());
+    }
+    let started = Instant::now();
     let mut child = req
         .engine
         .command()
@@ -1444,6 +1469,7 @@ fn solve(
             }
         }
     };
+    record.wall_seconds = Some(started.elapsed().as_secs_f64());
     done.store(true, Ordering::Release);
     let (end, unsaved) = match log.join() {
         Ok(heard) => heard,
@@ -1706,6 +1732,8 @@ impl Running {
             crate::tell(
                 tx,
                 || {
+                    // The child is already running. Never delay its watcher or Stop.
+                    let _job = crate::solvers::solver_job(&notes).ok();
                     recovery::Search::default().recover(&mut record, &notes, Some(&flag));
                     record.owner = None;
                     record

@@ -37,7 +37,7 @@ impl ResultFile {
     }
 }
 
-fn hash(mut file: impl Read, cancel: &AtomicBool) -> io::Result<[u8; 32]> {
+pub(crate) fn hash(mut file: impl Read, cancel: &AtomicBool) -> io::Result<[u8; 32]> {
     let mut digest = Sha256::new();
     let mut block = vec![0; 1 << 20];
     loop {
