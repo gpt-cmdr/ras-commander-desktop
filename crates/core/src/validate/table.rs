@@ -32,7 +32,7 @@ pub(super) enum Holds {
 #[derive(Clone)]
 pub(super) struct Table<'a> {
     pub file: &'a File,
-    path: String,
+    pub path: String,
     pub rows: usize,
     pub columns: usize,
     list: bool,
@@ -144,7 +144,7 @@ impl<'a> Table<'a> {
     }
 
     /// The numbers of these rows and columns. `go_on` is an error once it is stopped.
-    fn read(&self, part: [Range<usize>; 2], go_on: &impl Fn() -> Got<()>) -> Got<Held> {
+    pub fn read(&self, part: [Range<usize>; 2], go_on: &impl Fn() -> Got<()>) -> Got<Held> {
         if self.unwritten {
             let all = part[0].len() * part[1].len();
             return Ok(Held::new(self.single, all, f64::NAN));
@@ -264,10 +264,6 @@ impl Held {
             Self::Single(v) => f64::from(v[i]),
             Self::Double(v) => v[i],
         }
-    }
-
-    pub fn is_single(&self) -> bool {
-        matches!(self, Self::Single(_))
     }
 
     pub fn set(&mut self, i: usize, value: f64) {
@@ -391,8 +387,8 @@ impl<const N: usize> Side<'_, N> {
 
 /// Some rows and columns that belong together, with the numbers of every file.
 pub(super) struct Tile<'a, const N: usize> {
-    rows: Range<usize>,
-    columns: Range<usize>,
+    pub rows: Range<usize>,
+    pub columns: Range<usize>,
     sides: [Side<'a, N>; 2],
     /// The rows and columns of each file that are held.
     parts: [[Range<usize>; 2]; N],
@@ -430,7 +426,12 @@ type Cut = [Range<usize>; 2];
 
 /// How the rows and columns are cut into tiles that together stay below `room` bytes. For every
 /// file one tile is counted while the next one is read, and a chunk is there packed and unpacked.
-fn cut<const N: usize>(tables: &[&Table; N], sides: [Side<N>; 2], room: usize) -> Got<Vec<Cut>> {
+fn cut<const N: usize>(
+    tables: &[&Table; N],
+    sides: [Side<N>; 2],
+    room: usize,
+    repeats: usize,
+) -> Got<Vec<Cut>> {
     let chunk = tables.map(|t| t.chunk.unwrap_or([1; 2]));
     let bytes = |f: usize| match tables[f].chunk {
         Some([high, across]) => high.saturating_mul(across).saturating_mul(tables[f].wide),
@@ -438,7 +439,7 @@ fn cut<const N: usize>(tables: &[&Table; N], sides: [Side<N>; 2], room: usize) -
     };
     let unpacked = (0..N).map(bytes).fold(0, usize::saturating_add);
     let held = tables.iter().map(|t| t.held()).max().unwrap_or(8);
-    let most = room.saturating_sub(unpacked.saturating_mul(2)) / (2 * N * held);
+    let most = room.saturating_sub(unpacked.saturating_mul(2)) / (2 * N * held + 8 * repeats);
     if most < 1000 {
         let largest = (0..N).max_by_key(|f| bytes(*f)).unwrap_or(0);
         let why = format!(
@@ -507,7 +508,9 @@ impl Job<'_> {
         if rows == 0 || columns == 0 {
             return Ok(());
         }
-        let cuts = cut(&tables, sides, room)?;
+        // A repeat contributes one f64 per value of a pair tile.
+        let repeats = if N == 2 { self.repeats.len() } else { 0 };
+        let cuts = cut(&tables, sides, room, repeats)?;
         let part = |f: usize, cut: &Cut| [0, 1].map(|side| sides[side].span(f, &cut[side]));
         let mut seen = |cut: &Cut, held: [Held; N]| {
             see(&Tile {
@@ -612,7 +615,7 @@ mod tests {
             let table = Table::open(f, &path, Holds::Decimals);
             table.unwrap().unwrap()
         });
-        let job = Job::new(&files, "ft", Settings::of("ft"), cancel, &|_| {});
+        let job = Job::new(files.each_ref(), "ft", Settings::of("ft"), cancel, &|_| {});
         go(&job, tables.each_ref())
     }
 
@@ -673,12 +676,12 @@ mod tests {
                 with(&made([first, second], &[]), &go, |_, tables| {
                     let sides = [Side::First(ROWS), Side::First(COLUMNS)];
                     let room = tight(&tables);
-                    let tiles = cut(&tables, sides, room).unwrap();
+                    let tiles = cut(&tables, sides, room, 0).unwrap();
                     let numbers = |tile: &Cut| tile.iter().map(Range::len).product::<usize>();
                     assert!(tiles.iter().all(|t| numbers(t) <= 1000), "{tiles:?}");
                     let all: usize = tiles.iter().map(numbers).sum();
                     assert_eq!(all, ROWS * COLUMNS, "{first:?} {second:?}");
-                    let why = cut(&tables, sides, room - 1).err().unwrap().reason;
+                    let why = cut(&tables, sides, room - 1, 0).err().unwrap().reason;
                     assert!(why.contains("more than this program unpacks"), "{why}");
                 });
             }
@@ -755,7 +758,7 @@ mod tests {
         let files = File::both(files.0.each_ref().map(|p| &**p), &go).unwrap();
         let said = AtomicUsize::new(0);
         let say = |_| _ = said.fetch_add(1, Ordering::Relaxed);
-        let job = Job::new(&files, "ft", Settings::of("ft"), &go, &say);
+        let job = Job::new(files.each_ref(), "ft", Settings::of("ft"), &go, &say);
         job.told(1);
         go.store(true, Ordering::Relaxed);
         job.told(1);
@@ -812,7 +815,7 @@ mod tests {
                     ..table.clone()
                 };
                 let sides = [Side::First(rows), Side::First(columns)];
-                let all = cut(&[&table, &table], sides, TILES).unwrap();
+                let all = cut(&[&table, &table], sides, TILES, 0).unwrap();
                 assert!(tiles.contains(&all.len()), "{chunk:?}: {}", all.len());
                 for [rows, columns] in all {
                     assert!(rows.len() * columns.len() <= numbers, "{chunk:?}");

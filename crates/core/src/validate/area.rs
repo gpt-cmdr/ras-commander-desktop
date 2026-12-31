@@ -1,6 +1,7 @@
 //! The rows of a 2D area: its cells and faces, which only count if both files have the same mesh.
 
 use super::job::{Found, Got, Job, Not, from_each, lack};
+use super::repeats::{Extra, Ranges};
 use super::table::{Held, Holds, Side, Table};
 use super::tally::{Seen, Tally, inside, levels};
 use super::{AREA, Flooded, HIGHEST, Kind, MESH, Numbers, Place, Quantity, TIME, WET, WSE, Why};
@@ -20,6 +21,7 @@ pub(super) struct Mesh<'a> {
     first: Vec<u32>,
     /// Lowest ground and surface area of the real cells, or why they aren't known.
     ground: Got<Held>,
+    ground_single: [bool; 2],
     surface: Got<Held>,
 }
 
@@ -42,6 +44,11 @@ impl Wet {
     fn new(faces: usize, times: usize) -> Self {
         let bits = vec![0; (2 * faces * times).div_ceil(64)];
         Self { faces, bits }
+    }
+
+    fn marked(&self, time: usize, face: usize) -> bool {
+        let i = 2 * (time * self.faces + face);
+        self.bits[i / 64] & (1 << (i % 64)) != 0
     }
 
     /// Why the velocities of a face aren't compared, if it isn't under water in both files. What
@@ -89,8 +96,63 @@ fn against_itself(list: &Table, what: &str) -> Not {
 }
 
 impl<'a> Job<'a> {
+    pub(super) fn check_mesh(&self, area: &str) -> Got<()> {
+        let mesh = self.mesh(area)?;
+        // A field missing from the first run already prevents every row that needs it.
+        let required = |result: Got<()>| match result {
+            Err(not) if not.lacks.iter().any(|lack| lack.file == 0) => Ok(()),
+            other => other,
+        };
+        if mesh.faces > 0 {
+            required(self.faces(area, &mesh).map(|_| ()))?;
+        }
+        required(mesh.ground.map(|_| ()))?;
+        required(mesh.surface.map(|_| ()))?;
+        Ok(())
+    }
+
+    fn area_repeats(
+        &self,
+        area: &str,
+        first: &Table,
+        columns: usize,
+        highest: bool,
+    ) -> Vec<Option<Extra<'a>>> {
+        self.repeats
+            .iter()
+            .map(|r| {
+                let read = || {
+                    let all = if first.path.ends_with(WSE) {
+                        r.table(
+                            1,
+                            &format!("{AREAS}/{area}/Cells Face and Orientation Info"),
+                            Holds::Whole,
+                        )?
+                        .rows
+                    } else {
+                        columns
+                    };
+                    let table = if highest {
+                        r.highest(1, &first.path, &[columns, all])?
+                    } else {
+                        r.over_time(1, &first.path, &[columns, all])?
+                    };
+                    if highest {
+                        r.check_times(&table, columns)?;
+                    }
+                    Ok(Extra {
+                        table,
+                        columns: Vec::new(),
+                    })
+                };
+                r.usable(read())
+            })
+            .collect()
+    }
+
     /// The mesh of an area, or why the two aren't the same, or why one doesn't agree with itself.
     pub(super) fn mesh(&self, area: &str) -> Got<Mesh<'a>> {
+        let right = self.files[1].short_name();
         let other = |what: String| Not::from(format!("2D area {area} has another mesh: {what}."));
         let open = |name: &str, holds: Holds, columns: usize| -> Got<Pair<'a>> {
             from_each(|file| {
@@ -122,7 +184,7 @@ impl<'a> Job<'a> {
         let same = |tables: &Pair, what: &str, differs: &str, others: Option<usize>| {
             let [n, m] = tables.each_ref().map(|t| t.rows);
             if n != m {
-                let what = format!("{n} {what}s in the first result and {m} in the second");
+                let what = format!("{n} {what}s in the first result and {m} in the {right}");
                 return Err(other(what));
             }
             let name = tables[0].name();
@@ -135,14 +197,19 @@ impl<'a> Job<'a> {
                     } else if !a.is_finite() || !b.is_finite() {
                         let file = usize::from(a.is_finite());
                         let what = format!("{name} for {what} {row}");
-                        found = Err(vec![lack(file, what, Why::Unknown)].into());
+                        found = Err(vec![lack(self.files[file].which, what, Why::Unknown)].into());
                     } else if a != b {
                         found = Err(other(format!("{what} {row} {differs}")));
                     } else if others.is_some() {
                         match named.get_mut(a as usize).filter(|_| a >= 0.0) {
                             Some(count) => *count += 1,
                             None => {
-                                let why = "names something that isn't there";
+                                let item = if name == "Faces Cell Indexes" {
+                                    "cell"
+                                } else {
+                                    "corner point"
+                                };
+                                let why = format!("names {item} {a}, which isn't listed");
                                 let why = format!("{what} {row} {why}: \"{name}\"");
                                 found = Err(format!("In 2D area {area} {why}.").into());
                             }
@@ -167,7 +234,7 @@ impl<'a> Job<'a> {
         }
         if cells != second.0 {
             let what = format!(
-                "{cells} cells in the first result and {} in the second",
+                "{cells} cells in the first result and {} in the {right}",
                 second.0
             );
             return Err(other(what));
@@ -181,7 +248,11 @@ impl<'a> Job<'a> {
         for (ends, corners) in ends.iter().zip(&corners) {
             ends.fits(ends.rows, &[faces], "faces")?;
             if corners.rows > 2 * faces {
-                let what = format!("{} corner points for {faces} faces", corners.rows);
+                let what = format!(
+                    "{} corner points, but {faces} faces have only {} ends",
+                    corners.rows,
+                    2 * faces
+                );
                 return Err(format!("2D area {area} has {what}.").into());
             }
         }
@@ -197,17 +268,22 @@ impl<'a> Job<'a> {
                 }
                 Ok(tables)
             };
-            self.agreed(open(), cells, "cell", |i| {
+            let lists = open();
+            let single = lists
+                .as_ref()
+                .map_or([false; 2], |l| l.each_ref().map(|t| t.single));
+            self.agreed(lists, cells, "cell", |i| {
                 other(format!("the {what} of cell {i} is different"))
             })
+            .map(|held| (held, single))
         };
-        let ground = of_cells("Cells Minimum Elevation", "lowest ground")?;
-        let mut surface = of_cells("Cells Surface Area", "surface area")?;
+        let (ground, ground_single) = of_cells("Cells Minimum Elevation", "lowest ground")?;
+        let (mut surface, _) = of_cells("Cells Surface Area", "surface area")?;
         if let Ok(area_of) = &surface
             && let Some(cell) = (0..cells).find(|cell| area_of.at(*cell) < 0.0)
         {
             let what = format!("The surface area of cell {cell} of 2D area {area}");
-            surface = Err(format!("{what} is less than nothing.").into());
+            surface = Err(format!("{what} is negative.").into());
         }
         let [beside, _] = beside;
         Ok(Mesh {
@@ -217,6 +293,7 @@ impl<'a> Job<'a> {
             beside,
             first,
             ground,
+            ground_single,
             surface,
         })
     }
@@ -226,15 +303,24 @@ impl<'a> Job<'a> {
     /// real cells come first. Those after them have one face. If the list doesn't agree with
     /// itself, nobody knows which cells count.
     fn cells(&self, list: &Table, area: &str) -> Got<(usize, Vec<u32>)> {
-        let (mut real, mut next, mut begins) = (0, 0.0, 0.0);
-        let mut faces = Vec::with_capacity(list.rows);
+        // A chunk may hold only one column. Keep each start until its count arrives.
+        let mut real = 0;
+        let mut next = 0.0;
+        let mut faces = vec![0_u32; list.rows];
         self.through([list], Side::First(list.rows), Side::First(2), |tile| {
             let mut found = Ok(());
             tile.each(|cell, column, [number]| {
                 if found.is_err() {
                 } else if column == 0 {
-                    begins = number;
-                } else if begins != next || number < 1.0 || number.is_nan() {
+                    if !(0.0..=u32::MAX as f64).contains(&number) {
+                        found = Err(against_itself(
+                            list,
+                            &format!("cell {cell} has no starting face"),
+                        ));
+                    } else {
+                        faces[cell] = number as u32;
+                    }
+                } else if f64::from(faces[cell]) != next || number < 1.0 || number.is_nan() {
                     let what =
                         format!("the faces of cell {cell} don't follow those of the one before");
                     found = Err(against_itself(list, &what));
@@ -245,7 +331,7 @@ impl<'a> Job<'a> {
                         found = Err(against_itself(list, &what));
                     }
                     real += usize::from(number > 1.0);
-                    faces.push(number as u32);
+                    faces[cell] = number as u32;
                 }
             });
             found
@@ -306,7 +392,7 @@ impl<'a> Job<'a> {
         let lacks = lacks.iter().enumerate();
         let lacks = lacks.filter_map(|(file, i)| {
             Some(lack(
-                file,
+                self.files[file].which,
                 format!("{name} for {what} {}", (*i)?),
                 Why::Unknown,
             ))
@@ -423,10 +509,26 @@ impl<'a> Job<'a> {
             Ok(ready) => ready,
             Err(not) => return [0; 3].map(|_| Err(not.clone())),
         };
+        let mut peak_read = Ok(());
+        for table in &level {
+            match self.peak_outside(table, mesh.cells) {
+                Ok(Some(not)) => return [0; 3].map(|_| Err(not.clone())),
+                Ok(None) => {}
+                Err(not) => peak_read = Err(not),
+            }
+        }
         let row = Side::Of(&[[0; 2]]);
         let mut tally = Tally::new(mesh.cells, 1);
         let mut flooded = Flooded::default();
         let mut wet = Wet::new(mesh.faces, 1);
+        let mut masks: Vec<_> = self
+            .repeats
+            .iter()
+            .map(|_| Wet::new(mesh.faces, 1))
+            .collect();
+        let mut levels_span = Ranges::default();
+        let mut flood_span = Ranges::default();
+        let extra = self.area_repeats(area, &level[0], mesh.cells, true);
         let single = level.each_ref().map(|t| t.single);
         let (tolerance, depth) = (self.set.water_surface, self.set.wet_depth);
         let read = self.through(
@@ -434,14 +536,45 @@ impl<'a> Job<'a> {
             row,
             Side::First(mesh.cells),
             |tile| {
+                let more = tile.extra(self, &extra, None);
                 tile.each(|_, cell, pair| {
                     let low = ground.at(cell);
-                    let seen = levels(pair, single, low, ground.is_single());
+                    let seen = levels(pair, single, low, mesh.ground_single);
+                    let within = match seen {
+                        Seen::Values(both, single) => inside(both, single, tolerance),
+                        _ => false,
+                    };
+                    if !more.is_empty() {
+                        let i = tile.offset(0, cell);
+                        let ends = levels_span.levels(
+                            cell,
+                            None,
+                            (pair, single),
+                            (low, mesh.ground_single),
+                            more.iter().map(|v| v[i]),
+                            tolerance,
+                        );
+                        if ends.is_some_and(|[a, b]| a - low <= depth && b - low > depth) {
+                            flood_span.see(
+                                surface(pair[0], low),
+                                more.iter().map(|v| surface(v[i], low)),
+                                (0, cell),
+                                || Some(Place::Number(cell)),
+                                |_| [None; 2],
+                            );
+                        } else if !within
+                            && pair.into_iter().all(f64::is_finite)
+                            && (pair[0] - low > depth) != (pair[1] - low > depth)
+                        {
+                            flood_span.outside = true;
+                        }
+                        if let Ok(faces) = faces {
+                            for (mask, v) in masks.iter_mut().zip(&more) {
+                                mask.mark(0, cell, [v[i], f64::NAN], low, faces, depth);
+                            }
+                        }
+                    }
                     if let Ok(surface) = &mesh.surface {
-                        let within = match seen {
-                            Seen::Values(both, single) => inside(both, single, tolerance),
-                            _ => false,
-                        };
                         flooded.see(
                             pair,
                             pair.map(|l| l - low > depth),
@@ -462,31 +595,93 @@ impl<'a> Job<'a> {
         }
         let speed = speed.and_then(|speed| {
             faces.as_ref().map_err(Clone::clone)?;
+            from_each::<_, 2>(|i| self.check_times(&speed[i], mesh.faces))?;
             let mut tally = Tally::new(mesh.faces, 1);
             let single = speed.each_ref().map(|t| t.single);
+            let speeds = self.area_repeats(area, &speed[0], mesh.faces, true);
+            let mut span = Ranges::default();
             self.through(
                 [&speed[0], &speed[1]],
                 row,
                 Side::First(mesh.faces),
                 |tile| {
-                    tile.each(|_, face, pair| match wet.against(0, face) {
-                        None => tally.see_sizes(face, pair, single, self.set.velocity),
-                        Some(why) => tally.see(0, face, why, 0.0),
+                    let more = tile.extra(self, &speeds, None);
+                    tile.each(|_, face, pair| {
+                        let why = wet.against(0, face);
+                        if !more.is_empty() {
+                            let i = tile.offset(0, face);
+                            let values = more.iter().zip(&masks).map(|(v, m)| {
+                                if m.marked(0, face) {
+                                    v[i].abs()
+                                } else {
+                                    f64::NAN
+                                }
+                            });
+                            span.velocity(
+                                face,
+                                None,
+                                (pair.map(f64::abs), single),
+                                (&wet, 0),
+                                values,
+                                self.set.velocity,
+                            );
+                        }
+                        match why {
+                            None => tally.see_sizes(face, pair, single, self.set.velocity),
+                            Some(why) => tally.see(0, face, why, 0.0),
+                        }
                     });
                     Ok(())
                 },
             )?;
             let kind = Kind::Faces(area.into());
+            self.peak_times(&mut span, &speed[0], &speeds)?;
             self.highest_done(Quantity::HighestVelocity, &kind, tally, &speed)
+                .map(|f| span.finish(f))
         });
         let kind = Kind::Cells(area.into());
-        let level = self.highest_done(Quantity::HighestWaterSurface, &kind, tally, &level);
-        let flooded = mesh.surface.as_ref().map_err(Clone::clone).map(|_| {
-            // It lacks the cells that the highest water surface lacks.
-            let beside = level.as_ref().map(|(_, not)| not.clone());
-            (Numbers::Flooded(flooded), beside.unwrap_or_default())
+        let most = tally.most();
+        let (mut numbers, beside) = tally.done(
+            Quantity::HighestWaterSurface,
+            &kind,
+            Place::Number,
+            [None; 2],
+        );
+        let checked = peak_read.and_then(|()| {
+            self.peak_times(&mut levels_span, &level[0], &extra)?;
+            if let Some((_, place)) = most
+                && let Numbers::Differences(d) = &mut numbers
+                && let Some(largest) = &mut d.largest
+            {
+                largest.times =
+                    from_each(|i| self.when(&level[i], place).map(|ms| ms.map(super::Moment)))?;
+            }
+            Ok(())
         });
+        let flooded = mesh.surface.as_ref().map_err(Clone::clone).and_then(|_| {
+            self.peak_times(&mut flood_span, &level[0], &extra)?;
+            Ok(flood_span.finish((Numbers::Flooded(flooded), beside.clone())))
+        });
+        let level = checked.map(|()| (numbers, beside, levels_span));
         [level, speed, flooded]
+    }
+
+    fn peak_times(&self, span: &mut Ranges, first: &Table, more: &[Option<Extra>]) -> Got<()> {
+        if let Some(s) = &mut span.widest
+            && let Some(Place::Number(place)) = s.place
+        {
+            for (time, run) in s.times.iter_mut().zip(s.runs) {
+                if run == 0 {
+                    *time = self.when(first, place)?.map(super::Moment);
+                } else if let Some(extra) = &more[run - 1] {
+                    *time = self.repeats[run - 1]
+                        .usable(self.when(&extra.table, place))
+                        .flatten()
+                        .map(super::Moment);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The numbers of a row of highest values. Only the time of the largest difference is read.
@@ -496,7 +691,7 @@ impl<'a> Job<'a> {
         kind: &Kind,
         tally: Tally,
         tables: &Pair,
-    ) -> Got<Found> {
+    ) -> Got<(Numbers, Not)> {
         let when = match tally.most() {
             Some((_, place)) => from_each(|file| self.when(&tables[file], place))?,
             None => [None; 2],
@@ -532,7 +727,15 @@ impl<'a> Job<'a> {
             let speed = speed.as_ref().map_or(1, |(speed, _)| speed[f].high());
             level[f].high().max(speed)
         });
-        let most = (WET * 4 / mesh.faces.max(1)).min(chunk[0].max(chunk[1]).max(32));
+        let levels_more = self.area_repeats(area, &level[0], mesh.cells, false);
+        let speeds_more = speed
+            .as_ref()
+            .map(|(s, _)| self.area_repeats(area, &s[0], mesh.faces, false))
+            .unwrap_or_default();
+        let mut levels_span = Ranges::default();
+        let mut speeds_span = Ranges::default();
+        let most = (WET * 4 / mesh.faces.max(1) / (1 + self.repeats.len()))
+            .min(chunk[0].max(chunk[1]).max(32));
         let bands = Side::Of(&times.rows).pieces(chunk, most);
         let mut tally = Tally::with(mesh.cells, times.ms.len(), self.sizes);
         let single = level.each_ref().map(|t| t.single);
@@ -541,11 +744,33 @@ impl<'a> Job<'a> {
             for band in &bands {
                 let rows = Side::Of(&times.rows[band.clone()]);
                 let mut wet = Wet::new(mesh.faces, band.len());
+                let mut masks: Vec<_> = self
+                    .repeats
+                    .iter()
+                    .map(|_| Wet::new(mesh.faces, band.len()))
+                    .collect();
                 let level = [&level[0], &level[1]];
                 let read = self.through(level, rows, Side::First(mesh.cells), |tile| {
+                    let more = tile.extra(self, &levels_more, Some(&times.ms[band.clone()]));
                     tile.each(|row, cell, pair| {
                         let low = ground.at(cell);
-                        let seen = levels(pair, single, low, ground.is_single());
+                        if !more.is_empty() {
+                            let i = tile.offset(row, cell);
+                            levels_span.levels(
+                                cell,
+                                Some(times.ms[band.start + row]),
+                                (pair, single),
+                                (low, mesh.ground_single),
+                                more.iter().map(|v| v[i]),
+                                self.set.water_surface,
+                            );
+                            if let Ok(faces) = faces {
+                                for (mask, v) in masks.iter_mut().zip(&more) {
+                                    mask.mark(row, cell, [v[i], f64::NAN], low, faces, depth);
+                                }
+                            }
+                        }
+                        let seen = levels(pair, single, low, mesh.ground_single);
                         tally.see(band.start + row, cell, seen, self.set.water_surface);
                         if let Ok(faces) = faces {
                             wet.mark(row, cell, pair, low, faces, depth);
@@ -563,7 +788,23 @@ impl<'a> Job<'a> {
                 let single = tables.each_ref().map(|t| t.single);
                 let both = [&tables[0], &tables[1]];
                 let read = self.through(both, rows, Side::First(mesh.faces), |tile| {
+                    let more = tile.extra(self, &speeds_more, Some(&times.ms[band.clone()]));
                     tile.each(|row, face, pair| {
+                        if !more.is_empty() {
+                            let i = tile.offset(row, face);
+                            let values = more
+                                .iter()
+                                .zip(&masks)
+                                .map(|(v, m)| if m.marked(row, face) { v[i] } else { f64::NAN });
+                            speeds_span.velocity(
+                                face,
+                                Some(times.ms[band.start + row]),
+                                (pair, single),
+                                (&wet, row),
+                                values,
+                                self.set.velocity,
+                            );
+                        }
                         let why = wet.against(row, face);
                         let seen = why.unwrap_or(Seen::Values(pair, single));
                         tally.see(band.start + row, face, seen, self.set.velocity);
@@ -588,7 +829,10 @@ impl<'a> Job<'a> {
         let level = done(tally, Quantity::WaterSurface, Kind::Cells(area.into()));
         let speed =
             speed.map(|(_, tally)| done(tally, Quantity::Velocity, Kind::Faces(area.into())));
-        [Ok(level), speed]
+        [
+            Ok(levels_span.finish(level)),
+            speed.map(|s| speeds_span.finish(s)),
+        ]
     }
 }
 
@@ -608,4 +852,80 @@ impl Flooded {
         cells.number += 1;
         cells.area += area;
     }
+}
+
+fn surface(value: f64, low: f64) -> f64 {
+    if value.is_finite() {
+        value.max(low)
+    } else {
+        value
+    }
+}
+
+impl Ranges {
+    fn levels(
+        &mut self,
+        cell: usize,
+        time: Option<i64>,
+        (pair, single): ([f64; 2], [bool; 2]),
+        (low, digits): (f64, [bool; 2]),
+        more: impl Iterator<Item = f64>,
+        tolerance: f64,
+    ) -> Option<[f64; 2]> {
+        let ends = self.see(
+            surface(pair[0], low),
+            more.map(|v| surface(v, low)),
+            (time.unwrap_or_default(), cell),
+            || Some(Place::Number(cell)),
+            |_| [time; 2],
+        );
+        if let Seen::Values(values, digits) = levels(pair, single, low, digits) {
+            self.check(ends, values, digits, tolerance);
+        }
+        ends
+    }
+
+    fn velocity(
+        &mut self,
+        face: usize,
+        time: Option<i64>,
+        (pair, single): ([f64; 2], [bool; 2]),
+        (wet, row): (&Wet, usize),
+        more: impl Iterator<Item = f64>,
+        tolerance: f64,
+    ) {
+        let first = if wet.marked(row, face) {
+            pair[0]
+        } else {
+            f64::NAN
+        };
+        let ends = self.see(
+            first,
+            more,
+            (time.unwrap_or_default(), face),
+            || Some(Place::Number(face)),
+            |_| [time; 2],
+        );
+        if wet.against(row, face).is_none() {
+            self.check(ends, pair, single, tolerance);
+        }
+    }
+}
+
+#[test]
+fn tied_repeat_distances_use_earliest_time_then_first_place_in_any_order() {
+    let mut span = Ranges::default();
+    for (time, cell) in [(8, 1), (2, 9), (2, 3), (8, 0)] {
+        span.levels(
+            cell,
+            Some(time),
+            ([1., 1.], [false; 2]),
+            (0., [false; 2]),
+            std::iter::once(2.),
+            0.,
+        );
+    }
+    let widest = span.widest.unwrap();
+    assert_eq!(widest.place, Some(Place::Number(3)));
+    assert_eq!(widest.times, [Some(super::Moment(2)); 2]);
 }
