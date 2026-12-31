@@ -129,6 +129,8 @@ pub(super) struct File {
     pub which: usize,
     pub times: Got<Times>,
     pub window: Got<Window>,
+    /// The version of HEC-RAS, as the file says it.
+    pub version: String,
     /// The library's own reader. It knows where in the file a table is.
     places: Hdf5File,
     /// What the file was before anything was read.
@@ -171,11 +173,14 @@ impl File {
         if has("Geometry")?.is_none() {
             return Err(refused("holds no geometry", None));
         }
+        let about = s.typed_group_attributes("/");
+        let about = about.map_err(|e| unread(e.to_string()))?;
         let mut file = Self {
             s,
             which,
             times: Err(Not::default()),
             window: Err(Not::default()),
+            version: texts(&about, "File Version").concat(),
             places: Hdf5File::open(path).map_err(|e| unread(e.to_string()))?,
             before,
         };

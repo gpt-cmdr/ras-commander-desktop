@@ -1,14 +1,15 @@
 //! The rows of places with a name: cross sections, storage areas, reference lines, boundary lines.
 
-use super::job::{Got, Highest, Job, Not, from_each, lack};
+use super::job::{Found, Got, Highest, Job, Not, from_each, lack, lacking};
 use super::read::{bad, broken, moment, texts, there};
 use super::table::{Side, Table};
 use super::tally::{Seen, Tally};
-use super::{AREA, HIGHEST, Kind, Lack, NAMES, Numbers, Place, Quantity, TIME, WSE, Why};
+use super::{AREA, HIGHEST, Kind, NAMES, Place, Quantity, TIME, WSE, Why};
 use crate::META_BYTES;
 use crate::layers::strings;
 use crate::results::MAX_WSE;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Display;
 
 /// A place that a file has, and its column in the tables of the results. `None` if only the
 /// geometry names it, or if it has a table of its own.
@@ -16,6 +17,7 @@ type Named = (Place, Option<usize>);
 
 /// The places of a kind that both files have, matched by name and in the order of the names.
 pub(super) struct Places {
+    kind: Kind,
     names: Vec<Place>,
     /// The column of each place in the tables of both files, and how many there are in all.
     columns: Vec<[Option<usize>; 2]>,
@@ -43,51 +45,49 @@ impl Places {
             not.places = names.map(|n| n.iter().map(|(name, _)| name.clone()).collect());
             return Err(not);
         }
-        let mut columns = [BTreeMap::new(), BTreeMap::new()];
-        for (file, columns) in columns.iter_mut().enumerate() {
-            for (name, column) in names[file] {
-                let file = NAMES[file];
-                let Place::Name(parts) = name else {
-                    continue;
-                };
-                if parts.last().is_none_or(String::is_empty) {
-                    return Err(format!("The {file} has {kind} without a name.").into());
-                }
-                if columns.insert(name, *column).is_some() {
-                    return Err(format!("The {file} has two {kind} of the same name.").into());
-                }
-            }
-        }
-        let [first, mut second] = columns;
+        let columns = |n: &'_ Vec<Named>| n.iter().cloned().collect::<BTreeMap<_, _>>();
+        let [first, mut second] = names.map(columns);
         let mut out = Self {
+            kind: kind.clone(),
             names: Vec::new(),
             columns: Vec::new(),
             all: names.map(|n| n.iter().filter(|(_, column)| column.is_some()).count()),
             beside: Not::default(),
         };
         for (name, column) in first {
-            match second.remove(name) {
+            match second.remove(&name) {
                 Some(other) => {
-                    out.names.push(name.clone());
+                    out.names.push(name);
                     out.columns.push([column, other]);
                 }
-                None => out.beside.places[0].push(name.clone()),
+                None => out.beside.places[0].push(name),
             }
         }
-        out.beside.places[1] = second.into_keys().cloned().collect();
+        out.beside.places[1] = second.into_keys().collect();
         Ok(out)
     }
 
-    /// Leaves out a place that both files name.
-    fn leave_out(&mut self, at: usize, why: &Not) {
-        let name = self.names.remove(at);
-        self.columns.remove(at);
-        let mut not = Not {
-            places: [vec![name.clone()], vec![name]],
+    /// Leaves out places that both files name, each for its own reason.
+    fn leave_out(&mut self, why: impl Fn(usize, &Place) -> Option<Not>) {
+        let mut gone = Vec::new();
+        let names = std::mem::take(&mut self.names);
+        let columns = std::mem::take(&mut self.columns);
+        for (i, (name, columns)) in names.into_iter().zip(columns).enumerate() {
+            match why(i, &name) {
+                Some(why) => {
+                    self.beside.add(&why);
+                    gone.push(name);
+                }
+                None => {
+                    self.names.push(name);
+                    self.columns.push(columns);
+                }
+            }
+        }
+        self.beside.add(&Not {
+            places: [gone.clone(), gone],
             ..Not::default()
-        };
-        not.add(why);
-        self.beside.add(&not);
+        });
     }
 
     /// The two tables that hold all places, for those with a column in both files or in one.
@@ -110,31 +110,40 @@ impl Places {
         out
     }
 
-    /// Says for which places a file has no numbers, though it names them. If neither has, the
-    /// place is left out, and there is an error if nothing is left. If one has, the numbers of the
-    /// other are missing.
-    fn without(&mut self, has: &[[bool; 2]], what: &str) -> Got<()> {
+    /// Leaves out the places that both files name and neither has a flow for, and says so. An error
+    /// if nothing is left.
+    fn without(&mut self, has: &[[bool; 2]]) -> Got<()> {
         for file in [0, 1] {
-            let names = self.names.iter().zip(has).filter(|(_, has)| !has[file]);
-            let lacks = names.map(|(name, _)| lack(file, format!("{what}: {name}"), Why::Unknown));
-            let lacks: Vec<Lack> = lacks.collect();
-            let mut not = Not::from(lacks);
-            if not.lacks.len() > 3 {
-                // Naming each of them in a sentence would fill the screen. The lacks do.
-                let (file, count) = (NAMES[file], not.lacks.len());
-                not.reason =
-                    format!("The {file} has no \"{what}\" for {count} lines: unknown why.");
-            }
-            self.beside.add(&not);
+            let names = self.names.iter().zip(has);
+            let names = names.filter(|(_, has)| **has == [false; 2]);
+            let names = names.map(|(name, _)| (name.clone(), false));
+            self.beside.add(&lacking(file, "Flow", &self.kind, names));
         }
-        for at in (0..has.len()).rev().filter(|i| has[*i] == [false; 2]) {
-            self.leave_out(at, &Not::default());
-        }
+        self.leave_out(|i, _| (has[i] == [false; 2]).then(Not::default));
         match self.names.is_empty() && !has.is_empty() {
             true => Err(std::mem::take(&mut self.beside)),
             false => Ok(()),
         }
     }
+}
+
+/// An error if a list of a file has two places of the same name, or one without a name.
+pub(super) fn distinct<'n>(
+    file: usize,
+    kind: impl Display,
+    names: impl IntoIterator<Item = &'n Place>,
+) -> Got<()> {
+    let mut seen = BTreeSet::new();
+    for place in names {
+        let file = NAMES[file];
+        if matches!(place, Place::Name(parts) if parts.last().is_none_or(String::is_empty)) {
+            return Err(format!("The {file} has {kind} without a name.").into());
+        }
+        if !seen.insert(place) {
+            return Err(format!("The {file} has two {kind} of the same name.").into());
+        }
+    }
+    Ok(())
 }
 
 impl<'a> Job<'a> {
@@ -165,7 +174,8 @@ impl<'a> Job<'a> {
             }
             Kind::StorageAreas => in_tables(self.geometry_names(file, group, ["Name"])?),
             Kind::ReferenceLines => {
-                let model = self.geometry_names(file, group, ["SA-2D", "Name"]);
+                let model = self.geometry_names(file, group, ["SA-2D", "Name"])?;
+                distinct(file, kind, &model)?;
                 match from.list(&format!("{TIME}/{group}/Name"))? {
                     Some(all) => {
                         // The results name them as `line|area`.
@@ -175,8 +185,7 @@ impl<'a> Job<'a> {
                         };
                         let mut all = in_tables(all.iter().map(parts).collect());
                         let known: BTreeSet<_> = all.iter().map(|(name, _)| name.clone()).collect();
-                        let more = model.unwrap_or_default().into_iter();
-                        let more = more.filter(|name| {
+                        let more = model.into_iter().filter(|name| {
                             // One without an area is named by itself in the results.
                             let Place::Name(parts) = name else {
                                 return false;
@@ -189,7 +198,7 @@ impl<'a> Job<'a> {
                         all
                     }
                     None => {
-                        if !model?.is_empty() {
+                        if !model.is_empty() {
                             return Err(vec![lack(file, group, Why::Unknown)].into());
                         }
                         Vec::new()
@@ -197,26 +206,48 @@ impl<'a> Job<'a> {
                 }
             }
             _ => {
-                let all = self.geometry_names(file, "Boundary Condition Lines", ["SA-2D", "Name"]);
-                all?.into_iter().map(|name| (name, None)).collect()
+                let all =
+                    self.geometry_names(file, "Boundary Condition Lines", ["SA-2D", "Name"])?;
+                self.boundary_tables(file, group, &all)?;
+                all.into_iter().map(|name| (name, None)).collect()
             }
         };
+        distinct(file, kind, all.iter().map(|(name, _)| name))?;
         if !all.is_empty() {
             return Ok(all);
         }
-        // HEC-RAS 5 writes highest values for two cross sections that a 2D model doesn't have. So
-        // only values over time show that there is something.
         let mut held = from.members(&format!("{TIME}/{group}"))?;
-        if *kind == Kind::BoundaryLines {
-            for area in from.groups(&format!("{TIME}/{AREA}"))? {
-                held.extend(from.members(&format!("{TIME}/{AREA}/{area}/{group}"))?);
-            }
+        // HEC-RAS 5 writes highest values for two cross sections that a 2D model doesn't have.
+        if *kind != Kind::CrossSections || !from.version.starts_with("HEC-RAS 5") {
+            held.extend(from.members(&format!("{HIGHEST}/{group}"))?);
         }
         if held.is_empty() {
             return Ok(all);
         }
         let file = NAMES[file];
         Err(format!("The {file} has results for {kind} and doesn't name them.").into())
+    }
+
+    /// An error if a file holds results for a boundary line that its geometry doesn't name.
+    fn boundary_tables(&self, file: usize, group: &str, lines: &[Place]) -> Got<()> {
+        let from = &self.files[file];
+        let known: BTreeSet<_> = lines.iter().map(table_of).collect();
+        for area in from.groups(&format!("{TIME}/{AREA}"))? {
+            for table in from.members(&format!("{TIME}/{AREA}/{area}/{group}"))? {
+                // HEC-RAS keeps more beside the table of a line, such as `line - Flow per Face`.
+                let mut parts = table.match_indices(" - ").map(|(i, _)| &table[..i]);
+                let own = name([&area, &table]);
+                if !known.contains(&own) && !parts.any(|line| known.contains(&name([&*area, line])))
+                {
+                    let file = NAMES[file];
+                    let why = "and its geometry doesn't name that line";
+                    return Err(
+                        format!("The {file} has results for boundary line {own}, {why}.").into(),
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn geometry_names<const N: usize>(
@@ -292,20 +323,17 @@ impl<'a> Job<'a> {
     ) {
         let sources = places.as_mut().map_err(|not| not.clone());
         let sources = sources.and_then(|places| {
-            for i in (0..places.names.len()).rev() {
-                let area = match &places.names[i] {
+            places.leave_out(|_, name| {
+                let area = match name {
                     Place::Name(parts) if parts.len() == 2 => &parts[0],
-                    _ => continue,
+                    _ => return None,
                 };
-                if let Some(why) = other.get(area) {
-                    let why = Not {
-                        reason: why.reason.clone(),
-                        detail: why.detail.clone(),
-                        ..Not::default()
-                    };
-                    places.leave_out(i, &why);
-                }
-            }
+                other.get(area).map(|why| Not {
+                    reason: why.reason.clone(),
+                    detail: why.detail.clone(),
+                    ..Not::default()
+                })
+            });
             match kind {
                 Kind::BoundaryLines => self.boundary_flows(places),
                 _ => {
@@ -317,7 +345,7 @@ impl<'a> Job<'a> {
                         .iter()
                         .map(|c| c.map(|c| c.is_some()))
                         .collect();
-                    places.without(&has, "Reference Lines")?;
+                    places.without(&has)?;
                     Ok(places.sources(tables))
                 }
             }
@@ -354,7 +382,7 @@ impl<'a> Job<'a> {
             .iter()
             .map(|f: &[_; 2]| f.each_ref().map(Option::is_some))
             .collect();
-        places.without(&has, "Boundary Conditions")?;
+        places.without(&has)?;
         let some = flows.into_iter().filter(|f| f.iter().any(Option::is_some));
         let sources = some.enumerate().map(|(place, flows)| {
             let columns = flows
@@ -460,7 +488,7 @@ impl<'a> Job<'a> {
         sources: &[Source],
         places: &Places,
         largest: Option<&Highest>,
-    ) -> Got<Numbers> {
+    ) -> Got<Found> {
         let n = places.names.len();
         let times = self.both_times()?;
         let mut tally = Tally::with(n, times.ms.len(), self.sizes);
@@ -507,11 +535,12 @@ impl<'a> Job<'a> {
             }
         }
         let when = tally.most().map(|(time, _)| times.ms[time]);
-        Ok(tally.done(|i| places.names[i].clone(), [when; 2]))
+        let name = |i: usize| places.names[i].clone();
+        Ok(tally.done(quantity, &places.kind, name, [when; 2]))
     }
 
     /// The differences of places with a name between their highest values, or the times of them.
-    fn at_highest(&self, quantity: Quantity, highest: &Highest, places: &Places) -> Got<Numbers> {
+    fn at_highest(&self, quantity: Quantity, highest: &Highest, places: &Places) -> Got<Found> {
         let start = self.same_window()?;
         let tolerance = self.counted_against(quantity)?;
         let mut tally = Tally::new(places.names.len(), 1);
@@ -533,7 +562,22 @@ impl<'a> Job<'a> {
             }
         }
         let when = tally.most().map_or([None; 2], |(_, i)| highest.ms[i]);
-        Ok(tally.done(|i| places.names[i].clone(), when))
+        let name = |i: usize| places.names[i].clone();
+        Ok(tally.done(quantity, &places.kind, name, when))
+    }
+}
+
+/// The area and the name of the table of a boundary line, or of the group it is in, because a slash
+/// in a name makes a path of it.
+fn table_of(line: &Place) -> Place {
+    match line {
+        Place::Name(parts) => {
+            let parts = parts
+                .iter()
+                .map(|part| part.split('/').next().unwrap_or(part).trim());
+            Place::Name(parts.map(ToOwned::to_owned).collect())
+        }
+        Place::Number(_) => line.clone(),
     }
 }
 

@@ -1,6 +1,7 @@
 //! Counting the differences of a row.
 
-use super::{Differences, Largest, Moment, Numbers, Place, SIZES};
+use super::job::{Not, lacking};
+use super::{Differences, Kind, Largest, Moment, Numbers, Place, Quantity, SIZES};
 
 /// What is found at a place, at one time or at its highest.
 pub(super) enum Seen {
@@ -90,7 +91,9 @@ const BITS: u32 = 21;
 pub(super) struct Tally {
     row: Differences,
     sum: f64,
-    places: Vec<bool>,
+    /// What was found at each place at any time: 1 if only the first file has a number, 2 if only
+    /// the second has one, 4 if both have.
+    places: Vec<u8>,
     most: Option<Most>,
     sizes: Sizes,
     /// The numbers of the row are known after going through them once.
@@ -124,7 +127,7 @@ impl Tally {
         Self {
             row: Differences::default(),
             sum: 0.0,
-            places: vec![false; places],
+            places: vec![0; places],
             most: None,
             sizes,
             again: false,
@@ -148,9 +151,12 @@ impl Tally {
         let size = difference.abs();
         if !self.again {
             match numbers {
-                [true, true] => {}
+                [true, true] => self.places[place] |= 4,
                 [false, false] => return self.row.missing_in_both += 1,
-                [first, _] => return self.row.missing[usize::from(first)] += 1,
+                [first, _] => {
+                    self.places[place] |= if first { 1 } else { 2 };
+                    return self.row.missing[usize::from(first)] += 1;
+                }
             }
             self.row.values += 1;
             self.row.equal += u64::from(size == 0.0);
@@ -159,7 +165,6 @@ impl Tally {
                 false => self.row.outside += 1,
             }
             self.sum += difference;
-            self.places[place] = true;
             let larger =
                 |m: &Most| size > m.size || size == m.size && (time, place) < (m.time, m.place);
             if self.most.as_ref().is_none_or(larger) {
@@ -267,8 +272,15 @@ impl Tally {
         self.most.as_ref().map(|m| (m.time, m.place))
     }
 
-    /// `when` are the times of the largest difference in both files.
-    pub fn done(mut self, place: impl Fn(usize) -> Place, when: [Option<i64>; 2]) -> Numbers {
+    /// The numbers of a row, and the places that only one of the files has numbers for. `when` are
+    /// the times of the largest difference in both files.
+    pub fn done(
+        mut self,
+        quantity: Quantity,
+        kind: &Kind,
+        place: impl Fn(usize) -> Place,
+        when: [Option<i64>; 2],
+    ) -> (Numbers, Not) {
         let n = self.row.values;
         if n > 0 {
             self.row.mean = Some(self.sum / n as f64);
@@ -280,7 +292,14 @@ impl Tally {
                 Sizes::Counts { known, .. } => f64::from_bits(*known),
             });
         }
-        self.row.places = self.places.iter().filter(|seen| **seen).count() as u64;
+        self.row.places = self.places.iter().filter(|has| **has > 3).count() as u64;
+        let mut beside = Not::default();
+        for (file, only_other) in [2, 1].into_iter().enumerate() {
+            let all = self.places.iter().enumerate();
+            let all = all.filter(|(_, has)| **has & only_other > 0);
+            let all = all.map(|(i, has)| (place(i), *has != only_other));
+            beside.add(&lacking(file, &quantity.to_string(), kind, all));
+        }
         self.row.largest = self.most.map(|most| Largest {
             place: place(most.place),
             times: when.map(|ms| ms.map(Moment)),
@@ -288,7 +307,7 @@ impl Tally {
             difference: most.difference,
             tolerance: most.tolerance,
         });
-        Numbers::Differences(self.row)
+        (Numbers::Differences(self.row), beside)
     }
 }
 
@@ -297,7 +316,11 @@ mod tests {
     use super::*;
 
     fn done(tally: Tally) -> Differences {
-        match tally.done(Place::Number, [None; 2]) {
+        let kind = Kind::CrossSections;
+        match tally
+            .done(Quantity::Flow, &kind, Place::Number, [None; 2])
+            .0
+        {
             Numbers::Differences(row) => row,
             other => panic!("{other:?}"),
         }

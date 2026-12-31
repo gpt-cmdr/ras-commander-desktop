@@ -1,7 +1,6 @@
 //! The rows of a 2D area: its cells and faces, which only count if both files have the same mesh.
 
-use super::job::{Got, Job, Not, from_each, lack};
-use super::read::bad;
+use super::job::{Found, Got, Job, Not, from_each, lack};
 use super::table::{Held, Holds, Side, Table};
 use super::tally::{Seen, Tally, inside, levels};
 use super::{AREA, Flooded, HIGHEST, Kind, MESH, Numbers, Place, Quantity, TIME, WET, WSE, Why};
@@ -16,15 +15,18 @@ pub(super) struct Mesh<'a> {
     faces: usize,
     /// The cells beside each face.
     beside: Table<'a>,
+    /// Where the faces of each real cell begin when they are listed cell by cell, and at last where
+    /// that list ends.
+    first: Vec<u32>,
     /// Lowest ground and surface area of the real cells, or why they aren't known.
     ground: Got<Held>,
     surface: Got<Held>,
 }
 
 /// What decides where velocities count.
-struct Faces {
+struct Faces<'m> {
     /// Where the faces of each cell begin in `of`.
-    first: Vec<u32>,
+    first: &'m [u32],
     of: Vec<u32>,
     lowest: Held,
 }
@@ -82,75 +84,115 @@ impl Wet {
 /// The two tables of a row.
 type Pair<'a> = [Table<'a>; 2];
 
+fn against_itself(list: &Table, what: &str) -> Not {
+    list.bad(&format!("doesn't agree with itself: {what}"))
+}
+
 impl<'a> Job<'a> {
-    /// The mesh of an area, or why the two aren't the same.
+    /// The mesh of an area, or why the two aren't the same, or why one doesn't agree with itself.
     pub(super) fn mesh(&self, area: &str) -> Got<Mesh<'a>> {
         let other = |what: String| Not::from(format!("2D area {area} has another mesh: {what}."));
-        let open = |name: &str, holds: Holds| {
-            from_each(|file| self.table(file, &format!("{AREAS}/{area}/{name}"), holds))
+        let open = |name: &str, holds: Holds, columns: usize| -> Got<Pair<'a>> {
+            from_each(|file| {
+                let table = self.table(file, &format!("{AREAS}/{area}/{name}"), holds)?;
+                table.fits(table.columns, &[columns], "columns")?;
+                Ok(table)
+            })
         };
-        let [first, second] = from_each(|file| self.cells(file, area))?;
-        if first.0 != second.0 {
-            let (n, m) = (first.0, second.0);
-            let what = format!("{n} cells in the first result and {m} in the second");
-            return Err(other(what));
+        let list = open("Cells Face and Orientation Info", Holds::Whole, 2)?;
+        let beside = open("Faces Cell Indexes", Holds::Whole, 2)?;
+        let all = list.each_ref().map(|t| t.rows);
+        // Before anything is read there has to be room for the three lists of numbers, where the
+        // faces of a cell are listed, that list with two cells for each face, and a mark for each
+        // face that is compared.
+        let wide = |name: &str| open(name, Holds::Decimals, 1).map_or(8, |t| t[0].held());
+        let cell = wide("Cells Minimum Elevation") + wide("Cells Surface Area") + 4;
+        let face = wide("Faces Minimum Elevation") + 9;
+        let (n, m) = (all[0].max(all[1]), beside[0].rows.max(beside[1].rows));
+        if cell
+            .saturating_mul(n)
+            .saturating_add(face.saturating_mul(m))
+            > MESH
+        {
+            let what = format!("{n} cells and {m} faces, more than this program compares");
+            return Err(format!("2D area {area} has {what}.").into());
         }
-        let (cells, all) = (first.0, [first.1, second.1]);
-        let same = |name: &str, holds: Holds, what: &str, differs: &str| {
-            let tables: Pair = open(name, holds)?;
-            for table in &tables {
-                table.fits(table.columns, &[2], "columns")?;
-            }
-            let [n, m] = [tables[0].rows, tables[1].rows];
+        // An error unless both files say the same of each of these. If they name others, of which
+        // there are so many, it comes back how often each is named.
+        let same = |tables: &Pair, what: &str, differs: &str, others: Option<usize>| {
+            let [n, m] = tables.each_ref().map(|t| t.rows);
             if n != m {
                 let what = format!("{n} {what}s in the first result and {m} in the second");
                 return Err(other(what));
             }
-            self.through(
-                [&tables[0], &tables[1]],
-                Side::First(n),
-                Side::First(2),
-                |tile| {
-                    let mut found = Ok(());
-                    tile.each(|row, _, pair| {
-                        if found.is_ok() && !pair[0].is_finite() | !pair[1].is_finite() {
-                            let file = usize::from(pair[0].is_finite());
-                            let what = format!("{name} for {what} {row}");
-                            found = Err(vec![lack(file, what, Why::Unknown)].into());
-                        } else if found.is_ok() && pair[0] != pair[1] {
-                            found = Err(other(format!("{what} {row} {differs}")));
+            let name = tables[0].name();
+            let mut named = vec![0_u32; others.unwrap_or(0)];
+            let both = [&tables[0], &tables[1]];
+            self.through(both, Side::First(n), Side::First(2), |tile| {
+                let mut found = Ok(());
+                tile.each(|row, _, [a, b]| {
+                    if found.is_err() {
+                    } else if !a.is_finite() || !b.is_finite() {
+                        let file = usize::from(a.is_finite());
+                        let what = format!("{name} for {what} {row}");
+                        found = Err(vec![lack(file, what, Why::Unknown)].into());
+                    } else if a != b {
+                        found = Err(other(format!("{what} {row} {differs}")));
+                    } else if others.is_some() {
+                        match named.get_mut(a as usize).filter(|_| a >= 0.0) {
+                            Some(count) => *count += 1,
+                            None => {
+                                let why = "names something that isn't there";
+                                let why = format!("{what} {row} {why}: \"{name}\"");
+                                found = Err(format!("In 2D area {area} {why}.").into());
+                            }
                         }
-                    });
-                    found
-                },
-            )?;
-            Ok::<_, Not>(tables)
+                    }
+                });
+                found
+            })?;
+            Ok(named)
         };
-        same(
-            "FacePoints Coordinate",
-            Holds::Decimals,
-            "corner point",
-            "has a different place",
-        )?;
-        let [beside, _] = same(
-            "Faces Cell Indexes",
-            Holds::Whole,
-            "face",
-            "lies between other cells",
-        )?;
-        let ends = same(
-            "Faces FacePoint Indexes",
-            Holds::Whole,
-            "face",
-            "lies between other corner points",
-        )?;
-        ends[0].fits(ends[0].rows, &[beside.rows], "faces")?;
+        // The real cells of each file, and how many faces it lists for each cell.
+        let [first, second] = from_each(|file| self.cells(&list[file], area))?;
+        let (cells, faces) = (first.0, beside[0].rows);
+        let there = Some(all[0].min(all[1]));
+        let named = same(&beside, "face", "lies between other cells", there);
+        for (file, (_, listed)) in [&first, &second].into_iter().enumerate() {
+            let named = named.iter().flatten().zip(listed).enumerate();
+            if let Some((cell, (n, listed))) = { named }.find(|(_, (n, listed))| n > listed) {
+                let what = format!("cell {cell} has {listed} faces, and {n} join it");
+                return Err(against_itself(&list[file], &what));
+            }
+        }
+        if cells != second.0 {
+            let what = format!(
+                "{cells} cells in the first result and {} in the second",
+                second.0
+            );
+            return Err(other(what));
+        }
+        let mut first = vec![0];
+        for named in &named?[..cells] {
+            first.push(first[first.len() - 1] + named);
+        }
+        let ends = open("Faces FacePoint Indexes", Holds::Whole, 2)?;
+        let corners = open("FacePoints Coordinate", Holds::Decimals, 2)?;
+        for (ends, corners) in ends.iter().zip(&corners) {
+            ends.fits(ends.rows, &[faces], "faces")?;
+            if corners.rows > 2 * faces {
+                let what = format!("{} corner points for {faces} faces", corners.rows);
+                return Err(format!("2D area {area} has {what}.").into());
+            }
+        }
+        same(&corners, "corner point", "has a different place", None)?;
+        let there = Some(corners[0].rows);
+        same(&ends, "face", "lies between other corner points", there)?;
         // Only of the real cells. What stands behind them isn't compared.
         let of_cells = |name: &str, what: &str| {
             let open = || {
-                let tables: Pair = open(name, Holds::Decimals)?;
+                let tables = open(name, Holds::Decimals, 1)?;
                 for (table, all) in tables.iter().zip(all) {
-                    table.fits(table.columns, &[1], "columns")?;
                     table.fits(table.rows, &[all, cells], "cells")?;
                 }
                 Ok(tables)
@@ -159,69 +201,68 @@ impl<'a> Job<'a> {
                 other(format!("the {what} of cell {i} is different"))
             })
         };
-        let faces = beside.rows;
-        // The three lists of numbers, where the faces of a cell are listed, that list with two
-        // cells for each face, and a mark for each face that is compared.
-        let wide = |name: &str| open(name, Holds::Decimals).map_or(8, |t| t[0].held());
-        let cell = wide("Cells Minimum Elevation") + wide("Cells Surface Area") + 4;
-        let face = wide("Faces Minimum Elevation") + 9;
-        let bytes = cell.saturating_mul(cells);
-        if bytes.saturating_add(face.saturating_mul(faces)) > MESH {
-            let why = format!("2D area {area} has {cells} cells, more than this program compares.");
-            return Err(why.into());
+        let ground = of_cells("Cells Minimum Elevation", "lowest ground")?;
+        let mut surface = of_cells("Cells Surface Area", "surface area")?;
+        if let Ok(area_of) = &surface
+            && let Some(cell) = (0..cells).find(|cell| area_of.at(*cell) < 0.0)
+        {
+            let what = format!("The surface area of cell {cell} of 2D area {area}");
+            surface = Err(format!("{what} is less than nothing.").into());
         }
+        let [beside, _] = beside;
         Ok(Mesh {
             cells,
             all,
             faces,
             beside,
-            ground: of_cells("Cells Minimum Elevation", "lowest ground")?,
-            surface: of_cells("Cells Surface Area", "surface area")?,
+            first,
+            ground,
+            surface,
         })
     }
 
-    /// How many real cells an area has, and how many with the ghost cells. The list says for each
-    /// cell where its faces begin in another list, and how many there are. The real cells come
-    /// first. Those after them have one face. If the list doesn't agree with itself, nobody knows
-    /// which cells count.
-    fn cells(&self, file: usize, area: &str) -> Got<(usize, usize)> {
-        let path = |name: &str| format!("{AREAS}/{area}/Cells Face and Orientation {name}");
-        let list = self.table(file, &path("Info"), Holds::Whole)?;
-        list.fits(list.columns, &[2], "columns")?;
-        let wrong = |what: String| {
-            let why = format!("doesn't agree with itself: {what}");
-            bad(&self.files[file], list.name(), &why)
-        };
+    /// How many real cells a file has, and how many faces each cell has with the ghost cells. The
+    /// list says for each cell where its faces begin in another list, and how many there are. The
+    /// real cells come first. Those after them have one face. If the list doesn't agree with
+    /// itself, nobody knows which cells count.
+    fn cells(&self, list: &Table, area: &str) -> Got<(usize, Vec<u32>)> {
         let (mut real, mut next, mut begins) = (0, 0.0, 0.0);
-        self.through([&list], Side::First(list.rows), Side::First(2), |tile| {
+        let mut faces = Vec::with_capacity(list.rows);
+        self.through([list], Side::First(list.rows), Side::First(2), |tile| {
             let mut found = Ok(());
             tile.each(|cell, column, [number]| {
                 if found.is_err() {
                 } else if column == 0 {
                     begins = number;
                 } else if begins != next || number < 1.0 || number.is_nan() {
-                    let what = "the faces of cell {cell} don't follow those of the one before";
-                    found = Err(wrong(what.replace("{cell}", &cell.to_string())));
+                    let what =
+                        format!("the faces of cell {cell} don't follow those of the one before");
+                    found = Err(against_itself(list, &what));
                 } else {
                     next += number;
                     if number > 1.0 && cell > real {
                         let what = format!("cell {cell} has several faces, after one that has one");
-                        found = Err(wrong(what));
+                        found = Err(against_itself(list, &what));
                     }
                     real += usize::from(number > 1.0);
+                    faces.push(number as u32);
                 }
             });
             found
         })?;
         // Not every program writes the other list.
-        let faces = Table::open(&self.files[file], &path("Values"), Holds::Whole)?;
-        if let Some(faces) = faces
-            && faces.rows as f64 != next
+        let path = format!("{AREAS}/{area}/Cells Face and Orientation Values");
+        let values = Table::open(list.file, &path, Holds::Whole)?;
+        if let Some(values) = values
+            && values.rows as f64 != next
         {
-            let what = format!("its cells have {next} faces, and {} are listed", faces.rows);
-            return Err(wrong(what));
+            let what = format!(
+                "its cells have {next} faces, and {} are listed",
+                values.rows
+            );
+            return Err(against_itself(list, &what));
         }
-        Ok((real, list.rows))
+        Ok((real, faces))
     }
 
     /// The first so many numbers of two lists that have to be the same. The outer error is that
@@ -278,7 +319,7 @@ impl<'a> Job<'a> {
     }
 
     /// The faces of each cell, and how low each face reaches.
-    fn faces(&self, area: &str, mesh: &Mesh) -> Got<Faces> {
+    fn faces<'m>(&self, area: &str, mesh: &'m Mesh) -> Got<Faces<'m>> {
         let name = "Faces Minimum Elevation";
         let tables = from_each(|file| {
             let table = self.table(file, &format!("{AREAS}/{area}/{name}"), Holds::Decimals)?;
@@ -289,34 +330,27 @@ impl<'a> Job<'a> {
         let lowest = self.agreed(tables, mesh.faces, "face", |i| {
             format!("The lowest point of face {i} of 2D area {area} is different.").into()
         })??;
-        // Counts first how many faces each cell has, and so where they begin.
-        let mut first = vec![0_u32; mesh.cells + 1];
-        let each = |see: &mut dyn FnMut(usize, usize)| {
-            let (rows, columns) = (Side::First(mesh.faces), Side::First(2));
-            self.through([&mesh.beside], rows, columns, |tile| {
-                let mut found = Ok(());
-                tile.each(|face, _, [cell]| {
-                    if cell < 0.0 || cell >= mesh.all[0].min(mesh.all[1]) as f64 {
-                        let what = format!("face {face} lies beside a cell that isn't there");
-                        found = Err(format!("In 2D area {area}, {what}.").into());
-                    } else if (cell as usize) < mesh.cells {
-                        see(face, cell as usize);
-                    }
-                });
-                found
-            })
-        };
-        each(&mut |_, cell| first[cell + 1] += 1)?;
-        for cell in 0..mesh.cells {
-            first[cell + 1] += first[cell];
-        }
-        let mut of = vec![0; first[mesh.cells] as usize];
-        let mut next = first.clone();
-        each(&mut |face, cell| {
-            of[next[cell] as usize] = face as u32;
-            next[cell] += 1;
+        let mut of = vec![0; mesh.first[mesh.cells] as usize];
+        let mut next = mesh.first.clone();
+        let (rows, columns) = (Side::First(mesh.faces), Side::First(2));
+        self.through([&mesh.beside], rows, columns, |tile| {
+            tile.each(|face, _, [cell]| {
+                let cell = cell as usize;
+                // There is always room, unless somebody writes to the file meanwhile.
+                if cell < mesh.cells
+                    && let Some(to) = of.get_mut(next[cell] as usize)
+                {
+                    *to = face as u32;
+                    next[cell] += 1;
+                }
+            });
+            Ok(())
         })?;
-        Ok(Faces { first, of, lowest })
+        Ok(Faces {
+            first: &mesh.first,
+            of,
+            lowest,
+        })
     }
 
     /// The rows of a 2D area.
@@ -345,7 +379,7 @@ impl<'a> Job<'a> {
         }
     }
 
-    fn compared(&self, area: &str, mesh: &Mesh) -> ([Got<Numbers>; 3], [Got<Numbers>; 2]) {
+    fn compared(&self, area: &str, mesh: &Mesh) -> ([Got<Found>; 3], [Got<Found>; 2]) {
         let path = |group: &str, name: &str| format!("{group}/{AREA}/{area}/{name}");
         let cells = |file: usize| [mesh.all[file], mesh.cells];
         // First only what the files say of the sizes of these tables. If a table can't be used,
@@ -369,19 +403,20 @@ impl<'a> Job<'a> {
             false => Err(Not::default()),
         };
         (
-            self.area_highest(mesh, highest, highest_speed, &faces),
-            self.area_over_time(mesh, level, speed, &faces),
+            self.area_highest(area, mesh, highest, highest_speed, &faces),
+            self.area_over_time(area, mesh, level, speed, &faces),
         )
     }
 
     /// Highest water surface, highest velocity and flooded cells.
     fn area_highest(
         &self,
+        area: &str,
         mesh: &Mesh,
         level: Got<Pair>,
         speed: Got<Pair>,
         faces: &Got<Faces>,
-    ) -> [Got<Numbers>; 3] {
+    ) -> [Got<Found>; 3] {
         let ready =
             level.and_then(|level| Ok((level, mesh.ground.as_ref().map_err(Clone::clone)?)));
         let (level, ground) = match ready {
@@ -441,34 +476,44 @@ impl<'a> Job<'a> {
                     Ok(())
                 },
             )?;
-            self.highest_done(tally, &speed)
+            let kind = Kind::Faces(area.into());
+            self.highest_done(Quantity::HighestVelocity, &kind, tally, &speed)
         });
-        let flooded = mesh.surface.as_ref().map(|_| Numbers::Flooded(flooded));
-        [
-            self.highest_done(tally, &level),
-            speed,
-            flooded.map_err(Clone::clone),
-        ]
+        let kind = Kind::Cells(area.into());
+        let level = self.highest_done(Quantity::HighestWaterSurface, &kind, tally, &level);
+        let flooded = mesh.surface.as_ref().map_err(Clone::clone).map(|_| {
+            // It lacks the cells that the highest water surface lacks.
+            let beside = level.as_ref().map(|(_, not)| not.clone());
+            (Numbers::Flooded(flooded), beside.unwrap_or_default())
+        });
+        [level, speed, flooded]
     }
 
     /// The numbers of a row of highest values. Only the time of the largest difference is read.
-    fn highest_done(&self, tally: Tally, tables: &Pair) -> Got<Numbers> {
+    fn highest_done(
+        &self,
+        quantity: Quantity,
+        kind: &Kind,
+        tally: Tally,
+        tables: &Pair,
+    ) -> Got<Found> {
         let when = match tally.most() {
             Some((_, place)) => from_each(|file| self.when(&tables[file], place))?,
             None => [None; 2],
         };
-        Ok(tally.done(Place::Number, when))
+        Ok(tally.done(quantity, kind, Place::Number, when))
     }
 
     /// Water surface and velocity over time. A few times are gone through together, first with
     /// their water surfaces, because these decide which velocities count.
     fn area_over_time(
         &self,
+        area: &str,
         mesh: &Mesh,
         level: Got<Pair>,
         speed: Got<Pair>,
         faces: &Got<Faces>,
-    ) -> [Got<Numbers>; 2] {
+    ) -> [Got<Found>; 2] {
         let ready = level.and_then(|level| {
             let ground = mesh.ground.as_ref().map_err(Clone::clone)?;
             Ok((self.both_times()?, level, ground))
@@ -536,11 +581,14 @@ impl<'a> Job<'a> {
                 break;
             }
         }
-        let done = |tally: Tally| {
+        let done = |tally: Tally, quantity: Quantity, kind: Kind| {
             let when = tally.most().map(|(time, _)| times.ms[time]);
-            tally.done(Place::Number, [when; 2])
+            tally.done(quantity, &kind, Place::Number, [when; 2])
         };
-        [Ok(done(tally)), speed.map(|(_, tally)| done(tally))]
+        let level = done(tally, Quantity::WaterSurface, Kind::Cells(area.into()));
+        let speed =
+            speed.map(|(_, tally)| done(tally, Quantity::Velocity, Kind::Faces(area.into())));
+        [Ok(level), speed]
     }
 }
 

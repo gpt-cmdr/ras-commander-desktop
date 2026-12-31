@@ -1,15 +1,15 @@
 //! One comparison while it is worked out: what both files need for every row, and the rows.
 
-use super::places::Places;
+use super::places::{Places, distinct};
 use super::read::{File, Times, bad, broken, last_part, moment, number, texts, there};
 use super::table::{Holds, Side, Table};
 use super::{
-    AREA, BLOCKS, Kind, Lack, LeftOut, Moment, NAMES, Numbers, Place, Quantity, RESULTS, Refused,
-    Row, SIZES, Settings, TIME, Tolerance, Volume, WSE, Why, Window, Word,
+    AREA, BLOCKS, HIGHEST, Kind, Lack, LeftOut, Moment, NAMES, Numbers, Place, Quantity, RESULTS,
+    Refused, Row, SIZES, Settings, TIME, Tolerance, Volume, WSE, Why, Window, Word,
 };
 use std::array::from_fn;
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What is against a row, or what isn't in it.
@@ -24,6 +24,9 @@ pub(super) struct Not {
 }
 
 pub(super) type Got<T> = Result<T, Not>;
+
+/// The numbers of a row, and what isn't in them.
+pub(super) type Found = (Numbers, Not);
 
 impl From<String> for Not {
     fn from(reason: String) -> Self {
@@ -66,14 +69,18 @@ impl Not {
                 *detail = format!("{detail}\n{more}").trim().into();
             }
         }
-        for lack in &other.lacks {
-            if !self.lacks.contains(lack) {
-                self.lacks.push(lack.clone());
-            }
+        // There can be thousands of both.
+        if !other.lacks.is_empty() {
+            let known: HashSet<_> = self.lacks.iter().collect();
+            let more = other.lacks.iter().filter(|lack| !known.contains(lack));
+            let more: Vec<_> = more.cloned().collect();
+            self.lacks.extend(more);
         }
         for (places, more) in self.places.iter_mut().zip(&other.places) {
-            places.extend(more.iter().cloned());
-            places.sort();
+            if !more.is_empty() {
+                places.extend(more.iter().cloned());
+                places.sort();
+            }
         }
     }
 
@@ -87,6 +94,34 @@ impl Not {
 pub(super) fn lack(file: usize, what: impl Into<String>, why: Why) -> Lack {
     let what = what.into();
     Lack { file, what, why }
+}
+
+/// The places that a file has no numbers for, or has them only at some of its times. Those with a
+/// name are all named. Of cells and faces there can be millions.
+pub(super) fn lacking(
+    file: usize,
+    series: &str,
+    kind: &Kind,
+    places: impl Iterator<Item = (Place, bool)>,
+) -> Not {
+    let mut places = places.peekable();
+    if let Some((Place::Number(first), _)) = places.peek().cloned() {
+        let count = places.count();
+        let what = format!("{series}: {count} of the {kind}, the first one {first}");
+        return vec![lack(file, what, Why::Unknown)].into();
+    }
+    let lacks = places.map(|(place, some)| {
+        let when = if some { ", at some of the times" } else { "" };
+        lack(file, format!("{series}: {place}{when}"), Why::Unknown)
+    });
+    let mut not = Not::from(lacks.collect::<Vec<_>>());
+    if not.lacks.len() > 3 {
+        // Naming each of them in a sentence would fill the screen. The lacks do.
+        let (file, count) = (NAMES[file], not.lacks.len());
+        not.reason =
+            format!("The {file} has no \"{series}\" for {count} of the {kind}: unknown why.");
+    }
+    not
 }
 
 /// Something from every file, or everything that is against any.
@@ -212,7 +247,8 @@ impl<'a> Job<'a> {
         }
         self.not_built = self.find_not_built()?;
         let own: [_; 2] = from_each(|file| self.areas(file))?;
-        let names: BTreeSet<_> = own.iter().flatten().cloned().collect();
+        let listed = from_each::<_, 2>(|file| own[file].1.clone()).map(|_| ());
+        let names: BTreeSet<_> = own.iter().flat_map(|(all, _)| all).cloned().collect();
         if names.is_empty() {
             self.not_in_model.push("2D areas".into());
         }
@@ -225,16 +261,17 @@ impl<'a> Job<'a> {
         // The areas of which nothing is compared, with the reason.
         let mut other = BTreeMap::new();
         for area in names {
-            let has = [0, 1].map(|i| own[i].contains(&area));
-            let mesh = if has == [true; 2] {
-                self.mesh(&area)
-            } else {
+            let has = [0, 1].map(|i| own[i].0.contains(&area));
+            let mesh = listed.clone().and_then(|()| {
+                if has == [true; 2] {
+                    return self.mesh(&area);
+                }
                 let file = usize::from(has[0]);
                 let mut not =
                     Not::from(vec![lack(file, format!("2D area {area}"), Why::NotInModel)]);
                 not.places[1 - file].push(Place::Name(vec![area.clone()]));
                 Err(not)
-            };
+            });
             if let Err(not) = &mesh {
                 other.insert(area.clone(), not.clone());
             }
@@ -257,7 +294,9 @@ impl<'a> Job<'a> {
                 Kind::CrossSections | Kind::StorageAreas => self.named(&kind, places),
                 _ => self.lines(&kind, places, &other),
             }
+            self.told(0);
         }
+        self.go_on()?;
         (self.say)(1.0);
         Ok(())
     }
@@ -266,21 +305,25 @@ impl<'a> Job<'a> {
         stopped(self.cancel)
     }
 
-    /// The 2D areas that a file speaks of, also those of which it holds only a part.
-    fn areas(&self, file: usize) -> Got<Vec<String>> {
+    /// The 2D areas that a file speaks of, also those of which it holds only a part, and what is
+    /// against its list of them.
+    fn areas(&self, file: usize) -> Got<(Vec<String>, Got<()>)> {
         let from = &self.files[file];
-        let mut all = from.groups(&format!("Geometry/{AREA}"))?;
         let named = self.geometry_names(file, AREA, ["Name"]);
-        // Without any area to show, nobody would see that the list of them is damaged.
-        if all.is_empty() {
-            named.as_ref().map_err(Clone::clone)?;
+        let named = named.and_then(|all| distinct(file, "2D areas", &all).map(|()| all));
+        let mut all = Vec::new();
+        for path in ["Geometry", TIME, HIGHEST] {
+            all.extend(from.groups(&format!("{path}/{AREA}"))?);
         }
-        let named = named.unwrap_or_default();
-        all.extend(named.iter().map(ToString::to_string));
-        all.extend(from.groups(&format!("{TIME}/{AREA}"))?);
+        all.extend(named.iter().flatten().map(ToString::to_string));
         all.sort();
         all.dedup();
-        Ok(all)
+        let listed = named.map(|_| ());
+        // Without any area to show, nobody would see that the list of them is damaged.
+        if all.is_empty() {
+            listed.clone()?;
+        }
+        Ok((all, listed))
     }
 
     /// The values of an area over time in the first file.
@@ -332,10 +375,8 @@ impl<'a> Job<'a> {
             })
         });
         let ends: Vec<_> = ends.collect();
-        // Two runs over the same time are taken whole, whatever they say about it.
-        let same = ends.windows(2).all(|e| e[0] == e[1]);
         let times = self.files[file].times.as_ref().map_err(Clone::clone)?;
-        let inside = |ms: i64| same || ends.iter().all(|(from, to)| (*from..=*to).contains(&ms));
+        let inside = |ms: i64| ends.iter().all(|(from, to)| (*from..=*to).contains(&ms));
         let all = times.all.iter().copied().enumerate();
         Ok(all.filter(|(_, ms)| inside(*ms)).collect())
     }
@@ -426,12 +467,12 @@ impl<'a> Job<'a> {
         &mut self,
         quantity: Quantity,
         kind: Kind,
-        got: Got<Numbers>,
+        got: Got<Found>,
         beside: Option<&Not>,
     ) {
         let (unit, tolerance) = self.tolerance(quantity);
         let (numbers, mut not) = match got {
-            Ok(numbers) => (Some(numbers), Not::default()),
+            Ok((numbers, not)) => (Some(numbers), not),
             Err(not) => (None, not),
         };
         if let Some(beside) = beside {
@@ -504,7 +545,8 @@ impl<'a> Job<'a> {
         let both = self.same_window();
         let both = both.and_then(|_| from_each(|file| self.volume_in(file, of, &mut beside)));
         let quantity = Quantity::VolumeError;
-        self.push(quantity, kind, both.map(Numbers::Volume), Some(&beside));
+        let both = both.map(|both| (Numbers::Volume(both), Not::default()));
+        self.push(quantity, kind, both, Some(&beside));
     }
 
     fn volume_in(&self, file: usize, of: &str, beside: &mut Not) -> Got<Volume> {
@@ -549,17 +591,18 @@ impl<'a> Job<'a> {
     fn find_not_built(&self) -> Got<Vec<&'static str>> {
         let held = from_each::<_, 2>(|i| {
             let file = &self.files[i];
-            let mut in_areas = Vec::new();
-            for area in file.groups(&format!("{TIME}/{AREA}"))? {
-                in_areas.extend(file.members(&format!("{TIME}/{AREA}/{area}"))?);
+            let mut held: [Vec<String>; 5] = Default::default();
+            // Smaller files can be without what is written over time.
+            for path in [TIME, HIGHEST] {
+                held[0].extend(file.members(&format!("{path}/Lateral Structures"))?);
+                held[1].extend(file.members(&format!("{path}/SA 2D Area Conn"))?);
+                for area in file.groups(&format!("{path}/{AREA}"))? {
+                    held[2].extend(file.members(&format!("{path}/{AREA}/{area}"))?);
+                }
+                held[3].extend(file.members(path)?);
             }
-            Ok([
-                file.members(&format!("{TIME}/Lateral Structures"))?,
-                file.members(&format!("{TIME}/SA 2D Area Conn"))?,
-                in_areas,
-                file.members(TIME)?,
-                file.members(BLOCKS)?,
-            ])
+            held[4] = file.members(BLOCKS)?;
+            Ok(held)
         })?;
         let any = |at: usize, part: &str| {
             let mut all = held.iter().flat_map(|file| &file[at]);
