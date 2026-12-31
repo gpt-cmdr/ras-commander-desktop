@@ -2,7 +2,6 @@
 //! it data and says what shows.
 
 use crate::legend::{self, Ramp};
-use crate::streets::Streets;
 use crate::tree::{self, Drawn, Files, Row};
 use crate::{Job, shapes};
 use eframe::{egui, egui_wgpu};
@@ -13,7 +12,7 @@ use rustgis_engine::cmd::share::map_png;
 use rustgis_engine::data::value::ValueRef;
 use rustgis_engine::data::{Dataset, Geometry, raster::Crs};
 use rustgis_engine::geom::{Coord, Extent};
-use rustgis_engine::map::{Camera, Layer, TileKind, TileLayer};
+use rustgis_engine::map::{Camera, Layer};
 use rustgis_engine::render::clip_near;
 use rustgis_engine::{Project, Session, Tool};
 use rustgis_ui_egui::RustGisApp;
@@ -21,7 +20,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(not(test))]
 const STREETS: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
@@ -31,6 +31,7 @@ const STREETS: &str = "http://127.0.0.1:9/{z}/{x}/{y}.png";
 /// RustGIS's name for a drawing in its own coordinates.
 const LOCAL: &str = "ENGINEERING";
 pub(crate) const METRES_PER_FOOT: f64 = 0.3048;
+const STREETS_NAME: &str = "OpenStreetMap";
 const SWITCHED_OFF: &str = "all its layers are switched off in the window, so a picture would not \
                             show it. Ask the person at the window to switch one on";
 const UNSEEN: &str = "nothing of it can be seen in a picture of the whole model: the layers that are \
@@ -121,7 +122,8 @@ pub struct Picture {
     pub depths: Option<(String, Vec<DepthClass>)>,
     own: Vec<u32>,
     session: Session,
-    streets: Streets,
+    /// [`Map::fetch`].
+    fetch: Arc<AtomicBool>,
 }
 
 impl Picture {
@@ -142,7 +144,7 @@ impl Picture {
             return Err(UNSEEN.into());
         }
         // It can have been turned off while the others were drawn.
-        if streets && self.streets.on() {
+        if streets && self.fetch.load(Ordering::Relaxed) {
             png(&mut whole)
         } else {
             Ok(with)
@@ -346,7 +348,9 @@ pub struct Map {
     main: Option<String>,
     pub notes: Vec<String>,
     /// Whether the street map is wanted. It is drawn when the layers have a real position.
-    pub streets: Streets,
+    pub streets: bool,
+    /// Whether tiles may be asked for, for the pictures that are being drawn elsewhere.
+    fetch: Arc<AtomicBool>,
     /// Whether the layers have a real position.
     pub placed: bool,
     /// The colours of [`layers::MAPS`].
@@ -400,7 +404,8 @@ impl Default for Map {
             shown: None,
             main: None,
             notes: Vec::new(),
-            streets: Streets::default(),
+            streets: false,
+            fetch: Arc::default(),
             placed: false,
             ramps: Ramp::defaults(false),
             legend: true,
@@ -682,11 +687,6 @@ impl Map {
         }
         self.gis.logic(ctx);
         self.free();
-        // Another window can have turned it off, and this one is to show that.
-        self.lay_streets();
-        if self.streets.on() {
-            ctx.request_repaint_after(Duration::from_secs(1));
-        }
         if let Some((_, job)) = &mut self.reading {
             job.poll_doing("Reading a layer for the map");
         }
@@ -786,7 +786,12 @@ impl Map {
         if let Some(range) = made.wse {
             self.ramps[2].fit(range);
         }
-        self.lay_streets();
+        if self.streets
+            && self.placed
+            && let Err(e) = self.set_streets(true)
+        {
+            self.notes.push(format!("street map: {e}"));
+        }
         self.fit = EMPTY_FRAMES;
         self.shown = Some(file).filter(|f| !f.as_os_str().is_empty());
         Ok(())
@@ -999,6 +1004,7 @@ impl Map {
     /// Takes everything off the map.
     pub fn clear(&mut self) -> Result<(), String> {
         self.shown = None;
+        self.placed = false;
         self.model = Extent::EMPTY;
         self.reading = None;
         self.mark.clear();
@@ -1020,29 +1026,21 @@ impl Map {
         }
     }
 
-    pub fn turn_streets(&mut self, on: bool) -> Result<(), String> {
-        let saved = self.streets.turn(on);
-        self.lay_streets();
-        saved
-    }
-
-    /// Puts the street map under the layers, or takes it away. Its tiles come from
-    /// openstreetmap.org: the requests show that server which area is being looked at.
-    fn lay_streets(&mut self) {
-        let on = self.placed && self.streets.on();
-        let tiles = &mut self.gis.session.project.map_mut().tiles;
-        if on != tiles.is_empty() {
-            return;
-        }
-        tiles.clear();
+    /// Street tiles come from openstreetmap.org: the requests show that server which area is
+    /// being looked at.
+    pub fn set_streets(&mut self, on: bool) -> Result<(), String> {
         if on {
-            tiles.push(TileLayer {
-                max_zoom: 19,
-                attribution: "© OpenStreetMap contributors".into(),
-                ..TileLayer::new("OpenStreetMap", TileKind::Raster, STREETS)
-            });
+            self.run(
+                "map.addTiles",
+                json!({"url": STREETS, "kind": "raster", "name": STREETS_NAME, "maxZoom": 19,
+                       "attribution": "© OpenStreetMap contributors"}),
+            )?;
+        } else {
+            self.run("map.removeTiles", json!({"name": STREETS_NAME}))?;
         }
-        self.redraw();
+        self.fetch.store(on, Ordering::Relaxed);
+        self.streets = on;
+        Ok(())
     }
 
     /// Zooms to the model. A terrain can reach far beyond it.
@@ -1226,7 +1224,7 @@ impl Map {
             depths,
             own: ids,
             session,
-            streets: self.streets.clone(),
+            fetch: self.fetch.clone(),
         })
     }
 

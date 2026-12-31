@@ -52,7 +52,7 @@ pub fn load() -> Settings {
     load_from(base())
 }
 
-fn load_from(base: Option<PathBuf>) -> Settings {
+pub(crate) fn load_from(base: Option<PathBuf>) -> Settings {
     let of = |name| base.as_ref().map(|b| b.join(name).join("settings.json"));
     let file = of(NAME);
     let Some(own_file) = file.clone() else {

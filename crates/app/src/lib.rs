@@ -18,7 +18,6 @@ mod rasters;
 mod results_panel;
 pub mod settings;
 mod shapes;
-mod streets;
 mod tables_panel;
 mod tree;
 
@@ -343,7 +342,6 @@ enum Notice {
     Rereading,
     Project,
     Map,
-    Streets,
 }
 
 pub struct App {
@@ -483,10 +481,8 @@ impl App {
             .iter()
             .map(|s| (Notice::Settings, s.clone()))
             .collect();
-        let beside = |name| settings.file.as_ref().map(|f| f.with_file_name(name));
-        let mut map = Map::default();
-        map.streets = streets::Streets::new(beside("street-map-on").unwrap_or_default());
-        let agent = agent::Agent::new(beside("agent-log.jsonl"));
+        let log = settings.file.as_ref();
+        let agent = agent::Agent::new(log.map(|f| f.with_file_name("agent-log.jsonl")));
         Self {
             engine: find_engine(&settings),
             settings,
@@ -528,7 +524,7 @@ impl App {
             check_owners: None,
             settled_here: Vec::new(),
             viewed: None,
-            map,
+            map: Map::default(),
             map_job: None,
             map_wanted: Arc::default(),
             #[cfg(test)]
