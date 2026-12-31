@@ -39,6 +39,7 @@ fn main() -> Result<(), String> {
         },
         threads: 4,
         progress: false,
+        looked_at: None,
     };
     let opts = Options {
         solvers: vec![Solver::Mkl, Solver::Faer, Solver::Amg],

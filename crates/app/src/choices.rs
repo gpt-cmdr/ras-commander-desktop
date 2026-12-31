@@ -69,9 +69,9 @@ impl App {
         if let Some(s) = chosen.solver()
             && let Some(why) = self.cannot(s, self.plan())
         {
-            let mut said = format!("The chosen solver {} can't be used: {why}.", s.flag());
+            let mut said = format!("The chosen solver {} can't be used: {why}.", s.label());
             if s != self.solver {
-                said += &format!(" {} takes its place for this plan.", self.solver.flag());
+                said += &format!(" {} takes its place for this plan.", self.solver.label());
             }
             all.push(said);
         }

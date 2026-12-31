@@ -246,7 +246,7 @@ fn escape_cancels_before_they_run() {
     wait(&mut h, "question", |a| {
         a.question().is_some() || a.before.is_none()
     });
-    h.get_by_label("Before they run");
+    h.get_by_label("Run 1 plan?");
     h.key_press(K::Escape);
     h.step();
     assert!(h.state().before.is_none() && !h.state().busy() && !h.state().make.working());
@@ -281,7 +281,7 @@ fn escape_closes_only_the_front_window() {
     // A line of each window that lies free of the other one.
     let lines = [
         ("Off each time the program starts", false),
-        ("The fast-unsteady program.", true),
+        ("The Fast Unsteady Engine, fast-unsteady.exe.", true),
     ];
     for (front, agent_stays) in lines {
         let mut h = window("front");
@@ -454,7 +454,7 @@ fn a_question_that_is_hidden_behind_another_keeps_no_keys() {
         h.step();
         assert!(h.state().offer.is_none());
     };
-    h.get_by_label("Before they run");
+    h.get_by_label("Run 1 plan?");
     offer(&mut h);
     assert!(h.state().before.is_none());
     let run = Command::StartRun(StartRun::default());
@@ -735,7 +735,7 @@ fn reload_takes_away_that_the_project_could_not_be_read_again() {
     for by_key in [true, false] {
         h.state_mut().make.refresh = Some(Job::Ready(Err("In use".into())));
         h.run_steps(3);
-        h.get_by_label_contains("the project could not be read again: In use.");
+        h.get_by_label_contains("The project could not be read again: In use.");
         if by_key {
             h.key_press(K::F5);
         } else {

@@ -3,7 +3,7 @@
 //! Its calls end in the same functions as the buttons. A run it asks for starts only when the user
 //! allows it in the window, and every call is shown and logged.
 
-use super::checks::refusal_list;
+use super::checks::{OFFERED, needs, refusal_list, runs};
 use super::frame;
 use super::look::{self, Tone};
 use super::{App, Job, Key, Writes};
@@ -11,7 +11,7 @@ use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
-use ras_gui_core::native::{NativeRun, Task};
+use ras_gui_core::native::{NativeRun, Texts};
 use ras_gui_core::project::Input;
 use ras_gui_core::refusals;
 use serde_json::{Value, json};
@@ -153,6 +153,7 @@ fn run_json(r: &Record) -> Value {
         "message": r.message,
         "solver_that_ran": r.solver(),
         "solver_asked_for": r.asked(),
+        "solver_name": r.solver_text(),
         "solved_as_hec_ras": r.solved_as().map(Version::release),
         "followed_hec_ras_exactly": r.follows_ras(),
         "steps_taken_again": r.steps_redone(),
@@ -359,7 +360,8 @@ impl App {
         if self.agent.ask.is_some() {
             return Err("an earlier run is still waiting for approval".into());
         }
-        let hec_ras = self.tools(ctx).map(|t| t.problem(Task::Compute));
+        let looked = self.tools(ctx).is_some();
+        let hec_ras = looked.then(|| self.native_problem());
         let solver = match &run.solver {
             None => self.solver,
             Some(name) => {
@@ -415,16 +417,36 @@ impl App {
         };
         self.check(key.clone(), ctx);
         if let Some(answer) = self.answer(&key, solver) {
-            let a = answer.as_ref().map_err(Clone::clone)?;
+            let no_refusal =
+                |e| format!("the engine could not check this plan, so it may run: {e}");
+            let a = answer.as_ref().map_err(no_refusal)?;
             if !a.supported {
-                let needs = a.opt_in.as_ref().map(permission_names).unwrap_or_default();
-                let hint = if needs.is_empty() {
+                let names = a.opt_in.as_ref().map(permission_names).unwrap_or_default();
+                let hint = if names.is_empty() {
                     String::new()
                 } else {
-                    format!(" It would run with allow_unqualified {needs:?}.")
+                    format!(" It would run with allow_unqualified {names:?}.")
+                };
+                let both = |s: Solver| format!("{} ({})", s.flag(), s.label());
+                let others = OFFERED.into_iter().filter(|s| *s != solver);
+                let others = others.filter_map(|s| {
+                    let a = runs(self.answer(&key, s)?)?;
+                    let names = permission_names(needs(a).unwrap_or(&key.allowed));
+                    Some(match names.is_empty() {
+                        true => both(s),
+                        false => format!("{} with allow_unqualified {names:?}", both(s)),
+                    })
+                });
+                let others = others.collect::<Vec<_>>().join(", ");
+                let others = match others.is_empty() {
+                    true => others,
+                    false => format!(" Other solvers that would run it: {others}."),
                 };
                 let why = refused(&a.blocking).join("; ");
-                return Err(format!("the engine refuses this plan: {why}.{hint}"));
+                return Err(format!(
+                    "the engine refuses this plan with {}: {why}.{hint}{others}",
+                    solver.flag()
+                ));
             }
         }
         self.agent.declined = false;
@@ -435,7 +457,8 @@ impl App {
             follow_ras,
             key,
         });
-        Ok(json!({"state": "awaiting_approval", "solver": solver.flag()}).into())
+        let (word, name) = (solver.flag(), solver.label());
+        Ok(json!({"state": "awaiting_approval", "solver": word, "solver_name": name}).into())
     }
 
     fn status_json(&self) -> Value {
@@ -445,6 +468,7 @@ impl App {
                 json!({
                     "plan": a.run.plan,
                     "solver": a.run.solver.flag(),
+                    "solver_name": a.run.solver.label(),
                     "status": "running", "has_results": false,
                     "seconds": a.run.started.elapsed().as_secs(),
                     "progress": a.progress.map(|p| p.fraction()),
@@ -514,14 +538,15 @@ impl App {
         let answer = |solver: Solver| {
             let (_, answer) = answers.as_ref()?.iter().find(|(s, _)| *s == solver)?;
             Some(match answer {
-                Err(e) => json!({"solver": solver.flag(), "can_run": false, "error": e}),
+                Err(e) => json!({"can_run": null, "error": e}),
                 Ok(a) => json!({
-                    "solver": solver.flag(),
                     "can_run": a.supported,
                     "refuses": refused(&a.blocking),
                     "cleared_by_same_permission":
                         a.cleared_too.iter().map(|f| &f.key).collect::<Vec<_>>(),
                     "needs": a.opt_in.as_ref().map(permission_names),
+                    "known_differences": a.differs.iter().map(|(key, what)| format!("{key}: {what}"))
+                        .collect::<Vec<_>>(),
                     "omitted_outputs": a.omitted.iter().map(|o| &o.what).collect::<Vec<_>>(),
                 }),
             })
@@ -531,15 +556,19 @@ impl App {
             let why = self
                 .unfit(solver, self.plan())
                 .filter(|_| answers.is_some())?;
-            Some(json!({"solver": solver.flag(), "can_run": false, "refuses": [why]}))
+            Some(json!({"can_run": false, "refuses": [why]}))
         };
         let solvers = Solver::ALL.into_iter();
         let solvers: Vec<Value> = solvers
-            .filter_map(|s| unfit(s).or_else(|| answer(s)))
+            .filter_map(|s| {
+                let mut said = unfit(s).or_else(|| answer(s))?;
+                (said["solver"], said["solver_name"]) = (s.flag().into(), s.label().into());
+                Some(said)
+            })
             .collect();
         let about = self.description();
         let tools = self.make.tools.as_ref().and_then(Job::ready);
-        let hec_ras = tools.map(|t| t.problem(Task::Compute));
+        let hec_ras = tools.map(|_| self.native_problem());
         json!({
             "project": project.title,
             "snapshots":self.agent.snapshots.state(),
@@ -556,9 +585,9 @@ impl App {
             "plans": plans,
             "checking": (self.engine.is_some() && key.is_some() && answers.is_none())
                 || project.plans.iter().any(|p| self.early_waits(p)),
-            "allowed_unqualified": key.as_ref().map(|k| permission_names(&k.allowed)),
             "solvers": solvers,
             "selected_solver": self.solver.flag(),
+            "selected_solver_name": self.solver.label(),
             "follow_hec_ras_exactly": self.follow_ras,
             "solved_as_hec_ras": key.as_ref().and_then(|k| k.version).map(Version::release),
             "hec_ras_now": self.make.now(),
@@ -567,7 +596,7 @@ impl App {
             "runs": self.running.iter().filter_map(|a|a.run.resumed()).chain(&self.runs).take(20).map(|r| json!({
                 "run": r.folder.file_name().unwrap_or_default().to_string_lossy(),
                 "status": status(r.status), "message": r.message, "plan": r.plan,
-                "solver": r.solver(), "has_results": r.output.is_some(),
+                "solver": r.solver(), "solver_name": r.solver_text(), "has_results": r.output.is_some(),
             })).collect::<Vec<_>>(),
             "hec_ras_runs": project.hec_ras_runs.iter().take(20).map(|r| json!({
                 "run": hec_ras_name(r), "plan": r.plan, "hec_ras": r.hec_ras,
@@ -674,17 +703,14 @@ impl App {
         let plan = plan.map(|p| format!("{}  {}", p.number, p.title));
         let plan = plan.unwrap_or_default();
         let ready = matches!(answer, Some(Ok(a)) if a.supported);
+        let seen = answer.and_then(|a| a.as_ref().ok()?.looked_at);
         let (mut allow, mut decline) = (false, false);
         look::question(ctx, "approve run").show(ctx, |ui| {
             ui.set_max_width(520.0);
             ui.heading("An agent asks to run a plan");
             ui.strong(plan);
-            ui.label(format!(
-                "Solver: {} ({}), threads: {}",
-                ask.solver.label(),
-                ask.solver.flag(),
-                ask.threads
-            ));
+            let solver = format!("Solver: {}, threads: {}", ask.solver.label(), ask.threads);
+            ui.label(solver).on_hover_text(ask.solver.about());
             if let Some(version) = ask.key.version {
                 ui.label(format!("Solved as HEC-RAS {}", version.release()));
             }
@@ -734,11 +760,12 @@ impl App {
             self.decline_run(ctx);
         } else if allow && let Some(ask) = self.agent.ask.take() {
             let request = self.plan_index(Some(&ask.plan)).ok();
-            let request = request
-                .and_then(|i| self.request(i, ask.solver, ask.threads, ask.follow_ras, &ask.key));
+            let request = request.and_then(|i| {
+                self.request(i, ask.solver, ask.threads, ask.follow_ras, &ask.key, seen)
+            });
             let started = match request {
                 Some(request) => {
-                    self.enqueue([request], &[], ctx);
+                    self.enqueue([request], &[], &Texts::default(), ctx);
                     Ok(())
                 }
                 None => {

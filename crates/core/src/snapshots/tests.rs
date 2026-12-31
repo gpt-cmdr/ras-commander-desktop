@@ -730,6 +730,27 @@ fn a_list_of_one_gets_the_finished_map() {
     let (one, end) = jobs.finish("single", Status::Written, "");
     assert!(one && end.is_none());
 }
+/// The person is asked about it again, and then it is in another list.
+#[test]
+fn a_plan_that_was_not_begun_is_not_counted() {
+    let mut jobs = Jobs::default();
+    jobs.begin(["a".into()].into());
+    assert!(jobs.leave("a").is_none() && jobs.leave("a").is_none());
+    jobs.begin(["a".into(), "b".into()].into());
+    assert!(jobs.leave("a").is_none() && jobs.leave("b").is_none());
+    for first in [true, false] {
+        jobs.begin(["a".into(), "b".into()].into());
+        let left = first.then(|| jobs.leave("a").is_none());
+        let (_, end) = jobs.finish("b", Status::Written, "");
+        assert_eq!((left.unwrap_or(true), end.is_some()), (true, first));
+        let counts = end.or_else(|| jobs.leave("a")).unwrap().counts;
+        assert_eq!((counts.done, counts.completed), (1, 1));
+        assert!(
+            !jobs.finish("a", Status::Written, "").0,
+            "it is still there"
+        );
+    }
+}
 fn history_path(s: &Store) -> PathBuf {
     PathBuf::from(s.get(1).unwrap().value["text_file"].as_str().unwrap())
         .parent()

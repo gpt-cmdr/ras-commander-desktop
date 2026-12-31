@@ -4,8 +4,11 @@ use ras_gui_core::engine::{
     Assessment, Choice, Description, Early, Engine, Event, LOG_LINES, OptIn, Record, Request,
     Running, Solver, Status, Version, history, run,
 };
-use ras_gui_core::native::{HecRas, NativeRun, Order, Release, Said, Task, Work, made};
+use ras_gui_core::native::made;
+use ras_gui_core::native::{CHANGED, HecRas, NativeRun, Order, Release, Said, Task, Texts, Work};
 use ras_gui_core::project::{Companions, Project};
+use ras_gui_core::refusals;
+use ras_gui_core::stage::contents;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -39,6 +42,7 @@ fn request(test: &str, mode: &str) -> Request {
         },
         threads: 1,
         progress: false,
+        looked_at: None,
     }
 }
 
@@ -375,6 +379,11 @@ fn a_refusal_names_the_permission_that_would_admit_the_plan() {
         .unwrap();
     assert!(!a.supported);
     assert_eq!(a.blocking[0].key, "plan.breach");
+    let known = (
+        "plan.breach".to_owned(),
+        "a breach is up to 0.10 ft off".to_owned(),
+    );
+    assert_eq!(a.differs, [known]);
     let need = a.opt_in.unwrap();
     assert_eq!(need.names(), ["plan.breach"]);
     let never = AtomicBool::new(false);
@@ -390,6 +399,58 @@ fn a_refusal_names_the_permission_that_would_admit_the_plan() {
     let ran = run(&req, &never, |_| {});
     assert_eq!(ran.status, Status::Written);
     assert!(ran.arguments.contains(&"plan.breach".to_owned()));
+}
+
+/// The file is replaced by another one of the same size and time.
+#[test]
+fn a_run_starts_only_with_the_contents_that_were_looked_at() {
+    let mut req = request("contents", "breach");
+    req.companions = Companions {
+        boundary: req.input.with_file_name("M.b03"),
+        execution: req.input.with_file_name("M.x01"),
+    };
+    std::fs::write(&req.companions.execution, "one").unwrap();
+    let look = |req: &Request| Some(contents(&req.input, &req.companions));
+    req.looked_at = look(&req);
+    let go = |req: &Request| run(req, &AtomicBool::new(false), |_| {});
+    assert_eq!(go(&req).status, Status::Refused);
+
+    let written = std::fs::metadata(&req.input).unwrap().modified().unwrap();
+    std::fs::write(&req.input, "ok    ").unwrap();
+    let file = std::fs::File::options().write(true).open(&req.input);
+    file.unwrap().set_modified(written).unwrap();
+    let not_started = |req: &Request| {
+        let other = go(req);
+        assert!(other.status == Status::Failed && other.exit_code.is_none());
+        let why = other.message.unwrap();
+        assert!(why.contains("changed after"), "{why}");
+    };
+    not_started(&req);
+
+    req.looked_at = look(&req);
+    assert_eq!(go(&req).status, Status::Written);
+    // A file beside it counts too, also one that was not there.
+    std::fs::write(&req.companions.execution, "two").unwrap();
+    not_started(&req);
+    req.looked_at = look(&req);
+    std::fs::write(&req.companions.boundary, "new").unwrap();
+    not_started(&req);
+}
+
+/// An engine that is not told a version has no rules for the files of some.
+#[test]
+fn a_version_without_rules_is_a_refusal_and_not_a_failure() {
+    let req = request("version", "no rules");
+    let a = req
+        .engine
+        .assess(&req.input, &req.choice, &|| true)
+        .unwrap();
+    assert!(!a.supported && a.opt_in.is_none());
+    assert!(refusals::of_version("6.4.1", &a.blocking));
+    // Another failed check says nothing about the version.
+    let req = request("version-other", "invalid");
+    let failed = req.engine.assess(&req.input, &req.choice, &|| true);
+    assert_eq!(failed.unwrap_err(), "x-file: missing");
 }
 
 #[test]
@@ -465,6 +526,8 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
             // HEC-RAS is not tried after a stop. That would be another error.
             hec_ras: Err("not here".into()),
             precompute: Some(fake()),
+            named: None,
+            texts: Texts::default(),
         },
         || (),
     );
@@ -487,6 +550,309 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(work.finished().is_none(), "a second end");
+}
+
+/// A project with plan 04 for an order, and the order to prepare it.
+fn to_prepare(test: &str, more: &str) -> Order {
+    let req = request(test, "ok");
+    let folder = req.input.with_file_name("model");
+    std::fs::create_dir(&folder).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+    write("M.prj", "Proj Title=M\nPlan File=p04\n");
+    let plan = "Plan Title=P\nGeom File=g02\nFlow File=u01\n";
+    write("M.p04", &format!("{plan}{more}"));
+    write("M.g02", "Geom Title=G\n");
+    write("M.u01", "Flow Title=F\n");
+    let (project, plan) = (folder.join("M.prj"), folder.join("M.p04"));
+    Order {
+        texts: Texts::of(&project, &plan),
+        project,
+        runs_dir: folder.join("fast-unsteady-runs"),
+        plans: vec![plan],
+        task: Task::Prepare,
+        hec_ras: Err("not here".into()),
+        precompute: Some(fake()),
+        named: None,
+    }
+}
+
+/// How an order ends, and why plan 04 has no files, if so. It waits while `hear` is told what it does.
+fn worked(order: Order, hear: impl Fn(&str)) -> (Result<(), String>, String) {
+    let (woken, wakes) = channel();
+    let mut work = Work::start(order, move || {
+        let (seen, wait) = channel::<()>();
+        let _ = woken.send(seen);
+        let _ = wait.recv();
+    });
+    let mut why = String::new();
+    let end = loop {
+        let seen = wakes.recv_timeout(Duration::from_secs(40));
+        let seen = seen.expect("it did not end");
+        for said in work.news() {
+            match said {
+                Said::Doing(step) => hear(&step),
+                Said::Ended(_, Some(e)) => why = e,
+                _ => {}
+            }
+        }
+        let end = work.finished();
+        drop(seen);
+        if let Some(end) = end {
+            break end;
+        }
+    };
+    // It clears up in the folder that the next one needs.
+    while !work.is_done() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    (end, why)
+}
+
+fn hec_ras(name: &str) -> HecRas {
+    HecRas {
+        release: Release {
+            name: name.into(),
+            exe: name.into(),
+        },
+        python: fake(),
+    }
+}
+
+/// What can be done with a plan: it is prepared or computed by HEC-RAS, or prepared by the pre-compute
+/// program.
+fn routes() -> [(Task, Option<PathBuf>); 3] {
+    [
+        (Task::Prepare, None),
+        (Task::Compute, None),
+        (Task::Prepare, Some(fake())),
+    ]
+}
+
+fn nothing_is_kept(order: &Order) {
+    assert!(made(&order.runs_dir, &order.plans[0]).is_empty());
+    let project = Project::open(&order.project).unwrap();
+    assert!(project.hec_ras_runs.is_empty());
+}
+
+/// Before the order begins, and while the project is copied.
+#[test]
+fn nothing_is_made_of_a_model_that_changed_since_a_person_was_asked() {
+    let changed = Err(CHANGED.to_owned());
+    let save = |order: &Order| {
+        let geometry = order.project.with_extension("g02");
+        std::fs::write(geometry, "Geom Title=H\n").unwrap();
+    };
+
+    // Nothing is tried then, not even what is missing here.
+    let mut order = to_prepare("changed-before", "");
+    order.precompute = None;
+    save(&order);
+    assert_eq!(worked(order.clone(), |_| ()).0, changed);
+    nothing_is_kept(&order);
+
+    for (task, precompute) in routes() {
+        let mut order = to_prepare("changed-in-copy", "");
+        (order.task, order.hec_ras, order.precompute) = (task, Ok(hec_ras("6.6")), precompute);
+        // It says that it copies when it has the first of the files.
+        assert_eq!(worked(order.clone(), |_| save(&order)).0, changed);
+        nothing_is_kept(&order);
+        order.texts = Texts::of(&order.project, &order.plans[0]);
+        assert_eq!(worked(order.clone(), |_| ()).0, Ok(()));
+        assert!(!made(&order.runs_dir, &order.plans[0]).is_empty());
+    }
+}
+
+/// What the copy takes for a plan is noted when a person is asked, or it is not used.
+#[test]
+fn nothing_is_made_of_a_text_that_was_not_looked_at() {
+    for (task, precompute) in routes() {
+        let with = |name: &str, plan: &str| {
+            let mut order = to_prepare(name, "");
+            (order.task, order.hec_ras) = (task, Ok(hec_ras("6.6")));
+            order.precompute = precompute.clone();
+            std::fs::write(&order.plans[0], plan).unwrap();
+            order.texts = Texts::of(&order.project, &order.plans[0]);
+            order
+        };
+        let starts = std::cell::Cell::new(0);
+        let ended = |order: &Order| {
+            starts.set(0);
+            let count = |step: &str| {
+                if !step.starts_with("Copying") {
+                    starts.set(starts.get() + 1);
+                }
+            };
+            (worked(order.clone(), count).0, starts.get() > 0)
+        };
+        let changed = (Err(CHANGED.to_owned()), false);
+
+        // UTF-8 can begin with a mark.
+        let plan = "\u{feff}Flow File=u01\nPlan Title=P\nGeom File=g02\n";
+        let mut order = with("marked", plan);
+        std::fs::write(order.project.with_extension("u01"), "Flow Title=Z\n").unwrap();
+        assert_eq!(ended(&order), changed, "{task:?}");
+        nothing_is_kept(&order);
+        order.texts = Texts::of(&order.project, &order.plans[0]);
+        assert_eq!(ended(&order), (Ok(()), true), "{task:?}");
+
+        // The project alone was noted, and it is as it was.
+        let mut order = with("not-noted", plan);
+        order.texts = Texts::of(&order.project, &order.project);
+        assert!(!order.texts.changed());
+        assert_eq!(ended(&order), changed, "{task:?}");
+        nothing_is_kept(&order);
+        // Nobody was asked, so there is nothing to compare.
+        order.texts = Texts::default();
+        assert_eq!(ended(&order), (Ok(()), true), "{task:?}");
+
+        // The list of plans takes any number, and the name of a file in the project too.
+        for flow in ["u1", "u100", "Other.u01"] {
+            let plan = format!("Plan Title=P\nGeom File=g02\nFlow File={flow}\n");
+            let mut order = with("other-name", &plan);
+            let other = flow.contains('.');
+            let name = if other {
+                flow.into()
+            } else {
+                format!("M.{flow}")
+            };
+            let file = order.project.with_file_name(&name);
+            std::fs::write(&file, "Flow Title=F\n").unwrap();
+            let project = Project::open(&order.project).unwrap();
+            assert_eq!(project.plans[0].flow, name);
+            order.texts = Texts::of(&order.project, &order.plans[0]);
+            std::fs::write(&file, "Flow Title=Z\n").unwrap();
+            assert_eq!(ended(&order), changed, "{task:?} {flow}");
+            nothing_is_kept(&order);
+            // A file of another name is never compared, so it is not used either.
+            order.texts = Texts::of(&order.project, &order.plans[0]);
+            let again = if other {
+                changed.clone()
+            } else {
+                (Ok(()), true)
+            };
+            assert_eq!(ended(&order), again, "{task:?} {flow}");
+            order.texts = Texts::default();
+            assert_eq!(ended(&order), (Ok(()), true), "{task:?} {flow}");
+        }
+
+        let order = with("no-flow", "Plan Title=P\nGeom File=g02\n");
+        assert_eq!(ended(&order), (Ok(()), true), "{task:?}");
+        assert!(!made(&order.runs_dir, &order.plans[0]).is_empty());
+    }
+}
+
+/// Only `Geom File` says which geometry a plan has, and a description says nothing.
+#[test]
+fn a_plan_can_mention_other_geometries() {
+    for (task, precompute) in routes() {
+        let mut order = to_prepare("mentioned", "");
+        (order.task, order.hec_ras, order.precompute) = (task, Ok(hec_ras("6.6")), precompute);
+        let plan = &order.plans[0];
+        let old = std::fs::read_to_string(plan).unwrap();
+        let more = "BEGIN DESCRIPTION:\nPrevious File=g01\nEND DESCRIPTION:\nOld File=g03\n";
+        std::fs::write(plan, more.to_owned() + &old).unwrap();
+        order.texts = Texts::of(&order.project, plan);
+        std::fs::write(plan.with_extension("g01"), "Geom Title=New\n").unwrap();
+        assert_eq!(worked(order.clone(), |_| ()), (Ok(()), String::new()));
+        let files = made(&order.runs_dir, plan);
+        assert!(files[0].with_file_name("M.x02").is_file(), "{task:?}");
+    }
+}
+
+/// Somebody saves the plan with another geometry when the copy is begun, and puts the old one back
+/// before it is whole. The project then looks as if nothing had been, but the copy has the other one.
+#[test]
+fn a_model_that_was_another_one_only_while_it_was_copied_is_not_used() {
+    for (task, precompute) in routes() {
+        let mut order = to_prepare("changed-and-back", "");
+        (order.task, order.hec_ras, order.precompute) = (task, Ok(hec_ras("6.6")), precompute);
+        let (project, plan) = (order.project.clone(), order.plans[0].clone());
+        // It is read before the plan, which leaves the time to save that.
+        let long = std::fs::read_to_string(&project).unwrap() + &"Note=1\n".repeat(400_000);
+        std::fs::write(&project, long).unwrap();
+        order.texts = Texts::of(&project, &plan);
+        // With these HEC-RAS would have run the other one.
+        let execution = "HEC-RAS 6.6 September 2024\nSection - Arrays Sizes\nid 04\n1 2\n";
+        for (name, text) in [("g01", "Geom Title=H\n"), ("x01", execution)] {
+            std::fs::write(plan.with_extension(name), text).unwrap();
+        }
+        let old = std::fs::read_to_string(&plan).unwrap();
+        let beside = project.parent().unwrap().parent().unwrap().to_owned();
+        let other = beside.join("other");
+        std::fs::write(&other, old.replace("g02", "g01")).unwrap();
+
+        let saved = plan.clone();
+        let writer = std::thread::spawn(move || {
+            let begun = |e: std::io::Result<std::fs::DirEntry>| {
+                let name = e.unwrap().file_name();
+                name.to_string_lossy().starts_with(".hec-ras-copy-of-")
+            };
+            let start = Instant::now();
+            while !std::fs::read_dir(&beside).unwrap().any(begun) {
+                assert!(start.elapsed() < Duration::from_secs(20), "no copy");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::fs::rename(other, saved).unwrap();
+        });
+        let starts = std::cell::Cell::new(0);
+        let (end, _) = worked(order.clone(), |step| match step.starts_with("Copying") {
+            true => std::fs::write(&plan, &old).unwrap(),
+            false => starts.set(starts.get() + 1),
+        });
+        writer.join().unwrap();
+        assert_eq!((end, starts.get()), (Err(CHANGED.into()), 0), "{task:?}");
+        nothing_is_kept(&order);
+    }
+}
+
+/// What works has a copy by then, and what it makes belongs to that.
+#[test]
+fn a_model_that_changes_after_the_start_is_used_as_it_was() {
+    for (task, precompute) in routes() {
+        let mut order = to_prepare("changed-after", "");
+        (order.task, order.hec_ras, order.precompute) = (task, Ok(hec_ras("6.6")), precompute);
+        let plan = &order.plans[0];
+        let old = std::fs::read_to_string(plan).unwrap();
+        let end = worked(order.clone(), |step| {
+            if !step.starts_with("Copying") {
+                std::fs::write(plan, old.replace("g02", "g01")).unwrap();
+            }
+        });
+        assert_eq!(end, (Ok(()), String::new()), "{task:?}");
+        assert_ne!(std::fs::read_to_string(plan).unwrap(), old);
+        let made = made(&order.runs_dir, plan);
+        assert!(made[0].with_file_name("M.x02").is_file());
+    }
+}
+
+/// The program says in the files whose they are. The stand-in makes those of 6.6.
+#[test]
+fn the_pre_compute_program_does_the_work_only_for_the_release_it_names() {
+    let by = |order: &Order| {
+        Project::open(&order.project).unwrap().plans[0]
+            .written_by
+            .clone()
+    };
+    for named in [None, Some("6.6")] {
+        let mut order = to_prepare("rust-names", "");
+        order.named = named.map(Into::into);
+        assert_eq!(worked(order.clone(), |_| ()), (Ok(()), String::new()));
+        assert_eq!(by(&order), "6.6");
+    }
+    let mut order = to_prepare("rust-names", "");
+    order.named = Some("7.0.2".into());
+    order.hec_ras = Err("HEC-RAS 7.0.2 is not installed".into());
+    let (end, why) = worked(order.clone(), |_| ());
+    assert_eq!(end, Ok(()));
+    assert!(why.contains("HEC-RAS 7.0.2 is not installed.\n"), "{why}");
+    assert!(
+        why.ends_with("it makes the files of 6.6, not of 7.0.2"),
+        "{why}"
+    );
+    assert!(made(&order.runs_dir, &order.plans[0]).is_empty());
+    order.hec_ras = Ok(hec_ras("7.0.2"));
+    assert_eq!(worked(order.clone(), |_| ()), (Ok(()), String::new()));
+    assert_eq!(by(&order), "7.0.2");
 }
 
 /// The stand-in engine under a name that makes it behave badly.
@@ -620,6 +986,8 @@ fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
                 python: fake(),
             }),
             precompute: None,
+            named: None,
+            texts: Texts::default(),
         },
         || (),
     );
@@ -747,6 +1115,8 @@ fn computed(name: &str, plans: &[&str], stop: bool) -> Computed {
             python: fake(),
         }),
         precompute: None,
+        named: None,
+        texts: Texts::default(),
     };
     let mut work = Work::start(order, || ());
     let start = Instant::now();

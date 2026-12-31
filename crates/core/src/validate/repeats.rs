@@ -158,7 +158,7 @@ impl<const N: usize> Tile<'_, N> {
                         let from = rows[0][0];
                         let last = rows[rows.len() - 1][0];
                         if last - from + 1 == rows.len() {
-                            let held = table.read([from..last + 1, cols], &|| job.go_on())?;
+                            let held = table.read([from..last + 1, cols], &|| repeat.go_on())?;
                             for (r, time) in at.iter().enumerate() {
                                 let start = (time - self.rows.start) * self.columns.len();
                                 for c in 0..self.columns.len() {

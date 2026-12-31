@@ -7,7 +7,10 @@
 //! The project's own files stay as they are.
 
 use crate::project::Companions;
+use std::hash::{BuildHasher as _, Hasher as _, RandomState};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 pub(crate) const PLAN_NAMES: &str = "Project Title, Plan Title and Plan ShortID";
 const FIRST_SECTION: &str = "Section - Arrays Sizes";
@@ -90,6 +93,36 @@ impl Stage {
     pub fn note(&self) -> Option<String> {
         self.made.as_ref().map(|(_, note)| note.clone())
     }
+}
+
+/// Tells what the files of a plan hold from anything else they could hold, as long as this program
+/// runs. It reads them whole, as the engine does.
+pub fn contents(input: &Path, companions: &Companions) -> u64 {
+    static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    let mut all = KEY.build_hasher();
+    let mut part = vec![0; 1 << 20];
+    for path in [input, &companions.boundary, &companions.execution] {
+        let mut length = 0;
+        let mut read = || -> std::io::Result<()> {
+            let mut file = std::fs::File::open(path)?;
+            loop {
+                match file.read(&mut part) {
+                    Ok(0) => return Ok(()),
+                    Ok(n) => {
+                        all.write(&part[..n]);
+                        length += n as u64;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        };
+        // One that cannot be read is not the same as an empty one.
+        let whole = read().is_ok();
+        all.write_u64(length);
+        all.write_u8(u8::from(whole));
+    }
+    all.finish()
 }
 
 impl Drop for Stage {

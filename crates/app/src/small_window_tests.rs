@@ -491,6 +491,7 @@ fn only_an_output_this_plan_asks_for_is_a_warning() {
     picture(&mut h, "left out");
     // The same in the list of runs.
     press(&mut h, "Run plan");
+    wait(&mut h, "start", |a| a.before.is_none());
     wait(&mut h, "run", |a| !a.busy());
     h.state_mut().below = Some(Tab::Runs);
     h.run_steps(5);

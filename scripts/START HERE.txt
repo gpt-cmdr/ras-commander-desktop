@@ -8,8 +8,8 @@ START
 1. Right-click the zip and choose Extract All. Keep the files together.
 2. Open the folder RAS Commander Desktop and double-click
    ras-commander-desktop.exe. Windows may say that it doesn't know the
-   program, because it isn't signed. Only if you trust where you got it
-   from, choose More info and then Run anyway.
+   program, because it is new. Choose More info. Only if the publisher is
+   CLB Engineering Corporation, choose Run anyway.
 3. Work in a copy of your project. Open the copy's .prj file.
 
 WHAT ELSE IT NEEDS

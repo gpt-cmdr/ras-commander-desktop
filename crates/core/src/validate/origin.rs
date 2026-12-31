@@ -244,7 +244,7 @@ fn permissions<'a>(keys: impl Iterator<Item = &'a str>) -> Fact<Vec<String>> {
             "structure.lateral_culvert_to_2d" => "Lateral culvert to a 2D area",
             "structure.lateral_gate_to_2d" => "Lateral gate to a 2D area",
             // Keep new feature identifiers distinct without exposing free text or paths.
-            k if k.contains('.') && k.split('.').all(identifier) => k,
+            k if k.split('.').all(identifier) => k,
             _ => return Unknown,
         };
         names.push(name.to_owned());

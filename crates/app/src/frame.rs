@@ -177,12 +177,13 @@ impl App {
             return self.hec_ras_state();
         }
         let Some(engine) = &self.engine else {
-            let hint = "The fast-unsteady program was not found.";
+            let hint = "The Fast Unsteady Engine was not found.";
             return (Tone::Bad, "Engine not found".into(), hint.into());
         };
         let path = engine.exe.display().to_string();
         let [unknown, _] = self.settings.choices.unknown();
         let solver = unknown.unwrap_or(self.solver.label());
+        let about = self.solver.about();
         let name = if width >= ENGINE_NAMED {
             format!("Fast Unsteady Engine, {solver} solver")
         } else {
@@ -197,10 +198,11 @@ impl App {
             ),
             Some(Ok(_)) if let Some(why) = &unfit => (Tone::Bad, name, format!("{why}\n{path}")),
             Some(Ok(d)) if !d.version.is_empty() => {
-                (Tone::Good, name, format!("Version {}\n{path}", d.version))
+                let hint = format!("Version {}\n{about}\n{path}", d.version);
+                (Tone::Good, name, hint)
             }
             // It has not been asked yet, or is too old to say.
-            _ => (Tone::Idle, name, path),
+            _ => (Tone::Idle, name, format!("{about}\n{path}")),
         }
     }
 
