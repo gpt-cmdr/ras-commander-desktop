@@ -60,6 +60,8 @@ A finding needs a place in the code and a way to see it happen. A reviewer that 
 
 **Three rounds at most.** If a blocker or major is still open then, the change is not patched a fourth time. It is cut smaller, or the owner decides, with one page on what is known, what is open and what was not checked.
 
+**Looks and wording only.** A change that alters nothing but how something looks or what a text says gets one short round by one reviewer of another provider, without the hard cases and without a result of its own. It must not touch a number, a verdict, a file, a run, a permission or what agents receive. The reviewer checks that first. If it isn't so, or if there is a blocker or major, the full review applies. Tests, checks and receipt stay the same.
+
 ## The receipt
 
 The coordinator records the review in `reviews/<pull request>.json`, as the last commit:
@@ -106,18 +108,16 @@ On GitHub's own Windows and Linux computers, which are free for a public reposit
 
 On `main`, on a manual run and on pull requests that change packaging, the **package** job takes
 `program-without-engines` from **program**. It checks the two downloads against [engines.json](../scripts/engines.json)
-and takes the x64 runtime from Visual Studio's redistributable folder. A second Windows PC unpacks
+and leaves out Microsoft's `vcruntime140.dll`, because only Visual Studio licensees may
+[hand it on](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files). A second Windows PC unpacks
 **RAS Commander Desktop.zip**, checks the hashes and DLL imports, opens the window and asks both
 engines to identify themselves. Only then can the build leave its mark. Other pull requests skip
 both jobs. The zip lasts 30 days. A release is a separate decision.
 
 To repeat this on Windows, use Python 3.11 or later in the checkout that built the program.
-Pass the path to the unmodified release copy of `vcruntime140.dll` from Visual Studio's x64 CRT
-redistributables. Check the [distribution terms](https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution)
-before handing it on.
 
 ```powershell
-python scripts/package.py build target/release/ras-commander-desktop.exe $runtime dist
+python scripts/package.py build target/release/ras-commander-desktop.exe dist
 python scripts/package.py check "dist/RAS Commander Desktop"
 ```
 

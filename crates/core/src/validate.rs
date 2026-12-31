@@ -1,5 +1,5 @@
 //! Validate: two results of the same plan side by side. What must be true is in `docs/rules.md`,
-//! rules 2.1 to 2.7b and 2.13. Every difference is second minus first.
+//! rules 2.1 to 2.8a and 2.13. Every difference is second minus first.
 
 use crate::results::{length_unit, tolerance};
 use job::{Job, Not, from_each, stopped};
@@ -11,8 +11,12 @@ use std::sync::atomic::AtomicBool;
 
 mod area;
 mod identity;
-pub(crate) use identity::hash;
-pub use identity::{Check, ResultFile};
+mod origin;
+#[cfg(test)]
+pub(crate) use identity::stop_on_hash;
+pub use identity::{Check, HashIssue, ResultFile, inspect};
+pub(crate) use identity::{hash, result_hash};
+pub use origin::{Distance, Fact, Origin, RecordIssue, Run};
 pub(crate) use read::{number, texts};
 mod job;
 mod places;
@@ -470,8 +474,8 @@ pub fn compare(
     compare_with_repeats(first, second, &[], settings, cancel, say)
 }
 
-/// The caller must supply only HEC-RAS results for `first` and `repeats`, all from the same inputs.
-/// This comparison does not verify which program wrote them.
+/// Repeats must be HEC-RAS results of the same version as the first.
+/// The caller still checks that the inputs were the same.
 pub fn compare_with_repeats(
     first: &Path,
     second: &Path,
@@ -546,8 +550,14 @@ fn side_by_side(
         say(progress.get());
     };
     let records = identity::hashes(&all, cancel, true);
+    let first = &records[0].as_ref().map_err(Clone::clone)?.origin;
+    records[1].as_ref().map_err(Clone::clone)?;
     active.retain(|&i| {
         let Ok(file) = &records[i] else { return true };
+        if let Err(why) = first.check_repeat(&file.origin) {
+            excluded.push(repeats::refusal(&file.path, why));
+            return false;
+        }
         if let Some(same) = records[..i]
             .iter()
             .flatten()

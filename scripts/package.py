@@ -1,4 +1,4 @@
-"""python scripts/package.py build PROGRAM VCRUNTIME140.DLL OUTPUT | check FOLDER"""
+"""python scripts/package.py build PROGRAM OUTPUT | check FOLDER"""
 
 import hashlib
 import json
@@ -86,7 +86,7 @@ def verify(folder):
         raise ValueError("The files do not match SHA-256 checksums in SHA256SUMS.")
 
 
-def build(program, runtime, out, pins, commit):
+def build(program, out, pins, commit):
     out.mkdir(parents=True, exist_ok=True)
     filename = NAME + ".zip"
     if (out / NAME).exists() or (out / filename).exists():
@@ -96,9 +96,7 @@ def build(program, runtime, out, pins, commit):
         legal = folder / "Licences"
         legal.mkdir(parents=True)
         shutil.copyfile(program, folder / PROGRAM)
-        shutil.copyfile(runtime, folder / "vcruntime140.dll")
         shutil.copy(HERE / "START HERE.txt", folder)
-        shutil.copy(HERE / "Microsoft.txt", legal)
         shutil.copy(HERE.parent / "LICENSE", legal)
         for part in FILES:
             unpack(part, pins[part], folder)
@@ -125,9 +123,9 @@ def build(program, runtime, out, pins, commit):
 if __name__ == "__main__":
     try:
         match sys.argv[1:]:
-            case ["build", program, runtime, out]:
+            case ["build", program, out]:
                 commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-                build(Path(program), Path(runtime), Path(out), json.loads((HERE / "engines.json").read_bytes()), commit)
+                build(Path(program), Path(out), json.loads((HERE / "engines.json").read_bytes()), commit)
             case ["check", folder]:
                 verify(Path(folder))
                 check_dlls(Path(folder))

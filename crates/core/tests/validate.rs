@@ -1,4 +1,4 @@
-//! What `docs/rules.md` says about comparing two results (2.1 to 2.7 and 2.13), on made-up files.
+//! What `docs/rules.md` says about comparing two results (2.1 to 2.8a and 2.13), on made-up files.
 
 use ras_gui_core::validate::{
     Cells, Comparison, Differences, Flooded, Kind, Numbers, Place, Quantity, Row, Settings, Volume,
@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[path = "data/hdf.rs"]
 mod hdf;
 use hdf::{File, Values, texts};
+
+#[path = "data/origins.rs"]
+mod origins;
 
 use Quantity::{
     Flow, HighestFlow, HighestFlowTime, HighestVelocity, HighestWaterSurface, Velocity,
@@ -66,6 +69,12 @@ const TIMES: [&str; 4] = [
 
 fn empty(unit: &str, times: &[&str], start: &str, end: &str) -> File {
     let mut f = File::default();
+    f.say(
+        "Results/Unsteady",
+        "Program Version",
+        &[],
+        Values::Text(texts(&["HEC-RAS 7.0.2 October 2026"])),
+    );
     f.say("", "Units System", &[], Values::Text(texts(&[unit])));
     let mut plan = |name: &str, text: &str| f.say(PLAN, name, &[], Values::Text(texts(&[text])));
     plan("Simulation Start Time", start);

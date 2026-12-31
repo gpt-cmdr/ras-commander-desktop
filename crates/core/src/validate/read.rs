@@ -46,6 +46,7 @@ pub(crate) fn number(attributes: &[TypedAttribute], name: &str) -> Option<f64> {
     let number = match &attributes.iter().find(|a| a.name == name)?.value {
         MetadataValue::Float(v) => *v.first()?,
         MetadataValue::Signed(v) => *v.first()? as f64,
+        MetadataValue::Unsigned(v) => *v.first()? as f64,
         _ => return None,
     };
     number.is_finite().then_some(number)
@@ -137,6 +138,7 @@ pub(super) struct File {
     pub planned_end: Option<Moment>,
     /// The version of HEC-RAS, as the file says it.
     pub version: String,
+    pub run: super::Run,
     /// The library's own reader. It knows where in the file a table is.
     places: Hdf5File,
     /// What the file was before anything was read.
@@ -177,17 +179,15 @@ impl File {
         // For small results the reader can use exactly the bytes we hash.
         let mut snapshot = None;
         let s = if before.length <= room as u64 {
-            use sha2::{Digest, Sha256};
             use std::io::Read;
-            let mut input = std::fs::File::open(path).map_err(|e| unread(e.to_string()))?;
-            let mut data = vec![0; before.length as usize];
-            let mut digest = Sha256::new();
-            for block in data.chunks_mut(1 << 20) {
-                stopped(cancel)?;
-                input.read_exact(block).map_err(|e| unread(e.to_string()))?;
-                digest.update(block);
+            let input = std::fs::File::open(path).map_err(|e| unread(e.to_string()))?;
+            let mut data = Vec::with_capacity(before.length as usize);
+            let digest = super::hash(input.take(before.length), cancel, Some(&mut data));
+            stopped(cancel)?;
+            snapshot = Some(digest.map_err(|e| unread(e.to_string()))?);
+            if data.len() as u64 != before.length {
+                return Err(refused("was cut off while it was read", None));
             }
-            snapshot = Some(digest.finalize().into());
             ReadOnlyHdfSession::from_bytes(data, path, 1, false)
         } else {
             // A cache with one slot counts even chunks that aren't retained. That is how
@@ -200,6 +200,16 @@ impl File {
             return Err(refused("is cut off or still being written", None));
         }
         s.set_decode_budget(budget);
+        let attrs = |path: &str| {
+            there(s.typed_group_attributes(path))
+                .map_err(unread)
+                .map(Option::unwrap_or_default)
+        };
+        let results = attrs(RESULTS)?;
+        let summary = attrs("Results/Unsteady/Summary")?;
+        if super::origin::placeholder(&results, &summary) {
+            return Err(super::origin::no_result(path));
+        }
         let has = |path: &str| there(s.group_members(path)).map_err(unread);
         if has(TIME)?.is_none() && has(HIGHEST)?.is_none() {
             return Err(refused("holds no unsteady results", None));
@@ -207,8 +217,9 @@ impl File {
         if has("Geometry")?.is_none() {
             return Err(refused("holds no geometry", None));
         }
-        let about = s.typed_group_attributes("/");
-        let about = about.map_err(|e| unread(e.to_string()))?;
+        let about = attrs("/")?;
+        let plan = attrs("Plan Data/Plan Parameters");
+        let run = super::Run::read(&results, &summary, plan, &about);
         let mut file = Self {
             s,
             which,
@@ -216,14 +227,19 @@ impl File {
             window: Err(Not::default()),
             planned_end: None,
             version: texts(&about, "File Version").concat(),
+            run,
             places: Hdf5File::open(path).map_err(|e| unread(e.to_string()))?,
             before,
             snapshot,
         };
+        file.run.errors(&file.s, &summary);
         let planned = planned(&file);
         file.planned_end = planned.as_ref().ok().map(|p| Moment(p[1]));
         file.times = Times::read(&file, &planned);
         file.window = window(&file, planned);
+        if file.window.as_ref().is_ok_and(|w| w.ended_early) {
+            file.run.finished = super::Fact::Known(false);
+        }
         Ok(file)
     }
 
@@ -348,9 +364,7 @@ fn window(file: &File, planned: Got<[i64; 2]>) -> Got<Window> {
     let times = file.times.as_ref().map_err(Clone::clone)?;
     let last = times.all[times.all.len() - 1];
     let [start, end] = planned?;
-    let summary = attributes(file, &format!("{RESULTS}/Summary"))?;
-    let solution = texts(&summary, "Solution").first();
-    let failed = solution.is_some_and(|s| !s.contains("Successfully"));
+    let failed = file.run.finished == super::Fact::Known(false);
     // The planned end can lie between two outputs. Then the last one before it is no early end.
     let one_more = times.interval.is_none_or(|step| last + step <= end);
     let ended_early = failed || last < end && one_more;
@@ -411,6 +425,28 @@ mod tests {
         drop(files);
         std::fs::remove_file(path).unwrap();
         assert!(limited.unwrap_err().reason.contains("how many"));
+    }
+
+    #[test]
+    fn unreadable_plan_parameters_are_not_an_absent_solver() {
+        use made_up::Values;
+        let mut data = made_up::File::default();
+        data.put(&format!("{TIME}/Time"), &[1], Values::F64(vec![0.]));
+        data.put("Geometry/Area", &[1], Values::I32(vec![0]));
+        data.say(
+            RESULTS,
+            "Program Name",
+            &[],
+            Values::Text(made_up::texts(&["HEC-RAS"])),
+        );
+        let path = std::env::temp_dir().join(format!("validate-plan-{}.hdf", std::process::id()));
+        std::fs::write(&path, data.bytes()).unwrap();
+        let files = File::both([&path, &path], &AtomicBool::new(false)).unwrap();
+        let results = attributes(&files[0], RESULTS).unwrap();
+        drop(files);
+        std::fs::remove_file(path).unwrap();
+        let run = crate::validate::Run::read(&results, &[], Err(Not::default()), &[]);
+        assert_eq!(run.solver, crate::validate::Fact::Unreadable);
     }
 
     #[test]

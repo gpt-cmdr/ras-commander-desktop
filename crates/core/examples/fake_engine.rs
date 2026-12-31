@@ -256,8 +256,16 @@ fn main() {
             if mode == "no record" {
                 // Something else has the name of the record.
                 let p = std::path::Path::new(out).with_file_name("run.json");
-                let _ = std::fs::remove_file(&p);
-                std::fs::create_dir(p).unwrap();
+                // The program can save the record between the two, for the run has only just begun.
+                let mut tries = 0;
+                while let Err(e) = std::fs::create_dir(&p)
+                    && !p.is_dir()
+                {
+                    tries += 1;
+                    assert!(tries < 100, "{} stays: {e}", p.display());
+                    let _ = std::fs::remove_file(&p);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
             }
             println!(r#"{{"verdict":"written","engine_report":{{"solver":"faer"}}}}"#);
         }

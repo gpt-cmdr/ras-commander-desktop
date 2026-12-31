@@ -708,7 +708,7 @@ fn follow(
                 (None, Some(plan)) => {
                     let copy = extras.copy.clone();
                     let last = ended == plans.len();
-                    let kept = keep(&copy, plan, order, Some((extras, last)));
+                    let kept = keep(&copy, plan, order, Some((extras, last, cancel)));
                     kept.map_err(|e| e + &shown)
                 }
                 (_, None) => Ok(None),
@@ -721,7 +721,9 @@ fn follow(
             }
             extras.run = None;
             // The script waits for this with the next plan, which can write into the same files.
-            if let Some(script) = &mut go_on {
+            if !cancel.load(Ordering::Relaxed)
+                && let Some(script) = &mut go_on
+            {
                 let _ = script.write_all(b"\n");
             }
             say(Said::Ended(number, kept.unwrap_or_else(Some)));
@@ -814,7 +816,7 @@ fn keep(
     copy: &Path,
     plan: &Path,
     order: &Order,
-    mut extras: Option<(&mut Extras, bool)>,
+    mut extras: Option<(&mut Extras, bool, &AtomicBool)>,
 ) -> Result<Option<String>, String> {
     let hdf = match order.task {
         Task::Prepare => ".tmp.hdf",
@@ -842,10 +844,12 @@ fn keep(
     let failed = |e: std::io::Error| format!("could not keep the files in {}: {e}", to.display());
     std::fs::create_dir(&to).map_err(failed)?;
     let more = match (&mut extras, order.task) {
-        (Some((extras, last)), Task::Compute) => extras.keep(&to, *last),
-        (Some((extras, _)), Task::Prepare) => extras.keep_messages(&to),
+        (Some((extras, last, _)), Task::Compute) => extras.keep(&to, *last),
+        (Some((extras, _, _)), Task::Prepare) => extras.keep_messages(&to),
         (None, _) => Ok(()),
     };
+    let run = extras
+        .and_then(|(extras, _, cancel)| extras.run.as_ref().map(|run| run.finished(&hdf, cancel)));
     // The HDF comes after them: once it is there, so is what belongs to it.
     for file in [boundary, execution, hdf] {
         if file.is_file() {
@@ -854,8 +858,8 @@ fn keep(
         }
     }
     // Not before, or a run without results would count as a good one.
-    if let Some(run) = extras.and_then(|(extras, _)| extras.run.as_ref()) {
-        run.note(&to, None);
+    if let Some(run) = run {
+        run.note(&to);
     }
     Ok(more.err().map(|e| {
         let to = outside::shown(&to);

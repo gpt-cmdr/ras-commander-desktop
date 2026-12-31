@@ -130,6 +130,7 @@ fn complete() {
     let s = state(&req);
     assert_eq!(s["status"], "written");
     assert!(s["exit_code"].is_null());
+    assert!(s["result_sha256"].is_null());
     assert_eq!(read(&p)["later"], r["later"]);
     assert!(!s["message"].as_str().unwrap().contains("exit code"));
 }
@@ -682,4 +683,17 @@ fn settle_after_finish() {
     let bytes = fs::read(&path).unwrap();
     assert_eq!(stale.settle(&req.notes).status, Status::Written);
     assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+fn stop_when_hashing_preserves_the_solver_time_and_records_why() {
+    let req = setup("stop-at-hash");
+    crate::validate::stop_on_hash(|cancel| {
+        let record = run(&req, cancel, |_| {});
+        let saved = state(&req);
+        assert_eq!(saved["status"], "written");
+        assert_eq!(saved["result_hash_issue"], "stopped");
+        assert!(saved["result_sha256"].is_null());
+        record.wall_seconds
+    });
 }
