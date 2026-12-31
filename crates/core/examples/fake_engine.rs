@@ -183,11 +183,13 @@ fn main() {
     let solver = solver.map_or("", |i| args[i + 1].as_str());
     let on_gpu = solver.starts_with("gpu");
     let off = if on_gpu { "0.89" } else { "0.10" };
+    let and_more = ", and so on".repeat(if mode == "breach at length" { 80 } else { 0 });
     // What only some of the solvers run.
     let mode = match (mode, on_gpu) {
         ("not on the gpu" | "not on the gpu, breach", true) => "refuse",
         ("breach on the gpu", true) | ("not on the gpu, breach", false) => "breach",
         ("not on the gpu" | "breach on the gpu", false) => "ok",
+        ("breach at length", _) => "breach",
         ("only amg", _) if solver == "amg" => "ok",
         ("only amg", _) => "refuse",
         ("error on the gpu", true) => "error",
@@ -274,7 +276,7 @@ fn main() {
         let hint = if mode == "breach" && refused {
             format!(
                 r#""opt_in":{{"keys":["plan.breach"],"verdict_with_keys":"supported",
-"known_differences":{{"plan.breach":"a breach is up to {off} ft off"}}}},"#
+"known_differences":{{"plan.breach":"a breach is up to {off} ft off{and_more}"}}}},"#
             )
         } else {
             String::new()

@@ -10,6 +10,7 @@ use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Assessment, Request, Solver, Version};
 use ras_gui_core::native::Task;
 use ras_gui_core::project::{Companions, Input, PlanRow};
+use ras_gui_core::stage::contents;
 use ras_gui_core::turns;
 
 /// What the engine says of a plan: with the chosen solver, and with others when that one does not
@@ -43,6 +44,8 @@ struct Row {
     companions: Companions,
     /// Why the solver does not fit the plan, so that the engine is not asked about it.
     unfit: Option<String>,
+    /// What was said before of it with the solver, when that one simply runs it.
+    known: Option<Assessment>,
     look: Option<Look<Answer>>,
     answer: Option<Answer>,
     /// Why it could not be preprocessed just now.
@@ -73,6 +76,9 @@ impl Row {
 
     /// How it stands with the solver it is to be run with.
     fn state(&self, several: bool) -> String {
+        if let Some(why) = self.stopped.as_ref().filter(|_| !self.ready()) {
+            return format!("preprocessing stopped: {}", first_reason(why));
+        }
         if self.old() {
             return format!("preprocessed with {}", self.written_by);
         }
@@ -126,6 +132,8 @@ pub(super) struct Before {
     native: bool,
     /// The version that preprocesses the plans which need that, if one is there.
     version: Option<Version>,
+    /// The height of what is below the part that is scrolled.
+    below: f32,
 }
 
 impl Before {
@@ -192,7 +200,7 @@ impl App {
             for &solver in solvers {
                 let known = self.answer(&key, solver);
                 // A refusal is looked at again, for a solver that can run it.
-                let known = known.filter(|a| a.as_ref().is_ok_and(|a| a.supported));
+                let known = known.and_then(|a| a.as_ref().ok()).filter(|a| a.supported);
                 rows.push(Row {
                     plan: p.number.clone(),
                     title: p.title.clone(),
@@ -201,8 +209,9 @@ impl App {
                     key: key.clone(),
                     companions: companions(p),
                     unfit: self.unfit(solver, [p]),
+                    known: known.cloned(),
                     look: None,
-                    answer: known.map(|said| vec![(solver, said.clone())]),
+                    answer: None,
                     stopped: None,
                 });
             }
@@ -219,6 +228,7 @@ impl App {
                 with: With::HecRas,
                 native: false,
                 version: None,
+                below: 160.0,
             });
             self.poll_before(ctx);
         }
@@ -335,13 +345,19 @@ impl App {
         self.before = Some(before);
     }
 
-    /// Has the engine look at a plan with its solver, and `or_others` with the others if that one does
-    /// not simply run it.
+    /// Has the engine look at a plan with its solver, if its files hold anything else than when that
+    /// was done before, and `or_others` with the others if that one does not simply run it.
     fn look_before(&self, row: &Row, or_others: bool, ctx: &egui::Context) -> Option<Look<Answer>> {
         let (solver, unfit) = (row.solver, row.unfit.clone());
         let mut fit = self.fitting(&row.key);
         fit.retain(|s| or_others && *s != solver);
+        let (known, companions) = (row.known.clone(), row.companions.clone());
+        let input = row.key.input.clone();
         self.look(&row.key, true, ctx, move |ask| {
+            let same = |a: &Assessment| a.looked_at == Some(contents(&input, &companions));
+            if let Some(known) = known.filter(same) {
+                return vec![(solver, Ok(known))];
+            }
             let first = unfit.map_or_else(|| ask(solver), unfit_answer);
             if first.as_ref().is_ok_and(|a| a.supported) {
                 fit.clear();
@@ -450,9 +466,10 @@ impl App {
             all.filter(mine).collect::<Vec<_>>()
         };
         let versions = self.preprocesses(&plans(&|r| !before.several && r.old()), ctx);
-        let (native, problem) = self.native_name(&plans(&|r| !r.ready()), ctx);
         let picked = before.version.filter(|v| versions.contains(v));
         before.version = picked.or(versions.first().copied());
+        let others = plans(&|r| !r.ready() && !before.preprocessed(r));
+        let (native, problem) = self.native_name(&others, ctx);
         before.native = problem.is_none();
 
         let (mut run, mut cancel) = (false, false);
@@ -471,16 +488,12 @@ impl App {
                 (false, n) => format!("Run {n} plans?"),
             });
             // What can be long is scrolled. What is agreed to stays in view.
-            egui::ScrollArea::vertical()
-                .max_height((screen.height() - 300.0).max(56.0))
+            let scrolled = egui::ScrollArea::vertical()
+                .max_height((screen.height() - 100.0 - before.below).max(56.0))
                 .show(ui, |ui| {
                     let mut lines = Vec::new();
                     for r in &before.rows {
                         group(&mut lines, r.state(several), name(r));
-                        if let Some(why) = r.stopped.as_ref().filter(|_| !r.ready()) {
-                            let text = format!("preprocessing stopped: {}", first_reason(why));
-                            group(&mut lines, text, name(r));
-                        }
                     }
                     for (text, of) in lines {
                         ui.label(format!("{}: {text}", names(&of)));
@@ -517,11 +530,8 @@ impl App {
                 };
                 let mut with = before.with;
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(if others == 1 {
-                        "Run it with"
-                    } else {
-                        "Run them with"
-                    });
+                    let it = if others == 1 { "it" } else { "them" };
+                    let what = ui.label(format!("Run {it} with"));
                     egui::ComboBox::from_id_salt("run with")
                         .selected_text(match with {
                             With::Solver(s) => text(s),
@@ -537,7 +547,9 @@ impl App {
                                 ui.selectable_value(&mut with, With::HecRas, native.as_str())
                                     .on_disabled_hover_text(problem.clone().unwrap_or_default());
                             });
-                        });
+                        })
+                        .response
+                        .labelled_by(what.id);
                     if let With::Solver(s) = with {
                         let run = before.others().filter(|r| r.runs(s).is_some());
                         let mut versions: Vec<String> = run.map(Row::version).collect();
@@ -547,15 +559,10 @@ impl App {
                     }
                 });
                 before.with = with;
-                if with == With::HecRas
-                    && let Some(problem) = &problem
-                {
-                    ui.label(format!("{problem}."));
-                }
             }
             if let Some(version) = before.version {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Preprocess and run as");
+                    let what = ui.label("Preprocess and run as");
                     egui::ComboBox::from_id_salt("preprocess as")
                         .width(70.0)
                         .selected_text(version.release())
@@ -563,7 +570,9 @@ impl App {
                             for v in versions {
                                 ui.selectable_value(&mut before.version, Some(v), v.release());
                             }
-                        });
+                        })
+                        .response
+                        .labelled_by(what.id);
                 });
             }
 
@@ -584,8 +593,12 @@ impl App {
                             Some(Err(_)) => "could not be checked",
                             _ => "can't run",
                         };
-                        let text = format!("stays out, {text} with {}", s.flag());
+                        let text = format!("left out, {text} with {}", s.flag());
                         group(&mut out, text, name(r));
+                    }
+                    (None, With::HecRas) if !several => {
+                        let why = problem.as_deref().unwrap_or_default();
+                        group(&mut out, format!("left out. {why}."), name(r));
                     }
                     (None, _) => {}
                 }
@@ -593,10 +606,16 @@ impl App {
             for (text, of) in out {
                 ui.label(format!("{}: {text}", names(&of)));
             }
-            if !risks.is_empty() {
-                let (of, needed): (Vec<String>, Vec<&Assessment>) = risks.into_iter().unzip();
-                let text = format!("{}: {}", names(&of), consequence(&needed));
-                ui.colored_label(warn(ui), text);
+            // Of several solvers each has its own, and there are few.
+            let mut permissions = Vec::new();
+            let all: Vec<&Assessment> = risks.iter().map(|(_, a)| *a).collect();
+            for (of, a) in risks {
+                let own = [a];
+                let needed = if several { &own[..] } else { &all[..] };
+                group(&mut permissions, consequence(needed), of);
+            }
+            for (text, of) in permissions {
+                ui.colored_label(warn(ui), format!("{}: {text}", names(&of)));
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -609,6 +628,7 @@ impl App {
                 run = ui.add_enabled(n > 0, primary(&text)).clicked();
                 cancel = ui.button("Cancel").on_hover_text("Esc").clicked();
             });
+            before.below = ui.min_rect().bottom() - scrolled.inner_rect.bottom();
         });
         if run {
             self.start_asked(before, ctx);

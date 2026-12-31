@@ -219,7 +219,6 @@ impl App {
             going
         });
         if !ended.is_empty() {
-            let changed = ended.iter().any(|r| r.changed);
             for record in ended {
                 self.finished += 1;
                 if let Some(why) = &record.unsaved {
@@ -232,9 +231,6 @@ impl App {
                 self.runs.insert(0, record);
             }
             self.start_waiting(ctx);
-            if changed {
-                self.look_at_new_files(ctx);
-            }
         }
         for job in self.compared.values_mut() {
             job.poll_doing("Comparing the results with HEC-RAS");

@@ -184,12 +184,12 @@ fn the_question_keeps_what_was_picked_in_it() {
     assert_eq!(h.state().plan().unwrap().number, "p02");
     ask(&mut h, &["p01", "p03"]);
     h.get(list_that_shows("faer, 1 of 2 plans"));
-    h.get_by_label("p03: stays out, can't run with faer");
+    h.get_by_label("p03: left out, can't run with faer");
     h.get_by_label("Run 1 plan");
     h.run_steps(5);
-    picture(&mut h, "question 2 one stays out");
+    picture(&mut h, "question 2 one left out");
     pick(&mut h, "faer, 1 of 2 plans", &hinted(Solver::Amg));
-    none(&h, "stays out");
+    none(&h, ": left out");
     h.run_steps(5);
     let both = [ran("p01", "amg", false), ran("p03", "amg", false)];
     assert_eq!(run(&mut h, "Run 2 plans"), both);
@@ -217,7 +217,10 @@ fn a_permission_is_for_one_run_with_one_solver() {
     let (cpu, card) = (off("0.10"), off("0.89"));
     ask(&mut h, &["p01"]);
     h.get_by_label("p01: needs your permission with gpu-amg");
-    h.get(list_that_shows("faer"));
+    let faer = |h: &Harness<'static, App>| {
+        assert!(h.state().question() == Some(With::Solver(Solver::Faer)));
+    };
+    faer(&h);
     h.get_by_label(&cpu);
     none(&h, "0.89");
     picture(&mut h, "question 3 a permission");
@@ -231,7 +234,7 @@ fn a_permission_is_for_one_run_with_one_solver() {
     assert_eq!(run(&mut h, "Run 1 plan"), [ran("p01", "gpu-amg", true)]);
     h.state_mut().solver = Solver::Faer;
     ask(&mut h, &["p01"]);
-    h.get(list_that_shows("faer"));
+    faer(&h);
     h.get_by_label(&cpu);
     press(&mut h, "Cancel");
     assert_eq!(h.state().runs.len(), 2);
@@ -266,12 +269,11 @@ fn a_run_starts_only_with_the_files_the_question_was_about() {
         assert!(run.output.is_none());
     };
     failed(&mut h, 1, "p01");
-    // It was looked at again, and now it simply runs on the card.
-    wait(&mut h, "assessment", checked);
-    let before = h.state().runs.len();
-    h.run_steps(2);
-    press(&mut h, "Run 1 ticked plan");
-    assert_eq!(ran_since(&mut h, before), [ran("p01", "gpu-amg", false)]);
+    // It is looked at again for the next run, and now it simply runs on the card.
+    assert_eq!(
+        run(&mut h, "Run 1 ticked plan"),
+        [ran("p01", "gpu-amg", false)]
+    );
 
     // The same for one that waits for another to end.
     does(&dir, "01", "never ends");
@@ -288,7 +290,7 @@ fn a_run_starts_only_with_the_files_the_question_was_about() {
     replace(&dir, "03", "ok    ", "refuse");
     h.state().running[0].run.cancel();
     failed(&mut h, 4, "p03");
-    // What was known of it is forgotten, so the next question is about the files that are there.
+    // What was known before is not taken for the files that are there now.
     ask(&mut h, &["p03"]);
     h.get_by_label("p03: can't run with any solver");
     press(&mut h, "Cancel");
@@ -365,17 +367,16 @@ fn a_check_that_failed_or_is_not_over_is_no_refusal() {
     ask(&mut h, &["p01", "p03"]);
     h.get_by_label("p01: could not be checked with gpu-amg");
     h.get_by_label("p03: can't run with gpu-amg");
-    h.get_by_label("p03: stays out, could not be checked with faer");
+    h.get_by_label("p03: left out, could not be checked with faer");
     none(&h, "any solver");
     picture(&mut h, "question a failed check");
     assert_eq!(run(&mut h, "Run 1 plan"), [ran("p01", "faer", false)]);
 
     // While only the chosen solver has answered, nothing points to HEC-RAS.
-    does(&dir, "01", "refuse");
-    choose(&mut h, 1);
+    does(&dir, "02", "refuse");
     read_again(&mut h);
     wait(&mut h, "assessment", checked);
-    h.state_mut().ticked = ["p01".to_owned()].into();
+    h.state_mut().ticked = ["p02".to_owned()].into();
     wait(&mut h, "the ticked plan", |a| {
         a.looks.values().any(|l| l.job.ready().is_some())
     });
@@ -385,15 +386,15 @@ fn a_check_that_failed_or_is_not_over_is_no_refusal() {
         turns::LOOKS.turn(false, &wanted).unwrap()
     };
     let held: Vec<_> = (0..turns::LOOKS.at_once).map(turn).collect();
-    choose(&mut h, 0);
+    choose(&mut h, 1);
     h.run_steps(3);
-    h.get_by_label("Small storm Not with gpu-amg");
+    h.get_by_label("Large storm Not with gpu-amg");
     none(&h, "HEC-RAS can run it");
     assert_eq!(leading(&mut h), ["Run plan"]);
     drop(held);
     wait(&mut h, "assessment", checked);
     h.run_steps(3);
-    h.get_by_label("Small storm Can't run");
+    h.get_by_label("Large storm Can't run");
     assert_eq!(leading(&mut h), ["Use HEC-RAS"]);
     end(h, &dir);
 }
@@ -420,7 +421,11 @@ fn plans_with_and_without_2d_areas_can_be_run_together() {
 #[test]
 fn what_no_solver_runs_is_offered_to_hec_ras() {
     let _window = one_window();
-    let (mut h, dir) = window("only-hec-ras", &[("03", "refuse")]);
+    let (app, dir) = project("only-hec-ras", &[("03", "refuse")]);
+    let text = std::fs::read_to_string(dir.join("M.p03")).unwrap();
+    std::fs::write(dir.join("M.p03"), text + "Then=refuse\n").unwrap();
+    let mut h = harness(app);
+    on_the_card(&mut h);
     ask(&mut h, &["p02", "p03"]);
     h.get_by_label("p03: can't run with any solver");
     h.get(list_that_shows("HEC-RAS 6.4.1"));
@@ -434,7 +439,7 @@ fn what_no_solver_runs_is_offered_to_hec_ras() {
     // Where HEC-RAS is not there either, the others can still be run.
     h.state_mut().make.tools = Some(Job::Ready(Tools::default()));
     ask(&mut h, &["p02", "p03"]);
-    assert!(h.state().question() == Some(With::HecRas));
+    h.get_by_label("p03: left out. HEC-RAS is not installed on this computer.");
     assert_eq!(run(&mut h, "Run 1 plan"), one);
     end(h, &dir);
 }
@@ -477,7 +482,11 @@ fn the_lists_of_solvers_say_what_each_is_for() {
 #[test]
 fn a_permission_is_in_view_in_the_smallest_window_and_with_99_plans() {
     let _window = one_window();
-    let few = [("01", "breach"), ("02", "only amg"), ("03", "refuse")];
+    let few = [
+        ("01", "breach at length"),
+        ("02", "only amg"),
+        ("03", "refuse"),
+    ];
     let (mut app, dir) = project("in-view", &few);
     let look = |app: App, pixels: f32, plans: &[String], name: &str| {
         let mut h = sized(app, [900.0, 560.0], pixels);
@@ -560,7 +569,9 @@ fn a_comparison_of_solvers_asks_for_all_its_permissions_at_once() {
     h.get_by_label("Run p01 with 5 solvers?");
     let of = h.query_all_by_label_contains(": needs your permission");
     assert_eq!(of.count(), 1);
-    h.get_by_label_contains("a breach is up to 0.10 ft off; a breach is up to 0.89 ft off");
+    h.get_by_label_contains("faer, mkl, amg: results may differ");
+    let card = h.get_by_label_contains("gpu-amg, gpu-amg-vram: results may differ");
+    assert!(card.accesskit_node().value().unwrap().contains("0.89"));
     none(&h, "Run them with");
     picture(&mut h, "question all solvers");
     let ran = run(&mut h, "Start 5 runs");
@@ -600,7 +611,7 @@ fn plans_of_another_version_are_preprocessed_and_go_on_to_run() {
     h.get_by_label("Preprocess and run as");
     h.get(list_that_shows("7.0.2"));
     none(&h, "Run it with");
-    none(&h, "stays out");
+    none(&h, ": left out");
     picture(&mut h, "question 5 preprocess");
     press(&mut h, "Run 2 plans");
     // The one that is ready does not wait for the other.
@@ -660,6 +671,7 @@ fn preprocessing_that_stops_says_why_and_offers_the_rest() {
     h.get_by_label("p05: preprocessing stopped: RAS: Warning in p05");
     h.get(list_that_shows("HEC-RAS 6.4.1"));
     none(&h, "Preprocess and run as");
+    none(&h, "p05: can't run");
     picture(&mut h, "question 6 preprocessing stopped");
     press(&mut h, "Cancel");
     assert!(h.state().runs.is_empty() && !h.state().busy());

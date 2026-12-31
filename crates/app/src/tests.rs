@@ -1749,6 +1749,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     };
     below(&h, "Run plan", "While HEC-RAS made the plan's files");
     press(&mut h, "Run plan");
+    wait(&mut h, "start", |a| a.before.is_none());
     wait(&mut h, "run", |a| !a.busy());
     assert_eq!(h.state().runs[0].status, Status::Written);
 
@@ -2028,7 +2029,7 @@ fn no_plan_is_started_only_to_be_refused() {
     h.get_by_label("p02: needs your permission with faer");
     // HEC-RAS is not started for the refused one unless that is asked for.
     h.get_by_label("p03: can't run with any solver");
-    h.get_by_label("p03: stays out, can't run with faer");
+    h.get_by_label("p03: left out, can't run with faer");
     press(&mut h, "Run 2 plans");
     wait(&mut h, "runs", |a| !a.busy());
     let mut ran: Vec<_> = h

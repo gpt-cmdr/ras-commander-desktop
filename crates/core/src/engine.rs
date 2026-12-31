@@ -836,9 +836,6 @@ pub struct Record {
     /// What of this record could not be saved, and why.
     #[serde(skip)]
     pub unsaved: Option<String>,
-    /// Whether it did not start because the plan had other files by then.
-    #[serde(skip)]
-    pub changed: bool,
 }
 
 impl Record {
@@ -1257,7 +1254,6 @@ fn begun(req: &Request) -> Record {
         report: Value::Null,
         folder: PathBuf::new(),
         unsaved: None,
-        changed: false,
     }
 }
 
@@ -1303,7 +1299,6 @@ fn solve(
     // Size and time can be the same for other contents.
     let now = || contents(&req.input, &req.companions);
     if req.looked_at.is_some_and(|seen| seen != now()) {
-        record.changed = true;
         return Err(
             "The plan's files changed after the engine looked at them, so it did not start. Run it \
              again."
@@ -1932,7 +1927,6 @@ mod tests {
             report: json!({"engine_report": {"solver": ran}}),
             folder: PathBuf::new(),
             unsaved: None,
-            changed: false,
         };
         let text = |ran| record(ran).solver_text().unwrap();
         assert_eq!(text("gpu-amg"), "gpu-amg");

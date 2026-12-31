@@ -358,30 +358,28 @@ fn a_run_starts_only_with_the_contents_that_were_looked_at() {
     let look = |req: &Request| Some(contents(&req.input, &req.companions));
     req.looked_at = look(&req);
     let go = |req: &Request| run(req, &AtomicBool::new(false), |_| {});
-    let same = go(&req);
-    assert!(same.status == Status::Refused && !same.changed);
+    assert_eq!(go(&req).status, Status::Refused);
 
     let written = std::fs::metadata(&req.input).unwrap().modified().unwrap();
     std::fs::write(&req.input, "ok    ").unwrap();
     let file = std::fs::File::options().write(true).open(&req.input);
     file.unwrap().set_modified(written).unwrap();
-    let other = go(&req);
-    assert!(other.changed && other.status == Status::Failed);
-    let why = other.message.unwrap();
-    assert!(why.contains("changed after"), "{why}");
-    assert!(
-        other.output.is_none() && other.exit_code.is_none(),
-        "it started"
-    );
+    let not_started = |req: &Request| {
+        let other = go(req);
+        assert!(other.status == Status::Failed && other.exit_code.is_none());
+        let why = other.message.unwrap();
+        assert!(why.contains("changed after"), "{why}");
+    };
+    not_started(&req);
 
     req.looked_at = look(&req);
     assert_eq!(go(&req).status, Status::Written);
     // A file beside it counts too, also one that was not there.
     std::fs::write(&req.companions.execution, "two").unwrap();
-    assert!(go(&req).changed);
+    not_started(&req);
     req.looked_at = look(&req);
     std::fs::write(&req.companions.boundary, "new").unwrap();
-    assert!(go(&req).changed);
+    not_started(&req);
 }
 
 /// An engine that is not told a version has no rules for the files of some.
