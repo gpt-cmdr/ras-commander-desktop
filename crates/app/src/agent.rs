@@ -302,7 +302,7 @@ impl App {
         if !now.same_files(&ask.key) {
             let key = Key {
                 input: now.input,
-                files: now.files,
+                read: now.read,
                 ..ask.key.clone()
             };
             if let Some(ask) = &mut self.agent.ask {
@@ -459,7 +459,7 @@ impl App {
         let key = self.key();
         let answers = key.as_ref().and_then(|k| self.answers(k));
         let answer = |solver: Solver| {
-            let (_, answer) = answers?.iter().find(|(s, _)| *s == solver)?;
+            let (_, answer) = answers.as_ref()?.iter().find(|(s, _)| *s == solver)?;
             Some(match answer {
                 Err(e) => json!({"solver": solver.flag(), "can_run": false, "error": e}),
                 Ok(a) => json!({

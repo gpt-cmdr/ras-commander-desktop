@@ -383,6 +383,8 @@ fn a_few_looks_go_at_once_and_none_for_plans_gone_past() {
     let of_prepared = looks.lines().filter(|l| !l.ends_with(" early"));
     let looks: Vec<&str> = of_prepared.collect();
     assert_eq!(looks, ["M.p01.tmp.hdf faer", "M.p02.tmp.hdf faer"]);
+    // Windows does not remove a program that still looks at a plan.
+    super::early_tests::looked(&mut h);
     drop(h);
     std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
 }
@@ -720,6 +722,8 @@ fn a_plan_is_worked_on_in_one_place_at_a_time() {
     picture(&mut h, "not while HEC-RAS has it");
     h.state_mut().make.stop();
     wait(&mut h, "stop again", |a| !a.make.working());
+    // The project was read again, and so is asked about again.
+    wait(&mut h, "assessment", checked);
     h.run_steps(3);
     assert!(enabled(&h, "Allow this run"));
 
