@@ -162,9 +162,6 @@ fn main() {
     let input = std::fs::read(&args[1]).unwrap_or_default();
     let input = String::from_utf8_lossy(&input);
     let mode = input.lines().last().unwrap_or_default().trim();
-    if let Some(case) = mode.strip_prefix("compare ") {
-        return compare(&args, case);
-    }
     let note = |what: &str| {
         if name.starts_with("noting") {
             let input = std::path::Path::new(&args[1]).file_name().unwrap();
@@ -383,64 +380,4 @@ fn project_copy() {
             json!({"done":{"project":std::path::Path::new(folder).join("M.prj"),"inventory":info,"changed":["M.prj"]}}),
         );
     }
-}
-
-// Cases for the solver table. Write down every start, including ones that fail.
-fn compare(args: &[String], case: &str) {
-    use std::{fs, path::Path, process::exit, thread, time::Duration};
-    let value = |key| &args[args.iter().position(|a| a == key).unwrap() + 1];
-    let solver = value("--solver").as_str();
-    let second = solver == "faer";
-    let root = Path::new(&args[1]).parent().unwrap();
-    if args[0] == "capabilities" {
-        if second && case == "permission" && !args.iter().any(|a| a == "plan.breach") {
-            println!(
-                r#"{{"features":[{{"key":"plan.breach","support":"refused"}}],"opt_in":{{"keys":["plan.breach"],"verdict_with_keys":"supported"}}}}"#
-            );
-            exit(3);
-        }
-        if second && case == "blocked" {
-            println!(
-                r#"{{"refusals":[{{"key":"solver.route","support":"refused","detail":"no route"}}]}}"#
-            );
-            exit(3);
-        }
-        println!(r#"{{"features":[{{"key":"plan","support":"supported"}}]}}"#);
-        return;
-    }
-    let out = value("--out");
-    let log = root.join("starts");
-    let starts = fs::read_to_string(&log).unwrap_or_default();
-    let turn = starts.lines().filter(|s| *s == solver).count();
-    fs::write(log, format!("{starts}{solver}\n")).unwrap();
-    fs::write(out, "half").unwrap();
-    if second {
-        match case {
-            "stop" => thread::sleep(Duration::from_secs(4)),
-            "close" => {
-                thread::sleep(Duration::from_millis(500));
-                fs::write(root.join("ended"), "").unwrap();
-                exit(1);
-            }
-            "fail" => {
-                eprintln!("no boundary at A");
-                exit(1);
-            }
-            "refuse" => {
-                println!(r#"{{"verdict":"refused","refusals":[{{"key":"plan.breach"}}]}}"#);
-                exit(3);
-            }
-            _ => {}
-        }
-    }
-    fs::copy(root.join(if second { "b" } else { "a" }), out).unwrap();
-    let time = if second && case == "missing" {
-        None
-    } else {
-        Some([9, 2, 6][turn] * if second { 2 } else { 1 })
-    };
-    println!(
-        "{}",
-        serde_json::json!({"verdict":"written","engine_report":{"solver":solver,"run_s":time}})
-    );
 }

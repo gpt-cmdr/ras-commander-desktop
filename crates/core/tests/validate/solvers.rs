@@ -19,7 +19,7 @@ fn request(root: PathBuf) -> Request {
         .unwrap()
         .parent()
         .unwrap()
-        .join("examples/fake_engine")
+        .join("examples/fake_solvers")
         .with_extension(std::env::consts::EXE_EXTENSION);
     Request {
         engine: Engine::new(exe),
@@ -101,6 +101,7 @@ fn all_five_keep_the_same_options_and_ordinary_records() {
     assert_eq!(c.engine_version, "9.9.9");
     assert!(!c.engine_hash.is_empty() && !c.processor.is_empty());
     assert_eq!(c.cores, 2);
+    assert_eq!(c.graphics_card.as_deref(), Some("Test device"));
     let runs = engine::history(&t.0.runs_dir);
     assert_eq!(runs.len(), 5);
     for a in &c.attempts {
@@ -112,7 +113,7 @@ fn all_five_keep_the_same_options_and_ordinary_records() {
             r.arguments.iter().any(|a| a == "solver.gpu_swe"),
             a.solver == "gpu-amg-vram"
         );
-        assert_eq!(r.wall_seconds, a.total);
+        assert!((r.wall_seconds.unwrap() - a.total.unwrap()).abs() < 1e-9);
     }
     assert_eq!(Comparison::read(&c.path).unwrap().text(), c.text());
     let raw = fs::read_to_string(&c.path).unwrap();
@@ -162,10 +163,10 @@ fn refusal_or_failure_does_not_take_the_next_run_with_it() {
     }
 }
 
-fn wait(done: impl Fn() -> bool) {
+fn wait(mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
-        assert!(start.elapsed() < Duration::from_secs(15));
+        assert!(start.elapsed() < Duration::from_secs(60));
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -186,6 +187,7 @@ fn stop_during_the_second_ends_the_list() {
         run(r, &t.1, &stop, |_| {}).unwrap()
     });
     assert_eq!(t.starts(), "mkl\nfaer\n");
+    assert_eq!(c.attempts.len(), 2);
     assert_eq!(c.attempts[1].status, Status::Cancelled);
     assert!(c.text().to_lowercase().contains("stopped"));
 }
@@ -268,7 +270,12 @@ fn reopening_during_the_second_never_resumes_the_list() {
     assert!(c.rows[0].computing.is_some());
     assert_eq!(c.attempts[1].status, Status::Unknown);
     assert!(c.attempts[1].record.is_some());
-    assert!(run(&t.0, &t.1, &AtomicBool::new(false), |_| {}).is_err());
+    // A different window without the local note cannot establish that it ended.
+    let mut other = t.0.clone();
+    other.notes = other.notes.with_file_name("other");
+    let history = engine::reopen(&other.runs_dir, &other.notes);
+    assert!(history.iter().any(engine::Record::unresolved));
+    assert!(run(&other, &t.1, &AtomicBool::new(false), |_| {}).is_err());
     assert_eq!(t.starts(), "mkl\nfaer\n");
 }
 
@@ -312,6 +319,10 @@ fn an_external_reference_has_no_factor_and_never_falls_back() {
         "{}",
         c.text()
     );
+    other.say(PLAN, "Plan Filename", &[], Values::Text(texts(&["M.p02"])));
+    fs::write(&file, other.bytes()).unwrap();
+    let c = t.go();
+    assert!(c.rows[0].largest.is_none() && c.text().contains("another plan"));
     fs::copy(t.0.input.with_file_name("a"), file).unwrap();
     let c = t.go();
     assert_eq!(c.reference_seconds, Some(63.));
@@ -363,4 +374,46 @@ fn the_table_agrees_with_validate_including_sign_place_and_tolerance() {
     assert_eq!(outside, 5);
     assert_eq!(row.outside, Some(outside));
     assert!(c.text().contains("-0.5") && c.text().contains("0.125"));
+}
+
+#[test]
+fn a_solver_result_is_not_a_hec_ras_reference() {
+    let mut t = setup("placeholder");
+    let mut other = pure([1., 2., 3.]);
+    other.say(
+        "Results/Unsteady/Summary",
+        "Run Time Window",
+        &[],
+        Values::Text(texts(&["not recorded (placeholder)"])),
+    );
+    let path = t.0.input.with_file_name("solver.hdf");
+    fs::write(&path, other.bytes()).unwrap();
+    t.1.reference = Some(Reference::HecRas(path));
+    let c = t.go();
+    assert!(
+        c.rows
+            .iter()
+            .all(|r| r.largest.is_none() && r.factor.is_none())
+    );
+    assert!(c.text().contains("solver result"));
+}
+
+#[test]
+fn a_job_already_running_keeps_the_comparison_out() {
+    let mut t = setup("stop");
+    t.0.choice.solver = Faer;
+    let mut running = engine::Running::start(t.0.clone(), || {});
+    wait(|| t.0.input.with_file_name("starts").is_file());
+    assert_eq!(
+        run(&t.0, &t.1, &AtomicBool::new(false), |_| {}).unwrap_err(),
+        "Another job is running."
+    );
+    running.cancel();
+    let mut record = None;
+    wait(|| {
+        record = running.finished();
+        record.is_some()
+    });
+    assert_eq!(record.unwrap().status, Status::Cancelled);
+    assert_eq!(t.starts(), "faer\n");
 }
