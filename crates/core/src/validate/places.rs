@@ -1,41 +1,59 @@
 //! The rows of places with a name: cross sections, storage areas, reference lines, boundary lines.
 
-use super::job::{Got, Highest, Job, Not, fits, from_both, lack};
-use super::read::{Table, texts, there, unreadable};
+use super::job::{Got, Highest, Job, Not, from_each, lack};
+use super::read::{bad, broken, moment, texts, there};
+use super::table::{Side, Table};
 use super::tally::{Seen, Tally};
-use super::{AREA, HIGHEST, Kind, NAMES, Numbers, Place, Quantity, TIME, WSE, Why};
+use super::{AREA, HIGHEST, Kind, Lack, NAMES, Numbers, Place, Quantity, TIME, WSE, Why};
+use crate::META_BYTES;
 use crate::layers::strings;
-use crate::results::{MAX_WSE, floats};
-use crate::{META_BYTES, VALUE_BYTES};
-use std::collections::BTreeMap;
+use crate::results::MAX_WSE;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A place that a file has, and its column in the tables of the results. `None` if only the
+/// geometry names it, or if it has a table of its own.
+type Named = (Place, Option<usize>);
 
 /// The places of a kind that both files have, matched by name and in the order of the names.
 pub(super) struct Places {
     names: Vec<Place>,
-    /// The columns of each place in the tables of both files, and how many there are in all.
-    columns: Vec<[usize; 2]>,
+    /// The column of each place in the tables of both files, and how many there are in all.
+    columns: Vec<[Option<usize>; 2]>,
     all: [usize; 2],
-    pub(super) left_out: [Vec<Place>; 2],
-    /// Why some that both files name are left out.
-    pub(super) reason: String,
+    /// What isn't in the numbers of the rows.
+    beside: Not,
+}
+
+/// A table of each file with the values over time of some places. One of the files can be without.
+struct Source<'a> {
+    tables: [Option<Table<'a>>; 2],
+    /// The numbers of the places, and their columns in both tables.
+    places: Vec<usize>,
+    columns: Vec<[usize; 2]>,
 }
 
 impl Places {
-    /// From the names that each file gives its places, in the order of its tables.
-    pub(super) fn new(names: &[Got<Vec<Place>>; 2], kind: &Kind) -> Got<Self> {
-        let names = from_both(|i| names[i].as_ref().map_err(Clone::clone))?;
+    /// From what each file names.
+    pub(super) fn new(names: &[Got<Vec<Named>>; 2], kind: &Kind) -> Got<Self> {
+        let names: [_; 2] = from_each(|i| names[i].as_ref().map_err(Clone::clone))?;
         let absent = (0..2).filter(|i| names[*i].is_empty());
         let absent = absent.map(|i| lack(i, kind.to_string(), Why::NotInModel));
         let mut not = Not::from(absent.collect::<Vec<_>>());
         if !not.lacks.is_empty() {
-            not.places = names.map(Clone::clone);
+            not.places = names.map(|n| n.iter().map(|(name, _)| name.clone()).collect());
             return Err(not);
         }
         let mut columns = [BTreeMap::new(), BTreeMap::new()];
         for (file, columns) in columns.iter_mut().enumerate() {
-            for (column, name) in names[file].iter().enumerate() {
-                if columns.insert(name, column).is_some() {
-                    let file = NAMES[file];
+            for (name, column) in names[file] {
+                let file = NAMES[file];
+                let Place::Name(parts) = name else {
+                    continue;
+                };
+                if parts.last().is_none_or(String::is_empty) {
+                    return Err(format!("The {file} has {kind} without a name.").into());
+                }
+                if columns.insert(name, *column).is_some() {
                     return Err(format!("The {file} has two {kind} of the same name.").into());
                 }
             }
@@ -44,9 +62,8 @@ impl Places {
         let mut out = Self {
             names: Vec::new(),
             columns: Vec::new(),
-            all: names.map(Vec::len),
-            left_out: Default::default(),
-            reason: String::new(),
+            all: names.map(|n| n.iter().filter(|(_, column)| column.is_some()).count()),
+            beside: Not::default(),
         };
         for (name, column) in first {
             match second.remove(name) {
@@ -54,77 +71,170 @@ impl Places {
                     out.names.push(name.clone());
                     out.columns.push([column, other]);
                 }
-                None => out.left_out[0].push(name.clone()),
+                None => out.beside.places[0].push(name.clone()),
             }
         }
-        out.left_out[1] = second.into_keys().cloned().collect();
+        out.beside.places[1] = second.into_keys().cloned().collect();
         Ok(out)
     }
 
-    /// Leaves out a place that both files name, counted for the files that `has` says.
-    fn leave_out(&mut self, at: usize, has: [bool; 2]) {
+    /// Leaves out a place that both files name.
+    fn leave_out(&mut self, at: usize, why: &Not) {
         let name = self.names.remove(at);
         self.columns.remove(at);
-        for (left_out, has) in self.left_out.iter_mut().zip(has) {
-            left_out.extend(has.then(|| name.clone()));
-            left_out.sort();
-        }
+        let mut not = Not {
+            places: [vec![name.clone()], vec![name]],
+            ..Not::default()
+        };
+        not.add(why);
+        self.beside.add(&not);
     }
 
-    fn because(&mut self, reason: &str) {
-        if !self.reason.contains(reason) {
-            self.reason = format!("{} {reason}", self.reason).trim().into();
+    /// The two tables that hold all places, for those with a column in both files or in one.
+    fn sources<'a>(&self, tables: [Table<'a>; 2]) -> Vec<Source<'a>> {
+        let mut out = Vec::new();
+        for has in [[true, true], [true, false], [false, true]] {
+            let all = self.columns.iter().enumerate();
+            let these = all.filter(|(_, c)| c.map(|c| c.is_some()) == has);
+            let (places, columns): (Vec<_>, Vec<_>) =
+                these.map(|(i, c)| (i, c.map(|c| c.unwrap_or(0)))).unzip();
+            if !places.is_empty() {
+                let tables = [0, 1].map(|i| has[i].then(|| tables[i].clone()));
+                out.push(Source {
+                    tables,
+                    places,
+                    columns,
+                });
+            }
+        }
+        out
+    }
+
+    /// Says for which places a file has no numbers, though it names them. If neither has, the
+    /// place is left out, and there is an error if nothing is left. If one has, the numbers of the
+    /// other are missing.
+    fn without(&mut self, has: &[[bool; 2]], what: &str) -> Got<()> {
+        for file in [0, 1] {
+            let names = self.names.iter().zip(has).filter(|(_, has)| !has[file]);
+            let lacks = names.map(|(name, _)| lack(file, format!("{what}: {name}"), Why::Unknown));
+            let lacks: Vec<Lack> = lacks.collect();
+            let mut not = Not::from(lacks);
+            if not.lacks.len() > 3 {
+                // Naming each of them in a sentence would fill the screen. The lacks do.
+                let (file, count) = (NAMES[file], not.lacks.len());
+                not.reason =
+                    format!("The {file} has no \"{what}\" for {count} lines: unknown why.");
+            }
+            self.beside.add(&not);
+        }
+        for at in (0..has.len()).rev().filter(|i| has[*i] == [false; 2]) {
+            self.leave_out(at, &Not::default());
+        }
+        match self.names.is_empty() && !has.is_empty() {
+            true => Err(std::mem::take(&mut self.beside)),
+            false => Ok(()),
         }
     }
 }
 
 impl<'a> Job<'a> {
-    /// The names that a file gives its places of a kind, in the order of its tables. None if its
-    /// model has no such place.
-    pub(super) fn names(&self, file: usize, kind: &Kind) -> Got<Vec<Place>> {
-        let s = &self.files[file].s;
-        match kind {
+    /// The places of a kind that a file names, in the order of its tables. None if its model has
+    /// no such place. A file with results for places that it doesn't name is an error.
+    pub(super) fn names(&self, file: usize, kind: &Kind) -> Got<Vec<Named>> {
+        let from = &self.files[file];
+        let in_tables = |all: Vec<Place>| {
+            let all = all.into_iter().enumerate();
+            all.map(|(i, name)| (name, Some(i))).collect::<Vec<_>>()
+        };
+        let group = match kind {
+            Kind::CrossSections => "Cross Sections",
+            Kind::StorageAreas => "Storage Areas",
+            Kind::ReferenceLines => "Reference Lines",
+            _ => "Boundary Conditions",
+        };
+        let all = match kind {
             Kind::CrossSections => {
-                let read = there(s.cross_sections(META_BYTES));
-                let read = read.map_err(|e| unreadable(file, &e))?;
+                let read = there(from.s.cross_sections(META_BYTES));
+                let read = read.map_err(|e| broken(from, group, &e))?;
                 let all = read.iter().flat_map(|r| &r.sections);
                 // Their own names can be empty.
-                let all = all.map(|x| name([&x.river, &x.reach, &x.station]));
-                Ok(all.collect())
+                in_tables(
+                    all.map(|x| name([&x.river, &x.reach, &x.station]))
+                        .collect(),
+                )
             }
-            Kind::StorageAreas => self.geometry_names(file, "Storage Areas", ["Name"]),
+            Kind::StorageAreas => in_tables(self.geometry_names(file, group, ["Name"])?),
             Kind::ReferenceLines => {
-                let read = there(s.read_strings(&format!("{TIME}/Reference Lines/Name")));
-                if let Some(all) = read.map_err(|e| unreadable(file, &e))? {
-                    // The results name them as `line|area`.
-                    let parts = |text: &String| match text.rsplit_once('|') {
-                        Some((line, area)) => name([area, line]),
-                        None => name([text]),
-                    };
-                    return Ok(all.iter().map(parts).collect());
+                let model = self.geometry_names(file, group, ["SA-2D", "Name"]);
+                match from.list(&format!("{TIME}/{group}/Name"))? {
+                    Some(all) => {
+                        // The results name them as `line|area`.
+                        let parts = |text: &String| match text.rsplit_once('|') {
+                            Some((line, area)) => name([area, line]),
+                            None => name([text]),
+                        };
+                        let mut all = in_tables(all.iter().map(parts).collect());
+                        let known: BTreeSet<_> = all.iter().map(|(name, _)| name.clone()).collect();
+                        let more = model.unwrap_or_default().into_iter();
+                        let more = more.filter(|name| {
+                            // One without an area is named by itself in the results.
+                            let Place::Name(parts) = name else {
+                                return false;
+                            };
+                            let alone = Place::Name(parts[1..].to_vec());
+                            !known.contains(name)
+                                && !(parts[0].is_empty() && known.contains(&alone))
+                        });
+                        all.extend(more.map(|name| (name, None)));
+                        all
+                    }
+                    None => {
+                        if !model?.is_empty() {
+                            return Err(vec![lack(file, group, Why::Unknown)].into());
+                        }
+                        Vec::new()
+                    }
                 }
-                let all = self.geometry_names(file, "Reference Lines", ["Name"])?;
-                if all.is_empty() {
-                    return Ok(all);
-                }
-                Err(vec![lack(file, "Reference Lines", Why::Unknown)].into())
             }
-            _ => self.geometry_names(file, "Boundary Condition Lines", ["SA-2D", "Name"]),
+            _ => {
+                let all = self.geometry_names(file, "Boundary Condition Lines", ["SA-2D", "Name"]);
+                all?.into_iter().map(|name| (name, None)).collect()
+            }
+        };
+        if !all.is_empty() {
+            return Ok(all);
         }
+        // HEC-RAS 5 writes highest values for two cross sections that a 2D model doesn't have. So
+        // only values over time show that there is something.
+        let mut held = from.members(&format!("{TIME}/{group}"))?;
+        if *kind == Kind::BoundaryLines {
+            for area in from.groups(&format!("{TIME}/{AREA}"))? {
+                held.extend(from.members(&format!("{TIME}/{AREA}/{area}/{group}"))?);
+            }
+        }
+        if held.is_empty() {
+            return Ok(all);
+        }
+        let file = NAMES[file];
+        Err(format!("The {file} has results for {kind} and doesn't name them.").into())
     }
 
-    fn geometry_names<const N: usize>(
+    pub(super) fn geometry_names<const N: usize>(
         &self,
         file: usize,
         group: &str,
         columns: [&str; N],
     ) -> Got<Vec<Place>> {
+        let from = &self.files[file];
         let path = format!("Geometry/{group}/Attributes");
-        let table = there(self.files[file].s.simple_compound(&path, META_BYTES));
-        let Some(table) = table.map_err(|e| unreadable(file, &e))? else {
+        let table = there(from.s.simple_compound(&path, META_BYTES));
+        let Some(table) = table.map_err(|e| broken(from, group, &e))? else {
             return Ok(Vec::new());
         };
-        let columns = columns.map(|c| strings(&table, c).unwrap_or_default());
+        let columns = from_each::<_, N>(|i| {
+            let column = strings(&table, columns[i]);
+            column.ok_or_else(|| bad(from, group, &format!("have no \"{}\"", columns[i])))
+        })?;
         let rows = columns.iter().map(Vec::len).min().unwrap_or(0);
         let all = (0..rows).map(|i| name(columns.each_ref().map(|c| &c[i])));
         Ok(all.collect())
@@ -149,22 +259,27 @@ impl<'a> Job<'a> {
         };
         for (quantity, name) in level.iter().chain(more) {
             let got = places.as_ref().map_err(Clone::clone).and_then(|places| {
-                let columns = places.all.each_ref().map(std::slice::from_ref);
+                let columns = places.all.map(|n| [n]);
                 if [Quantity::WaterSurface, Quantity::Velocity, Quantity::Flow].contains(quantity) {
                     self.both_times()?;
-                    let mut tables = self.over_time(&format!("{TIME}/{group}/{name}"), columns)?;
+                    let path = format!("{TIME}/{group}/{name}");
+                    let tables = from_each(|f| self.over_time(f, &path, &columns[f]))?;
+                    let sources = places.sources(tables);
                     let largest = match quantity {
-                        Quantity::Flow => Some(self.furthest(&mut tables, places)?),
+                        Quantity::Flow => Some(self.furthest(&sources, places.names.len())?),
                         _ => None,
                     };
-                    self.series(*quantity, &mut tables, places, largest.as_ref())
+                    self.series(*quantity, &sources, places, largest.as_ref())
                 } else {
+                    self.same_window()?;
                     let path = format!("{HIGHEST}/{group}/{name}");
-                    let highest = self.highest(&path, columns, &places.columns)?;
+                    let tables = from_each(|f| self.highest(f, &path, &columns[f]))?;
+                    let highest = self.kept(&tables, places)?;
                     self.at_highest(*quantity, &highest, places)
                 }
             });
-            self.push(*quantity, kind.clone(), got, places.as_ref().ok());
+            let beside = places.as_ref().ok().map(|p| &p.beside);
+            self.push(*quantity, kind.clone(), got, beside);
         }
     }
 
@@ -173,153 +288,167 @@ impl<'a> Job<'a> {
         &mut self,
         kind: &Kind,
         mut places: Got<Places>,
-        other: &BTreeMap<String, String>,
+        other: &BTreeMap<String, Not>,
     ) {
-        let flows = match &mut places {
-            Ok(places) => {
-                for i in (0..places.names.len()).rev() {
-                    let Place::Name(parts) = &places.names[i] else {
-                        continue;
+        let sources = places.as_mut().map_err(|not| not.clone());
+        let sources = sources.and_then(|places| {
+            for i in (0..places.names.len()).rev() {
+                let area = match &places.names[i] {
+                    Place::Name(parts) if parts.len() == 2 => &parts[0],
+                    _ => continue,
+                };
+                if let Some(why) = other.get(area) {
+                    let why = Not {
+                        reason: why.reason.clone(),
+                        detail: why.detail.clone(),
+                        ..Not::default()
                     };
-                    if let Some(why) = other.get(&parts[0]) {
-                        places.leave_out(i, [true; 2]);
-                        places.because(why);
-                    }
+                    places.leave_out(i, &why);
                 }
-                self.flows(kind, places)
             }
-            Err(not) => Err(not.clone()),
-        };
-        let (mut tables, highest) = match flows {
-            Ok((tables, highest)) => (tables, Ok(highest)),
-            Err(not) => (Vec::new(), Err(not)),
-        };
-        let highest = highest.as_ref().map_err(Clone::clone);
+            match kind {
+                Kind::BoundaryLines => self.boundary_flows(places),
+                _ => {
+                    let path = format!("{TIME}/Reference Lines/Flow");
+                    let columns = places.all.map(|n| [n]);
+                    let tables = from_each(|f| self.over_time(f, &path, &columns[f]))?;
+                    let has: Vec<_> = places
+                        .columns
+                        .iter()
+                        .map(|c| c.map(|c| c.is_some()))
+                        .collect();
+                    places.without(&has, "Reference Lines")?;
+                    Ok(places.sources(tables))
+                }
+            }
+        });
+        let count = places.as_ref().map_or(0, |p| p.names.len());
+        let ready = sources.and_then(|sources| {
+            let highest = self.furthest(&sources, count)?;
+            Ok((sources, highest))
+        });
         for quantity in [
             Quantity::HighestFlow,
             Quantity::HighestFlowTime,
             Quantity::Flow,
         ] {
             let got = places.as_ref().map_err(Clone::clone).and_then(|places| {
+                let (sources, highest) = ready.as_ref().map_err(Clone::clone)?;
                 if quantity == Quantity::Flow {
-                    return self.series(quantity, &mut tables, places, Some(highest.clone()?));
+                    return self.series(quantity, sources, places, Some(highest));
                 }
-                self.same_window()?;
-                self.at_highest(quantity, highest.clone()?, places)
+                self.at_highest(quantity, highest, places)
             });
-            self.push(quantity, kind.clone(), got, places.as_ref().ok());
+            let beside = places.as_ref().ok().map(|p| &p.beside);
+            self.push(quantity, kind.clone(), got, beside);
         }
     }
 
-    /// The flows of lines over time, and the highest of them.
-    fn flows(&self, kind: &Kind, places: &mut Places) -> Got<(Vec<Table<'a>>, Highest)> {
-        self.both_times()?;
-        let mut tables = if *kind == Kind::BoundaryLines {
-            self.boundary_flows(places)?
-        } else {
-            let columns = places.all.each_ref().map(std::slice::from_ref);
-            self.over_time(&format!("{TIME}/Reference Lines/Flow"), columns)?
-        };
-        let highest = self.furthest(&mut tables, places)?;
-        Ok((tables, highest))
-    }
-
-    /// Each boundary line has a table of its own. This puts them together as one for each file.
-    fn boundary_flows(&self, places: &mut Places) -> Got<Vec<Table<'a>>> {
-        let flows = from_both(|file| {
-            let each = places
-                .names
-                .iter()
-                .map(|name| self.boundary_flow(file, name));
-            each.collect::<Got<Vec<_>>>()
-        })?;
-        let mut lacks = Vec::new();
-        for (file, flows) in flows.iter().enumerate() {
-            let without = places
-                .names
-                .iter()
-                .zip(flows)
-                .filter(|(_, flow)| flow.is_none());
-            let which = match &without.collect::<Vec<_>>()[..] {
-                [] => continue,
-                [(name, _)] => name.to_string(),
-                more => format!("{} lines", more.len()),
-            };
-            let what = format!("Boundary Conditions: {which}");
-            lacks.push(lack(file, what, Why::Unknown));
+    /// Each boundary line has a table of its own.
+    fn boundary_flows(&self, places: &mut Places) -> Got<Vec<Source<'a>>> {
+        let mut flows = Vec::new();
+        for name in &places.names {
+            flows.push(from_each(|file| self.boundary_flow(file, name))?);
         }
-        let mut both = Vec::new();
-        for i in (0..places.names.len()).rev() {
-            match [&flows[0][i], &flows[1][i]] {
-                [Some(a), Some(b)] => both.insert(0, [a, b]),
-                [None, None] => places.leave_out(i, [true; 2]),
-                has => places.leave_out(i, has.map(Option::is_some)),
+        let has: Vec<_> = flows
+            .iter()
+            .map(|f: &[_; 2]| f.each_ref().map(Option::is_some))
+            .collect();
+        places.without(&has, "Boundary Conditions")?;
+        let some = flows.into_iter().filter(|f| f.iter().any(Option::is_some));
+        let sources = some.enumerate().map(|(place, flows)| {
+            let columns = flows
+                .each_ref()
+                .map(|f| f.as_ref().map_or(0, |(_, column)| *column));
+            Source {
+                tables: flows.map(|f| f.map(|(table, _)| table)),
+                places: vec![place],
+                columns: vec![columns],
             }
-        }
-        let not = Not::from(lacks);
-        if both.is_empty() && !not.lacks.is_empty() {
-            return Err(not);
-        }
-        places.because(&not.reason);
-        places.columns = (0..both.len()).map(|i| [i; 2]).collect();
-        let tables = [0, 1].map(|file| {
-            let rows = self.rows_of(file);
-            let line = |row: usize| both.iter().map(move |flows| flows[file][row]);
-            let values = (0..rows).flat_map(line).collect();
-            Table::made(&self.files[file], rows, both.len(), values)
         });
-        Ok(tables.into())
+        Ok(sources.collect())
     }
 
-    /// The flow of a boundary line at each time. `None` if the file has no table for it.
-    fn boundary_flow(&self, file: usize, line: &Place) -> Got<Option<Vec<f64>>> {
+    /// The table of a boundary line and its column of flows. `None` if the file has no such table.
+    fn boundary_flow(&self, file: usize, line: &Place) -> Got<Option<(Table<'a>, usize)>> {
         self.go_on()?;
         let Place::Name(parts) = line else {
             return Ok(None);
         };
         let (area, name) = (&parts[0], &parts[1]);
         let path = format!("{TIME}/{AREA}/{area}/Boundary Conditions/{name}");
-        let s = &self.files[file].s;
-        let table = there(s.read_numeric_bounded(&path, None, VALUE_BYTES));
-        let Some(table) = table.map_err(|e| unreadable(file, &e))? else {
+        let from = &self.files[file];
+        let about = there(from.s.typed_dataset_attributes(&path, META_BYTES));
+        let about = about.map_err(|e| broken(from, name, &e))?;
+        if about.as_ref().is_none_or(|a| a.is_unavailable()) {
             return Ok(None);
-        };
-        let about = there(s.typed_dataset_attributes(&path, META_BYTES));
-        let about = about.map_err(|e| unreadable(file, &e))?;
+        }
         let columns = about.as_ref().and_then(|a| a.value());
         let columns = columns.map_or(&[][..], |a| texts(a, "Columns"));
-        let Some(column) = columns.iter().position(|c| c.trim() == "Flow") else {
-            let why = format!("\"{name}\" doesn't say which column is the flow");
-            return Err(unreadable(file, &why).into());
-        };
-        let values = floats(&table).map_err(|e| unreadable(file, &e))?;
-        let all = self.rows_of(file) * columns.len();
-        fits(file, &path, values.len(), &[all], "values")?;
-        let flows = values.into_iter().skip(column).step_by(columns.len());
-        Ok(Some(flows.collect()))
+        let table = self.over_time(file, &path, &[columns.len()]);
+        let flows: Vec<_> = (0..columns.len())
+            .filter(|i| columns[*i].trim() == "Flow")
+            .collect();
+        match flows[..] {
+            [column] => Ok(Some((table?, column))),
+            _ => Err(bad(from, name, "doesn't say which column is the flow")),
+        }
     }
 
-    /// The value furthest from zero at each place, with its sign, among the times that both files
-    /// have. The earliest if there are several.
-    fn furthest(&self, tables: &mut [Table], places: &Places) -> Got<Highest> {
-        let n = places.names.len();
-        let mut out = Highest {
-            values: vec![[f64::NAN; 2]; n],
-            ms: vec![[None; 2]; n],
-        };
-        for time in self.both_times()?.iter().take_while(|_| n > 0) {
-            self.read_rows(tables, time.rows)?;
-            for file in [0, 1] {
-                let line = tables[file].line(time.rows[file]);
-                for (i, column) in places.columns.iter().enumerate() {
-                    let (value, most) = (line.at(column[file]), &mut out.values[i][file]);
-                    if value.is_finite() && (most.is_nan() || value.abs() > most.abs()) {
-                        *most = value;
-                        out.ms[i][file] = Some(time.ms);
-                    }
+    /// The value furthest from zero at each place, with its sign, and when it was: among all times
+    /// of each file that lie in the time that both cover. The earliest if there are several.
+    fn furthest(&self, sources: &[Source], places: usize) -> Got<Highest> {
+        let mut out = Highest::new(places);
+        for file in [0, 1] {
+            let times = self.covered(file)?;
+            let rows: Vec<_> = times.iter().map(|(row, _)| [*row]).collect();
+            for source in sources {
+                let Some(table) = &source.tables[file] else {
+                    continue;
+                };
+                let columns: Vec<_> = source.columns.iter().map(|c| [c[file]]).collect();
+                self.through([table], Side::Of(&rows), Side::Of(&columns), |tile| {
+                    tile.each(|time, i, [value]| {
+                        let place = source.places[i];
+                        let most = &mut out.values[place][file];
+                        if value.is_finite() && (most.is_nan() || value.abs() > most.abs()) {
+                            *most = value;
+                            out.ms[place][file] = Some(times[time].1);
+                        }
+                    });
+                    Ok(())
+                })?;
+                for place in &source.places {
+                    out.single[*place][file] = table.single;
                 }
             }
         }
+        Ok(out)
+    }
+
+    /// The highest values that the files keep, and when they were.
+    fn kept(&self, tables: &[Table; 2], places: &Places) -> Got<Highest> {
+        let start = self.same_window()?;
+        let columns: Vec<_> = places
+            .columns
+            .iter()
+            .map(|c| c.map(|c| c.unwrap_or(0)))
+            .collect();
+        let mut out = Highest::new(columns.len());
+        out.single.fill(tables.each_ref().map(|t| t.single));
+        let last = tables.each_ref().map(|t| t.rows - 1);
+        let (rows, columns) = ([[0; 2], last], Side::Of(&columns));
+        self.through([&tables[0], &tables[1]], Side::Of(&rows), columns, |tile| {
+            tile.each(|row, place, pair| match row {
+                0 => out.values[place] = pair,
+                // With a single row the file doesn't say when.
+                _ => {
+                    let when = |f: usize| moment(start, pair[f]).filter(|_| last[f] > 0);
+                    out.ms[place] = [0, 1].map(when);
+                }
+            });
+            Ok(())
+        })?;
         Ok(out)
     }
 
@@ -328,25 +457,57 @@ impl<'a> Job<'a> {
     fn series(
         &self,
         quantity: Quantity,
-        tables: &mut [Table],
+        sources: &[Source],
         places: &Places,
         largest: Option<&Highest>,
     ) -> Got<Numbers> {
         let n = places.names.len();
         let times = self.both_times()?;
-        let mut tally = Tally::new(n, times.len());
+        let mut tally = Tally::new(n, times.ms.len());
         let tolerance = self.counted_against(quantity)?;
         let tolerance = |i| tolerance.at(largest.map_or([0.0; 2], |l| l.values[i]));
         let tolerances: Vec<_> = (0..n).map(tolerance).collect();
-        for time in times.iter().take_while(|_| n > 0) {
-            self.read_rows(tables, time.rows)?;
-            let lines = [0, 1].map(|file| tables[file].line(time.rows[file]));
-            for (i, column) in places.columns.iter().enumerate() {
-                let pair = [0, 1].map(|file| lines[file].at(column[file]));
-                tally.see(i, Seen::Values(pair), [Some(time.ms); 2], tolerances[i]);
+        loop {
+            for source in sources {
+                let single = source.tables.each_ref();
+                let single = single.map(|t| t.as_ref().is_some_and(|t| t.single));
+                let mut see = |time: usize, i: usize, pair: [f64; 2]| {
+                    let place = source.places[i];
+                    let seen = Seen::Values(pair, single);
+                    tally.see(time, place, seen, tolerances[place]);
+                };
+                let both = Side::Of(&source.columns);
+                match &source.tables {
+                    [Some(a), Some(b)] => {
+                        self.through([a, b], Side::Of(&times.rows), both, |tile| {
+                            tile.each(&mut see);
+                            Ok(())
+                        })?;
+                    }
+                    // Its numbers are missing in the other file.
+                    [Some(table), None] | [None, Some(table)] => {
+                        let file = usize::from(source.tables[0].is_none());
+                        let of =
+                            |all: &[[usize; 2]]| all.iter().map(|i| [i[file]]).collect::<Vec<_>>();
+                        let (rows, columns) = (of(&times.rows), of(&source.columns));
+                        self.through([table], Side::Of(&rows), Side::Of(&columns), |tile| {
+                            tile.each(|time, i, [value]| {
+                                let mut pair = [f64::NAN; 2];
+                                pair[file] = value;
+                                see(time, i, pair);
+                            });
+                            Ok(())
+                        })?;
+                    }
+                    [None, None] => {}
+                }
+            }
+            if !tally.more() {
+                break;
             }
         }
-        Ok(tally.done(|i| places.names[i].clone()))
+        let when = tally.most().map(|(time, _)| times.ms[time]);
+        Ok(tally.done(|i| places.names[i].clone(), [when; 2]))
     }
 
     /// The differences of places with a name between their highest values, or the times of them.
@@ -359,11 +520,20 @@ impl<'a> Job<'a> {
                 Some(ms) if values[file].is_finite() => (ms - start) as f64 / 1000.0,
                 _ => f64::NAN,
             };
-            let time = quantity == Quantity::HighestFlowTime;
-            let pair = if time { [0, 1].map(seconds) } else { *values };
-            tally.see(i, Seen::Values(pair), *ms, tolerance.at(pair));
+            let single = highest.single[i];
+            match quantity {
+                Quantity::HighestFlowTime => {
+                    let seen = Seen::Values([0, 1].map(seconds), [false; 2]);
+                    tally.see(0, i, seen, tolerance.at([0.0; 2]));
+                }
+                Quantity::HighestVelocity => {
+                    tally.see_sizes(i, *values, single, tolerance.at(*values));
+                }
+                _ => tally.see(0, i, Seen::Values(*values, single), tolerance.at(*values)),
+            }
         }
-        Ok(tally.done(|i| places.names[i].clone()))
+        let when = tally.most().map_or([None; 2], |(_, i)| highest.ms[i]);
+        Ok(tally.done(|i| places.names[i].clone(), when))
     }
 }
 

@@ -1,12 +1,19 @@
-//! Reading two results side by side: their times, and tables with a row for each time, in blocks.
+//! The two files: what they say about their times, and words for what can't be read.
 
-use super::{HIGHEST, Moment, NAMES, RESULTS, TIME, Window};
-use crate::{META_BYTES, VALUE_BYTES};
+use super::job::{Got, Not, from_each, stopped};
+use super::{HIGHEST, Moment, NAMES, RESULTS, ROOM, TIME, Window};
+use crate::META_BYTES;
 use ras_commander_fast_hdf::hdf::metadata::{MetadataValue, TypedAttribute};
 use ras_commander_fast_hdf::hdf::time::{parse_hec_ms_stamp, parse_hec_stamp};
-use ras_commander_fast_hdf::hdf::{NumericValues, ReadOnlyHdfSession, Slice};
+use ras_commander_fast_hdf::hdf::{DecodeBudget, ReadOnlyHdfSession};
 use ras_commander_fast_hdf::{Error, ErrorKind};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+/// More texts than this in one list can't be names or times of a model.
+const MANY: u64 = 1_000_000;
 
 /// What isn't there is `None`. What is there and can't be read stays an error.
 pub(super) fn there<T>(read: Result<T, Error>) -> Result<Option<T>, String> {
@@ -15,6 +22,18 @@ pub(super) fn there<T>(read: Result<T, Error>) -> Result<Option<T>, String> {
         Err(e) if e.kind == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Something in a file doesn't agree with itself or with the rest.
+pub(super) fn bad(file: &File, name: &str, why: &str) -> Not {
+    format!("\"{name}\" of the {} {why}.", NAMES[file.which]).into()
+}
+
+/// The library can't read something in a file.
+pub(super) fn broken(file: &File, name: &str, detail: &str) -> Not {
+    let mut not = bad(file, name, "can't be read");
+    not.detail = Some(format!("{name}: {detail}"));
+    not
 }
 
 /// `None` also for a value that is no number.
@@ -47,9 +66,9 @@ pub(super) struct Times {
 }
 
 impl Times {
-    fn read(s: &ReadOnlyHdfSession) -> Result<Self, String> {
-        let stamps = |name: &str| there(s.read_strings(&format!("{TIME}/{name}")));
-        let exact = stamps("Time Date Stamp (ms)")?;
+    /// The reason of an error goes on after "The times can't be used:".
+    fn read(file: &File) -> Got<Self> {
+        let exact = file.list(&format!("{TIME}/Time Date Stamp (ms)"))?;
         let parse = match exact {
             Some(_) => parse_hec_ms_stamp,
             None => parse_hec_stamp,
@@ -58,25 +77,26 @@ impl Times {
             Some(stamps) => stamps,
             None => {
                 let none = "it doesn't say when its values were written";
-                stamps("Time Date Stamp")?.ok_or(none)?
+                let stamps = file.list(&format!("{TIME}/Time Date Stamp"))?;
+                stamps.ok_or_else(|| Not::from(none.to_owned()))?
             }
         };
-        let about = s.typed_dataset_attributes(&format!("{TIME}/Time"), META_BYTES);
-        let about = there(about)?;
-        let about = about.as_ref().and_then(|a| a.value());
-        let written = about.and_then(|a| number(a, "Number of actual Time Steps"));
         let rows = stamps.len();
-        let written = written.map_or(rows, |n| rows.min(n as usize));
+        let written = file.written(rows)?;
         let all = stamps[..written].iter().map(|text| match parse(text) {
             Ok(stamp) => Ok(stamp.timestamp.ms_since_epoch()),
-            Err(e) => Err(e.to_string()),
+            Err(e) => {
+                let mut not = Not::from(format!("\"{text}\" is no date and time"));
+                not.detail = Some(e.to_string());
+                Err(not)
+            }
         });
-        let all = all.collect::<Result<Vec<_>, String>>()?;
+        let all = all.collect::<Got<Vec<_>>>()?;
         if all.is_empty() {
-            return Err("none was written".into());
+            return Err("none was written".to_owned().into());
         }
         if !all.is_sorted_by(|a, b| a < b) {
-            return Err("they don't follow each other".into());
+            return Err("they don't follow each other".to_owned().into());
         }
         Ok(Self { all, rows })
     }
@@ -93,50 +113,142 @@ impl Times {
 /// One of the two results.
 pub(super) struct File {
     pub s: ReadOnlyHdfSession,
-    pub times: Result<Times, String>,
-    pub window: Result<Window, String>,
-    /// How many bytes of a table are held at a time.
-    block: usize,
+    /// 0 for the first result, 1 for the second.
+    pub which: usize,
+    pub times: Got<Times>,
+    pub window: Got<Window>,
 }
 
 impl File {
-    pub fn open(path: &Path, block: usize) -> Result<Self, String> {
-        // Every block is read once, so the reader needn't keep any.
-        let s = ReadOnlyHdfSession::with_cache_options(path, 1, false, 0, 1)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        if there(s.group_members(TIME))?.is_none() && there(s.group_members(HIGHEST))?.is_none() {
-            return Err(format!("{} holds no unsteady results", path.display()));
-        }
-        let times = Times::read(&s);
-        let window = window(&s, &times);
-        Ok(Self {
-            s,
-            times,
-            window,
-            block,
+    /// Opens both, or says what is against either.
+    pub fn both(paths: [&Path; 2], cancel: &AtomicBool) -> Got<[Self; 2]> {
+        // Whatever a damaged file says, the library takes no more than this for all that is read
+        // at the same time.
+        let budget = DecodeBudget::new(ROOM as u64 / 2, Duration::from_secs(10));
+        let budget = Arc::new(budget.map_err(|e| e.to_string())?);
+        from_each(|i| {
+            stopped(cancel)?;
+            Self::open(paths[i], i, budget.clone())
         })
+    }
+
+    fn open(path: &Path, which: usize, budget: Arc<DecodeBudget>) -> Got<Self> {
+        let refused = |why: &str, detail: Option<String>| Not {
+            detail,
+            ..Not::from(format!("{} {why}.", path.display()))
+        };
+        let unread = |detail: String| refused("can't be read", Some(detail));
+        // Every chunk is needed once, so none is kept. But with a place to keep them the library
+        // counts those that it unpacks, and that shows which ones were never written.
+        let s = ReadOnlyHdfSession::with_cache_options(path, 1, false, 1, 1);
+        let s = s.map_err(|e| unread(e.to_string()))?;
+        s.set_decode_budget(budget);
+        let has = |path: &str| there(s.group_members(path)).map_err(unread);
+        if has(TIME)?.is_none() && has(HIGHEST)?.is_none() {
+            return Err(refused("holds no unsteady results", None));
+        }
+        if has("Geometry")?.is_none() {
+            return Err(refused("holds no geometry", None));
+        }
+        let mut file = Self {
+            s,
+            which,
+            times: Err(Not::default()),
+            window: Err(Not::default()),
+        };
+        file.times = Times::read(&file);
+        file.window = window(&file);
+        Ok(file)
+    }
+
+    /// The groups below a path. Empty if it isn't there.
+    pub fn groups(&self, path: &str) -> Got<Vec<String>> {
+        let members = there(self.s.group_members(path));
+        let members = members.map_err(|e| broken(self, last_part(path), &e))?;
+        Ok(members.map_or_else(Vec::new, |m| m.groups))
+    }
+
+    /// The groups and tables below a path. Empty if it isn't there.
+    pub fn members(&self, path: &str) -> Got<Vec<String>> {
+        let mut all = self.groups(path)?;
+        let members = there(self.s.group_members(path)).ok().flatten();
+        all.extend(members.map_or_else(Vec::new, |m| m.datasets));
+        Ok(all)
+    }
+
+    /// A list of names or of times. `None` if the file has none.
+    pub fn list(&self, path: &str) -> Got<Option<Vec<String>>> {
+        let unread = |e: String| broken(self, last_part(path), &e);
+        let Some(about) = there(self.s.numeric_capability(path)).map_err(unread)? else {
+            return Ok(None);
+        };
+        if !matches!(about.shape[..], [all] if all <= MANY) {
+            return Err(bad(self, last_part(path), "is no list"));
+        }
+        there(self.s.read_strings(path)).map_err(unread)
+    }
+
+    /// How many of the times were written. HEC-RAS makes room for all of them before it starts.
+    fn written(&self, rows: usize) -> Got<usize> {
+        let unclear = |what: String| {
+            Not::from(format!(
+                "how many of them were written isn't clear, because {what}"
+            ))
+        };
+        let path = format!("{TIME}/Time");
+        let about = there(self.s.typed_dataset_attributes(&path, META_BYTES));
+        let about = about.map_err(|e| broken(self, "Time", &e))?;
+        let about = about.as_ref().and_then(|a| a.value());
+        let name = "Number of actual Time Steps";
+        let mut about = about.into_iter().flatten();
+        let Some(count) = about.find(|a| a.name == name) else {
+            return Ok(rows);
+        };
+        let count = match &count.value {
+            MetadataValue::Signed(v) => v.iter().map(|n| i128::from(*n)).collect(),
+            MetadataValue::Unsigned(v) => v.iter().map(|n| i128::from(*n)).collect(),
+            _ => Vec::new(),
+        };
+        let [count] = count[..] else {
+            return Err(unclear(format!("\"{name}\" isn't one whole number")));
+        };
+        let known = usize::try_from(count).ok().filter(|n| *n <= rows);
+        known.ok_or_else(|| unclear(format!("it says {count} and has {rows}")))
     }
 }
 
-fn window(s: &ReadOnlyHdfSession, times: &Result<Times, String>) -> Result<Window, String> {
-    let times = times.as_ref().map_err(Clone::clone)?;
+/// The reason of an error goes on after "Which time it covers isn't known:".
+fn window(file: &File) -> Got<Window> {
+    let times = file.times.as_ref().map_err(Clone::clone)?;
     let last = times.all[times.all.len() - 1];
-    let plan = there(s.typed_group_attributes("Plan Data/Plan Information"))?.unwrap_or_default();
+    let attributes = |path: &str| {
+        let read = there(file.s.typed_group_attributes(path));
+        let read = read.map_err(|e| broken(file, last_part(path), &e))?;
+        Ok::<_, Not>(read.unwrap_or_default())
+    };
+    let plan = attributes("Plan Data/Plan Information")?;
     let planned = |name: &str| {
         let text = texts(&plan, name).first();
-        let text = text.ok_or_else(|| format!("it has no \"{name}\""))?;
-        let stamp = parse_hec_stamp(text).map_err(|e| e.to_string())?;
-        Ok::<_, String>(stamp.timestamp.ms_since_epoch())
+        let text = text.ok_or_else(|| Not::from(format!("it has no \"{name}\"")))?;
+        match parse_hec_stamp(text) {
+            Ok(stamp) => Ok(stamp.timestamp.ms_since_epoch()),
+            Err(e) => Err(Not {
+                detail: Some(e.to_string()),
+                ..Not::from(format!("its \"{name}\", {text}, is no date and time"))
+            }),
+        }
     };
     let start = planned("Simulation Start Time")?;
     let end = planned("Simulation End Time")?;
-    let summary = there(s.typed_group_attributes(&format!("{RESULTS}/Summary")))?;
-    let summary = summary.unwrap_or_default();
+    if end < start {
+        return Err("its planned end lies before its start".to_owned().into());
+    }
+    let summary = attributes(&format!("{RESULTS}/Summary"))?;
     let solution = texts(&summary, "Solution").first();
     let failed = solution.is_some_and(|s| !s.contains("Successfully"));
     // The planned end can lie between two outputs. Then the last one before it is no early end.
     let one_more = times.interval().is_none_or(|step| last + step <= end);
-    let ended_early = last < end && (one_more || failed);
+    let ended_early = failed || last < end && one_more;
     Ok(Window {
         start: Moment(start),
         end: Moment(if ended_early { last } else { end }),
@@ -144,208 +256,29 @@ fn window(s: &ReadOnlyHdfSession, times: &Result<Times, String>) -> Result<Windo
     })
 }
 
-/// One row of a table.
-#[derive(Clone, Copy)]
-pub(super) enum Line<'a> {
-    F32(&'a [f32]),
-    F64(&'a [f64]),
-}
-
-impl Line<'_> {
-    pub fn at(self, column: usize) -> f64 {
-        match self {
-            Self::F32(v) => f64::from(v[column]),
-            Self::F64(v) => v[column],
-        }
-    }
-}
-
-/// A table with a row for each time, of which one block is held at a time.
-pub(super) struct Table<'a> {
-    file: &'a File,
-    path: String,
-    pub rows: usize,
-    pub columns: usize,
-    /// How many rows are read together.
-    together: usize,
-    first: usize,
-    held: NumericValues,
-}
-
-/// Whole packages of the file, because it can only be unpacked one package at a time.
-fn rows_together(packed: usize, row_bytes: usize, block: usize) -> usize {
-    packed * (block / (packed * row_bytes).max(1)).max(1)
-}
-
-impl<'a> Table<'a> {
-    pub fn open(file: &'a File, path: String) -> Result<Option<Self>, String> {
-        let Some(about) = there(file.s.numeric_capability(&path))? else {
-            return Ok(None);
-        };
-        let [rows, columns] = about.shape[..] else {
-            return Err(format!("\"{}\" has no rows and columns", last_part(&path)));
-        };
-        let packed = about.chunks.map_or(1, |c| c[0].max(1) as usize);
-        Ok(Some(Self {
-            file,
-            path,
-            rows: rows as usize,
-            columns: columns as usize,
-            together: rows_together(packed, 4 * columns as usize, file.block),
-            first: 0,
-            held: NumericValues::F32(Vec::new()),
-        }))
-    }
-
-    /// A table put together in memory.
-    pub fn made(file: &'a File, rows: usize, columns: usize, values: Vec<f64>) -> Self {
-        Self {
-            file,
-            path: String::new(),
-            rows,
-            columns,
-            together: rows,
-            first: 0,
-            held: NumericValues::F64(values),
-        }
-    }
-
-    fn holds(&self, row: usize) -> bool {
-        let values = match &self.held {
-            NumericValues::F32(v) => v.len(),
-            NumericValues::F64(v) => v.len(),
-            _ => 0,
-        };
-        (self.first..self.first + values / self.columns.max(1)).contains(&row)
-    }
-
-    fn read(&mut self, row: usize) -> Result<(), String> {
-        // Let go of the last block first, so that two are never held.
-        self.held = NumericValues::F32(Vec::new());
-        self.first = row - row % self.together;
-        let end = self.rows.min(self.first + self.together);
-        let part = [(self.first, end), (0, self.columns)];
-        let part = part.map(|(from, to)| Slice::new(from as u64, to as u64, 1));
-        let read = self
-            .file
-            .s
-            .read_numeric_bounded(&self.path, Some(&part), VALUE_BYTES);
-        self.held = read.map_err(|e| e.to_string())?.values;
-        if !self.holds(row) {
-            return Err(format!(
-                "\"{}\" holds no decimal numbers",
-                last_part(&self.path)
-            ));
-        }
-        Ok(())
-    }
-
-    /// A row of the block that is held.
-    pub fn line(&self, row: usize) -> Line<'_> {
-        let from = (row - self.first) * self.columns;
-        let part = from..from + self.columns;
-        match &self.held {
-            NumericValues::F32(v) => Line::F32(&v[part]),
-            NumericValues::F64(v) => Line::F64(&v[part]),
-            _ => Line::F64(&[]),
-        }
-    }
-}
-
-/// Reads the blocks with these rows, all at once. The tables of the first and of the second result
-/// take turns. An error says whose table it is.
-pub(super) fn load(tables: &mut [Table], rows: [usize; 2]) -> Result<(), (usize, String)> {
-    let next = tables.iter_mut().enumerate();
-    let mut next: Vec<_> = next.filter(|(i, t)| !t.holds(rows[i % 2])).collect();
-    // For a small table a thread costs more than it saves.
-    if next
-        .iter()
-        .all(|(_, t)| t.rows.min(t.together) * t.columns < 100_000)
-    {
-        let mut each = next.iter_mut().map(|(i, table)| (*i % 2, table));
-        return each.try_for_each(|(file, table)| table.read(rows[file]).map_err(|e| (file, e)));
-    }
-    std::thread::scope(|scope| {
-        let read = next.iter_mut().map(|(i, table)| {
-            let file = *i % 2;
-            (file, scope.spawn(move || table.read(rows[file])))
-        });
-        let read: Vec<_> = read.collect();
-        for (file, read) in read {
-            let read = read.join().unwrap_or(Err("the reader broke off".into()));
-            read.map_err(|e| (file, e))?;
-        }
-        Ok(())
-    })
-}
-
-/// Why a file's numbers can't be used.
-pub(super) fn unreadable(file: usize, why: &str) -> String {
-    format!("The {} can't be read here: {why}.", NAMES[file])
-}
-
 /// A time given in days after the start. HEC-RAS keeps them in 32 bits, and after three days those
 /// are up to a hundredth of a second off. So a time that close to a whole minute or second is that.
+/// `None` for a time that no calendar has.
 pub(super) fn moment(start: i64, days: f64) -> Option<i64> {
     let ms = days * 86_400_000.0;
     let off = ms.abs() * f64::from(f32::EPSILON) / 2.0 + 0.5;
     let near = [60_000.0, 1_000.0].map(|unit| (ms / unit).round() * unit);
     let near = near.into_iter().find(|n| (n - ms).abs() <= off);
     let ms = near.unwrap_or(ms.round());
-    ms.is_finite()
-        .then(|| start.checked_add(ms as i64))
-        .flatten()
+    // Ten thousand years.
+    let possible = ms.abs() < 3.2e14;
+    possible.then(|| start + ms as i64)
 }
 
 /// Writes small files. The tests of the whole comparison use more of it.
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "../../tests/data/hdf.rs"]
-mod made_up;
+pub(super) mod made_up;
 
 #[cfg(test)]
 mod tests {
-    use super::made_up::Values;
     use super::*;
-
-    #[test]
-    fn every_row_comes_out_whatever_the_size_of_a_block() {
-        let mut made = made_up::File::default();
-        let all: Vec<_> = (0..30).map(|i| i as f32).collect();
-        made.put(&format!("{TIME}/Flow"), &[10, 3], Values::F32(all));
-        let path = std::env::temp_dir().join(format!("validate-blocks-{}.hdf", std::process::id()));
-        std::fs::write(&path, made.bytes()).unwrap();
-        // One row, two, three and a bit, and more than there are.
-        for (block, together) in [(1, 1), (24, 2), (40, 3), (1000, 83)] {
-            let file = File::open(&path, block).unwrap();
-            let table = || Table::open(&file, format!("{TIME}/Flow")).unwrap().unwrap();
-            let mut tables = [table(), table()];
-            assert_eq!(tables[0].together, together);
-            // The second result has every row one later, so their blocks end at other times.
-            for row in 0..9 {
-                load(&mut tables, [row, row + 1]).unwrap();
-                for (table, row) in tables.iter().zip([row, row + 1]) {
-                    let line: Vec<_> = (0..3).map(|c| table.line(row).at(c)).collect();
-                    let first = 3.0 * row as f64;
-                    assert_eq!(line, [first, first + 1.0, first + 2.0], "{block} bytes");
-                    let NumericValues::F32(held) = &table.held else {
-                        panic!()
-                    };
-                    assert!(held.len() <= 3 * together);
-                }
-            }
-        }
-        std::fs::remove_file(&path).unwrap();
-    }
-
-    #[test]
-    fn a_block_is_whole_packages_of_the_file() {
-        // Four rows of 100 bytes to a package.
-        assert_eq!(rows_together(4, 100, 1000), 8);
-        assert_eq!(rows_together(4, 100, 10), 4, "at least one, however large");
-        assert_eq!(rows_together(1, 100, 1000), 10);
-        assert_eq!(rows_together(1, 0, 1000), 1000, "a table without columns");
-    }
 
     #[test]
     fn a_time_in_32_bits_is_the_minute_it_was() {
@@ -355,7 +288,10 @@ mod tests {
         }
         // What isn't near a whole second stays as it is.
         assert_eq!(moment(5, 0.000_01), Some(869));
-        assert_eq!(moment(0, f64::NAN), None);
-        assert_eq!(moment(1, 1e300), None);
+        for nonsense in [f64::NAN, f64::INFINITY, 1e300, -1e300] {
+            for start in [-2_208_902_400_000, 0, 1] {
+                assert_eq!(moment(start, nonsense), None);
+            }
+        }
     }
 }

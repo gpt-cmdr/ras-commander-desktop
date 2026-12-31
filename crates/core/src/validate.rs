@@ -2,18 +2,19 @@
 //! rules 2.1 to 2.7 and 2.13. Every difference is second minus first.
 
 use crate::results::{length_unit, tolerance};
+use job::{Job, Not, from_each, stopped};
 use ras_commander_fast_hdf::hdf::time::CivilTimestamp;
+use read::File;
 use std::fmt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 mod area;
 mod job;
 mod places;
 mod read;
+mod table;
 mod tally;
-use job::Job;
-use read::{File, there};
 
 /// The version of the table of rows in the rules.
 pub const TABLE: u32 = 1;
@@ -25,8 +26,20 @@ const TIME: &str = "Results/Unsteady/Output/Output Blocks/Base Output/Unsteady T
 const WSE: &str = "Water Surface";
 const AREA: &str = "2D Flow Areas";
 
-/// How much of one table is held at a time.
-const BLOCK: usize = 32 << 20;
+/// How much of both files is held at a time, all threads together: 512 MB. A model with a million
+/// cells and 289 times needs less than half of it. The parts of it are below; each has to fit into
+/// its own, or is cut, or is refused with a reason.
+const ROOM: usize = 512 << 20;
+/// What the rows of a 2D area need of its mesh. That is enough for four million cells.
+const MESH: usize = 5 * ROOM / 16;
+/// Pieces of tables, those being read and those being compared.
+const TILES: usize = ROOM / 4;
+/// Which faces are under water at the times that are compared together. For a million cells that is
+/// enough for 289 times, so that a file which packs all of these together is unpacked only once.
+const WET: usize = 3 * ROOM / 16;
+/// The largest differences of one row, to find the size that 99 % don't exceed. There are two rows
+/// at a time.
+const SIZES: usize = ROOM / 8;
 
 /// What a row compares, in the order of the table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -283,8 +296,11 @@ pub struct Differences {
     pub missing_in_both: u64,
     /// Cells dry in both files, each time counted. They are in no other number.
     pub dry_in_both: u64,
-    /// Faces without a wet cell beside them, each time counted. They are in no other number.
+    /// Faces without enough water in either file, each time counted. They are in no other number.
     pub too_shallow: u64,
+    /// Of the values compared, those that point the other way in the second file. Only a highest
+    /// velocity is compared by its size, so only there it isn't zero.
+    pub other_way: u64,
 }
 
 impl Differences {
@@ -331,7 +347,7 @@ impl Flooded {
             Word::NotCompared
         } else if self.missing != [0; 2] || in_one > self.within {
             Word::Differs
-        } else if in_one > 0 {
+        } else if in_one > 0 || self.missing_in_both > 0 {
             Word::WithinTolerance
         } else {
             Word::Identical
@@ -371,6 +387,16 @@ pub struct Row {
     pub word: Option<Word>,
     /// Why nothing, or not everything, was compared.
     pub reason: Option<String>,
+    /// What the reader of the file says about it, for somebody who wants to know more.
+    pub detail: Option<String>,
+}
+
+/// Why two files can't be compared at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub reason: String,
+    /// What the reader of the file says about it, for somebody who wants to know more.
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -398,81 +424,50 @@ pub fn compare(
     settings: Option<Settings>,
     cancel: &AtomicBool,
     say: &dyn Fn(f64),
-) -> Result<Option<Comparison>, String> {
-    in_blocks([first, second], settings, cancel, say, BLOCK)
+) -> Result<Option<Comparison>, Refused> {
+    match side_by_side([first, second], settings, cancel, say) {
+        Ok(found) => Ok(Some(found)),
+        // Whatever else is against it then comes from breaking off.
+        Err(_) if stopped(cancel).is_err() => Ok(None),
+        Err(not) => Err(not.into()),
+    }
 }
 
-fn in_blocks(
+fn side_by_side(
     paths: [&Path; 2],
     settings: Option<Settings>,
     cancel: &AtomicBool,
     say: &dyn Fn(f64),
-    block: usize,
-) -> Result<Option<Comparison>, String> {
-    let files = [File::open(paths[0], block)?, File::open(paths[1], block)?];
-    let unit = length_unit(&files[0].s)?;
-    let other = length_unit(&files[1].s)?;
+) -> Result<Comparison, Not> {
+    let files = File::both(paths, cancel)?;
+    let [unit, other] = from_each(|i| {
+        length_unit(&files[i].s).map_err(|e| Not {
+            detail: Some(e),
+            ..Not::from(format!(
+                "Whether the {} is in feet or in metres isn't known.",
+                NAMES[i]
+            ))
+        })
+    })?;
     if unit != other {
         let [one, other] = [unit, other].map(|u| if u == "ft" { "feet" } else { "metres" });
-        return Err(format!(
+        let why = format!(
             "The first result is in {one} and the second in {other}, so they are not compared."
-        ));
+        );
+        return Err(why.into());
     }
     let set = settings.unwrap_or(Settings::of(unit));
     let mut job = Job::new(&files, unit, set, cancel, say);
     job.run()?;
-    if cancel.load(Ordering::Relaxed) {
-        return Ok(None);
-    }
-    say(1.0);
     // The sort is stable, so the kinds of places stay in the order of the table too.
     job.rows.sort_by_key(|r| r.quantity);
-    Ok(Some(Comparison {
+    Ok(Comparison {
         unit,
         settings: job.set,
         windows: [0, 1].map(|i| files[i].window.as_ref().ok().copied()),
         times_left_out: job.times_left_out,
         rows: job.rows,
         not_in_model: job.not_in_model,
-        not_built: not_built(&files)?,
-    }))
-}
-
-/// What at least one of the files holds and nothing here compares.
-fn not_built(files: &[File; 2]) -> Result<Vec<&'static str>, String> {
-    let mut held = Vec::new();
-    for file in files {
-        let members = |path: &str| -> Result<_, String> {
-            let members = there(file.s.group_members(path))?;
-            Ok(members.map_or_else(Vec::new, |m| [m.groups, m.datasets].concat()))
-        };
-        let areas = members(&format!("{TIME}/{AREA}"))?;
-        let in_areas = areas.iter().map(|a| members(&format!("{TIME}/{AREA}/{a}")));
-        held.push([
-            members(&format!("{TIME}/Lateral Structures"))?,
-            members(&format!("{TIME}/SA 2D Area Conn"))?,
-            in_areas.collect::<Result<Vec<_>, _>>()?.concat(),
-            members(TIME)?,
-            members(BLOCKS)?,
-        ]);
-    }
-    let any = |at: usize, part: &str| {
-        let mut all = held.iter().flat_map(|file| &file[at]);
-        all.any(|name| name.contains(part))
-    };
-    let all = [
-        (any(0, ""), "flow over lateral structures"),
-        (
-            any(1, "") || any(2, "2D Hyd Conn"),
-            "flow through connections of 2D areas",
-        ),
-        (any(2, "Cell Velocity"), "velocities in cells"),
-        (any(3, "Pipe"), "pipes"),
-        (any(4, "Sediment"), "sediment"),
-        (any(4, "Water Quality"), "water quality"),
-    ];
-    Ok(all
-        .into_iter()
-        .filter_map(|(is, what)| is.then_some(what))
-        .collect())
+        not_built: job.not_built,
+    })
 }

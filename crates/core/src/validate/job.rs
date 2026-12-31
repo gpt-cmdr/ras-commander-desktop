@@ -1,20 +1,23 @@
 //! One comparison while it is worked out: what both files need for every row, and the rows.
 
 use super::places::Places;
-use super::read::{File, Table, Times, last_part, load, moment, number, texts, there, unreadable};
+use super::read::{File, Times, bad, broken, last_part, moment, number, texts, there};
+use super::table::{Holds, Side, Table};
 use super::{
-    AREA, Kind, Lack, LeftOut, Moment, NAMES, Numbers, Place, Quantity, RESULTS, Row, Settings,
-    TIME, Tolerance, Volume, WSE, Why, Window, Word,
+    AREA, BLOCKS, Kind, Lack, LeftOut, Moment, NAMES, Numbers, Place, Quantity, RESULTS, Refused,
+    Row, Settings, TIME, Tolerance, Volume, WSE, Why, Window, Word,
 };
-use crate::results::areas;
+use std::array::from_fn;
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Why a row has no numbers.
-#[derive(Debug, Clone, Default)]
+/// What is against a row, or what isn't in it.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Not {
     pub(super) reason: String,
+    /// What the library says about it.
+    pub(super) detail: Option<String>,
     pub(super) lacks: Vec<Lack>,
     /// What only one of the files has.
     pub(super) places: [Vec<Place>; 2],
@@ -42,80 +45,134 @@ impl From<Vec<Lack>> for Not {
     }
 }
 
+impl From<Not> for Refused {
+    fn from(not: Not) -> Self {
+        Self {
+            reason: not.reason,
+            detail: not.detail,
+        }
+    }
+}
+
+impl Not {
+    /// Says this as well, unless it has been said.
+    pub(super) fn add(&mut self, other: &Self) {
+        if !self.reason.contains(&other.reason) {
+            self.reason = format!("{} {}", self.reason, other.reason).trim().into();
+        }
+        if let Some(more) = &other.detail {
+            let detail = self.detail.get_or_insert_default();
+            if !detail.contains(more) {
+                *detail = format!("{detail}\n{more}").trim().into();
+            }
+        }
+        for lack in &other.lacks {
+            if !self.lacks.contains(lack) {
+                self.lacks.push(lack.clone());
+            }
+        }
+        for (places, more) in self.places.iter_mut().zip(&other.places) {
+            places.extend(more.iter().cloned());
+            places.sort();
+        }
+    }
+
+    /// The same in another sentence.
+    fn within(mut self, sentence: impl Fn(&str) -> String) -> Self {
+        self.reason = sentence(self.reason.trim_end_matches('.'));
+        self
+    }
+}
+
 pub(super) fn lack(file: usize, what: impl Into<String>, why: Why) -> Lack {
     let what = what.into();
     Lack { file, what, why }
 }
 
-/// Something from both files, or everything that is against either.
-pub(super) fn from_both<T>(get: impl Fn(usize) -> Got<T>) -> Got<[T; 2]> {
-    match (get(0), get(1)) {
-        (Ok(a), Ok(b)) => Ok([a, b]),
-        (Err(e), Ok(_)) | (Ok(_), Err(e)) => Err(e),
-        (Err(mut a), Err(b)) => {
-            if a.reason != b.reason {
-                a.reason = format!("{} {}", a.reason, b.reason);
-            }
-            a.lacks.extend(b.lacks);
-            Err(a)
+/// Something from every file, or everything that is against any.
+pub(super) fn from_each<T, const N: usize>(mut get: impl FnMut(usize) -> Got<T>) -> Got<[T; N]> {
+    let mut against: Option<Not> = None;
+    let got: [_; N] = from_fn(|file| match get(file) {
+        Ok(got) => Some(got),
+        Err(not) => {
+            against.get_or_insert_default().add(&not);
+            None
         }
+    });
+    match against {
+        Some(not) => Err(not),
+        None => Ok(got.map(|got| got.expect("nothing was against it"))),
     }
 }
 
-/// A table has to have as many columns as there are places, or nobody can say which is which.
-pub(super) fn fits(file: usize, path: &str, found: usize, wanted: &[usize], what: &str) -> Got<()> {
-    if wanted.contains(&found) {
-        return Ok(());
+/// An error once it is stopped, so that nothing more is read.
+pub(super) fn stopped(cancel: &AtomicBool) -> Got<()> {
+    match cancel.load(Ordering::Relaxed) {
+        true => Err("Stopped.".to_owned().into()),
+        false => Ok(()),
     }
-    let wanted: Vec<_> = wanted.iter().map(ToString::to_string).collect();
-    let why = format!(
-        "\"{}\" has {found} {what} instead of {}",
-        last_part(path),
-        wanted.join(" or ")
-    );
-    Err(unreadable(file, &why).into())
 }
 
-/// A time that both files have, with its row in each.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Time {
-    pub(super) rows: [usize; 2],
-    pub(super) ms: i64,
+/// The times that both files have.
+#[derive(Clone, Default)]
+pub(super) struct Common {
+    /// The row of each in both files.
+    pub(super) rows: Vec<[usize; 2]>,
+    pub(super) ms: Vec<i64>,
 }
 
-fn common_times(files: &[File; 2]) -> Got<Vec<Time>> {
-    let [a, b] = from_both(|i| {
+fn common_times(files: &[File; 2]) -> Got<Common> {
+    let [a, b] = from_each(|i| {
         let times = files[i].times.as_ref();
-        times.map_err(|e| format!("The times of the {} can't be used: {e}.", NAMES[i]).into())
+        times.map_err(|not| {
+            let whole = |why: &str| format!("The times of the {} can't be used: {why}.", NAMES[i]);
+            not.clone().within(whole)
+        })
     })?;
     let row: BTreeMap<_, _> = b.all.iter().enumerate().map(|(i, t)| (t, i)).collect();
-    let both = a.all.iter().enumerate().filter_map(|(i, t)| {
-        let rows = [i, *row.get(t)?];
-        Some(Time { rows, ms: *t })
-    });
-    Ok(both.collect())
+    let mut both = Common::default();
+    for (i, time) in a.all.iter().enumerate() {
+        if let Some(other) = row.get(time) {
+            both.rows.push([i, *other]);
+            both.ms.push(*time);
+        }
+    }
+    Ok(both)
 }
 
 /// The highest value of each place in both files, and when it was.
 pub(super) struct Highest {
     pub(super) values: Vec<[f64; 2]>,
     pub(super) ms: Vec<[Option<i64>; 2]>,
+    pub(super) single: Vec<[bool; 2]>,
+}
+
+impl Highest {
+    /// Without any number yet.
+    pub(super) fn new(places: usize) -> Self {
+        Self {
+            values: vec![[f64::NAN; 2]; places],
+            ms: vec![[None; 2]; places],
+            single: vec![[false; 2]; places],
+        }
+    }
 }
 
 pub(super) struct Job<'a> {
     pub(super) files: &'a [File; 2],
-    /// The times that both files have.
-    times: Got<Vec<Time>>,
+    times: Got<Common>,
     unit: &'static str,
     pub(super) set: Settings,
-    cancel: &'a AtomicBool,
+    pub(super) cancel: &'a AtomicBool,
     say: &'a dyn Fn(f64),
-    /// Values read so far, and those there are.
+    /// Values compared so far, and those there are.
     done: Cell<usize>,
     total: usize,
     pub(super) times_left_out: [Vec<Moment>; 2],
     pub(super) rows: Vec<Row>,
     pub(super) not_in_model: Vec<String>,
+    /// What at least one of the files holds and nothing here compares.
+    pub(super) not_built: Vec<&'static str>,
 }
 
 impl<'a> Job<'a> {
@@ -138,37 +195,30 @@ impl<'a> Job<'a> {
             times_left_out: Default::default(),
             rows: Vec::new(),
             not_in_model: Vec::new(),
+            not_built: Vec::new(),
         }
     }
 
-    pub(super) fn run(&mut self) -> Result<(), String> {
+    pub(super) fn run(&mut self) -> Got<()> {
         if let Ok(both) = &self.times {
             for (file, only) in self.times_left_out.iter_mut().enumerate() {
-                let both: Vec<_> = both.iter().map(|t| t.ms).collect();
                 let all = self.files[file].times.as_ref().map_or(&[][..], |t| &t.all);
-                let all = all.iter().filter(|t| both.binary_search(t).is_err());
+                let all = all.iter().filter(|t| both.ms.binary_search(t).is_err());
                 *only = all.copied().map(Moment).collect();
             }
         }
-        let own = |file: usize| {
-            let s = &self.files[file].s;
-            if there(s.group_members("Geometry"))?.is_none() {
-                return Err(format!("{} holds no geometry", s.path().display()));
-            }
-            areas(s)
-        };
-        let own = [own(0)?, own(1)?];
-        let mut names = own[0].clone();
-        names.extend(own[1].iter().filter(|n| !own[0].contains(n)).cloned());
+        self.not_built = self.find_not_built()?;
+        let own: [_; 2] = from_each(|file| self.areas(file))?;
+        let names: BTreeSet<_> = own.iter().flatten().cloned().collect();
         if names.is_empty() {
             self.not_in_model.push("2D areas".into());
         }
         let sizes = names.iter().map(|area| self.size(area));
-        self.total = sizes.sum::<usize>().max(1);
+        self.total = sizes.fold(1, usize::saturating_add);
+        self.go_on()?;
         (self.say)(0.0);
 
-        let volume = self.volume("");
-        self.push(Quantity::VolumeError, Kind::WholeModel, volume, None);
+        self.volume(Kind::WholeModel, "");
         // The areas of which nothing is compared, with the reason.
         let mut other = BTreeMap::new();
         for area in names {
@@ -183,7 +233,7 @@ impl<'a> Job<'a> {
                 Err(not)
             };
             if let Err(not) = &mesh {
-                other.insert(area.clone(), not.reason.clone());
+                other.insert(area.clone(), not.clone());
             }
             self.area(&area, mesh);
         }
@@ -193,6 +243,7 @@ impl<'a> Job<'a> {
             Kind::ReferenceLines,
             Kind::BoundaryLines,
         ] {
+            self.go_on()?;
             let names = [0, 1].map(|file| self.names(file, &kind));
             if names.iter().all(|n| n.as_ref().is_ok_and(Vec::is_empty)) {
                 self.not_in_model.push(kind.to_string());
@@ -204,50 +255,61 @@ impl<'a> Job<'a> {
                 _ => self.lines(&kind, places, &other),
             }
         }
+        (self.say)(1.0);
         Ok(())
     }
 
-    /// An error once it is stopped, so that nothing more is read.
     pub(super) fn go_on(&self) -> Got<()> {
-        match self.cancel.load(Ordering::Relaxed) {
-            true => Err("Stopped.".to_owned().into()),
-            false => Ok(()),
+        stopped(self.cancel)
+    }
+
+    /// The 2D areas that a file speaks of, also those of which it holds only a part.
+    fn areas(&self, file: usize) -> Got<Vec<String>> {
+        let from = &self.files[file];
+        let mut all = from.groups(&format!("Geometry/{AREA}"))?;
+        let named = self.geometry_names(file, AREA, ["Name"]);
+        // Without any area to show, nobody would see that the list of them is damaged.
+        if all.is_empty() {
+            named.as_ref().map_err(Clone::clone)?;
         }
+        let named = named.unwrap_or_default();
+        all.extend(named.iter().map(ToString::to_string));
+        all.extend(from.groups(&format!("{TIME}/{AREA}"))?);
+        all.sort();
+        all.dedup();
+        Ok(all)
     }
 
     /// The values of an area over time in the first file.
     fn size(&self, area: &str) -> usize {
         let columns = |name| {
-            let table = self.table(0, &format!("{TIME}/{AREA}/{area}/{name}"));
+            let path = format!("{TIME}/{AREA}/{area}/{name}");
+            let table = self.table(0, &path, Holds::Decimals);
             table.map_or(0, |t| t.columns)
         };
-        let times = self.times.as_ref().map_or(0, Vec::len);
-        times * (columns(WSE) + columns("Face Velocity"))
+        let times = self.times.as_ref().map_or(0, |t| t.ms.len());
+        let columns = columns(WSE).saturating_add(columns("Face Velocity"));
+        times.saturating_mul(columns)
     }
 
+    /// Says how far it is, unless it is stopped.
     pub(super) fn told(&self, values: usize) {
-        self.done.set(self.done.get() + values);
-        (self.say)((self.done.get() as f64 / self.total as f64).min(0.99));
-    }
-
-    pub(super) fn table(&self, file: usize, path: &str) -> Got<Table<'a>> {
-        self.go_on()?;
-        match Table::open(&self.files[file], path.into()) {
-            Ok(Some(table)) => Ok(table),
-            Ok(None) => Err(vec![lack(file, last_part(path), Why::Unknown)].into()),
-            Err(e) => Err(unreadable(file, &e).into()),
+        self.done.set(self.done.get().saturating_add(values));
+        if self.go_on().is_ok() {
+            (self.say)((self.done.get() as f64 / self.total as f64).min(0.99));
         }
     }
 
-    pub(super) fn read_rows(&self, tables: &mut [Table], rows: [usize; 2]) -> Got<()> {
+    pub(super) fn table(&self, file: usize, path: &str, holds: Holds) -> Got<Table<'a>> {
         self.go_on()?;
-        load(tables, rows).map_err(|(file, why)| unreadable(file, &why).into())
+        let table = Table::open(&self.files[file], path, holds)?;
+        table.ok_or_else(|| vec![lack(file, last_part(path), Why::Unknown)].into())
     }
 
     /// The times that both files have. There has to be one.
-    pub(super) fn both_times(&self) -> Got<&[Time]> {
+    pub(super) fn both_times(&self) -> Got<&Common> {
         match &self.times {
-            Ok(times) if times.is_empty() => {
+            Ok(times) if times.ms.is_empty() => {
                 Err("There is no time that both results have.".to_owned().into())
             }
             Ok(times) => Ok(times),
@@ -255,12 +317,35 @@ impl<'a> Job<'a> {
         }
     }
 
+    /// The rows of a file that lie in the time that both files cover, and their times. If one of
+    /// them doesn't say what it covers, its first and its last time do.
+    pub(super) fn covered(&self, file: usize) -> Got<Vec<(usize, i64)>> {
+        self.times.as_ref().map_err(Clone::clone)?;
+        let ends = self.files.iter().filter_map(|f| {
+            let times = &f.times.as_ref().ok()?.all;
+            Some(match &f.window {
+                Ok(w) => (w.start.0, w.end.0),
+                Err(_) => (*times.first()?, *times.last()?),
+            })
+        });
+        let ends: Vec<_> = ends.collect();
+        // Two runs over the same time are taken whole, whatever they say about it.
+        let same = ends.windows(2).all(|e| e[0] == e[1]);
+        let times = self.files[file].times.as_ref().map_err(Clone::clone)?;
+        let inside = |ms: i64| same || ends.iter().all(|(from, to)| (*from..=*to).contains(&ms));
+        let all = times.all.iter().copied().enumerate();
+        Ok(all.filter(|(_, ms)| inside(*ms)).collect())
+    }
+
     /// The start of both runs, if they cover the same time. Without that, highest values, flooded
     /// cells and volume errors say nothing about each other.
     pub(super) fn same_window(&self) -> Got<i64> {
-        let [a, b] = from_both(|i| {
-            let unknown = |e| format!("Which time the {} covers isn't known: {e}.", NAMES[i]);
-            Ok(self.files[i].window.as_ref().map_err(unknown)?)
+        let [a, b] = from_each(|i| {
+            self.files[i].window.as_ref().map_err(|not| {
+                let whole =
+                    |why: &str| format!("Which time the {} covers isn't known: {why}.", NAMES[i]);
+                not.clone().within(whole)
+            })
         })?;
         if (a.start, a.end) == (b.start, b.end) {
             return Ok(a.start.0);
@@ -274,53 +359,37 @@ impl<'a> Job<'a> {
         Err(format!("The runs cover different times: the first {a}, the second {b}.").into())
     }
 
-    /// How many rows a file's tables over time have.
-    pub(super) fn rows_of(&self, file: usize) -> usize {
-        self.files[file].times.as_ref().map_or(0, |t| t.rows)
+    /// A table over time, with a row for each time and as many columns as one of these.
+    pub(super) fn over_time(&self, file: usize, path: &str, columns: &[usize]) -> Got<Table<'a>> {
+        let table = self.table(file, path, Holds::Decimals)?;
+        let rows = self.files[file].times.as_ref().map_or(0, |t| t.rows);
+        table.fits(table.rows, &[rows], "times")?;
+        table.fits(table.columns, columns, "columns")?;
+        Ok(table)
     }
 
-    /// A table over time from both files.
-    pub(super) fn over_time(&self, path: &str, columns: [&[usize]; 2]) -> Got<Vec<Table<'a>>> {
-        let tables = from_both(|file| {
-            let table = self.table(file, path)?;
-            fits(file, path, table.rows, &[self.rows_of(file)], "times")?;
-            fits(file, path, table.columns, columns[file], "columns")?;
-            Ok(table)
-        });
-        tables.map(Vec::from)
+    /// A table of highest values. Its first row holds the values and its last one their times.
+    pub(super) fn highest(&self, file: usize, path: &str, columns: &[usize]) -> Got<Table<'a>> {
+        let table = self.table(file, path, Holds::Decimals)?;
+        table.fits(table.columns, columns, "columns")?;
+        if table.rows == 0 {
+            return Err(vec![lack(file, last_part(path), Why::Unknown)].into());
+        }
+        Ok(table)
     }
 
-    /// A table of highest values from both files, for places with these columns.
-    pub(super) fn highest(
-        &self,
-        path: &str,
-        all: [&[usize]; 2],
-        columns: &[[usize; 2]],
-    ) -> Got<Highest> {
+    /// When the highest value in this column was. With a single row the file doesn't say.
+    pub(super) fn when(&self, table: &Table, column: usize) -> Got<Option<i64>> {
         let start = self.same_window()?;
-        let mut tables = from_both(|file| {
-            let table = self.table(file, path)?;
-            fits(file, path, table.columns, all[file], "columns")?;
-            if table.rows == 0 {
-                return Err(unreadable(file, "it has no highest values").into());
-            }
-            Ok(table)
-        })?;
-        // The first row holds the values and the last one their times, whatever stands between.
-        let last = [0, 1].map(|i| tables[i].rows - 1);
-        let mut read = |rows: [usize; 2]| -> Got<Vec<[f64; 2]>> {
-            self.read_rows(&mut tables, rows)?;
-            let lines = [0, 1].map(|i| tables[i].line(rows[i]));
-            let pairs = columns.iter().map(|c| [0, 1].map(|i| lines[i].at(c[i])));
-            Ok(pairs.collect())
-        };
-        let values = read([0; 2])?;
-        let days = read(last)?.into_iter();
-        let ms = days.map(|d| [0, 1].map(|i| moment(start, d[i]).filter(|_| last[i] > 0)));
-        Ok(Highest {
-            values,
-            ms: ms.collect(),
-        })
+        let mut days = f64::NAN;
+        if table.rows > 1 {
+            let (rows, columns) = ([[table.rows - 1]], [[column]]);
+            self.through([table], Side::Of(&rows), Side::Of(&columns), |tile| {
+                tile.each(|_, _, [value]| days = value);
+                Ok(())
+            })?;
+        }
+        Ok(moment(start, days))
     }
 
     /// The unit of a quantity and what its differences are counted against.
@@ -349,24 +418,26 @@ impl<'a> Job<'a> {
         }
     }
 
+    /// Adds a row. `beside` is what isn't in its numbers.
     pub(super) fn push(
         &mut self,
         quantity: Quantity,
         kind: Kind,
         got: Got<Numbers>,
-        of: Option<&Places>,
+        beside: Option<&Not>,
     ) {
         let (unit, tolerance) = self.tolerance(quantity);
-        let (numbers, not) = match got {
+        let (numbers, mut not) = match got {
             Ok(numbers) => (Some(numbers), Not::default()),
             Err(not) => (None, not),
         };
-        let over_time = matches!(quantity, Quantity::WaterSurface | Quantity::Velocity | Quantity::Flow)
-            // The highest flows of lines are taken from what is written over time.
-            || matches!(kind, Kind::ReferenceLines | Kind::BoundaryLines);
+        if let Some(beside) = beside {
+            not.add(beside);
+        }
+        let over_time = [Quantity::WaterSurface, Quantity::Velocity, Quantity::Flow];
         let left_out = LeftOut {
-            places: of.map_or(not.places, |places| places.left_out.clone()),
-            times: match over_time {
+            places: not.places,
+            times: match over_time.contains(&quantity) {
                 true => self.times_left_out.each_ref().map(Vec::len),
                 false => [0; 2],
             },
@@ -377,12 +448,10 @@ impl<'a> Job<'a> {
             Some(Numbers::Flooded(f)) => Some(f.word()),
             _ => Some(Word::NotCompared),
         };
-        let mut reasons = vec![not.reason];
-        reasons.extend(of.map(|places| places.reason.clone()));
+        let mut reason = not.reason;
         if let (Some(numbers), Some(Word::NotCompared)) = (&numbers, word) {
-            reasons.push(self.nothing(numbers));
+            reason = format!("{reason} {}", self.nothing(numbers)).trim().into();
         }
-        reasons.retain(|r| !r.is_empty());
         let by_depth = quantity == Quantity::FloodedCells || matches!(kind, Kind::Faces(_));
         self.rows.push(Row {
             quantity,
@@ -394,7 +463,8 @@ impl<'a> Job<'a> {
             left_out,
             lacks: not.lacks,
             word,
-            reason: (!reasons.is_empty()).then(|| reasons.join(" ")),
+            reason: (!reason.is_empty()).then_some(reason),
+            detail: not.detail,
         });
     }
 
@@ -403,45 +473,103 @@ impl<'a> Job<'a> {
         let Numbers::Differences(d) = numbers else {
             return "No cell has a number in both results.".into();
         };
-        let shallow = format!(
-            "beside no cell deeper than {} {} in both results",
-            self.set.wet_depth, self.unit
-        );
         let why = [
             (d.dry_in_both, "dry in both results"),
-            (d.too_shallow, &shallow),
+            (d.too_shallow, "too shallow in both results"),
             (d.missing_in_both, "without a number in both results"),
         ];
         let why: Vec<_> = why.iter().filter(|(n, _)| *n > 0).map(|w| w.1).collect();
-        if why.is_empty() {
-            return "No place is left that both results have.".into();
+        match why[..] {
+            [] => "No place is left that both results have.".into(),
+            _ if d.missing_in_both == 0 && d.dry_in_both == 0 => format!(
+                "The water at every face is at most {} {} deep in both results.",
+                self.set.wet_depth, self.unit
+            ),
+            _ => format!("Every place is {}.", why.join(" or ")),
         }
-        format!("Every place is {}.", why.join(" or "))
     }
 
-    /// What both programs say about the volume of water, of the whole model or of an area.
-    pub(super) fn volume(&self, of: &str) -> Got<Numbers> {
-        self.same_window()?;
-        let both = from_both(|file| {
-            let read = |of: &str| {
-                let path = format!("{RESULTS}/Summary/Volume Accounting{of}");
-                let about = there(self.files[file].s.typed_group_attributes(&path));
-                about.map_err(|e| unreadable(file, &e))
-            };
-            let about = read(of)?.unwrap_or_default();
-            // Version 6.3.1 names the unit only for the whole model.
-            let whole = read("")?.unwrap_or_default();
-            let unit = [&about, &whole].map(|a| texts(a, "Vol Accounting in").first());
-            if !about.iter().any(|a| a.name == "Error") {
-                return Err(vec![lack(file, "Volume Accounting", Why::Unknown)].into());
+    /// The row of what both programs say about the volume of water, of the whole model or of an
+    /// area.
+    pub(super) fn volume(&mut self, kind: Kind, of: &str) {
+        let mut beside = Not::default();
+        let both = self.same_window();
+        let both = both.and_then(|_| from_each(|file| self.volume_in(file, of, &mut beside)));
+        let quantity = Quantity::VolumeError;
+        self.push(quantity, kind, both.map(Numbers::Volume), Some(&beside));
+    }
+
+    fn volume_in(&self, file: usize, of: &str, beside: &mut Not) -> Got<Volume> {
+        let from = &self.files[file];
+        let name = "Volume Accounting";
+        let read = |of: &str| {
+            let path = format!("{RESULTS}/Summary/{name}{of}");
+            let about = there(from.s.typed_group_attributes(&path));
+            let about = about.map_err(|e| broken(from, name, &e))?;
+            Ok::<_, Not>(about.unwrap_or_default())
+        };
+        let about = read(of)?;
+        // Version 6.3.1 names the unit only for the whole model.
+        let whole = read("")?;
+        let unit = [&about, &whole].map(|a| texts(a, "Vol Accounting in").first());
+        let unit = unit[0].or(unit[1]).cloned().unwrap_or_default();
+        let has = |name: &str| about.iter().any(|a| a.name == name);
+        if !has("Error") {
+            return Err(vec![lack(file, name, Why::Unknown)].into());
+        }
+        let mut lacks = Vec::new();
+        if !has("Error Percent") {
+            lacks.push(lack(file, "Error Percent", Why::Unknown));
+        }
+        if unit.is_empty() {
+            lacks.push(lack(file, "unit of the volume error", Why::Unknown));
+        }
+        beside.add(&lacks.into());
+        for name in ["Error", "Error Percent"] {
+            if has(name) && number(&about, name).is_none() {
+                beside.add(&bad(from, name, "is no number"));
             }
-            Ok(Volume {
-                error: number(&about, "Error"),
-                unit: unit[0].or(unit[1]).cloned().unwrap_or_default(),
-                percent: number(&about, "Error Percent"),
-            })
-        });
-        both.map(Numbers::Volume)
+        }
+        Ok(Volume {
+            error: number(&about, "Error"),
+            unit,
+            percent: number(&about, "Error Percent"),
+        })
+    }
+
+    /// What at least one of the files holds and nothing here compares.
+    fn find_not_built(&self) -> Got<Vec<&'static str>> {
+        let held = from_each::<_, 2>(|i| {
+            let file = &self.files[i];
+            let mut in_areas = Vec::new();
+            for area in file.groups(&format!("{TIME}/{AREA}"))? {
+                in_areas.extend(file.members(&format!("{TIME}/{AREA}/{area}"))?);
+            }
+            Ok([
+                file.members(&format!("{TIME}/Lateral Structures"))?,
+                file.members(&format!("{TIME}/SA 2D Area Conn"))?,
+                in_areas,
+                file.members(TIME)?,
+                file.members(BLOCKS)?,
+            ])
+        })?;
+        let any = |at: usize, part: &str| {
+            let mut all = held.iter().flat_map(|file| &file[at]);
+            all.any(|name| name.contains(part))
+        };
+        let all = [
+            (any(0, ""), "flow over lateral structures"),
+            (
+                any(1, "") || any(2, "2D Hyd Conn"),
+                "flow through connections of 2D areas",
+            ),
+            (any(2, "Cell Velocity"), "velocities in cells"),
+            (any(3, "Pipe"), "pipes"),
+            (any(4, "Sediment"), "sediment"),
+            (any(4, "Water Quality"), "water quality"),
+        ];
+        let all = all.into_iter();
+        Ok(all.filter_map(|(is, what)| is.then_some(what)).collect())
     }
 
     pub(super) fn counted_against(&self, quantity: Quantity) -> Got<Tolerance> {

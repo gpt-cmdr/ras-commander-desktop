@@ -1,5 +1,6 @@
 //! Writes small HDF5 files for the tests: groups, tables and attributes, without compression. So a
-//! test can say in its own words what is in a file, and change it.
+//! test can say in its own words what is in a file, and change it. A table can be stored in chunks,
+//! of which some were never written.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,6 +9,8 @@ pub enum Values {
     F32(Vec<f32>),
     F64(Vec<f64>),
     I32(Vec<i32>),
+    /// Whole numbers of so many bytes, with a sign or without.
+    Whole(usize, bool, Vec<i64>),
     Text(Vec<String>),
     /// Named columns of text, one row for each value.
     Columns(Vec<(&'static str, Vec<String>)>),
@@ -18,6 +21,17 @@ pub struct Table {
     /// None for a single value.
     pub size: Vec<usize>,
     pub values: Values,
+    pub chunks: Option<Chunks>,
+}
+
+/// How a table is cut up in the file.
+#[derive(Debug, Clone)]
+pub struct Chunks {
+    pub size: Vec<usize>,
+    /// The numbers of those that were never written, counted row by row.
+    pub unwritten: Vec<usize>,
+    /// The number of one that the file promises behind its own end.
+    pub lost: Option<usize>,
 }
 
 /// What a file holds, by path. The groups are those the paths name.
@@ -33,14 +47,42 @@ pub fn texts(all: &[&str]) -> Vec<String> {
 
 impl File {
     pub fn put(&mut self, path: &str, size: &[usize], values: Values) {
-        let size = size.to_vec();
-        self.tables.insert(path.into(), Table { size, values });
+        let table = Table {
+            size: size.to_vec(),
+            values,
+            chunks: None,
+        };
+        self.tables.insert(path.into(), table);
+    }
+
+    /// Stores the table at `path` in chunks of this size. A table without any numbers has none.
+    pub fn cut(&mut self, path: &str, size: &[usize], unwritten: &[usize]) {
+        self.table(path).chunks = Some(Chunks {
+            size: size.to_vec(),
+            unwritten: unwritten.to_vec(),
+            lost: None,
+        });
+    }
+
+    /// Stores the table at `path` in chunks of this size, one of which can't be read.
+    pub fn lose(&mut self, path: &str, size: &[usize], lost: usize) {
+        self.cut(path, size, &[]);
+        self.table(path).chunks.as_mut().unwrap().lost = Some(lost);
     }
 
     pub fn say(&mut self, path: &str, name: &str, size: &[usize], values: Values) {
-        let size = size.to_vec();
-        self.attributes
-            .insert((path.into(), name.into()), Table { size, values });
+        let value = Table {
+            size: size.to_vec(),
+            values,
+            chunks: None,
+        };
+        self.attributes.insert((path.into(), name.into()), value);
+    }
+
+    /// Takes a table away with all that is said of it.
+    pub fn remove(&mut self, path: &str) {
+        self.tables.remove(path).expect("no such table");
+        self.attributes.retain(|(of, _), _| of != path);
     }
 
     /// The table at `path`, which has to be there.
@@ -57,6 +99,7 @@ impl File {
             Values::F32(v) => v[at] = value as f32,
             Values::F64(v) => v[at] = value,
             Values::I32(v) => v[at] = value as i32,
+            Values::Whole(_, _, v) => v[at] = value as i64,
             _ => panic!("{path} holds text"),
         }
     }
@@ -81,10 +124,16 @@ impl File {
             let mut messages = Vec::new();
             if let Some(table) = self.tables.get(path) {
                 let data = data(&table.values);
-                let mut layout = vec![3, 1];
-                layout.extend((out.len() as u64).to_le_bytes());
-                layout.extend((data.len() as u64).to_le_bytes());
-                out.extend(data);
+                let layout = match &table.chunks {
+                    Some(chunks) => in_chunks(&mut out, &table.size, &data, chunks),
+                    None => {
+                        let mut layout = vec![3, 1];
+                        layout.extend((out.len() as u64).to_le_bytes());
+                        layout.extend((data.len() as u64).to_le_bytes());
+                        out.extend(data);
+                        layout
+                    }
+                };
                 pad(&mut out);
                 messages.push((1, space(&table.size)));
                 messages.push((3, kind(&table.values)));
@@ -137,6 +186,67 @@ impl File {
     }
 }
 
+/// Writes the chunks and the list of them, and gives back where that is.
+fn in_chunks(out: &mut Vec<u8>, size: &[usize], data: &[u8], chunks: &Chunks) -> Vec<u8> {
+    let wide = match data.len() {
+        0 => 4,
+        all => all / size.iter().product::<usize>(),
+    };
+    let mut layout = vec![3, 2, size.len() as u8 + 1];
+    let mut list = Vec::new();
+    // The numbers a chunk begins with, with rows and columns also for a list.
+    let two = |of: &[usize]| [of[0], of.get(1).copied().unwrap_or(1)];
+    let ([rows, columns], [high, across]) = (two(size), two(&chunks.size));
+    let starts = (0..rows).step_by(high).flat_map(|row| {
+        let columns = (0..columns).step_by(across);
+        columns.map(move |column| [row, column])
+    });
+    let starts = starts.enumerate().take_while(|_| !data.is_empty());
+    for (number, start) in starts {
+        if chunks.unwritten.contains(&number) {
+            continue;
+        }
+        let place = match chunks.lost == Some(number) {
+            true => 1 << 40,
+            false => out.len() as u64,
+        };
+        list.push((start, place));
+        for row in start[0]..start[0] + high {
+            let held = if row < rows {
+                across.min(columns - start[1])
+            } else {
+                0
+            };
+            let from = (row * columns + start[1]) * wide;
+            out.extend(data.iter().skip(from).take(held * wide));
+            out.resize(out.len() + (across - held) * wide, 0);
+        }
+    }
+    pad(out);
+    let at = if list.is_empty() {
+        u64::MAX
+    } else {
+        out.len() as u64
+    };
+    out.extend(b"TREE\x01\0");
+    out.extend((list.len() as u16).to_le_bytes());
+    out.extend([0xff; 16]);
+    // The last key stands behind the last chunk.
+    for (start, address) in list.iter().copied().chain([([rows, columns], 0)]) {
+        out.extend(((high * across * wide) as u32).to_le_bytes());
+        out.extend([0; 4]);
+        for number in start.iter().take(size.len()).chain([&0]) {
+            out.extend((*number as u64).to_le_bytes());
+        }
+        out.extend(address.to_le_bytes());
+    }
+    layout.extend(at.to_le_bytes());
+    for number in chunks.size.iter().chain([&wide]) {
+        layout.extend((*number as u32).to_le_bytes());
+    }
+    layout
+}
+
 fn parent(path: &str) -> &str {
     if path.is_empty() {
         return "-";
@@ -166,7 +276,11 @@ fn kind(values: &Values) -> Vec<u8> {
     match values {
         Values::F32(_) => b"\x11\x20\x1f\0\x04\0\0\0\0\0\x20\0\x17\x08\0\x17\x7f\0\0\0".to_vec(),
         Values::F64(_) => b"\x11\x20\x3f\0\x08\0\0\0\0\0\x40\0\x34\x0b\0\x34\xff\x03\0\0".to_vec(),
-        Values::I32(_) => b"\x10\x08\0\0\x04\0\0\0\0\0\x20\0".to_vec(),
+        Values::I32(v) => kind(&Values::Whole(4, true, vec![0; v.len()])),
+        Values::Whole(wide, signed, _) => {
+            let (wide, signed) = (*wide as u8, 8 * u8::from(*signed));
+            vec![0x10, signed, 0, 0, wide, 0, 0, 0, 0, 0, 8 * wide, 0]
+        }
         Values::Text(v) => text(width(v)),
         Values::Columns(all) => {
             let size: usize = all.iter().map(|(_, v)| width(v)).sum();
@@ -194,6 +308,10 @@ fn data(values: &Values) -> Vec<u8> {
         Values::F32(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
         Values::F64(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
         Values::I32(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
+        Values::Whole(wide, _, v) => {
+            let each = v.iter().map(|x| x.to_le_bytes());
+            each.flat_map(|x| x.into_iter().take(*wide)).collect()
+        }
         Values::Text(v) => v.iter().flat_map(|t| filled(t, width(v))).collect(),
         Values::Columns(all) => (0..all.first().map_or(0, |c| c.1.len()))
             .flat_map(|row| all.iter().map(move |(_, v)| (row, v)))

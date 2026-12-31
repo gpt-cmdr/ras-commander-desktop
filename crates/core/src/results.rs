@@ -76,7 +76,7 @@ pub(crate) fn areas(s: &ReadOnlyHdfSession) -> Result<Vec<String>, String> {
 
 /// Cells of an area that HEC-RAS computes: the ones after them in the tables are ghost cells,
 /// which list a single face.
-pub(crate) fn real_cells(s: &ReadOnlyHdfSession, area: &str) -> Result<usize, String> {
+fn real_cells(s: &ReadOnlyHdfSession, area: &str) -> Result<usize, String> {
     let info = s
         .read_numeric_bounded(
             &format!("{AREAS}/{area}/Cells Face and Orientation Info"),

@@ -102,6 +102,8 @@ fn add_area(f: &mut File, name: &str, ground: f32, depths: [f32; 3], sizes: [f32
     f.put(&mesh(name, "Faces Cell Indexes"), &[4, 2], beside);
     let ends = Values::I32(vec![0, 4, 1, 5, 2, 6, 3, 7]);
     f.put(&mesh(name, "Faces FacePoint Indexes"), &[4, 2], ends);
+    let lowest = Values::F32(vec![ground; 4]);
+    f.put(&mesh(name, "Faces Minimum Elevation"), &[4], lowest);
     let corners = (0..8).flat_map(|i| [f64::from(i % 4) * 10.0, f64::from(i / 4) * 10.0]);
     let corners = Values::F64(corners.collect());
     f.put(&mesh(name, "FacePoints Coordinate"), &[8, 2], corners);
@@ -283,6 +285,7 @@ fn tried(first: &File, second: &File, settings: Option<Settings>) -> Result<Comp
     let files = written(first, second);
     let go = AtomicBool::new(false);
     let found = compare(&files.0[0], &files.0[1], settings, &go, &|_| {});
+    let found = found.map_err(|refused| refused.reason);
     found.map(|c| c.expect("nobody stopped it"))
 }
 
@@ -305,8 +308,8 @@ fn differences(row: &Row) -> &Differences {
     match &row.numbers {
         Some(Numbers::Differences(d)) => d,
         other => panic!(
-            "{} of {}: {other:?}, {:?}",
-            row.quantity, row.kind, row.reason
+            "{} of {}: {other:?}, {:?}, {:?}",
+            row.quantity, row.kind, row.reason, row.detail
         ),
     }
 }
@@ -450,7 +453,7 @@ fn each_row_finds_exactly_its_own_change_in_the_order_of_the_table() {
             HighestVelocity,
             faces("North"),
             1,
-            (n(2), end.clone(), [-1.625, 2.0]),
+            (n(2), end.clone(), [1.625, 2.0]),
         ),
         (
             HighestVelocity,
@@ -650,7 +653,7 @@ fn a_series_missing_in_one_file_is_named_and_every_other_row_stays() {
     ];
     for (path, rows) in cases {
         let mut less = mixed();
-        less.tables.remove(&path).unwrap();
+        less.remove(&path);
         let series = path.rsplit('/').next().unwrap();
         for (file, which) in ["first result", "second result"].into_iter().enumerate() {
             let c = match file {
@@ -677,7 +680,7 @@ fn a_series_missing_in_one_file_is_named_and_every_other_row_stays() {
     let mut less = mixed();
     for name in ["North", "South"] {
         let path = time(&area(name, "Boundary Conditions/Inflow"));
-        less.tables.remove(&path).unwrap();
+        less.remove(&path);
     }
     let c = both(&mixed(), &less);
     let gone = [HighestFlow, HighestFlowTime, Flow].map(|q| (q, bounds.clone()));
@@ -697,7 +700,7 @@ fn a_series_missing_in_one_file_is_named_and_every_other_row_stays() {
 #[test]
 fn a_series_that_neither_file_has_is_named_for_both() {
     let mut less = mixed();
-    less.tables.remove(&time("Cross Sections/Velocity Channel"));
+    less.remove(&time("Cross Sections/Velocity Channel"));
     let c = both(&less, &less);
     let row = row(&c, Velocity, &Kind::CrossSections);
     let files: Vec<_> = row.lacks.iter().map(|l| l.file).collect();
@@ -1150,10 +1153,13 @@ fn places_that_only_one_file_has_are_counted_and_shown() {
 }
 
 #[test]
-fn a_boundary_line_that_only_one_file_has_is_left_out() {
+fn a_boundary_line_that_only_one_model_has_is_left_out() {
     let mut b = mixed();
+    let columns = vec![("Name", texts(&["Inflow"])), ("SA-2D", texts(&["North"]))];
+    let path = "Geometry/Boundary Condition Lines/Attributes";
+    b.put(path, &[1], Values::Columns(columns));
     let path = time(&area("South", "Boundary Conditions/Inflow"));
-    b.tables.remove(&path).unwrap();
+    b.remove(&path);
     let c = both(&mixed(), &b);
     for quantity in [HighestFlow, HighestFlowTime, Flow] {
         let row = row(&c, quantity, &Kind::BoundaryLines);
@@ -1165,15 +1171,91 @@ fn a_boundary_line_that_only_one_file_has_is_left_out() {
             (differences(row).places, row.word),
             (1, Some(WithinTolerance))
         );
+        assert!(row.lacks.is_empty());
     }
+}
+
+#[test]
+fn a_line_without_numbers_in_one_result_only_differs() {
+    let mut no_table = mixed();
+    let path = time(&area("South", "Boundary Conditions/Inflow"));
+    no_table.remove(&path);
+    // The second result names only one of the two reference lines of its model.
+    let mut no_name = mixed();
+    let names = Values::Text(texts(&["Bridge|North"]));
+    no_name.put(&time("Reference Lines/Name"), &[1], names);
+    let flows = Values::F32(vec![100.0, 300.0, 200.0, 100.0]);
+    no_name.put(&time("Reference Lines/Flow"), &[4, 1], flows);
+    for (less, kind, line) in [
+        (no_table, Kind::BoundaryLines, "South Inflow"),
+        (no_name, Kind::ReferenceLines, "South Weir"),
+    ] {
+        for file in [0, 1] {
+            let c = match file {
+                0 => both(&less, &mixed()),
+                _ => both(&mixed(), &less),
+            };
+            for (quantity, values) in [(HighestFlow, 1), (HighestFlowTime, 1), (Flow, 4)] {
+                let row = row(&c, quantity, &kind);
+                let d = differences(row);
+                let mut missing = [0; 2];
+                missing[file] = values;
+                assert_eq!((d.values, d.places, d.missing), (values, 1, missing));
+                assert_eq!(row.word, Some(Differs), "{quantity}");
+                assert_eq!(row.left_out.places, [vec![], vec![]]);
+                let lacks: Vec<_> = row.lacks.iter().map(|l| (l.file, l.why)).collect();
+                assert_eq!(lacks, [(file, Why::Unknown)]);
+                assert!(row.lacks[0].what.contains(line), "{}", row.lacks[0].what);
+                assert!(reason(row).contains(line), "{}", reason(row));
+            }
+        }
+    }
+    // Everything else stays: a section without a number in one file differs as well.
+    let mut b = mixed();
+    (0..4).for_each(|t| b.set(&time("Cross Sections/Flow"), [t, 1], f64::NAN));
+    let c = both(&mixed(), &b);
+    let flow = row(&c, Flow, &Kind::CrossSections);
+    assert_eq!(
+        (differences(flow).missing, flow.word),
+        ([0, 4], Some(Differs))
+    );
 }
 
 /// So it is in version 5.0.7.
 #[test]
+fn many_lines_without_numbers_are_counted_in_one_sentence_and_each_named_beside_it() {
+    let lines = ["Bridge", "Dam", "Ford", "Lock", "Weir"];
+    let with = |count: usize| {
+        let mut f = with_reference_lines("02Jan2024 01:00:00");
+        let columns = vec![("Name", texts(&lines)), ("SA-2D", texts(&["North"; 5]))];
+        let path = "Geometry/Reference Lines/Attributes";
+        f.put(path, &[5], Values::Columns(columns));
+        let names = lines[..count].iter().map(|line| format!("{line}|North"));
+        let path = time("Reference Lines/Name");
+        f.put(&path, &[count], Values::Text(names.collect()));
+        let flows = Values::F32(vec![1.0; 4 * count]);
+        f.put(&time("Reference Lines/Flow"), &[4, count], flows);
+        f
+    };
+    for (count, sentences) in [(2, 3), (1, 1)] {
+        let c = both(&with(5), &with(count));
+        let flow = row(&c, Flow, &Kind::ReferenceLines);
+        let named: Vec<_> = flow.lacks.iter().map(|l| l.what.as_str()).collect();
+        assert_eq!(named.len(), 5 - count);
+        for (what, line) in named.iter().zip(&lines[count..]) {
+            assert!(what.ends_with(&format!("North {line}")), "{what}");
+        }
+        let said = reason(flow);
+        assert_eq!(said.matches("unknown why").count(), sentences, "{said}");
+        assert_eq!(said.contains("for 4 lines"), count == 1, "{said}");
+    }
+}
+
+#[test]
 fn boundary_lines_that_no_file_has_flows_for_are_left_out_in_both() {
     let mut less = mixed();
     let path = |name| time(&area(name, "Boundary Conditions/Inflow"));
-    less.tables.remove(&path("South")).unwrap();
+    less.remove(&path("South"));
     let south = vec![named(&["South", "Inflow"])];
     let c = both(&less, &less);
     let flow = row(&c, Flow, &Kind::BoundaryLines);
@@ -1183,12 +1265,16 @@ fn boundary_lines_that_no_file_has_flows_for_are_left_out_in_both() {
         (1, Some(WithinTolerance))
     );
     assert!(reason(flow).contains("South Inflow"), "{}", reason(flow));
-    less.tables.remove(&path("North")).unwrap();
+    let lacks: Vec<_> = flow.lacks.iter().map(|l| (l.file, l.why)).collect();
+    assert_eq!(lacks, [(0, Why::Unknown), (1, Why::Unknown)]);
+    less.remove(&path("North"));
     let c = both(&less, &less);
     let flow = row(&c, Flow, &Kind::BoundaryLines);
     assert_eq!((&flow.numbers, flow.word), (&None, Some(NotCompared)));
-    let lacks: Vec<_> = flow.lacks.iter().map(|l| (l.file, l.why)).collect();
-    assert_eq!(lacks, [(0, Why::Unknown), (1, Why::Unknown)]);
+    let of = |file| flow.lacks.iter().filter(move |l| l.file == file).count();
+    assert_eq!((flow.lacks.len(), of(0), of(1)), (4, 2, 2));
+    let both = ["North", "South"].map(|area| named(&[area, "Inflow"]));
+    assert_eq!(flow.left_out.places, [both.to_vec(), both.to_vec()]);
 }
 
 #[test]
@@ -1258,7 +1344,7 @@ fn an_area_with_another_mesh_is_not_compared() {
         b
     };
     let mut more = mixed();
-    let table = Values::I32(vec![0, 4, 4, 4, 8, 4, 12, 3, 13, 1]);
+    let table = Values::I32(vec![0, 4, 4, 4, 8, 4, 12, 3, 15, 1]);
     more.put(
         &mesh("North", "Cells Face and Orientation Info"),
         &[5, 2],
@@ -1317,6 +1403,235 @@ fn rounded_lengths_of_faces_are_the_same_mesh() {
         Values::F32(vec![1.0]),
     );
     assert!(not_identical(&both(&mixed(), &b)).is_empty());
+}
+
+/// Zero can be written with a minus sign.
+#[test]
+fn a_point_at_minus_zero_is_the_same_place() {
+    let of = |zero: f64| {
+        let mut f = pure([1.0; 3]);
+        // At zero, and with no surface.
+        f.set(&mesh("Area", "FacePoints Coordinate"), [0, 0], zero);
+        f.set(&mesh("Area", "Cells Minimum Elevation"), [0, 0], zero);
+        f.set(&mesh("Area", "Cells Surface Area"), [1, 0], zero);
+        f.set(&mesh("Area", "Faces Minimum Elevation"), [1, 0], zero);
+        f
+    };
+    let c = both(&of(0.0), &of(-0.0));
+    assert!(not_identical(&c).is_empty(), "{:?}", not_identical(&c));
+}
+
+#[test]
+fn a_corner_without_a_place_is_said_and_makes_no_other_mesh() {
+    for nothing in [f64::NAN, f64::INFINITY] {
+        let mut bad = pure([1.0; 3]);
+        bad.set(&mesh("Area", "FacePoints Coordinate"), [2, 1], nothing);
+        for (a, b, file) in [(&bad, &bad, 0), (&pure([1.0; 3]), &bad, 1)] {
+            let c = both(a, b);
+            for r in c.rows.iter().filter(|r| r.word.is_some()) {
+                assert_eq!((&r.numbers, r.word), (&None, Some(NotCompared)));
+                assert_eq!((r.lacks[0].file, r.lacks[0].why), (file, Why::Unknown));
+                let what = "FacePoints Coordinate for corner point 2";
+                assert!(reason(r).contains(what), "{}", reason(r));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cell_without_ground_or_size_is_said() {
+    let cells_of = cells("Area");
+    let changed = |name: &str, cell: usize, to: f64| {
+        let mut f = pure([1.0; 3]);
+        f.set(&mesh("Area", name), [cell, 0], to);
+        f
+    };
+    for nothing in [f64::NAN, f64::INFINITY] {
+        // Nobody can say how deep the water is there, or whether it is there at all.
+        let bad = changed("Cells Minimum Elevation", 1, nothing);
+        let good = pure([1.0; 3]);
+        for (a, b, files) in [
+            (&bad, &bad, vec![0, 1]),
+            (&bad, &good, vec![0]),
+            (&good, &bad, vec![1]),
+        ] {
+            let c = both(a, b);
+            for r in c.rows.iter().filter(|r| r.word.is_some()) {
+                assert_eq!((&r.numbers, r.word), (&None, Some(NotCompared)));
+                let lacks: Vec<_> = r.lacks.iter().map(|l| l.file).collect();
+                assert_eq!(lacks, files, "{} of {}", r.quantity, r.kind);
+                assert!(reason(r).contains("Cells Minimum Elevation"));
+                assert!(reason(r).contains("cell 1"), "{}", reason(r));
+            }
+            assert!(row(&c, VolumeError, &Kind::WholeModel).numbers.is_some());
+        }
+        // The size is only needed for the flooded cells.
+        let bad = changed("Cells Surface Area", 2, nothing);
+        let c = both(&bad, &bad);
+        assert_eq!(
+            not_identical(&c),
+            [(Quantity::FloodedCells, cells_of.clone())]
+        );
+        let row = row(&c, Quantity::FloodedCells, &cells_of);
+        assert_eq!((&row.numbers, row.lacks.len()), (&None, 2));
+        assert!(reason(row).contains("cell 2"), "{}", reason(row));
+    }
+}
+
+#[test]
+fn a_mesh_table_of_another_length_is_refused() {
+    let good = pure([1.0; 3]);
+    let every = [
+        HighestWaterSurface,
+        WaterSurface,
+        HighestVelocity,
+        Velocity,
+        Quantity::FloodedCells,
+    ];
+    let speeds = [HighestVelocity, Velocity];
+    let flooded = [Quantity::FloodedCells];
+    // The area has three real cells, five with the empty ones, and four faces.
+    for (name, lengths, gone) in [
+        ("Cells Minimum Elevation", [2, 4], &every[..]),
+        ("Cells Surface Area", [2, 4], &flooded),
+        ("Faces Minimum Elevation", [3, 5], &speeds),
+        ("Faces FacePoint Indexes", [3, 5], &every),
+    ] {
+        for length in lengths {
+            let mut bad = pure([1.0; 3]);
+            if name == "Faces FacePoint Indexes" {
+                let ends = (0..2 * length as i32).map(|i| i / 2 + i % 2 * 4 - i / 8);
+                bad.put(
+                    &mesh("Area", name),
+                    &[length, 2],
+                    Values::I32(ends.collect()),
+                );
+            } else {
+                let values = Values::F32(vec![10.0; length]);
+                bad.put(&mesh("Area", name), &[length], values);
+            }
+            for (a, b) in [(&good, &bad), (&bad, &good), (&bad, &bad)] {
+                let c = both(a, b);
+                let found: Vec<_> = not_identical(&c).iter().map(|r| r.0).collect();
+                assert_eq!(found, gone, "{name} with {length}");
+                for quantity in found {
+                    let mut all = c.rows.iter();
+                    let row = all.find(|r| r.quantity == quantity).unwrap();
+                    assert_eq!(row.word, Some(NotCompared));
+                    let said = reason(row).to_owned() + row.detail.as_deref().unwrap_or("");
+                    assert!(said.contains(&length.to_string()), "{name}: {said}");
+                }
+            }
+        }
+    }
+}
+
+/// Real cells come first and have several faces, the empty ones after them have one.
+#[test]
+fn a_damaged_cell_list_hides_no_difference() {
+    let with = |list: Vec<i32>| {
+        let mut f = pure([1.0; 3]);
+        let path = mesh("Area", "Cells Face and Orientation Info");
+        f.put(&path, &[5, 2], Values::I32(list));
+        let path = mesh("Area", "Cells Face and Orientation Values");
+        f.put(&path, &[14, 2], Values::I32(vec![0; 28]));
+        f
+    };
+    let whole = with(vec![0, 4, 4, 4, 8, 4, 12, 1, 13, 1]);
+    assert!(not_identical(&both(&whole, &whole)).is_empty());
+    for list in [
+        // The second cell seems to have one face, so the third would be out of sight.
+        vec![0, 4, 4, 1, 8, 4, 12, 1, 13, 1],
+        vec![0, 4, 4, 1, 5, 4, 9, 4, 13, 1],
+        // A cell without faces, or with fewer than none.
+        vec![0, 4, 4, 4, 8, 4, 12, 0, 12, 2],
+        vec![0, 4, 4, 4, 8, -4, 4, 9, 13, 1],
+        vec![0, 4, 4, 4, 8, 4, 12, 2, 14, 0],
+        vec![0, 4, 4, 4, 8, 4, 12, 3, 15, -1],
+        // The faces of a cell don't begin where those of the one before end.
+        vec![0, 4, 4, 4, 9, 4, 12, 1, 13, 1],
+        vec![1, 4, 4, 4, 8, 4, 12, 1, 13, 1],
+        // The list of faces goes on after the last cell.
+        vec![0, 4, 4, 4, 8, 2, 10, 1, 11, 1],
+    ] {
+        let a = with(list.clone());
+        let mut b = a.clone();
+        b.set(&time(&area("Area", LEVEL)), [1, 2], 100.0);
+        for (a, b) in [(&a, &b), (&whole, &a), (&a, &whole)] {
+            let c = both(a, b);
+            for r in c.rows.iter().filter(|r| r.kind != Kind::WholeModel) {
+                assert_eq!(r.numbers, None, "{} with {list:?}", r.quantity);
+                assert!(reason(r).contains("doesn't agree with itself"));
+            }
+        }
+    }
+}
+
+/// One of the programs may write more of the empty cells than the other, or none.
+#[test]
+fn another_number_of_ghost_cells_changes_nothing() {
+    let more = {
+        let mut f = pure([1.0; 3]);
+        let nan = f32::NAN;
+        let list = Values::I32(vec![0, 4, 4, 4, 8, 4, 12, 1, 13, 1, 14, 1]);
+        f.put(
+            &mesh("Area", "Cells Face and Orientation Info"),
+            &[6, 2],
+            list,
+        );
+        let ground = Values::F32(vec![10.0, 10.0, 10.0, nan, nan, nan]);
+        f.put(&mesh("Area", "Cells Minimum Elevation"), &[6], ground);
+        let sizes = Values::F32(vec![100.0, 200.0, 300.0, 0.0, 0.0, 0.0]);
+        f.put(&mesh("Area", "Cells Surface Area"), &[6], sizes);
+        for (path, rows) in [
+            (time(&area("Area", LEVEL)), 4),
+            (high(&area("Area", HIGHEST_LEVEL)), 2),
+        ] {
+            let Values::F32(v) = &f.table(&path).values else {
+                panic!()
+            };
+            let wider = v.chunks(5).flat_map(|r| [r, &[7.0]].concat()).collect();
+            f.put(&path, &[rows, 6], Values::F32(wider));
+        }
+        f
+    };
+    let usual = pure([1.0; 3]);
+    for (a, b) in [(&usual, &more), (&more, &usual)] {
+        let c = both(a, b);
+        assert!(not_identical(&c).is_empty(), "{:?}", not_identical(&c));
+        assert_eq!(c.rows, both(&usual, &usual).rows);
+    }
+}
+
+/// How deep the water is at a face depends on it, so the two can't be told apart by one file alone.
+#[test]
+fn faces_of_another_height_are_said() {
+    let mut b = pure([1.0; 3]);
+    b.set(&mesh("Area", "Faces Minimum Elevation"), [2, 0], 10.5);
+    let c = both(&pure([1.0; 3]), &b);
+    let speeds = [HighestVelocity, Velocity].map(|q| (q, faces("Area")));
+    assert_eq!(not_identical(&c), speeds);
+    let row = row(&c, Velocity, &faces("Area"));
+    assert_eq!(row.numbers, None);
+    assert!(
+        reason(row).contains("lowest point of face 2"),
+        "{}",
+        reason(row)
+    );
+}
+
+/// So that a face whose cells aren't there isn't counted by accident.
+#[test]
+fn a_face_beside_a_cell_that_is_not_there_is_refused() {
+    for nowhere in [-1.0, 5.0] {
+        let mut f = pure([1.0; 3]);
+        f.set(&mesh("Area", "Faces Cell Indexes"), [3, 1], nowhere);
+        let c = both(&f, &f);
+        let speeds = [HighestVelocity, Velocity].map(|q| (q, faces("Area")));
+        assert_eq!(not_identical(&c), speeds);
+        let row = row(&c, Velocity, &faces("Area"));
+        assert!(reason(row).contains("face 3"), "{}", reason(row));
+    }
 }
 
 // 2.3: dry cells
@@ -1386,15 +1701,18 @@ fn a_cell_dry_in_one_result_counts_with_its_ground() {
 
 #[test]
 fn a_missing_number_is_never_a_dry_cell() {
-    let (mut a, mut b) = (pure([1.0; 3]), pure([1.0; 3]));
     let path = high(&area("Area", HIGHEST_LEVEL));
-    a.set(&path, [0, 1], 10.0);
-    b.set(&path, [0, 1], f64::NAN);
-    let c = both(&a, &b);
-    let row = row(&c, HighestWaterSurface, &cells("Area"));
-    let d = differences(row);
-    assert_eq!((d.values, d.missing, d.dry_in_both), (2, [0, 1], 0));
-    assert_eq!(row.word, Some(Differs));
+    for no_number in [f64::NAN, f64::INFINITY, -f64::INFINITY] {
+        let (mut a, mut b) = (pure([1.0; 3]), pure([1.0; 3]));
+        a.set(&path, [0, 1], 10.0);
+        b.set(&path, [0, 1], no_number);
+        let c = both(&a, &b);
+        let row = row(&c, HighestWaterSurface, &cells("Area"));
+        let d = differences(row);
+        let found = (d.values, d.missing, d.dry_in_both);
+        assert_eq!(found, (2, [0, 1], 0), "{no_number}");
+        assert_eq!(row.word, Some(Differs));
+    }
 }
 
 // 2.3a: velocities where there is water
@@ -1449,7 +1767,7 @@ fn nonsense_at_dry_faces_changes_nothing() {
 }
 
 #[test]
-fn a_cell_has_to_be_deeper_than_the_wet_depth_in_both_results() {
+fn a_cell_has_to_be_deeper_than_the_wet_depth_in_one_of_the_results() {
     let of = |depth: f64| Settings {
         wet_depth: depth,
         ..Settings::of("ft")
@@ -1463,22 +1781,127 @@ fn a_cell_has_to_be_deeper_than_the_wet_depth_in_both_results() {
     };
     let half = shallow(0.5);
     assert_eq!(seen(&half, &half, 0.5), (2, 2), "exactly as deep is dry");
+    let mut ditch = half.clone();
+    let lowest = Values::F32(vec![9.0; 4]);
+    ditch.put(&mesh("Area", "Faces Minimum Elevation"), &[4], lowest);
+    let found = seen(&ditch, &ditch, 0.5);
+    assert_eq!(found, (2, 2), "also beside a face that is lower");
     assert_eq!(seen(&half, &half, 0.25), (4, 0));
-    assert_eq!(
-        seen(&half, &shallow(0.125), 0.25),
-        (2, 2),
-        "wet in one only"
-    );
+    let low = shallow(0.125);
+    assert_eq!(seen(&low, &low, 0.25), (2, 2));
+    assert_eq!(seen(&half, &low, 0.25), (4, 0), "wet in the first only");
+    assert_eq!(seen(&low, &half, 0.25), (4, 0), "wet in the second only");
     // Without a number a cell isn't wet.
     for nothing in [f64::NAN, f64::INFINITY] {
         let mut none = shallow(0.5);
         none.set(&high(&area("Area", HIGHEST_LEVEL)), [0, 2], nothing);
-        assert_eq!(seen(&half, &none, 0.25), (3, 1));
+        assert_eq!(seen(&none, &none, 0.25), (3, 1));
+        assert_eq!(seen(&half, &none, 0.25), (4, 0));
     }
     let c = both(&half, &half);
     let velocity = row(&c, HighestVelocity, &faces("Area"));
     assert_eq!(velocity.wet_depth, Some(0.1));
     assert_eq!(row(&c, HighestWaterSurface, &cells("Area")).wet_depth, None);
+}
+
+/// Like the crest of a dam between two cells.
+#[test]
+fn a_velocity_counts_only_where_the_face_itself_is_under_water() {
+    let with = |lowest: [f32; 4]| {
+        let mut f = pure([1.0; 3]);
+        let lowest = Values::F32(lowest.to_vec());
+        f.put(&mesh("Area", "Faces Minimum Elevation"), &[4], lowest);
+        f
+    };
+    let counted = |c: &Comparison, quantity| {
+        let d = differences(row(c, quantity, &faces("Area")));
+        (d.values, d.places, d.too_shallow)
+    };
+    // The water stands at 11, 11.25, 11.5 and 11.75 ft, its highest is 11.75 ft.
+    let dam = with([10.0, 11.45, 11.7, 12.0]);
+    let c = both(&dam, &dam);
+    assert_eq!(counted(&c, HighestVelocity), (2, 2, 2));
+    assert_eq!(counted(&c, Velocity), (5, 2, 11));
+    // Exactly the wet depth above the crest isn't enough.
+    let dam = with([11.65, 11.625, 10.0, 10.0]);
+    let of = |depth| Settings {
+        wet_depth: depth,
+        ..Settings::of("ft")
+    };
+    let c = tried(&dam, &dam, Some(of(0.125))).unwrap();
+    assert_eq!(counted(&c, HighestVelocity), (2, 2, 2));
+    // In one of the results is enough.
+    let dam = with([12.0; 4]);
+    let mut b = dam.clone();
+    b.set(&high(&area("Area", HIGHEST_LEVEL)), [0, 1], 13.0);
+    b.set(&time(&area("Area", LEVEL)), [3, 1], 13.0);
+    for c in [both(&dam, &b), both(&b, &dam)] {
+        assert_eq!(counted(&c, HighestVelocity), (2, 2, 2));
+        assert_eq!(counted(&c, Velocity), (2, 2, 14));
+    }
+    // The cell has to be deep enough in the same result in which it reaches over the crest.
+    let c = both(&dam, &dam);
+    for quantity in [HighestVelocity, Velocity] {
+        let row = row(&c, quantity, &faces("Area"));
+        assert_eq!(row.word, Some(NotCompared));
+        assert!(
+            reason(row).contains("The water at every face is at most 0.1 ft deep in both"),
+            "{}",
+            reason(row)
+        );
+    }
+    // A file that doesn't say how high its faces are.
+    let mut without = pure([1.0; 3]);
+    without
+        .tables
+        .remove(&mesh("Area", "Faces Minimum Elevation"))
+        .unwrap();
+    for (a, b, file) in [(&dam, &without, 1), (&without, &dam, 0)] {
+        let c = both(a, b);
+        for r in &c.rows {
+            let speed = r.kind == faces("Area");
+            assert_eq!(r.numbers.is_none(), speed, "{} of {}", r.quantity, r.kind);
+            if speed {
+                assert_eq!((r.lacks[0].file, r.lacks[0].why), (file, Why::Unknown));
+                assert!(reason(r).contains("Faces Minimum Elevation"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_highest_velocity_that_points_the_other_way_is_counted_beside_its_size() {
+    let (a, mut b) = (pure([1.0; 3]), pure([1.0; 3]));
+    // Highest are 1.375, 1.875, -1.625 and 0.875 ft/s.
+    let path = high(&area("Area", HIGHEST_SPEED));
+    b.set(&path, [0, 0], -1.375);
+    b.set(&path, [0, 2], 1.6875);
+    let find = |c: &Comparison| {
+        let row = row(c, HighestVelocity, &faces("Area"));
+        let d = differences(row).clone();
+        (row.word, d.values, d.equal, d.inside, d.other_way)
+    };
+    // As large but the other way is within the tolerance, and not the same.
+    let expected = (Some(WithinTolerance), 4, 2, 4, 2);
+    let c = both(&a, &b);
+    assert_eq!(find(&c), expected);
+    let most = largest(row(&c, HighestVelocity, &faces("Area")));
+    assert_eq!((most.0, most.2), (Place::Number(2), [1.625, 1.6875]));
+    assert_eq!(find(&both(&b, &a)), expected);
+    b.set(&path, [0, 0], -2.0);
+    let c = both(&a, &b);
+    assert_eq!(find(&c), (Some(Differs), 4, 2, 3, 2));
+    // Over time the direction counts, and no water at all points nowhere.
+    let mut b = pure([1.0; 3]);
+    b.set(&time(&area("Area", SPEED)), [0, 0], -1.0);
+    b.set(&path, [0, 0], 0.0);
+    let c = both(&a, &b);
+    let over_time = row(&c, Velocity, &faces("Area"));
+    assert_eq!(largest(over_time).2, [1.0, -1.0]);
+    assert_eq!(differences(over_time).other_way, 0);
+    assert_eq!(find(&c), (Some(Differs), 4, 3, 3, 0));
+    b.set(&path, [0, 0], -0.0);
+    assert_eq!(find(&both(&a, &b)), (Some(Differs), 4, 3, 3, 0));
 }
 
 #[test]
@@ -1496,10 +1919,10 @@ fn a_face_wet_at_its_highest_and_dry_at_one_time_is_left_out_then() {
         differences(row(&c, HighestVelocity, &faces("Area"))).too_shallow,
         0
     );
-    // Then the water has to be there in both results.
+    // Water in one of the results is enough.
     let c = both(&a, &pure([1.0; 3]));
     let d = differences(row(&c, Velocity, &faces("Area")));
-    assert_eq!((d.values, d.too_shallow), (12, 4));
+    assert_eq!((d.values, d.too_shallow), (16, 0));
 }
 
 // 2.4: flooded cells
@@ -1562,6 +1985,14 @@ fn a_cell_without_a_number_is_neither_flooded_nor_dry() {
     assert_eq!((f.in_one[0].number, f.in_one[1].number), (0, 0));
     let kind = cells("Area");
     assert_eq!(word(&c, Quantity::FloodedCells, &kind), Some(Differs));
+    // Without a number in both it isn't known to be the same flood, but nothing speaks against it.
+    let c = both(&without(&[1]), &without(&[1]));
+    let f = flooded(&c, "Area");
+    assert_eq!((f.in_both.number, f.missing_in_both), (2, 1));
+    assert_eq!(
+        word(&c, Quantity::FloodedCells, &kind),
+        Some(WithinTolerance)
+    );
     // Nothing to say about any cell.
     let none = without(&[0, 1, 2]);
     let c = both(&none, &none);
@@ -1822,6 +2253,9 @@ fn a_difference_as_large_as_the_tolerance_is_inside() {
                 let what = format!("{quantity} of {kind}: {off} of {tolerance}");
                 assert_eq!(row.word, Some(expected), "{what}");
                 let most = differences(row).largest.as_ref().unwrap();
+                // Of the highest velocities only the sizes are compared.
+                let by_size = *quantity == HighestVelocity;
+                let off = if by_size { off.abs() } else { off };
                 assert_eq!(
                     (most.difference, most.tolerance),
                     (off, tolerance),
@@ -1830,6 +2264,87 @@ fn a_difference_as_large_as_the_tolerance_is_inside() {
             }
         }
     }
+}
+
+/// The file holds 0.1 as 0.100000001 and 100.01 as 100.010002, because it keeps 32 bits.
+#[test]
+fn a_difference_as_large_as_the_tolerance_is_inside_however_the_file_rounds_it() {
+    let xs = Kind::CrossSections;
+    let of = |unit: &str, name: &str, value: f64, single: bool| {
+        let mut f = empty(unit, &TIMES, "01Jan2024 22:00:00", "02Jan2024 01:00:00");
+        add_sections(&mut f, &["1000", "900"]);
+        let all = vec![value; 8];
+        let values = match single {
+            true => Values::F32(all.iter().map(|v| *v as f32).collect()),
+            false => Values::F64(all),
+        };
+        f.put(&time(&format!("Cross Sections/{name}")), &[4, 2], values);
+        f
+    };
+    let (feet, metres) = ("US Customary", "SI Units");
+    for (unit, name, quantity, a, b, expected) in [
+        (
+            feet,
+            "Velocity Channel",
+            Velocity,
+            0.0,
+            0.1,
+            WithinTolerance,
+        ),
+        (feet, LEVEL, WaterSurface, 100.0, 100.01, WithinTolerance),
+        (feet, LEVEL, WaterSurface, 5000.0, 5000.01, WithinTolerance),
+        (feet, LEVEL, WaterSurface, 100.0, 99.99, WithinTolerance),
+        (metres, LEVEL, WaterSurface, 0.0, 0.003, WithinTolerance),
+        (
+            metres,
+            "Velocity Channel",
+            Velocity,
+            0.0,
+            -0.03,
+            WithinTolerance,
+        ),
+        // Two steps of a 32-bit number more than that is a difference.
+        (
+            feet,
+            "Velocity Channel",
+            Velocity,
+            0.0,
+            0.100_000_02,
+            Differs,
+        ),
+        (feet, LEVEL, WaterSurface, 100.0, 100.010_02, Differs),
+        (metres, LEVEL, WaterSurface, 0.0, 0.003_000_001, Differs),
+    ] {
+        for (first, second) in [(a, b), (b, a)] {
+            let c = both(&of(unit, name, first, true), &of(unit, name, second, true));
+            let row = row(&c, quantity, &xs);
+            assert_eq!(row.word, Some(expected), "{first} and {second} {unit}");
+        }
+    }
+    // A file of 64 bits rounds as well, only much later.
+    for (b, expected) in [(100.01, WithinTolerance), (100.010_002, Differs)] {
+        let c = both(&of(feet, LEVEL, 100.0, false), &of(feet, LEVEL, b, false));
+        assert_eq!(word(&c, WaterSurface, &xs), Some(expected), "{b}");
+    }
+    // Water beside dry ground, and a cell flooded in one only.
+    let (mut a, mut b) = (pure([1.0; 3]), pure([1.0; 3]));
+    for f in [&mut a, &mut b] {
+        f.set(&mesh("Area", "Cells Minimum Elevation"), [1, 0], 100.0);
+        f.set(&time(&area("Area", LEVEL)), [0, 1], 100.0);
+        f.set(&high(&area("Area", HIGHEST_LEVEL)), [0, 1], 100.0);
+    }
+    b.set(&time(&area("Area", LEVEL)), [0, 1], 100.01);
+    b.set(&high(&area("Area", HIGHEST_LEVEL)), [0, 1], 100.01);
+    let thin = Settings {
+        wet_depth: 0.005,
+        ..Settings::of("ft")
+    };
+    let c = tried(&a, &b, Some(thin)).unwrap();
+    for quantity in [HighestWaterSurface, WaterSurface, Quantity::FloodedCells] {
+        let word = word(&c, quantity, &cells("Area"));
+        assert_eq!(word, Some(WithinTolerance), "{quantity}");
+    }
+    assert_eq!(flooded(&c, "Area").within, 1);
 }
 
 #[test]
@@ -1873,12 +2388,21 @@ fn one_percent_is_of_the_largest_flow_at_that_place() {
     assert_eq!(tolerance(0.0, 5.0), [5.0, 5.0], "zero in one");
 }
 
+/// A river with two reference lines, and no boundary line that speaks of a 2D area.
+fn with_reference_lines(end: &str) -> File {
+    let mut f = river(&TIMES, end, &[[0.0; 2]; 4]);
+    add_lines(&mut f, ["North", "South"]);
+    let other = |path: &str| !path.contains("Boundary Condition");
+    f.tables.retain(|path, _| other(path));
+    f.attributes.retain(|(path, _), _| other(path));
+    f
+}
+
 #[test]
 fn an_outflow_counts_with_its_size() {
     let end = "02Jan2024 01:00:00";
     let of = |low: f64| {
-        let mut f = river(&TIMES, end, &[[0.0; 2]; 4]);
-        add_lines(&mut f, ["North", "South"]);
+        let mut f = with_reference_lines(end);
         let flows = vec![low, 0.0, -3000.0, 0.0, -10.0, 0.0, 0.0, 0.0];
         f.put(&time("Reference Lines/Flow"), &[4, 2], Values::F64(flows));
         f
@@ -1897,8 +2421,7 @@ fn an_outflow_counts_with_its_size() {
 fn the_earliest_of_several_highest_flows_counts() {
     let end = "02Jan2024 01:00:00";
     let of = |flows: [f64; 4]| {
-        let mut f = river(&TIMES, end, &[[0.0; 2]; 4]);
-        add_lines(&mut f, ["North", "South"]);
+        let mut f = with_reference_lines(end);
         let both = flows.iter().flat_map(|x| [*x, 1.0]).collect();
         f.put(&time("Reference Lines/Flow"), &[4, 2], Values::F64(both));
         f
@@ -1913,6 +2436,101 @@ fn the_earliest_of_several_highest_flows_counts() {
     );
     let times = most.times.map(|t| t.unwrap().to_string());
     assert_eq!(times, ["2024-01-01 23:00:00", "2024-01-02 01:00:00"]);
+}
+
+/// Two runs of the same time, of which one writes twice as often and sees a wave in between.
+#[test]
+fn a_wave_between_two_times_of_the_other_file_is_not_overlooked() {
+    let end = "02Jan2024 01:00:00";
+    let more = [
+        TIMES[0],
+        "01JAN2024 22:30:00:000",
+        TIMES[1],
+        "01JAN2024 23:30:00:000",
+        TIMES[2],
+        "02JAN2024 00:30:00:000",
+        TIMES[3],
+    ];
+    let of = |times: &[&str], wave: f64, late: f64| {
+        let flow = |t: usize| match t {
+            1 if times.len() == 7 => wave,
+            _ => 100.0,
+        };
+        let sections: Vec<_> = (0..times.len()).map(|t| [flow(t), 5.0]).collect();
+        let mut f = river(times, end, &sections);
+        for area in ["North", "South"] {
+            add_area(&mut f, area, 10.0, [1.0; 3], [100.0; 3]);
+        }
+        add_lines(&mut f, ["North", "South"]);
+        let lines: Vec<_> = (0..times.len())
+            .flat_map(|t| [flow(t), if t + 1 == times.len() { late } else { 0.0 }])
+            .collect();
+        let size = [times.len(), 2];
+        f.put(
+            &time("Reference Lines/Flow"),
+            &size,
+            Values::F64(lines.clone()),
+        );
+        for area_of in ["North", "South"] {
+            let path = time(&area(area_of, "Boundary Conditions/Inflow"));
+            f.put(&path, &size, Values::F64(lines.clone()));
+            // The first column is the wave.
+            let columns = Values::Text(texts(&["Flow", "Stage"]));
+            f.say(&path, "Columns", &[2], columns);
+        }
+        f
+    };
+    let often = of(&more, 5000.0, 0.0);
+    let mut seldom = of(&TIMES, 0.0, 0.0);
+    seldom.set(&time("Cross Sections/Flow"), [1, 0], 105.0);
+    for (a, b, other) in [(&often, &seldom, 0), (&seldom, &often, 1)] {
+        let c = both(a, b);
+        for kind in [Kind::ReferenceLines, Kind::BoundaryLines] {
+            let highest = row(&c, HighestFlow, &kind);
+            assert_eq!(highest.word, Some(Differs), "{kind}");
+            let most = differences(highest).largest.clone().unwrap();
+            let mut values = [100.0; 2];
+            values[other] = 5000.0;
+            assert_eq!((most.values, most.tolerance), (values, 50.0));
+            let when = most.times[other].unwrap().to_string();
+            assert_eq!(when, "2024-01-01 22:30:00");
+            // Nothing was left out of it: each file's own times count.
+            assert_eq!(highest.left_out.times, [0; 2]);
+            let late = row(&c, HighestFlowTime, &kind);
+            let most = differences(late).largest.clone().unwrap();
+            assert_eq!((most.difference.abs(), most.tolerance), (1800.0, 3600.0));
+            assert_eq!(row(&c, Flow, &kind).left_out.times[other], 3);
+        }
+        // Five are inside 1 % of 5,000, for the sections as for the lines.
+        let flow = row(&c, Flow, &Kind::CrossSections);
+        let most = differences(flow).largest.clone().unwrap();
+        assert_eq!((most.difference.abs(), most.tolerance), (5.0, 50.0));
+        assert_eq!(flow.word, Some(WithinTolerance));
+    }
+    // What a run wrote after the other one had ended isn't in the time that both cover.
+    let whole = of(&TIMES, 0.0, 9000.0);
+    let mut short = of(&TIMES[..2], 0.0, 0.0);
+    short.set(&time("Reference Lines/Flow"), [1, 1], 3.0);
+    let c = both(&whole, &short);
+    assert!(c.windows[1].unwrap().ended_early);
+    let line = |c: &Comparison| {
+        let flow = row(c, Flow, &Kind::ReferenceLines);
+        let most = differences(flow).largest.clone().unwrap();
+        (most.values, most.tolerance)
+    };
+    assert_eq!(line(&c), ([0.0, 3.0], 0.1));
+    // Its first and its last time are in it.
+    for at in [0, 1] {
+        let mut whole = whole.clone();
+        whole.set(&time("Reference Lines/Flow"), [at, 1], 500.0);
+        assert_eq!(line(&both(&whole, &short)).1, 5.0);
+    }
+    // A file that doesn't say which time it covers has at least its values.
+    let plan = |(path, name): &(String, String)| path == PLAN && name == "Simulation End Time";
+    short.attributes.retain(|key, _| !plan(key));
+    let c = both(&whole, &short);
+    assert_eq!(c.windows[1], None);
+    assert_eq!(line(&c), ([0.0, 3.0], 0.1));
 }
 
 #[test]
@@ -1959,6 +2577,31 @@ fn a_highest_flow_without_a_number_has_no_time_either() {
         let row = row(&c, quantity, &Kind::CrossSections);
         let d = differences(row);
         assert_eq!((d.values, d.missing, row.word), (1, [0, 1], Some(Differs)));
+    }
+}
+
+/// A date before 1970 is a negative number of milliseconds, which leaves room for nonsense.
+#[test]
+fn a_time_beyond_all_dates_is_no_time() {
+    let of = |days: f64| {
+        let times = ["02JAN1900 00:00:00:000", "02JAN1900 01:00:00:000"];
+        let mut f = empty(
+            "US Customary",
+            &times,
+            "02Jan1900 00:00:00",
+            "02Jan1900 01:00:00",
+        );
+        add_sections(&mut f, &["1000", "900"]);
+        let highest = Values::F64(vec![1010.0, 2010.0, days, 0.0]);
+        f.put(&high("Cross Sections/Maximum Flow"), &[2, 2], highest);
+        f
+    };
+    for nonsense in [1e300, -1e300, 1e12, -1e12, f64::INFINITY] {
+        let c = both(&of(0.0), &of(nonsense));
+        let row = row(&c, HighestFlowTime, &Kind::CrossSections);
+        let d = differences(row);
+        assert_eq!((d.values, d.missing), (1, [0, 1]), "{nonsense}");
+        assert_eq!(d.largest.as_ref().unwrap().difference, 0.0);
     }
 }
 
@@ -2066,7 +2709,7 @@ fn feet_and_metres_are_not_compared() {
     let why = tried(&of("US Customary"), &of("SI Units"), None).unwrap_err();
     assert!(why.contains("feet") && why.contains("metres"), "{why}");
     let why = tried(&of("US Customary"), &of("Fathoms"), None).unwrap_err();
-    assert!(why.contains("doesn't say"), "{why}");
+    assert!(why.contains("isn't known"), "{why}");
 }
 
 #[test]
@@ -2115,7 +2758,7 @@ fn a_row_says_differs_when_all_numbers_are_missing_on_one_side() {
 fn every_row_that_is_not_compared_says_why() {
     let mut other = mixed();
     other.set(&mesh("North", "Cells Surface Area"), [0, 0], 1.0);
-    other.tables.remove(&time("Cross Sections/Flow"));
+    other.remove(&time("Cross Sections/Flow"));
     for c in [
         both(&mixed(), &other),
         both(&pure([0.0; 3]), &pure([0.0; 3])),
@@ -2153,13 +2796,100 @@ fn it_says_how_far_it_is_and_can_be_stopped() {
     let told = told.into_inner();
     assert!(told.len() > 4 && told.is_sorted(), "{told:?}");
     assert!(told[0] < 0.5 && told.last() == Some(&1.0), "{told:?}");
-    // Stopped at the first word from it, it says nothing more.
-    let count = AtomicUsize::new(0);
-    let c = compare(a, b, None, &go, &|_| {
-        count.fetch_add(1, Ordering::Relaxed);
-        go.store(true, Ordering::Relaxed);
-    });
-    assert_eq!((c, count.into_inner()), (Ok(None), 1));
+    // Stopped at any word from it, it says nothing more.
+    for at in 1..=told.len() - 1 {
+        go.store(false, Ordering::Relaxed);
+        let count = AtomicUsize::new(0);
+        let c = compare(a, b, None, &go, &|_| {
+            if count.fetch_add(1, Ordering::Relaxed) + 1 == at {
+                go.store(true, Ordering::Relaxed);
+            }
+        });
+        assert_eq!((c, count.into_inner()), (Ok(None), at));
+    }
+    // Stopped before it began, it says nothing at all.
+    go.store(true, Ordering::Relaxed);
+    let c = compare(a, b, None, &go, &|_| panic!("it was stopped"));
+    assert_eq!(c, Ok(None));
+}
+
+/// Such tables were made in the reviews, and by programs that stopped halfway.
+#[test]
+fn a_table_of_highest_values_needs_values_and_may_lack_their_times() {
+    let xs = Kind::CrossSections;
+    for (rows, all) in [(0, vec![]), (1, vec![1010.0, 2010.0])] {
+        let mut b = mixed();
+        b.put(
+            &high("Cross Sections/Maximum Flow"),
+            &[rows, 2],
+            Values::F32(all),
+        );
+        let c = both(&mixed(), &b);
+        let [flow, when] = [HighestFlow, HighestFlowTime].map(|q| row(&c, q, &xs));
+        if rows == 0 {
+            for row in [flow, when] {
+                assert_eq!((&row.numbers, row.word), (&None, Some(NotCompared)));
+                assert!(reason(row).contains("second result"), "{}", reason(row));
+            }
+            continue;
+        }
+        // The only row holds flows, which aren't days.
+        assert_eq!(flow.word, Some(Identical));
+        let most = differences(flow).largest.as_ref().unwrap();
+        assert_eq!((most.times[0].is_some(), most.times[1]), (true, None));
+        let d = differences(when);
+        assert_eq!((d.values, d.missing, when.word), (0, [0, 2], Some(Differs)));
+    }
+    // The same for a 2D area.
+    let mut b = mixed();
+    for (name, all) in [
+        (HIGHEST_LEVEL, vec![12.0; 5]),
+        (HIGHEST_SPEED, vec![3.0; 4]),
+    ] {
+        let size = [1, all.len()];
+        b.put(&high(&area("North", name)), &size, Values::F32(all));
+    }
+    let c = both(&mixed(), &b);
+    for row in [
+        row(&c, HighestWaterSurface, &cells("North")),
+        row(&c, HighestVelocity, &faces("North")),
+    ] {
+        let most = differences(row).largest.as_ref().unwrap();
+        assert_eq!((most.times[0].is_some(), most.times[1]), (true, None));
+    }
+}
+
+#[test]
+fn a_table_of_another_size_says_which_it_should_have() {
+    let level = |of: fn(&str) -> String, name| of(&area("North", name));
+    for (path, size, why) in [
+        (
+            level(high, HIGHEST_LEVEL),
+            [2, 4],
+            "4 columns instead of 5 or 3",
+        ),
+        (level(high, HIGHEST_SPEED), [2, 3], "3 columns instead of 4"),
+        (level(time, LEVEL), [4, 4], "4 columns instead of 5 or 3"),
+        (level(time, LEVEL), [3, 5], "3 times instead of 4"),
+        (level(time, SPEED), [5, 4], "5 times instead of 4"),
+        (
+            high("Cross Sections/Maximum Flow"),
+            [2, 3],
+            "3 columns instead of 2",
+        ),
+        (
+            time("Cross Sections/Flow"),
+            [4, 1],
+            "1 columns instead of 2",
+        ),
+        (time("Reference Lines/Flow"), [8, 2], "8 times instead of 4"),
+    ] {
+        let mut b = mixed();
+        b.put(&path, &size, Values::F32(vec![1.0; size[0] * size[1]]));
+        let c = both(&mixed(), &b);
+        let mut rows = c.rows.iter().filter(|r| r.word == Some(NotCompared));
+        assert!(rows.any(|r| reason(r).contains(why)), "{path}: {why}");
+    }
 }
 
 #[test]
@@ -2178,7 +2908,7 @@ fn a_file_without_results_is_refused() {
 #[test]
 fn a_file_that_does_not_say_its_times_keeps_its_rows() {
     let mut b = mixed();
-    b.tables.remove(&time(STAMPS));
+    b.remove(&time(STAMPS));
     let c = both(&mixed(), &b);
     assert_eq!(c.windows[1], None);
     for r in &c.rows {
@@ -2210,6 +2940,474 @@ fn a_file_that_does_not_say_its_times_keeps_its_rows() {
         "{}",
         reason(flow)
     );
+}
+
+// Files that don't agree with themselves
+
+#[test]
+fn the_number_of_times_written_counts_whatever_its_type() {
+    let times = |values: Values, size: &[usize]| {
+        let mut f = mixed();
+        f.put(&time("Time"), &[4], Values::F64(vec![0.0; 4]));
+        f.say(&time("Time"), "Number of actual Time Steps", size, values);
+        // What was never written looks like this.
+        f.set(&time("Cross Sections/Flow"), [3, 0], 0.0);
+        f
+    };
+    let xs = Kind::CrossSections;
+    for wide in [1, 2, 4, 8] {
+        for signed in [true, false] {
+            let what = format!("{wide} bytes, with a sign: {signed}");
+            let b = times(Values::Whole(wide, signed, vec![3]), &[1]);
+            let c = both(&mixed(), &b);
+            assert!(c.windows[1].unwrap().ended_early, "{what}");
+            let flow = row(&c, Flow, &xs);
+            assert_eq!(flow.left_out.times, [1, 0], "{what}");
+            let d = differences(flow);
+            assert_eq!((d.values, d.equal), (6, 6), "{what}");
+        }
+    }
+    // More than there are, fewer than none, two different ones, or no whole number at all.
+    let nine = Values::Whole(4, true, vec![9]);
+    for (values, size) in [
+        (nine, 1),
+        (Values::Whole(4, false, vec![5]), 1),
+        (Values::Whole(4, true, vec![-1]), 1),
+        (Values::Whole(4, true, vec![3, 4]), 2),
+        (Values::F64(vec![3.0]), 1),
+        (Values::Text(texts(&["3"])), 1),
+    ] {
+        let what = format!("{values:?}");
+        let c = both(&mixed(), &times(values, &[size]));
+        assert_eq!(c.windows[1], None, "{what}");
+        for r in &c.rows {
+            assert_eq!(r.numbers, None, "{what}: {} of {}", r.quantity, r.kind);
+            assert!(reason(r).contains("second result"), "{}", reason(r));
+        }
+        let flow = row(&c, Flow, &xs);
+        assert!(reason(flow).contains("how many"), "{}", reason(flow));
+    }
+}
+
+/// As many numbers as expected, but with times and columns exchanged.
+#[test]
+fn a_boundary_table_turned_on_its_side_is_refused() {
+    let mut b = mixed();
+    let path = time(&area("South", "Boundary Conditions/Inflow"));
+    b.table(&path).size = vec![2, 4];
+    let bounds = Kind::BoundaryLines;
+    for c in [both(&mixed(), &b), both(&b, &b)] {
+        for quantity in [HighestFlow, HighestFlowTime, Flow] {
+            let row = row(&c, quantity, &bounds);
+            assert_eq!((&row.numbers, row.word), (&None, Some(NotCompared)));
+            assert!(reason(row).contains("Inflow"), "{}", reason(row));
+        }
+        let rest = not_identical(&c);
+        assert!(rest.iter().all(|r| r.1 == bounds), "{rest:?}");
+    }
+    for size in [vec![8], vec![4, 1, 2]] {
+        b.table(&path).size = size;
+        assert_eq!(word(&both(&mixed(), &b), Flow, &bounds), Some(NotCompared));
+    }
+    // Three names for two columns.
+    let mut b = mixed();
+    let names = Values::Text(texts(&["Stage", "Flow", "Flow"]));
+    b.say(&path, "Columns", &[3], names);
+    assert_eq!(word(&both(&mixed(), &b), Flow, &bounds), Some(NotCompared));
+}
+
+#[test]
+fn a_table_of_impossible_size_is_refused() {
+    let bad = |path: &str, size: &[usize]| {
+        let mut f = pure([1.0; 3]);
+        f.put(path, size, Values::F32(vec![]));
+        f.cut(path, &vec![1; size.len()], &[]);
+        f
+    };
+    let good = pure([1.0; 3]);
+    let level = time(&area("Area", LEVEL));
+    let highest = high(&area("Area", HIGHEST_LEVEL));
+    let ground = mesh("Area", "Cells Minimum Elevation");
+    let corners = mesh("Area", "FacePoints Coordinate");
+    for (path, size) in [
+        (&level, vec![4, 1 << 62]),
+        (&level, vec![1 << 62, 4]),
+        (&highest, vec![2, 1 << 62]),
+        (&highest, vec![1 << 40, 5]),
+        (&ground, vec![1 << 62]),
+        (&corners, vec![1 << 62, 2]),
+        (&corners, vec![1 << 63, 2]),
+        (&time(STAMPS), vec![1 << 40]),
+    ] {
+        let b = bad(path, &size);
+        for c in [both(&good, &b), both(&b, &good), both(&b, &b)] {
+            let r = c.rows.iter().find(|r| r.word == Some(NotCompared));
+            let r = r.unwrap_or_else(|| panic!("{path} {size:?} was compared"));
+            assert!(!reason(r).is_empty());
+        }
+    }
+    // The times have rows and columns.
+    let mut b = pure([1.0; 3]);
+    b.put(&time(STAMPS), &[2, 2], Values::Text(texts(&TIMES)));
+    let c = both(&good, &b);
+    let why = reason(row(&c, WaterSurface, &cells("Area")));
+    assert!(why.contains("is no list"), "{why}");
+}
+
+/// How a table is cut up in the file is up to the program that writes it.
+#[test]
+fn how_the_tables_are_cut_up_changes_no_number() {
+    let (a, mut b) = (mixed(), mixed());
+    b.set(&time(&area("North", LEVEL)), [1, 2], 13.75);
+    b.set(&time(&area("South", SPEED)), [2, 3], -4.0);
+    b.set(&time("Cross Sections/Flow"), [0, 0], 1100.0);
+    b.set(&high("Cross Sections/Maximum Flow"), [0, 1], 0.0);
+    // As large as the other, but later and at another place.
+    b.set(&time(&area("North", LEVEL)), [3, 1], 13.25);
+    let plain = both(&a, &b);
+    let cut = |f: &File, rows: usize, columns: usize| {
+        let mut f = f.clone();
+        let paths: Vec<_> = f.tables.keys().cloned().collect();
+        for path in paths {
+            let table = f.table(&path);
+            let numbers = matches!(
+                table.values,
+                Values::F32(_) | Values::F64(_) | Values::I32(_)
+            );
+            if numbers {
+                let size = table.size.clone();
+                let of = |i: usize, n: usize| n.clamp(1, size[i]);
+                let chunk = match size.len() {
+                    1 => vec![of(0, rows)],
+                    _ => vec![of(0, rows), of(1, columns)],
+                };
+                f.cut(&path, &chunk, &[]);
+            }
+        }
+        f
+    };
+    for (rows, columns) in [(1, 99), (99, 1), (99, 99), (1, 1), (3, 2), (2, 3)] {
+        for (x, y) in [
+            (cut(&a, rows, columns), cut(&b, rows, columns)),
+            (cut(&a, rows, columns), cut(&b, columns, rows)),
+            (a.clone(), cut(&b, rows, columns)),
+        ] {
+            assert_eq!(both(&x, &y).rows, plain.rows, "{rows} by {columns}");
+        }
+    }
+}
+
+/// A run that broke off leaves room for its times, which reads as zeros.
+#[test]
+fn what_was_never_written_is_missing_and_not_zero() {
+    let level = time(&area("Area", LEVEL));
+    let good = pure([1.0; 3]);
+    let with = |chunk: &[usize], unwritten: &[usize]| {
+        let mut f = pure([1.0; 3]);
+        f.cut(&level, chunk, unwritten);
+        f
+    };
+    let kind = cells("Area");
+    // Two of four times, then cells 1 to 3 at the times 2 and 3, then all there is.
+    for (chunk, unwritten, cells_gone) in [
+        ([1, 5], vec![2, 3], 6),
+        ([2, 2], vec![4], 2),
+        ([4, 5], vec![0], 12),
+    ] {
+        let half = with(&chunk, &unwritten);
+        for (a, b, file) in [(&good, &half, 1), (&half, &good, 0)] {
+            let c = both(a, b);
+            let row = row(&c, WaterSurface, &kind);
+            let d = differences(row);
+            let mut missing = [0; 2];
+            missing[file] = cells_gone;
+            assert_eq!((d.missing, d.outside), (missing, 0), "{chunk:?}");
+            assert_eq!((d.equal, d.dry_in_both), (12 - cells_gone, 0));
+            assert_eq!(row.word, Some(Differs));
+        }
+        let c = both(&half, &half);
+        let d = differences(row(&c, WaterSurface, &kind));
+        assert_eq!((d.missing_in_both, d.dry_in_both), (cells_gone, 0));
+        // The velocities were written, but nobody knows whether there was water.
+        let speeds = differences(row(&c, Velocity, &faces("Area")));
+        assert_eq!(speeds.missing, [0; 2]);
+    }
+    // The same for what a mesh is made of.
+    let mut b = pure([1.0; 3]);
+    b.cut(&mesh("Area", "Cells Minimum Elevation"), &[2], &[0]);
+    let c = both(&good, &b);
+    assert_eq!(word(&c, WaterSurface, &kind), Some(NotCompared));
+    let mut b = pure([1.0; 3]);
+    b.cut(&mesh("Area", "FacePoints Coordinate"), &[1, 2], &[0]);
+    for c in [both(&good, &b), both(&b, &b)] {
+        assert_eq!(word(&c, WaterSurface, &kind), Some(NotCompared));
+    }
+}
+
+#[test]
+fn a_velocity_that_cannot_be_read_leaves_the_water_surface() {
+    let mut b = pure([1.0; 3]);
+    b.set(&time(&area("Area", LEVEL)), [1, 2], 111.5);
+    b.set(&high(&area("Area", HIGHEST_LEVEL)), [0, 2], 111.5);
+    let speeds = [
+        (time(&area("Area", SPEED)), 4, 3),
+        (high(&area("Area", HIGHEST_SPEED)), 2, 0),
+    ];
+    // All of them of the wrong type, or only one row out of reach.
+    let mut lost = b.clone();
+    for (path, rows, row) in &speeds {
+        b.put(path, &[*rows, 4], Values::I32(vec![1; 4 * rows]));
+        lost.lose(path, &[1, 4], *row);
+    }
+    for b in [b, lost] {
+        let c = both(&pure([1.0; 3]), &b);
+        for quantity in [HighestWaterSurface, WaterSurface] {
+            let row = row(&c, quantity, &cells("Area"));
+            assert_eq!(row.word, Some(Differs), "{quantity}");
+            assert!(largest(row).2[1] == 111.5);
+        }
+        for quantity in [HighestVelocity, Velocity] {
+            let row = row(&c, quantity, &faces("Area"));
+            assert_eq!((&row.numbers, row.word), (&None, Some(NotCompared)));
+            assert!(reason(row).contains("Velocity"), "{}", reason(row));
+        }
+    }
+}
+
+#[test]
+fn places_that_a_file_names_only_by_half_are_not_absent() {
+    let gone = |c: &Comparison, kind: &Kind| {
+        assert!(c.not_in_model.is_empty(), "{:?}", c.not_in_model);
+        let rows: Vec<_> = c.rows.iter().filter(|r| r.kind == *kind).collect();
+        assert!(!rows.is_empty(), "no row of {kind}");
+        for r in rows {
+            assert_eq!((&r.numbers, r.word), (&None, Some(NotCompared)), "{kind}");
+            assert!(!reason(r).contains("not in this model"), "{}", reason(r));
+        }
+    };
+    // The names of the storage areas have another heading.
+    let mut bad = mixed();
+    let names = Values::Columns(vec![("Other", texts(&["Pond", "Lake"]))]);
+    bad.put("Geometry/Storage Areas/Attributes", &[2], names);
+    for c in [both(&bad, &bad), both(&mixed(), &bad), both(&bad, &mixed())] {
+        gone(&c, &Kind::StorageAreas);
+    }
+    // Results over time of places that the geometry doesn't name.
+    for (path, kind) in [
+        ("Geometry/Storage Areas/Attributes", Kind::StorageAreas),
+        ("Geometry/Cross Sections/Attributes", Kind::CrossSections),
+        (
+            "Geometry/Boundary Condition Lines/Attributes",
+            Kind::BoundaryLines,
+        ),
+    ] {
+        let mut bad = mixed();
+        bad.remove(path);
+        for c in [both(&bad, &bad), both(&mixed(), &bad)] {
+            gone(&c, &kind);
+        }
+    }
+    // Flows of reference lines, and no name for them anywhere.
+    let mut bad = mixed();
+    bad.remove(&time("Reference Lines/Name"));
+    bad.tables
+        .remove("Geometry/Reference Lines/Attributes")
+        .unwrap();
+    for c in [both(&bad, &bad), both(&mixed(), &bad)] {
+        gone(&c, &Kind::ReferenceLines);
+    }
+    // A 2D area that only the results speak of, or only the list of the areas.
+    let mut results = mixed();
+    let other = |path: &str| !path.starts_with(&mesh("South", ""));
+    results.tables.retain(|path, _| other(path));
+    let mut list = mixed();
+    list.tables.retain(|path, _| !path.contains("/South"));
+    list.attributes
+        .retain(|(path, _), _| !path.contains("/South"));
+    let names = Values::Columns(vec![("Name", texts(&["North", "South"]))]);
+    list.put("Geometry/2D Flow Areas/Attributes", &[2], names);
+    for bad in [&results, &list] {
+        for c in [both(bad, bad), both(&mixed(), bad)] {
+            gone(&c, &cells("South"));
+        }
+    }
+    // The list is damaged and there is nothing else to go by.
+    let mut bad = river(&TIMES, "02Jan2024 01:00:00", &[[1.0; 2]; 4]);
+    let damaged = Values::F32(vec![1.0; 2]);
+    bad.put("Geometry/2D Flow Areas/Attributes", &[2], damaged);
+    let why = tried(&bad, &bad, None).unwrap_err();
+    assert!(why.contains("2D Flow Areas"), "{why}");
+    // A 2D area without its list of cells.
+    let mut bad = mixed();
+    let path = mesh("South", "Cells Face and Orientation Info");
+    bad.remove(&path);
+    for c in [both(&bad, &bad), both(&mixed(), &bad), both(&bad, &mixed())] {
+        assert!(c.not_in_model.is_empty(), "{:?}", c.not_in_model);
+        for kind in [cells("South"), faces("South")] {
+            gone(&c, &kind);
+        }
+        assert_eq!(word(&c, WaterSurface, &cells("North")), Some(Identical));
+    }
+}
+
+#[test]
+fn a_place_without_a_name_is_not_compared() {
+    let mut f = mixed();
+    let names = Values::Columns(vec![("Name", texts(&["Pond", ""]))]);
+    f.put("Geometry/Storage Areas/Attributes", &[2], names);
+    for (c, which) in [
+        (both(&f, &f), "first result"),
+        (both(&mixed(), &f), "second result"),
+    ] {
+        for quantity in [HighestWaterSurface, WaterSurface] {
+            let row = row(&c, quantity, &Kind::StorageAreas);
+            assert_eq!((&row.numbers, row.word), (&None, Some(NotCompared)));
+            let why = reason(row);
+            assert!(
+                why.contains(which) && why.contains("without a name"),
+                "{why}"
+            );
+        }
+    }
+}
+
+/// Such a line can have any name, also that of a 2D area whose mesh is another one.
+#[test]
+fn a_reference_line_that_names_no_area_is_not_taken_for_one() {
+    let of = |f: &mut File| {
+        let columns = vec![
+            ("Name", texts(&["Bridge", "North"])),
+            ("SA-2D", texts(&["South", ""])),
+        ];
+        let path = "Geometry/Reference Lines/Attributes";
+        f.put(path, &[2], Values::Columns(columns));
+        let names = Values::Text(texts(&["Bridge|South", "North"]));
+        f.put(&time("Reference Lines/Name"), &[2], names);
+    };
+    let (mut a, mut b) = (mixed(), mixed());
+    of(&mut a);
+    of(&mut b);
+    b.set(&mesh("North", "Cells Minimum Elevation"), [1, 0], 9.0);
+    let c = both(&a, &b);
+    assert_eq!(word(&c, WaterSurface, &cells("North")), Some(NotCompared));
+    let flow = row(&c, Flow, &Kind::ReferenceLines);
+    assert_eq!((differences(flow).places, flow.word), (2, Some(Identical)));
+}
+
+#[test]
+fn a_run_that_ends_before_it_starts_covers_no_time() {
+    let b = on(&TIMES, "02Jan2024 01:00:00", "01Jan2024 22:00:00");
+    for c in [both(&mixed(), &b), both(&b, &b)] {
+        assert_eq!(c.windows[1], None);
+        for r in &c.rows {
+            let over_time = [WaterSurface, Velocity, Flow].contains(&r.quantity);
+            assert_eq!(
+                r.numbers.is_some(),
+                over_time,
+                "{} of {}",
+                r.quantity,
+                r.kind
+            );
+            if !over_time {
+                assert!(reason(r).contains("before"), "{}", reason(r));
+            }
+        }
+    }
+}
+
+/// It went unstable at its last step.
+#[test]
+fn a_run_that_failed_at_its_planned_end_ended_early() {
+    let mut b = mixed();
+    let says = Values::Text(texts(&["Unsteady Went Unstable"]));
+    b.say("Results/Unsteady/Summary", "Solution", &[], says);
+    let c = both(&mixed(), &b);
+    let [a, b] = c.windows.map(Option::unwrap);
+    assert_eq!((a.ended_early, b.ended_early, a.end), (false, true, b.end));
+    assert_eq!(word(&c, HighestFlow, &Kind::CrossSections), Some(Identical));
+}
+
+#[test]
+fn a_volume_error_without_its_unit_or_percent_says_so() {
+    for (name, missing) in [
+        ("Error Percent", "Error Percent"),
+        ("Vol Accounting in", "unit"),
+    ] {
+        let mut b = mixed();
+        b.attributes
+            .retain(|k, _| !k.0.contains("Volume Accounting") || k.1 != name);
+        let c = both(&mixed(), &b);
+        for kind in [Kind::WholeModel, Kind::Area("North".into())] {
+            let row = row(&c, VolumeError, &kind);
+            let Some(Numbers::Volume([a, b])) = &row.numbers else {
+                panic!("{row:?}");
+            };
+            assert!(a.percent.is_some() && b.error.is_some());
+            assert_eq!(row.lacks.len(), 1);
+            assert_eq!((row.lacks[0].file, row.lacks[0].why), (1, Why::Unknown));
+            assert!(reason(row).contains(missing), "{}", reason(row));
+        }
+    }
+    // HEC-RAS writes this for an area without water.
+    let mut b = mixed();
+    b.say(VOLUME, "Error Percent", &[], Values::F32(vec![f32::NAN]));
+    let c = both(&mixed(), &b);
+    let row = row(&c, VolumeError, &Kind::WholeModel);
+    let why = "\"Error Percent\" of the second result is no number.";
+    assert_eq!(reason(row), why);
+}
+
+/// What the reader of the file says is for somebody who wants to know more.
+#[test]
+fn a_reason_speaks_to_the_engineer_and_keeps_the_technical_part_apart() {
+    let mut bad = mixed();
+    let path = time("Cross Sections/Flow");
+    bad.put(&path, &[4, 2], Values::Text(texts(&["x"; 8])));
+    bad.put(
+        "Geometry/Storage Areas/Attributes",
+        &[2],
+        Values::F32(vec![1.0; 2]),
+    );
+    bad.put(&time(STAMPS), &[1], Values::F32(vec![1.0]));
+    let mut other = mixed();
+    other.put(&path, &[4, 2], Values::Text(texts(&["x"; 8])));
+    let mut details = 0;
+    for c in [both(&mixed(), &bad), both(&other, &mixed())] {
+        for r in &c.rows {
+            for technical in [
+                "Unsupported",
+                "Corrupt",
+                "Invalid",
+                "HDF",
+                "dataset",
+                "dtype",
+                "Results/",
+                "Geometry/",
+                "compound",
+                "encoding",
+            ] {
+                assert!(!reason(r).contains(technical), "{}", reason(r));
+            }
+            details += usize::from(r.detail.is_some());
+        }
+    }
+    assert!(details > 0, "nothing technical was kept");
+    // The same for a file that can't be opened at all.
+    let files = written(&mixed(), &mixed());
+    std::fs::write(&files.0[1], b"not a result").unwrap();
+    let go = AtomicBool::new(false);
+    let refused = compare(&files.0[0], &files.0[1], None, &go, &|_| {}).unwrap_err();
+    assert!(refused.reason.contains("can't be read"), "{refused:?}");
+    assert!(refused.detail.is_some_and(|d| !refused.reason.contains(&d)));
+    let mut without = mixed();
+    without
+        .attributes
+        .retain(|(_, name), _| name != "Units System");
+    let files = written(&mixed(), &without);
+    let refused = compare(&files.0[0], &files.0[1], None, &go, &|_| {}).unwrap_err();
+    let reason = "Whether the second result is in feet or in metres isn't known.";
+    assert_eq!(refused.reason, reason);
+    assert!(refused.detail.is_some());
 }
 
 /// The comparison that the window has today reads the same made-up files.
