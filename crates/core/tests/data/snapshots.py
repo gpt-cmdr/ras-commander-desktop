@@ -1,0 +1,54 @@
+"""Make four small maps and independent colour and position checks for the phone pictures."""
+import math
+from pathlib import Path
+
+import h5py
+import numpy as np
+
+root = Path(__file__).parent
+for name in ["turned", "metric-grid", "two-areas", "shifted"]:
+    metric = name == "metric-grid"
+    double = name == "two-areas"
+    points = []
+    with h5py.File(root / (name + ".hdf"), "w") as h:
+        h.attrs["Units System"] = np.bytes_("SI Units" if metric else "US Customary")
+        h.attrs["File Type"] = np.bytes_("HEC-RAS Results")
+        for side in range(2 if double else 1):
+            label = ("West", "East")[side]
+            area = h.create_group("Geometry/2D Flow Areas/" + label)
+            result = h.create_group("Results/Unsteady/Output/Output Blocks/Base Output/"
+                                    "Summary Output/2D Flow Areas/" + label)
+            xy, ends, levels = [], [], []
+            for i in range(20):
+                x, y = i % 5 + side * 6, i // 5
+                def turn(x, y):
+                    if name == "turned":
+                        return (8*x - 6*y, 6*x + 8*y)
+                    return (10*x, 10*y)
+                xy.extend([turn(x,y), turn(x,y+1), turn(x+1,y+1), turn(x+1,y)])
+                ends.extend([(4*i+k,4*i+(k+1)%4) for k in range(4)])
+                j = 19-i if side or name == "shifted" else i
+                depth = (0 if j in (0,1,4,9) else (j+1)*0.7) / (3 if metric else 1)
+                levels.append(10+depth)
+                points.append((*turn(x+.5,y+.5),depth))
+            area["FacePoints Coordinate"] = np.array(xy,"f8")
+            area["Faces FacePoint Indexes"] = np.array(ends,"i4")
+            area["Faces Perimeter Info"] = np.zeros((80,2),"i4")
+            area["Faces Perimeter Values"] = np.zeros((1,2),"f8")
+            area["Cells Face and Orientation Info"] = np.array([(4*i,4) for i in range(20)],"i4")
+            area["Cells Face and Orientation Values"] = np.array([(i,-1) for i in range(80)],"i4")
+            area["Cells Minimum Elevation"] = np.full(20,10.0)
+            for key, row, unit in [("Water Surface",levels,"m" if metric else "ft"),
+                                   ("Face Velocity",list(range(80)),"m/s" if metric else "ft/s")]:
+                ds = result.create_dataset("Maximum "+key,data=np.array([row,[1]*len(row)],"f8"))
+                ds.attrs["Rows Variables"] = np.array([b"WSEL" if key=="Water Surface" else b"Velocity",b"Time"],"S16")
+                ds.attrs["Units"] = np.array([unit,"days"],"S16")
+                ds.attrs["Location"] = np.bytes_("Cells" if key=="Water Surface" else "Faces")
+    # Map panel centred at (400,620), with 720 by 600 available for the model.
+    cx,cy,width,height = (8,31,64,62) if name=="turned" else (55,20,110,40) if double else (25,20,50,40)
+    scale = min(720/width,600/height)
+    with (root / (name+".csv")).open("w", newline="\n") as check:
+        for x,y,d in points:
+            t = (math.ceil(round(d*60/(5 if metric else 15),8))-.5)/60
+            rgb = (0,round(255-255*t),round(255-116*t)) if d else (226,232,236)
+            print(round(400+scale*(x-cx)),round(620-scale*(y-cy)),round(d,8),*rgb,sep=",",file=check)

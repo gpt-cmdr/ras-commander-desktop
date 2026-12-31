@@ -18,6 +18,8 @@ mod rasters;
 mod results_panel;
 pub mod settings;
 mod shapes;
+#[cfg(test)]
+mod snapshot_tests;
 mod tree;
 
 use checks::{Answers, Key, Look};
