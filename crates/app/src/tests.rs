@@ -63,6 +63,12 @@ pub(super) fn read_again(h: &mut Harness<'static, App>) {
     h.state_mut().refreshed(project, &ctx);
 }
 
+/// What a list in the window does with the item that is picked.
+pub(super) fn chosen(h: &mut Harness<'static, App>, what: Chosen) {
+    let ctx = h.ctx.clone();
+    h.state_mut().choose(what, &ctx);
+}
+
 /// Whether the engine still looks at plans that were asked to be run.
 fn looking(app: &App) -> bool {
     app.before.is_some() && app.question().is_none()
@@ -1462,7 +1468,7 @@ fn solvers_that_cannot_apply_are_off_and_missing_inputs_are_listed() {
     // A 2D solver chosen for a 2D plan is not kept for a 1D one.
     let ctx = egui::Context::default();
     h.state_mut().select(2, &ctx);
-    h.state_mut().solver = Solver::Amg;
+    chosen(&mut h, Chosen::Solver(Solver::Amg));
     h.run_steps(2);
     for (plan, solver) in [(0, Solver::Faer), (2, Solver::Amg), (0, Solver::Faer)] {
         h.state_mut().select(plan, &ctx);
@@ -2173,6 +2179,7 @@ fn a_run_an_agent_waits_for_is_looked_at_again_when_the_plan_has_new_files() {
     h.state_mut().agent.ask = Some(super::agent::Ask {
         plan: number,
         solver: Solver::Faer,
+        named: true,
         threads: 1,
         follow_ras: false,
         key: h.state().key().unwrap(),

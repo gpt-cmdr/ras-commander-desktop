@@ -30,6 +30,7 @@ mod tables_panel;
 mod tree;
 
 use checks::{Answers, Key, Look};
+use choices::Chosen;
 pub use choices::viewport;
 use eframe::egui::{self, Color32, RichText, Ui};
 use eframe::egui_wgpu::RenderState;
@@ -54,7 +55,7 @@ use std::time::{Duration, Instant};
 
 /// How long the end of the program waits for a slow drive, or for another window that saves. Its own
 /// window is not on the screen any more then.
-const SAVED_WITHIN: Duration = Duration::from_secs(10);
+const SAVED_WITHIN: Duration = Duration::from_secs(8);
 const COPYING: &str = "Wait for the copy to finish or stop it before opening another project.";
 const OPENING: &str = "A project is already opening.";
 
@@ -356,8 +357,6 @@ pub struct App {
     later: Vec<before::Before>,
     /// The HEC-RAS version to run plans as. `None` is each plan's own, or the nearest to it.
     version: Option<Version>,
-    /// Those two as the program set them. Where they differ, or it is empty, a person has chosen since.
-    fitted: (Option<Solver>, Option<Option<Version>>),
     /// Whether runs keep time steps that do not converge, as HEC-RAS does.
     follow_ras: bool,
     threads: usize,
@@ -472,7 +471,6 @@ impl App {
             layer_panel: !chosen.no_layers,
             solver,
             version,
-            fitted: (Some(solver), Some(version)),
             hec_ras: chosen.hec_ras,
             follow_ras: chosen.follow_hec_ras,
             threads,
@@ -836,6 +834,9 @@ impl App {
                 let version = row.and_then(|p| self.version_for(p));
                 if let Some(ask) = &mut self.agent.ask {
                     ask.key.version = version;
+                    if !ask.named {
+                        ask.solver = self.solver;
+                    }
                 }
                 if let Some(key) = self.agent.ask.as_ref().map(|a| a.key.clone()) {
                     self.check(key, ctx);
@@ -1016,7 +1017,6 @@ impl App {
             below => self.map_and_drawer(ui, below, height, &ctx),
         }
         self.keep_drawer(&ctx);
-        self.keep_choices(&ctx);
         if self.closing {
             self.stopping_notice(&ctx);
         } else if self.confirm_close {
@@ -1101,8 +1101,8 @@ impl App {
     }
 
     /// Shows the plan, also where the tables are now, or closes it.
-    fn toggle_plan(&mut self) {
-        self.plan_panel = !self.plan_shown();
+    fn toggle_plan(&mut self, ctx: &egui::Context) {
+        self.choose(Chosen::PlanPanel(!self.plan_shown()), ctx);
         self.close_tables();
     }
 
@@ -1193,7 +1193,7 @@ impl App {
             return;
         }
         if pressed(egui::Key::Num1) {
-            self.toggle_plan();
+            self.toggle_plan(ctx);
         }
         if pressed(egui::Key::Num5) {
             self.toggle_tables(ctx);
@@ -1211,7 +1211,7 @@ impl App {
             }
         }
         if pressed(egui::Key::Num4) {
-            self.layer_panel = !self.layer_panel;
+            self.choose(Chosen::LayerPanel(!self.layer_panel), ctx);
         }
     }
 

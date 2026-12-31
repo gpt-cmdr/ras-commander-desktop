@@ -59,7 +59,7 @@ fn window(name: &str, plans: &[(&str, &str)]) -> (Harness<'static, App>, PathBuf
 fn on_the_card(h: &mut Harness<'static, App>) {
     wait(h, "assessment", checked);
     wait(h, "map", |a| a.map_job.is_none());
-    h.state_mut().solver = Solver::GpuAmg;
+    chosen(h, Chosen::Solver(Solver::GpuAmg));
     h.run_steps(3);
     assert_eq!(h.state().solver, Solver::GpuAmg);
 }
@@ -116,7 +116,7 @@ fn ran(plan: &str, solver: &str, allowed: bool) -> (String, String, bool) {
 }
 
 /// A solver in a list, as a screen reader says it.
-fn hinted(solver: Solver) -> String {
+pub(super) fn hinted(solver: Solver) -> String {
     format!("{} {}", solver.label(), solver.hint())
 }
 
@@ -233,7 +233,7 @@ fn a_permission_is_for_one_run_with_one_solver() {
     h.get_by_label(&card);
     none(&h, "0.10");
     assert_eq!(run(&mut h, "Run 1 plan"), [ran("p01", "gpu-amg", true)]);
-    h.state_mut().solver = Solver::Faer;
+    chosen(&mut h, Chosen::Solver(Solver::Faer));
     ask(&mut h, &["p01"]);
     faer(&h);
     h.get_by_label(&cpu);
@@ -852,7 +852,7 @@ fn a_permission_that_comes_up_after_preprocessing_is_asked_for() {
     std::fs::write(dir.join("M.p03"), text + "Then=breach\n").unwrap();
     let mut h = harness(app);
     on_the_card(&mut h);
-    h.state_mut().version = Some(Version::V66);
+    chosen(&mut h, Chosen::SolveAs(Some(Version::V66)));
     ask(&mut h, &["p03"]);
     h.get_by_label("p03: preprocessed with 6.4.1");
     h.get(list_that_shows("6.6"));
@@ -1226,7 +1226,7 @@ fn a_chosen_solver_that_needs_the_same_permission_as_pure_rust_stays_chosen() {
         ("tie-card", "breach, equal everywhere", Solver::GpuAmg),
     ] {
         let (mut h, dir) = window(name, &[("01", what)]);
-        h.state_mut().solver = solver;
+        chosen(&mut h, Chosen::Solver(solver));
         h.run_steps(3);
         ask(&mut h, &["p01"]);
         assert!(h.state().question() == Some(With::Solver(solver)));

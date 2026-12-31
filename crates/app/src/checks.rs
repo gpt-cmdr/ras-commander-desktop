@@ -280,8 +280,12 @@ impl App {
     /// checked, or is not yet, may still run it.
     pub(super) fn none_runs(&self, key: &Key) -> bool {
         let refuses = |said: &Said| said.is_ok() && runs(said).is_none();
-        let mut fit = self.fitting(key).into_iter();
-        fit.all(|s| self.answer(key, s).is_some_and(refuses))
+        let fit = self.fitting(key);
+        // Where none fits, none was asked.
+        !fit.is_empty()
+            && fit
+                .iter()
+                .all(|s| self.answer(key, *s).is_some_and(refuses))
     }
 
     /// Whether no solver takes a plan because of the HEC-RAS version that made its files, as far as
@@ -456,46 +460,8 @@ impl App {
             .collect()
     }
 
-    /// Why nothing is run with a solver for these plans, known without asking the engine about them.
+    /// Why a solver cannot be used for any of these plans, known without asking the engine about them.
     pub(super) fn unfit<'a>(
-        &self,
-        solver: Solver,
-        plans: impl IntoIterator<Item = &'a PlanRow>,
-    ) -> Option<String> {
-        let [no_solver, no_version] = self.gone();
-        let gone = no_solver.filter(|_| solver == self.solver).or(no_version);
-        gone.or_else(|| self.cannot(solver, plans))
-    }
-
-    /// The solver that runs plans, by its name.
-    pub(super) fn solver_name(&self) -> &str {
-        let [unknown, _] = self.settings.choices.unknown();
-        unknown.unwrap_or(self.solver.label())
-    }
-
-    /// Why the chosen solver and the chosen version to solve as are not there. Until another one is
-    /// chosen, nothing runs in their place.
-    pub(super) fn gone(&self) -> [Option<String>; 2] {
-        let unknown = |what, name| {
-            format!("The saved {what} {name} is not known to this program. Choose another one")
-        };
-        let [solver, version] = self.settings.choices.unknown();
-        let known = self.description().map(|d| &d.versions);
-        let missing = self
-            .version
-            .filter(|v| known.is_some_and(|k| !k.contains(v)));
-        let missing = missing.map(Version::release);
-        let missing =
-            missing.map(|v| format!("This engine does not offer the chosen HEC-RAS version {v}"));
-        let version = version.map(|name| unknown("HEC-RAS version", name));
-        [
-            solver.map(|name| unknown("solver", name)),
-            version.or(missing),
-        ]
-    }
-
-    /// Why a solver itself cannot be used for these plans.
-    pub(super) fn cannot<'a>(
         &self,
         solver: Solver,
         plans: impl IntoIterator<Item = &'a PlanRow>,
@@ -587,13 +553,14 @@ impl App {
         let Some(key) = self.key() else { return };
         let about = self.description().cloned();
         // The engine is not asked about a solver that is known not to apply.
-        let unfit = self.unfit(self.solver, self.plan()).map(Err);
-        let answer = unfit.or_else(|| self.answer(&key, self.solver).cloned());
-        self.answer_detail(ui, &key, answer.as_ref(), ctx);
+        let [gone, _] = self.gone();
         // None is marked while HEC-RAS is what runs plans.
-        let known = !self.hec_ras && self.gone()[0].is_none();
-        let before = known.then_some(self.solver);
-        let mut solver = before;
+        let marked = !self.hec_ras && gone.is_none();
+        let unfit = gone.or_else(|| self.unfit(self.solver, self.plan()));
+        let answer = unfit.map(Err);
+        let answer = answer.or_else(|| self.answer(&key, self.solver).cloned());
+        self.answer_detail(ui, &key, answer.as_ref(), ctx);
+        let mut picked = None;
         ui.collapsing("Solvers", |ui| {
             egui::Grid::new("solvers")
                 .num_columns(3)
@@ -607,10 +574,14 @@ impl App {
                     for s in Solver::ALL {
                         let info = about.as_ref().map(|d| d.solver(s)).unwrap_or_default();
                         let unfit = self.unfit(s, self.plan());
-                        ui.add_enabled_ui(self.cannot(s, self.plan()).is_none(), |ui| {
-                            ui.radio_value(&mut solver, Some(s), s.label())
+                        ui.add_enabled_ui(unfit.is_none(), |ui| {
+                            let item = ui
+                                .radio(marked && self.solver == s, s.label())
                                 .on_hover_text(s.about())
                                 .on_disabled_hover_text(unfit.as_deref().unwrap_or_default());
+                            if item.clicked() {
+                                picked = Some(Chosen::Solver(s));
+                            }
                         });
                         let mut notes = Vec::new();
                         if info.default {
@@ -651,8 +622,8 @@ impl App {
                     }
                 });
         });
-        if let Some(solver) = solver.filter(|_| solver != before) {
-            self.choose_solver(solver);
+        if let Some(choice) = picked {
+            self.choose(choice, ctx);
         }
     }
 
@@ -710,7 +681,9 @@ impl App {
                     Some(gone) => format!("Only HEC-RAS can run it. {gone}."),
                     None => "HEC-RAS can run it.".into(),
                 });
-                self.hec_ras = button(ui, true, "Use HEC-RAS", leads).clicked();
+                if button(ui, true, "Use HEC-RAS", leads).clicked() {
+                    self.choose(Chosen::HecRas, ctx);
+                }
             }
             Some(Some(why)) => {
                 ui.label(format!("Only HEC-RAS can run it. {why}."));

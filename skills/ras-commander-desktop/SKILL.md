@@ -14,6 +14,9 @@ another one.
    with a permission were off in tests of the solver's makers on other models, not on this one. When
    `can_run` is null, the check failed (`error`): that is no refusal, and the solver may run the plan.
    While `checking` is true, ask again after a second.
+   When `selected_solver_unavailable_because` or `solve_as_unavailable_because` is not null, what the
+   person chose earlier is not there. Tell them to choose another in the window. For the solver you can also
+   name one in `start_run`.
    A plan with `cannot_run_even_if_prepared` is not prepared for the engine, and no solver of the engine
    could run it as the HEC-RAS version in `as_hec_ras` if it were. Say so and give the reasons under
    `because`. When `nothing_found_as_hec_ras` names another version, tell the person they can choose that

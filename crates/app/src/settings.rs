@@ -340,8 +340,10 @@ impl Settings {
         turn.lock().map_err(failed)?;
         let mut all = if path.try_exists().map_err(failed)? {
             let bytes = read_again(path).map_err(failed)?;
-            match serde_json::from_slice::<Settings>(&bytes) {
-                Ok(newest) => newest.fields()?,
+            // As it is, and not as it is read here: a later version can write a field in another form.
+            let whole = serde_json::from_slice::<Settings>(&bytes);
+            match whole.and_then(|_| serde_json::from_slice::<Fields>(&bytes)) {
+                Ok(newest) => newest,
                 Err(_) => match keep_damaged(path, &bytes) {
                     Kept::Already => own.clone(),
                     _ => {
@@ -546,6 +548,34 @@ mod tests {
         assert_eq!(saved["engine"], "a.exe");
         assert_eq!(saved["future_thing"], serde_json::json!({"x": 1}));
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_save_changes_only_what_was_chosen_in_the_file() {
+        // Forms that a later version could give to fields that are known here, and new fields.
+        let text = r#"{"at_once":{"most":4},"dark":false,"later":{"x":[1]},"solver":"future",
+            "threads":"automatic","window":{"on":2,"size":[1,2]}}"#;
+        for (n, window) in ["", r#","window":[1e40,1e40]"#].into_iter().enumerate() {
+            let text = format!("{}{window}}}", text.strip_suffix('}').unwrap());
+            let base = folder(&format!("forms{n}"), &[("ras-commander-desktop", "{}")]);
+            let file = base.join("ras-commander-desktop").join("settings.json");
+            let read = || std::fs::read_to_string(&file).unwrap();
+            let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+            let mut there = json(&text);
+            std::fs::write(&file, there.to_string()).unwrap();
+            let mut s = load_from(Some(base.clone()));
+            assert!(s.notice.is_none(), "{:?}", s.notice);
+            assert_eq!((s.choices.at_once, s.choices.threads), (None, None));
+            s.dark = true;
+            s.save().unwrap();
+            there["dark"] = true.into();
+            assert_eq!(json(&read()), there);
+            s.choices.threads = Some(2);
+            s.save().unwrap();
+            there["threads"] = 2.into();
+            assert_eq!(json(&read()), there);
+            std::fs::remove_dir_all(base).unwrap();
+        }
     }
 
     #[test]
