@@ -68,6 +68,7 @@ pub(super) struct Times {
     pub all: Vec<i64>,
     /// How many rows the file made room for. HEC-RAS can write fewer times than that.
     pub rows: usize,
+    pub interval: Option<i64>,
 }
 
 impl Times {
@@ -88,7 +89,7 @@ impl Times {
             }
         };
         let rows = stamps.len();
-        let written = file.written(rows)?;
+        let written = file.written(rows, META_BYTES)?;
         let all = stamps[..written].iter().map(|text| match parse(text) {
             Ok(stamp) => Ok(stamp.timestamp.ms_since_epoch()),
             Err(e) => {
@@ -99,45 +100,55 @@ impl Times {
         });
         let all = all.collect::<Got<Vec<_>>>()?;
         if all.is_empty() {
-            return Err("none was written".to_owned().into());
+            return Err("no output time was written".to_owned().into());
         }
         if !all.is_sorted_by(|a, b| a < b) {
-            return Err("they don't follow each other".to_owned().into());
+            return Err("the output times aren't in increasing order"
+                .to_owned()
+                .into());
         }
         if let Ok([start, end]) = *planned
             && (all[0] < start || all[all.len() - 1] > end)
         {
             let (start, end) = (Moment(start), Moment(end));
-            return Err(format!("some lie outside of its run, {start} to {end}").into());
+            return Err(
+                format!("some output times lie outside of its run, {start} to {end}").into(),
+            );
         }
-        Ok(Self { all, rows })
-    }
-
-    /// The time between two outputs: the middle one, because the last can be shorter. `None` with a
-    /// single time.
-    pub fn interval(&self) -> Option<i64> {
-        let mut steps: Vec<_> = self.all.windows(2).map(|t| t[1] - t[0]).collect();
+        // The last interval can be shorter, so use the middle one.
+        let mut steps: Vec<_> = all.windows(2).map(|t| t[1] - t[0]).collect();
         steps.sort_unstable();
-        steps.get(steps.len() / 2).copied()
+        let interval = steps.get(steps.len() / 2).copied();
+        Ok(Self {
+            all,
+            rows,
+            interval,
+        })
     }
 }
 
 /// One of the two results.
 pub(super) struct File {
     pub s: ReadOnlyHdfSession,
-    /// 0 for the first result, 1 for the second.
+    /// For messages only. The first result is 0, the second 1, a repeat 2.
     pub which: usize,
     pub times: Got<Times>,
     pub window: Got<Window>,
+    pub planned_end: Option<Moment>,
     /// The version of HEC-RAS, as the file says it.
     pub version: String,
     /// The library's own reader. It knows where in the file a table is.
     places: Hdf5File,
     /// What the file was before anything was read.
-    before: Stamp,
+    pub before: Stamp,
+    pub snapshot: Option<[u8; 32]>,
 }
 
 impl File {
+    pub fn short_name(&self) -> &'static str {
+        ["first", "second", "repeat"][self.which]
+    }
+
     /// Opens both, or says what is against either.
     pub fn both(paths: [&Path; 2], cancel: &AtomicBool) -> Got<[Self; 2]> {
         // Whatever a damaged file says, the library takes no more than this for all that is read
@@ -146,20 +157,43 @@ impl File {
         let budget = Arc::new(budget.map_err(|e| e.to_string())?);
         from_each(|i| {
             stopped(cancel)?;
-            Self::open(paths[i], i, budget.clone())
+            Self::open(paths[i], i, budget.clone(), ROOM / 16, cancel)
         })
     }
 
-    fn open(path: &Path, which: usize, budget: Arc<DecodeBudget>) -> Got<Self> {
+    pub fn open(
+        path: &Path,
+        which: usize,
+        budget: Arc<DecodeBudget>,
+        room: usize,
+        cancel: &AtomicBool,
+    ) -> Got<Self> {
         let refused = |why: &str, detail: Option<String>| Not {
             detail,
             ..Not::from(format!("{} {why}.", path.display()))
         };
         let unread = |detail: String| refused("can't be read", Some(detail));
         let before = stamp(path).map_err(unread)?;
-        // Every chunk is needed once, so none is kept. But with a place to keep them the library
-        // counts those that it unpacks, and that shows which ones were never written.
-        let s = ReadOnlyHdfSession::with_cache_options(path, 1, false, 1, 1);
+        // For small results the reader can use exactly the bytes we hash.
+        let mut snapshot = None;
+        let s = if before.length <= room as u64 {
+            use sha2::{Digest, Sha256};
+            use std::io::Read;
+            let mut input = std::fs::File::open(path).map_err(|e| unread(e.to_string()))?;
+            let mut data = vec![0; before.length as usize];
+            let mut digest = Sha256::new();
+            for block in data.chunks_mut(1 << 20) {
+                stopped(cancel)?;
+                input.read_exact(block).map_err(|e| unread(e.to_string()))?;
+                digest.update(block);
+            }
+            snapshot = Some(digest.finalize().into());
+            ReadOnlyHdfSession::from_bytes(data, path, 1, false)
+        } else {
+            // A cache with one slot counts even chunks that aren't retained. That is how
+            // we distinguish unwritten chunks from zeros.
+            ReadOnlyHdfSession::with_cache_options(path, 1, false, 1, 1)
+        };
         let s = s.map_err(|e| unread(e.to_string()))?;
         // Some of a file that is cut off can be read, and a part would pass for the whole.
         if crate::prepared::whole(path).is_err() {
@@ -180,11 +214,14 @@ impl File {
             which,
             times: Err(Not::default()),
             window: Err(Not::default()),
+            planned_end: None,
             version: texts(&about, "File Version").concat(),
             places: Hdf5File::open(path).map_err(|e| unread(e.to_string()))?,
             before,
+            snapshot,
         };
         let planned = planned(&file);
+        file.planned_end = planned.as_ref().ok().map(|p| Moment(p[1]));
         file.times = Times::read(&file, &planned);
         file.window = window(&file, planned);
         Ok(file)
@@ -221,10 +258,12 @@ impl File {
 
     /// The groups and tables below a path. Empty if it isn't there.
     pub fn members(&self, path: &str) -> Got<Vec<String>> {
-        let mut all = self.groups(path)?;
-        let members = there(self.s.group_members(path)).ok().flatten();
-        all.extend(members.map_or_else(Vec::new, |m| m.datasets));
-        Ok(all)
+        let members =
+            there(self.s.group_members(path)).map_err(|e| broken(self, last_part(path), &e))?;
+        Ok(members.map_or_else(Vec::new, |mut m| {
+            m.groups.extend(m.datasets);
+            m.groups
+        }))
     }
 
     /// A list of names or of times. `None` if the file has none.
@@ -240,15 +279,23 @@ impl File {
     }
 
     /// How many of the times were written. HEC-RAS makes room for all of them before it starts.
-    fn written(&self, rows: usize) -> Got<usize> {
+    fn written(&self, rows: usize, budget: usize) -> Got<usize> {
         let unclear = |what: String| {
             Not::from(format!(
-                "how many of them were written isn't clear, because {what}"
+                "how many output times were written isn't clear, because {what}"
             ))
         };
         let path = format!("{TIME}/Time");
-        let about = there(self.s.typed_dataset_attributes(&path, META_BYTES));
+        let about = there(self.s.typed_dataset_attributes(&path, budget));
         let about = about.map_err(|e| broken(self, "Time", &e))?;
+        if about
+            .as_ref()
+            .is_some_and(|a| !a.is_unavailable() && a.value().is_none())
+        {
+            return Err(unclear(
+                "the information about the time steps can't be read".into(),
+            ));
+        }
         let about = about.as_ref().and_then(|a| a.value());
         let name = "Number of actual Time Steps";
         let mut about = about.into_iter().flatten();
@@ -305,7 +352,7 @@ fn window(file: &File, planned: Got<[i64; 2]>) -> Got<Window> {
     let solution = texts(&summary, "Solution").first();
     let failed = solution.is_some_and(|s| !s.contains("Successfully"));
     // The planned end can lie between two outputs. Then the last one before it is no early end.
-    let one_more = times.interval().is_none_or(|step| last + step <= end);
+    let one_more = times.interval.is_none_or(|step| last + step <= end);
     let ended_early = failed || last < end && one_more;
     Ok(Window {
         start: Moment(start),
@@ -317,9 +364,14 @@ fn window(file: &File, planned: Got<[i64; 2]>) -> Got<Window> {
 /// A time given in days after the start. HEC-RAS keeps them in 32 bits, and after three days those
 /// are up to a hundredth of a second off. So a time that close to a whole minute or second is that.
 /// `None` for a time that no calendar has.
-pub(super) fn moment(start: i64, days: f64) -> Option<i64> {
+pub(super) fn moment(start: i64, days: f64, single: bool) -> Option<i64> {
     let ms = days * 86_400_000.0;
-    let off = ms.abs() * f64::from(f32::EPSILON) / 2.0 + 0.5;
+    let precision = if single {
+        f64::from(f32::EPSILON)
+    } else {
+        f64::EPSILON
+    };
+    let off = ms.abs() * precision / 2.0 + 0.5;
     let near = [60_000.0, 1_000.0].map(|unit| (ms / unit).round() * unit);
     let near = near.into_iter().find(|n| (n - ms).abs() <= off);
     let ms = near.unwrap_or(ms.round());
@@ -339,16 +391,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn issue80_unreadable_step_count_is_not_an_absent_count() {
+        use made_up::Values;
+        let mut data = made_up::File::default();
+        let time = format!("{TIME}/Time");
+        data.put(&time, &[4], Values::F64(vec![0.; 4]));
+        data.say(
+            &time,
+            "Number of actual Time Steps",
+            &[1],
+            Values::I32(vec![2]),
+        );
+        data.put("Geometry/Area", &[1], Values::I32(vec![0]));
+        let path = std::env::temp_dir().join(format!("validate-count-{}.hdf", std::process::id()));
+        std::fs::write(&path, data.bytes()).unwrap();
+        let files = File::both([&path, &path], &AtomicBool::new(false)).unwrap();
+        assert_eq!(files[0].written(4, 4), Ok(2));
+        let limited = files[0].written(4, 3);
+        drop(files);
+        std::fs::remove_file(path).unwrap();
+        assert!(limited.unwrap_err().reason.contains("how many"));
+    }
+
+    #[test]
     fn a_time_in_32_bits_is_the_minute_it_was() {
         for minutes in 0..200_000 {
             let days = f64::from((f64::from(minutes) / 1440.0) as f32);
-            assert_eq!(moment(0, days), Some(i64::from(minutes) * 60_000));
+            assert_eq!(moment(0, days, true), Some(i64::from(minutes) * 60_000));
         }
         // What isn't near a whole second stays as it is.
-        assert_eq!(moment(5, 0.000_01), Some(869));
+        assert_eq!(moment(5, 0.000_01, true), Some(869));
         for nonsense in [f64::NAN, f64::INFINITY, 1e300, -1e300] {
             for start in [-2_208_902_400_000, 0, 1] {
-                assert_eq!(moment(start, nonsense), None);
+                assert_eq!(moment(start, nonsense, true), None);
             }
         }
     }

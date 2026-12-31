@@ -1233,13 +1233,17 @@ fn a_line_without_numbers_in_one_result_only_differs() {
         (differences(flow).missing, flow.word),
         ([0, 4], Some(Differs))
     );
-    assert!(reason(flow).contains("White Upper 900"), "{}", reason(flow));
+    assert!(
+        reason(flow).contains("White, Upper, 900"),
+        "{}",
+        reason(flow)
+    );
 }
 
 /// So is a place that has a column in the table, and nothing was ever written there.
 #[test]
 fn a_place_whose_column_was_never_written_is_named() {
-    let (pond, section) = ("Lake", "White Upper 900");
+    let (pond, section) = ("Lake", "White, Upper, 900");
     for (path, quantity, kind, name) in [
         (
             time("Storage Areas/Water Surface"),
@@ -1657,7 +1661,7 @@ fn a_corner_without_a_place_is_said_and_makes_no_other_mesh() {
             for r in c.rows.iter().filter(|r| r.word.is_some()) {
                 assert_eq!((&r.numbers, r.word), (&None, Some(NotCompared)));
                 assert_eq!((r.lacks[0].file, r.lacks[0].why), (file, Why::Unknown));
-                let what = "FacePoints Coordinate for corner point 2";
+                let what = "FacePoints Coordinate\" for corner point 2";
                 assert!(reason(r).contains(what), "{}", reason(r));
             }
         }
@@ -1911,7 +1915,7 @@ fn a_face_that_names_a_cell_or_a_corner_that_is_not_there_is_refused() {
     for c in [both(&pure([1.0; 3]), &b), both(&b, &pure([1.0; 3]))] {
         let row = row(&c, WaterSurface, &cells("Area"));
         assert_eq!(row.numbers, None);
-        assert!(reason(row).contains("isn't there"), "{}", reason(row));
+        assert!(reason(row).contains("cell 3"), "{}", reason(row));
     }
 }
 
@@ -1950,6 +1954,7 @@ fn a_dry_area_is_no_agreement() {
     }
     for quantity in [HighestVelocity, Velocity] {
         let row = row(&c, quantity, &faces("Area"));
+        assert!(reason(row).contains("a cell beside it"));
         let faces = if quantity == Velocity { 16 } else { 4 };
         assert_eq!(
             (differences(row).too_shallow, row.word),
@@ -3427,7 +3432,7 @@ fn a_file_that_does_not_say_its_times_keeps_its_rows() {
     let flow = row(&c, Flow, &Kind::CrossSections);
     assert_eq!((&flow.numbers, c.windows[1]), (&None, None));
     assert!(
-        reason(flow).contains("none was written"),
+        reason(flow).contains("no output time was written"),
         "{}",
         reason(flow)
     );
@@ -3541,7 +3546,7 @@ fn a_table_of_impossible_size_is_refused() {
     let sizes = [
         ("Cells Face and Orientation Info", "more than this program"),
         ("Faces Cell Indexes", "more than this program"),
-        ("FacePoints Coordinate", "corner points for 4 faces"),
+        ("FacePoints Coordinate", "4 faces have only 8 ends"),
         ("Faces FacePoint Indexes", "instead of 4"),
     ];
     for (name, why) in sizes {
@@ -3643,7 +3648,7 @@ fn what_was_never_written_is_missing_and_not_zero() {
         assert_eq!(speeds.missing, [0; 2]);
         if cells_gone == 12 {
             // Without any water surface nobody can say how deep it is.
-            let why = "At every face the water is at most 0.1 ft deep in both results, or has no \
+            let why = "At every face the water is at most 0.1 ft deep in both results, or a cell beside it has no \
                        water surface.";
             assert_eq!(reason(row(&c, Velocity, &faces("Area"))), why);
         }
@@ -4062,3 +4067,844 @@ fn the_quick_comparison_agrees() {
 
 #[path = "validate/solvers.rs"]
 mod solvers;
+
+#[test]
+fn peaks_outside_the_run_are_refused_even_away_from_the_largest_difference() {
+    for (path, kind, quantity, last) in [
+        (
+            area("North", HIGHEST_LEVEL),
+            cells("North"),
+            HighestWaterSurface,
+            1,
+        ),
+        (
+            "Cross Sections/Maximum Flow".into(),
+            Kind::CrossSections,
+            HighestFlow,
+            2,
+        ),
+        (
+            "Storage Areas/Maximum Water Surface".into(),
+            Kind::StorageAreas,
+            HighestWaterSurface,
+            1,
+        ),
+    ] {
+        let mut bad = mixed();
+        bad.set(&high(&path), [last, 1], 30.0);
+        let c = both(&mixed(), &bad);
+        let r = row(&c, quantity, &kind);
+        assert_eq!(r.word, Some(NotCompared));
+        assert!(reason(r).contains("outside") && reason(r).contains("second result"));
+        if quantity == HighestFlow {
+            assert_eq!(word(&c, HighestFlowTime, &kind), Some(NotCompared));
+        }
+    }
+}
+
+#[test]
+fn only_known_boundary_companions_are_skipped() {
+    let mut bad = mixed();
+    let path = time(&area("North", "Boundary Conditions/Inflow"));
+    bad.put(
+        &format!("{path} - Stage per Face"),
+        &[4, 1],
+        Values::F32(vec![1.; 4]),
+    );
+    assert_eq!(
+        word(&both(&mixed(), &bad), Flow, &Kind::BoundaryLines),
+        Some(Identical)
+    );
+    bad.put(&format!("{path} - East"), &[4, 1], Values::F32(vec![1.; 4]));
+    assert!(
+        reason(row(&both(&mixed(), &bad), Flow, &Kind::BoundaryLines)).contains("Inflow - East")
+    );
+}
+
+#[test]
+fn lines_explain_unusable_times_like_cells() {
+    let mut bad = mixed();
+    bad.remove(&time(STAMPS));
+    let c = both(&mixed(), &bad);
+    for kind in [Kind::BoundaryLines, Kind::ReferenceLines] {
+        assert_eq!(
+            reason(row(&c, Flow, &kind)),
+            reason(row(&c, WaterSurface, &cells("North")))
+        );
+    }
+}
+
+#[test]
+fn unnamed_area_groups_cannot_agree() {
+    let mut f = empty(
+        "US Customary",
+        &TIMES,
+        "01Jan2024 22:00:00",
+        "02Jan2024 01:00:00",
+    );
+    add_area(&mut f, " ", 0., [1.; 3], [1.; 3]);
+    let c = both(&f, &f);
+    assert!(reason(row(&c, WaterSurface, &cells(" "))).contains("without a name"));
+}
+
+#[test]
+fn three_unnamed_sections_are_not_the_two_in_version_five() {
+    let mut f = pure([1.; 3]);
+    f.say(
+        "",
+        "File Version",
+        &[],
+        Values::Text(texts(&["HEC-RAS 5.0.7"])),
+    );
+    f.put(
+        &high("Cross Sections/Maximum Water Surface"),
+        &[2, 3],
+        Values::F32(vec![1.; 6]),
+    );
+    assert_eq!(
+        word(&both(&f, &f), HighestWaterSurface, &Kind::CrossSections),
+        Some(NotCompared)
+    );
+}
+
+use Word::SameAsRepeats;
+use ras_gui_core::validate::{Check, compare_with_repeats};
+
+fn repeated(a: &File, b: &File, c: &File, d: &File) -> Comparison {
+    let pair = written(a, b);
+    // Separate runs can have identical hydraulic values.
+    let run = |f: &File, number| {
+        let mut f = f.clone();
+        f.say("", "Run Number", &[], Values::I32(vec![number]));
+        f
+    };
+    let more = written(&run(c, 2), &run(d, 3));
+    compare_with_repeats(
+        &pair.0[0],
+        &pair.0[1],
+        &more.0.each_ref().map(|p| p.as_path()),
+        None,
+        &AtomicBool::new(false),
+        &|_| {},
+    )
+    .unwrap()
+    .unwrap()
+}
+
+#[test]
+fn repeats_are_local_to_the_place_and_time_and_include_the_first_run() {
+    let at = |x: f64, y: f64| {
+        let mut f = mixed();
+        let path = time(&area("North", LEVEL));
+        f.set(&path, [1, 1], x);
+        f.set(&path, [2, 1], y);
+        f
+    };
+    let (a, b, c) = (at(10., 12.), at(15., 12.), at(11., 14.));
+    for (first, r, s) in [(&a, &b, &c), (&b, &c, &a), (&c, &a, &b)] {
+        for (solver, expected) in [
+            (at(13., 13.), SameAsRepeats),
+            (at(13., 15.), Differs),
+            (at(f64::NAN, 13.), Differs),
+        ] {
+            let found = repeated(first, &solver, r, s);
+            let row = row(&found, WaterSurface, &cells("North"));
+            assert_eq!(row.word, Some(expected));
+            let span = row.repeats.as_ref().unwrap();
+            assert_eq!(span.unit, "ft");
+            assert_eq!(
+                (span.distance, span.place.clone()),
+                (5., Some(Place::Number(1)))
+            );
+            assert_eq!(span.times[0].unwrap().to_string(), "2024-01-01 23:00:00");
+            assert_eq!(row.numbers, row_for_pair(first, &solver));
+        }
+    }
+    fn row_for_pair(a: &File, b: &File) -> Option<Numbers> {
+        row(&both(a, b), WaterSurface, &cells("North"))
+            .numbers
+            .clone()
+    }
+    assert_eq!(SameAsRepeats.to_string(), "Same as HEC-RAS repeats itself");
+}
+
+#[test]
+fn repeats_cover_named_rows_highs_and_volume() {
+    let change = |x: f64| {
+        let mut f = mixed();
+        for path in [
+            time("Cross Sections/Flow"),
+            time("Reference Lines/Flow"),
+            time(&area("North", "Boundary Conditions/Inflow")),
+            time("Storage Areas/Water Surface"),
+            high("Cross Sections/Maximum Flow"),
+        ] {
+            f.set(&path, [0, 0], x);
+        }
+        f.set(
+            &high("Cross Sections/Maximum Flow"),
+            [2, 0],
+            (x - 3000.) / 1000. / 24.,
+        );
+        volume(&mut f, "", [x as f32, 1.]);
+        f
+    };
+    let c = repeated(
+        &change(3000.),
+        &change(5000.),
+        &change(4000.),
+        &change(6000.),
+    );
+    for r in &c.rows {
+        assert_eq!(
+            r.repeats.is_some(),
+            r.quantity != Quantity::FloodedCells,
+            "{:?} {}",
+            r.kind,
+            r.quantity
+        );
+        if matches!(r.numbers, Some(Numbers::Differences(ref d)) if d.outside>0) {
+            assert_eq!(r.word, Some(SameAsRepeats), "{}", r.quantity);
+        }
+    }
+    assert_eq!(
+        row(&c, VolumeError, &Kind::WholeModel)
+            .repeats
+            .as_ref()
+            .unwrap()
+            .distance,
+        3000.
+    );
+    assert_eq!(
+        word(&c, HighestFlowTime, &Kind::CrossSections),
+        Some(SameAsRepeats)
+    );
+}
+
+#[test]
+fn each_repeat_needs_water_at_the_face() {
+    let a = pure([1.; 3]);
+    let mut solver = a.clone();
+    let mut dry = pure([-1.; 3]);
+    for path in [
+        time(&area("Area", SPEED)),
+        high(&area("Area", HIGHEST_SPEED)),
+    ] {
+        solver.set(&path, [0, 0], 5.);
+        dry.set(&path, [0, 0], 100.);
+    }
+    let c = repeated(&a, &solver, &dry, &a);
+    for q in [Velocity, HighestVelocity] {
+        let r = row(&c, q, &faces("Area"));
+        assert_eq!(r.word, Some(Differs));
+        assert_eq!(r.repeats.as_ref().unwrap().distance, 0.);
+    }
+    let c = repeated(&a, &solver, &dry, &solver);
+    for q in [Velocity, HighestVelocity] {
+        assert_eq!(word(&c, q, &faces("Area")), Some(SameAsRepeats));
+    }
+}
+
+#[test]
+fn each_flooded_cell_needs_both_states_among_the_runs() {
+    let dry = pure([-1.; 3]);
+    let one = pure([1., -1., -1.]);
+    let two = pure([1., 1., -1.]);
+    for (solver, expected) in [(&one, SameAsRepeats), (&two, Differs)] {
+        let c = repeated(&dry, solver, &dry, &one);
+        assert_eq!(
+            word(&c, Quantity::FloodedCells, &cells("Area")),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn a_bad_repeat_is_named_and_cannot_change_the_comparison() {
+    let a = pure([1.; 3]);
+    let b = pure([2.; 3]);
+    let mut other = b.clone();
+    other.set(&mesh("Area", "FacePoints Coordinate"), [1, 1], 5.);
+    let c = repeated(&a, &b, &other, &File::default());
+    assert_eq!(c.rows, both(&a, &b).rows);
+    assert_eq!(c.excluded.len(), 2);
+    assert!(c.excluded.iter().all(|e| e.reason.contains(".hdf")));
+    assert!(c.excluded.iter().any(|e| e.reason.contains("mesh")));
+}
+
+#[test]
+fn a_restored_date_does_not_hide_a_changed_byte_outside_the_tables() {
+    use std::io::{Seek, SeekFrom, Write};
+    let pair = written(&mixed(), &mixed());
+    let more = written(&mixed(), &mixed());
+    let paths = [&pair.0[0], &pair.0[1], &more.0[0]];
+    for (i, path) in paths.into_iter().enumerate() {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(&[i as u8, b'a'])
+            .unwrap();
+    }
+    let c = compare_with_repeats(
+        paths[0],
+        paths[1],
+        &[paths[2]],
+        None,
+        &AtomicBool::new(false),
+        &|_| {},
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(c.files.len(), 3);
+    for (record, path) in c.files.iter().zip(paths) {
+        let mut f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let date = f.metadata().unwrap().modified().unwrap();
+        for byte in *b"ba" {
+            f.seek(SeekFrom::End(-1)).unwrap();
+            f.write_all(&[byte]).unwrap();
+            f.set_modified(date).unwrap();
+            assert!(record.matches(path, Check::SizeAndDate).unwrap());
+            assert_eq!(record.matches(path, Check::Contents).unwrap(), byte == b'a');
+            assert_eq!(c.rows.len(), 28);
+        }
+    }
+}
+
+#[test]
+fn stop_while_comparing_repeats() {
+    let pair = written(&mixed(), &mixed());
+    let go = AtomicBool::new(false);
+    let c = compare_with_repeats(
+        &pair.0[0],
+        &pair.0[1],
+        &[&pair.0[0]],
+        None,
+        &go,
+        &|progress| {
+            if progress > 0. {
+                go.store(true, Ordering::Relaxed)
+            }
+        },
+    );
+    assert_eq!(c, Ok(None));
+}
+
+#[test]
+fn issue80_a_highest_value_can_follow_the_last_output_before_the_planned_end() {
+    let short = river(&TIMES[..2], "02Jan2024 01:00:00", &[[1.; 2]; 2]);
+    let c = both(&short, &short);
+    assert!(c.windows[0].unwrap().ended_early);
+    assert_eq!(word(&c, HighestFlow, &Kind::CrossSections), Some(Identical));
+}
+
+#[test]
+fn issue80_ten_milliseconds_in_a_double_are_kept() {
+    let mut a = river(
+        &[TIMES[0], "05JAN2024 22:00:00:000"],
+        "05Jan2024 22:00:00",
+        &[[1.; 2]; 2],
+    );
+    let mut b = a.clone();
+    for (file, ms) in [(&mut a, 0.), (&mut b, 10.)] {
+        let path = high("Cross Sections/Maximum Flow");
+        file.put(
+            &path,
+            &[2, 2],
+            Values::F64(vec![100., 200., (259200000. + ms) / 86400000., 0.]),
+        );
+    }
+    let c = both(&a, &b);
+    let diff = differences(row(&c, HighestFlowTime, &Kind::CrossSections));
+    assert!((diff.largest.as_ref().unwrap().difference - 0.01).abs() < 1e-9);
+}
+
+#[test]
+fn issue80_a_flooded_cell_is_named_even_when_the_peak_time_cannot_be_read() {
+    let mut b = pure([1.; 3]);
+    let path = high(&area("Area", HIGHEST_LEVEL));
+    b.set(&path, [0, 1], f64::NAN);
+    b.lose(&path, &[1, 5], 1);
+    let c = both(&pure([1.; 3]), &b);
+    let r = row(&c, Quantity::FloodedCells, &cells("Area"));
+    assert_eq!(r.word, Some(Differs));
+    assert!(reason(r).contains("first one 1"));
+}
+
+#[test]
+fn issue80_the_dry_files_ground_decides_the_rounding() {
+    let make = |dry: bool, single: bool| {
+        let mut f = pure([1.; 3]);
+        let ground = if single {
+            Values::F32(vec![100.; 5])
+        } else {
+            Values::F64(vec![100.; 5])
+        };
+        f.put(&mesh("Area", "Cells Minimum Elevation"), &[5], ground);
+        let level = if dry { 99. } else { 100.010001 };
+        f.put(
+            &time(&area("Area", LEVEL)),
+            &[4, 5],
+            Values::F64(vec![level; 20]),
+        );
+        f
+    };
+    for (single, expected) in [(true, WithinTolerance), (false, Differs)] {
+        let (a, b) = (make(true, single), make(false, !single));
+        for c in [both(&a, &b), both(&b, &a)] {
+            assert_eq!(word(&c, WaterSurface, &cells("Area")), Some(expected));
+        }
+    }
+}
+
+#[test]
+fn issue80_a_changed_byte_during_comparison_with_the_old_date_is_detected() {
+    use std::io::{Seek, SeekFrom, Write};
+    let files = written(&mixed(), &mixed());
+    let [a, b] = &files.0;
+    let date = b.metadata().unwrap().modified().unwrap();
+    let changed = AtomicBool::new(false);
+    let c = compare(a, b, None, &AtomicBool::new(false), &|progress| {
+        if progress > 0. && progress < 1. && !changed.swap(true, Ordering::Relaxed) {
+            let mut f = std::fs::OpenOptions::new().write(true).open(b).unwrap();
+            f.seek(SeekFrom::Start(90)).unwrap();
+            f.write_all(&[1]).unwrap();
+            f.set_modified(date).unwrap();
+        }
+    });
+    assert!(matches!(c,Err(e) if e.reason.contains("changed")));
+}
+
+#[test]
+fn issue80_split_columns_of_the_cell_list_match_by_row() {
+    let mut a = pure([1.; 3]);
+    let path = mesh("Area", "Cells Face and Orientation Info");
+    let mut list = vec![0, 4, 4, 4, 8, 4];
+    for i in 0..299997 {
+        list.extend([12 + i, 1]);
+    }
+    a.put(&path, &[300000, 2], Values::I32(list));
+    a.cut(&path, &[300000, 1], &[]);
+    for (name, value) in [
+        ("Cells Minimum Elevation", 10.),
+        ("Cells Surface Area", 100.),
+    ] {
+        a.put(&mesh("Area", name), &[3], Values::F32(vec![value; 3]));
+    }
+    let levels = time(&area("Area", LEVEL));
+    a.put(&levels, &[4, 3], Values::F32(vec![11.; 12]));
+    let c = both(&a, &a);
+    let r = row(&c, WaterSurface, &cells("Area"));
+    assert_eq!(r.word, Some(Identical), "{:?}", r.reason);
+}
+
+#[test]
+fn repeats_match_the_section_and_output_time_even_when_columns_move() {
+    let [first, mut half] = thinned();
+    let path = time("Cross Sections/Flow");
+    half.put(
+        "Geometry/Cross Sections/Attributes",
+        &[2],
+        Values::Columns(vec![
+            ("River", texts(&["White"; 2])),
+            ("Reach", texts(&["Upper"; 2])),
+            ("RS", texts(&["900", "1000"])),
+        ]),
+    );
+    half.put(&path, &[2, 2], Values::F64(vec![5., 1000., 5., 6000.]));
+    for (time, expected) in [(2, SameAsRepeats), (1, Differs)] {
+        let mut solver = first.clone();
+        solver.set(&path, [time, 0], 5000.);
+        let c = repeated(&first, &solver, &first, &half);
+        let flow = row(&c, Flow, &Kind::CrossSections);
+        assert_eq!(flow.word, Some(expected));
+        let spread = flow.repeats.as_ref().unwrap();
+        assert_eq!(spread.place, Some(named(&["White", "Upper", "1000"])));
+        assert_eq!(spread.distance, 3000.);
+        assert_eq!(spread.times[0].unwrap().to_string(), "2024-01-02 00:00:00");
+    }
+}
+
+#[test]
+fn a_late_failure_removes_earlier_numbers_of_only_that_repeat() {
+    let a = pure([1.; 3]);
+    let b = pure([3.; 3]);
+    let mut broken = b.clone();
+    broken.lose(&time(&area("Area", SPEED)), &[1, 4], 3);
+    let c = repeated(&a, &b, &broken, &a);
+    assert_eq!(c.excluded.len(), 1);
+    assert_eq!(c.files.len(), 3);
+    assert!(c.excluded[0].reason.contains("Face Velocity"));
+    let r = row(&c, HighestWaterSurface, &cells("Area"));
+    assert_eq!(r.word, Some(Differs));
+    assert_eq!(r.repeats.as_ref().unwrap().distance, 0.);
+}
+
+#[test]
+fn a_number_missing_in_both_results_does_not_put_another_outside_the_repeats() {
+    let change = |value| {
+        let mut f = mixed();
+        for path in [
+            time(&area("North", LEVEL)),
+            time(&area("North", SPEED)),
+            time("Storage Areas/Water Surface"),
+            high("Cross Sections/Maximum Flow"),
+        ] {
+            f.set(&path, [0, 0], value);
+            f.set(&path, [0, 1], f64::NAN);
+        }
+        f
+    };
+    let c = repeated(&change(12.), &change(14.), &change(13.), &change(15.));
+    for (quantity, kind) in [
+        (WaterSurface, cells("North")),
+        (Velocity, faces("North")),
+        (WaterSurface, Kind::StorageAreas),
+        (HighestFlow, Kind::CrossSections),
+    ] {
+        let r = row(&c, quantity, &kind);
+        assert_eq!(differences(r).missing_in_both, 1);
+        assert_eq!(r.word, Some(SameAsRepeats), "{kind} {quantity}");
+    }
+}
+
+#[test]
+fn outside_peak_invalidates_every_row_using_that_water_surface() {
+    let a = mixed();
+    let mut b = a.clone();
+    b.set(&high(&area("North", HIGHEST_LEVEL)), [1, 1], 30.);
+    for c in [both(&a, &b), repeated(&a, &b, &a, &a)] {
+        for (q, k) in [
+            (HighestWaterSurface, cells("North")),
+            (Quantity::FloodedCells, cells("North")),
+            (HighestVelocity, faces("North")),
+        ] {
+            let r = row(&c, q, &k);
+            assert_eq!(r.word, Some(NotCompared), "{q}");
+            assert!(reason(r).contains("outside"));
+            assert_eq!(r.repeats, None);
+        }
+        assert_eq!(word(&c, Velocity, &faces("North")), Some(Identical));
+    }
+}
+
+#[test]
+fn outside_velocity_peak_at_a_face_is_refused() {
+    let mut b = mixed();
+    b.set(&high(&area("North", HIGHEST_SPEED)), [1, 2], 30.);
+    let c = both(&mixed(), &b);
+    let r = row(&c, HighestVelocity, &faces("North"));
+    assert_eq!(r.word, Some(NotCompared));
+    assert!(reason(r).contains("outside"));
+    assert_eq!(
+        word(&c, HighestWaterSurface, &cells("North")),
+        Some(Identical)
+    );
+}
+
+#[test]
+fn outside_velocity_peak_at_a_section_is_refused() {
+    let mut b = mixed();
+    b.set(
+        &high("Cross Sections/Maximum Channel Velocity"),
+        [3, 0],
+        30.,
+    );
+    let c = both(&mixed(), &b);
+    let r = row(&c, HighestVelocity, &Kind::CrossSections);
+    assert_eq!(r.word, Some(NotCompared));
+    assert!(reason(r).contains("outside"));
+}
+
+fn shoreline(first: f64, second: f64) -> File {
+    let mut f = pure([1.; 3]);
+    let path = high(&area("Area", HIGHEST_LEVEL));
+    f.set(&path, [0, 0], first);
+    f.set(&path, [0, 1], second);
+    f
+}
+
+#[test]
+fn a_shoreline_cell_within_tolerance_needs_no_repeat_to_cross_the_threshold() {
+    let a = shoreline(9.5, 10.095);
+    let other = shoreline(11., 10.095);
+    for (level, expected) in [(10.102, SameAsRepeats), (10.112, Differs)] {
+        let c = repeated(&a, &shoreline(10.5, level), &other, &a);
+        assert_eq!(
+            word(&c, Quantity::FloodedCells, &cells("Area")),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn the_flooded_spread_names_a_cell_whose_wetness_changed() {
+    let a = shoreline(100., 10.);
+    let b = shoreline(100., 10.3);
+    let c = repeated(&a, &b, &shoreline(110., 10.5), &a);
+    let r = row(&c, Quantity::FloodedCells, &cells("Area"));
+    assert_eq!(r.word, Some(SameAsRepeats));
+    let span = r.repeats.as_ref().unwrap();
+    assert_eq!(
+        (span.distance, span.place.as_ref()),
+        (0.5, Some(&Place::Number(1)))
+    );
+    assert!(span.times.iter().all(Option::is_some));
+    let c = repeated(&a, &b, &shoreline(110., 10.), &a);
+    assert_eq!(
+        row(&c, Quantity::FloodedCells, &cells("Area")).repeats,
+        None
+    );
+}
+
+#[test]
+fn an_excluded_mesh_names_the_repeat_instead_of_the_solver() {
+    let a = mixed();
+    let mut cells = a.clone();
+    cells.set(
+        &mesh("North", "Cells Face and Orientation Info"),
+        [3, 1],
+        3.,
+    );
+    cells.set(
+        &mesh("North", "Cells Face and Orientation Info"),
+        [4, 0],
+        15.,
+    );
+    let mut faces = a.clone();
+    faces.put(
+        &mesh("North", "Faces Cell Indexes"),
+        &[5, 2],
+        Values::I32(vec![0; 10]),
+    );
+    let c = repeated(&a, &a, &cells, &faces);
+    assert_eq!(c.excluded.len(), 2);
+    for what in ["4 in the repeat.", "5 in the repeat."] {
+        assert!(
+            c.excluded.iter().any(|e| e.reason.ends_with(what)),
+            "{:?}",
+            c.excluded
+        );
+    }
+}
+
+#[test]
+fn unknown_units_of_a_repeat_have_a_sentence_and_separate_detail() {
+    let a = mixed();
+    let mut other = a.clone();
+    other
+        .attributes
+        .retain(|(_, name), _| name != "Units System");
+    let c = repeated(&a, &a, &other, &a);
+    assert_eq!(c.excluded.len(), 1);
+    let e = &c.excluded[0];
+    assert!(
+        e.reason
+            .ends_with("Whether the repeat is in feet or in metres isn't known."),
+        "{e:?}"
+    );
+    assert!(e.detail.is_some());
+}
+
+#[test]
+fn missing_mesh_fields_leave_repeats_for_independent_rows() {
+    for (field, q, k) in [
+        ("Cells Surface Area", Quantity::FloodedCells, cells("North")),
+        ("Faces Minimum Elevation", HighestVelocity, faces("North")),
+        ("Cells Minimum Elevation", WaterSurface, cells("North")),
+    ] {
+        let mut a = mixed();
+        a.remove(&mesh("North", field));
+        let mut other = a.clone();
+        other.set(&time("Cross Sections/Flow"), [0, 0], 1500.);
+        let c = repeated(&a, &a, &other, &a);
+        assert!(c.excluded.is_empty(), "{:?}", c.excluded);
+        assert_eq!(word(&c, q, &k), Some(NotCompared));
+        assert_eq!(
+            row(&c, Flow, &Kind::CrossSections)
+                .repeats
+                .as_ref()
+                .unwrap()
+                .distance,
+            500.
+        );
+        if q != WaterSurface {
+            assert!(row(&c, WaterSurface, &cells("North")).repeats.is_some());
+        }
+    }
+}
+
+#[test]
+fn a_boundary_flow_missing_in_the_solver_still_has_a_repeat_spread() {
+    let a = mixed();
+    let mut b = a.clone();
+    let mut other = a.clone();
+    let path = time(&area("North", "Boundary Conditions/Inflow"));
+    b.remove(&path);
+    other.set(&path, [2, 1], 1800.);
+    let c = repeated(&a, &b, &other, &a);
+    for (q, distance) in [(Flow, 1000.), (HighestFlow, 600.), (HighestFlowTime, 3600.)] {
+        let r = row(&c, q, &Kind::BoundaryLines);
+        assert_eq!(r.word, Some(Differs));
+        let s = r.repeats.as_ref().unwrap();
+        assert_eq!(s.distance, distance);
+        assert_eq!(s.place, Some(named(&["North", "Inflow"])));
+    }
+}
+
+fn left_out(other: File, why: &str) {
+    let a = mixed();
+    let c = repeated(&a, &a, &other, &a);
+    assert_eq!(c.excluded.len(), 1, "{:?}", c.excluded);
+    assert!(c.excluded[0].reason.contains(why), "{:?}", c.excluded);
+    assert_eq!(c.files.len(), 3);
+}
+
+#[test]
+fn a_repeat_in_metres_is_left_out_of_a_comparison_in_feet() {
+    let mut f = mixed();
+    f.say("", "Units System", &[], Values::Text(texts(&["SI Units"])));
+    left_out(f, "units");
+}
+
+#[test]
+fn a_repeat_covering_another_window_is_left_out() {
+    let mut f = mixed();
+    f.say(
+        PLAN,
+        "Simulation End Time",
+        &[],
+        Values::Text(texts(&["02Jan2024 01:30:00"])),
+    );
+    left_out(f, "different times");
+}
+
+#[test]
+fn a_repeat_with_a_peak_outside_the_run_is_left_out() {
+    let mut f = mixed();
+    f.set(&high(&area("North", HIGHEST_LEVEL)), [1, 1], 30.);
+    left_out(f, "outside");
+}
+
+#[test]
+fn a_repeat_with_another_volume_unit_is_left_out() {
+    let mut f = mixed();
+    f.say(
+        VOLUME,
+        "Vol Accounting in",
+        &[],
+        Values::Text(texts(&["Cubic Feet"])),
+    );
+    left_out(f, "different units");
+}
+
+#[test]
+fn a_repeat_changed_during_comparison_is_named_and_left_out() {
+    use std::io::{Seek, SeekFrom, Write};
+    let a = pure([1.; 3]);
+    let b = pure([2.; 3]);
+    let pair = written(&a, &b);
+    let extra = written(&pure([3.; 3]), &a);
+    let path = &extra.0[0];
+    let date = path.metadata().unwrap().modified().unwrap();
+    let changed = AtomicBool::new(false);
+    let c = compare_with_repeats(
+        &pair.0[0],
+        &pair.0[1],
+        &[path],
+        None,
+        &AtomicBool::new(false),
+        &|done| {
+            if done > 0. && done < 1. && !changed.swap(true, Ordering::Relaxed) {
+                let mut f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+                f.seek(SeekFrom::Start(90)).unwrap();
+                f.write_all(&[1]).unwrap();
+                f.set_modified(date).unwrap();
+            }
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(c.excluded.len(), 1);
+    assert!(c.excluded[0].reason.contains("changed"));
+    assert!(c.excluded[0].reason.contains(&path.display().to_string()));
+    assert_eq!(c.rows, both(&a, &b).rows);
+}
+
+#[test]
+fn a_repeat_below_ground_counts_at_ground() {
+    let a = pure([1.; 3]);
+    let c = repeated(&a, &a, &pure([-512.; 3]), &a);
+    for q in [WaterSurface, HighestWaterSurface, Quantity::FloodedCells] {
+        assert_eq!(
+            row(&c, q, &cells("Area"))
+                .repeats
+                .as_ref()
+                .unwrap()
+                .distance,
+            1.75
+        );
+    }
+}
+
+#[test]
+fn an_excluded_repeat_keeps_the_model_name() {
+    let name = "the second pond";
+    let mut a = mixed();
+    add_area(&mut a, name, 1., [1.; 3], [1.; 3]);
+    let mut other = a.clone();
+    other.set(&mesh(name, "FacePoints Coordinate"), [2, 1], 4.);
+    let c = repeated(&a, &a, &other, &a);
+    assert!(
+        c.excluded[0].reason.contains("2D area the second pond"),
+        "{:?}",
+        c.excluded
+    );
+}
+
+#[test]
+fn the_same_contents_are_never_another_run() {
+    let a = pure([1.; 3]);
+    let b = pure([3.; 3]);
+    let r = pure([2.; 3]);
+    let pair = written(&a, &b);
+    let copies = written(&a, &b);
+    let extra = written(&r, &r);
+    let [first, second] = &pair.0;
+    let more = [
+        first.as_path(),
+        second,
+        &copies.0[0],
+        &copies.0[1],
+        &extra.0[0],
+        &extra.0[1],
+    ];
+    let c = compare_with_repeats(first, second, &more, None, &AtomicBool::new(false), &|_| {})
+        .unwrap()
+        .unwrap();
+    assert_eq!(c.excluded.len(), 5);
+    assert!(
+        c.excluded
+            .iter()
+            .all(|e| e.reason.contains("same contents"))
+    );
+    assert_eq!(c.files.len(), 3);
+    assert_eq!(c.files[2].path, extra.0[0]);
+    let level = row(&c, WaterSurface, &cells("Area"));
+    assert_eq!(level.word, Some(Differs));
+    assert_eq!(level.repeats.as_ref().unwrap().distance, 1.);
+}
+
+#[test]
+fn one_cell_without_ground_leaves_the_other_area_its_repeats() {
+    let make = |level| {
+        let mut f = mixed();
+        f.set(&mesh("North", "Cells Minimum Elevation"), [1, 0], f64::NAN);
+        f.set(&time(&area("South", LEVEL)), [2, 1], level);
+        f
+    };
+    let c = repeated(&make(25.), &make(28.), &make(30.), &make(26.));
+    assert!(c.excluded.is_empty());
+    assert_eq!(word(&c, WaterSurface, &cells("North")), Some(NotCompared));
+    assert_eq!(word(&c, WaterSurface, &cells("South")), Some(SameAsRepeats));
+}
