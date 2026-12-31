@@ -210,6 +210,9 @@ jobs:
     if: ${{ !cancelled() && needs.program.result == 'success' && needs.rules.outputs.package == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # to sign in to Azure without a password
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -220,6 +223,39 @@ jobs:
           path: input
       - name: Pack the program with the engines
         run: python scripts/package.py build input/ras-commander-desktop.exe dist
+      # Azure lets only `main` of this repository sign. A zip from a pull request stays unsigned.
+      - name: Sign in to Azure
+        if: github.ref == 'refs/heads/main'
+        uses: Azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Sign the programs
+        if: github.ref == 'refs/heads/main'
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: clbengineering
+          certificate-profile-name: clb-public-trust
+          files-folder: ${{ github.workspace }}\dist\RAS Commander Desktop
+          files-folder-filter: exe
+          file-digest: SHA256
+          # The certificate lasts three days. The time stamp keeps the signature valid after that.
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          # Only the sign-in above.
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+      - name: Make the checksums and the zip again
+        if: github.ref == 'refs/heads/main'
+        run: python scripts/package.py signed dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: dist/RAS Commander Desktop.zip
@@ -285,6 +321,19 @@ jobs:
             $engine.Current.Name
           } finally {
             if (!$program.HasExited) { Stop-Process -InputObject $program }
+          }
+      - name: Windows knows who signed the programs
+        if: github.ref == 'refs/heads/main'
+        run: |
+          $programs = Get-ChildItem 'Rivière test/RAS Commander Desktop' -Filter *.exe
+          if (!$programs) { throw 'No programs.' }
+          foreach ($program in $programs) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $program.FullName
+            $who = $signature.SignerCertificate.Subject
+            if ($signature.Status -ne 'Valid') { throw "$($program.Name): $($signature.Status), $($signature.StatusMessage)" }
+            if ($who -notlike 'CN=CLB Engineering Corporation,*') { throw "$($program.Name) is signed by $who" }
+            if (!$signature.TimeStamperCertificate) { throw "$($program.Name) has no time stamp." }
+            "$($program.Name): $who"
           }
 
   built:

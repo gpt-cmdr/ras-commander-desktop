@@ -99,6 +99,32 @@ class Package(unittest.TestCase):
         (folder / package.PROGRAM).write_bytes(b"Program")
         self.assertRaisesRegex(ValueError, "SHA-256", package.verify, folder)
 
+    def test_signed(self):
+        self.build()
+        folder, archive = self.out / package.NAME, self.out / (package.NAME + ".zip")
+        unsigned = archive.read_bytes()
+        first, *others = sorted(folder.glob("*.exe"))
+        self.assertEqual(len(others), 3)
+        for program in others:
+            program.write_bytes(program.read_bytes() + b" signature")
+        why = "every program and nothing else"
+        self.assertRaisesRegex(ValueError, why, package.signed, self.out)
+        first.write_bytes(first.read_bytes() + b" signature")
+        library = folder / "mkl_core.3.dll"
+        library.write_bytes(b"changed")
+        self.assertRaisesRegex(ValueError, why, package.signed, self.out)
+        self.assertEqual(archive.read_bytes(), unsigned)
+        library.write_bytes(b"mkl_core.3.dll")
+        package.signed(self.out)
+        self.assertEqual({p.name for p in self.out.iterdir()}, {folder.name, archive.name})
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(self.root)
+        unpacked = self.root / package.NAME
+        package.verify(unpacked)
+        self.assertEqual(package.files(unpacked), package.files(folder))
+        for program in unpacked.glob("*.exe"):
+            self.assertTrue(program.read_bytes().endswith(b" signature"))
+
     def image(self, delay=False, length=40, dll=b"MSVCP140.dll\0"):
         pe = bytearray(1024)
         pe[:2] = b"MZ"
@@ -224,6 +250,8 @@ class Package(unittest.TestCase):
     def test_instructions(self):
         start = (package.HERE / "START HERE.txt").read_text(encoding="utf-8")
         self.assertIn("fast-precompute", start)
+        self.assertIn("CLB Engineering Corporation", start)
+        self.assertNotIn("isn't signed", start)
         for text in (start, (package.HERE.parent / "README.md").read_text(encoding="utf-8")):
             self.assertIn("VCRUNTIME140.dll", text)
             self.assertIn("https://aka.ms/vc14/vc_redist.x64.exe", text)
@@ -239,3 +267,20 @@ class Package(unittest.TestCase):
         for check in ("$report.version", ".'fast-unsteady'.version", "Start-Sleep 5",
                       "Engine: ", "FindFirst", "MainWindowHandle"):
             self.assertIn(check, smoke)
+
+    def test_only_main_signs(self):
+        workflow = (package.HERE.parent / ".github/workflows/checks.yml").read_text(encoding="utf-8")
+        main = "if: github.ref == 'refs/heads/main'\n"
+        steps = workflow.split("  package:\n")[1].split("  unpack:\n")[0].split("      - ")
+        order = ["package.py build", "uses: Azure/login@", "uses: Azure/artifact-signing-action@",
+                 "package.py signed dist", "uses: actions/upload-artifact@"]
+        found = [next(i for i, step in enumerate(steps) if text in step) for text in order]
+        self.assertEqual(found, sorted(found))
+        for i in found[1:4]:
+            self.assertIn(main, steps[i])
+        self.assertEqual(workflow.count("id-token: write"), 1)
+        self.assertIn("id-token: write", steps[0])
+        check = next(step for step in workflow.split("  unpack:\n")[1].split("  built:\n")[0].split("      - ")
+                     if "Get-AuthenticodeSignature" in step)
+        for text in (main, "'Valid'", "CN=CLB Engineering Corporation,", "TimeStamperCertificate"):
+            self.assertIn(text, check)

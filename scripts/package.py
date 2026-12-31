@@ -1,4 +1,4 @@
-"""python scripts/package.py build PROGRAM OUTPUT | check FOLDER"""
+"""python scripts/package.py build PROGRAM OUTPUT | signed OUTPUT | check FOLDER"""
 
 import hashlib
 import json
@@ -86,6 +86,31 @@ def verify(folder):
         raise ValueError("The files do not match SHA-256 checksums in SHA256SUMS.")
 
 
+def seal(folder, archive):
+    (folder / "SHA256SUMS").write_bytes(sums(folder).encode())
+    with zipfile.ZipFile(archive, "w") as z:
+        for name in files(folder):
+            info = zipfile.ZipInfo(f"{NAME}/{name}")
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            with (folder / name).open("rb") as src, z.open(info, "w") as dest:
+                shutil.copyfileobj(src, dest)
+
+
+def signed(out):
+    """A signature changes a program, so its checksum and the zip are made again."""
+    folder, archive = out / NAME, out / (NAME + ".zip")
+    before = (folder / "SHA256SUMS").read_text(encoding="utf-8")
+    changed = {line[66:] for line in {*before.splitlines()} ^ {*sums(folder).splitlines()}}
+    if changed != {f for f in files(folder) if f.endswith(".exe")}:
+        raise ValueError("Signing has to change every program and nothing else.")
+    with tempfile.TemporaryDirectory(dir=out) as temp:
+        new = Path(temp) / archive.name
+        seal(folder, new)
+        new.replace(archive)
+
+
 def build(program, out, pins, commit):
     out.mkdir(parents=True, exist_ok=True)
     filename = NAME + ".zip"
@@ -102,16 +127,8 @@ def build(program, out, pins, commit):
             unpack(part, pins[part], folder)
         versions = {"program": {"version": notices(legal), "commit": commit}, **pins}
         (folder / "versions.json").write_bytes((json.dumps(versions, indent=2, sort_keys=True) + "\n").encode())
-        (folder / "SHA256SUMS").write_bytes(sums(folder).encode())
         archive = Path(temp) / filename
-        with zipfile.ZipFile(archive, "w") as z:
-            for name in files(folder):
-                info = zipfile.ZipInfo(f"{NAME}/{name}")
-                info.create_system = 3
-                info.external_attr = 0o100644 << 16
-                info.compress_type = zipfile.ZIP_DEFLATED
-                with (folder / name).open("rb") as src, z.open(info, "w") as dest:
-                    shutil.copyfileobj(src, dest)
+        seal(folder, archive)
         folder.rename(out / NAME)
         try:
             archive.rename(out / filename)
@@ -126,6 +143,8 @@ if __name__ == "__main__":
             case ["build", program, out]:
                 commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
                 build(Path(program), Path(out), json.loads((HERE / "engines.json").read_bytes()), commit)
+            case ["signed", out]:
+                signed(Path(out))
             case ["check", folder]:
                 verify(Path(folder))
                 check_dlls(Path(folder))
