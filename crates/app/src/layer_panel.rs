@@ -315,9 +315,10 @@ impl App {
                 })
             });
             if row.inner.inner.changed() {
-                result = self.map.set_streets(streets);
-                self.settings.street_tiles = streets && self.map.streets;
-                self.save_settings(&ctx);
+                self.consents(consent::STREET_MAP, streets, |app| {
+                    result = app.map.set_streets(streets);
+                    result.is_ok()
+                });
             }
         }
         if let Err(e) = result {

@@ -224,7 +224,16 @@ pub(super) fn picture(h: &mut Harness<'static, App>, name: &str) {
     let alone = look::tests::without_a_sign(dark, &h.output().shapes);
     assert!(alone.is_empty(), "{name}: no sign before {alone:?}");
     if let Some(dir) = std::env::var_os("RAS_GUI_TEST_PICTURES") {
-        let image = h.render().unwrap();
+        let mut image = h.render().unwrap();
+        // The address of a server that really ran is nobody's business.
+        for address in h.query_all_by_label_contains("http://127.0.0.1") {
+            let at = address.rect();
+            for (x, y, dot) in image.enumerate_pixels_mut() {
+                if at.contains(egui::pos2(x as f32, y as f32) / h.ctx.pixels_per_point()) {
+                    dot.0 = [150, 150, 150, 255];
+                }
+            }
+        }
         image
             .save(PathBuf::from(dir).join(format!("{name}.png")))
             .unwrap();

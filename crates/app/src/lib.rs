@@ -6,6 +6,7 @@ mod agent;
 mod before;
 mod checks;
 mod choices;
+mod consent;
 mod copy;
 mod early;
 mod frame;
@@ -36,7 +37,6 @@ use eframe::egui_wgpu::RenderState;
 use frame::{Mode, Tab};
 use look::{Tone, button, primary};
 use map::{Map, Prepared};
-use ras_gui_core::commands::MAX_THREADS;
 use ras_gui_core::engine::{
     self, Assessment, Choice, Description, Engine, OptIn, Record, Request, Solver, Status, Version,
 };
@@ -357,8 +357,8 @@ pub struct App {
     before: Option<before::Before>,
     /// The HEC-RAS version to run plans as. `None` is each plan's own, or the nearest to it.
     version: Option<Version>,
-    /// Those two as the program set them. Where they differ, a person has chosen since.
-    fitted: (Solver, Option<Version>),
+    /// Those two as the program set them. Where they differ, or it is empty, a person has chosen since.
+    fitted: (Option<Solver>, Option<Option<Version>>),
     /// Whether runs keep time steps that do not converge, as HEC-RAS does.
     follow_ras: bool,
     threads: usize,
@@ -415,12 +415,7 @@ pub struct App {
     unfinished_copy: Option<String>,
     /// The window closes as soon as nothing is left in `stopping`.
     closing: bool,
-    /// Its size and whether it fills the screen, in the last frame, and whether that changed since it
-    /// was saved.
-    window: Option<(Option<[f32; 2]>, bool)>,
-    resized: bool,
-    /// The size it was given where it was larger than its screen. Nobody chose that one.
-    fitted_window: Option<[f32; 2]>,
+    seen: choices::Seen,
 }
 
 /// Something that was told to stop. It is kept until it has ended, so that no frame waits for that and
@@ -471,18 +466,19 @@ impl App {
         let (mut map, mut make) = (Map::default(), make::Make::default());
         let chosen = &settings.choices;
         let (solver, version) = (chosen.solver().unwrap_or_default(), chosen.solve_as());
-        map.streets = settings.street_tiles;
+        map.streets = consent::STREET_MAP.is_on(&settings);
+        let (at_once, threads) = choices::cores(chosen);
         make.release = chosen.hec_ras_version.clone();
         Self {
-            plan_panel: chosen.plan_panel,
-            layer_panel: chosen.layer_panel,
+            plan_panel: !chosen.no_plan,
+            layer_panel: !chosen.no_layers,
             solver,
             version,
-            fitted: (solver, version),
+            fitted: (Some(solver), Some(version)),
             hec_ras: chosen.hec_ras,
             follow_ras: chosen.follow_hec_ras,
-            threads: chosen.threads.clamp(1, MAX_THREADS),
-            at_once: choices::at_once(chosen),
+            threads,
+            at_once,
             engine: find_engine(&settings),
             settings,
             saving: None,
@@ -540,9 +536,7 @@ impl App {
             stopping: Vec::new(),
             unfinished_copy: None,
             closing: false,
-            window: None,
-            resized: false,
-            fitted_window: None,
+            seen: choices::Seen::default(),
         }
     }
 

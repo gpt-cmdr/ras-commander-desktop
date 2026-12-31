@@ -540,7 +540,7 @@ impl App {
             return Can::Yes;
         }
         let solver = self.solver;
-        let not_with = || format!("Not with {}", solver.flag());
+        let not_with = || format!("Not with {}", self.solver_name());
         if let Some(why) = self.unfit(solver, [p]) {
             return Can::No(not_with(), format!("{why}."));
         }
@@ -814,30 +814,29 @@ impl App {
         });
         let row = ui.horizontal_wrapped(|ui| {
             let plans = self.chosen_for(plans);
-            let choices = Solver::ALL.map(|s| (s, self.unfit(s, plans.iter().copied())));
+            let choices = Solver::ALL.map(|s| (s, self.cannot(s, plans.iter().copied())));
             let native = match self.tools(ctx) {
                 None => Some("Looking for HEC-RAS".into()),
                 Some(tools) => tools.problem(Task::Compute),
             };
             let shown = if self.hec_ras {
-                HEC_RAS
+                HEC_RAS.to_owned()
             } else {
-                self.solver.flag()
+                self.solver_name().to_owned()
             };
             egui::ComboBox::from_id_salt("solver")
                 .width(80.0)
-                .selected_text(shown)
+                .selected_text(&shown)
                 .show_ui(ui, |ui| {
                     for (s, why) in choices {
                         ui.add_enabled_ui(why.is_none(), |ui| {
-                            let on = !self.hec_ras && self.solver == s;
+                            let on = shown == s.flag();
                             let item = ui
                                 .selectable_label(on, s.flag())
                                 .on_hover_text(s.label())
                                 .on_disabled_hover_text(why.unwrap_or_default());
                             if item.clicked() {
-                                self.solver = s;
-                                self.hec_ras = false;
+                                self.choose_solver(s);
                             }
                         });
                     }
@@ -860,6 +859,9 @@ impl App {
         let Some(can_follow) = row.inner else {
             return;
         };
+        for why in self.not_used() {
+            look::says(ui, Tone::Warn, why);
+        }
         // Or a word could stand at the end of a line, and its number at the start of the next.
         ui.horizontal_wrapped(|ui| {
             let label = ui
@@ -884,7 +886,7 @@ impl App {
         let Some(known) = self.description().map(|d| d.versions.clone()) else {
             return;
         };
-        if known.is_empty() {
+        if known.is_empty() && self.gone()[1].is_none() {
             return;
         }
         // What the runs are asked for, when that is one version for all.
@@ -893,18 +895,27 @@ impl App {
         let shown = first.filter(|v| used.all(|n| n == Some(*v)));
         let shown = shown.or(self.version);
         let name = |v: Version| format!("as {}", v.release());
-        let before = self.version;
+        let [_, unknown] = self.settings.choices.unknown();
+        let unknown = unknown.map(|saved| format!("as {saved}"));
+        let shown = unknown.or(shown.map(name));
+        let shown = shown.unwrap_or_else(|| "as authored".into());
+        let mut picked = false;
         egui::ComboBox::from_id_salt("solve as")
             .width(70.0)
-            .selected_text(shown.map_or_else(|| "as authored".into(), name))
+            .selected_text(shown)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.version, None, "Nearest to each plan's version");
+                let nearest = "Nearest to each plan's version";
+                picked = ui
+                    .selectable_value(&mut self.version, None, nearest)
+                    .clicked();
                 for v in known {
                     let why = self.not_as(v, plans.iter().copied());
                     ui.add_enabled_ui(why.is_none(), |ui| {
                         let text = format!("HEC-RAS {}", v.release());
-                        ui.selectable_value(&mut self.version, Some(v), text)
-                            .on_disabled_hover_text(why.unwrap_or_default());
+                        picked |= ui
+                            .selectable_value(&mut self.version, Some(v), text)
+                            .on_disabled_hover_text(why.unwrap_or_default())
+                            .clicked();
                     });
                 }
             })
@@ -912,7 +923,8 @@ impl App {
             .on_hover_text(
                 "The HEC-RAS version the engine solves as, whatever version wrote the plan",
             );
-        if self.version != before {
+        if picked {
+            self.fitted.1 = None;
             self.check_selected(ctx);
         }
     }

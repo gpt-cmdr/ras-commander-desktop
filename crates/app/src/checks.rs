@@ -268,8 +268,46 @@ impl App {
             .collect()
     }
 
-    /// Why a solver cannot be used for these plans, known without asking the engine about them.
+    /// Why nothing is run with a solver for these plans, known without asking the engine about them.
     pub(super) fn unfit<'a>(
+        &self,
+        solver: Solver,
+        plans: impl IntoIterator<Item = &'a PlanRow>,
+    ) -> Option<String> {
+        let [no_solver, no_version] = self.gone();
+        let gone = no_solver.filter(|_| solver == self.solver).or(no_version);
+        gone.or_else(|| self.cannot(solver, plans))
+    }
+
+    /// The solver that runs plans, by its short name.
+    pub(super) fn solver_name(&self) -> &str {
+        let [unknown, _] = self.settings.choices.unknown();
+        unknown.unwrap_or(self.solver.flag())
+    }
+
+    /// Why the chosen solver and the chosen version to solve as are not there. Until another one is
+    /// chosen, nothing runs in their place.
+    pub(super) fn gone(&self) -> [Option<String>; 2] {
+        let unknown = |what, name| {
+            format!("The saved {what} {name} is not known to this program. Choose another one")
+        };
+        let [solver, version] = self.settings.choices.unknown();
+        let known = self.description().map(|d| &d.versions);
+        let missing = self
+            .version
+            .filter(|v| known.is_some_and(|k| !k.contains(v)));
+        let missing = missing.map(Version::release);
+        let missing =
+            missing.map(|v| format!("This engine does not offer the chosen HEC-RAS version {v}"));
+        let version = version.map(|name| unknown("HEC-RAS version", name));
+        [
+            solver.map(|name| unknown("solver", name)),
+            version.or(missing),
+        ]
+    }
+
+    /// Why a solver itself cannot be used for these plans.
+    pub(super) fn cannot<'a>(
         &self,
         solver: Solver,
         plans: impl IntoIterator<Item = &'a PlanRow>,
@@ -278,15 +316,6 @@ impl App {
         let info = about.solver(solver);
         if info.in_build == Some(false) {
             return Some("Not in this engine build".into());
-        }
-        let known = &about.versions;
-        if let Some(v) = self.version.filter(|v| !known.contains(v))
-            && !known.is_empty()
-        {
-            let v = v.release();
-            return Some(format!(
-                "This engine can't solve as HEC-RAS {v}. Choose another version"
-            ));
         }
         if info.two_d_only {
             let (mut all, mut without) = (0, 0);
@@ -379,7 +408,9 @@ impl App {
         let answer = unfit.or_else(|| self.answer(&key, self.solver).cloned());
         self.answer_detail(ui, &key, answer.as_ref(), ctx);
         // None is marked while HEC-RAS is what runs plans.
-        let mut solver = (!self.hec_ras).then_some(self.solver);
+        let known = !self.hec_ras && self.gone()[0].is_none();
+        let before = known.then_some(self.solver);
+        let mut solver = before;
         let compact = ui.available_width() < 780.0;
         ui.collapsing("Solvers", |ui| {
             egui::Grid::new("solvers")
@@ -396,7 +427,7 @@ impl App {
                         let name = format!("{} ({})", s.label(), s.flag());
                         let label = if compact { s.flag() } else { name.as_str() };
                         let unfit = self.unfit(s, self.plan());
-                        ui.add_enabled_ui(unfit.is_none(), |ui| {
+                        ui.add_enabled_ui(self.cannot(s, self.plan()).is_none(), |ui| {
                             ui.radio_value(&mut solver, Some(s), label)
                                 .on_hover_text(&name)
                                 .on_disabled_hover_text(unfit.as_deref().unwrap_or_default());
@@ -440,9 +471,8 @@ impl App {
                     }
                 });
         });
-        if let Some(solver) = solver {
-            self.solver = solver;
-            self.hec_ras = false;
+        if let Some(solver) = solver.filter(|_| solver != before) {
+            self.choose_solver(solver);
         }
     }
 
@@ -554,8 +584,7 @@ impl App {
                 ui.label(format!("{} can run it.", solver.flag()));
                 let use_it = format!("Use {}", solver.flag());
                 if button(ui, true, &use_it, leads).clicked() {
-                    self.solver = solver;
-                    self.hec_ras = false;
+                    self.choose_solver(solver);
                 }
             }
             (None, Some(None)) if !self.hec_ras => {

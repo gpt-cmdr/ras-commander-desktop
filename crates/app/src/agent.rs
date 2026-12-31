@@ -4,6 +4,7 @@
 //! allows it in the window, and every call is shown and logged.
 
 use super::checks::refusal_list;
+use super::consent;
 use super::frame;
 use super::look::{self, Tone};
 use super::{App, Job, Key, Writes};
@@ -193,18 +194,14 @@ impl App {
             return;
         }
         if on {
-            let wake = ctx.clone();
-            match Server::routed(move || wake.request_repaint(), self.agent.snapshots.route()) {
+            let ctx = ctx.clone();
+            match Server::routed(move || ctx.request_repaint(), self.agent.snapshots.route()) {
                 Ok(server) => self.agent.server = Some(server),
-                Err(e) => return self.report(super::Notice::General, e),
+                Err(e) => self.report(super::Notice::General, e),
             }
         } else if let Some(server) = self.agent.server.take() {
             self.stop_server(server);
             self.forget_calls();
-        }
-        if self.settings.agent_access != on {
-            self.settings.agent_access = on;
-            self.save_settings(ctx);
         }
         let what = if on {
             "access switched on"
@@ -778,7 +775,12 @@ impl App {
             .default_width(560.0)
             .show(ctx, |ui| self.agent_panel(ui, &mut on));
         self.agent.shown = shown;
-        self.set_agent_access(on, ctx);
+        if on != self.agent.server.is_some() {
+            self.consents(consent::AGENT_ACCESS, on, |app| {
+                app.set_agent_access(on, ctx);
+                app.agent.server.is_some()
+            });
+        }
     }
 
     fn agent_panel(&self, ui: &mut Ui, on: &mut bool) {

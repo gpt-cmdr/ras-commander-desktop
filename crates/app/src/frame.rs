@@ -181,22 +181,24 @@ impl App {
             return (Tone::Bad, "Engine not found".into(), hint.into());
         };
         let path = engine.exe.display().to_string();
-        let solver = self.solver.label();
+        let [unknown, _] = self.settings.choices.unknown();
+        let solver = unknown.unwrap_or(self.solver.label());
         let name = if width >= ENGINE_NAMED {
             format!("Fast Unsteady Engine, {solver} solver")
         } else {
             format!("Fast Unsteady, {solver}")
         };
+        let unfit = self.unfit(self.solver, []);
         match self.about.as_ref().and_then(Job::ready) {
             Some(Err(e)) => (
                 Tone::Bad,
                 "Engine does not start".into(),
                 format!("{e}\n{path}"),
             ),
-            Some(Ok(d)) if !d.version.is_empty() => match self.unfit(self.solver, []) {
-                Some(why) => (Tone::Bad, name, format!("{why}\n{path}")),
-                None => (Tone::Good, name, format!("Version {}\n{path}", d.version)),
-            },
+            Some(Ok(_)) if let Some(why) = &unfit => (Tone::Bad, name, format!("{why}\n{path}")),
+            Some(Ok(d)) if !d.version.is_empty() => {
+                (Tone::Good, name, format!("Version {}\n{path}", d.version))
+            }
             // It has not been asked yet, or is too old to say.
             _ => (Tone::Idle, name, path),
         }

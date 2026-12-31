@@ -185,8 +185,6 @@ them.
   layer list says **zoom in to see** until then.
 - The street map is off until you tick **Street map**. Then it stays as you leave it. Its tiles come from
   openstreetmap.org, which then sees the area on your screen.
-- A start that can't read the saved choices, or finds a window still saving them, has the street map and
-  agent access off.
 - Terrain modifications are not drawn: the terrain is shown as it was before them.
 - Event conditions and web maps are listed but not drawn. Of a plan's results, only the highest values
   are mapped.
