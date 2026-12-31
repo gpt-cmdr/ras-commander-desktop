@@ -318,7 +318,7 @@ fn pythons(places: impl Iterator<Item = PathBuf>) -> impl Iterator<Item = PathBu
     found.filter(|p| p.is_file())
 }
 
-fn quiet(program: &Path) -> Command {
+pub(crate) fn quiet(program: &Path) -> Command {
     let mut c = Command::new(program);
     c.stdin(Stdio::null());
     #[cfg(windows)]
@@ -383,21 +383,26 @@ pub fn made(runs_dir: &Path, plan: &Path) -> Vec<PathBuf> {
         let folder = p.file_name().unwrap_or_default().to_string_lossy();
         folder.to_ascii_lowercase().starts_with(&start)
     });
-    mine.flat_map(|p| {
-        [
-            p.join(format!("{name}.tmp.hdf")),
-            p.join(format!("{name}.hdf")),
-        ]
-    })
-    .filter(|p| p.is_file())
-    .collect()
+    // Their names end with the time. The latest comes first.
+    let time = |p: &Path| p.to_string_lossy().rsplit_once('-')?.1.parse::<u64>().ok();
+    let mut mine: Vec<PathBuf> = mine.collect();
+    mine.sort_by_cached_key(|p| std::cmp::Reverse((time(p), p.clone())));
+    mine.into_iter()
+        .flat_map(|p| {
+            [
+                p.join(format!("{name}.tmp.hdf")),
+                p.join(format!("{name}.hdf")),
+            ]
+        })
+        .filter(|p| p.is_file())
+        .collect()
 }
 
 /// Removed with everything in it when dropped.
-struct Temporary(PathBuf);
+pub(crate) struct Temporary(pub(crate) PathBuf);
 
 impl Temporary {
-    fn new(parent: &Path, name: &str) -> Result<Self, String> {
+    pub(crate) fn new(parent: &Path, name: &str) -> Result<Self, String> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = parent.join(format!("{name}-{}-{n}", std::process::id()));
@@ -692,7 +697,7 @@ fn follow(
 }
 
 /// Ends the script and the HEC-RAS it started, and no other HEC-RAS.
-fn stop(child: &mut Child) {
+pub(crate) fn stop(child: &mut Child) {
     #[cfg(windows)]
     {
         let mut c = quiet(Path::new("taskkill"));

@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "pull_request": 65,
+  "reviewed_commit": "38e9fdb73c8ef8b7bbf90a3cc259e5c9edcd092b",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "program",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the tests of core in the first round, 113 passed",
+        "the logs of the reviewed commit on GitHub: 142 tests of core on Windows and 209 of the window passed",
+        "repairs taken back in the first round: the tests for the shared check, for the choice of whole results and for what the map draws fail; after the cut the sorting by number: its test fails",
+        "files with a part of their own before the HDF data, written with h5py in the earliest and the latest format, whole and cut off",
+        "a made-up project of 99 plans opened six times on this change and on main: 1.29 and 1.27 seconds in the middle",
+        "after the cut: the difference to the third round, the text, the changelog and issue 73"
+      ],
+      "tried_to_break": [
+        "ordinary files cut at every length up to 64 bytes, after a piece of data and one byte before the end",
+        "plain text, a file another program has locked, and a file h5py was writing",
+        "a kept run whose results are cut off beside a whole one",
+        "files of the same date",
+        "results that are taken away and put back between two openings"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Kept runs whose results are cut off were still offered for viewing and comparing, and agents were told that they have results.",
+      "at": "crates/core/src/native/runs.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A cut-off file with a part of its own before the HDF data was taken instead of older whole results.",
+      "at": "crates/core/src/prepared.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Of files with the same date another one won than before, and which one depended on the order on the disk.",
+      "at": "crates/core/src/project.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Files were looked at more often than needed, and no test covered a reason that is said once.",
+      "at": "crates/core/src/project.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Runs were put in order as text, so that run 9 came after run 10.",
+      "at": "crates/core/src/native/runs.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "While a file is being cut off, one opening could give the plan and the list of runs different answers, and the shared look that was to repair it failed when a path is written in two ways.",
+      "at": "crates/core/src/project.rs",
+      "outcome": "withdrawn",
+      "why": "The shared look was taken out after the third round. Opening such a file gives the message, and no part of it is shown. Issue 73 has the repair."
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "One results file under two spellings of its path counts as two.",
+      "at": "crates/core/src/project.rs",
+      "outcome": "later",
+      "why": "It was so before this change and shows no wrong numbers. It belongs to the repair of the paths as a whole.",
+      "issue": 73
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "The numbers of tests in the text were out of date.",
+      "at": "the text of the pull request",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/65.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/core/src/layers.rs",
+    "crates/core/src/native.rs",
+    "crates/core/src/native/runs.rs",
+    "crates/core/src/prepared.rs",
+    "crates/core/src/project.rs",
+    "crates/core/src/results.rs"
+  ],
+  "not_checked": "Real results of HEC-RAS 5, a folder on the network, and a file that is replaced while two results are being compared."
+}

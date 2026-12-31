@@ -89,7 +89,7 @@ fn on_gpu(solver: Solver) -> bool {
     matches!(solver, Solver::GpuAmg | Solver::GpuAmgVram)
 }
 
-fn count(n: usize, what: &str) -> String {
+pub(super) fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
@@ -501,7 +501,19 @@ impl App {
             return;
         };
         ui.add_space(4.0);
-        ui.heading(&project.title);
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 110.0).max(40.0);
+            ui.allocate_ui(egui::vec2(width, 22.0), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(&project.title).heading()).truncate())
+                    .on_hover_text(&project.title);
+            });
+            if ui.small_button("Make a copy…").clicked() {
+                self.start_copy(ctx, &project);
+            }
+        });
+        let path = std::path::absolute(&project.path).unwrap_or_else(|_| project.path.clone());
+        ui.add(egui::Label::new(super::folder_name(&path)).truncate())
+            .on_hover_text(path.display().to_string());
         for note in &project.notes {
             ui.colored_label(warn(ui), note);
         }
@@ -926,6 +938,21 @@ impl App {
                     self.make_box(ui, p, ctx);
                 }
                 ui.small(format!("{reason}."));
+            }
+            if !p.results_not_read.is_empty() {
+                // The same file can be of no use as an input, which is said already.
+                let said = match &p.input {
+                    Input::Ready { passed_over, .. } => passed_over.as_deref().unwrap_or_default(),
+                    Input::Missing { reason, .. } => reason,
+                };
+                let not_said = p.results_not_read.iter().filter(|why| !said.contains(*why));
+                let mut text: String = not_said.map(|why| format!("{why}. ")).collect();
+                if p.native_results.is_some() {
+                    text += "Older results of HEC-RAS are used instead.";
+                }
+                if !text.is_empty() {
+                    ui.small(text.trim_end());
+                }
             }
             let output = self.latest(&p.number).and_then(|r| r.output.clone());
             if output.is_some() || p.native_results.is_some() {

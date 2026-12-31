@@ -14,6 +14,7 @@
 //! Nothing here writes to a HEC-RAS file. Runs go into new folders under `fast-unsteady-runs`.
 
 pub mod commands;
+pub mod copy;
 pub mod engine;
 pub mod find;
 pub mod layers;
@@ -26,6 +27,7 @@ pub mod refusals;
 pub mod results;
 pub mod sources;
 pub mod stage;
+pub mod tables;
 pub mod turns;
 
 /// Does the work of a thread and tells what came of it, or nothing after a panic. Whoever is woken then

@@ -1,0 +1,126 @@
+{
+  "schema": 1,
+  "pull_request": 60,
+  "reviewed_commit": "cf2e1e7d3c2042150e4c62927b534062fc822d3a",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra, repairs of the second round by claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "program",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the tests of core in every round, 118 at the end, and 85 of the scripts; format and clippy for core",
+        "the window tests on GitHub, 209 at the end, and in the first round three of its own there, which failed as expected; the four pictures",
+        "copy.py with the real library of RAS Commander on made-up projects in every round, eight times in the last one",
+        "four safeguards taken back in the first round and four repairs in the last; a test failed each time"
+      ],
+      "tried_to_break": [
+        "a file that disappears or changes before the copy, during it and during its second attempt",
+        "an approval for the other choice of results and one of blanks",
+        "names with spaces, umlauts and signs, read-only files, a path that is too long, a network path and a junction",
+        "Stop in the middle of a large file, an end of the program without Stop, and a Python started by another program",
+        "the smallest window, 200 % scaling, 40 blocked plans, the keyboard alone, and another project opened meanwhile"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "program",
+      "severity": "blocker",
+      "summary": "Make it anyway could make a copy with reasons nobody had seen, when the project changed meanwhile.",
+      "at": "crates/core/src/copy.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Nothing in the window told a copy and its original apart.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A copy that was hidden stayed with another project that was opened.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Stopping by force left the Python behind a launcher at work, and the end of the program did not stop a copy.",
+      "at": "crates/core/src/copy.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "The reasons and the report could not be scrolled with the keyboard.",
+      "at": "crates/app/src/copy.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Files that changed after the list was shown were copied without a word.",
+      "at": "crates/core/src/copy.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A folder given with .. in it was not named when a copy was left unfinished.",
+      "at": "crates/core/src/copy.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Other output of Python could spoil the answer.",
+      "at": "crates/core/src/copy.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Choosing a folder at the root of a drive, a corrected folder, wording, and causes that were not named.",
+      "at": "crates/app/src/copy.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "The dash and the dots in the progress lines were garbled.",
+      "at": "crates/core/src/copy.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Tests that depended on the drive or on short times, an approval of blanks, a folder name that stayed after Check again, and the folder twice in the title of the window.",
+      "at": "scripts/test_copy.py",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/60.md",
+    "crates/app/src/copy.rs",
+    "crates/app/src/copy_tests.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/offer.rs",
+    "crates/app/src/plans.rs",
+    "crates/core/examples/fake_engine.rs",
+    "crates/core/src/copy.py",
+    "crates/core/src/copy.rs",
+    "crates/core/src/lib.rs",
+    "crates/core/src/native.rs",
+    "scripts/test_copy.py"
+  ],
+  "not_checked": "HEC-RAS or RAS Mapper opening a copy made in this window, a live cloud folder, a full disk, and the real windows for choosing a folder and for Explorer."
+}
