@@ -598,6 +598,8 @@ impl Job {
         for line in said.lines() {
             self.hear(&line, &mut said.now, &|_| ());
         }
+        // The folder can't be removed while it is open.
+        drop(said);
         let _ = self.over(EndState::Gone, settled);
         self.close(1);
     }

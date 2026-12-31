@@ -1831,6 +1831,8 @@ fn path_label(ui: &mut Ui, path: &Path) {
 
 #[cfg(test)]
 mod early_tests;
+#[cfg(all(test, windows))]
+mod forced_end_tests;
 #[cfg(test)]
 mod looks_tests;
 #[cfg(test)]

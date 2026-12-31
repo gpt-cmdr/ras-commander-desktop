@@ -182,8 +182,9 @@ impl Model {
     }
 
     fn script(&self) -> attempt::Identity {
-        let noted = read(&self.note())["process"]["identity"].clone();
-        serde_json::from_value(noted).unwrap()
+        let noted = || read(&self.note())["process"]["identity"].clone();
+        wait("the script", || noted().is_object());
+        serde_json::from_value(noted()).unwrap()
     }
 
     /// Nothing of the job is left beside the project or in the settings.
@@ -208,8 +209,8 @@ impl Model {
         files.sort();
         let n = &plan[1..];
         let wanted = [
-            "M.dss".to_owned(),
             format!("M.b{n}"),
+            "M.dss".into(),
             format!("M.p{n}.02JAN2000 0000.rst"),
             format!("M.p{n}.hdf"),
             "M.x02".into(),
@@ -358,6 +359,9 @@ fn while_the_results_are_kept() {
         let model = Model::new(at);
         model.go();
         model.ended_at("compute 07 04", at);
+        if at == "extras" {
+            fs::write(model.folder("p07").join("M.p07.part"), "half").unwrap();
+        }
         let (job, runs) = model.open();
         let kept = !matches!(at, "ended" | "extras");
         let done = |r: &&NativeRun| r.status() == Status::Written;

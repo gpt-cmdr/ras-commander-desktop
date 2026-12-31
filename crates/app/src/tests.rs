@@ -60,7 +60,7 @@ pub(super) fn read_again(h: &mut Harness<'static, App>) {
     let ctx = h.ctx.clone();
     let project = &h.state().project.as_ref().unwrap().path;
     let project = Project::open(project).unwrap();
-    h.state_mut().refreshed(project, &ctx);
+    h.state_mut().refreshed(project, None, &ctx);
 }
 
 /// Whether the engine still looks at plans that were asked to be run.
@@ -910,7 +910,7 @@ fn switching_projects_discards_the_previous_map_override_and_ticks() {
         notes: vec![],
         hec_ras_runs: vec![],
     };
-    app.opened(path, Ok((project, vec![])), &egui::Context::default());
+    app.opened(path, Ok((project, vec![], None)), &egui::Context::default());
     assert!(app.crs.is_empty());
     assert!(app.ticked.is_empty());
     assert!(app.make.failed.is_empty());
@@ -942,7 +942,7 @@ fn projects_sharing_a_folder_do_not_share_plan_results() {
         record("old/model.a.p01.tmp.hdf"),
         record("old/model.a.p01.hdf"),
     ];
-    app.opened(path, Ok((project, runs)), &egui::Context::default());
+    app.opened(path, Ok((project, runs, None)), &egui::Context::default());
     assert_eq!(app.runs.len(), 2);
     assert!(
         app.runs

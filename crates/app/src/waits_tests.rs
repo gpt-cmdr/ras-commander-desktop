@@ -741,7 +741,8 @@ fn reload_takes_away_that_the_project_could_not_be_read_again() {
         } else {
             // By itself, when it can be read again.
             let new = Project::open(&file).unwrap();
-            h.state_mut().refreshed(new, &egui::Context::default());
+            h.state_mut()
+                .refreshed(new, None, &egui::Context::default());
         }
         h.step();
         wait(&mut h, "reload", |a| a.opening.is_none());

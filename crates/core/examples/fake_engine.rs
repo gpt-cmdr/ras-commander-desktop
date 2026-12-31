@@ -110,7 +110,10 @@ fn script(args: &[String]) {
         let mut hec_ras = std::process::Command::new(std::env::current_exe().unwrap());
         hec_ras.args(["hec-ras", project, task, n]);
         let hec_ras = hec_ras.stdin(std::process::Stdio::piped()).spawn();
-        assert!(hec_ras.unwrap().wait().unwrap().success());
+        let mut hec_ras = hec_ras.unwrap();
+        // Waiting would close it, and that is how it learns that this program has ended.
+        let _open = hec_ras.stdin.take();
+        assert!(hec_ras.wait().unwrap().success());
         ended(n, "null");
     }
 }

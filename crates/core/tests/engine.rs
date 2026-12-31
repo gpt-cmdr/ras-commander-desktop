@@ -393,6 +393,7 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
     let beside = req.input.parent().unwrap().to_owned();
     let folder = beside.join("model");
     std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("M.prj"), "Proj Title=T\n").unwrap();
     // Where the files are made, until all of them are there.
     let half_made = || {
         let all = std::fs::read_dir(&beside).unwrap().flatten();
