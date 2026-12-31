@@ -1,8 +1,8 @@
 //! Engine runs against `examples/fake_engine.rs`, which `cargo test` builds.
 
 use ras_gui_core::engine::{
-    Assessment, Choice, Description, Early, Engine, Event, OptIn, Record, Request, Running, Solver,
-    Status, Version, history, run,
+    Assessment, Choice, Description, Early, Engine, Event, LOG_LINES, OptIn, Record, Request,
+    Running, Solver, Status, Version, history, run,
 };
 use ras_gui_core::native::{HecRas, NativeRun, Order, Release, Said, Task, Work, made};
 use ras_gui_core::project::{Companions, Project};
@@ -123,6 +123,49 @@ fn a_crash_leaves_no_results_file() {
     );
 }
 
+/// Nobody asks for what the engine says meanwhile, as when the window is minimized.
+#[test]
+fn a_long_log_is_whole_on_disk_and_only_its_end_is_kept_in_memory() {
+    let mut running = Running::start(request("talk", "talk"), || {});
+    let start = Instant::now();
+    let r = loop {
+        if let Some(r) = running.finished() {
+            break r;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let lines = running.news().lines;
+    assert_eq!(lines.len(), LOG_LINES);
+    assert_eq!(lines.back().unwrap(), "stopped");
+    assert!(lines.iter().all(|l| l.len() < 10_000), "a line has no end");
+    assert!(running.news().lines.is_empty(), "told once");
+
+    let log = std::fs::read_to_string(r.folder.join("engine.log")).unwrap();
+    let steps: String = (0..5000).map(|i| format!("step {i}\n")).collect();
+    let dots = ".".repeat(100_000);
+    let all = format!("engine says hello\n{steps}{dots}\n\nno boundary at A\nstopped\n");
+    assert!(log == all, "{} bytes, not {}", log.len(), all.len());
+    let why = r.message.unwrap();
+    assert!(why.ends_with("no boundary at A\nstopped"), "{why}");
+    assert!(why.lines().count() <= 12, "{why}");
+}
+
+#[test]
+fn the_log_can_be_read_while_the_engine_works() {
+    let req = request("log now", "hang");
+    let runs = req.runs_dir.clone();
+    let running = Running::start(req, || {});
+    let start = Instant::now();
+    while running.news().lines.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(20), "never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let run = std::fs::read_dir(&runs).unwrap().next().unwrap().unwrap();
+    let log = std::fs::read_to_string(run.path().join("engine.log")).unwrap();
+    assert_eq!(log, "engine says hello\n");
+}
+
 #[test]
 fn an_invalid_bundle_names_the_failed_check() {
     assert_eq!(
@@ -135,7 +178,7 @@ fn an_invalid_bundle_names_the_failed_check() {
 fn cancel_stops_the_engine_and_removes_its_partial_file() {
     let mut running = Running::start(request("cancel", "hang"), || {});
     let start = Instant::now();
-    while running.new_events().is_empty() {
+    while running.news().lines.is_empty() {
         assert!(
             start.elapsed() < Duration::from_secs(20),
             "engine never started"
@@ -168,6 +211,15 @@ fn a_run_that_cannot_be_saved_or_started_is_still_reported() {
     assert!(r.output.as_ref().unwrap().is_file());
     assert!(r.unsaved.unwrap().contains("record"));
     assert!(!r.folder.join("run.json.part").exists());
+
+    // Neither the log nor the record is whole: both are said.
+    let req = request("unsaved-twice", "no record");
+    let r = run(&req, &AtomicBool::new(false), |_| panic!("on purpose"));
+    let unsaved = r.unsaved.unwrap();
+    assert!(
+        unsaved.contains("log is not whole") && unsaved.contains("record"),
+        "{unsaved}"
+    );
 
     let mut req = request("no-engine", "ok");
     req.engine = Engine::new(PathBuf::from("no such engine"));

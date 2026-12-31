@@ -402,7 +402,7 @@ impl App {
                     "solver": a.run.solver.flag(),
                     "seconds": a.run.started.elapsed().as_secs(),
                     "progress": a.progress.map(|p| p.fraction()),
-                    "log": a.log[tail..],
+                    "log": a.log.range(tail..).collect::<Vec<_>>(),
                 })
             });
             // The person can start others while an agent waits for a yes.

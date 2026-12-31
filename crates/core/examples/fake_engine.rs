@@ -254,6 +254,17 @@ fn main() {
             std::fs::write(out, "half").unwrap();
             std::process::exit(101);
         }
+        // Says a lot, some of it without a line end, and at last why it stops.
+        "talk" => {
+            let mut err = std::io::BufWriter::new(std::io::stderr());
+            for i in 0..5000 {
+                writeln!(err, "step {i}").unwrap();
+            }
+            writeln!(err, "{}", ".".repeat(100_000)).unwrap();
+            writeln!(err, "\nno boundary at A\nstopped").unwrap();
+            err.flush().unwrap();
+            std::process::exit(101);
+        }
         "invalid" => {
             println!(
                 r#"{{"verdict":"invalid","validation":[{{"item":"x-file","ok":false,"detail":"missing"}}]}}"#

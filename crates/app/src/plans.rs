@@ -5,12 +5,13 @@ use super::{App, Input, InputKind, Job, bad, good, path_label, primary, warn};
 use eframe::egui::{self, Atom, AtomExt as _, Color32, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
 use ras_gui_core::engine::{
-    Assessment, Progress, Record, Request, Running, Solver, Status, Version,
+    self, Assessment, Progress, Record, Request, Running, Solver, Status, Version,
 };
 use ras_gui_core::native::Task;
 use ras_gui_core::project::{Age, PlanRow};
 use ras_gui_core::refusals;
 use ras_gui_core::results::{self, Difference};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 /// Comparisons with HEC-RAS that are read at the same time.
@@ -32,7 +33,7 @@ const ROW: f32 = 27.0;
 pub(super) struct Active {
     pub run: Running,
     pub progress: Option<Progress>,
-    pub log: Vec<String>,
+    pub log: VecDeque<String>,
 }
 
 impl Active {
@@ -176,7 +177,7 @@ impl App {
             self.running.push(Active {
                 run: Running::start(request, move || wake.request_repaint()),
                 progress: None,
-                log: Vec::new(),
+                log: VecDeque::new(),
             });
         }
     }
@@ -193,14 +194,10 @@ impl App {
         let mut ended = Vec::new();
         self.running.retain_mut(|a| {
             let result = a.run.finished();
-            for event in a.run.new_events() {
-                match event {
-                    super::Event::Line(line) => a.log.push(line),
-                    super::Event::Progress(p) => a.progress = Some(p),
-                }
-            }
-            let extra = a.log.len().saturating_sub(super::LOG_LINES);
-            a.log.drain(..extra);
+            let news = a.run.news();
+            a.log.extend(news.lines);
+            a.log.drain(..a.log.len().saturating_sub(engine::LOG_LINES));
+            a.progress = news.progress.or(a.progress.take());
             let going = result.is_none();
             ended.extend(result);
             going

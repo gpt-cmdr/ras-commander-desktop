@@ -23,8 +23,7 @@ use eframe::egui::{self, Color32, RichText, Ui};
 use eframe::egui_wgpu::RenderState;
 use map::{Map, Prepared};
 use ras_gui_core::engine::{
-    self, Assessment, Choice, Description, Engine, Event, OptIn, Record, Request, Solver, Status,
-    Version,
+    self, Assessment, Choice, Description, Engine, OptIn, Record, Request, Solver, Status, Version,
 };
 use ras_gui_core::project::{Input, InputKind, PlanRow, Project};
 use ras_gui_core::results::{self, Comparison, Difference, Summary};
@@ -68,8 +67,6 @@ fn primary(label: &str) -> egui::Button<'static> {
         .min_size(egui::vec2(96.0, 28.0))
 }
 
-/// Engine log lines kept in the window; the whole log is in the run's folder.
-const LOG_LINES: usize = 2000;
 /// How long the end of the program waits for a slow drive.
 const SAVED_WITHIN: Duration = Duration::from_secs(2);
 const OPENING: &str = "A project is already opening.";
