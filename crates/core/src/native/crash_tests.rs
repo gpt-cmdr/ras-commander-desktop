@@ -726,20 +726,19 @@ fn preparing_that_did_not_come_to_hec_ras() {
     model.assert_clean("rust gone");
 }
 
-/// The program made the files of 6.6, but the person had named another version.
+/// The program made the files of 6.6 while no window was open, but the person had named another version.
 #[test]
 fn files_of_another_version_than_the_named_one() {
     let model = Model::new("rust named");
     model.ended_at("rust 07", "identified");
     change(&model.note(), |v| v["named"] = json!("7.0.2"));
-    let job = model.open().0.unwrap();
+    let program = model.script();
     model.go();
-    assert_eq!(model.finish(job).0, Ok(()));
-    let (_, runs) = model.open();
+    wait("the program", || !runs_on(&program));
+    let (job, runs) = model.open();
+    assert!(job.is_none());
     let [run] = &runs[..] else { panic!("{runs:?}") };
-    let why = run.why().unwrap();
-    assert!(why.contains("the files of 6.6, not of 7.0.2"), "{why}");
-    assert_eq!(run.status(), Status::Failed);
+    assert_eq!(run.status(), Status::Unknown);
     let order = model.order("rust 07");
     assert!(made(&order.runs_dir, &order.plans[0]).is_empty());
     model.assert_clean("rust named");
