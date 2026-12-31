@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "pull_request": 66,
+  "reviewed_commit": "363ec074a37c98eb519a9f274ad49f1ed656a6eb",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "program",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the 75 script tests, with and without another branch as the base: all pass; with the repair taken back the new one fails",
+        "check_review against a repository of its own with nine values of GITHUB_BASE_REF: as expected",
+        "the public, changelog and review checks for this pull request"
+      ],
+      "tried_to_break": [
+        "a run that is repeated after the target was changed",
+        "a build that is skipped because the code was built before",
+        "a green pull request that is pointed at another branch afterwards (read)",
+        "local runs and runs for main, which have no base"
+      ]
+    }
+  ],
+  "rounds": 1,
+  "findings": [
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A pull request that is green for main and is then pointed at another branch stays green until its next commit.",
+      "at": ".github/workflows/checks.yml",
+      "outcome": "later",
+      "why": "GitHub would have to run the whole build again for every change of the text. It needs a small job of its own.",
+      "issue": 67
+    }
+  ],
+  "files_reviewed": [
+    "docs/development.md",
+    "scripts/checks.py",
+    "scripts/test_checks.py"
+  ],
+  "not_checked": "A real pull request on GitHub that goes into another branch than main."
+}
