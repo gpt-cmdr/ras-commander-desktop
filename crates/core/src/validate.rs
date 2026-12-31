@@ -11,7 +11,9 @@ use std::sync::atomic::AtomicBool;
 
 mod area;
 mod identity;
+pub(crate) use identity::hash;
 pub use identity::{Check, ResultFile};
+pub(crate) use read::number;
 mod job;
 mod places;
 mod read;

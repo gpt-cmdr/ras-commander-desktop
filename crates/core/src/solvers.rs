@@ -6,13 +6,13 @@ use ras_commander_fast_hdf::hdf::metadata::MetadataValue;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 use std::fs;
-use std::hash::{DefaultHasher, Hasher};
-use std::io::Read;
+mod table;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{RwLock, RwLockReadGuard, TryLockError, TryLockResult};
+use table::{check_reference, date, label, private_paths, seconds};
 
-const SCHEMA: &str = "ras-solver-comparison/v1";
+const SCHEMA: &str = "ras-solver-comparison/v2";
 pub(crate) const BUSY: &str = "Another job is running.";
 static JOBS: RwLock<()> = RwLock::new(());
 
@@ -142,6 +142,9 @@ impl Default for Options {
 pub struct Attempt {
     pub solver: String,
     pub record: Option<String>,
+    pub permissions: Vec<String>,
+    pub threads: Option<u64>,
+    pub mkl_threads: Option<u64>,
     pub status: Status,
     pub computing: Option<f64>,
     pub total: Option<f64>,
@@ -163,14 +166,20 @@ pub struct Largest {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Count {
+    pub outside: u64,
+    pub values: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Row {
     pub solver: String,
     pub computing: Option<Times>,
     pub total: Option<Times>,
     pub factor: Option<f64>,
     pub largest: Option<Largest>,
-    /// All compared water surface values, maxima and time series together.
-    pub outside: Option<u64>,
+    pub highest: Option<Count>,
+    pub over_time: Option<Count>,
     pub volume_percent: Option<f64>,
     pub notes: Vec<String>,
 }
@@ -185,7 +194,15 @@ pub struct Comparison {
     pub engine_hash: String,
     /// Prepared HDF, boundary and execution file, in that order.
     pub input_hashes: Vec<String>,
-    pub cores: usize,
+    pub cores_requested: usize,
+    pub started: String,
+    pub version: Option<String>,
+    pub follow_ras: bool,
+    pub permissions: Vec<String>,
+    pub reference_file: Option<String>,
+    pub finished: bool,
+    #[serde(skip)]
+    pub unsaved: Option<String>,
     pub processor: String,
     pub graphics_card: Option<String>,
     pub repeats: u8,
@@ -196,25 +213,15 @@ pub struct Comparison {
     pub message: Option<String>,
 }
 
-fn why(e: std::io::Error) -> String {
-    e.to_string()
-}
-
-// Full reads warm the files before timing. These fingerprints are compared within one process.
+// Warm the files before timing, then check the same bytes before and after each run.
 fn hash(path: &Path, stop: &AtomicBool) -> Result<String, String> {
-    let mut file = fs::File::open(path).map_err(why)?;
-    let mut hash = DefaultHasher::new();
-    let mut block = vec![0; 1 << 20];
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            return Err("Stopped.".into());
-        }
-        let n = file.read(&mut block).map_err(why)?;
-        if n == 0 {
-            return Ok(format!("{:016x}", hash.finish()));
-        }
-        hash.write(&block[..n]);
+    let file = fs::File::open(path).map_err(engine::reason)?;
+    let bytes = validate::hash(file, stop).map_err(engine::reason)?;
+    let mut result = String::with_capacity(64);
+    for b in bytes {
+        let _ = write!(result, "{b:02x}");
     }
+    Ok(result)
 }
 
 fn inputs(r: &Request, stop: &AtomicBool) -> Result<Vec<String>, String> {
@@ -265,200 +272,81 @@ fn processor() -> String {
     name.unwrap_or_else(|| "Processor name unavailable".into())
 }
 
+const CHANGED: &str = "The inputs or engine changed or could not be read. No more runs started.";
+
 impl Comparison {
-    fn save(&self) -> Result<(), String> {
-        engine::inside(self.path.parent().unwrap())
-            .and_then(|()| engine::replace(&self.path, self))
-            .map_err(why)
+    fn unchanged(&self, req: &Request, stop: &AtomicBool) -> bool {
+        inputs(req, stop).as_ref() == Ok(&self.input_hashes)
+            && hash(&req.engine.exe, stop).as_ref() == Ok(&self.engine_hash)
     }
 
-    pub fn read(path: &Path) -> Result<Self, String> {
-        let mut c: Self =
-            serde_json::from_slice(&fs::read(path).map_err(why)?).map_err(|e| e.to_string())?;
-        if c.schema != SCHEMA {
-            return Err("This solver table is from another version.".into());
+    fn record(&mut self, i: usize, solver: Solver, record: &engine::Record, changed: bool) {
+        let row = &mut self.rows[i];
+        if let Some(e) = record.message.as_ref().filter(|s| !s.is_empty()) {
+            row.note(private_paths(e));
+        } else if record.status != Status::Written {
+            row.note(format!("Run {:?}.", record.status));
         }
-        c.path = path.into();
-        for a in &mut c.attempts {
-            if a.status == Status::Running {
-                a.status = Status::Unknown;
-                c.message = Some(format!(
-                    "How the {} run ended is unknown. Check its record.",
-                    a.solver
+        if let Some(e) = &record.unsaved {
+            row.note(private_paths(e));
+        }
+        if record.folder.as_os_str().is_empty() {
+            return;
+        }
+        let a = self.attempts.last_mut().unwrap();
+        a.status = record.status;
+        let report = &record.report["engine_report"];
+        a.threads = report["threads"].as_u64();
+        a.mkl_threads = report["mkl_threads"].as_u64();
+        for (who, n) in [("The engine", a.threads), ("MKL", a.mkl_threads)] {
+            if let Some(n) = n
+                && n != self.cores_requested as u64
+            {
+                row.note(format!(
+                    "{who} used {n} thread{}.",
+                    if n == 1 { "" } else { "s" }
                 ));
             }
         }
-        Ok(c)
-    }
-
-    fn times(&mut self) {
-        for row in &mut self.rows {
-            let completed: Vec<_> = self
-                .attempts
-                .iter()
-                .filter(|a| a.solver == row.solver && a.status == Status::Written)
-                .collect();
-            let time = |get: fn(&Attempt) -> Option<f64>| {
-                let mut values: Vec<_> = completed.iter().map(|a| get(a)).collect::<Option<_>>()?;
-                if values.len() != usize::from(self.repeats) {
-                    return None;
-                }
-                values.sort_by(f64::total_cmp);
-                Some(Times {
-                    min: values[0],
-                    median: values[values.len() / 2],
-                    max: *values.last()?,
-                })
-            };
-            row.computing = time(|a| a.computing);
-            row.total = time(|a| a.total);
+        if changed {
+            row.note(CHANGED.into());
+            return;
         }
-        let reference = self
-            .rows
-            .iter()
-            .find(|r| Some(&r.solver) == self.reference.as_ref())
-            .and_then(|r| r.computing.as_ref())
-            .map(|t| t.median);
-        for row in &mut self.rows {
-            row.factor = reference
-                .zip(row.computing.as_ref())
-                .filter(|(a, b)| *a > 0. && b.median > 0.)
-                .map(|(a, b)| a / b.median)
-                .filter(|x| x.is_finite());
+        if record.status != Status::Written {
+            return;
         }
-    }
-
-    pub fn text(&self) -> String {
-        let time = |t: &Option<Times>| match t {
-            None => String::new(),
-            Some(t) if self.repeats == 3 => format!("{} [{}–{}]", t.median, t.min, t.max),
-            Some(t) => t.median.to_string(),
-        };
-        let mut text = format!(
-            "{} | reference {}",
-            self.plan,
-            self.reference.as_deref().unwrap_or("none")
-        );
-        if let Some(t) = self.reference_seconds {
-            let _ = write!(
-                text,
-                " ({t} s, time from the result file, computer not known)"
+        if self.version.is_none() {
+            self.version = record.report["ruleset_label"]
+                .as_str()
+                .map(|s| s.trim_start_matches("HEC-RAS ").to_owned());
+        }
+        a.computing = record.compute_seconds().filter(|v| *v >= 0.);
+        a.total = record.wall_seconds;
+        if a.computing.is_none() {
+            row.note("Computing time not reported.".into());
+        }
+        if a.total.is_none() {
+            row.note("Total time not recorded.".into());
+        }
+        if let Some(actual) = record.solver()
+            && actual != solver.flag()
+        {
+            row.note(format!("The engine used {}.", private_paths(label(actual))));
+        }
+        if record.solver().is_some_and(|s| s.starts_with("gpu-")) && self.graphics_card.is_none() {
+            self.graphics_card = Some(
+                report["gpu_name"]
+                    .as_str()
+                    .map(String::from)
+                    .or_else(|| {
+                        hardware("nvidia-smi", &["--query-gpu=name", "--format=csv,noheader"])
+                            .filter(|names| names.lines().count() == 1)
+                    })
+                    .unwrap_or_else(|| "Graphics card name unavailable".into()),
             );
         }
-        if self.reference.as_deref() == Some("HEC-RAS") && self.reference_seconds.is_none() {
-            text.push_str(" (computing time unavailable)");
-        }
-        text.push_str("\nSolver | Computing s | Total s | Factor | Largest water surface difference | Outside tolerance | Volume error % | Notes\n");
-        for row in &self.rows {
-            let largest = row
-                .largest
-                .as_ref()
-                .map(|l| {
-                    format!(
-                        "{} {} at {} (±{} {})",
-                        l.difference, l.unit, l.place, l.tolerance, l.unit
-                    )
-                })
-                .unwrap_or_default();
-            let _ = writeln!(
-                text,
-                "{} | {} | {} | {} | {} | {} | {} | {}",
-                row.solver,
-                time(&row.computing),
-                time(&row.total),
-                row.factor.map(|v| format!("{v:.3}x")).unwrap_or_default(),
-                largest,
-                row.outside.map(|v| v.to_string()).unwrap_or_default(),
-                row.volume_percent
-                    .map(|v| v.to_string())
-                    .unwrap_or_default(),
-                row.notes.join(" ").replace(['\r', '\n'], " ")
-            );
-        }
-        if let Some(m) = &self.message {
-            let _ = writeln!(text, "{m}");
-        }
-        text
     }
 }
-
-fn attribute(path: &Path, group: &str, key: &str) -> Option<String> {
-    let file = results::open(path).ok()?;
-    let list = file.typed_group_attributes(group).ok()?;
-    match &list.iter().find(|a| a.name == key)?.value {
-        MetadataValue::Strings(v) => v.first().cloned(),
-        _ => None,
-    }
-}
-
-fn seconds(path: &Path) -> Option<f64> {
-    let time = attribute(path, "Results/Unsteady/Summary", "Computation Time Total")?;
-    let mut fields = time.trim().split(':');
-    let h = fields.next()?.parse::<u32>().ok()?;
-    let m = fields.next()?.parse::<u32>().ok()?;
-    let s = fields.next()?.parse::<f64>().ok()?;
-    (fields.next().is_none() && m < 60 && (0.0..60.).contains(&s))
-        .then_some(f64::from(h) * 3600. + f64::from(m) * 60. + s)
-}
-
-impl Row {
-    fn compare(&mut self, first: &Path, second: &Path, opts: &Options, stop: &AtomicBool) {
-        let result = match validate::compare(first, second, opts.settings, stop, &|_| {}) {
-            Ok(Some(c)) => c,
-            Ok(None) => return,
-            Err(e) => {
-                self.notes.push(
-                    e.reason
-                        .replace(&*first.to_string_lossy(), "The reference")
-                        .replace(&*second.to_string_lossy(), "The solver result"),
-                );
-                return;
-            }
-        };
-        for row in result.rows {
-            let water = matches!(
-                row.quantity,
-                Quantity::HighestWaterSurface | Quantity::WaterSurface
-            );
-            if !(water || row.quantity == Quantity::VolumeError && row.kind == Kind::WholeModel) {
-                continue;
-            }
-            if let Some(reason) = row.reason {
-                self.notes
-                    .push(format!("{} ({}): {reason}", row.quantity, row.kind));
-            }
-            match row.numbers {
-                Some(Numbers::Volume(v)) => self.volume_percent = v[1].percent,
-                Some(Numbers::Differences(d)) if d.values > 0 => {
-                    *self.outside.get_or_insert(0) += d.outside;
-                    if let Some(l) = d.largest
-                        && self
-                            .largest
-                            .as_ref()
-                            .is_none_or(|m| l.difference.abs() > m.difference.abs())
-                    {
-                        let time = l.times[1].map(|t| format!(", {t}")).unwrap_or_default();
-                        self.largest = Some(Largest {
-                            difference: l.difference,
-                            tolerance: l.tolerance,
-                            unit: row.unit.into(),
-                            place: format!("{} {}, {}{time}", row.kind, l.place, row.quantity),
-                        });
-                    }
-                }
-                _ => {}
-            }
-        }
-        if self.largest.is_none() {
-            self.notes.push("No water surfaces were compared.".into());
-        }
-        if self.volume_percent.is_none() {
-            self.notes
-                .push("Volume error percentage unavailable.".into());
-        }
-    }
-}
-
 fn record_name(r: &engine::Record) -> Option<String> {
     Some(r.folder.file_name()?.to_str()?.to_owned())
 }
@@ -489,8 +377,8 @@ pub fn run(
     {
         return Err("The plan number is missing or unreadable.".into());
     }
-    fs::create_dir_all(&req.runs_dir).map_err(why)?;
-    engine::inside(&req.runs_dir).map_err(why)?;
+    fs::create_dir_all(&req.runs_dir).map_err(engine::reason)?;
+    engine::inside(&req.runs_dir).map_err(engine::reason)?;
     if engine::reopen(&req.runs_dir, &req.notes).iter().any(|r| {
         r.unresolved() || r.other_window || matches!(r.status, Status::Running | Status::Starting)
     }) {
@@ -507,7 +395,14 @@ pub fn run(
         engine_version: desc.version.clone(),
         engine_hash,
         input_hashes,
-        cores: req.threads.max(1),
+        cores_requested: req.threads.max(1),
+        started: date(std::time::SystemTime::now()),
+        version: req.choice.version.map(|v| v.flag().into()),
+        follow_ras: req.choice.follow_ras,
+        permissions: req.choice.opt_in.names(),
+        reference_file: None,
+        finished: false,
+        unsaved: None,
         processor: processor(),
         graphics_card: None,
         repeats: opts.repeats,
@@ -533,32 +428,47 @@ pub fn run(
                 "Permission needed for {}.",
                 keys.names().join(", ")
             )),
-            Availability::Cannot(e) => row.notes.push(e),
+            Availability::Cannot(e) => row.note(private_paths(&e)),
         }
         c.rows.push(row);
     }
+    if let Some(Reference::Solver(s)) = opts.reference
+        && !ready.iter().any(|&(_, solver)| solver == s)
+    {
+        return Err("The reference solver must be selected and able to run.".into());
+    }
+    let mut reference = None;
+    if let Some(Reference::HecRas(path)) = &opts.reference {
+        c.reference_file = Some(check_reference(path, req)?);
+        c.reference_seconds = seconds(path);
+        reference = Some(path.clone());
+    }
     c.save()?;
     show(&c);
-    let mut outputs = vec![None; c.rows.len()];
+    let mut live = None;
+    let mut outputs = Vec::new();
     let mut reason = None;
-    'turns: for _ in 0..opts.repeats {
+    'turns: for turn in 0..opts.repeats {
         for &(i, solver) in &ready {
             if stop.load(Ordering::Relaxed) {
                 break 'turns;
             }
-            if inputs(req, stop).as_ref() != Ok(&c.input_hashes)
-                || hash(&req.engine.exe, stop).as_ref() != Ok(&c.engine_hash)
+            if turn > 0
+                && c.attempts
+                    .iter()
+                    .filter(|a| a.solver == solver.flag() && a.status == Status::Written)
+                    .count()
+                    != usize::from(turn)
             {
-                reason = Some(
-                    "The inputs or engine changed or could not be read. No more runs started."
-                        .into(),
-                );
+                continue;
+            }
+            if !c.unchanged(req, stop) {
+                reason = Some(CHANGED.into());
                 break 'turns;
             }
             let mut r = req.clone();
             r.choice.solver = solver;
             r.choice.opt_in = desc.grants(solver, &req.choice.opt_in);
-            let mut saved = Ok(());
             let record = engine::run_observed(
                 &r,
                 stop,
@@ -566,130 +476,69 @@ pub fn run(
                 |record| {
                     c.attempts.push(Attempt {
                         solver: solver.flag().into(),
+                        permissions: r.choice.opt_in.names(),
                         record: record_name(record),
                         status: Status::Running,
                         computing: None,
                         total: None,
+                        threads: None,
+                        mkl_threads: None,
                     });
-                    saved = c.save();
-                    if saved.is_ok() {
-                        show(&c);
-                    }
-                    saved.clone()
+                    c.checkpoint(&mut live, &mut show);
+                    Ok(())
                 },
             );
-            saved?;
-            let row = &mut c.rows[i];
-            if let Some(e) = record.message.clone().filter(|s| !s.is_empty()) {
-                row.notes.push(e);
-            } else if record.status != Status::Written {
-                row.notes.push(format!("Run {:?}.", record.status));
+            let changed = !c.unchanged(req, stop) && !stop.load(Ordering::Relaxed);
+            c.record(i, solver, &record, changed);
+            c.checkpoint(&mut live, &mut show);
+            if changed {
+                reason = Some(CHANGED.into());
+                break 'turns;
             }
-            if let Some(e) = &record.unsaved {
-                row.notes.push(e.clone());
+            // Compare first runs as they finish. Keep their original notes so a later
+            // successful oneMKL run can replace the provisional reference cleanly.
+            if turn != 0 || record.status != Status::Written {
+                continue;
             }
-            if !record.folder.as_os_str().is_empty() {
-                let a = c.attempts.last_mut().unwrap();
-                a.status = record.status;
-                if record.status == Status::Written {
-                    a.computing = record.compute_seconds().filter(|v| *v >= 0.);
-                    a.total = record.wall_seconds;
-                    if a.computing.is_none() {
-                        row.notes.push("Computing time not reported.".into());
+            let Some(output) = record.output else {
+                continue;
+            };
+            let choose = match &opts.reference {
+                None => reference.is_none() || solver == Solver::Mkl,
+                Some(Reference::Solver(s)) => *s == solver,
+                Some(Reference::HecRas(_)) => false,
+            };
+            if choose {
+                c.reference = Some(solver.flag().into());
+                reference = Some(output.clone());
+            }
+            outputs.push((i, output, c.rows[i].clone()));
+            if let Some(first) = &reference {
+                let from = if choose { 0 } else { outputs.len() - 1 };
+                for (j, file, original) in &outputs[from..] {
+                    let mut row = original.clone();
+                    if first == file {
+                        row.reference_volume(first);
+                    } else {
+                        row.compare(first, file, opts, stop);
                     }
-                    if a.total.is_none() {
-                        row.notes.push("Total time not recorded.".into());
-                    }
-                    if let Some(actual) = record.solver()
-                        && actual != solver.flag()
-                    {
-                        row.notes.push(format!("The engine used {actual}."));
-                    }
-                    if record.solver().is_some_and(|s| s.starts_with("gpu-"))
-                        && c.graphics_card.is_none()
-                    {
-                        c.graphics_card = Some(
-                            record.report["engine_report"]["gpu_name"]
-                                .as_str()
-                                .map(String::from)
-                                .or_else(|| {
-                                    hardware(
-                                        "nvidia-smi",
-                                        &["--query-gpu=name", "--format=csv,noheader"],
-                                    )
-                                    .filter(|names| names.lines().count() == 1)
-                                })
-                                .unwrap_or_else(|| "Graphics card name unavailable".into()),
-                        );
-                    }
-                    if outputs[i].is_none() {
-                        outputs[i] = record.output;
-                    }
-                    if opts.reference.is_none() && (c.reference.is_none() || solver == Solver::Mkl)
-                    {
-                        c.reference = Some(solver.flag().into());
-                    }
+                    c.rows[*j] = row;
                 }
+                c.checkpoint(&mut live, &mut show);
             }
-            c.times();
-            c.save()?;
-            show(&c);
         }
     }
-    let reference = match &opts.reference {
-        Some(Reference::HecRas(path)) => {
-            let plan = attribute(path, "Plan Data/Plan Information", "Plan Filename");
-            let window = attribute(path, "Results/Unsteady/Summary", "Run Time Window");
-            if window.is_some_and(|s| s.contains("placeholder")) {
-                reason.get_or_insert("This is a solver result. Choose a HEC-RAS result.".into());
-                None
-            } else if plan.is_some_and(|s| {
-                let file = s
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .unwrap_or_default()
-                    .to_lowercase();
-                let input = req
-                    .input
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_lowercase();
-                input != format!("{file}.hdf") && input != format!("{file}.tmp.hdf")
-            }) {
-                reason.get_or_insert("The reference is for another plan.".into());
-                None
-            } else {
-                c.reference_seconds = seconds(path);
-                Some(path)
-            }
-        }
-        _ => c
-            .rows
-            .iter()
-            .position(|r| Some(&r.solver) == c.reference.as_ref())
-            .and_then(|i| outputs[i].as_ref()),
-    };
-    for (i, output) in outputs.iter().enumerate() {
-        if stop.load(Ordering::Relaxed) {
-            break;
-        }
-        if let Some(file) = output {
-            let row = &mut c.rows[i];
-            match reference {
-                Some(first) => row.compare(first, file, opts, stop),
-                None => row.notes.push("The reference is unavailable.".into()),
-            }
-            c.save()?;
-            show(&c);
+    if reference.is_none() {
+        for (j, _, _) in outputs {
+            c.rows[j].note("The reference is unavailable.".into());
         }
     }
+    c.finished = true;
     c.message = if stop.load(Ordering::Relaxed) {
         Some("Stopped.".into())
     } else {
         reason
     };
-    c.save()?;
-    show(&c);
+    c.checkpoint(&mut live, &mut show);
     Ok(c)
 }

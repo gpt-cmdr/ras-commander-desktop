@@ -44,11 +44,7 @@ fn main() -> Result<(), String> {
         solvers: vec![Solver::Mkl, Solver::Faer, Solver::Amg],
         ..Default::default()
     };
-    let c = run(&req, &opts, &AtomicBool::new(false), |c| {
-        if let Some(a) = c.attempts.last() {
-            eprintln!("{} {:?}", a.solver, a.status);
-        }
-    })?;
+    let c = run(&req, &opts, &AtomicBool::new(false), |_| {})?;
     print!("{}", c.text());
     Ok(())
 }

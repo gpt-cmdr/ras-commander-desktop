@@ -54,8 +54,7 @@ fn compare(args: &[String], case: &str) {
                 eprintln!("Missing bundle file: {}", root.join("M.b01").display());
                 exit(1);
             }
-            "partial" if turn == 1 => exit(1),
-            "fail" => {
+            _ if case == "fail" || (case == "partial" && turn == 1) => {
                 eprintln!("no boundary at A");
                 exit(1);
             }

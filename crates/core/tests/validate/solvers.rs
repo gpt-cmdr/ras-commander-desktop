@@ -293,6 +293,9 @@ fn three_turns_use_the_median_and_range() {
     assert_eq!(c.rows[0].factor, Some(2.));
     assert!(c.rows[0].total.is_some());
     assert_eq!(c.rows[0].largest.as_ref().unwrap().difference, 0.5);
+    assert_eq!(c.rows[0].highest.as_ref().unwrap().values, 3);
+    assert_eq!(c.rows[0].over_time.as_ref().unwrap().values, 12);
+    assert!(c.rows[1].largest.is_none());
     assert!(c.text().contains("first run"));
 }
 
@@ -804,4 +807,19 @@ fn a_short_save_failure_is_retried_before_reporting_progress() {
     .unwrap();
     release.unwrap().join().unwrap();
     assert!(persisted);
+}
+
+#[test]
+fn stop_before_the_default_reference_keeps_the_first_two_results() {
+    let mut t = setup("last-reference");
+    t.1.solvers = vec![Faer, Amg, Mkl];
+    let stop = AtomicBool::new(false);
+    let c = run(&t.0, &t.1, &stop, |c| {
+        if c.attempts.len() == 3 {
+            stop.store(true, Ordering::Relaxed);
+        }
+    })
+    .unwrap();
+    assert_eq!(c.reference.as_deref(), Some("faer"));
+    assert_eq!(c.rows[1].largest.as_ref().unwrap().difference, 0.5);
 }

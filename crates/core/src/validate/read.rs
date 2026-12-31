@@ -42,7 +42,7 @@ pub(super) fn broken(file: &File, name: &str, detail: &str) -> Not {
 }
 
 /// `None` also for a value that is no number.
-pub(super) fn number(attributes: &[TypedAttribute], name: &str) -> Option<f64> {
+pub(crate) fn number(attributes: &[TypedAttribute], name: &str) -> Option<f64> {
     let number = match &attributes.iter().find(|a| a.name == name)?.value {
         MetadataValue::Float(v) => *v.first()?,
         MetadataValue::Signed(v) => *v.first()? as f64,
