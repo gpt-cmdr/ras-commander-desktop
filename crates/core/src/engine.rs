@@ -6,6 +6,7 @@
 
 pub(crate) mod recovery;
 use crate::native::read_to_end;
+use crate::progress::{self, Course, Progress, Standing};
 use crate::project::Companions;
 use crate::refusals;
 use crate::stage::{Stage, contents};
@@ -386,6 +387,8 @@ pub struct Description {
     pub gpu_plugin_problem: Option<String>,
     /// Whether `solve` takes `--progress`.
     pub progress: bool,
+    /// The kinds of model with which it then says something. Versions before 0.7.2 don't name them.
+    routes: Option<Vec<String>>,
     /// The HEC-RAS versions any plan can be run as. Empty for an engine without `--ruleset`.
     pub versions: Vec<Version>,
     /// Whether a plan can be looked at before it is prepared ([`Engine::early_check`]).
@@ -446,7 +449,10 @@ impl Description {
                 let detail = plugin["detail"].as_str();
                 detail.unwrap_or("the CUDA plugin does not load").into()
             }),
-            progress: report["progress_schema"] == PROGRESS_SCHEMA,
+            progress: report["progress_schema"] == progress::SCHEMA,
+            routes: report["progress_routes"]
+                .is_array()
+                .then(|| strings(&report["progress_routes"])),
             versions: {
                 let listed = report["rulesets"].as_array();
                 let has = |v: &Version| {
@@ -493,6 +499,22 @@ impl Description {
             ruleset: opt_ins.ruleset,
         });
         granted
+    }
+
+    /// Whether a run says how far it is, for a plan with these features. `None` when that is not known.
+    pub fn reports(&self, features: &[Feature]) -> Option<bool> {
+        if !self.progress {
+            return Some(false);
+        }
+        let routes = features
+            .iter()
+            .filter_map(|f| f.key.strip_prefix("engine."));
+        let routes: Vec<&str> = routes.collect();
+        let says = |route: &&str| match &self.routes {
+            Some(named) => named.iter().any(|n| n == route),
+            None => *route == "2d_diffusion_wave",
+        };
+        (!routes.is_empty()).then(|| routes.iter().any(says))
     }
 
     pub fn default_solver(&self) -> Option<Solver> {
@@ -796,33 +818,6 @@ impl Solver {
     }
 }
 
-const PROGRESS_SCHEMA: &str = "fast-unsteady-progress/v1";
-
-/// How far a run is.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-pub struct Progress {
-    pub sim_hours: f64,
-    pub total_hours: f64,
-}
-
-impl Progress {
-    /// `None` for a line that is ordinary log text.
-    fn parse(line: &str) -> Option<Self> {
-        let value: Value = serde_json::from_str(line).ok()?;
-        (value["schema"] == PROGRESS_SCHEMA).then_some(())?;
-        serde_json::from_value(value).ok()
-    }
-
-    /// 0 to 1.
-    pub fn fraction(&self) -> f64 {
-        if self.total_hours > 0.0 {
-            (self.sim_hours / self.total_hours).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
-    }
-}
-
 /// Something a running engine said.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -847,6 +842,8 @@ pub struct Request {
     pub threads: usize,
     /// Whether this engine takes `--progress` ([`Description::progress`]).
     pub progress: bool,
+    /// Whether it says something then, for this plan ([`Description::reports`]).
+    pub reports: Option<bool>,
     /// The [`contents`](crate::stage::contents) of the files the run was agreed to for. It does not
     /// start with others.
     pub looked_at: Option<u64>,
@@ -1011,6 +1008,11 @@ impl Record {
     /// Seconds spent computing.
     pub fn compute_seconds(&self) -> Option<f64> {
         self.report["engine_report"]["run_s"].as_f64()
+    }
+
+    /// How long its parts took, in words. Engines before 0.7.2 don't say.
+    pub fn took(&self) -> Option<String> {
+        progress::took(&self.report)
     }
 
     /// The engine's grade of this kind of run against HEC-RAS (`L1` is bitwise, `L2` within
@@ -1689,19 +1691,15 @@ pub fn reopen(runs_dir: &Path, _notes: &Path) -> Vec<Record> {
 pub struct News {
     /// The latest lines of its log, [`LOG_LINES`] at most.
     pub lines: VecDeque<String>,
-    pub progress: Option<Progress>,
 }
 
 impl News {
     fn add(&mut self, event: Event) {
-        match event {
-            Event::Progress(p) => self.progress = Some(p),
-            Event::Line(line) => {
-                if self.lines.len() == LOG_LINES {
-                    self.lines.pop_front();
-                }
-                self.lines.push_back(line);
+        if let Event::Line(line) = event {
+            if self.lines.len() == LOG_LINES {
+                self.lines.pop_front();
             }
+            self.lines.push_back(line);
         }
     }
 }
@@ -1717,6 +1715,7 @@ pub struct Running {
     cancel: Arc<Control>,
     thread: Option<JoinHandle<()>>,
     news: Arc<Mutex<News>>,
+    course: Arc<Mutex<Course>>,
     /// `None` once it was asked and answered.
     done: Option<Receiver<Record>>,
     begun: Record,
@@ -1729,18 +1728,20 @@ pub struct Running {
 impl Running {
     /// Starts a run; `wake` is called when there is something new to show.
     pub fn start(req: Request, wake: impl Fn() + Clone + Send + 'static) -> Self {
-        Self::observed(req, String::new(), wake, |_| {}, |_| {})
+        Self::observed(req, String::new(), wake, |_, _| {}, |_| {})
     }
 
     pub fn observed(
         req: Request,
         version: String,
         wake: impl Fn() + Clone + Send + 'static,
-        progress: impl Fn(&Event) + Send + 'static,
+        said: impl Fn(&Event, &Standing) + Send + 'static,
         ended: impl FnOnce(&Record) + Send + 'static,
     ) -> Self {
+        let started = Instant::now();
         let cancel = Arc::new(Control::default());
         let news = Arc::new(Mutex::new(News::default()));
+        let course = Arc::new(Mutex::new(Course::new(started, req.reports)));
         let (done_tx, done) = channel();
         let begun = begun(&req);
         let plan = req.plan.clone();
@@ -1748,14 +1749,23 @@ impl Running {
         let threads = req.threads.max(1);
         let flag = cancel.clone();
         let told = news.clone();
+        let follows = course.clone();
         let thread = std::thread::spawn(move || {
             let on_line = wake.clone();
+            follows.lock().unwrap().starts = crate::prepared::starts(&req.input);
             let work = || {
                 let record = run_versioned(
                     &req,
                     &flag.stop,
                     move |e| {
-                        progress(&e);
+                        let now = Instant::now();
+                        let mut course = follows.lock().unwrap();
+                        if let Event::Progress(p) = &e {
+                            course.hear(p, now);
+                        }
+                        let standing = course.standing(now);
+                        drop(course);
+                        said(&e, &standing);
                         told.lock().unwrap().add(e);
                         on_line();
                     },
@@ -1770,12 +1780,13 @@ impl Running {
             cancel,
             thread: Some(thread),
             news,
+            course,
             done: Some(done),
             begun,
             plan,
             solver,
             threads,
-            started: Instant::now(),
+            started,
         }
     }
 
@@ -1829,6 +1840,7 @@ impl Running {
             cancel,
             thread: Some(thread),
             news: Arc::default(),
+            course: Arc::new(Mutex::new(Course::new(started, None))),
             done: Some(rx),
             begun,
             plan,
@@ -1842,6 +1854,10 @@ impl Running {
     }
     pub fn news(&self) -> News {
         std::mem::take(&mut self.news.lock().unwrap())
+    }
+    /// What it is doing now, and how far it is.
+    pub fn standing(&self) -> Standing {
+        self.course.lock().unwrap().standing(Instant::now())
     }
 
     /// How it ended. That is said once.
@@ -1901,11 +1917,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn progress_lines_are_told_from_log_lines() {
-        let line = r#"{"schema":"fast-unsteady-progress/v1","sim_hours":3,"total_hours":6,"steps":90,"step_seconds":120,"wall_seconds":1.5,"done":false}"#;
-        assert_eq!(Progress::parse(line).unwrap().fraction(), 0.5);
-        assert_eq!(Progress::parse("[progress] loop start"), None);
-        assert_eq!(Progress::parse(r#"{"schema":"other"}"#), None);
+    fn an_engine_is_only_called_silent_about_a_plan_when_it_is() {
+        let about = |mut says: Value, keys: &[&str]| {
+            says["version"] = "0.7.1".into();
+            let feature = |key: &&str| Feature {
+                key: (*key).into(),
+                detail: String::new(),
+                support: "supported".into(),
+            };
+            let features: Vec<_> = keys.iter().map(feature).collect();
+            Description::read(&says).reports(&features)
+        };
+        let schema = "fast-unsteady-progress/v1";
+        let named = json!({"progress_schema": schema, "progress_routes": ["fd1d", "2d_swe_elm"]});
+        assert_eq!(
+            about(named.clone(), &["plan.breach", "engine.fd1d"]),
+            Some(true)
+        );
+        assert_eq!(
+            about(named.clone(), &["engine.2d_diffusion_wave"]),
+            Some(false)
+        );
+        assert_eq!(about(named, &["plan.breach"]), None);
+        // 0.7.1 and before.
+        let old = json!({"progress_schema": schema});
+        assert_eq!(
+            about(old.clone(), &["engine.2d_diffusion_wave"]),
+            Some(true)
+        );
+        assert_eq!(about(old, &["engine.fd1d"]), Some(false));
+        assert_eq!(about(json!({}), &["engine.2d_diffusion_wave"]), Some(false));
     }
 
     #[test]

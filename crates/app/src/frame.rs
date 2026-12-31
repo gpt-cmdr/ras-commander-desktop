@@ -54,8 +54,9 @@ impl Tab {
     }
 }
 
-/// Something that goes on, the name of the button that stops it, and what that does.
-type Going = (String, &'static str, Act);
+/// Something that goes on: what is shown of it, what a screen reader says of it, and the name of the
+/// button that stops it with what that does.
+type Going = (String, String, &'static str, Act);
 
 /// Draws what stands at the right end of a line. How wide it is, is known once it was drawn, so
 /// [`width_of`] tells it to the frame after.
@@ -405,10 +406,10 @@ impl App {
         let parts = going.len() + usize::from(!waits.is_empty());
         // Together they leave room for the rest of the line, however much goes on.
         let each = 0.42 * width / parts.max(1) as f32;
-        for (text, name, stop) in going {
+        for (text, read, name, stop) in going {
             within(ui, each - 50.0, |ui| {
                 let label = ui.add(egui::Label::new(Tone::Going.text(ui, &text)).truncate());
-                look::read_as(&label, &text);
+                look::read_as(&label, &read);
             });
             if ui.button("Stop").accessible_name(name).clicked() {
                 stop(self);
@@ -446,23 +447,32 @@ impl App {
     fn going(&self) -> Vec<Going> {
         let mut going: Vec<Going> = Vec::new();
         if self.busy() {
-            let mut text = format!("{} running", plans::count(self.running.len(), "plan"));
-            if !self.queue.is_empty() {
-                text += &format!(", {} waiting", self.queue.len());
-            }
-            going.push((text, "Stop the runs", Self::stop_all));
+            let all = self.overall();
+            let (text, read) = match &self.running[..] {
+                [one] if all.total == 1 => {
+                    let (plan, now) = (&one.run.plan, one.run.standing());
+                    (
+                        format!("{plan}: {}", now.word()),
+                        format!("{plan}: {}", now.read()),
+                    )
+                }
+                _ => (all.text(), all.read()),
+            };
+            going.push((text, read, "Stop the runs", Self::stop_all));
         }
         if let Some(work) = &self.make.work {
-            let text = match work.task {
-                Task::Prepare => "Plans are being prepared",
-                Task::Compute => "HEC-RAS is computing",
+            let text = match (&self.make.at, work.task) {
+                (Some((who, now)), _) => format!("{who}: {}", now.word()),
+                (None, Task::Prepare) => "Plans are being prepared".into(),
+                (None, Task::Compute) => "HEC-RAS is computing".into(),
             };
             let stop: Act = |app| app.make.stop();
-            going.push((text.into(), "Stop the work of HEC-RAS", stop));
+            going.push((text.clone(), text, "Stop the work of HEC-RAS", stop));
         }
         if self.copying() && self.copy.as_ref().is_some_and(|d| d.hidden) {
             let stop: Act = |app| app.stop_copy();
-            going.push(("A copy is being made".into(), "Stop the copy", stop));
+            let text = String::from("A copy is being made");
+            going.push((text.clone(), text, "Stop the copy", stop));
         }
         going
     }

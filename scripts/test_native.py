@@ -310,6 +310,58 @@ class Watching(unittest.TestCase):
         self.look(watch, 40)
         self.assertEqual(native.told, [{"asks": "Terms and Conditions for Use (TCU)"}])
 
+    def test_the_stage_is_what_hec_ras_shows(self):
+        # As versions 6.6 and 7.0.2 write it for the example Muncie.
+        begin = """Plan: 'Writing Results to DSS' (Muncie.p04)
+Simulation started at: 30Dec2026 12:47:06 PM
+
+Writing Plan GIS Data...
+Completed Writing Plan GIS Data
+Writing Geometry...
+  Terrain"""
+        middle = """
+Completed Writing Geometry
+Writing Event Conditions ...
+Completed Writing Event Condition Data
+
+Geometric Preprocessor HEC-RAS 7.0.2 October 2026
+Finished Processing Geometry"""
+        compute = """
+
+Performing Unsteady Flow Simulation  HEC-RAS 7.0.2 October 2026
+""" + "02JAN1900 00:10:00\tCell 12\t0.01\n" * 9000
+        done = """
+Writing Results to DSS
+Finished Unsteady Flow Simulation
+Reading Unsteady Data for Post Process...
+Running Post Processor  HEC-RAS 7.0.2 October 2026"""
+        native = script([self.ras])
+        native.shown.append((2, "ThunderRT6FormDC", 10))
+        shows = []
+        native.fields = lambda window: shows
+        watch = native.Watch(self.project, "02")
+
+        def look(messages, box):
+            shows[:] = [("ThunderRT6TextBox", box), ("RichTextWndClass", messages)]
+            shows.append(("ThunderRT6TextBox", " Cross Section"))
+            native.told.clear()
+            self.look(watch, 2)
+            return native.told
+
+        self.assertEqual(look("", ""), [])
+        self.assertEqual(look(begin, "COMPLETE"), [{"stage": "pre-compute", "at": ""}])
+        self.assertEqual(look(begin + middle, " 237.6455"), [{"stage": "geometry", "at": ""}])
+        text = (begin + middle + compute).replace("\n", "\r\n")
+        self.assertEqual(look(text, "1.10655"), [{"stage": "computing", "at": ""}])
+        moment = " 02JAN1900 0100"
+        told = [{"stage": "computing", "at": "02JAN1900 0100"}]
+        self.assertEqual(look(text, moment), told)
+        self.assertEqual(look(text, moment), [], "said twice")
+        self.assertEqual(look(text + done, moment), [{"stage": "writing", "at": ""}])
+        # Another window has no such texts.
+        native.text = lambda window: "Unsteady Flow Analysis"
+        self.assertEqual(look(text, moment), [])
+
     def test_no_window_of_another_program_is_read(self):
         # The program ended while the windows were listed, and another one has its number now.
         native = script([self.ras])

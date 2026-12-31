@@ -24,7 +24,9 @@ another one.
 2. `select_plan` to look at another plan, then `project_state` again.
 3. `start_run` asks the person for approval. It returns at once. Follow `run_status` every few seconds:
    `awaiting_approval`, `declined`, `running`, then `finished`. While plans run, `runs` lists each of
-   them, also with `awaiting_approval`; the person may have started others. You can ask while others run;
+   them, also with `awaiting_approval`; the person may have started others. `doing` is what the window says of a
+   run: its stage, how far it is and, when that can be told, about how long it still takes. `overall` says it for
+   all of them. Give no time of your own when there is none. You can ask while others run;
    `declined` is true then when the answer was no. Do not ask again after a no. An answer that starts with
    "not now" is no refusal: the plan is being run, or HEC-RAS is working on it. Ask again when that has
    ended. After an unexpected close, `unknown` means the outcome could not be established. Tell the

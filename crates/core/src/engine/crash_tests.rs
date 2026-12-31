@@ -38,6 +38,7 @@ fn request(root: PathBuf) -> Request {
         },
         threads: 1,
         progress: false,
+        reports: None,
         looked_at: None,
     }
 }

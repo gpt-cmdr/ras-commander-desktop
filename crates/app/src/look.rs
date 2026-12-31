@@ -5,6 +5,7 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Frame, Margin, Response, RichText, Shadow,
     Stroke, TextStyle, TextureHandle, Theme, Ui, Vec2, vec2,
 };
+use ras_gui_core::progress::Standing;
 
 /// The colour of words, and of the ground they can stand on.
 #[derive(Clone, Copy)]
@@ -236,15 +237,71 @@ pub(super) fn mode(ui: &mut Ui, on: bool, name: &str) -> Response {
     button
 }
 
-/// How far something is, from 0 to 1. What it means stands beside it in words.
+const PROGRESS: f32 = 6.0;
+
+/// How far something is, from 0 to 1. What it means stands beside it in words, also for a screen
+/// reader.
 pub(super) fn progress(ui: &mut Ui, part: f32) {
+    let size = vec2(ui.available_width(), PROGRESS);
+    let (_, bar) = ui.allocate_space(size);
+    paint_progress(ui, bar, part);
+}
+
+fn paint_progress(ui: &Ui, bar: egui::Rect, part: f32) {
     let c = of(ui);
-    ui.scope(|ui| {
-        // Its groove, which could not be seen on a card.
-        ui.visuals_mut().extreme_bg_color = c.line;
-        let bar = egui::ProgressBar::new(part).fill(c.primary);
-        ui.add(bar.desired_height(6.0));
-    });
+    let mut done = bar;
+    done.set_width(bar.width() * part.clamp(0.0, 1.0));
+    let round = PROGRESS / 2.0;
+    ui.painter().rect_filled(bar, round, c.line);
+    ui.painter().rect_filled(done, round, c.primary);
+}
+
+/// What a run is doing: a line with its stage, a bar if it says how far it is, and a small line. The
+/// numbers change in places of their own, so nothing moves.
+pub(super) fn standing(ui: &mut Ui, now: &Standing) {
+    let (body, small) = (TextStyle::Body, TextStyle::Small);
+    let gap = 3.0;
+    let stage = ui.text_style_height(&body) + gap;
+    let bar = now.bar().map_or(0.0, |_| PROGRESS + gap);
+    let rest = match now.reports {
+        // There is nothing that it could say in the small line.
+        Some(false) => 0.0,
+        _ => ui.text_style_height(&small),
+    };
+    let size = vec2(ui.available_width(), stage + bar + rest);
+    let (all, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let at = |down: f32| all.left_top() + vec2(0.0, down);
+    // Takes the second text on the left where the first has no room.
+    let line = |down: f32, style: &TextStyle, left: [RichText; 2], right: String| {
+        let laid = |text: RichText, wrap, room: f32| {
+            let text = egui::WidgetText::from(text.text_style(style.clone()));
+            text.into_galley(ui, Some(wrap), room, style.clone())
+        };
+        let color = ui.visuals().text_color();
+        let right = laid(right.into(), egui::TextWrapMode::Extend, f32::INFINITY);
+        let room = (all.width() - right.size().x).max(0.0);
+        let left = left.map(|l| laid(l, egui::TextWrapMode::Truncate, room - 8.0));
+        let left = left.iter().find(|l| !l.elided).unwrap_or(&left[1]);
+        ui.painter().galley(at(down), left.clone(), color);
+        let end = at(down) + vec2(room, 0.0);
+        ui.painter().galley(end, right, color);
+    };
+    let words = Tone::Going.text(ui, &now.headline()).strong();
+    line(0.0, &body, [words.clone(), words], now.time());
+    if let Some(part) = now.bar() {
+        let groove = egui::Rect::from_min_size(at(stage), vec2(all.width(), PROGRESS));
+        paint_progress(ui, groove, part as f32);
+    }
+    let short = now.simulated.clone().unwrap_or_else(|| now.moment());
+    let moment = [now.moment(), short];
+    line(
+        stage + bar,
+        &small,
+        moment.map(RichText::new),
+        now.outlook(),
+    );
+    read_as(&response, &now.read());
+    response.on_hover_text(now.text());
 }
 
 /// Gives sliders a groove that can be seen on a window.

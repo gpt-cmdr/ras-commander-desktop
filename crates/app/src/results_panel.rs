@@ -191,6 +191,10 @@ impl App {
                     if ui.button("Stop").clicked() {
                         a.run.cancel();
                     }
+                });
+                ui.scope(|ui| {
+                    // The time would stand far from the stage in a wide window.
+                    ui.set_max_width(ui.available_width().min(420.0));
                     a.bar(ui);
                 });
                 if !a.log.is_empty() {
@@ -223,7 +227,9 @@ impl App {
                         if let Some(seconds) = r.wall_seconds {
                             ui.label(format!("{seconds:.1} s in total"));
                         }
-                        if let Some(s) = r.compute_seconds() {
+                        if let Some(took) = r.took() {
+                            ui.label(took);
+                        } else if let Some(s) = r.compute_seconds() {
                             ui.label(format!("{s:.2} s computing"));
                         }
                         if let Some(s) = r.solver_text() {

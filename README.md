@@ -190,7 +190,9 @@ them.
   offers to have a newer HEC-RAS prepare the plan again. The old files, with their results, stay.
 - Geometry tables are those of the HEC-RAS version that prepared the plan. Solving as another version does
   not compute them again.
-- Engines before `describe` and `--progress` were added (2026-12-25) work, but show elapsed time only.
+- How far a run is comes from the engine. Versions 0.7.0 and 0.7.1 report it only for 2D diffusion-wave plans
+  without 1D parts, and older ones may not at all; the window then shows the time so far. HEC-RAS shows its stage and
+  the moment it computes, but no percentage.
 - Cell faces and computation points are drawn once the map is close enough to tell them apart. The
   layer list says **zoom in to see** until then.
 - The street map is off at every start. Tick **Street map** to turn it on for this window. Its tiles

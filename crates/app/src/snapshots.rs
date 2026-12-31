@@ -6,6 +6,7 @@ use ras_gui_core::{
     engine::{self, Event, Record, Status},
     mcp::{Message, Reply},
     native::{self, NativeRun, Order, Said, Task},
+    progress::Course,
     project::{Age, Project},
     snapshots::{
         Facts, Jobs, List, Map, Request, Store, clean, clean_lines, now, started, unchanged,
@@ -229,7 +230,12 @@ impl Service {
         let (plan, solver) = (req.plan.clone(), req.choice.solver.label());
         let id = key.clone();
         let release = version.clone();
-        self.send(move |w| w.start(&id, &plan, &format!("Requested {solver}"), &release));
+        let first = Course::new(std::time::Instant::now(), req.reports);
+        let first = first.standing(std::time::Instant::now()).read();
+        self.send(move |w| {
+            w.start(&id, &plan, &format!("Requested {solver}"), &release);
+            w.progress(&id, &first, false);
+        });
         let service = self.clone();
         let exe = req.engine.exe.clone();
         let ctx = ctx.clone();
@@ -237,9 +243,10 @@ impl Service {
             req,
             version,
             move || ctx.request_repaint(),
-            move |event| {
+            move |event, standing| {
                 let key = key.clone();
                 let event = event.clone();
+                let doing = standing.text();
                 let exe = exe.clone();
                 service.send(move |w| {
                     let Some(f) = w.active.get_mut(&key) else {
@@ -253,7 +260,7 @@ impl Service {
                                 f.lines.remove(0);
                             }
                         }
-                        Event::Progress(p) => f.reason = plans::progress_text(&p),
+                        Event::Progress(_) => f.reason = doing,
                     }
                 });
             },
@@ -305,6 +312,7 @@ impl Service {
                     return;
                 };
                 let said = said.clone();
+                let doing = said.doing().unwrap_or_default();
                 if matches!(said, Said::Ended(..)) {
                     *i += 1;
                 }
@@ -319,9 +327,9 @@ impl Service {
                                 w.start(&native_key(&n), &n, "HEC-RAS", &v);
                             }
                         }
-                        Said::Doing(s) => w.progress(&key, &s, false),
-                        Said::Stuck(s, help) => {
-                            w.progress(&key, &format!("{s} {help}"), help == native::ANSWER_BOX)
+                        Said::Doing(_) | Said::At(..) => w.progress(&key, &doing, false),
+                        Said::Stuck(_, help) => {
+                            w.progress(&key, &format!("{doing} {help}"), help == native::ANSWER_BOX)
                         }
                     }
                 });

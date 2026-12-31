@@ -3,6 +3,7 @@ import ctypes
 import functools
 import inspect
 import json
+import re
 import sys
 import threading
 import time
@@ -14,6 +15,20 @@ import psutil
 # hours, but they move.
 QUIET = 20 * 60
 NO_TEXT = "a message without a text"
+
+# The window in which HEC-RAS 6.6 and 7.0.2 show what they compute. They leave no file with it while they
+# run.
+COMPUTING = "HEC-RAS Computations"
+# How the lines in it begin that come with a new part of the work.
+STAGES = [
+    ("Writing Plan GIS Data", "pre-compute"),
+    ("Writing Geometry", "pre-compute"),
+    ("Writing Event Conditions", "pre-compute"),
+    ("Geometric Preprocessor", "geometry"),
+    ("Performing Unsteady Flow Simulation", "computing"),
+    ("Writing Results to DSS", "writing"),
+    ("Finished Unsteady Flow Simulation", "writing"),
+]
 
 
 def say(**what):
@@ -112,11 +127,15 @@ def owner(window):
     return pid.value
 
 
-def text(window):
-    words = ctypes.create_unicode_buffer(4096)
+def whole_text(window, size):
+    words = ctypes.create_unicode_buffer(size)
     # WM_GETTEXT, for half a second at most: the program may hang.
-    user32().SendMessageTimeoutW(window, 0x000D, 4096, words, 2, 500, None)
-    return " ".join(words.value.split())
+    user32().SendMessageTimeoutW(window, 0x000D, size, words, 2, 500, None)
+    return words.value
+
+
+def text(window):
+    return " ".join(whole_text(window, 4096).split())
 
 
 def windows(pids):
@@ -149,6 +168,33 @@ def read(box):
 
     user.EnumChildWindows(box, inside, None)
     return ": ".join(w for w in words if w), buttons
+
+
+def fields(window):
+    """The texts inside the window of the computations, each with its kind."""
+    user, found = user32(), []
+
+    @user.each
+    def inside(child, _):
+        # A run can have many messages.
+        size = 1 << 20 if kind(child) == "RichTextWndClass" else 64
+        found.append((kind(child), whole_text(child, size)))
+        return True
+
+    user.EnumChildWindows(window, inside, None)
+    return found
+
+
+def stage(fields):
+    """Which part of the work HEC-RAS says it is at, and the moment that it computes."""
+    now, moment = "", ""
+    for sort, words in fields:
+        if sort == "RichTextWndClass":
+            for line in map(str.strip, words.splitlines()):
+                now = next((name for begin, name in STAGES if line.startswith(begin)), now)
+        elif re.fullmatch(r"\d\d[A-Z]{3}\d{4} \d{4}", words.strip()):
+            moment = words.strip()
+    return now, moment if now == "computing" else ""
 
 
 def belongs(window, process):
@@ -201,6 +247,7 @@ class Watch:
         # What was done when something last moved, when that was, and how many looks ago.
         self.mark, self.since, self.calm = None, "", 0
         self.told = {"moving": True}
+        self.stage = "", ""
         self.done = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
 
@@ -280,6 +327,8 @@ class Watch:
                     # Each version shows these once. Only a person can accept them.
                     title = text(window)
                     left = title if title.startswith("Terms and Conditions") else left
+                    if title == COMPUTING:
+                        self.say_stage(window)
                 continue
             more = True
             box = still_open[window] = self.open.get(window) or Box()
@@ -298,6 +347,12 @@ class Watch:
                 box.pressed = button
         self.open = still_open
         return left, main and not more
+
+    def say_stage(self, window):
+        now = stage(fields(window))
+        if now[0] and now != self.stage and not self.done.is_set():
+            self.stage = now
+            say(stage=now[0], at=now[1])
 
     def look(self):
         running = started()

@@ -6,6 +6,7 @@
 //! the copy is removed. The project's own files stay as they are.
 
 use crate::prepared;
+use crate::progress::{Stage, Standing};
 use crate::project::{Companions, hdf_version};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -454,10 +455,23 @@ pub const ANSWER_BOX: &str = "Answer it in its window, or stop it. Your project 
 pub enum Said {
     /// What is being done now.
     Doing(String),
+    /// Who does what with which plan, with the stage it is in.
+    At(String, Standing),
     /// The same when it does not go on by itself, and what can be done about it.
     Stuck(String, &'static str),
     /// A plan by its number (`p02`), with why there are no files for it, if so.
     Ended(String, Option<String>),
+}
+
+impl Said {
+    /// What is being done, for a person to read.
+    pub fn doing(&self) -> Option<String> {
+        match self {
+            Self::Doing(what) | Self::Stuck(what, _) => Some(what.clone()),
+            Self::At(who, standing) => Some(format!("{who}: {}", standing.text())),
+            Self::Ended(..) => None,
+        }
+    }
 }
 
 fn plan_number(plan: &Path) -> String {
@@ -556,7 +570,8 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
     let mut left = Vec::new();
     for plan in &order.plans {
         if let Some(exe) = rust {
-            say(Said::Doing("Trying the Rust pre-compute program".into()));
+            let who = format!("Rust program, {}", plan_number(plan));
+            say(Said::At(who, stands(Stage::PreCompute)));
             let out = Temporary::new(beside, &format!(".pre-compute-of-{stem}"))?;
             let read = from.join(plan.file_name().unwrap_or_default());
             let declined = with_rust(exe, &read, &out.0.join("files"), order, cancel)?;
@@ -609,6 +624,13 @@ fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(
         run.failed(&order.runs_dir, why);
     }
     end
+}
+
+fn stands(stage: Stage) -> Standing {
+    Standing {
+        stage,
+        ..Standing::default()
+    }
 }
 
 /// Has the Rust pre-compute program make the plan's files, and says why it did not. Being stopped is
@@ -712,6 +734,7 @@ fn follow(
     let log = read_to_end(child.stderr.take());
     let mut go_on = child.stdin.take();
     let (mut ended, mut now) = (0, String::new());
+    let (mut who, mut at) = (String::new(), None);
     let mut hear = |line: String| {
         let said = line.strip_prefix(MARK);
         let Some(said) = said.and_then(|l| serde_json::from_str::<Value>(l).ok()) else {
@@ -723,10 +746,24 @@ fn follow(
                 Task::Compute => "computing",
             };
             now = format!("HEC-RAS {release} is {doing} p{n}");
+            (who, at) = (format!("HEC-RAS {release}, p{n}"), None);
             say(Said::Doing(now.clone()));
             let plan = plans.iter().find(|p| plan_number(p)[1..] == *n);
             let plan = plan.filter(|_| order.task == Task::Compute);
             extras.run = plan.map(|p| Going::new(p, release, read_ms));
+        }
+        let stage = serde_json::from_value::<Stage>(said["stage"].clone()).ok();
+        // It is ended once its solver starts, when it only prepares a plan.
+        if let Some(stage) = stage
+            && (order.task == Task::Compute || stage < Stage::Computing)
+        {
+            let moment = said["at"].as_str().and_then(prepared::minutes);
+            let standing = Standing {
+                simulated: moment.map(prepared::moment),
+                ..stands(stage)
+            };
+            at = Some(Said::At(who.clone(), standing));
+            say(at.clone().unwrap());
         }
         if let Some(since) = said["quiet"].as_str() {
             say(Said::Stuck(
@@ -742,7 +779,7 @@ fn follow(
             ));
         }
         if said["moving"] == true {
-            say(Said::Doing(now.clone()));
+            say(at.clone().unwrap_or(Said::Doing(now.clone())));
         }
         if let Some(n) = said["ended"].as_str() {
             ended += 1;

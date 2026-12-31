@@ -7,6 +7,7 @@ use super::{App, Input, Job};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::Version;
 use ras_gui_core::native::{CHANGED, Order, Said, Task, Texts, Tools, Work};
+use ras_gui_core::progress::Standing;
 use ras_gui_core::project::{PlanRow, Project};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -20,6 +21,8 @@ pub(super) struct Make {
     pub doing: String,
     /// What can be done when that does not go on by itself, or nothing.
     pub help: &'static str,
+    /// Who works on the plan and the stage it is in, once that is known.
+    pub at: Option<(String, Standing)>,
     orders: VecDeque<Order>,
     snapshots: super::snapshots::Service,
     /// Why a plan's files could not be made, by plan number.
@@ -93,6 +96,12 @@ impl Make {
             Some('.' | '?' | '!') => format!("{doing} {help}"),
             _ => format!("{doing}. {help}"),
         })
+    }
+
+    /// The stage of this plan while it is worked on.
+    pub fn standing(&self, plan: &str) -> Option<&Standing> {
+        let (_, now) = self.at.as_ref()?;
+        (self.stage(plan) == Some(true)).then_some(now)
     }
 
     pub fn working(&self) -> bool {
@@ -342,7 +351,15 @@ impl App {
                     self.later.clear();
                 }
             });
-            ui.small(self.make.now().unwrap_or_default());
+            match &self.make.at {
+                Some((who, now)) if self.make.help.is_empty() => {
+                    ui.small(who);
+                    look::standing(ui, now);
+                }
+                _ => {
+                    ui.small(self.make.now().unwrap_or_default());
+                }
+            }
             if left > 1 {
                 ui.small(format!("{left} plans left"));
             }
@@ -409,6 +426,7 @@ impl App {
             && let Some(order) = self.make.orders.pop_front()
         {
             (self.make.doing, self.make.help) = ("Starting".into(), "");
+            self.make.at = None;
             self.make.work = Some(self.agent.snapshots.native(order, ctx));
         }
     }
@@ -429,11 +447,16 @@ impl App {
             // Something new can be there even if it failed or was stopped, such as the run in the list.
             let mut made = end.is_some();
             for said in work.news() {
+                if let Some(what) = said.doing() {
+                    (self.make.doing, self.make.help) = (what, "");
+                }
                 match said {
-                    Said::Doing(what) => (self.make.doing, self.make.help) = (what, ""),
-                    Said::Stuck(what, help) => (self.make.doing, self.make.help) = (what, help),
+                    Said::Doing(_) => self.make.at = None,
+                    Said::At(who, now) => self.make.at = Some((who, now)),
+                    Said::Stuck(_, help) => self.make.help = help,
                     Said::Ended(plan, why) => {
                         made = true;
+                        self.make.at = None;
                         if let Some(why) = why {
                             fail(plan, why);
                         }
@@ -550,10 +573,10 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.spinner();
             // What can be done about it is above the list of plans.
-            ui.label(if now {
-                self.make.doing.as_str()
-            } else {
-                "Waiting for another plan to be finished"
+            ui.label(match &self.make.at {
+                _ if !now => "Waiting for another plan to be finished",
+                Some((who, _)) if self.make.help.is_empty() => who,
+                _ => self.make.doing.as_str(),
             });
         });
         true

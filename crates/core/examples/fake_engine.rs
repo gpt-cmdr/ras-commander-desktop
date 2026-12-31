@@ -80,6 +80,13 @@ fn hec_ras(args: &[String]) {
     for n in plans {
         if n != "10" {
             println!(r#"RAS-GUI {{"started": "{n}"}}"#);
+            println!(r#"RAS-GUI {{"stage": "pre-compute", "at": ""}}"#);
+            println!(r#"RAS-GUI {{"stage": "geometry", "at": ""}}"#);
+            println!(r#"RAS-GUI {{"stage": "computing", "at": "31DEC1999 2400"}}"#);
+        }
+        let text = std::fs::read_to_string(folder.join(format!("M.p{n}"))).unwrap_or_default();
+        if text.contains("Fake=computes on") {
+            std::thread::sleep(std::time::Duration::from_secs(60));
         }
         match n.as_str() {
             "05" => {
@@ -101,6 +108,11 @@ fn hec_ras(args: &[String]) {
             "06" => {
                 println!(r#"RAS-GUI {{"quiet": "14:32"}}"#);
                 std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+            // Somebody answers it, and it goes on.
+            "11" => {
+                println!(r#"RAS-GUI {{"asks": "RAS: Which one?"}}"#);
+                println!(r#"RAS-GUI {{"moving": true}}"#);
             }
             "09" | "10" => {
                 eprintln!("out of memory");
@@ -292,6 +304,11 @@ fn main() {
             std::process::exit(3);
         }
         let support = if refused { "refused" } else { "supported" };
+        let route = match mode {
+            "told" => r#"{"key":"engine.2d_diffusion_wave","support":"supported"},"#,
+            "told in 1D" => r#"{"key":"engine.fd1d","support":"supported"},"#,
+            _ => "",
+        };
         let hint = exception.map_or_else(String::new, |(key, off)| {
             format!(
                 r#""opt_in":{{"keys":["{key}"],"verdict_with_keys":"supported",
@@ -299,13 +316,13 @@ fn main() {
             )
         });
         println!(
-            r#"{{{hint}{omitted},"features":[{{"key":"plan.breach","detail":"breach","support":"{support}"}}]}}"#
+            r#"{{{hint}{omitted},"features":[{route}{{"key":"plan.breach","detail":"breach","support":"{support}"}}]}}"#
         );
         std::process::exit(if refused { 3 } else { 4 });
     }
     let out = &args[args.iter().position(|a| a == "--out").unwrap() + 1];
     eprintln!("engine says hello");
-    if has("--progress") {
+    if has("--progress") && !mode.starts_with("told") {
         eprintln!(
             r#"{{"schema":"fast-unsteady-progress/v1","sim_hours":3,"total_hours":4,"steps":1}}"#
         );
@@ -352,6 +369,29 @@ fn main() {
                 }
             }
             println!(r#"{{"verdict":"written","engine_report":{{"solver":"faer"}}}}"#);
+        }
+        // Says what a test writes into `say` beside the results, as it comes, and ends with `end`.
+        "told" | "told in 1D" => {
+            std::fs::write(out, "half").unwrap();
+            let say = std::path::Path::new(out).with_file_name("say");
+            let mut told = 0;
+            for _ in 0..3000 {
+                let text = std::fs::read_to_string(&say).unwrap_or_default();
+                // The last line can be there in part only.
+                let whole = text.split_inclusive('\n').filter(|l| l.ends_with('\n'));
+                for line in whole.skip(told) {
+                    told += 1;
+                    if line == "end\n" {
+                        std::fs::write(out, "results").unwrap();
+                        println!(
+                            r#"{{"verdict":"written","engine_report":{{"solver":"faer"}},"timings":{{"read_s":1.2,"setup_s":0.3,"solve_s":31,"write_s":6,"total_s":38.5}}}}"#
+                        );
+                        return;
+                    }
+                    eprint!("{line}");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
         }
         // Three steps do not converge.
         "steps" | "steps left" => {

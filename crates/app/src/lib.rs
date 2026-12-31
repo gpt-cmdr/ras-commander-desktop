@@ -656,7 +656,6 @@ impl App {
                     move || wake.request_repaint(),
                     self.agent.snapshots.ended(),
                 ),
-                progress: None,
                 log: VecDeque::new(),
             });
         }
@@ -1679,6 +1678,8 @@ mod frame_tests;
 mod looks_tests;
 #[cfg(test)]
 mod map_tests;
+#[cfg(test)]
+mod progress_tests;
 #[cfg(test)]
 mod runs_tests;
 #[cfg(test)]

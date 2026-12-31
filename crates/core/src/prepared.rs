@@ -202,9 +202,30 @@ fn ends(path: &Path) -> Result<Vec<u8>, String> {
     Ok(head)
 }
 
+const MONTHS: &str = "janfebmaraprmayjunjulaugsepoctnovdec";
+
+/// When the plan of these files begins, in [`minutes`].
+pub(crate) fn starts(hdf: &Path) -> Option<i64> {
+    let session = open(hdf).ok()?;
+    let plan = session.typed_group_attributes("Plan Data/Plan Information");
+    let plan = plan.ok()?;
+    let start = plan.iter().find(|a| a.name == "Simulation Start Time")?;
+    minutes(&text(&start.value))
+}
+
+/// [`minutes`] as HEC-RAS writes them: `02JAN1900 08:04`.
+pub(crate) fn moment(minutes: i64) -> String {
+    // `stamp` begins with 1970, and the calendar is the same 2000 years later.
+    let later = minutes.saturating_add(11_016 * 1440).saturating_mul(60);
+    let s = crate::engine::stamp(later.clamp(0, 253_402_300_799) as u64);
+    let number = |digits: &str| digits.parse::<usize>().unwrap_or_default();
+    let (year, month) = (number(&s[..4]) as i64 - 2000, number(&s[4..6]) * 3 - 3);
+    let month = MONTHS[month..][..3].to_ascii_uppercase();
+    format!("{}{month}{year} {}:{}", &s[6..8], &s[9..11], &s[11..13])
+}
+
 /// Minutes since a fixed day of `31Dec2023 2400` or `01Jan2024 00:00:00`, which are the same.
-fn minutes(time: &str) -> Option<i64> {
-    const MONTHS: &str = "janfebmaraprmayjunjulaugsepoctnovdec";
+pub(crate) fn minutes(time: &str) -> Option<i64> {
     let (date, time) = time.trim().split_once(' ')?;
     let day: i64 = date.get(..2)?.parse().ok()?;
     let month = MONTHS.find(&date.get(2..5)?.to_ascii_lowercase())? as i64 / 3;
@@ -241,6 +262,26 @@ mod tests {
             2 * 1440 + 11 * 60 + 30
         );
         assert_eq!(minutes(",,,"), None);
+    }
+
+    #[test]
+    fn a_moment_is_written_as_hec_ras_does() {
+        let written = |t: &str| moment(minutes(t).unwrap());
+        assert_eq!(written("01Jan1900 2400"), "02JAN1900 00:00");
+        assert_eq!(written("31Dec2023 23:59:00"), "31DEC2023 23:59");
+        // Every day of four centuries, with their leap days.
+        let first = minutes("01Jan1890 0000").unwrap();
+        let days: Vec<String> = (0..146_097)
+            .map(|d| moment(first + d * 1440 + 754))
+            .collect();
+        assert_eq!(days.last().unwrap(), "31DEC2289 12:34");
+        for (d, day) in days.iter().enumerate() {
+            assert_eq!(minutes(day), Some(first + d as i64 * 1440 + 754), "{day}");
+            assert!(
+                !day.starts_with("00") && !day.starts_with("29FEB1900"),
+                "{day}"
+            );
+        }
     }
 
     /// Every version of the format, with every length its addresses can have.

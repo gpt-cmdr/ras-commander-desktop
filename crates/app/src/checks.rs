@@ -544,6 +544,10 @@ impl App {
             },
             threads,
             progress: about.progress,
+            reports: {
+                let answer = self.answer(key, solver).and_then(|a| a.as_ref().ok());
+                answer.and_then(|a| about.reports(&a.features))
+            },
             looked_at,
         })
     }

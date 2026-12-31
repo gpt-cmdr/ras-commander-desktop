@@ -75,7 +75,7 @@ fn end(h: Harness<'static, App>, prj: &Path) {
 }
 
 /// Fails unless these are beside each other in one line and in the window.
-fn in_one_line(h: &Harness<'static, App>, names: &[&str]) {
+pub(super) fn in_one_line(h: &Harness<'static, App>, names: &[&str]) {
     let size = h.ctx.content_rect();
     let mut last: Option<egui::Rect> = None;
     for name in names {
@@ -941,7 +941,8 @@ fn the_line_at_the_bottom_says_what_goes_on_and_stops_it() {
     press(&mut h, "All");
     press(&mut h, "Run 3 ticked plans");
     wait(&mut h, "start", |a| a.before.is_none());
-    let going = "2 plans running, 1 waiting";
+    wait(&mut h, "news", |a| a.overall().share.is_some());
+    let going = "0 of 3 done, 50 % of all";
     in_one_line(&h, &["Stop the runs", ABOUT]);
     let (words, stop) = (h.get_by_label(going), h.get_by_label("Stop the runs"));
     assert!(words.rect().right() <= stop.rect().left());
@@ -972,7 +973,8 @@ fn the_line_at_the_bottom_stops_hec_ras_too() {
     h.run_steps(3);
     press(&mut h, "Create them");
     wait(&mut h, "work", |a| a.make.stage("p06") == Some(true));
-    h.get_by_label("Plans are being prepared");
+    wait(&mut h, "stage", |a| a.make.at.is_some());
+    h.get_by_label("HEC-RAS 6.6, p06: Geometry preprocessor");
     press(&mut h, "Stop the work of HEC-RAS");
     wait(&mut h, "stop", |a| !a.make.working());
     drop(h);

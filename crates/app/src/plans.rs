@@ -7,8 +7,9 @@ use super::results_panel::{MADE_AGAIN, OLD_RESULTS, run_name};
 use super::{App, Input, InputKind, Job, path_label};
 use eframe::egui::{self, Atom, AtomExt as _, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
-use ras_gui_core::engine::{self, Progress, Record, Request, Running, Solver, Status, Version};
+use ras_gui_core::engine::{self, Record, Request, Running, Solver, Status, Version};
 use ras_gui_core::native::{Task, Texts};
+use ras_gui_core::progress::{Overall, Stage, Standing, UNREPORTED};
 use ras_gui_core::project::{Age, PlanRow};
 use ras_gui_core::refusals;
 use ras_gui_core::results::{self, Difference};
@@ -31,19 +32,10 @@ pub(super) const FOLLOW_HINT: &str = "When a time step of a 2D area does not con
 /// A run in progress, with what it has said so far.
 pub(super) struct Active {
     pub run: Running,
-    pub progress: Option<Progress>,
     pub log: VecDeque<String>,
 }
 
-pub(super) fn progress_text(p: &Progress) -> String {
-    format!("{:.1} of {:.1} simulated hours", p.sim_hours, p.total_hours)
-}
-
 impl Active {
-    fn elapsed(&self) -> String {
-        format!("{:.0} s", self.run.started.elapsed().as_secs_f64())
-    }
-
     pub fn bar(&self, ui: &mut Ui) {
         if self.run.stop_denied() {
             look::says(
@@ -52,18 +44,7 @@ impl Active {
                 "Windows did not allow this solver to stop. It is still running.",
             );
         }
-        match &self.progress {
-            Some(p) => {
-                ui.label(progress_text(p));
-                look::progress(ui, p.fraction() as f32);
-            }
-            None => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(format!("Running for {}", self.elapsed()));
-                });
-            }
-        }
+        look::standing(ui, &self.run.standing());
     }
 }
 
@@ -82,6 +63,8 @@ pub(super) enum Verdict {
 /// Where a plan stands, in a word or two for the list.
 struct State {
     word: String,
+    /// The same for a screen reader, without what changes every second.
+    read: String,
     tone: Tone,
     hint: String,
 }
@@ -116,6 +99,12 @@ pub(super) enum Lead {
 impl App {
     pub(super) fn busy(&self) -> bool {
         !self.running.is_empty() || !self.queue.is_empty()
+    }
+
+    /// How far all the runs are that were asked for together.
+    pub(super) fn overall(&self) -> Overall {
+        let going: Vec<Standing> = self.running.iter().map(|a| a.run.standing()).collect();
+        Overall::of(self.finished, &going, self.queue.len())
     }
 
     fn active(&self, plan: &str) -> Option<&Active> {
@@ -233,7 +222,6 @@ impl App {
                 .unwrap_or_default();
             self.running.push(Active {
                 run: self.agent.snapshots.engine(request, version, ctx),
-                progress: None,
                 log: VecDeque::new(),
             });
         }
@@ -256,7 +244,6 @@ impl App {
             let news = a.run.news();
             a.log.extend(news.lines);
             a.log.drain(..a.log.len().saturating_sub(engine::LOG_LINES));
-            a.progress = news.progress.or(a.progress.take());
             let going = result.is_none();
             ended.extend(result);
             going
@@ -369,35 +356,39 @@ impl App {
     fn state(&self, p: &PlanRow) -> State {
         let state = |word: &str, tone, hint: String| State {
             word: word.into(),
+            read: word.into(),
             tone,
             hint,
+        };
+        let going = |now: &Standing| State {
+            read: now.read(),
+            ..state(&now.word(), Tone::Going, now.text())
         };
         if let Some(e) = &p.error {
             return state("Unreadable", Tone::Bad, e.clone());
         }
         if let Some(a) = self.active(&p.number) {
-            let word = match &a.progress {
-                Some(p) => format!("Running {:.0}%", 100.0 * p.fraction()),
-                None => format!("Running {}", a.elapsed()),
-            };
-            return state(&word, Tone::Going, String::new());
+            return going(&a.run.standing());
         }
         if self.waiting(&p.number) {
-            return state(
-                "Waiting",
-                Tone::Idle,
-                "It starts when another run ends.".into(),
-            );
+            let why = "It starts when another run ends.";
+            return state(Stage::Waiting.words(), Tone::Idle, why.into());
         }
         match self.make.stage(&p.number) {
             Some(true) => {
+                if let Some(now) = self.make.standing(&p.number) {
+                    return going(now);
+                }
                 let word = match self.make.work.as_ref().map(|w| w.task) {
                     Some(Task::Compute) => "In HEC-RAS",
                     _ => "Preprocessing",
                 };
                 return state(word, Tone::Going, String::new());
             }
-            Some(false) => return state("Waiting", Tone::Idle, "Another plan goes first.".into()),
+            Some(false) => {
+                let why = "Another plan goes first.";
+                return state(Stage::Waiting.words(), Tone::Idle, why.into());
+            }
             None => {}
         }
         if let Some(why) = self.make.failed.get(&p.number) {
@@ -446,7 +437,9 @@ impl App {
                         .into(),
                 ),
                 Status::Written => match r.output.as_deref().map(|o| self.verdict(o)) {
-                    Some(Verdict::Working) => state("Comparing", Tone::Idle, String::new()),
+                    Some(Verdict::Working) => {
+                        state(Stage::Comparing.words(), Tone::Idle, String::new())
+                    }
                     Some(Verdict::Matches(d, unit)) => {
                         let text =
                             Self::verdict_text(&d, unit) + &comparison_notes() + &caveats(p, r);
@@ -739,7 +732,7 @@ impl App {
                 .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
                 .min_size(egui::vec2(ui.available_width(), look::ROW));
             hint.push_str("\nUp and Down to select, Space to tick or clear");
-            let name = format!("{} {}", p.title, state.word);
+            let name = format!("{} {}", p.title, state.read);
             let row = ui.add(row).on_hover_text(hint).accessible_name(name);
             // egui also counts Space as a click on the focused button.
             let space = row.has_focus()
@@ -768,9 +761,9 @@ impl App {
         if self.busy() {
             look::card(ui, |ui| {
                 let (going, waiting) = (self.running.len(), self.queue.len());
-                let total = self.finished + going + waiting;
+                let all = self.overall();
                 ui.horizontal(|ui| {
-                    ui.strong(format!("{} of {total} done", self.finished));
+                    ui.strong(all.counted());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .button("Stop")
@@ -781,10 +774,14 @@ impl App {
                         }
                     });
                 });
-                let parts = self.running.iter().filter_map(|a| a.progress);
-                let done = self.finished as f64 + parts.map(|p| p.fraction()).sum::<f64>();
-                look::progress(ui, (done / total.max(1) as f64) as f32);
-                ui.small(format!("{going} running, {waiting} waiting"));
+                let done = self.finished as f64 / all.total.max(1) as f64;
+                look::progress(ui, all.share.unwrap_or(done) as f32);
+                let waits = (waiting > 0).then(|| format!(", {waiting} waiting"));
+                let count = format!("{going} running") + &waits.unwrap_or_default();
+                let far = [count.clone(), all.outlook()].join(", ");
+                let far = RichText::new(far.trim_end_matches(", ")).small();
+                let far = ui.add(egui::Label::new(far).truncate());
+                look::read_as(&far, &count);
             });
         }
         self.make_bar(ui);
@@ -1013,9 +1010,17 @@ impl App {
             let state = self.state(p);
             let ran_or_ready =
                 self.active(&p.number).is_none() && matches!(p.input, Input::Ready { .. });
-            look::state(ui, state.tone, &state.word);
+            // A run says its stage itself.
+            if let Some(now) = self.make.standing(&p.number) {
+                look::standing(ui, now);
+            } else if self.active(&p.number).is_none() {
+                look::state(ui, state.tone, &state.word);
+            }
             if let Some(a) = self.active(&p.number) {
                 a.bar(ui);
+                if a.run.standing().reports == Some(false) {
+                    ui.small(UNREPORTED);
+                }
                 if p.native_results.is_some() {
                     ui.small("It is compared with the HEC-RAS results when it is done.");
                 }

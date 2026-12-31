@@ -159,6 +159,7 @@ fn run_json(r: &Record) -> Value {
         "steps_taken_again": r.steps_redone(),
         "steps_kept_unconverged": r.steps_not_converged(),
         "compute_seconds": r.compute_seconds(),
+        "parts_took": r.took(),
         "wall_seconds": r.wall_seconds,
         "accuracy_tier": r.accuracy_tier(),
         "unqualified": r.unqualified(),
@@ -465,13 +466,16 @@ impl App {
         if !self.running.is_empty() {
             let runs = self.running.iter().map(|a| {
                 let tail = a.log.len().saturating_sub(LOG_TAIL);
+                let now = a.run.standing();
                 json!({
                     "plan": a.run.plan,
                     "solver": a.run.solver.flag(),
                     "solver_name": a.run.solver.label(),
                     "status": "running", "has_results": false,
                     "seconds": a.run.started.elapsed().as_secs(),
-                    "progress": a.progress.map(|p| p.fraction()),
+                    "stage": now.stage.words(),
+                    "progress": now.share,
+                    "doing": now.text(),
                     "log": a.log.range(tail..).collect::<Vec<_>>(),
                 })
             });
@@ -483,6 +487,7 @@ impl App {
                 "runs": runs.collect::<Vec<_>>(),
                 "finished": self.finished,
                 "waiting": self.queue.len(),
+                "overall": self.overall().text(),
             });
         }
         if self.agent.ask.is_some() {

@@ -206,6 +206,7 @@ fn run_and_fetch(app: &mut App, ctx: &egui::Context, engine: Engine) {
         choice: Choice::default(),
         threads: 1,
         progress: true,
+        reports: None,
         looked_at: None,
     };
     super::tests::does(&dir, "02", "snapshot");
