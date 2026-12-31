@@ -182,11 +182,12 @@ impl App {
         }
         let mut view = None;
         let mut show = None;
+        let mut settle = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for a in &self.running {
                 ui.horizontal(|ui| {
                     ui.strong(format!("{} with {}", a.run.plan, a.run.solver.flag()));
-                    if ui.button("Cancel").clicked() {
+                    if ui.button("Stop").clicked() {
                         a.run.cancel();
                     }
                     a.bar(ui);
@@ -218,7 +219,9 @@ impl App {
                         let (color, word) = status(ui, r.status);
                         ui.colored_label(color, word);
                         ui.strong(run_name(r));
-                        ui.label(format!("{:.1} s in total", r.wall_seconds));
+                        if let Some(seconds) = r.wall_seconds {
+                            ui.label(format!("{seconds:.1} s in total"));
+                        }
                         if let Some(s) = r.compute_seconds() {
                             ui.label(format!("{s:.2} s computing"));
                         }
@@ -238,7 +241,9 @@ impl App {
                             );
                         }
                     });
-                    if let Some(changed) = self.changed_since(r) {
+                    if !r.unresolved()
+                        && let Some(changed) = self.changed_since(r)
+                    {
                         ui.colored_label(warn(ui), changed);
                     }
                     let unqualified = r.unqualified();
@@ -261,6 +266,18 @@ impl App {
                     if let Some(why) = &r.unsaved {
                         ui.colored_label(warn(ui), why);
                     }
+                    if r.unresolved() && !r.other_window {
+                        let button = egui::Button::new("It isn't running any more");
+                        let hint = "Confirm only if you know the solver has stopped. The outcome \
+                                    stays unknown, and you can run this plan again.";
+                        if ui
+                            .add_enabled(self.settling.is_none(), button)
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
+                            settle = Some(r.clone());
+                        }
+                    }
                     let refused = r.refusals();
                     if !refused.is_empty() {
                         ui.push_id(&r.folder, |ui| {
@@ -274,6 +291,10 @@ impl App {
                 self.hec_ras_run(ui, h, &mut view, &mut show);
             }
         });
+        if let Some(record) = settle {
+            let notes = self.settings.attempts();
+            self.settling = Some(Job::start(ctx, move || vec![record.settle(&notes)]));
+        }
         if let Some((plan, out)) = view {
             // A run may be of a plan other than the selected one: compare it with its own.
             if let Ok(i) = self.plan_index(Some(&plan)) {
@@ -459,6 +480,7 @@ fn results_buttons(
 
 fn status(ui: &Ui, status: Status) -> (Color32, &'static str) {
     match status {
+        Status::Unknown | Status::Starting | Status::Running => (warn(ui), "Unknown"),
         Status::Written => (good(ui), "Completed"),
         Status::Refused => (warn(ui), "Refused"),
         Status::Failed => (bad(ui), "Failed"),

@@ -352,6 +352,7 @@ impl App {
             input: path.clone(),
             companions: companions.clone(),
             runs_dir: project.runs_dir(),
+            notes: self.settings.attempts(),
             plan: row.number.clone(),
             choice: Choice {
                 solver,
