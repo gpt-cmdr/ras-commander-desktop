@@ -18,8 +18,8 @@ pub struct Settings {
     /// The Python with RAS Commander the user chose; otherwise it is searched for.
     pub python: Option<PathBuf>,
     pub last_project: Option<PathBuf>,
-    /// The user has turned the street map off, whose tiles are downloaded for the area on screen.
-    pub no_street_map: bool,
+    /// The user has turned the street map on, whose tiles are downloaded for the area on screen.
+    pub street_map: bool,
     /// Fields from a newer version of the program, kept as they are.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -309,7 +309,8 @@ mod tests {
         let mut s = load_from(Some(base.clone()));
         assert_eq!(s.engine, Some("old.exe".into()));
         assert_eq!(s.last_project, Some("a.prj".into()));
-        assert!(s.no_street_map);
+        // On from the start then, unless turned off. Now it is only on once it was turned on.
+        assert!(!s.street_map);
         s.engine = Some("new.exe".into());
         s.save().unwrap();
         let new = base.join("ras-commander-desktop").join("settings.json");

@@ -223,7 +223,7 @@ impl Default for Map {
             shown: None,
             main: None,
             notes: Vec::new(),
-            streets: true,
+            streets: false,
             placed: false,
             ramps: Ramp::defaults(false),
             legend: true,
@@ -806,7 +806,7 @@ impl Map {
     }
 
     /// Empties the map for another project, which starts with its own layers turned on. The street
-    /// map stays off once it was turned off: its tiles tell another server where the model is.
+    /// map stays as the user left it: its tiles tell another server where the model is.
     pub fn forget(&mut self, metric: bool) -> Result<(), String> {
         self.kept.clear();
         self.order.clear();
@@ -995,6 +995,12 @@ impl Map {
         let maps = self.gis.session.project.maps.iter();
         maps.flat_map(|m| m.layers.iter().map(|l| l.name.clone()))
             .collect()
+    }
+
+    /// How many places the map gets tiles from.
+    #[cfg(test)]
+    pub(crate) fn tile_sources(&self) -> usize {
+        self.gis.session.project.map().tiles.len()
     }
 
     /// The row with this name.

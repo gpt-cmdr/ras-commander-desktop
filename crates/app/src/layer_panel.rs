@@ -291,7 +291,9 @@ impl App {
             let mut streets = self.map.streets;
             let row = ui.horizontal(|ui| {
                 ui.add_space(FOLD + ui.spacing().item_spacing.x);
-                ui.checkbox(&mut streets, RichText::new("Street map").strong())
+                let row = ui.checkbox(&mut streets, RichText::new("Street map").strong());
+                ui.small("from openstreetmap.org");
+                row
             });
             let row = row.inner.on_hover_text(
                 "Downloads tiles from openstreetmap.org, which shows that server the area \
@@ -299,7 +301,7 @@ impl App {
             );
             if row.changed() {
                 result = self.map.set_streets(streets);
-                self.settings.no_street_map = !streets;
+                self.settings.street_map = streets;
                 self.save_settings(ui.ctx());
             }
         }
