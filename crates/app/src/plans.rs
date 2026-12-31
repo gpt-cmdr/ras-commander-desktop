@@ -939,6 +939,21 @@ impl App {
                 }
                 ui.small(format!("{reason}."));
             }
+            if !p.results_not_read.is_empty() {
+                // The same file can be of no use as an input, which is said already.
+                let said = match &p.input {
+                    Input::Ready { passed_over, .. } => passed_over.as_deref().unwrap_or_default(),
+                    Input::Missing { reason, .. } => reason,
+                };
+                let not_said = p.results_not_read.iter().filter(|why| !said.contains(*why));
+                let mut text: String = not_said.map(|why| format!("{why}. ")).collect();
+                if p.native_results.is_some() {
+                    text += "Older results of HEC-RAS are used instead.";
+                }
+                if !text.is_empty() {
+                    ui.small(text.trim_end());
+                }
+            }
             let output = self.latest(&p.number).and_then(|r| r.output.clone());
             if output.is_some() || p.native_results.is_some() {
                 ui.horizontal_wrapped(|ui| {

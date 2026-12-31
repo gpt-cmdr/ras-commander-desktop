@@ -2,6 +2,7 @@
 
 use super::{STOPPED, extras, made_dir, new_name, plan_number};
 use crate::engine::{Status, stamp};
+use crate::prepared;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -25,8 +26,12 @@ pub struct NativeRun {
     pub seconds: Option<f64>,
     /// Why it made no results.
     error: Option<String>,
+    /// Its results file, when all of it is there.
     #[serde(skip)]
     pub output: Option<PathBuf>,
+    /// Why the results file that is there does not count.
+    #[serde(skip)]
+    not_read: Option<String>,
     /// What HEC-RAS showed meanwhile, one message in a line.
     #[serde(skip)]
     pub messages: Option<String>,
@@ -61,6 +66,7 @@ impl Going {
                 seconds: None,
                 error: None,
                 output: None,
+                not_read: None,
                 messages: None,
                 not_kept: None,
                 folder: PathBuf::new(),
@@ -115,7 +121,8 @@ impl NativeRun {
     pub fn why(&self) -> Option<&str> {
         let gone = "Its results file is not there any more.";
         let gone = self.output.is_none().then_some(gone);
-        self.error.as_deref().or(gone)
+        let not_read = self.not_read.as_deref();
+        self.error.as_deref().or(not_read).or(gone)
     }
 
     /// The run in a folder, when it is of the project with the file name `stem`: several can be in one
@@ -152,7 +159,8 @@ impl NativeRun {
         }
         // What the files are named after counts, whatever the record says.
         run.plan = plan_number(Path::new(plan));
-        run.output = output;
+        run.not_read = output.as_deref().and_then(|p| prepared::whole(p).err());
+        run.output = output.filter(|_| run.not_read.is_none());
         run.folder = folder;
         Some(run)
     }
