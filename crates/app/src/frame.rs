@@ -406,9 +406,23 @@ impl App {
     fn right_of_line(&mut self, ui: &mut Ui, width: f32, ctx: &egui::Context) {
         let going = self.going();
         let waits = self.waits_now(ui);
-        let parts = going.len() + usize::from(!waits.is_empty());
+        let mut kept_back: Vec<&str> = self.kept_back().map(|r| &*r.plan).collect();
+        kept_back.sort_unstable();
+        kept_back.dedup();
+        let parts = [waits.is_empty(), kept_back.is_empty()];
+        let parts = going.len() + parts.iter().filter(|none| !**none).count();
         // Together they leave room for the rest of the line, however much goes on.
         let each = 0.42 * width / parts.max(1) as f32;
+        if !kept_back.is_empty() {
+            let text = format!("Files of {} not kept yet", kept_back.join(", "));
+            let hint = "HEC-RAS has finished, but something is in the way. Runs says what.";
+            within(ui, each, |ui| {
+                let label = egui::Label::new(Tone::Warn.text(ui, &text)).truncate();
+                let label = ui.add(label.show_tooltip_when_elided(false));
+                look::read_as(&label, &text);
+                label.on_hover_text(format!("{text}\n{hint}"));
+            });
+        }
         for (text, name, stop) in going {
             within(ui, each - 50.0, |ui| {
                 let label = ui.add(egui::Label::new(Tone::Going.text(ui, &text)).truncate());

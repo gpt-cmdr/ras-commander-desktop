@@ -179,6 +179,7 @@ fn hec_ras_json(r: &NativeRun) -> Value {
         "run": hec_ras_name(r),
         "status": status(r.status()),
         "plan": r.plan,
+        "task": r.task,
         "computed_by_hec_ras": r.hec_ras,
         "results": r.output,
         "message": r.why(),
@@ -581,6 +582,9 @@ impl App {
         let solver = no_solver.is_none().then_some(self.solver);
         let version = key.as_ref().filter(|_| no_version.is_none());
         let version = version.and_then(|k| k.version);
+        // Those that keep a plan from being started come first, and those that wait for a person.
+        let mut hec_ras_runs: Vec<_> = project.hec_ras_runs.iter().collect();
+        hec_ras_runs.sort_by_key(|r| !(r.unresolved() || r.waits));
         json!({
             "project": project.title,
             "snapshots":self.agent.snapshots.state(),
@@ -612,8 +616,9 @@ impl App {
                 "status": status(r.status), "message": r.message, "plan": r.plan,
                 "solver": r.solver(), "solver_name": r.solver_text(), "has_results": r.output.is_some(),
             })).collect::<Vec<_>>(),
-            "hec_ras_runs": project.hec_ras_runs.iter().take(20).map(|r| json!({
-                "run": hec_ras_name(r), "plan": r.plan, "hec_ras": r.hec_ras,
+            "hec_ras_runs": hec_ras_runs.iter().take(20).map(|r| json!({
+                "run": hec_ras_name(r), "status": status(r.status()), "plan": r.plan,
+                "task": r.task, "hec_ras": r.hec_ras,
                 "has_results": r.output.is_some(), "message": r.why(),
             })).collect::<Vec<_>>(),
         })

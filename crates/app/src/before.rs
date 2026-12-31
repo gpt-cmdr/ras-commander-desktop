@@ -353,9 +353,12 @@ impl App {
             let tools = self.make.tools.as_ref().and_then(Job::ready);
             let here = |v: &Version| tools.is_some_and(|t| t.has(v.release()));
             for row in &mut later.rows {
-                row.stopped = self.make.stopped.get(&row.plan).cloned();
+                let stopped = self.make.stopped.get(&row.plan).cloned();
                 let missing = later.version.filter(|v| !here(v));
-                row.absent = missing.filter(|_| row.stopped.is_some());
+                row.absent = missing.filter(|_| stopped.is_some());
+                let mut waits = self.kept_back().filter(|r| r.plan == row.plan);
+                let waits = || Some(waits.next()?.why()?.to_owned());
+                row.stopped = stopped.or_else(waits);
             }
             self.before = Some(later).filter(|b| !b.rows.is_empty());
         }
