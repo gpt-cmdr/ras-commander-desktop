@@ -1267,7 +1267,6 @@ fn a_warning_stays_above_the_numbers_and_stops_copying() {
 
 #[test]
 fn a_file_that_cannot_be_read_now_can_be_read_again() {
-    use std::os::windows::fs::OpenOptionsExt;
     let _window = one_window();
     let (mut h, dir) = opened("places", "tables-unreadable", SIZE, 1.0);
     let file = dir.join("M.g02.hdf");
@@ -1276,6 +1275,7 @@ fn a_file_that_cannot_be_read_now_can_be_read_again() {
     };
     for (what, said, details) in [
         ("gone", "The file isn't there any more", "os error 2"),
+        #[cfg(windows)]
         ("in use", "Another program is using the file", "os error 32"),
         ("cut off", "The file isn't complete", "cut off"),
         (
@@ -1287,18 +1287,22 @@ fn a_file_that_cannot_be_read_now_can_be_read_again() {
         replace(&file, "places");
         ask(&mut h);
         h.get_by_label("Copy");
+        #[cfg(windows)]
         let mut held = None;
         match what {
             "gone" => std::fs::remove_file(&file).unwrap(),
             "cut off" => cut_off(&file),
             "no geometry" => replace(&file, "no-geometry"),
-            _ => {
+            #[cfg(windows)]
+            "in use" => {
+                use std::os::windows::fs::OpenOptionsExt;
                 let all = std::fs::OpenOptions::new()
                     .read(true)
                     .share_mode(0)
                     .open(&file);
                 held = Some(all.unwrap());
             }
+            _ => unreachable!(),
         }
         ask(&mut h);
         picture(&mut h, &format!("tables, file {what}"));
@@ -1311,6 +1315,7 @@ fn a_file_that_cannot_be_read_now_can_be_read_again() {
         h.run_steps(10);
         h.get_by_label_contains(details);
         press(&mut h, "Details");
+        #[cfg(windows)]
         drop(held);
         replace(&file, "places");
         press(&mut h, "Read again");
