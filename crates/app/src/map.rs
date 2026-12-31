@@ -1004,6 +1004,7 @@ impl Map {
     /// Takes everything off the map.
     pub fn clear(&mut self) -> Result<(), String> {
         self.shown = None;
+        self.placed = false;
         self.model = Extent::EMPTY;
         self.reading = None;
         self.mark.clear();
