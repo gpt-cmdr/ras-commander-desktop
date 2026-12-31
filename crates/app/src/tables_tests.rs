@@ -43,7 +43,6 @@ fn opened(name: &str, test: &str, size: [f32; 2], pixels: f32) -> (Harness<'stat
     std::fs::copy(data(name), dir.join("M.g02.hdf")).unwrap();
     let mut app = App::new(Settings::default());
     app.engine = None;
-    app.map.streets = false;
     if name == "places-degrees" {
         app.crs = "EPSG:4326".into();
     }

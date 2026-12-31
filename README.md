@@ -163,7 +163,8 @@ can't be answered, the window says so; whether to stop it is up to you.
 - Cell faces and computation points are drawn once the map is close enough to tell them apart. The
   layer list says **zoom in to see** until then.
 - The street map is off until you tick **Street map** under the layers. Its tiles come from
-  openstreetmap.org, which then sees the area on your screen. Your choice is kept.
+  openstreetmap.org, which then sees the area on your screen. Your choice is kept for the next start.
+  Unticking it turns it off in the program's other windows too.
 - Terrain modifications are not drawn: the terrain is shown as it was before them.
 - Event conditions and web maps are listed but not drawn. Of a plan's results, only the highest values
   are mapped.

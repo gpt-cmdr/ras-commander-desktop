@@ -295,7 +295,7 @@ impl App {
             None => {}
         }
         if self.map.placed {
-            let mut streets = self.map.streets;
+            let mut streets = self.map.streets.on();
             let hint = "Downloads tiles from openstreetmap.org, which shows that server the area \
                         you are looking at.";
             let row = ui.horizontal(|ui| {
@@ -307,10 +307,9 @@ impl App {
                 })
             });
             if row.inner.inner.changed() {
-                result = self.map.set_streets(streets);
-                if result.is_ok() {
-                    self.settings.street_map = streets;
-                    self.save_settings(ui.ctx());
+                self.notices.retain(|(kind, _)| *kind != Notice::Streets);
+                if let Err(e) = self.map.turn_streets(streets) {
+                    self.report(Notice::Streets, e);
                 }
             }
         }
