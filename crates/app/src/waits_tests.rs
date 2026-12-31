@@ -278,20 +278,32 @@ fn escape_closes_agent_access_without_turning_it_on() {
 #[test]
 fn escape_closes_only_the_front_window() {
     let _window = one_window();
-    for (front, agent_stays) in [("Agent access", false), ("Engine files", true)] {
+    // A line of each window that lies free of the other one.
+    let lines = [
+        ("Off each time the program starts", false),
+        ("The fast-unsteady program.", true),
+    ];
+    for (front, agent_stays) in lines {
         let mut h = window("front");
         press(&mut h, "Engine files…");
         h.state_mut().agent.shown = true;
         h.run_steps(3);
         assert!(h.state().engine_files && h.state().agent.shown);
+        h.get_by_label_contains(front).click();
+        h.run_steps(2);
         // The map legend is at the same level and may lie above both.
-        for id in [front, "legend"] {
-            let id = egui::Id::unique(id);
-            h.ctx
-                .move_to_top(egui::LayerId::new(egui::Order::Middle, id));
-        }
+        let legend = egui::Id::unique("legend");
+        h.ctx
+            .move_to_top(egui::LayerId::new(egui::Order::Middle, legend));
         h.step();
-        picture(&mut h, "front");
+        picture(
+            &mut h,
+            if agent_stays {
+                "front-engine"
+            } else {
+                "front-agent"
+            },
+        );
         h.key_press(K::Escape);
         h.step();
         let left = (h.state().agent.shown, h.state().engine_files);
@@ -332,6 +344,43 @@ fn escape_in_a_text_field_only_leaves_the_field() {
         h.step();
         assert_eq!(h.state().engine_files, open);
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_field_that_goes_away_leaves_the_next_escape_to_the_window() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("escape-gone");
+    app.map_job = None;
+    app.crs = "1".into();
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    h.state_mut().engine_files = true;
+    // Emptied, it is not asked for any more.
+    h.get_by_role_and_label(egui::Role::TextInput, "Coordinate system")
+        .focus();
+    h.run_steps(2);
+    assert!(h.ctx.text_edit_focused());
+    h.key_press(K::End);
+    h.key_press(K::Backspace);
+    h.run_steps(2);
+    assert!(h.query_by_label("Coordinate system").is_none());
+    h.key_press(K::Escape);
+    h.step();
+    assert!(!h.state().engine_files, "of the text field");
+
+    // HEC-RAS has no such number.
+    h.get_by_role_and_label(egui::Role::SpinButton, "At once")
+        .focus();
+    h.run_steps(2);
+    assert!(h.ctx.text_edit_focused());
+    h.state_mut().engine_files = true;
+    h.state_mut().hec_ras = true;
+    h.run_steps(2);
+    assert!(h.query_by_label("At once").is_none());
+    h.key_press(K::Escape);
+    h.step();
+    assert!(!h.state().engine_files, "of the number");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -386,19 +435,39 @@ fn a_question_that_is_hidden_behind_another_keeps_no_keys() {
     wait(&mut h, "assessment", checked);
     press(&mut h, "Run 1 ticked plan");
     wait(&mut h, "question", |a| a.question().is_some());
-    h.state_mut().offer = Some(Job::Ready(Ok(vec![Found {
-        path: "Other.prj".into(),
-        title: "Other".into(),
-    }])));
-    h.step();
+    let offer = |h: &mut Harness<'static, App>| {
+        h.state_mut().offer = Some(Job::Ready(Ok(vec![Found {
+            path: "Other.prj".into(),
+            title: "Other".into(),
+        }])));
+        h.step();
+        assert!(!h.state().offer_is_shown());
+        h.key_press(K::Escape);
+        h.run_steps(2);
+        assert!(h.state().offer_is_shown());
+        h.get_by_label("Cancel").hover();
+        h.run_steps(5);
+        h.get_by_label("Esc");
+        h.key_press(K::Escape);
+        h.step();
+        assert!(h.state().offer.is_none());
+    };
     h.get_by_label("Before they run");
-    assert!(!h.state().offer_is_shown());
-    h.key_press(K::Escape);
-    h.run_steps(2);
-    assert!(h.state().before.is_none() && h.state().offer_is_shown());
-    h.key_press(K::Escape);
-    h.step();
-    assert!(h.state().offer.is_none());
+    offer(&mut h);
+    assert!(h.state().before.is_none());
+    let run = Command::StartRun(StartRun::default());
+    let ctx = egui::Context::default();
+    h.state_mut().perform(run, &ctx).unwrap();
+    offer(&mut h);
+    assert!(h.state().agent.ask.is_none());
+    // The question before closing goes by itself when nothing runs.
+    let app = h.state_mut();
+    app.offer = Some(Job::Ready(Ok(Vec::new())));
+    assert!(app.offer_is_shown());
+    app.confirm_close = true;
+    assert!(!app.offer_is_shown());
+    (app.confirm_close, app.closing) = (false, true);
+    assert!(!app.offer_is_shown());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -660,13 +729,21 @@ fn reload_takes_away_that_the_project_could_not_be_read_again() {
     app.hold_maps = true;
     app.project = Some(Project::open(&file).unwrap());
     let mut h = harness(app);
-    h.state_mut().make.refresh = Some(Job::Ready(Err("In use".into())));
-    h.run_steps(3);
-    h.get_by_label_contains("the project could not be read again: In use.");
-    h.key_press(K::F5);
-    h.step();
-    wait(&mut h, "reload", |a| a.opening.is_none());
-    h.run_steps(2);
-    assert!(h.state().error().is_none(), "{:?}", h.state().error());
+    for by_key in [true, false] {
+        h.state_mut().make.refresh = Some(Job::Ready(Err("In use".into())));
+        h.run_steps(3);
+        h.get_by_label_contains("the project could not be read again: In use.");
+        if by_key {
+            h.key_press(K::F5);
+        } else {
+            // By itself, when it can be read again.
+            let new = Project::open(&file).unwrap();
+            h.state_mut().refreshed(new, &egui::Context::default());
+        }
+        h.step();
+        wait(&mut h, "reload", |a| a.opening.is_none());
+        h.run_steps(2);
+        assert!(h.state().error().is_none(), "{:?}", h.state().error());
+    }
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
