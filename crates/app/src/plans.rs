@@ -8,7 +8,7 @@ use super::{App, Input, InputKind, Job, path_label};
 use eframe::egui::{self, Atom, AtomExt as _, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
 use ras_gui_core::engine::{self, Progress, Record, Request, Running, Solver, Status, Version};
-use ras_gui_core::native::{Task, Texts};
+use ras_gui_core::native::{NativeRun, Task, Texts};
 use ras_gui_core::project::{Age, PlanRow};
 use ras_gui_core::refusals;
 use ras_gui_core::results::{self, Difference};
@@ -27,6 +27,18 @@ pub(super) const FOLLOW: &str = "Follow HEC-RAS exactly";
 pub(super) const FOLLOW_HINT: &str = "When a time step of a 2D area does not converge, HEC-RAS keeps it and \
      goes on. The engine takes it again in smaller pieces, so its results differ from HEC-RAS there. Turn \
      this on to compare the two. It changes nothing for a plan whose steps all converge.";
+
+const SETTLE_HINT: &str =
+    "\nUnder Runs, choose “It isn't running any more” only if you know it has stopped.";
+
+/// Said of a run that HEC-RAS has finished while something is in the way of its files.
+pub(super) const NOT_KEPT: &str = "Not kept yet";
+
+/// What is known about a run of HEC-RAS that nobody in this window can say the end of.
+fn unresolved(r: &NativeRun) -> String {
+    let hint = if r.other_window { "" } else { SETTLE_HINT };
+    r.why().unwrap_or_default().to_owned() + hint
+}
 
 /// A run in progress, with what it has said so far.
 pub(super) struct Active {
@@ -404,6 +416,17 @@ impl App {
         if let Some(why) = self.make.failed.get(&p.number) {
             return state("Failed", Tone::Bad, why.clone());
         }
+        if let Some(r) = self.unresolved_in_hec_ras(&p.number) {
+            return state("Unknown", Tone::Warn, unresolved(r));
+        }
+        if let Some(r) = self.without_results_in_hec_ras(p) {
+            let why = r.why().unwrap_or_default().into();
+            return match r.status() {
+                _ if r.waits => state(NOT_KEPT, Tone::Warn, why),
+                Status::Failed => state("Failed", Tone::Bad, why),
+                _ => state("Unknown", Tone::Warn, why),
+            };
+        }
         // A plain fact and no fault of the plan. A run can still come of it.
         let old = !self.hec_ras && self.preprocessed_by_another(p);
         let latest = self.latest(&p.number);
@@ -430,10 +453,8 @@ impl App {
             };
             return match r.status {
                 Status::Unknown | Status::Starting | Status::Running => {
-                    let mut text = message();
-                    if r.unresolved() && !r.other_window {
-                        text.push_str("\nUnder Runs, choose “It isn't running any more” only if you know it has stopped.");
-                    }
+                    let settle = r.unresolved() && !r.other_window;
+                    let text = message() + if settle { SETTLE_HINT } else { "" };
                     state("Unknown", Tone::Warn, text)
                 }
                 Status::Refused => state("Can't run", Tone::Warn, message()),
@@ -1065,9 +1086,10 @@ impl App {
                 });
             }
             // Under the buttons, which then stay where they are when the comparison comes in.
-            if (ran_or_ready || self.latest(&p.number).is_some_and(Record::unresolved))
-                && !state.hint.is_empty()
-            {
+            let unresolved = self.latest(&p.number).is_some_and(Record::unresolved)
+                || self.unresolved_in_hec_ras(&p.number).is_some()
+                || self.without_results_in_hec_ras(p).is_some();
+            if (ran_or_ready || unresolved) && !state.hint.is_empty() {
                 ui.label(&state.hint);
             }
         });
@@ -1111,6 +1133,40 @@ impl App {
         }
     }
 
+    /// A run of a plan in HEC-RAS that nobody in this window can say the end of.
+    fn unresolved_in_hec_ras(&self, plan: &str) -> Option<&NativeRun> {
+        let mut runs = self.project.iter().flat_map(|p| &p.hec_ras_runs);
+        runs.find(|r| r.plan == plan && r.unresolved())
+    }
+
+    /// The runs that HEC-RAS has finished while something is in the way of their files.
+    pub(super) fn kept_back(&self) -> impl Iterator<Item = &NativeRun> {
+        let runs = self.project.iter().flat_map(|p| &p.hec_ras_runs);
+        runs.filter(|r| r.waits)
+    }
+
+    /// The last run of a plan in HEC-RAS when it was lost or failed, unless something newer says how the
+    /// plan is.
+    fn without_results_in_hec_ras(&self, p: &PlanRow) -> Option<&NativeRun> {
+        // The newest comes first.
+        let mut runs = self.project.iter().flat_map(|p| &p.hec_ras_runs);
+        let run = runs.find(|r| r.plan == p.number)?;
+        let files = [p.input_ms, p.results_ms].into_iter().flatten().max();
+        let solver = self.latest(&p.number).map(|r| r.started_unix * 1000);
+        let last = files.max(solver) < Some(run.started_ms);
+        let counts = match run.status() {
+            // The files it has are as good as they were before HEC-RAS was to make them again.
+            _ if run.task == Task::Prepare && matches!(p.input, Input::Ready { .. }) => false,
+            Status::Unknown => true,
+            _ if run.waits => true,
+            Status::Failed => !self.edited_since(run),
+            _ => false,
+        };
+        // What went wrong in this window is said by `made`.
+        let said = self.make.failed.contains_key(&p.number);
+        (last && counts && !said).then_some(run)
+    }
+
     /// Why nothing can be started for these plans now, neither the engine nor HEC-RAS. A plan is
     /// worked on in one place at a time: the engine would read what HEC-RAS is about to replace.
     pub(super) fn not_now(&self, plans: &[&PlanRow]) -> Option<String> {
@@ -1124,6 +1180,9 @@ impl App {
             let n = &p.number;
             if self.later.iter().any(|b| b.runs_later(n)) {
                 return Some(format!("{n} is run once it is preprocessed"));
+            }
+            if let Some(r) = self.unresolved_in_hec_ras(n) {
+                return Some(format!("{n}: {}", unresolved(r)));
             }
             if let Some(run) = self.runs.iter().find(|r| r.plan == *n && r.unresolved()) {
                 if run.other_window {

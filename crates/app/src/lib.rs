@@ -56,6 +56,7 @@ use std::time::{Duration, Instant};
 const SAVED_WITHIN: Duration = Duration::from_secs(10);
 const COPYING: &str = "Wait for the copy to finish or stop it before opening another project.";
 const OPENING: &str = "A project is already opening.";
+const NOT_UPDATED: &str = "The run could not be updated. Press F5 and try again.";
 
 /// The width between the panels at the sides in which the coordinate system takes two rows.
 const BETWEEN: f32 = 330.0;
@@ -220,7 +221,7 @@ impl<T: Send + 'static> Job<Result<T, String>> {
 }
 
 /// A project and its earlier runs.
-type Opened = Result<(Project, Vec<Record>), String>;
+type Opened = Result<(Project, Vec<Record>, Option<native::Job>), String>;
 type Act = fn(&mut App);
 
 /// A results file being looked at, and its comparison with another of the same plan.
@@ -545,9 +546,9 @@ impl App {
         let file = path.to_path_buf();
         let notes = self.settings.attempts();
         let job = Job::start(ctx, move || {
-            let project = Project::open(&file)?;
+            let (project, left) = make::read(&file, &notes, false, true)?;
             let runs = engine::reopen(&project.runs_dir(), &notes);
-            Ok((project, runs))
+            Ok((project, runs, left))
         });
         self.agent.snapshots.opening(true);
         self.opening = Some((path.to_path_buf(), job));
@@ -558,7 +559,7 @@ impl App {
     fn opened(&mut self, path: &Path, result: Opened, ctx: &egui::Context) {
         self.agent.snapshots.opening(false);
         match result {
-            Ok((p, mut runs)) => {
+            Ok((mut p, mut runs, left)) => {
                 if !self.copying() {
                     self.dismiss_copy();
                 }
@@ -615,6 +616,7 @@ impl App {
                     self.make.release = None;
                     self.make.all_the_same = false;
                 }
+                self.look_after(&mut p, left, ctx);
                 self.make.look_again_if_missing();
                 self.settings.last_project = Some(p.path.clone());
                 self.project = Some(Arc::new(p));
@@ -781,8 +783,10 @@ impl App {
             a.run.close();
             Stopping::Run(Box::new(a.run))
         }));
-        let work = self.make.work.take();
-        self.stopping.extend(work.map(Stopping::Work));
+        self.stopping.extend(self.make.work.take().map(|w| {
+            w.close();
+            Stopping::Work(w)
+        }));
         if let Some(server) = self.agent.server.take() {
             self.stop_server(server);
         }
@@ -914,10 +918,7 @@ impl App {
                     self.watch_runs(ctx);
                     self.refresh_validation();
                 }
-                _ => self.report(
-                    Notice::Project,
-                    "The run could not be updated. Press F5 and try again.".into(),
-                ),
+                _ => self.report(Notice::Project, NOT_UPDATED.into()),
             }
         }
         if let Some(at) = self.check_owners
@@ -1442,6 +1443,7 @@ impl App {
 
     fn can_open(&self) -> bool {
         self.settling.is_none()
+            && self.make.settling.is_none()
             && !self.copying()
             && !self.busy()
             && !self.make.working()
@@ -1703,6 +1705,8 @@ fn path_label(ui: &mut Ui, path: &Path) {
 mod before_tests;
 #[cfg(test)]
 mod early_tests;
+#[cfg(all(test, windows))]
+mod forced_end_tests;
 #[cfg(test)]
 mod frame_tests;
 #[cfg(test)]

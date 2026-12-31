@@ -508,6 +508,7 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
     let beside = req.input.parent().unwrap().to_owned();
     let folder = beside.join("model");
     std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("M.prj"), "Proj Title=T\n").unwrap();
     // Where the files are made, until all of them are there.
     let half_made = || {
         let all = std::fs::read_dir(&beside).unwrap().flatten();
@@ -521,6 +522,7 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
         Order {
             project: folder.join("M.prj"),
             runs_dir: req.runs_dir.clone(),
+            notes: beside.join("notes"),
             plans: vec![plan.clone()],
             task: Task::Prepare,
             // HEC-RAS is not tried after a stop. That would be another error.
@@ -568,6 +570,7 @@ fn to_prepare(test: &str, more: &str) -> Order {
         texts: Texts::of(&project, &plan),
         project,
         runs_dir: folder.join("fast-unsteady-runs"),
+        notes: folder.with_file_name("notes"),
         plans: vec![plan],
         task: Task::Prepare,
         hec_ras: Err("not here".into()),
@@ -976,6 +979,7 @@ fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
         Order {
             project: folder.join("M.prj"),
             runs_dir: runs_dir.clone(),
+            notes: beside.join("notes"),
             plans: plans.to_vec(),
             task: Task::Compute,
             hec_ras: Ok(HecRas {
@@ -1108,6 +1112,7 @@ fn computed(name: &str, plans: &[&str], stop: bool) -> Computed {
     let order = Order {
         project: project.clone(),
         runs_dir: folder.join("fast-unsteady-runs"),
+        notes: folder.with_file_name("notes"),
         plans,
         task: Task::Compute,
         hec_ras: Ok(HecRas {
@@ -1150,16 +1155,27 @@ fn a_run_of_hec_ras_that_was_stopped_or_broke_down_stays_in_the_list() {
     );
     assert!(run.name().starts_with("p06-2") && run.name().ends_with('Z'));
 
-    let (end, _, runs) = computed("broke-down", &["p09"], false);
-    assert!(end.unwrap_err().contains("out of memory"));
+    let why = |news: &[Said], plan: &str| match news.last() {
+        Some(Said::Ended(p, Some(why))) if p == plan => why.clone(),
+        _ => panic!("{news:?}"),
+    };
+    let (end, news, runs) = computed("broke-down", &["p09"], false);
+    assert_eq!(end, Ok(()));
+    assert!(why(&news, "p09").contains("out of memory"));
     let [run] = &runs[..] else { panic!("{runs:?}") };
     assert_eq!(run.status(), Status::Failed);
     assert!(run.why().unwrap().contains("out of memory"), "{run:?}");
 
     // Before it began with a plan: that one was asked for and has no results. The one before has them.
     for plans in [&["p10"][..], &["p04", "p10", "p11"]] {
-        let (end, _, runs) = computed("broke-down-before", plans, false);
-        assert!(end.unwrap_err().contains("out of memory"));
+        let (end, news, runs) = computed("broke-down-before", plans, false);
+        assert_eq!(end, Ok(()));
+        let last = why(&news, plans.last().unwrap());
+        let wanted = match plans.len() {
+            1 => "out of memory",
+            _ => "HEC-RAS did not begin with this plan",
+        };
+        assert!(last.contains(wanted), "{last}");
         let of = |plan: &str| runs.iter().filter(|r| r.plan == plan).collect::<Vec<_>>();
         let [run] = &of("p10")[..] else {
             panic!("{runs:?}")
