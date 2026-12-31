@@ -195,7 +195,7 @@ fn a_click_finds_the_place_and_leaves_the_map_where_it_is() {
         press(&mut h, "Face 6 in West");
         assert_eq!(answered(&mut h), ["Face 6 in West"]);
         assert_eq!(h.state().map.camera(), before, "{name}: the map moved");
-        assert!(h.state().map.raw_values().is_none());
+        assert!(!h.state().map.popup_is_seen());
         // In a view that is turned and tilted, the same.
         for (bearing, pitch) in [(70.0, 0.0), (-20.0, 50.0)] {
             h.state_mut().map.turn_view(bearing, pitch);
@@ -282,17 +282,17 @@ fn a_feature_without_a_table_still_says_what_it_is() {
     // A breakline.
     let line = h.state().map.seen_at(model("places", 275.0, 150.0));
     click(&mut h, line);
-    assert!(h.state().map.raw_values().is_some());
+    assert!(h.state().map.popup_is_seen());
     assert!(h.state().tables.is_none());
     h.run_steps(3);
     picture(&mut h, "tables, a feature without a table");
     // Where there is a table, the panel answers alone.
     assert_eq!(click_at(&mut h, "places", 80.0, 180.0), ["Cell 0 in West"]);
-    assert!(h.state().map.raw_values().is_none());
+    assert!(!h.state().map.popup_is_seen());
     let line = h.state().map.seen_at(model("places", 275.0, 150.0));
     click(&mut h, line);
     assert_eq!(answered(&mut h), [NOTHING]);
-    assert!(h.state().map.raw_values().is_some());
+    assert!(h.state().map.popup_is_seen());
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -348,7 +348,7 @@ fn cells_too_small_to_be_drawn_say_how_much_closer() {
     for other in ["Copy", "There are several places here:"] {
         assert!(h.query_by_label(other).is_none(), "{other}");
     }
-    assert!(h.state().map.mark.is_empty());
+    assert!(h.state().map.mark.is_empty() && !h.state().map.popup_is_seen());
     picture(&mut h, "tables, cells too small");
     assert_eq!(click_at(&mut h, name, 50.0, -90.0), ["Storage area Lake"]);
     zoom(&mut h, 1.0 / closer);
@@ -521,6 +521,74 @@ fn refused(h: &mut Harness<'static, App>, place: &str) {
     h.get_by_label_contains("Choose another file under Tables of, or reload the map.");
     assert!(h.query_by_role(Role::Table).is_none() && !says(h, "Lowest ground"));
     assert!(h.state().map.mark.is_empty());
+}
+
+#[test]
+fn a_section_without_length_is_seen_on_the_map() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places-point", "tables-point", SIZE, 1.0);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num5);
+    h.run_steps(3);
+    answered(&mut h);
+    let section = "Cross section White / Upper / 900";
+    assert_eq!(find(&mut h, "upper 900"), [section]);
+    h.get_by_label("Copy");
+    let there = model("places", 50.0, 60.0);
+    let dot = |h: &Harness<'static, App>| {
+        let mut dots = h.output().shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Circle(dot) if dot.fill == MARK => Some(dot.center),
+            _ => None,
+        });
+        dots.next().expect("nothing marks it")
+    };
+    h.run_steps(3);
+    assert!(dot(&h).distance(h.state().map.seen_at(there)) < 1.0);
+    picture(&mut h, "tables, a section without length");
+    press(&mut h, "Zoom to it");
+    h.run_steps(4);
+    settle(&mut h);
+    let map = h.state().map.drawn_at().unwrap().0;
+    assert!(dot(&h).distance(map.center()) < 1.0);
+    // Some of the ground around it is seen, and not the whole model.
+    let across = h.state().map.camera().res * f64::from(map.width());
+    assert!((10.0..100.0).contains(&across), "{across} metres");
+    picture(&mut h, "tables, zoomed to a section without length");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn escape_closes_what_the_map_says_before_the_panel() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places", "tables-escape", [900.0, 560.0], 2.0);
+    let escape = |h: &mut Harness<'static, App>| {
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        (h.state().map.popup_is_seen(), h.state().tables.is_some())
+    };
+    let breakline = |h: &mut Harness<'static, App>| {
+        let at = h.state().map.seen_at(model("places", 275.0, 150.0));
+        click(h, at);
+        assert!(h.state().map.popup_is_seen());
+    };
+    breakline(&mut h);
+    picture(&mut h, "tables, a feature, smallest at 200 %");
+    assert_eq!(escape(&mut h), (false, false));
+    click_at(&mut h, "places", 80.0, 180.0);
+    breakline(&mut h);
+    answered(&mut h);
+    assert_eq!(escape(&mut h), (false, true));
+    picture(&mut h, "tables, a feature closed, smallest at 200 %");
+    assert_eq!(escape(&mut h), (false, false));
+    // Out of sight, it takes no key.
+    click_at(&mut h, "places", 80.0, 180.0);
+    breakline(&mut h);
+    answered(&mut h);
+    h.state_mut().map.look_at(model("places", 0.0, 0.0), 8.0);
+    h.run_steps(3);
+    assert_eq!(escape(&mut h), (false, false));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

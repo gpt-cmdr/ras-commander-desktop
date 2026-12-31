@@ -1222,6 +1222,8 @@ impl App {
         }
         if pressed(egui::Key::Num5) {
             self.toggle_tables(ctx);
+        } else if self.map.popup_is_seen() && escape() {
+            self.map.close_popup();
         } else if self.tables.is_some() && escape() {
             self.close_tables();
         }

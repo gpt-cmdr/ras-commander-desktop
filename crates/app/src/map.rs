@@ -1256,10 +1256,11 @@ impl Map {
                 center.y += was.y - is.y;
             }
         }
-        if matches!(&clicked, Some(Click::One(near)) if !near.hits.is_empty()) {
+        if matches!(&clicked, Some(Click::One(near)) if !near.hits.is_empty() || near.closer > 1.0)
+        {
             // With this tool RustGIS doesn't answer a click with a list of the layer's columns.
             self.gis.session.tool = Tool::MoveLabel;
-            self.gis.map.popup = None;
+            self.close_popup();
         }
         self.gis.map_view(ui);
         self.gis.session.tool = Tool::Explore;
@@ -1280,13 +1281,31 @@ impl Map {
         clicked
     }
 
+    /// Whether RustGIS's own answer to a click is seen. It isn't drawn while the point is outside
+    /// the window.
+    pub fn popup_is_seen(&self) -> bool {
+        let map = self.gis.session.map();
+        let (w, h) = self.gis.session.view_size;
+        let at = self.gis.map.popup.as_ref();
+        let at = at.and_then(|p| map.camera.try_to_screen(map.to_map(p.at)?, w, h));
+        at.is_some_and(|(x, y)| (0.0..=w).contains(&x) && (0.0..=h).contains(&y))
+    }
+
+    pub fn close_popup(&mut self) {
+        self.gis.map.popup = None;
+    }
+
     pub fn zoom_to_mark(&mut self) {
         let mut around = Extent::EMPTY;
         for p in self.mark.iter().flatten() {
             around.expand(*p);
         }
-        // A face can lie along an axis, and what is around it is to be seen too.
-        let more = around.width().max(around.height());
+        // A face can lie along an axis, and what is around it is to be seen too. The ends of a
+        // section can be one point.
+        let more = match around.width().max(around.height()) {
+            size if size > 0.01 => size,
+            _ => 10.0,
+        };
         around.min_x -= more;
         around.min_y -= more;
         around.max_x += more;
@@ -1300,11 +1319,17 @@ impl Map {
             return;
         };
         let painter = ui.painter_at(view.rect);
+        let parts = self.mark.iter().flat_map(|line| view.seen(line));
+        let on_screen = |part: Vec<_>| part.into_iter().map(|p| view.at + p).collect();
+        let parts: Vec<Vec<egui::Pos2>> = parts.map(on_screen).collect();
+        let around = egui::Rect::from_points(&parts.concat());
         // Seen on dark water, on a street map and on white.
         for (width, color) in [(6.0, egui::Color32::WHITE), (3.0, MARK)] {
-            for part in self.mark.iter().flat_map(|line| view.seen(line)) {
-                let points = part.into_iter().map(|p| view.at + p);
-                painter.line(points.collect(), egui::Stroke::new(width, color));
+            for part in &parts {
+                painter.line(part.clone(), egui::Stroke::new(width, color));
+            }
+            if !parts.is_empty() && around.size().max_elem() < 1.0 {
+                painter.circle_filled(around.center(), width, color);
             }
         }
     }
@@ -1355,12 +1380,6 @@ impl Map {
     #[cfg(test)]
     pub(crate) fn zoom_out(&mut self, by: f64) {
         self.gis.session.map_mut().camera.res *= by;
-    }
-
-    /// RustGIS's own answer to a click.
-    #[cfg(test)]
-    pub(crate) fn raw_values(&self) -> Option<()> {
-        self.gis.map.popup.as_ref().map(|_| ())
     }
 
     #[cfg(test)]
