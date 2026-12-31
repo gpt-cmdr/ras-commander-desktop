@@ -6,6 +6,7 @@ use super::{Differences, Largest, Moment, Numbers, Place, SIZES};
 pub(super) enum Seen {
     DryInBoth,
     TooShallow,
+    WetInOne,
     /// The numbers of both files, and which of them the file keeps in 32 bits.
     Values([f64; 2], [bool; 2]),
 }
@@ -132,6 +133,7 @@ impl Tally {
             _ if self.again => return,
             Seen::DryInBoth => return self.row.dry_in_both += 1,
             Seen::TooShallow => return self.row.too_shallow += 1,
+            Seen::WetInOne => return self.row.wet_in_one += 1,
         };
         let numbers = values.map(f64::is_finite);
         let difference = values[1] - values[0];

@@ -476,12 +476,13 @@ impl<'a> Job<'a> {
         let why = [
             (d.dry_in_both, "dry in both results"),
             (d.too_shallow, "too shallow in both results"),
+            (d.wet_in_one, "wet in one result only"),
             (d.missing_in_both, "without a number in both results"),
         ];
         let why: Vec<_> = why.iter().filter(|(n, _)| *n > 0).map(|w| w.1).collect();
         match why[..] {
             [] => "No place is left that both results have.".into(),
-            _ if d.missing_in_both == 0 && d.dry_in_both == 0 => format!(
+            [_] if d.too_shallow > 0 => format!(
                 "The water at every face is at most {} {} deep in both results.",
                 self.set.wet_depth, self.unit
             ),

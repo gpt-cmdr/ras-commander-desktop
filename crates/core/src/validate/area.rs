@@ -29,26 +29,32 @@ struct Faces {
     lowest: Held,
 }
 
-/// Which faces are under water, at a few times.
+/// Which faces are under water in each file, at a few times.
 struct Wet {
     faces: usize,
+    /// Two beside each other for each face and time, one of each file.
     bits: Vec<u64>,
 }
 
 impl Wet {
     fn new(faces: usize, times: usize) -> Self {
-        let bits = vec![0; (faces * times).div_ceil(64)];
+        let bits = vec![0; (2 * faces * times).div_ceil(64)];
         Self { faces, bits }
     }
 
-    fn at(&self, time: usize, face: usize) -> bool {
-        let i = time * self.faces + face;
-        self.bits[i / 64] >> (i % 64) & 1 == 1
+    /// Why the velocities of a face aren't compared, if it isn't under water in both files. What
+    /// stands on the dry side can be left over from earlier.
+    fn against(&self, time: usize, face: usize) -> Option<Seen> {
+        let i = 2 * (time * self.faces + face);
+        match self.bits[i / 64] >> (i % 64) & 3 {
+            0 => Some(Seen::TooShallow),
+            3 => None,
+            _ => Some(Seen::WetInOne),
+        }
     }
 
     /// Marks the faces of a cell that are under water: the cell is deeper than the wet depth, and
-    /// its water surface is more than that above the lowest point of the face, both in the same
-    /// one of the files. The ground is the same in both, so the higher water surface decides.
+    /// its water surface is more than that above the lowest point of the face.
     fn mark(
         &mut self,
         time: usize,
@@ -58,16 +64,16 @@ impl Wet {
         by: &Faces,
         depth: f64,
     ) {
-        let known = levels.into_iter().filter(|l| l.is_finite());
-        let level = known.fold(f64::NEG_INFINITY, f64::max);
-        if level - ground <= depth {
-            return;
-        }
-        for face in &by.of[by.first[cell] as usize..by.first[cell + 1] as usize] {
-            let face = *face as usize;
-            if level - by.lowest.at(face) > depth {
-                let i = time * self.faces + face;
-                self.bits[i / 64] |= 1 << (i % 64);
+        for (file, level) in levels.into_iter().enumerate() {
+            if !level.is_finite() || level - ground <= depth {
+                continue;
+            }
+            for face in &by.of[by.first[cell] as usize..by.first[cell + 1] as usize] {
+                let face = *face as usize;
+                if level - by.lowest.at(face) > depth {
+                    let i = 2 * (time * self.faces + face) + file;
+                    self.bits[i / 64] |= 1 << (i % 64);
+                }
             }
         }
     }
@@ -428,9 +434,9 @@ impl<'a> Job<'a> {
                 row,
                 Side::First(mesh.faces),
                 |tile| {
-                    tile.each(|_, face, pair| match wet.at(0, face) {
-                        true => tally.see_sizes(face, pair, single, self.set.velocity),
-                        false => tally.see(0, face, Seen::TooShallow, 0.0),
+                    tile.each(|_, face, pair| match wet.against(0, face) {
+                        None => tally.see_sizes(face, pair, single, self.set.velocity),
+                        Some(why) => tally.see(0, face, why, 0.0),
                     });
                     Ok(())
                 },
@@ -481,7 +487,7 @@ impl<'a> Job<'a> {
             let speed = speed.as_ref().map_or(1, |(speed, _)| speed[f].high());
             level[f].high().max(speed)
         });
-        let most = (WET * 8 / mesh.faces.max(1)).min(chunk[0].max(chunk[1]).max(32));
+        let most = (WET * 4 / mesh.faces.max(1)).min(chunk[0].max(chunk[1]).max(32));
         let bands = Side::Of(&times.rows).pieces(chunk, most);
         let mut tally = Tally::new(mesh.cells, times.ms.len());
         let single = level.each_ref().map(|t| t.single);
@@ -513,10 +519,8 @@ impl<'a> Job<'a> {
                 let both = [&tables[0], &tables[1]];
                 let read = self.through(both, rows, Side::First(mesh.faces), |tile| {
                     tile.each(|row, face, pair| {
-                        let seen = match wet.at(row, face) {
-                            true => Seen::Values(pair, single),
-                            false => Seen::TooShallow,
-                        };
+                        let why = wet.against(row, face);
+                        let seen = why.unwrap_or(Seen::Values(pair, single));
                         tally.see(band.start + row, face, seen, self.set.velocity);
                     });
                     self.told(tile.numbers());

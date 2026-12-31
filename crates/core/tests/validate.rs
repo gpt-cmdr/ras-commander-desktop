@@ -1767,7 +1767,7 @@ fn nonsense_at_dry_faces_changes_nothing() {
 }
 
 #[test]
-fn a_cell_has_to_be_deeper_than_the_wet_depth_in_one_of_the_results() {
+fn a_cell_has_to_be_deeper_than_the_wet_depth_in_both_results() {
     let of = |depth: f64| Settings {
         wet_depth: depth,
         ..Settings::of("ft")
@@ -1777,31 +1777,68 @@ fn a_cell_has_to_be_deeper_than_the_wet_depth_in_one_of_the_results() {
         let row = row(&c, HighestVelocity, &faces("Area"));
         assert_eq!(row.wet_depth, Some(depth), "it stands beside the numbers");
         let d = differences(row);
-        (d.values, d.too_shallow)
+        (d.values, d.too_shallow, d.wet_in_one)
     };
     let half = shallow(0.5);
-    assert_eq!(seen(&half, &half, 0.5), (2, 2), "exactly as deep is dry");
+    let found = seen(&half, &half, 0.5);
+    assert_eq!(found, (2, 2, 0), "exactly as deep is dry");
     let mut ditch = half.clone();
     let lowest = Values::F32(vec![9.0; 4]);
     ditch.put(&mesh("Area", "Faces Minimum Elevation"), &[4], lowest);
     let found = seen(&ditch, &ditch, 0.5);
-    assert_eq!(found, (2, 2), "also beside a face that is lower");
-    assert_eq!(seen(&half, &half, 0.25), (4, 0));
+    assert_eq!(found, (2, 2, 0), "also beside a face that is lower");
+    assert_eq!(seen(&half, &half, 0.25), (4, 0, 0));
     let low = shallow(0.125);
-    assert_eq!(seen(&low, &low, 0.25), (2, 2));
-    assert_eq!(seen(&half, &low, 0.25), (4, 0), "wet in the first only");
-    assert_eq!(seen(&low, &half, 0.25), (4, 0), "wet in the second only");
+    assert_eq!(seen(&low, &low, 0.25), (2, 2, 0));
+    assert_eq!(seen(&half, &low, 0.25), (2, 0, 2), "wet in the first only");
+    assert_eq!(seen(&low, &half, 0.25), (2, 0, 2), "wet in the second only");
     // Without a number a cell isn't wet.
     for nothing in [f64::NAN, f64::INFINITY] {
         let mut none = shallow(0.5);
         none.set(&high(&area("Area", HIGHEST_LEVEL)), [0, 2], nothing);
-        assert_eq!(seen(&none, &none, 0.25), (3, 1));
-        assert_eq!(seen(&half, &none, 0.25), (4, 0));
+        assert_eq!(seen(&none, &none, 0.25), (3, 1, 0));
+        assert_eq!(seen(&half, &none, 0.25), (3, 0, 1));
     }
     let c = both(&half, &half);
     let velocity = row(&c, HighestVelocity, &faces("Area"));
     assert_eq!(velocity.wet_depth, Some(0.1));
     assert_eq!(row(&c, HighestWaterSurface, &cells("Area")).wet_depth, None);
+}
+
+#[test]
+fn what_stands_at_a_face_that_is_dry_in_one_result_is_counted_and_not_compared() {
+    // Cells 1 and 2, and so faces 2 and 3, are dry in the second, with leftovers there.
+    let (a, mut b) = (shallow(0.5), shallow(0.0));
+    for (face, leftover) in [(2, 1e30), (3, f64::NAN)] {
+        b.set(&high(&area("Area", HIGHEST_SPEED)), [0, face], leftover);
+        (0..4).for_each(|t| b.set(&time(&area("Area", SPEED)), [t, face], leftover));
+    }
+    let mut dry = shallow(0.0);
+    dry.set(&high(&area("Area", HIGHEST_LEVEL)), [0, 0], 10.0);
+    (0..4).for_each(|t| dry.set(&time(&area("Area", LEVEL)), [t, 0], 10.0));
+    for (first, second) in [(&a, &b), (&b, &a), (&a, &dry), (&dry, &a)] {
+        let c = both(first, second);
+        for (quantity, times) in [(HighestVelocity, 1), (Velocity, 4)] {
+            let row = row(&c, quantity, &faces("Area"));
+            let d = differences(row);
+            let left = [d.too_shallow, d.missing[0], d.missing[1], d.missing_in_both];
+            assert_eq!((left, d.outside), ([0; 4], 0));
+            let found = (d.values, d.equal, d.wet_in_one, row.word);
+            if std::ptr::eq(first, &dry) || std::ptr::eq(second, &dry) {
+                let expected = (0, 0, 4 * times, Some(NotCompared));
+                assert_eq!(found, expected, "{quantity}");
+                assert_eq!(reason(row), "Every place is wet in one result only.");
+            } else {
+                // All that is compared is equal, and yet the two aren't identical.
+                let expected = (2 * times, 2 * times, 2 * times, Some(WithinTolerance));
+                assert_eq!(found, expected, "{quantity}");
+            }
+        }
+        // What differs there is said by the rows of the water itself.
+        for quantity in [HighestWaterSurface, WaterSurface, Quantity::FloodedCells] {
+            assert_eq!(word(&c, quantity, &cells("Area")), Some(Differs));
+        }
+    }
 }
 
 /// Like the crest of a dam between two cells.
@@ -1815,13 +1852,13 @@ fn a_velocity_counts_only_where_the_face_itself_is_under_water() {
     };
     let counted = |c: &Comparison, quantity| {
         let d = differences(row(c, quantity, &faces("Area")));
-        (d.values, d.places, d.too_shallow)
+        (d.values, d.places, d.too_shallow, d.wet_in_one)
     };
     // The water stands at 11, 11.25, 11.5 and 11.75 ft, its highest is 11.75 ft.
     let dam = with([10.0, 11.45, 11.7, 12.0]);
     let c = both(&dam, &dam);
-    assert_eq!(counted(&c, HighestVelocity), (2, 2, 2));
-    assert_eq!(counted(&c, Velocity), (5, 2, 11));
+    assert_eq!(counted(&c, HighestVelocity), (2, 2, 2, 0));
+    assert_eq!(counted(&c, Velocity), (5, 2, 11, 0));
     // Exactly the wet depth above the crest isn't enough.
     let dam = with([11.65, 11.625, 10.0, 10.0]);
     let of = |depth| Settings {
@@ -1829,17 +1866,31 @@ fn a_velocity_counts_only_where_the_face_itself_is_under_water() {
         ..Settings::of("ft")
     };
     let c = tried(&dam, &dam, Some(of(0.125))).unwrap();
-    assert_eq!(counted(&c, HighestVelocity), (2, 2, 2));
-    // In one of the results is enough.
+    assert_eq!(counted(&c, HighestVelocity), (2, 2, 2, 0));
+    // Over the crests on both sides of one cell, in one of the results or in both.
     let dam = with([12.0; 4]);
-    let mut b = dam.clone();
-    b.set(&high(&area("Area", HIGHEST_LEVEL)), [0, 1], 13.0);
-    b.set(&time(&area("Area", LEVEL)), [3, 1], 13.0);
-    for c in [both(&dam, &b), both(&b, &dam)] {
-        assert_eq!(counted(&c, HighestVelocity), (2, 2, 2));
-        assert_eq!(counted(&c, Velocity), (2, 2, 14));
+    let over = |cell: usize| {
+        let mut f = dam.clone();
+        f.set(&high(&area("Area", HIGHEST_LEVEL)), [0, cell], 13.0);
+        f.set(&time(&area("Area", LEVEL)), [3, cell], 13.0);
+        f
+    };
+    for (a, b, highest, over_time) in [
+        (&over(1), &over(1), (2, 2, 2, 0), (2, 2, 14, 0)),
+        (&dam, &over(1), (0, 0, 2, 2), (0, 0, 14, 2)),
+        // The water is higher at the same face, but in each result on another side of it.
+        (&over(0), &over(1), (1, 1, 1, 2), (1, 1, 13, 2)),
+    ] {
+        for c in [both(a, b), both(b, a)] {
+            assert_eq!(counted(&c, HighestVelocity), highest);
+            assert_eq!(counted(&c, Velocity), over_time);
+        }
     }
-    // The cell has to be deep enough in the same result in which it reaches over the crest.
+    let c = both(&dam, &over(1));
+    let highest = row(&c, HighestVelocity, &faces("Area"));
+    assert_eq!(highest.word, Some(NotCompared));
+    let why = "Every place is too shallow in both results or wet in one result only.";
+    assert_eq!(reason(highest), why);
     let c = both(&dam, &dam);
     for quantity in [HighestVelocity, Velocity] {
         let row = row(&c, quantity, &faces("Area"));
@@ -1919,10 +1970,10 @@ fn a_face_wet_at_its_highest_and_dry_at_one_time_is_left_out_then() {
         differences(row(&c, HighestVelocity, &faces("Area"))).too_shallow,
         0
     );
-    // Water in one of the results is enough.
+    // Water in one of the results isn't enough.
     let c = both(&a, &pure([1.0; 3]));
     let d = differences(row(&c, Velocity, &faces("Area")));
-    assert_eq!((d.values, d.too_shallow), (16, 0));
+    assert_eq!((d.values, d.too_shallow, d.wet_in_one), (12, 0, 4));
 }
 
 /// A few times are gone through together.

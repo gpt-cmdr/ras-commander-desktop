@@ -34,8 +34,8 @@ const ROOM: usize = 512 << 20;
 const MESH: usize = 5 * ROOM / 16;
 /// Pieces of tables, those being read and those being compared.
 const TILES: usize = ROOM / 4;
-/// Which faces are under water at the times that are compared together. For a million cells that is
-/// enough for 289 times, so that a file which packs all of these together is unpacked only once.
+/// Which faces are under water in each file, at the times that are compared together. For a million
+/// cells that is enough for 200 times.
 const WET: usize = 3 * ROOM / 16;
 /// The largest differences of one row, to find the size that 99 % don't exceed. There are two rows
 /// at a time.
@@ -298,6 +298,9 @@ pub struct Differences {
     pub dry_in_both: u64,
     /// Faces without enough water in either file, each time counted. They are in no other number.
     pub too_shallow: u64,
+    /// Faces with enough water in one file only, each time counted. They are in no other number,
+    /// because what stands on the dry side can be left over from earlier.
+    pub wet_in_one: u64,
     /// Of the values compared, those that point the other way in the second file. Only a highest
     /// velocity is compared by its size, so only there it isn't zero.
     pub other_way: u64,
@@ -310,7 +313,10 @@ impl Differences {
             Word::Differs
         } else if self.values == 0 {
             Word::NotCompared
-        } else if self.equal == self.values && self.missing_in_both == 0 && left_out.is_empty() {
+        } else if self.equal == self.values
+            && self.missing_in_both + self.wet_in_one == 0
+            && left_out.is_empty()
+        {
             Word::Identical
         } else {
             Word::WithinTolerance
