@@ -27,6 +27,7 @@ mod snapshot_tests;
 mod snapshots;
 mod tables_panel;
 mod tree;
+mod validation;
 
 use checks::{Answers, Key, Look};
 use eframe::egui::{self, Color32, RichText, Ui};
@@ -280,6 +281,7 @@ impl<T: Send + 'static> Writes<T> {
 /// What was chosen last is still saved when the program ends, unless the drive takes too long.
 impl Drop for App {
     fn drop(&mut self) {
+        self.validation.stop();
         let end = Instant::now() + SAVED_WITHIN;
         self.agent.snapshots.flush(end);
         let waits = [
@@ -328,6 +330,8 @@ pub struct App {
     typing: Option<egui::Id>,
     selected: usize,
     mode: Mode,
+    validation: validation::Page,
+    plans_pending: bool,
     /// The panels around the map. `below` is what the drawer under it shows.
     plan_panel: bool,
     layer_panel: bool,
@@ -470,6 +474,8 @@ impl App {
             typing: None,
             selected: 0,
             mode: Mode::Plans,
+            validation: Default::default(),
+            plans_pending: false,
             plan_panel: true,
             layer_panel: true,
             tables: None,
@@ -589,6 +595,7 @@ impl App {
                         .map(|r| r.number.clone())
                         .collect()
                 };
+                self.validation.clear();
                 self.compared.clear();
                 self.to_compare.clear();
                 self.agent
@@ -628,15 +635,23 @@ impl App {
                     }
                 }
                 self.save_settings(ctx);
-                self.compare_latest();
-                self.check_selected(ctx);
-                self.map_selected(ctx);
+                self.plans_pending = self.mode == Mode::Validate;
+                if !self.plans_pending {
+                    self.plans_ready(ctx);
+                }
             }
             Err(e) => self.report(
                 Notice::Opening,
                 format!("Could not open {}: {e}", path.display()),
             ),
         }
+    }
+
+    fn plans_ready(&mut self, ctx: &egui::Context) {
+        self.plans_pending = false;
+        self.compare_latest();
+        self.check_selected(ctx);
+        self.map_selected(ctx);
     }
 
     fn watch_runs(&mut self, _ctx: &egui::Context) {
@@ -789,6 +804,7 @@ impl App {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        self.validation.poll(ctx);
         self.poll_stopping(ctx);
         while let Some(e) = Writes::error(&mut self.saving) {
             self.report(Notice::General, e);
@@ -973,39 +989,14 @@ impl App {
             self.typing = typing(&ctx);
             return;
         }
-        // Every panel can be resized. The limits leave some of the map in view.
-        let (width, height) = (ui.available_width(), ui.available_height());
-        egui::Panel::left("project")
-            .resizable(true)
-            .default_size((width * 0.26).clamp(240.0, 350.0))
-            .min_size(200.0)
-            .max_size((width * 0.5).min(width - 200.0 - BETWEEN).max(200.0))
-            .frame(look::panel(ui))
-            .show(ui, |ui| match self.mode {
-                Mode::Plans => self.plan_list(ui, &ctx),
-            });
-        if self.plan_panel || self.layer_panel || self.tables.is_some() {
-            egui::Panel::right("plan")
-                .resizable(true)
-                .default_size((width * 0.23).clamp(230.0, 320.0))
-                .min_size(200.0)
-                .max_size(
-                    (width * 0.45)
-                        .min(ui.available_width() - BETWEEN)
-                        .max(200.0),
-                )
-                .frame(egui::Frame::new())
-                .show(ui, |ui| self.right_side(ui, height, &ctx));
-        }
-        match self.below {
-            Some(tab) if self.enlarged => {
-                egui::CentralPanel::default()
-                    .frame(look::panel(ui))
-                    .show(ui, |ui| self.drawer_content(ui, tab, &ctx));
+        if self.mode == Mode::Validate {
+            self.validate_page(ui);
+        } else {
+            if self.plans_pending {
+                self.plans_ready(&ctx);
             }
-            below => self.map_and_drawer(ui, below, height, &ctx),
+            self.plans_page(ui, &ctx);
         }
-        self.keep_drawer(&ctx);
         if self.closing {
             self.stopping_notice(&ctx);
         } else if self.confirm_close {
@@ -1021,6 +1012,40 @@ impl App {
         }
         offer::hint(&ctx);
         self.typing = typing(&ctx);
+    }
+
+    fn plans_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        // Every panel can be resized. The limits leave some of the map in view.
+        let (width, height) = (ui.available_width(), ui.available_height());
+        egui::Panel::left("project")
+            .resizable(true)
+            .default_size((width * 0.26).clamp(240.0, 350.0))
+            .min_size(200.0)
+            .max_size((width * 0.5).min(width - 200.0 - BETWEEN).max(200.0))
+            .frame(look::panel(ui))
+            .show(ui, |ui| self.plan_list(ui, ctx));
+        if self.plan_panel || self.layer_panel || self.tables.is_some() {
+            egui::Panel::right("plan")
+                .resizable(true)
+                .default_size((width * 0.23).clamp(230.0, 320.0))
+                .min_size(200.0)
+                .max_size(
+                    (width * 0.45)
+                        .min(ui.available_width() - BETWEEN)
+                        .max(200.0),
+                )
+                .frame(egui::Frame::new())
+                .show(ui, |ui| self.right_side(ui, height, ctx));
+        }
+        match self.below {
+            Some(tab) if self.enlarged => {
+                egui::CentralPanel::default()
+                    .frame(look::panel(ui))
+                    .show(ui, |ui| self.drawer_content(ui, tab, ctx));
+            }
+            below => self.map_and_drawer(ui, below, height, ctx),
+        }
+        self.keep_drawer(ctx);
     }
 
     fn map_and_drawer(
@@ -1178,7 +1203,7 @@ impl App {
                 self.open_project(&path, ctx);
             }
         }
-        if self.project.is_none() {
+        if self.project.is_none() || self.mode == Mode::Validate {
             return;
         }
         if pressed(egui::Key::Num1) {
@@ -1686,3 +1711,6 @@ mod tables_tests;
 mod tests;
 #[cfg(test)]
 mod waits_tests;
+
+#[cfg(test)]
+mod validate_tests;

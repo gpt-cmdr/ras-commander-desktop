@@ -25,6 +25,15 @@ pub enum Check {
 
 impl ResultFile {
     pub fn matches(&self, path: &Path, check: Check) -> io::Result<bool> {
+        self.matches_until(path, check, &AtomicBool::new(false))
+    }
+
+    pub fn matches_until(
+        &self,
+        path: &Path,
+        check: Check,
+        cancel: &AtomicBool,
+    ) -> io::Result<bool> {
         let file = match std::fs::File::open(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             f => f?,
@@ -35,7 +44,7 @@ impl ResultFile {
         }
         match check {
             Check::SizeAndDate => Ok(about.modified()? == self.modified),
-            Check::Contents => Ok(hash(file, &AtomicBool::new(false), None)? == self.sha256),
+            Check::Contents => Ok(hash(file, cancel, None)? == self.sha256),
         }
     }
 }

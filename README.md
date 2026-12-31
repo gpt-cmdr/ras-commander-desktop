@@ -28,7 +28,10 @@ most PCs with HEC-RAS have it.
 - **Plans**: the project's plans in a list beside the map, grouped by geometry. Tick the ones to run
   and press **Run ticked plans**: several run at the same time, and each shows whether it waits, runs
   or is done.
-- **Comparison**: when a run ends, its maximum water surfaces are compared with the HEC-RAS results of
+- **Validate** shows two existing results of a plan, second minus first. Choose the pair, tick only
+  HEC-RAS repeats with the same inputs and press **Compare**. Select a row for both values and what
+  was left out. **Tolerances** counts again without running a plan. **Copy** gives a spreadsheet table.
+- **Comparison in Plans**: when a run ends, its maximum water surfaces are compared with the HEC-RAS results of
   the same plan. **Matches** means no cross section or cell differs by more than 0.01 ft (0.003 m);
   otherwise the list shows the largest difference. Flows and hydrographs are not compared, and neither
   are results on another mesh or other cross sections; the plan's details say so. A run made before the

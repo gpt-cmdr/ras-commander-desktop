@@ -4426,6 +4426,7 @@ dependencies = [
  "eframe",
  "egui_kittest",
  "epaint_default_fonts",
+ "hdf5-reader",
  "ras-gui-core",
  "rfd",
  "rustgis-engine",

@@ -60,6 +60,9 @@ What HEC-RAS itself computed here is under `hec_ras_runs`, with the HEC-RAS vers
 `run_status` says why one failed. You cannot start HEC-RAS; the person can, in the window. A plan that
 HEC-RAS computes again keeps its earlier results, so check the time of the results you compare with.
 
+In **Validate** the person can compare two existing results without either program installed. Each
+difference is second minus first, with HEC-RAS first when present. There is no overall rating or agent command.
+
 Choosing a solver: `mkl` and `faer` run 1D and 2D plans. `amg`, `gpu-amg` and `gpu-amg-vram` are
 experimental and run 2D diffusion-wave plans; the last two need an NVIDIA GPU and the CUDA plugin.
 
