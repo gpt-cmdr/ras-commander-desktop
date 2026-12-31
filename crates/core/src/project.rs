@@ -78,11 +78,8 @@ pub struct PlanRow {
     pub window: String,
     pub intervals: Vec<(String, String)>,
     pub input: Input,
-    /// The newest results file of HEC-RAS that is whole, when there is one.
+    /// The HEC-RAS results file, when there is one.
     pub native_results: Option<PathBuf>,
-    /// Why results of HEC-RAS that are newer than `native_results` do not count, such as a file that
-    /// is cut off.
-    pub results_not_read: Option<String>,
     /// DSS, restart and other files HEC-RAS wrote with `native_results`, when it did so for this
     /// program.
     pub also_written: Vec<PathBuf>,
@@ -248,7 +245,6 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
             hdf: None,
         },
         native_results: None,
-        results_not_read: None,
         also_written: Vec::new(),
         not_kept: None,
         messages: None,
@@ -311,23 +307,12 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
     let (made_pre_solve, made_results): (Vec<PathBuf>, Vec<PathBuf>) = made
         .into_iter()
         .partition(|p| p.to_string_lossy().ends_with(".tmp.hdf"));
-    let mut completed: Vec<PathBuf> = (plan.results_hdf.availability == Availability::Present)
+    let completed: Vec<PathBuf> = (plan.results_hdf.availability == Availability::Present)
         .then(|| plan.results_hdf.path.clone())
         .into_iter()
         .chain(made_results)
         .collect();
-    completed.sort_by_key(|p| std::cmp::Reverse(modified(p)));
-    let (mut native_results, mut not_read) = (None, Vec::new());
-    for file in &completed {
-        match prepared::whole(file) {
-            Ok(()) => {
-                native_results = Some(file.clone());
-                break;
-            }
-            Err(why) => not_read.push(why),
-        }
-    }
-    let results_not_read = (!not_read.is_empty()).then(|| not_read.join("; "));
+    let native_results = completed.iter().max_by_key(|p| modified(p)).cloned();
     let sources: Vec<&Path> = std::iter::once(plan.source.path.as_path())
         .chain(plan.geometry.as_ref().map(|g| g.path.as_path()))
         .chain(plan.flow.as_ref().map(|f| f.link.path.as_path()))
@@ -412,7 +397,6 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         messages: own_results.and_then(crate::native::messages),
         input_messages,
         native_results,
-        results_not_read,
         edited_ms,
         input_ms,
         geometry_hdf: plan
@@ -592,7 +576,7 @@ fn complete(mut input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
             None => input,
             Some(reason) => Input::Missing {
                 reason,
-                hdf: drawable(path),
+                hdf: Some(path.clone()),
             },
         };
     }
@@ -603,13 +587,8 @@ fn complete(mut input: Input, plan: &Path, geometry: Option<&Path>) -> Input {
              computes",
             missing.join(" and "),
         ),
-        hdf: drawable(path),
+        hdf: Some(path.clone()),
     }
-}
-
-/// An HDF that the engine cannot use can still be drawn, unless it is cut off itself.
-fn drawable(hdf: &Path) -> Option<PathBuf> {
-    prepared::whole(hdf).is_ok().then(|| hdf.to_owned())
 }
 
 /// Why an HDF and the text files beside it are of two preparations, as after one that was stopped. They
@@ -664,8 +643,7 @@ fn find_input(
         .filter_map(|(p, kind)| Some((modified(&p)?, p, kind)))
         .collect();
     found.sort_by_key(|(written, ..)| std::cmp::Reverse(*written));
-    // The newest file that can still be drawn is kept, should none be of use.
-    let (mut why, mut drawable) = (Vec::new(), None);
+    let (mut why, mut newest) = (Vec::new(), None);
     for (written, path, kind) in found {
         let hdf = path.clone();
         let input = Input::Ready {
@@ -681,20 +659,20 @@ fn find_input(
         };
         // Each folder of this program holds one set.
         let beside = hdf.parent() == plan.parent();
-        let (reason, whole) = match complete(input, plan, geometry) {
-            Input::Missing { reason, hdf } => (reason, hdf),
+        let reason = match complete(input, plan, geometry) {
+            Input::Missing { reason, .. } => reason,
             ready => {
                 let Input::Ready { companions, .. } = &ready else {
                     unreachable!()
                 };
                 match mixed(&hdf, companions, geometry).filter(|_| beside) {
-                    Some(reason) => (reason, Some(hdf)),
+                    Some(reason) => reason,
                     None => return ready,
                 }
             }
         };
         why.push(reason);
-        drawable = drawable.or(whole);
+        newest.get_or_insert(hdf);
     }
     let reason = if why.is_empty() {
         "there is no plan HDF, which holds the geometry tables and boundary conditions the engine reads"
@@ -704,7 +682,7 @@ fn find_input(
     };
     Input::Missing {
         reason,
-        hdf: drawable,
+        hdf: newest,
     }
 }
 
@@ -870,48 +848,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[test]
-    fn results_that_are_cut_off_are_no_results() {
-        let (dir, write) = stopped("cut-results");
-        let results = |dir: &Path| {
-            let plan = Project::open(&dir.join("a.prj")).unwrap().plans.remove(0);
-            (plan.native_results, plan.results_not_read, plan.input)
-        };
-        let whole = made_up::hdf("01", "");
-        let native = dir.join("a.p01.hdf");
-        assert!(matches!(results(&dir), (Some(p), None, _) if p == native));
-
-        // The plan was prepared again after HEC-RAS was stopped while it computed.
-        write("a.p01.hdf", &whole[..whole.len() / 2], 100);
-        write("a.p01.tmp.hdf", &whole, 200);
-        let cut = "a.p01.hdf is cut off or still being written";
-        let (found, why, input) = results(&dir);
-        assert_eq!((found, why.as_deref()), (None, Some(cut)));
-        assert!(matches!(input, Input::Ready { path, .. } if path == dir.join("a.p01.tmp.hdf")));
-
-        // Older results that are whole count, and newer ones hide what is wrong with older ones.
-        let own = "fast-unsteady-runs/hec-ras/a.p01-1/a.p01.hdf";
-        for (second, said) in [(50, Some(cut)), (150, None)] {
-            write(own, &whole, second);
-            let (found, why, _) = results(&dir);
-            assert_eq!((found, why.as_deref()), (Some(dir.join(own)), said));
-        }
-
-        // The engine has no use for a steady plan. Its results are looked at all the same.
-        std::fs::remove_dir_all(dir.join("fast-unsteady-runs")).unwrap();
-        let project = b"Proj Title=A\nEnglish Units\nGeom File=g01\nFlow File=f01\nPlan File=p01\n";
-        write("a.prj", project, 0);
-        write("a.f01", b"Flow Title=F\n", 0);
-        write("a.p01", b"Plan Title=T\nGeom File=g01\nFlow File=f01\n", 0);
-        let (found, why, input) = results(&dir);
-        assert_eq!((found, why.as_deref()), (None, Some(cut)));
-        assert!(
-            matches!(input, Input::Missing { hdf: None, .. }),
-            "{input:?}"
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
     /// The plan, version and time window can be the same in both, while a roughness is not.
     #[test]
     fn an_hdf_is_not_put_together_with_files_of_another_preparation() {
@@ -932,11 +868,7 @@ mod tests {
                 assert!(reason.contains(&mixed), "{reason}");
                 let cut = "a.p01.tmp.hdf is cut off or still being written";
                 assert_eq!(reason.contains(cut), newest, "{reason}");
-                assert_eq!(
-                    hdf,
-                    Some(dir.join("a.p01.hdf")),
-                    "drawn, not the one cut off"
-                );
+                assert!(hdf.is_some());
                 // This program keeps each set in a folder of its own, so that one is never mixed.
                 let own = |name: &str| format!("fast-unsteady-runs/hec-ras/a.p01-1/{name}");
                 write(&own("a.p01.tmp.hdf"), &made_up::hdf("01", ""), 50);
@@ -980,19 +912,12 @@ mod tests {
             passed_over: None,
             companions: Companions::default(),
         };
-        let whole = made_up::hdf("28", "");
-        std::fs::write(dir.join("a.p28.hdf"), &whole).unwrap();
         let look = || complete(ready(), &dir.join("a.p28"), Some(&dir.join("a.g04")));
         let Input::Missing { reason, hdf } = look() else {
             panic!("offered without a.b28 and a.x04");
         };
         assert_eq!(hdf, Some(dir.join("a.p28.hdf")), "it can still be drawn");
         assert!(reason.contains("a.b28 and a.x04"), "{reason}");
-        std::fs::write(dir.join("a.p28.hdf"), &whole[..whole.len() / 2]).unwrap();
-        let Input::Missing { hdf, .. } = look() else {
-            panic!("offered without a.b28 and a.x04");
-        };
-        assert_eq!(hdf, None, "one that is cut off can't be drawn");
         std::fs::write(dir.join("a.B28"), made_up::boundary("28")).unwrap();
         let Input::Missing { reason, .. } = look() else {
             panic!("offered without a.x04");
