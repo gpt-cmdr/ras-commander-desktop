@@ -275,7 +275,7 @@ impl App {
             Some(Job::Ready(Ok(project))) => self.refreshed(project, ctx),
             Some(Job::Ready(Err(e))) => {
                 self.report(
-                    super::Notice::Project,
+                    super::Notice::Rereading,
                     format!(
                         "The files were made, but the project could not be read again: {e}. Press \
                          Reload to use them."
@@ -311,6 +311,8 @@ impl App {
         let same = plans.position(|p| selected.is_some_and(|s| s.number == p.number));
         self.selected = same.unwrap_or(0);
         self.project = Some(new);
+        self.notices
+            .retain(|(kind, _)| *kind != super::Notice::Rereading);
         self.fit_solver();
         self.compare_again(&computed);
         self.look_at_new_files(ctx);

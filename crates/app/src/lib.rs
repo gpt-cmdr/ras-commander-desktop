@@ -187,11 +187,18 @@ impl<T: Send + 'static> Writes<T> {
         let (failed, errors) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            for job in jobs {
-                if let Err(e) = write(job) {
-                    let _ = failed.send(e);
-                    ctx.request_repaint();
+            let again = ctx.clone();
+            let write = move || {
+                for job in jobs {
+                    if let Err(e) = write(job) {
+                        let _ = failed.send(e);
+                        ctx.request_repaint();
+                    }
                 }
+            };
+            // After a panic the window is to look too, and finds that nobody writes any more.
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(write)).is_err() {
+                again.request_repaint();
             }
         });
         Self { queue, errors }
@@ -235,6 +242,8 @@ enum Notice {
     General,
     /// A project that could not be opened.
     Opening,
+    /// The open project could not be read again.
+    Rereading,
     Project,
     Map,
 }
@@ -250,6 +259,8 @@ pub struct App {
     opening: Option<(PathBuf, Job<Opened>)>,
     /// When each wait started, including ones hidden behind a longer wait.
     waits: [Option<f64>; 6],
+    /// Whether a text field had the keyboard at the end of the last frame.
+    typing: bool,
     selected: usize,
     /// The panels around the map. `below` is the one under it.
     plan_panel: bool,
@@ -366,6 +377,7 @@ impl App {
             project: None,
             opening: None,
             waits: [None; 6],
+            typing: false,
             selected: 0,
             plan_panel: true,
             layer_panel: true,
@@ -476,7 +488,8 @@ impl App {
                 self.before = None;
                 self.viewed = None;
                 self.forget_map_error();
-                self.notices.retain(|(kind, _)| *kind != Notice::Opening);
+                self.notices
+                    .retain(|(kind, _)| !matches!(kind, Notice::Opening | Notice::Rereading));
                 if !same {
                     self.notices.retain(|(kind, _)| *kind != Notice::Project);
                     self.crs.clear();
@@ -710,6 +723,7 @@ impl App {
             egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, &ctx));
             self.offer_question(&ctx);
             offer::hint(&ctx);
+            self.typing = ctx.text_edit_focused();
             return;
         }
         // Every panel can be resized. The limits leave some of the map in view.
@@ -752,6 +766,7 @@ impl App {
             self.offer_question(&ctx);
         }
         offer::hint(&ctx);
+        self.typing = ctx.text_edit_focused();
     }
 
     /// The selected plan, and the map's layers below it.
@@ -800,6 +815,10 @@ impl App {
             return;
         }
         let escape = || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        // egui has left the field at this press already. That is all it does.
+        if self.typing && escape() {
+            return;
+        }
         if self.confirm_close || self.agent.ask.is_some() || self.question().is_some() {
             if !escape() {
                 return;
@@ -814,13 +833,26 @@ impl App {
             return;
         }
         if self.offer_is_shown() {
+            if escape() {
+                self.offer = None;
+            }
             return;
         }
         if (self.engine_files || self.agent.shown) && escape() {
-            let top = ctx.top_layer_id().map(|layer| layer.id);
-            if self.agent.shown
-                && (!self.engine_files || top == Some(egui::Id::unique("Agent access")))
-            {
+            // The map legend is another area at the same level as the windows.
+            let agent = egui::Id::unique("Agent access");
+            let engine = egui::Id::unique("Engine files");
+            let top = ctx.memory(|m| {
+                m.layer_ids()
+                    .map(|layer| layer.id)
+                    .filter(|&id| {
+                        (self.agent.shown && id == agent) || (self.engine_files && id == engine)
+                    })
+                    .last()
+            });
+            // Escape can arrive before egui records a newly opened window.
+            let top = top.unwrap_or(if self.agent.shown { agent } else { engine });
+            if top == agent {
                 self.agent.shown = false;
             } else {
                 self.engine_files = false;
@@ -1201,7 +1233,9 @@ impl App {
             ui.set_height(18.0);
             if let Some((first, rest)) = visible.split_first() {
                 let spin = ui.add(egui::Spinner::new().size(16.0));
-                let label = ui.add(egui::Label::new(*first).truncate());
+                // The hover says it whole, with everything else.
+                let label = egui::Label::new(*first).truncate();
+                let label = ui.add(label.show_tooltip_when_elided(false));
                 let line = spin.union(label);
                 let path = self
                     .opening
@@ -1210,19 +1244,19 @@ impl App {
                 let layer = reading
                     .filter(|s| visible.contains(s))
                     .and_then(|_| self.map.reading());
-                if !rest.is_empty() || path.is_some() || layer.is_some() {
-                    line.on_hover_ui(|ui| {
-                        if let Some((path, _)) = path {
-                            ui.label(path.display().to_string());
-                        }
-                        for text in rest {
-                            ui.label(*text);
-                        }
-                        if let Some(layer) = layer {
-                            ui.label(layer);
-                        }
-                    });
-                }
+                line.on_hover_ui(|ui| {
+                    if let Some((path, _)) = path {
+                        ui.label(path.display().to_string());
+                    } else {
+                        ui.label(*first);
+                    }
+                    for text in rest {
+                        ui.label(*text);
+                    }
+                    if let Some(layer) = layer {
+                        ui.label(layer);
+                    }
+                });
             }
         });
     }
