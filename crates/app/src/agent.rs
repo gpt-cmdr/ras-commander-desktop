@@ -233,6 +233,11 @@ impl App {
             self.report(super::Notice::General, e);
         }
         for (what, outcome) in self.agent.snapshots.reports() {
+            if what == "automatic snapshot"
+                && let Err(why) = &outcome
+            {
+                self.report(super::Notice::Project, why.clone());
+            }
             self.agent.record(ctx, what, &outcome);
         }
         let messages = self.agent.server.as_ref().map(Server::messages);
@@ -729,7 +734,7 @@ impl App {
                 .and_then(|i| self.request(i, ask.solver, ask.threads, ask.follow_ras, &ask.key));
             let started = match request {
                 Some(request) => {
-                    self.enqueue([request], ctx);
+                    self.enqueue([request], &[], ctx);
                     Ok(())
                 }
                 None => {

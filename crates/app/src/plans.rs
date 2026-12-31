@@ -38,6 +38,10 @@ pub(super) struct Active {
     pub log: VecDeque<String>,
 }
 
+pub(super) fn progress_text(p: &Progress) -> String {
+    format!("{:.1} of {:.1} simulated hours", p.sim_hours, p.total_hours)
+}
+
 impl Active {
     fn elapsed(&self) -> String {
         format!("{:.0} s", self.run.started.elapsed().as_secs_f64())
@@ -52,7 +56,7 @@ impl Active {
         }
         match &self.progress {
             Some(p) => {
-                let text = format!("{:.1} of {:.1} simulated hours", p.sim_hours, p.total_hours);
+                let text = progress_text(p);
                 ui.add(egui::ProgressBar::new(p.fraction() as f32).text(text));
             }
             None => {
@@ -151,33 +155,36 @@ impl App {
         let plans = self.project.iter().flat_map(|p| p.plans.iter().enumerate());
         let ticked = plans.filter(|(_, p)| self.can_tick(p) && self.ticked.contains(&p.number));
         let ticked: Vec<usize> = ticked.map(|(i, _)| i).collect();
-        if self.hec_ras {
-            let keys = self
-                .project
-                .iter()
-                .flat_map(|p| p.plans.iter().enumerate())
-                .filter(|(i, _)| ticked.contains(i))
-                .map(|(_, p)| super::snapshots::native_key(&p.number))
-                .collect();
-            self.agent.snapshots.group(keys, true);
-            self.run_in_hec_ras(&ticked, ctx);
-        } else {
-            self.ask_group(&ticked, &[self.solver], true, ctx);
-        }
+        self.run_chosen(&ticked, ctx);
     }
 
+    /// One action can feed both queues. Count the jobs that will actually start.
     pub(super) fn enqueue(
         &mut self,
         requests: impl IntoIterator<Item = Request>,
+        native: &[usize],
         ctx: &egui::Context,
     ) {
         if !self.busy() {
             self.finished = 0;
         }
         let requests: Vec<_> = requests.into_iter().collect();
-        self.agent
-            .snapshots
-            .begin(requests.iter().map(super::snapshots::key).collect());
+        let chosen: Vec<_> = self
+            .project
+            .iter()
+            .flat_map(|p| p.plans.iter().enumerate())
+            .filter(|(i, p)| native.contains(i) && self.make.stage(&p.number).is_none())
+            .map(|(_, p)| p.clone())
+            .collect();
+        let keys = requests.iter().map(super::snapshots::key).chain(
+            chosen
+                .iter()
+                .map(|p| super::snapshots::native_key(&p.number)),
+        );
+        self.agent.snapshots.group(keys.collect());
+        if !chosen.is_empty() {
+            self.order(&chosen.iter().collect::<Vec<_>>(), Task::Compute, ctx);
+        }
         self.queue.extend(requests);
         self.start_waiting(ctx);
     }

@@ -900,6 +900,7 @@ impl App {
                         if record.status == Status::Written {
                             self.compare_with_native(&record);
                         }
+                        self.agent.snapshots.settled(record.clone());
                         self.runs[i] = record;
                     }
                     self.watch_runs(ctx);

@@ -46,8 +46,7 @@ fn earlier_runs_do_not_finish_a_restarted_list() {
         for r in &mut w.runs {
             r.started_unix = 1;
         }
-        w.jobs
-            .begin(["p01-mkl".into(), native_key("p02")].into(), true);
+        w.jobs.begin(["p01-mkl".into(), native_key("p02")].into());
         w.recover();
         let end = w.store.get(w.store.state().0.unwrap()).unwrap();
         tx.send(end.value["facts"]["counts"]["unknown"].clone())

@@ -66,3 +66,14 @@ with h5py.File(root / "sections.hdf", "w") as h:
     cuts["Polyline Parts"]=np.array([[0,2],[0,2]],"i4")
     cuts["Polyline Points"]=np.array([[0,20],[20,20],[0,10],[20,10]],"f8")
     h["Results/Unsteady/Output/Output Blocks/Base Output/Summary Output/Cross Sections/Maximum Water Surface"]=np.array([[8,7.5],[1,1]],"f4")
+
+# Same grid with two missing levels, and two sections sharing a station.
+from shutil import copyfile
+
+copyfile(root / "turned.hdf", root / "missing.hdf")
+with h5py.File(root / "missing.hdf", "r+") as h:
+    h["Results/Unsteady/Output/Output Blocks/Base Output/Summary Output/2D Flow Areas/West/Maximum Water Surface"][0, 2:4] = np.nan
+copyfile(root / "sections.hdf", root / "repeated.hdf")
+with h5py.File(root / "repeated.hdf", "r+") as h:
+    attr = h["Geometry/Cross Sections/Attributes"]
+    attr[1] = attr[0]

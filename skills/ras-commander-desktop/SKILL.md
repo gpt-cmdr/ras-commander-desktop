@@ -37,6 +37,8 @@ another one.
    you describe the picture to the person.
 
 6. Send a `snapshot` before asking a question, when work ends, on failure and whenever something unexpected appears.
+   Prefer `snapshot` when the person is away or the window is minimized. Use `view_map` to change the window.
+   Fetch automatic snapshots of job endings, list summaries and HEC-RAS questions before making a duplicate.
    **Always send the text with the picture.** If pictures cannot be shown, send the complete text.
    Keep the warnings, including what was not checked against HEC-RAS on this model.
    Use `kind: "list"` for recent snapshots, newest first. Pass `next_before` as `before` for the next page.
@@ -68,7 +70,7 @@ engine's own solver, and `gpu-amg` solves small systems on the CPU.
 
 Report honestly:
 
-- The engine is not HEC-RAS. Compare results with HEC-RAS before relying on them.
+- The engine is not HEC-RAS. Results are not for regulatory use. Compare results with HEC-RAS before relying on them.
 - `accuracy_tier` grades the kind of plan, not this model.
 - Pass `allow_unqualified` only when the person wants it, and say so with the results: features under
   `unqualified` have not been qualified against HEC-RAS.

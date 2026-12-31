@@ -18,7 +18,7 @@ pub const COMMANDS: [Spec; 6] = [
     Spec {
         name: "project_state",
         summary: "The open project: its plans and their input files, the selected plan, the engine, \
-                  earlier runs of the engine and of HEC-RAS, and for the selected plan which \
+                  snapshot count and newest number, earlier runs of the engine and HEC-RAS, and which \
                   solvers can run it and what each refuses.",
         read_only: true,
         properties: || json!({}),

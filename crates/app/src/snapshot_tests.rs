@@ -24,7 +24,7 @@ pub(super) fn project(label: &str) -> App {
         };
         let record = json!({"schema":"test","plan":"p01","input":"M.p01.hdf","engine":"engine",
             "arguments":["--solver","mkl"],"started_unix":started,
-            "report":{"version":"9.9.9","engine_report":{"solver":"faer"}},
+            "report":{"producer":"ras-commander-fast-unsteady 9.9.9","engine_report":{"solver":"faer"}},
             "status":if failed{"failed"}else{"written"},
             "message":failed.then_some(r"Flow did not converge in D:\SecretPlace\Copies\example."),
             "output":(!failed).then_some("output.hdf")});
@@ -202,7 +202,7 @@ fn run_and_fetch(app: &mut App, ctx: &egui::Context, engine: Engine) {
     };
     super::tests::does(&dir, "02", "snapshot");
     let before = (app.selected, app.map.camera(), app.map.layer_names());
-    app.enqueue([req], ctx);
+    app.enqueue([req], &[], ctx);
     let map = request(app, json!({"kind":"map","run":"turned"}));
     let run = request(app, json!({"kind":"run","plan":"p02"}));
     assert_eq!(success(map.join().unwrap())["facts"]["run"], "turned");
@@ -384,8 +384,11 @@ fn a_million_cells_after_the_results_are_read() {
     map.facts.low = 0.;
     map.facts.at = "cell 999999".into();
     map.facts.count = 1_000_000;
-    map.facts.gaps = 0;
+    map.facts.dry = 0;
+    map.marker.clear();
+    map.dry = vec![false; 1_000_000];
     let start = Instant::now();
+    map.pixels = Map::raster(&map.layer, map.facts.centre, map.facts.scale);
     let png = snapshot_picture::draw(&mut Facts::default(), Some(&mut map)).unwrap();
     let elapsed = start.elapsed();
     let output = tiny_skia::Pixmap::decode_png(&png).unwrap();
@@ -493,4 +496,79 @@ fn the_latest_hec_ras_output_is_not_compared_to_the_first_snapshot() {
             "{data}"
         );
     }
+}
+
+#[test]
+fn the_marker_keeps_the_section_colour_and_missing_is_not_grey() {
+    use ras_gui_core::snapshots::{Facts, Map, Request};
+    for (file, args, label) in [
+        ("sections", json!({}), "section-peak"),
+        (
+            "sections",
+            json!({"place":{"river":"River","reach":"Upper","station":"100"}}),
+            "section-focus",
+        ),
+        ("missing", json!({}), "dry-and-missing"),
+        ("metric-grid", json!({"place":{"cell":19}}), "visible-edge"),
+        (
+            "turned",
+            json!({"quantity":"velocity","place":{"face":5}}),
+            "velocity-face",
+        ),
+    ] {
+        let path = PathBuf::from(format!("../core/tests/data/{file}.hdf"));
+        let mut map = Map::read(&path, &Request::parse(args).unwrap()).unwrap();
+        let mut f = Facts {
+            plan: "p01".into(),
+            project: "Small".into(),
+            title: "Rain".into(),
+            run: label.into(),
+            solver: "faer".into(),
+            version: "0.7.0".into(),
+            number: Some(4),
+            started: "2026-01-01 15:00 UTC".into(),
+            made: "2026-01-01 16:00 UTC".into(),
+            notes: vec!["Not checked against HEC-RAS on this model".into()],
+            ..Default::default()
+        };
+        if file == "missing" {
+            f.title = "Rain 東京".into();
+            f.notes
+                .insert(0, "Cross sections are left out of the cell map.".into());
+            f.notes.extend(vec!["For testing only, not shown to match HEC-RAS. A structure in this plan breaches.".into();8]);
+        }
+        let png = snapshot_picture::draw(&mut f, Some(&mut map)).unwrap();
+        let pic = tiny_skia::Pixmap::decode_png(&png).unwrap();
+        let has = |ink: [u8; 4]| pic.data().as_chunks::<4>().0.contains(&ink);
+        if file == "missing" {
+            assert!(has([242, 149, 190, 255]) && has([226, 232, 236, 255]));
+            assert!(
+                f.text()
+                    .contains("Some letters can't be shown here. The text has them.")
+            );
+        }
+        if file == "sections" {
+            assert!(has([255, 195, 43, 255]));
+            let y = if label == "section-focus" { 620 } else { 444 };
+            assert_ne!(pic.pixel(400, y).unwrap(), pic.pixel(400, y + 5).unwrap());
+            assert_ne!(pic.pixel(400, y).unwrap(), pic.pixel(400, y + 20).unwrap());
+        }
+        if let Some(dir) = std::env::var_os("RAS_GUI_TEST_PICTURES") {
+            let file = PathBuf::from(dir).join(format!("snapshot-{label}"));
+            fs::write(file.with_extension("png"), png).unwrap();
+            fs::write(file.with_extension("txt"), f.text()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn no_empty_quotes_when_only_the_log_explains_a_failure() {
+    let mut facts = ras_gui_core::snapshots::Facts {
+        outcome: "The run failed.".into(),
+        lines: vec!["Step 57".into()],
+        ..Default::default()
+    };
+    let png = snapshot_picture::draw(&mut facts, None).unwrap();
+    let pic = tiny_skia::Pixmap::decode_png(&png).unwrap();
+    assert!((262..298).all(|y| (36..96).all(|x| pic.pixel(x, y).unwrap().red() == 255)));
 }

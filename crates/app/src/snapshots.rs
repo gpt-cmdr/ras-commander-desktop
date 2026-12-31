@@ -82,18 +82,22 @@ impl Service {
                 jobs,
                 selected,
                 active: BTreeMap::new(),
+                notice: None,
             };
             w.recover();
-            let update = |w: &Worker| {
+            let update = |w: &mut Worker| {
                 let state = w.store.state();
                 if let Some(shared) = shared.upgrade() {
                     let mut s = shared.lock().unwrap();
                     if s.generation == generation {
                         s.state = state;
+                        if let Some(why) = w.notice.take() {
+                            s.reports.push(("automatic snapshot".into(), Err(why)));
+                        }
                     }
                 }
             };
-            update(&w);
+            update(&mut w);
             while let Ok(work) = rx.recv() {
                 let old = w.store.last_number();
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&mut w))).is_err()
@@ -104,8 +108,8 @@ impl Service {
                         Err("The snapshot could not be made.".into()),
                     ));
                 }
-                if old != w.store.last_number() {
-                    update(&w);
+                if old != w.store.last_number() || w.notice.is_some() {
+                    update(&mut w);
                 }
                 ctx.request_repaint();
             }
@@ -186,15 +190,19 @@ impl Service {
         }
     }
 
-    pub fn begin(&self, keys: BTreeSet<String>) {
-        self.group(keys, false);
+    pub fn settled(&self, record: Record) {
+        self.send(move |w| {
+            if let Some(old) = w.runs.iter_mut().find(|r| r.same_attempt(&record)) {
+                *old = record;
+            }
+        });
     }
-    pub fn group(&self, keys: BTreeSet<String>, list: bool) {
+    pub fn group(&self, keys: BTreeSet<String>) {
         if keys.is_empty() {
             return;
         }
         self.send(move |w| {
-            w.jobs.begin(keys, list);
+            w.jobs.begin(keys);
             w.keep();
         });
     }
@@ -232,12 +240,7 @@ impl Service {
                                 f.lines.remove(0);
                             }
                         }
-                        Event::Progress(p) => {
-                            f.reason = format!(
-                                "{:.1} of {:.1} simulated hours",
-                                p.sim_hours, p.total_hours
-                            )
-                        }
+                        Event::Progress(p) => f.reason = plans::progress_text(&p),
                     }
                 });
             },
@@ -373,6 +376,7 @@ struct Worker {
     jobs: Jobs,
     selected: usize,
     active: BTreeMap<String, Facts>,
+    notice: Option<String>,
 }
 impl Worker {
     fn base(
@@ -422,6 +426,7 @@ impl Worker {
             r.status,
         );
         let clean = |s: &str| clean(self.project.dir(), s);
+        let quoted = |s: &str| format!("“{}”", clean(s));
         if r.status == Status::Written {
             f.notes
                 .push("Not checked against HEC-RAS on this model".into());
@@ -437,26 +442,29 @@ impl Worker {
             }
         }
         if let Some(t) = r.accuracy_tier() {
-            f.notes.push(format!("accuracy tier: {}", clean(t)));
+            f.notes.push(format!("accuracy tier: {}", quoted(t)));
         }
         if !r.unqualified().is_empty() {
             let what = ras_gui_core::refusals::in_words(&r.unqualified());
             f.notes.push(format!(
                 "For testing only, not shown to match HEC-RAS. {}",
-                clean(&what)
+                quoted(&what)
             ));
         }
         f.notes.extend(plans::steps_note(r));
         for what in &r.omitted {
-            f.notes.push(format!("Left out: {}", clean(what)));
+            f.notes.push(format!("Left out: {}", quoted(what)));
         }
         for omission in r.omissions() {
-            f.notes.extend(omission.detail.lines().map(clean));
+            f.notes.extend(omission.detail.lines().map(quoted));
         }
         f.notes
-            .extend(r.prepared.iter().chain(&r.unsaved).map(|s| clean(s)));
+            .extend(r.prepared.iter().chain(&r.unsaved).map(|s| quoted(s)));
         f.reason = r.message.as_deref().map(clean).unwrap_or_default();
-        if r.status != Status::Written && !r.folder.as_os_str().is_empty() {
+        if r.status != Status::Written
+            && !r.folder.as_os_str().is_empty()
+            && !r.message.as_deref().is_some_and(|m| m.contains('\n'))
+        {
             f.lines = tail(&r.folder).iter().map(|s| clean(s)).collect();
         }
         f
@@ -472,15 +480,20 @@ impl Worker {
         );
         let clean = |s: &str| clean(self.project.dir(), s);
         f.reason = r.why().map(clean).unwrap_or_default();
-        f.notes.extend(r.snapshot_error.iter().map(|s| clean(s)));
+        f.notes
+            .extend(r.snapshot_error.iter().map(|s| format!("“{}”", clean(s))));
         f.lines = r
             .messages
             .iter()
             .flat_map(|s| s.lines())
             .map(clean)
             .collect();
-        f.notes
-            .extend(r.not_kept.iter().flat_map(|s| s.lines()).map(clean));
+        f.notes.extend(
+            r.not_kept
+                .iter()
+                .flat_map(|s| s.lines())
+                .map(|s| format!("“{}”", clean(s))),
+        );
         if self
             .project
             .plans
@@ -534,7 +547,7 @@ impl Worker {
             .project
             .plans
             .iter()
-            .find(|p| Some(&p.number) == plan)
+            .find(|p| plan.is_some_and(|n| n.eq_ignore_ascii_case(&p.number)))
             .ok_or("There is no such plan.")?;
         let path = p
             .native_results
@@ -561,19 +574,16 @@ impl Worker {
         f.number = self.store.number();
         f.made = started(now());
         let png = if let Some(file) = file {
-            let original = self.store.original(&f.run, &f.plan);
-            unchanged(&file, |hash| {
-                if original.is_some_and(|v| v != hash) {
-                    f.notes.insert(
-                        0,
-                        "Out of date. The results file has changed since the first snapshot."
-                            .into(),
-                    );
-                }
-                f.result_hash = Some(hash.into());
+            unchanged(&file, || {
                 let mut map = Map::read(&file, r)?;
-                f.notes
-                    .extend(map.notes.iter().map(|s| clean(self.project.dir(), s)));
+                for note in &map.notes {
+                    if note.starts_with("Cross sections are left out") {
+                        f.notes.insert(0, note.clone());
+                    } else {
+                        f.notes
+                            .push(format!("“{}”", clean(self.project.dir(), note)));
+                    }
+                }
                 snapshot_picture::draw(&mut f, Some(&mut map))
             })?
         } else {
@@ -581,8 +591,12 @@ impl Worker {
         };
         let text = f.text();
         let facts = json!(f);
-        match self.store.save(f.number, &text, &facts, &png) {
-            Ok(()) => self.store.get(f.number),
+        let save = f
+            .number
+            .ok_or_else(|| "not saved — the snapshot folder is unavailable or in use.".to_owned())
+            .and_then(|n| self.store.save(n, &text, &facts, &png).map(|_| n));
+        match save {
+            Ok(n) => self.store.get(n),
             Err(why) => Ok(Reply {
                 png: Some(png),
                 value: json!({"number":f.number,"facts":facts,"text":format!("{text}\n{why}"),"saved":false,"picture_file":null,"text_file":null}),
@@ -633,8 +647,8 @@ impl Worker {
             Ok(_) => return,
             Err(why) => why,
         };
-        if let Err(e) = self.store.problem(folder, &why) {
-            eprintln!("Snapshot not saved: {why} ({})", e.kind());
+        if self.store.problem(folder, &why).is_err() {
+            self.notice = Some(format!("Snapshot: {why}"));
         }
     }
     fn finish(
@@ -651,7 +665,11 @@ impl Worker {
                 f.version = active.version;
             }
             if f.lines.is_empty() && status != Status::Written {
-                f.lines = active.lines;
+                f.lines = active
+                    .lines
+                    .into_iter()
+                    .filter(|s| !f.reason.contains(s))
+                    .collect();
             }
         }
         let (one, summary) = self.jobs.finish(key, status, &f.reason);
@@ -660,15 +678,13 @@ impl Worker {
         }
         if let Some(totals) = summary {
             f.plan = "Run list".into();
-            f.title = format!("{} plans and solvers", totals.done);
+            f.title = format!("{} plans and solvers", totals.counts.done);
             f.run = "List summary".into();
             f.solver = "All runs".into();
             f.version = "see individual runs".into();
             f.outcome = "The list ended.".into();
             f.reason = totals.summary();
-            f.counts = Some(
-                json!({"total":totals.done,"completed":totals.completed,"failed":totals.failed,"refused":totals.refused,"stopped":totals.stopped,"unknown":totals.unknown,"message_boxes":totals.boxes}),
-            );
+            f.counts = Some(totals.counts);
             f.lines.clear();
             f.notes.clear();
             self.auto(f, None, folder);

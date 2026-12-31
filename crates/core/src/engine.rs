@@ -823,6 +823,11 @@ impl Record {
         self.report["engine_report"]["version"]
             .as_str()
             .or_else(|| self.report["version"].as_str())
+            .or_else(|| {
+                self.report["producer"]
+                    .as_str()?
+                    .strip_prefix("ras-commander-fast-unsteady ")
+            })
             .or_else(|| self.extra.get("engine_version")?.as_str())
     }
 

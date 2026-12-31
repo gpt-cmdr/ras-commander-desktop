@@ -37,8 +37,15 @@ impl Page {
         s.chars().map(|c| font.h_advance(font.glyph_id(c))).sum()
     }
     fn line(&mut self, x: i32, y: i32, s: &str, size: f32, c: Ink) {
-        let mut text = s.to_owned();
-        if self.width(s, size) > 770.0 - x as f32 {
+        let mut text = String::new();
+        for ch in s.chars() {
+            if self.font.glyph_id(ch).0 != 0 {
+                text.push(ch);
+            } else if !text.ends_with('…') {
+                text.push('…');
+            }
+        }
+        if self.width(&text, size) > 770.0 - x as f32 {
             while !text.is_empty() && self.width(&text, size) > 730.0 - x as f32 {
                 text.pop();
             }
@@ -106,45 +113,24 @@ impl Page {
                 (300. - (y - f.centre[1]) * f.scale) as f32,
             )
         };
-        // Sample the polygon at pixel centres. Stroking every cell both hides small
-        // cells under their neighbours and costs millions of path allocations.
-        let mut crossings = Vec::new();
-        let mut draw = |points: &[[f64; 2]], ink: Ink, width: f32, fill: bool| {
+        let cells = map.layer.kind == LayerKind::Cells;
+        let values = map.values();
+        const MISSING: Ink = [242, 149, 190, 255];
+        for (pixel, &i) in panel
+            .data_mut()
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(&map.pixels)
+        {
+            if i != usize::MAX {
+                *pixel = values[i].map_or_else(|| if map.dry[i] { GREY } else { MISSING }, color);
+            }
+        }
+        let mut draw = |points: &[[f64; 2]], ink: Ink, width: f32| {
             let Some((&p, rest)) = points.split_first() else {
                 return;
             };
-            if fill {
-                let mut low = 600.;
-                let mut high = 0.;
-                for &pt in points {
-                    let y = xy(pt).1;
-                    low = y.min(low);
-                    high = y.max(high);
-                }
-                let row = |y: f32| (y - 0.5).ceil().clamp(0., 600.) as usize;
-                for j in row(low)..row(high) {
-                    crossings.clear();
-                    let y = j as f32 + 0.5;
-                    let (mut a, mut b) = xy(*points.last().unwrap());
-                    for &pt in points {
-                        let (c, d) = xy(pt);
-                        if (b > y) != (d > y) {
-                            crossings.push(a + (c - a) * (y - b) / (d - b));
-                        }
-                        (a, b) = (c, d);
-                    }
-                    crossings.sort_unstable_by(f32::total_cmp);
-                    for pair in crossings.as_chunks::<2>().0 {
-                        let col = |x: f32| (x - 0.5).ceil().clamp(0., 720.) as usize;
-                        let first = 4 * (j * 720 + col(pair[0]));
-                        let end = 4 * (j * 720 + col(pair[1]));
-                        for pixel in panel.data_mut()[first..end].as_chunks_mut::<4>().0 {
-                            pixel.copy_from_slice(&ink);
-                        }
-                    }
-                }
-                return;
-            }
             let (x, y) = xy(p);
             let mut builder = PathBuilder::new();
             if rest.is_empty() {
@@ -170,27 +156,15 @@ impl Page {
                 );
             }
         };
-        let cells = map.layer.kind == LayerKind::Cells;
-        for (parts, &value) in map.layer.shapes.iter().zip(map.values()) {
-            for part in parts {
-                draw(
-                    part,
-                    value.map_or(GREY, color),
-                    if cells { 1. } else { 8. },
-                    cells,
-                );
-            }
-        }
-        if map.marker.is_empty() && cells {
-            if let Some(i) = map.values().iter().position(|v| *v == Some(f.peak)) {
-                for part in map.layer.shapes.iter().nth(i).unwrap() {
-                    draw(part, NAVY, 8., false);
-                    draw(part, [255, 195, 43, 255], 4., false);
+        let width = if cells { 5. } else { 12. };
+        draw(&map.marker, NAVY, width + 5.);
+        draw(&map.marker, [255, 195, 43, 255], width);
+        if !cells {
+            for (parts, &v) in map.layer.shapes.iter().zip(values) {
+                for part in parts {
+                    draw(part, v.map_or(MISSING, color), 7.);
                 }
             }
-        } else if !map.marker.is_empty() {
-            draw(&map.marker, NAVY, 10., false);
-            draw(&map.marker, [255, 195, 43, 255], 5., false);
         }
         if panel
             .data()
@@ -212,7 +186,8 @@ impl Page {
         // Label only clear space, without hiding a cell or another name.
         for area in &f.areas {
             let (x, y) = xy(area.top);
-            let w = self.width(&area.name, 34.).ceil() as i32;
+            let label = format!("“{}”", area.name);
+            let w = self.width(&label, 34.).ceil() as i32;
             let x = 40 + x as i32 - w / 2;
             let y = 320 + y as i32 - 14;
             if x >= 45
@@ -225,7 +200,7 @@ impl Page {
                     })
                 })
             {
-                self.line(x, y, &area.name, 34., NAVY);
+                self.line(x, y, &label, 34., NAVY);
             }
         }
         let length = 10f64.powf((165. / f.scale).log10().floor());
@@ -269,23 +244,20 @@ impl Page {
         }
         for i in 0..=5 {
             let value = lo + (hi - lo) * i as f64 / 5.;
-            let text = legend::number(value, &f.legend);
+            let mut text = legend::number(value, &f.legend);
+            if i == 5 && f.peak > hi {
+                text.push('+');
+            }
             let x = 40. + 144. * i as f32 - self.width(&text, 31.) * i as f32 / 5.;
             self.line(x as i32, 1071, &text, 31., NAVY);
         }
-        self.line(
-            36,
-            1124,
-            &format!("{} values  ·  {} dry or missing (grey)", f.count, f.gaps),
-            33.,
-            DIM,
-        );
+        self.line(36, 1124, &f.counts(), 33., DIM);
         Ok(())
     }
 }
 pub fn draw(f: &mut Facts, map: Option<&mut Map>) -> Result<Vec<u8>, String> {
     let mut page = Page {
-        pic: Pixmap::new(800, if map.is_some() { 1530 } else { 1180 })
+        pic: Pixmap::new(800, if map.is_some() { 1810 } else { 1390 })
             .ok_or("The picture would need too much memory.")?,
         font: FontRef::try_from_slice(epaint_default_fonts::UBUNTU_LIGHT)
             .map_err(|_| "The typeface cannot be read.")?,
@@ -296,7 +268,7 @@ pub fn draw(f: &mut Facts, map: Option<&mut Map>) -> Result<Vec<u8>, String> {
     page.line(
         36,
         45,
-        &format!("Plan {}   /   “{}”", f.plan, f.project),
+        &format!("Plan “{}”   /   “{}”", f.plan, f.project),
         35.,
         PAPER,
     );
@@ -304,7 +276,7 @@ pub fn draw(f: &mut Facts, map: Option<&mut Map>) -> Result<Vec<u8>, String> {
     page.line(
         36,
         137,
-        &format!("{}   ·   version {}", f.solver, f.version),
+        &format!("“{}”   ·   version “{}”", f.solver, f.version),
         33.,
         GOLD,
     );
@@ -321,7 +293,7 @@ pub fn draw(f: &mut Facts, map: Option<&mut Map>) -> Result<Vec<u8>, String> {
             43.,
             NAVY,
         );
-        let place = if map.marker.is_empty() {
+        let place = if m.place == "Whole model" {
             format!("Peak at {}", m.at)
         } else {
             m.place.clone()
@@ -342,7 +314,10 @@ pub fn draw(f: &mut Facts, map: Option<&mut Map>) -> Result<Vec<u8>, String> {
         1178
     } else {
         page.line(36, 227, &f.outcome, 48., RED);
-        let mut y = page.paragraph(295, &format!("“{}”", f.reason), NAVY, 5);
+        let mut y = 295;
+        if !f.reason.is_empty() {
+            y = page.paragraph(y, &format!("“{}”", f.reason), NAVY, 5);
+        }
         if !f.lines.is_empty() {
             y += 35;
             page.line(36, y, "Last messages", 36., TEAL);
@@ -355,8 +330,17 @@ pub fn draw(f: &mut Facts, map: Option<&mut Map>) -> Result<Vec<u8>, String> {
         y + 38
     };
     let bottom = page.pic.height() as i32;
+    if f.text()
+        .chars()
+        .any(|c| !c.is_whitespace() && page.font.glyph_id(c).0 == 0)
+    {
+        f.notes.insert(
+            0,
+            "Some letters can't be shown here. The text has them.".into(),
+        );
+    }
     for note in &f.notes {
-        if y > bottom - 208 {
+        if y > bottom - 260 {
             page.line(36, y, "More notes in the text", 31., DIM);
             break;
         }
@@ -365,9 +349,9 @@ pub fn draw(f: &mut Facts, map: Option<&mut Map>) -> Result<Vec<u8>, String> {
     let top = (y + 18).min(bottom - 151);
     page.rect(0., top as f32, 800., 151., GREY);
     for (i, line) in [
-        format!("Run {}", f.run),
+        format!("Run “{}”", f.run),
         format!("Started {}", f.started),
-        format!("Snapshot {}   ·   {}", f.number, f.made),
+        f.stamp(),
     ]
     .iter()
     .enumerate()

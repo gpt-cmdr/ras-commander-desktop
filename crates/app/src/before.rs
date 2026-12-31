@@ -54,7 +54,6 @@ impl Row {
 /// Runs that were asked for and have not started.
 pub(super) struct Before {
     rows: Vec<Row>,
-    list: bool,
     /// Whether to run those that need a permission, those another solver can run, and those only
     /// HEC-RAS can run. `None` until the engine has looked at all of them.
     choice: Option<[bool; 3]>,
@@ -63,15 +62,6 @@ pub(super) struct Before {
 impl App {
     /// Runs plans with each of these solvers, once the engine has said that it can.
     pub(super) fn ask_runs(&mut self, plans: &[usize], solvers: &[Solver], ctx: &egui::Context) {
-        self.ask_group(plans, solvers, plans.len() * solvers.len() > 1, ctx);
-    }
-    pub(super) fn ask_group(
-        &mut self,
-        plans: &[usize],
-        solvers: &[Solver],
-        list: bool,
-        ctx: &egui::Context,
-    ) {
         let mut rows = Vec::new();
         for &i in plans {
             let Some(p) = self.project.as_ref().and_then(|p| p.plans.get(i)) else {
@@ -95,11 +85,7 @@ impl App {
             }
         }
         if !rows.is_empty() {
-            self.before = Some(Before {
-                rows,
-                choice: None,
-                list,
-            });
+            self.before = Some(Before { rows, choice: None });
             self.poll_before(ctx);
         }
     }
@@ -124,9 +110,8 @@ impl App {
             }
         }
         if changed {
-            let list = before.list;
             self.before = None;
-            self.ask_group(&plans, &solvers, list, ctx);
+            self.ask_runs(&plans, &solvers, ctx);
         }
     }
 
@@ -160,7 +145,7 @@ impl App {
         if before.rows.iter().any(|r| r.done().is_none()) {
             self.before = Some(before);
         } else if before.rows.iter().all(Row::supported) {
-            self.start_asked(before.rows, [false; 3], before.list, ctx);
+            self.start_asked(before.rows, [false; 3], ctx);
         } else {
             let runs = |r: &Row| r.supported() || r.need().is_some() || r.instead().is_some();
             // Offered as the one thing left to do. Next to other runs it is easily overlooked.
@@ -183,13 +168,7 @@ impl App {
         })
     }
 
-    fn start_asked(
-        &mut self,
-        mut rows: Vec<Row>,
-        choice: [bool; 3],
-        list: bool,
-        ctx: &egui::Context,
-    ) {
+    fn start_asked(&mut self, mut rows: Vec<Row>, choice: [bool; 3], ctx: &egui::Context) {
         let [anyway, other, hec_ras] = choice;
         // HEC-RAS may have made new files for a plan since the engine looked at it.
         let mut again = false;
@@ -210,11 +189,7 @@ impl App {
             true
         });
         if again {
-            self.before = Some(Before {
-                rows,
-                choice: None,
-                list,
-            });
+            self.before = Some(Before { rows, choice: None });
             self.poll_before(ctx);
             return;
         }
@@ -249,18 +224,7 @@ impl App {
             }
             requests.extend(self.request(i, solver, self.threads, self.follow_ras, &key));
         }
-        let native = natives
-            .iter()
-            .filter_map(|&i| self.project.as_ref()?.plans.get(i))
-            .map(|p| super::snapshots::native_key(&p.number));
-        let keys = requests
-            .iter()
-            .map(super::snapshots::key)
-            .chain(native)
-            .collect();
-        self.agent.snapshots.group(keys, list);
-        self.run_in_hec_ras(&natives, ctx);
-        self.enqueue(requests, ctx);
+        self.enqueue(requests, &natives, ctx);
         self.check_selected(ctx);
     }
 
@@ -401,11 +365,10 @@ impl App {
         if run
             && let Some(Before {
                 rows,
-                list,
                 choice: Some([anyway, other, native]),
             }) = self.before.take()
         {
-            self.start_asked(rows, [anyway, other, native && on], list, ctx);
+            self.start_asked(rows, [anyway, other, native && on], ctx);
         } else if cancel {
             self.before = None;
         }

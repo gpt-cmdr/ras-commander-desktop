@@ -91,12 +91,12 @@ impl Request {
         let index = json!({"type":"integer","minimum":0});
         let name = json!({"type":"string"});
         json!({
-            "kind":{"type":"string","enum":["map","run","get","list"]},
+            "kind":{"type":"string","description":"Make a map (default) or run report, get a stored snapshot, or list recent ones.","enum":["map","run","get","list"]},
             "run":{"type":"string","description":"Run name from project_state."},
             "plan":{"type":"string","description":"Plan number instead of run. Defaults to the selected plan."},
-            "quantity":{"type":"string","enum":["depth","water_surface","velocity"]},
-            "number":{"type":"integer","minimum":1},
-            "before":{"type":"integer","minimum":0},
+            "quantity":{"type":"string","description":"Map only. Defaults to depth for cells and water surface for sections.","enum":["depth","water_surface","velocity"]},
+            "number":{"type":"integer","minimum":1,"description":"Required for get only. The stored snapshot number."},
+            "before":{"type":"integer","minimum":0,"description":"List only. Return snapshots older than this number."},
             "place":{"type":"object","additionalProperties":false,
                 "description":"Cell or face with area, river/reach/station, or position [x,y] in model units. Numbers start at zero.",
                 "properties":{"cell":index,"face":index,"area":name,"river":name,"reach":name,"station":name,
@@ -107,33 +107,40 @@ impl Request {
 
 /// Counts also cover jobs that do not get a picture of their own.
 #[derive(Default, Clone, Serialize, Deserialize)]
-pub struct List {
+pub struct Counts {
+    #[serde(rename = "total", alias = "done")]
     pub done: usize,
     pub failed: usize,
     pub stopped: usize,
     pub unknown: usize,
     pub completed: usize,
     pub refused: usize,
+    #[serde(rename = "message_boxes", alias = "boxes")]
     pub boxes: usize,
+}
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct List {
+    #[serde(flatten)]
+    pub counts: Counts,
     reasons: BTreeSet<String>,
     seen: BTreeSet<String>,
 }
 impl List {
     pub fn finish(&mut self, status: Status, why: &str) -> bool {
-        self.done += 1;
+        self.counts.done += 1;
         match status {
-            Status::Written => self.completed += 1,
-            Status::Cancelled => self.stopped += 1,
+            Status::Written => self.counts.completed += 1,
+            Status::Cancelled => self.counts.stopped += 1,
             Status::Failed | Status::Refused => {
                 if status == Status::Refused {
-                    self.refused += 1;
+                    self.counts.refused += 1;
                 } else {
-                    self.failed += 1;
+                    self.counts.failed += 1;
                 }
                 // Leave one of the five extra pictures for the first box.
                 return self.reasons.len() < 5 && self.reasons.insert(digest(why.as_bytes()));
             }
-            _ => self.unknown += 1,
+            _ => self.counts.unknown += 1,
         }
         false
     }
@@ -141,19 +148,19 @@ impl List {
         if !self.seen.insert(digest(id.as_bytes())) {
             return false;
         }
-        self.boxes += 1;
-        self.boxes == 1
+        self.counts.boxes += 1;
+        self.counts.boxes == 1
     }
     pub fn summary(&self) -> String {
         format!(
             "{} runs ended. {} completed, {} failed, {} refused, {} stopped, {} unknown. HEC-RAS showed {} message boxes.",
-            self.done,
-            self.completed,
-            self.failed,
-            self.refused,
-            self.stopped,
-            self.unknown,
-            self.boxes
+            self.counts.done,
+            self.counts.completed,
+            self.counts.failed,
+            self.counts.refused,
+            self.counts.stopped,
+            self.counts.unknown,
+            self.counts.boxes
         )
     }
 }
@@ -173,47 +180,93 @@ fn fingerprint(path: &Path) -> io::Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
-pub fn unchanged<T>(
-    file: &Path,
-    make: impl FnOnce(&str) -> Result<T, String>,
-) -> Result<T, String> {
+pub fn unchanged<T>(file: &Path, make: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let before = fingerprint(file).map_err(|_| "The results file cannot be read.")?;
-    let result = make(&before)?;
+    let result = make()?;
     if fingerprint(file).ok() != Some(before) {
         return Err("The results changed while the snapshot was being made.".into());
     }
     Ok(result)
 }
 
-/// Keep the explanation before a path. The part after it can contain spaces and other paths.
-pub fn clean(project: &Path, line: &str) -> String {
-    let mut text = line.to_owned();
+pub fn clean(project: &Path, message: &str) -> String {
+    message
+        .lines()
+        .map(|line| clean_line(project, line))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// A relative path can also look like two words. Preserve known terms, units and dates.
+fn path(word: &str) -> bool {
+    let w = word.trim_matches(|c: char| !"./\\".contains(c) && !c.is_alphanumeric());
+    let drive = word.as_bytes().windows(2).enumerate().any(|(i, p)| {
+        p[0].is_ascii_alphabetic()
+            && p[1] == b':'
+            && (i == 0 || !word.as_bytes()[i - 1].is_ascii_alphanumeric())
+    });
+    if drive || w.contains('\\') {
+        return true;
+    }
+    let term = w.trim_end_matches('.');
+    if !term.contains('/') || matches!(term, "SA/2D" | "1D/2D" | "pow/powf" | "dss_output/dss_file")
+    {
+        return false;
+    }
+    if let Some(("ft" | "m" | "ft3" | "m3" | "in" | "mm" | "cm" | "km", "s" | "hr" | "h" | "day")) =
+        term.split_once('/')
+    {
+        return false;
+    }
+    let date: Vec<_> = term.split('/').collect();
+    !(date.len() == 3 && date.iter().all(|v| v.parse::<u16>().is_ok()))
+}
+
+fn without_name(s: &str, name: &str) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let n = name.chars().count();
+    let lower = name.to_lowercase();
+    let mut from = 0;
+    for (i, _) in s.char_indices() {
+        if i < from || s[..i].ends_with(word) {
+            continue;
+        }
+        let end = s[i..].char_indices().nth(n).map_or(s.len(), |(j, _)| i + j);
+        if !s[end..].starts_with(word) && s[i..end].to_lowercase() == lower {
+            out.push_str(&s[from..i]);
+            out.push('…');
+            from = end;
+        }
+    }
+    out + &s[from..]
+}
+fn clean_line(project: &Path, line: &str) -> String {
+    let mut text = String::new();
+    for word in line.split_whitespace() {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        if path(word) {
+            let normal = |s: &str| s.replace('\\', "/").to_lowercase();
+            let folder = normal(&project.to_string_lossy());
+            text.push_str(
+                if !folder.is_empty() && normal(line).contains(&(folder + "/")) {
+                    "the project's folder"
+                } else {
+                    "[path omitted]"
+                },
+            );
+            break;
+        }
+        text.push_str(word);
+    }
     for var in ["USERNAME", "COMPUTERNAME", "USER", "HOSTNAME"] {
         if let Ok(name) = std::env::var(var)
             && !name.is_empty()
         {
-            while let Some(at) = text.to_ascii_lowercase().find(&name.to_ascii_lowercase()) {
-                text.replace_range(at..at + name.len(), "…");
-                if name == "…" {
-                    break;
-                }
-            }
+            text = without_name(&text, &name);
         }
-    }
-    let folder = project.to_string_lossy().replace('\\', "/").to_lowercase();
-    let normal = line.replace('\\', "/").to_lowercase();
-    let project_path = !folder.is_empty() && normal.contains(&folder);
-    if let Some(at) = text.find(['\\', '/']) {
-        let prefix = text[..at].trim_end_matches(':');
-        let prefix = prefix
-            .rsplit_once(char::is_whitespace)
-            .map_or("", |(p, _)| p);
-        let place = if project_path {
-            "the project's folder"
-        } else {
-            "[file name omitted]"
-        };
-        text = format!("{prefix} {place}");
     }
     visible(&text)
 }
@@ -221,7 +274,9 @@ pub fn clean(project: &Path, line: &str) -> String {
 pub fn visible(text: &str) -> String {
     let mut s = String::new();
     for c in text.chars().take(500) {
-        if c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {
+        if c.is_control()
+            || matches!(c,'“'|'”'|'\u{200e}'|'\u{200f}'|'\u{061c}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        {
             s.extend(c.escape_unicode());
         } else {
             s.push(c);
@@ -247,29 +302,31 @@ pub struct Facts {
     pub lines: Vec<String>,
     pub notes: Vec<String>,
     pub map: Option<MapFacts>,
-    pub number: u64,
-    pub counts: Option<Value>,
-    pub result_hash: Option<String>,
+    pub number: Option<u64>,
+    pub counts: Option<Counts>,
     pub made: String,
 }
 impl Facts {
+    pub fn stamp(&self) -> String {
+        let tag = self
+            .number
+            .map_or_else(|| "not saved".into(), |n| n.to_string());
+        format!("Snapshot {tag} · {}", self.made)
+    }
     pub fn text(&self) -> String {
         let mut lines = vec![
             self.map
                 .as_ref()
                 .map_or_else(|| self.outcome.clone(), MapFacts::sentence),
             format!(
-                "Project “{}” · Plan {} “{}”",
+                "Project “{}” · Plan “{}” “{}”",
                 self.project, self.plan, self.title
             ),
             format!(
-                "Run {} · {} · version {}",
+                "Run “{}” · “{}” · version “{}”",
                 self.run, self.solver, self.version
             ),
-            format!(
-                "Started {} · Snapshot {} made {}",
-                self.started, self.number, self.made
-            ),
+            format!("Started {} · {}", self.started, self.stamp()),
         ];
         if let Some(map) = &self.map {
             lines.extend(map.details());
@@ -300,14 +357,10 @@ struct Group {
     episode: u64,
 }
 impl Jobs {
-    pub fn begin(&mut self, keys: BTreeSet<String>, list: bool) {
-        // One action can feed both queues. The group is registered before either queue starts.
-        if self.groups.iter().any(|g| keys.is_subset(&g.left)) {
-            return;
-        }
+    pub fn begin(&mut self, keys: BTreeSet<String>) {
         if !keys.is_empty() {
             self.groups.push(Group {
-                list: list || keys.len() > 1,
+                list: keys.len() > 1,
                 left: keys,
                 totals: List::default(),
                 episode: 0,
@@ -331,9 +384,9 @@ impl Jobs {
         let Some(g) = self.groups.iter_mut().find(|g| g.left.contains(key)) else {
             return false;
         };
-        let before = g.totals.boxes;
+        let before = g.totals.counts.boxes;
         let first = g.totals.waiting(&format!("{key}/{}/{id}", g.episode));
-        first || (!g.list && before != g.totals.boxes)
+        first || (!g.list && before != g.totals.counts.boxes)
     }
     pub fn finish(&mut self, key: &str, status: Status, reason: &str) -> (bool, Option<List>) {
         let Some(i) = self.groups.iter().position(|g| g.left.contains(key)) else {

@@ -125,12 +125,7 @@ impl App {
 
     /// Has HEC-RAS compute plans, one after the other.
     pub(super) fn run_in_hec_ras(&mut self, plans: &[usize], ctx: &egui::Context) {
-        let all = self.project.iter().flat_map(|p| p.plans.iter().enumerate());
-        let chosen = all.filter(|(i, p)| plans.contains(i) && self.make.stage(&p.number).is_none());
-        let chosen: Vec<PlanRow> = chosen.map(|(_, p)| p.clone()).collect();
-        if !chosen.is_empty() {
-            self.order(&chosen.iter().collect::<Vec<_>>(), Task::Compute, ctx);
-        }
+        self.enqueue([], plans, ctx);
     }
 
     /// The installed HEC-RAS that runs the plans.
@@ -243,12 +238,6 @@ impl App {
         }
         if task == Task::Compute {
             self.make.snapshots = self.agent.snapshots.clone();
-            self.agent.snapshots.begin(
-                plans
-                    .iter()
-                    .map(|p| super::snapshots::native_key(&p.number))
-                    .collect(),
-            );
         }
         self.make.orders.extend(orders);
         self.next_order(ctx);

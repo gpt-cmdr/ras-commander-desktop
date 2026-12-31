@@ -9,7 +9,8 @@ use crate::{
 pub struct Area {
     pub name: String,
     pub count: usize,
-    pub gaps: usize,
+    pub missing: usize,
+    pub dry: usize,
     pub peak: Option<(f64, i64)>,
     pub top: [f64; 2],
 }
@@ -24,13 +25,23 @@ pub struct MapFacts {
     pub peak: f64,
     pub at: String,
     pub low: f64,
-    pub gaps: usize,
+    pub missing: usize,
+    pub dry: usize,
     pub count: usize,
     pub centre: [f64; 2],
     pub scale: f64,
     pub legend: Vec<(f64, [u8; 4])>,
 }
 impl MapFacts {
+    pub fn counts(&self) -> String {
+        format!(
+            "{} {} · {} dry (grey) · {} missing (pink)",
+            self.count,
+            if self.count == 1 { "value" } else { "values" },
+            self.dry,
+            self.missing
+        )
+    }
     pub fn sentence(&self) -> String {
         format!(
             "Highest {} at each location in the run, in {}.",
@@ -46,23 +57,26 @@ impl MapFacts {
             "Highest in view: {:.3} {} at {}. Lowest shown: {:.3} {}.",
             self.peak, self.unit, self.at, self.low, self.unit
         ));
-        lines.push(format!(
-            "{} values shown. {} dry or without a value (grey).",
-            self.count, self.gaps
-        ));
+        lines.push(self.counts());
         for a in &self.areas {
             let peak = a.peak.map_or_else(String::new, |(v, id)| {
                 format!(" Peak {v:.3} {} at cell {id}.", self.unit)
             });
             lines.push(format!(
-                "“{}” · {} values, {} dry or missing.{peak}",
-                a.name, a.count, a.gaps
+                "“{}” · {} {}, {} dry, {} missing.{peak}",
+                a.name,
+                a.count,
+                if a.count == 1 { "value" } else { "values" },
+                a.dry,
+                a.missing
             ));
         }
         lines
     }
 }
 pub struct Map {
+    pub pixels: Vec<usize>,
+    pub dry: Vec<bool>,
     pub layer: Layer,
     pub field: usize,
     pub ramp: usize,
@@ -108,6 +122,7 @@ fn contains(ring: &[[f64; 2]], [x, y]: [f64; 2]) -> bool {
 }
 fn area_name<'a>(areas: &'a [String], name: Option<&str>) -> Result<&'a str, String> {
     match (areas, name) {
+        ([], _) => Err("This model has no 2D flow areas.".into()),
         ([only], None) => Ok(only),
         (_, Some(s)) => areas
             .iter()
@@ -118,6 +133,48 @@ fn area_name<'a>(areas: &'a [String], name: Option<&str>) -> Result<&'a str, Str
     }
 }
 impl Map {
+    /// Use the same owner for each pixel in the statistics and the drawing.
+    pub fn raster(layer: &Layer, centre: [f64; 2], scale: f64) -> Vec<usize> {
+        let mut pixels = vec![usize::MAX; 720 * 600];
+        let mut crossings = vec![];
+        let xy = |[x, y]: [f64; 2]| {
+            (
+                (360. + (x - centre[0]) * scale) as f32,
+                (300. - (y - centre[1]) * scale) as f32,
+            )
+        };
+        for (i, parts) in layer.shapes.iter().enumerate() {
+            for points in parts {
+                let mut low = 600.;
+                let mut high = 0.;
+                for &pt in points {
+                    let y = xy(pt).1;
+                    low = y.min(low);
+                    high = y.max(high);
+                }
+                let row = |y: f32| (y - 0.5).ceil().clamp(0., 600.) as usize;
+                for j in row(low)..row(high) {
+                    crossings.clear();
+                    let y = j as f32 + 0.5;
+                    let (mut a, mut b) = xy(*points.last().unwrap());
+                    for &pt in points {
+                        let (c, d) = xy(pt);
+                        if (b > y) != (d > y) {
+                            crossings.push(a + (c - a) * (y - b) / (d - b));
+                        }
+                        (a, b) = (c, d);
+                    }
+                    crossings.sort_unstable_by(f32::total_cmp);
+                    for pair in crossings.as_chunks::<2>().0 {
+                        let col = |x: f32| (x - 0.5).ceil().clamp(0., 720.) as usize;
+                        pixels[j * 720 + col(pair[0])..j * 720 + col(pair[1])].fill(i);
+                    }
+                }
+            }
+        }
+        pixels
+    }
+
     pub fn values(&self) -> &[Option<f64>] {
         let Column::Number(values) = &self.layer.columns[self.field].1 else {
             unreachable!()
@@ -194,12 +251,18 @@ impl Map {
         let bounds = Bounds::of(layer.shapes.iter().flatten().flatten());
         let [w, h] = bounds.size();
         let mut centre = bounds.mid();
-        let mut scale = (720. / w).min(600. / h);
+        let mut scale = if r.place.is_none() {
+            (704. / w).min(if areas.len() > 1 { 500. / h } else { 584. / h })
+        } else {
+            (720. / w).min(600. / h)
+        };
         let mut marker = vec![];
         let mut place = "Whole model".to_string();
         let mut value = None;
         if let Some(wanted) = &r.place {
             let mut rows = 0..values.len();
+            let mut span = w.max(h) / 100.;
+            let mut dry = false;
             let focus = match wanted {
                 Place::Cell { area: a, cell } => {
                     let name = area_name(&areas, a.as_deref())?;
@@ -213,16 +276,12 @@ impl Map {
                     reach,
                     station,
                 } => {
-                    let mut found = rows.filter(|&i| {
+                    let found = rows.find(|&i| {
                         text("river", i) == river
                             && text("reach", i) == reach
                             && text("station", i) == station
                     });
-                    let i = found.next().ok_or("There is no such cross section.")?;
-                    if found.next().is_some() {
-                        return Err("More than one cross section has that name.".into());
-                    }
-                    Some(i)
+                    Some(found.ok_or("There is no such cross section.")?)
                 }
                 Place::Face { area: a, face } => {
                     let name = area_name(&areas, a.as_deref())?;
@@ -242,7 +301,17 @@ impl Map {
                         &lines.coordinates
                             [lines.offsets[i] as usize..lines.offsets[i + 1] as usize],
                     );
-                    place = format!("Around “{}” · face {face} (cell values)", visible(name));
+                    place = format!("Around “{}” · face {face}", visible(name));
+                    if ramp == 1 {
+                        value = layers::face_velocities(&session, name)
+                            .and_then(|v| v.get(*face).copied())
+                            .filter(|v| v.is_finite());
+                        if value.is_none() {
+                            place.push_str(" · velocity missing");
+                        }
+                    } else {
+                        place.push_str(" (cell values)");
+                    }
                     None
                 }
                 Place::Position { position } => {
@@ -254,38 +323,60 @@ impl Map {
                         .ok_or("The position is outside the cells of this model.")?;
                     place = format!("At {}, {} {unit} · {}", p[0], p[1], label(i));
                     value = values[i];
+                    dry = layers.dry[i];
+                    let [a, b] = Bounds::of(layer.shapes.iter().nth(i).unwrap().flatten()).size();
+                    span = span.max(a.max(b));
                     marker.push(p);
                     None
                 }
             };
             if let Some(i) = focus {
                 place = label(i);
+                dry = !section && layers.dry[i];
                 value = values[i];
                 marker.extend(layer.shapes.iter().nth(i).unwrap().flatten().copied());
             }
             if value.is_none() && !matches!(wanted, Place::Face { .. }) {
-                place.push_str(" · dry or no value");
+                place.push_str(if dry { " · dry" } else { " · missing value" });
             }
             let focus = Bounds::of(marker.iter());
             centre = focus.mid();
             let [a, b] = focus.size();
-            let span = a.max(b).max(w.max(h) / 100.);
+            let span = a.max(b).max(span);
             scale = (140. / span).max(scale);
         }
         if !scale.is_finite() || scale <= 0. {
             return Err("The map has no usable extent.".into());
         }
-        let (mut low, mut peak, mut at, mut count, mut gaps) =
+        let (mut low, mut peak, mut at, mut count, mut missing) =
             (f64::INFINITY, f64::NEG_INFINITY, 0, 0, 0);
+        let pixels = if section {
+            vec![]
+        } else {
+            Self::raster(&layer, centre, scale)
+        };
+        let mut shown = vec![section; values.len()];
+        for &i in &pixels {
+            if i != usize::MAX {
+                shown[i] = true;
+            }
+        }
         let mut by_area = BTreeMap::new();
+        let mut dry = 0;
         for (i, parts) in layer.shapes.iter().enumerate() {
+            if !shown[i] {
+                continue;
+            }
+            let is_dry = !section && layers.dry[i];
             let label_areas = !section && areas.len() > 1;
             if r.place.is_some() || label_areas {
                 let b = Bounds::of(parts.flatten());
-                if (0..2).any(|k| {
-                    b.max[k] < centre[k] - [360., 300.][k] / scale
-                        || b.min[k] > centre[k] + [360., 300.][k] / scale
-                }) {
+                if section
+                    && (0..2).any(|k| {
+                        b.max[k] < centre[k] - [360., 300.][k] / scale
+                            || b.min[k] > centre[k] + [360., 300.][k] / scale
+                    })
+                {
                     continue;
                 }
                 if label_areas {
@@ -296,7 +387,8 @@ impl Map {
                             Area {
                                 name: visible(name),
                                 count: 0,
-                                gaps: 0,
+                                missing: 0,
+                                dry: 0,
                                 peak: None,
                                 top: [0.; 2],
                             },
@@ -311,8 +403,10 @@ impl Map {
                         if a.peak.is_none_or(|(peak, _)| v > peak) {
                             a.peak = Some((v, id(i)));
                         }
+                    } else if is_dry {
+                        a.dry += 1;
                     } else {
-                        a.gaps += 1;
+                        a.missing += 1;
                     }
                 }
             }
@@ -323,12 +417,17 @@ impl Map {
                 }
                 low = low.min(v);
                 count += 1;
+            } else if is_dry {
+                dry += 1;
             } else {
-                gaps += 1;
+                missing += 1;
             }
         }
         if count == 0 {
             return Err("No values of this quantity can be drawn here.".into());
+        }
+        if r.place.is_none() {
+            marker.extend(layer.shapes.iter().nth(at).unwrap().flatten().copied());
         }
         let quantity = ["depth", "velocity", "water surface elevation"][ramp].to_owned();
         let unit = if ramp == 1 {
@@ -346,7 +445,8 @@ impl Map {
             low,
             at: label(at),
             count,
-            gaps,
+            missing,
+            dry,
             centre,
             scale,
             legend: vec![],
@@ -362,6 +462,8 @@ impl Map {
                 .push("Cross sections are left out of the cell map.".into());
         }
         Ok(Self {
+            pixels,
+            dry: layers.dry,
             layer,
             field,
             ramp,

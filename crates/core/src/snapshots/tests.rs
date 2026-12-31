@@ -48,15 +48,15 @@ fn list_at_restart_and_when_only_the_last_fails() {
         }
     }
     assert_eq!(shots, [0, 1, 2]);
-    assert_eq!((list.done, list.failed), (10_000, 3000));
+    assert_eq!((list.counts.done, list.counts.failed), (10_000, 3000));
     for end in [Status::Written, Status::Cancelled, Status::Failed] {
         let mut list = List::default();
         for _ in 0..99 {
             assert!(!list.finish(Status::Written, ""));
         }
         assert_eq!(list.finish(end, "last"), end == Status::Failed);
-        assert_eq!(list.done, 100);
-        assert_eq!(list.stopped, usize::from(end == Status::Cancelled));
+        assert_eq!(list.counts.done, 100);
+        assert_eq!(list.counts.stopped, usize::from(end == Status::Cancelled));
     }
 }
 
@@ -72,7 +72,7 @@ fn a_box_for_an_hour_and_eight_boxes_with_one_failure() {
         assert!(!list.waiting(&format!("box {i}")));
     }
     assert!(list.finish(Status::Failed, "first"));
-    assert_eq!(list.boxes, 8);
+    assert_eq!(list.counts.boxes, 8);
     assert_eq!(
         (0..10)
             .filter(|i| list.finish(Status::Failed, &i.to_string()))
@@ -87,7 +87,7 @@ fn changed_while_drawing_is_refused() {
     let file = dir.join("result");
     fs::write(&file, b"first").unwrap();
     let before = file.metadata().unwrap().modified().unwrap();
-    let answer = unchanged(&file, |_| {
+    let answer = unchanged(&file, || {
         fs::write(&file, b"other").unwrap();
         fs::File::options()
             .write(true)
@@ -200,7 +200,7 @@ fn known_areas_cells_and_faces() {
 #[test]
 fn exactly_one_end_and_a_first_failure_for_each_list() {
     let mut jobs = Jobs::default();
-    jobs.begin((0..8).map(|i| i.to_string()).collect(), true);
+    jobs.begin((0..8).map(|i| i.to_string()).collect());
     let mut pictures = 0;
     for n in 0..8 {
         if n == 4 {
@@ -218,7 +218,12 @@ fn exactly_one_end_and_a_first_failure_for_each_list() {
         pictures += usize::from(one) + usize::from(end.is_some());
         if let Some(totals) = end {
             assert_eq!(
-                (n, totals.failed, totals.completed, totals.boxes),
+                (
+                    n,
+                    totals.counts.failed,
+                    totals.counts.completed,
+                    totals.counts.boxes
+                ),
                 (7, 1, 7, 8)
             );
         }
@@ -230,7 +235,7 @@ fn exactly_one_end_and_a_first_failure_for_each_list() {
         Status::Cancelled,
         Status::Failed,
     ] {
-        jobs.begin(["single".into()].into(), false);
+        jobs.begin(["single".into()].into());
         assert!(jobs.waiting("single", "first"));
         assert!(!jobs.waiting("single", "first"));
         jobs.moving("single");
@@ -302,6 +307,8 @@ fn a_cross_section_uses_the_right_station() {
     };
     assert_eq!(Map::read(file, &at("100")).unwrap().facts.value, Some(7.5));
     assert!(Map::read(file, &at("300")).is_err());
+    // The HDF reader rejects duplicate river, reach and station triples.
+    assert!(Map::read(Path::new("tests/data/repeated.hdf"), &at("200")).is_err());
 }
 
 #[test]
@@ -322,7 +329,7 @@ fn no_room_for_a_picture_leaves_the_run_and_its_record_alone() {
     fs::write(&project, "").unwrap();
     let mut store = Store::open(&project);
     let mut jobs = Jobs::default();
-    jobs.begin(["p01".into(), "p02".into()].into(), true);
+    jobs.begin(["p01".into(), "p02".into()].into());
     assert!(jobs.waiting("p01", "question"));
     store.keep_jobs(&jobs).unwrap();
     drop(store);
@@ -335,7 +342,7 @@ fn no_room_for_a_picture_leaves_the_run_and_its_record_alone() {
     store.limit = 1;
     let why = store.save(1, "details", &json!({}), b"image").unwrap_err();
     store.problem(Some(&run), &why).unwrap();
-    assert!(Store::problem_in(&run).unwrap().contains("full"));
+    assert!(Store::problem_in(&run).unwrap().contains("no room"));
     assert_eq!(
         fs::read_to_string(run.join("run.json")).unwrap(),
         "completed"
@@ -354,6 +361,14 @@ fn slashes_in_a_reason_and_paths_on_separate_lines() {
             "An SA/2D connection has a weir, gate or culvert. A structure breaches.",
         ),
         ("rates in ft/s or m/s", "rates in ft/s or m/s"),
+        ("Read C:private.hdf", "Read [path omitted]"),
+        ("Could not open Example.dss", "Could not open Example.dss"),
+        ("Read D:/Hidden Site/Project2/file", "Read [path omitted]"),
+        ("01/15/2024 12:00:00 1D/2D", "01/15/2024 12:00:00 1D/2D"),
+        (
+            "omitted dss_output/dss_file: not produced",
+            "omitted dss_output/dss_file: not produced",
+        ),
         (
             "Rust pow/powf\nerror at step 57",
             "Rust pow/powf error at step 57",
@@ -362,28 +377,30 @@ fn slashes_in_a_reason_and_paths_on_separate_lines() {
             "Failed in D:/Hidden Site/Project/file\nLast error",
             "Failed in the project's folder Last error",
         ),
-        (r"Read D:\Hidden Site\plan", "Read [file name omitted]"),
-        ("Read /hidden/site/file", "Read [file name omitted]"),
-        ("Read ../hidden/plan", "Read [file name omitted]"),
-        ("Read hidden/file.txt", "Read [file name omitted]"),
-        ("Read hidden/file", "Read [file name omitted]"),
+        (r"Read D:\Hidden Site\plan", "Read [path omitted]"),
+        ("Read /hidden/site/file", "Read [path omitted]"),
+        ("Read ../hidden/plan", "Read [path omitted]"),
+        ("Read hidden/file.txt", "Read [path omitted]"),
+        ("Read hidden/file", "Read [path omitted]"),
         (
             &format!(
                 r"Open {}hidden\share\plan",
                 std::path::MAIN_SEPARATOR_STR.repeat(2)
             ),
-            "Open [file name omitted]",
+            "Open [path omitted]",
         ),
     ] {
         assert_eq!(clean(project, input), expected);
     }
+    assert_eq!(without_name("failed Ed ED", "ed"), "failed … …");
+    assert_eq!(without_name("ÉTÉ ÉtéX", "été"), "… ÉtéX");
     assert_eq!(visible("a\n\u{202e}b"), r"a\u{a}\u{202e}b");
 }
 
 #[test]
 fn a_list_of_one_gets_the_finished_map() {
     let mut jobs = Jobs::default();
-    jobs.begin(["single".into()].into(), true);
+    jobs.begin(["single".into()].into());
     let (one, end) = jobs.finish("single", Status::Written, "");
     assert!(one && end.is_none());
 }
@@ -417,7 +434,7 @@ fn a_long_history_is_read_once() {
     files::READS.set(0);
     assert_eq!(s.state(), (Some(2000), 2000));
     assert_eq!(s.list(None).unwrap().value["left"], 1980);
-    let n = s.number();
+    let n = s.number().unwrap();
     s.save(n, "next", &json!({}), b"png").unwrap();
     assert_eq!(s.state(), (Some(2001), 2001));
     s.get(n).unwrap();
@@ -437,13 +454,13 @@ fn another_writer_can_take_over_and_numbers_skip_broken_pairs() {
     first.save(2, "next", &json!({}), b"png").unwrap();
     let history = history_path(&first);
     drop(first);
-    let n = second.number();
+    let n = second.number().unwrap();
     assert_eq!(n, 3);
     second.save(n, "third", &json!({}), b"png").unwrap();
     fs::remove_file(history.join("3/3.png")).unwrap();
     drop(second);
     let mut s = Store::open(&p);
-    assert_eq!(s.number(), 4);
+    assert_eq!(s.number(), Some(4));
     let moved = dir.with_extension("moved");
     fs::rename(&dir, &moved).unwrap();
     drop(s);
@@ -519,4 +536,44 @@ fn altered_files_are_not_read_as_ours_or_removed() {
     );
     drop(s);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_edge_view_counts_only_painted_cells() {
+    let r = Request::parse(json!({"place":{"cell":19}})).unwrap();
+    let m = Map::read(Path::new("tests/data/metric-grid.hdf"), &r).unwrap();
+    assert_eq!(m.facts.count, 8);
+    assert!((m.facts.low - 1.871).abs() < 0.001);
+}
+#[test]
+fn missing_values_are_not_dry() {
+    let m = Map::read(Path::new("tests/data/missing.hdf"), &Request::default()).unwrap();
+    let data = json!(m.facts);
+    assert_eq!(data["count"], 14);
+    assert_eq!(data["dry"], 4);
+    assert_eq!(data["missing"], 2);
+}
+#[test]
+fn a_face_reports_its_own_speed_and_sections_have_no_cells() {
+    let r = Request::parse(json!({"quantity":"velocity","place":{"face":5}})).unwrap();
+    let m = Map::read(Path::new("tests/data/turned.hdf"), &r).unwrap();
+    assert_eq!(m.facts.value, Some(5.));
+    let r = Request::parse(json!({"place":{"cell":0}})).unwrap();
+    assert!(
+        Map::read(Path::new("tests/data/sections.hdf"), &r)
+            .err()
+            .unwrap()
+            .contains("no 2D")
+    );
+}
+#[test]
+fn model_data_cannot_end_a_quotation_or_change_direction() {
+    assert!(
+        !visible("Plan”\u{2028}approved“\u{200f}\u{061c}\u{2029}\u{200e}").contains([
+            '“', '”', '\u{2028}', '\u{2029}', '\u{061c}', '\u{200e}', '\u{200f}'
+        ])
+    );
+    for field in ["kind", "quantity", "number", "before"] {
+        assert!(Request::schema()[field]["description"].is_string());
+    }
 }

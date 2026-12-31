@@ -18,7 +18,7 @@ struct Size {
 pub struct Store {
     dir: PathBuf,
     writer: Option<fs::File>,
-    tried: bool,
+    entries: BTreeMap<u64, Size>,
     next: u64,
     pub(super) limit: u64,
 }
@@ -48,9 +48,22 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
 }
 fn entry(dir: &Path, n: u64) -> io::Result<Entry> {
     inside(dir)?;
-    let e: Entry = serde_json::from_slice(&read(&dir.join(MANIFEST))?)?;
+    let mut e: Entry = serde_json::from_slice(&read(&dir.join(MANIFEST))?)?;
     if e.number != n {
         return Err(io::ErrorKind::InvalidData.into());
+    }
+    // Eviction replaces the text, removes the checked picture, then updates
+    // the manifest. A stop between those steps must leave a readable record.
+    let [txt, png] = paths(dir, n);
+    if e.picture.is_some() && !png.try_exists()? {
+        let bytes = read(&txt)?;
+        if bytes
+            .strip_suffix(GONE.as_bytes())
+            .is_some_and(|original| digest(original) == e.text)
+        {
+            e.picture = None;
+            e.text = digest(&bytes);
+        }
     }
     Ok(e)
 }
@@ -71,7 +84,7 @@ impl Store {
         Self {
             dir,
             writer: None,
-            tried: false,
+            entries: BTreeMap::new(),
             next: 1,
             limit: LIMIT,
         }
@@ -80,37 +93,34 @@ impl Store {
         let mut store = Self::reader(project);
         // Looking at a project must not leave even an empty runs directory.
         if store.dir.is_dir() {
-            store.reserve();
+            store.writer = store.claim().ok();
+            let _ = store.scan();
         }
-        store.next = store.state().0.unwrap_or(0).saturating_add(1);
         store
     }
     pub fn size(project: &Path) -> u64 {
-        Self::reader(project)
-            .index()
-            .unwrap_or_default()
-            .values()
-            .map(|s| s.text + s.picture)
-            .sum()
+        let mut s = Self::reader(project);
+        let _ = s.scan();
+        s.used()
     }
 
     /// Only the listed pairs, never job records, locks or another project's history.
     pub fn copy_to(project: &Path, to: &Path) -> io::Result<()> {
         inside(to.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
         inside(to)?;
-        let source = Self::reader(project);
+        let mut source = Self::reader(project);
+        source.scan()?;
         let mut dest = Self::open(to);
-        dest.reserve();
-        dest.check()?;
-        if !dest.index()?.is_empty() {
+        let lock = dest.lock()?;
+        if !dest.entries.is_empty() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        for n in source.index()?.keys().copied() {
+        for n in source.entries.keys().copied() {
             let record = source.get(n).map_err(io::Error::other)?;
             let src = source.dir.join(n.to_string());
             let folder = dest.dir.join(n.to_string());
             let [txt, png] = paths(&folder, n);
-            dest.check()?;
+            dest.check(&lock)?;
             fs::create_dir(&folder)?;
             inside(&folder)?;
             if let Some(bytes) = record.png {
@@ -130,15 +140,47 @@ impl Store {
             .into_iter()
             .rev()
     }
-    fn reserve(&mut self) {
-        if !self.tried {
-            self.tried = true;
-            self.writer = self.claim().ok();
-        }
-    }
+    // Holding a handle below the project prevents renaming it on Windows.
+    // Reserve the local window here and take the shared file lock only for writes.
     fn claim(&self) -> io::Result<fs::File> {
+        let key = digest(
+            self.dir
+                .canonicalize()?
+                .to_string_lossy()
+                .to_lowercase()
+                .as_bytes(),
+        );
+        let path = std::env::temp_dir().join(format!("snapshot-{key}.lock"));
+        let mut options = fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.create_new(true).custom_flags(0x04000000); // FILE_FLAG_DELETE_ON_CLOSE
+        }
+        let f = options
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        f.try_lock()?;
+        Ok(f)
+    }
+    fn reserve(&mut self) -> io::Result<()> {
+        if self.writer.is_none() {
+            for dir in self.parents() {
+                ensure(dir)?;
+            }
+            let writer = self.claim()?;
+            self.scan()?;
+            self.writer = Some(writer);
+        }
+        Ok(())
+    }
+    fn lock(&mut self) -> io::Result<fs::File> {
+        self.reserve()?;
         for dir in self.parents() {
-            ensure(dir)?;
+            inside(dir)?;
         }
         let lock = self.dir.join("writer.lock");
         if lock.symlink_metadata().is_ok() {
@@ -154,17 +196,14 @@ impl Store {
         f.try_lock()?;
         Ok(f)
     }
-    fn check(&self) -> io::Result<()> {
+    fn check(&self, lock: &fs::File) -> io::Result<()> {
         for dir in self.parents() {
             inside(dir)?;
         }
         inside(&self.dir.join("writer.lock"))?;
-        self.writer
-            .as_ref()
-            .ok_or(io::ErrorKind::PermissionDenied)?
-            .sync_all()
+        lock.sync_all()
     }
-    fn index(&self) -> io::Result<BTreeMap<u64, Size>> {
+    fn scan(&mut self) -> io::Result<()> {
         for dir in self.parents() {
             inside(dir)?;
         }
@@ -178,6 +217,7 @@ impl Store {
             if dir != self.dir.join(n.to_string()) {
                 continue;
             }
+            self.next = self.next.max(n.saturating_add(1));
             let Ok(e) = entry(&dir, n) else { continue };
             let [text, png] = paths(&dir, n);
             if inside(&text).is_err() {
@@ -199,38 +239,27 @@ impl Store {
                 },
             );
         }
-        Ok(entries)
+        self.entries = entries;
+        Ok(())
     }
-    pub fn original(&self, run: &str, plan: &str) -> Option<String> {
-        for n in self.index().ok()?.keys() {
-            let e = entry(&self.dir.join(n.to_string()), *n).ok()?;
-            if e.facts["run"] == run
-                && e.facts["plan"] == plan
-                && let Some(hash) = e.facts["result_hash"].as_str()
-            {
-                return Some(hash.into());
-            }
-        }
-        None
+    fn used(&self) -> u64 {
+        self.entries.values().map(|s| s.text + s.picture).sum()
     }
     pub fn state(&self) -> (Option<u64>, usize) {
-        let index = self.index().unwrap_or_default();
-        (index.keys().next_back().copied(), index.len())
+        (self.entries.keys().next_back().copied(), self.entries.len())
     }
     pub fn last_number(&self) -> u64 {
         self.next.saturating_sub(1)
     }
     pub fn problem(&self, folder: Option<&Path>, why: &str) -> io::Result<()> {
-        self.check()?;
-        let dir = folder.unwrap_or(&self.dir);
+        let dir = folder.ok_or(io::ErrorKind::NotFound)?;
         let runs = self.dir.ancestors().nth(2).unwrap();
-        if dir != self.dir {
-            if dir.parent() != Some(runs) && dir.parent() != Some(runs.join("hec-ras").as_path()) {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            inside(dir.parent().unwrap())?;
-            inside(dir)?;
+        if dir.parent() != Some(runs) && dir.parent() != Some(runs.join("hec-ras").as_path()) {
+            return Err(io::ErrorKind::PermissionDenied.into());
         }
+        inside(runs)?;
+        inside(dir.parent().unwrap())?;
+        inside(dir)?;
         write(&dir.join(ERROR_FILE), format!("Snapshot: {why}").as_bytes())
     }
     pub(crate) fn problem_in(folder: &Path) -> Option<String> {
@@ -242,18 +271,19 @@ impl Store {
             .ok()
             .filter(|s| s.starts_with("Snapshot: "))
     }
-    pub fn number(&mut self) -> u64 {
+    pub fn number(&mut self) -> Option<u64> {
+        self.reserve().ok()?;
         let n = self.next;
-        self.next = self.next.saturating_add(1);
-        n
+        self.next = n.checked_add(1)?;
+        Some(n)
     }
     pub fn list(&self, before: Option<u64>) -> Result<Reply, String> {
-        let index = match self.index() {
-            Ok(index) => index,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
-            _ => return Err("The snapshot list could not be read.".into()),
-        };
-        let mut rows = index.range(..before.unwrap_or(u64::MAX)).rev();
+        if !self.entries.is_empty() {
+            for d in self.parents() {
+                inside(d).map_err(|_| "The snapshot list could not be read.")?;
+            }
+        }
+        let mut rows = self.entries.range(..before.unwrap_or(u64::MAX)).rev();
         let mut items = vec![];
         for (&n, size) in rows.by_ref().take(20) {
             let e = entry(&self.dir.join(n.to_string()), n)
@@ -275,7 +305,15 @@ impl Store {
             let b = read(p).map_err(|_| missing)?;
             (digest(&b) == expected).then_some(b).ok_or(missing)
         };
-        let mut text = String::from_utf8(checked(&txt, e.text)?).map_err(|_| missing)?;
+        let mut raw = read(&txt).map_err(|_| missing)?;
+        if digest(&raw) != e.text {
+            raw = raw
+                .strip_suffix(GONE.as_bytes())
+                .filter(|b| digest(b) == e.text)
+                .ok_or(missing)?
+                .to_vec();
+        }
+        let mut text = String::from_utf8(raw).map_err(|_| missing)?;
         let bytes = e.picture.map(|hash| checked(&png, hash)).transpose()?;
         if bytes.is_none() && !text.ends_with(GONE) {
             text.push_str(GONE);
@@ -285,59 +323,75 @@ impl Store {
             png: bytes,
         })
     }
-    fn room(&self, need: u64) -> io::Result<()> {
-        if need > self.limit {
-            return Err(io::ErrorKind::StorageFull.into());
+    fn room(&mut self, lock: &fs::File, need: u64) -> io::Result<()> {
+        let mut used = self.used();
+        if used + need <= self.limit {
+            return Ok(());
         }
-        let entries = self.index()?;
-        let mut used = entries.values().map(|e| e.text + e.picture).sum::<u64>();
+        let full = || io::Error::other("There is no room in this project's snapshot history.");
+        if need > self.limit {
+            return Err(full());
+        }
+        let numbers: Vec<_> = self.entries.keys().copied().collect();
         for picture in [true, false] {
-            for (&n, size) in &entries {
+            for &n in &numbers {
                 if used + need <= self.limit {
                     return Ok(());
                 }
+                let size = &self.entries[&n];
                 if picture && size.picture == 0 {
                     continue;
                 }
-                self.check()?;
+                self.check(lock)?;
                 let dir = self.dir.join(n.to_string());
                 let mut e = entry(&dir, n)?;
                 let [txt, png] = paths(&dir, n);
+                let mut text = read(&txt)?;
+                let interrupted = text
+                    .strip_suffix(GONE.as_bytes())
+                    .is_some_and(|b| digest(b) == e.text);
+                if digest(&text) != e.text && !interrupted {
+                    continue;
+                }
                 if picture {
                     if Some(digest(&read(&png)?)) != e.picture {
                         continue;
                     }
-                    let mut text = read(&txt)?;
-                    if digest(&text) != e.text {
-                        continue;
+                    if !interrupted {
+                        text.extend_from_slice(GONE.as_bytes());
+                        replace_bytes(&txt, &text)?;
                     }
-                    text.extend_from_slice(GONE.as_bytes());
+                    fs::remove_file(png)?;
                     e.picture = None;
                     e.text = digest(&text);
-                    replace_bytes(&txt, &text)?;
                     replace(&dir.join(MANIFEST), &e)?;
-                    fs::remove_file(png)?;
-                    used -= size.picture;
-                } else {
-                    if e.picture.is_some() || digest(&read(&txt)?) != e.text {
-                        continue;
-                    }
+                    let kept = text.len() as u64 + dir.join(MANIFEST).metadata()?.len();
+                    used = used - size.picture - size.text + kept;
+                    self.entries.insert(
+                        n,
+                        Size {
+                            text: kept,
+                            picture: 0,
+                        },
+                    );
+                } else if e.picture.is_none() {
                     fs::remove_file(dir.join(MANIFEST))?;
                     fs::remove_file(txt)?;
                     let _ = fs::remove_dir(dir);
                     used -= size.text;
+                    self.entries.remove(&n);
                 }
             }
         }
         if used + need > self.limit {
-            return Err(io::ErrorKind::StorageFull.into());
+            Err(full())
+        } else {
+            Ok(())
         }
-        Ok(())
     }
     pub fn save(&mut self, n: u64, text: &str, facts: &Value, png: &[u8]) -> Result<(), String> {
-        self.reserve();
-        let save = || -> io::Result<()> {
-            self.check()?;
+        let mut save = || -> io::Result<()> {
+            let lock = self.lock()?;
             let e = Entry {
                 number: n,
                 text: digest(text.as_bytes()),
@@ -345,12 +399,16 @@ impl Store {
                 facts: facts.clone(),
             };
             let manifest = serde_json::to_vec_pretty(&e)?;
-            self.room((manifest.len() + text.len() + png.len()) as u64)?;
+            let size = Size {
+                text: (manifest.len() + text.len()) as u64,
+                picture: png.len() as u64,
+            };
+            self.room(&lock, size.text + size.picture)?;
             let stage = self.dir.join(format!(
                 "{n}-{:016x}.part",
                 getrandom::u64().map_err(|_| io::ErrorKind::Other)?
             ));
-            self.check()?;
+            self.check(&lock)?;
             fs::create_dir(&stage)?;
             let [txt, image] = paths(&stage, n);
             let publish = || {
@@ -358,18 +416,21 @@ impl Store {
                 write(&image, png)?;
                 write(&txt, text.as_bytes())?;
                 write(&stage.join(MANIFEST), &manifest)?;
-                self.check()?;
+                self.check(&lock)?;
                 inside(&stage)?;
                 fs::rename(&stage, self.dir.join(n.to_string()))
             };
             publish().inspect_err(|_| {
-                if self.check().is_ok() && inside(&stage).is_ok() {
+                if self.check(&lock).is_ok() && inside(&stage).is_ok() {
                     for p in [txt, image, stage.join(MANIFEST)] {
                         let _ = fs::remove_file(p);
                     }
                     let _ = fs::remove_dir(stage);
                 }
-            })
+            })?;
+            self.entries.insert(n, size);
+            self.next = self.next.max(n.saturating_add(1));
+            Ok(())
         };
         save().map_err(|e| {
             format!(
@@ -379,14 +440,15 @@ impl Store {
         })
     }
     pub fn load_jobs<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
+        self.writer.as_ref()?;
         for d in self.parents() {
             inside(d).ok()?;
         }
         serde_json::from_slice(&read(&self.dir.join("jobs.json")).ok()?).ok()
     }
     pub fn keep_jobs(&mut self, lists: &impl Serialize) -> io::Result<()> {
-        self.reserve();
-        self.check()?;
+        let lock = self.lock()?;
+        self.check(&lock)?;
         let file = self.dir.join("jobs.json");
         if file.symlink_metadata().is_ok() {
             inside(&file)?;
