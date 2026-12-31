@@ -309,6 +309,8 @@ impl App {
         let Some(old) = self.project.take_if(|p| p.path == new.path) else {
             return;
         };
+        self.properties = None;
+        self.folder_job = None;
         let ready = |p: &PlanRow| matches!(p.input, Input::Ready { .. });
         let before = |p: &PlanRow| old.plans.iter().find(|o| o.number == p.number);
         // They were made to be run.
