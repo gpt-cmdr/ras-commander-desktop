@@ -1,4 +1,4 @@
-//! The tables of a cell or face that is clicked on the map, in the real window without a screen.
+//! The tables of a place that is clicked on the map or typed, in the real window without a screen.
 
 use super::small_window_tests::{map_in_view, sized};
 use super::tests::*;
@@ -112,7 +112,10 @@ fn a_click_finds_the_place_and_leaves_the_map_where_it_is() {
             // The same numbers in the other area.
             (325.0, 125.0, &["Cell 0 in East"]),
             (375.0, 125.0, &["Cell 1 in East"]),
-            (425.0, 125.0, &["Cell 2 in East"]),
+            (425.0, 125.0, &["Storage area Basin", "Cell 2 in East"]),
+            (50.0, 235.0, &["Cross section White / Upper / 900"]),
+            (-40.0, 251.0, &["Cross section White / Upper / 1000"]),
+            (50.0, -50.0, &["Storage area Lake"]),
             (275.0, 60.0, &["Nothing with a table is drawn here."]),
         ] {
             assert_eq!(click_at(&mut h, name, x, y), places, "{name} {x} {y}");
@@ -137,6 +140,7 @@ fn a_click_finds_the_place_and_leaves_the_map_where_it_is() {
                 (112.0, 150.0, "Cell 0 in West"),
                 (120.0, 150.0, "Face 1 in West"),
                 (375.0, 125.0, "Cell 1 in East"),
+                (50.0, -50.0, "Storage area Lake"),
             ] {
                 let found = click_at(&mut h, name, x, y);
                 assert_eq!(found, [place], "{name} {bearing} {pitch}");
@@ -217,6 +221,7 @@ fn cells_too_small_to_be_drawn_say_how_much_closer() {
     let closer = said.split_whitespace().find_map(|w| w.parse::<f64>().ok());
     let closer = closer.unwrap_or_else(|| panic!("{said}"));
     picture(&mut h, "tables, cells too small");
+    assert_eq!(click_at(&mut h, name, 50.0, -90.0), ["Storage area Lake"]);
     zoom(&mut h, 1.0 / closer);
     let found = click_at(&mut h, name, 375.0, 125.0);
     assert!(
@@ -228,13 +233,43 @@ fn cells_too_small_to_be_drawn_say_how_much_closer() {
 }
 
 #[test]
-fn the_keyboard_opens_and_closes_the_panel() {
+fn the_keyboard_alone_finds_a_place_and_closes_the_panel() {
     let _window = one_window();
     let (mut h, dir) = opened("places", "tables-keys", SIZE, 1.0);
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num5);
+    let before = h.state().map.camera();
+    let open = |h: &mut Harness<'static, App>| {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num5);
+        h.run_steps(3);
+        answered(h)
+    };
+    assert_eq!(open(&mut h), [""; 0]);
+    h.get_by_label_contains("Click a cell, a face");
+    picture(&mut h, "tables, nothing chosen");
+    let find = |h: &mut Harness<'static, App>, text: &str| {
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(3);
+        picture(h, &format!("tables, find {text}"));
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        answered(h)
+    };
+    assert_eq!(find(&mut h, "west 2"), ["Cell 2 in West"]);
+    assert_eq!(h.state().map.mark.len(), 5);
+    // A ghost cell is found by its number only, and says why it has no table.
+    h.get_by_role(egui::accesskit::Role::TextInput).focus();
+    h.run_steps(2);
+    assert_eq!(find(&mut h, "cell 4 west"), ["Cell 4 in West"]);
+    h.get_by_label("No table: A ghost cell has no table.");
+    picture(&mut h, "tables, ghost cell");
+    assert_eq!(h.state().map.camera(), before);
+    h.key_press(egui::Key::Escape);
     h.run_steps(3);
-    assert_eq!(answered(&mut h), [""; 0]);
-    h.get_by_label_contains("Click a cell or a face");
+    assert!(h.state().tables.is_none() && h.state().map.mark.is_empty());
+    // The first press leaves the field, as in the other panels.
+    open(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().tables.is_some());
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert!(h.state().tables.is_none());
@@ -262,8 +297,24 @@ fn the_panel_shows_the_numbers_of_the_place() {
             "101",
             "1\t0\t0\t0.05\n2\t101\t100\t0.035",
         ),
+        (50.0, 235.0, "section", "1.2345678", "2\t302\t1.2345678"),
+        (
+            50.0,
+            -50.0,
+            "storage area",
+            "401",
+            "Volume (acre-feet)\tWater surface (ft)\n0\t1\n401\t2",
+        ),
+        (
+            200.0,
+            -50.0,
+            "simple storage area",
+            "Area: 5 acres",
+            "Area (acres)\t5\nLowest level (ft)\t2",
+        ),
     ] {
         click_at(&mut h, "places", x, y);
+        // A cell with a storage area over it, a face with a section: not here.
         picture(&mut h, &format!("tables, {place}"));
         h.get_all_by_label(only).next().unwrap();
         h.get_by_label("Copy").click();

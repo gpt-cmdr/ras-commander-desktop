@@ -56,9 +56,10 @@ settings and earlier runs are taken over, and [agent connections](#agents) are s
   and water surface), map layers and terrains. Runs are listed with the results. Right-click a layer
   to zoom to it, make it transparent or move it. A layer whose file is missing is grey and says so.
   The selected plan and the terrain its geometry names are on at first.
-- **Geometry tables**: click a 2D cell or a cell face on the map to see its table and curve at the
-  right, with the file they come from. Cells and faces are numbered as in the file, from 0. **Copy**
-  takes all digits.
+- **Geometry tables**: click a cell, a cell face, a cross section or a storage area on the map to see
+  its table and curve at the right, with the file they come from. **Tables** (Ctrl+5) finds the same
+  places by number or name, for example `west 12` for a cell or face in the 2D area West, or a river,
+  reach and station. Cells and faces are numbered as in the file, from 0. **Copy** takes all digits.
 - **Legend**: in a corner of the map, for the coloured layer on top. Every plan and run is drawn with
   the same colours, so that you can compare two of them. **Range…** changes the values.
 

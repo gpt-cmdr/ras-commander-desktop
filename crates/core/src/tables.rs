@@ -1018,6 +1018,41 @@ impl Catalog {
         self.with(|s| self.table(s, place))
     }
 
+    /// The places whose name has all these words, or words that begin with them. Those that have
+    /// just these words come first.
+    pub fn find(&self, text: &str) -> Vec<Place> {
+        let words = |text: &str| -> Vec<String> {
+            let text = text.to_lowercase();
+            let words = text.split([' ', '/', ',']).filter(|w| !w.is_empty());
+            words.map(Into::into).collect()
+        };
+        let typed = words(text);
+        let numbers = || typed.iter().filter_map(|w| w.parse::<usize>().ok());
+        let mut all = vec![];
+        for a in &self.areas {
+            for i in numbers() {
+                all.extend((Some(i) < a.cells).then(|| Place::Cell(a.name.clone(), i)));
+                all.extend((Some(i) < a.faces).then(|| Place::Face(a.name.clone(), i)));
+            }
+        }
+        all.extend(
+            self.sections
+                .iter()
+                .map(|x| Place::Section(x.river.clone(), x.reach.clone(), x.station.clone())),
+        );
+        let storage = self.storage.iter();
+        all.extend(storage.map(|a| Place::Storage(a.name.clone())));
+        let all = all.into_iter().filter_map(|place| {
+            let name = words(&place.to_string());
+            let begins = |w: &String| name.iter().any(|n| n.starts_with(w));
+            let other = !typed.iter().all(|w| name.contains(w));
+            typed.iter().all(begins).then_some((other, place))
+        });
+        let mut all: Vec<_> = all.collect();
+        all.sort_by_key(|(other, _)| *other);
+        all.into_iter().map(|(_, place)| place).collect()
+    }
+
     /// The faces of cells, which are given by area and number: each with its number and its line.
     pub fn faces(&self, cells: &[(&str, usize)]) -> Answer<Vec<Vec<(usize, Line)>>> {
         self.with(|s| {

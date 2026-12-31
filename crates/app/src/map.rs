@@ -36,6 +36,8 @@ const UNSEEN: &str = "nothing of it can be seen in a picture of the whole model:
                       Ask the person at the window to switch another one on";
 const UNPLACED: &str = "enter the model's coordinate system first";
 
+const SECTIONS: &str = "Cross Sections";
+const STORAGE: &str = "Storage Areas";
 const MARK: egui::Color32 = egui::Color32::from_rgb(200, 0, 140);
 
 /// Colour, lower bound and upper bound.
@@ -185,9 +187,21 @@ pub struct Near {
     pub closer: f64,
 }
 
-/// The cell that is drawn as a row of a layer, by its area's name and its number there.
+/// The place that is drawn as a row of a layer, by its numbers and names in the file.
 fn place_of(row: &Row, data: &Dataset, i: usize) -> Option<tables::Place> {
-    let ValueRef::Int(number) = data.value(i, data.field_index("cell_id")?) else {
+    let value = |name| Some(data.value(i, data.field_index(name)?));
+    let text = |name| match value(name)? {
+        ValueRef::Text(text) => Some(text.to_owned()),
+        _ => None,
+    };
+    if row.name == SECTIONS {
+        let (river, reach) = (text("river")?, text("reach")?);
+        return Some(tables::Place::Section(river, reach, text("station")?));
+    }
+    if row.name == STORAGE {
+        return text("name").map(tables::Place::Storage);
+    }
+    let ValueRef::Int(number) = value("cell_id")? else {
         return None;
     };
     // Cells that can't be drawn have no row, and the cells of the next area follow.
@@ -961,11 +975,15 @@ impl Map {
         let mesh = rows.iter().find(|r| r.name == shapes::CELL_FACES);
         let drawn = mesh.and_then(|r| map.layer(*r.ids.first()?)?.min_scale);
         let drawn = drawn.map_or(scale, |d| d.min(scale));
-        let mut hits = Vec::<Hit>::new();
-        let mesh = |r: &&Row| r.map.is_some() || r.name == shapes::CELL_FACES;
-        for row in rows.iter().filter(mesh) {
+        let (mut hits, mut cells) = (Vec::<Hit>::new(), 0);
+        for row in rows {
+            let is_mesh = row.map.is_some() || row.name == shapes::CELL_FACES;
+            if !is_mesh && row.name != SECTIONS && row.name != STORAGE {
+                continue;
+            }
             for &id in &row.ids {
-                let found = map.hits_at(here, reach, drawn, |l| l.id == id, false, 1000);
+                let scale = if is_mesh { drawn } else { scale };
+                let found = map.hits_at(here, reach, scale, |l| l.id == id, false, 1000);
                 let Some(layer) = map.layer(id) else { continue };
                 for (_, i) in found {
                     let shape = layer.projected_cache().get(i);
@@ -977,10 +995,12 @@ impl Map {
                     if hits.iter().any(|h| h.place == place) {
                         continue;
                     }
+                    cells += usize::from(is_mesh);
                     hits.push(Hit {
                         place,
                         inside: shape.hit(here, 0.0),
                         lines: match &*shape {
+                            Geometry::Line(parts) => parts.clone(),
                             Geometry::Polygon(polygons) => polygons.concat(),
                             _ => Vec::new(),
                         },
@@ -988,8 +1008,11 @@ impl Map {
                 }
             }
         }
-        let closer = (scale / drawn).max((hits.len() as f64 / CROWD).sqrt());
-        Some(Near { view, hits, closer })
+        Some(Near {
+            view,
+            hits,
+            closer: (scale / drawn).max((cells as f64 / CROWD).sqrt()),
+        })
     }
 
     /// A picture of the whole model with the file on the map, for an agent. The window goes on
@@ -1122,6 +1145,20 @@ impl Map {
         }
         let clicked = clicked?;
         Some((clicked.interact_pointer_pos()?, clicked.double_clicked()))
+    }
+
+    pub fn zoom_to_mark(&mut self) -> Result<(), String> {
+        let mut around = Extent::EMPTY;
+        for p in self.mark.iter().flatten() {
+            around.expand(*p);
+        }
+        // A face can lie along an axis, and what is around it is to be seen too.
+        let more = around.width().max(around.height());
+        around.min_x -= more;
+        around.min_y -= more;
+        around.max_x += more;
+        around.max_y += more;
+        self.zoom(around)
     }
 
     fn draw_mark(&self, ui: &egui::Ui) {

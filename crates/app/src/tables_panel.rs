@@ -1,4 +1,4 @@
-//! The geometry table and curve of a cell or face that was clicked on the map.
+//! The geometry table and curve of a place that was clicked on the map or found by its name.
 
 use super::*;
 use crate::map::{Near, REACH};
@@ -22,6 +22,10 @@ enum Ask {
 pub(super) struct Tables {
     /// The file the user chose. Without one it is the first of the plan's.
     file: Option<PathBuf>,
+    /// What was typed to find a place.
+    typed: String,
+    /// Whether the field for that still has to get the keyboard.
+    focus: bool,
     /// The column that the curve shows, by its name in the file.
     column: String,
     asked: Ask,
@@ -85,18 +89,24 @@ fn answer(
 
 /// The one line that is within reach of the click, or else every place there is at it.
 fn clicked(catalog: &Catalog, near: &Near, drawing: Drawing<'_>) -> Result<Vec<Place>, String> {
-    if near.closer > 1.0 && !near.hits.is_empty() {
-        return Err(format!(
-            "The cells are too small to tell apart here. Zoom in, about {:.0} times closer.",
-            near.closer.ceil()
-        ));
+    let (mut lines, mut areas, mut cells) = (Vec::new(), Vec::new(), Vec::new());
+    for hit in &near.hits {
+        match &hit.place {
+            Place::Cell(area, number) => cells.push(((area.as_str(), *number), hit)),
+            Place::Storage(_) => areas.extend(hit.inside.then(|| hit.place.clone())),
+            _ => lines.push((near.view.distance(&hit.lines), hit.place.clone())),
+        }
     }
-    let (mut lines, mut areas) = (Vec::new(), Vec::new());
-    let cells = near.hits.iter().filter_map(|hit| match &hit.place {
-        Place::Cell(area, number) => Some(((area.as_str(), *number), hit)),
-        _ => None,
-    });
-    let cells: Vec<_> = cells.collect();
+    lines.retain(|(far, _)| *far <= REACH);
+    if near.closer > 1.0 && !cells.is_empty() {
+        if lines.is_empty() && areas.is_empty() {
+            return Err(format!(
+                "The cells are too small to tell apart here. Zoom in, about {:.0} times closer.",
+                near.closer.ceil()
+            ));
+        }
+        cells.clear();
+    }
     let numbers: Vec<_> = cells.iter().map(|(number, _)| *number).collect();
     for (((area, number), hit), faces) in cells.into_iter().zip(catalog.faces(&numbers)?) {
         let (faces, own): (Vec<_>, Vec<_>) = faces.into_iter().unzip();
@@ -155,13 +165,13 @@ impl App {
         files.filter(|f| seen.insert(f.clone())).collect()
     }
 
-    /// Opens or closes the panel.
+    /// Opens the panel to type a place, or closes it.
     pub(super) fn toggle_tables(&mut self, ctx: &egui::Context) {
         if self.tables.is_some() {
-            self.close_tables();
-        } else {
-            self.ask_tables(Ask::File, ctx);
+            return self.close_tables();
         }
+        self.ask_tables(Ask::File, ctx);
+        self.tables.iter_mut().for_each(|t| t.focus = true);
     }
 
     pub(super) fn close_tables(&mut self) {
@@ -249,11 +259,15 @@ impl App {
         };
         let mut ask = None;
         let mut close = false;
+        let mut zoom = false;
         ScrollArea::vertical()
             .id_salt("tables")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                page_keys(ui, ui.clip_rect().height());
+                // They belong to the field while something is typed.
+                if t.typed.is_empty() {
+                    page_keys(ui, ui.clip_rect().height());
+                }
                 ui.horizontal(|ui| {
                     ui.strong("Geometry tables");
                     let left = egui::Layout::right_to_left(egui::Align::Center);
@@ -261,6 +275,7 @@ impl App {
                         close = ui.small_button("Close").on_hover_text("Esc").clicked();
                     });
                 });
+                t.find(ui, &mut ask);
                 if files.is_empty() {
                     ui.label("This plan has no file with a geometry yet.");
                 } else {
@@ -286,10 +301,13 @@ impl App {
                     });
                 }
                 if let Some(Ok(a)) = &t.answer {
-                    a.show(ui, &mut t.column, &mut ask);
+                    zoom = a.show(ui, &mut t.column, &mut ask);
                 }
             });
         self.tables = Some(t);
+        if zoom && let Err(e) = self.map.zoom_to_mark() {
+            self.report(Notice::Project, e);
+        }
         if let Some(asked) = ask {
             self.ask_tables(asked, ctx);
         }
@@ -357,6 +375,45 @@ impl Tables {
             None => Vec::new(),
         }
     }
+
+    /// The field for a place's number or name, and what fits it.
+    fn find(&mut self, ui: &mut Ui, ask: &mut Option<Ask>) {
+        let entered = ui
+            .horizontal(|ui| {
+                let label = ui.label("Find");
+                let field = egui::TextEdit::singleline(&mut self.typed)
+                    .hint_text("cell 12, or a name")
+                    .desired_width(ui.available_width());
+                let field = ui.add(field).labelled_by(label.id);
+                if std::mem::take(&mut self.focus) {
+                    field.request_focus();
+                }
+                field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            })
+            .inner;
+        let Some(Ok(a)) = self
+            .answer
+            .as_ref()
+            .filter(|_| !self.typed.trim().is_empty())
+        else {
+            return;
+        };
+        let found = a.catalog.find(&self.typed);
+        *ask = found
+            .first()
+            .filter(|_| entered)
+            .map(|p| Ask::Place(p.clone()));
+        if found.is_empty() {
+            ui.label("No place in this file has this number or name.");
+        }
+        choose(ui, &found[..found.len().min(8)], ask);
+        if found.len() > 8 {
+            ui.small(format!("and {} more", found.len() - 8));
+        }
+        if ask.is_some() {
+            self.typed.clear();
+        }
+    }
 }
 
 fn choose(ui: &mut Ui, places: &[Place], ask: &mut Option<Ask>) {
@@ -368,8 +425,10 @@ fn choose(ui: &mut Ui, places: &[Place], ask: &mut Option<Ask>) {
 }
 
 impl Answer {
-    fn show(&self, ui: &mut Ui, column: &mut String, ask: &mut Option<Ask>) {
+    /// Returns whether the map is to show the place.
+    fn show(&self, ui: &mut Ui, column: &mut String, ask: &mut Option<Ask>) -> bool {
         ui.separator();
+        let mut zoom = false;
         match (&self.places, &self.shown) {
             (Err(why), _) => {
                 ui.label(why);
@@ -377,6 +436,7 @@ impl Answer {
             (_, Some(shown)) => {
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(shown.place.to_string());
+                    zoom = !shown.mark.is_empty() && ui.small_button("Zoom to it").clicked();
                     if let Ok(table) = &shown.table {
                         let copy = ui.small_button("Copy");
                         let copy = copy.on_hover_text("With all digits, for a spreadsheet");
@@ -392,16 +452,21 @@ impl Answer {
                 choose(ui, several, ask);
             }
             _ => {
-                ui.label("Click a cell or a face on the map.");
+                ui.label("Click a cell, a face, a cross section or a storage area on the map.");
                 if let Some(why) = self.catalog.no_tables() {
                     ui.colored_label(warn(ui), format!("This file has no tables: {why}."));
                 }
             }
         }
+        if self.catalog.unassigned > 0 {
+            let n = self.catalog.unassigned;
+            ui.small(format!("Tables that belong to no cross section: {n}"));
+        }
         if !self.catalog.not_shown.is_empty() {
             let names = self.catalog.not_shown.join(", ");
             ui.small(format!("Not shown: not built yet: {names}"));
         }
+        zoom
     }
 }
 
@@ -469,16 +534,35 @@ impl Shown {
 
     /// What changes the meaning of the numbers.
     fn meaning(&self, ui: &mut Ui, catalog: &Catalog) {
-        let (Place::Cell(area, _) | Place::Face(area, _)) = &self.place else {
-            return;
-        };
-        for (name, value) in catalog.area(area).iter().flat_map(|a| &a.settings) {
-            let name = match name.as_str() {
-                "Composite LC" => "One roughness for the whole cell",
-                "Multiple Face Mann n" => "Roughness changes along a face",
-                other => other,
-            };
-            ui.small(format!("{name}: {value}"));
+        let mut lines = Vec::new();
+        match &self.place {
+            Place::Cell(area, _) | Place::Face(area, _) => {
+                for (name, value) in catalog.area(area).iter().flat_map(|a| &a.settings) {
+                    let name = match name.as_str() {
+                        "Composite LC" => "One roughness for the whole cell",
+                        "Multiple Face Mann n" => "Roughness changes along a face",
+                        other => other,
+                    };
+                    lines.push(format!("{name}: {value}"));
+                }
+            }
+            Place::Section(river, reach, station) => {
+                let same = |x: &&tables::CrossSection| {
+                    (&x.river, &x.reach, &x.station) == (river, reach, station)
+                };
+                if let Some(x) = catalog.sections.iter().find(same) {
+                    let friction = x.friction.as_deref().unwrap_or("not recorded");
+                    lines.push(format!("Kind of friction: {friction}"));
+                    lines.extend(x.changes.iter().map(|(name, _)| match name.as_str() {
+                        "Flow Roughness" => "Roughness changes with the flow".into(),
+                        _ => "Roughness changes with the season".into(),
+                    }));
+                }
+            }
+            Place::Storage(_) => {}
+        }
+        for line in lines {
+            ui.small(line);
         }
     }
 }

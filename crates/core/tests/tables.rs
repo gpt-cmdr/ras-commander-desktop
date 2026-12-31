@@ -448,6 +448,31 @@ fn every_place_has_its_shape() {
 }
 
 #[test]
+fn a_place_is_found_by_number_and_name() {
+    let f = file("places");
+    let find =
+        |text: &str| -> Vec<String> { f.find(text).iter().map(ToString::to_string).collect() };
+    assert_eq!(find("cell west 2"), ["Cell 2 in West"]);
+    assert_eq!(find("West, 4"), ["Cell 4 in West", "Face 4 in West"]);
+    assert_eq!(find("face 9"), ["Face 9 in East"]);
+    assert_eq!(
+        find("white/upper/1000"),
+        ["Cross section White / Upper / 1000"]
+    );
+    assert_eq!(find("lak"), ["Storage area Lake"]);
+    // One that has just this name comes before one that begins with it.
+    assert_eq!(find("section 9"), ["Cross section White / Upper / 900"]);
+    assert_eq!(find("100"), ["Cross section White / Upper / 1000"]);
+    assert_eq!(
+        file("tables").find("a 1")[0].to_string(),
+        "Cross section A / B / 1"
+    );
+    for text in ["cell 5", "face west 8", "north", "-1", "lake pond"] {
+        assert_eq!(find(text), [""; 0], "{text}");
+    }
+}
+
+#[test]
 fn a_rounded_number_says_so() {
     for (number, text) in [
         (Number::Float(0.035), "0.035"),
