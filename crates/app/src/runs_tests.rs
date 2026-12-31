@@ -942,6 +942,9 @@ fn a_plan_with_half_its_files_is_not_offered_as_ready() {
         .collect();
     assert_eq!(ready, ["p03"]);
     choose(&mut h, 0);
+    // The map does not try what is known to be cut off, and says nothing of it.
+    assert_ne!(h.state().map_source(), Some(hdf));
+    wait(&mut h, "map", |a| a.map_job.is_none());
     h.run_steps(3);
     h.get_by_label_contains("M.p01.tmp.hdf is cut off");
     h.get_by_label("Not prepared");
@@ -949,6 +952,76 @@ fn a_plan_with_half_its_files_is_not_offered_as_ready() {
     choose(&mut h, 1);
     h.run_steps(3);
     h.get_by_label_contains("M.p02.tmp.hdf and M.b02 are not from the same preparation");
+
+    // HEC-RAS was stopped while it computed. The geometry is drawn, and what is wrong said once.
+    std::fs::remove_file(dir.join("M.p01.tmp.hdf")).unwrap();
+    std::fs::write(dir.join("M.p01.hdf"), &bytes[..bytes.len() / 2]).unwrap();
+    std::fs::write(dir.join("M.g01.hdf"), &bytes).unwrap();
+    open(h.state_mut(), &dir.join("M.prj"));
+    choose(&mut h, 0);
+    assert_eq!(h.state().map_source(), Some(dir.join("M.g01.hdf")));
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.run_steps(3);
+    let cut = "M.p01.hdf is cut off or still being written";
+    h.get_by_label_contains(cut);
+    h.get_by_label("Not prepared");
+    assert!(h.query_by_label("View HEC-RAS results").is_none());
+    picture(&mut h, "half the results");
+
+    // The same for a plan that was prepared again since.
+    std::fs::write(dir.join("M.p01.tmp.hdf"), &bytes).unwrap();
+    open(h.state_mut(), &dir.join("M.prj"));
+    choose(&mut h, 0);
+    wait(&mut h, "map", |a| a.map_job.is_none());
+    h.run_steps(3);
+    assert!(matches!(
+        h.state().plan().unwrap().input,
+        Input::Ready { .. }
+    ));
+    h.get_by_label_contains(cut);
+    let state = h
+        .state_mut()
+        .perform(Command::ProjectState, &egui::Context::default());
+    let plan = &state.unwrap().value["plans"][0];
+    assert_eq!(plan["hec_ras_results"], json!(null));
+    assert_eq!(plan["newer_hec_ras_results_not_used_because"], cut);
+    picture(&mut h, "prepared with half the results");
+
+    // Results that HEC-RAS computed before are there still, one of them cut off too.
+    let own = dir.join("fast-unsteady-runs").join("hec-ras");
+    let written = std::fs::metadata(dir.join("M.p01.hdf"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    for (folder, size, hours) in [("M.p01-1", bytes.len(), 2), ("M.p01-2", 1000, 1)] {
+        std::fs::create_dir_all(own.join(folder)).unwrap();
+        let file = own.join(folder).join("M.p01.hdf");
+        std::fs::write(&file, &bytes[..size]).unwrap();
+        let file = std::fs::File::options().write(true).open(file).unwrap();
+        file.set_modified(written - Duration::from_secs(3600 * hours))
+            .unwrap();
+    }
+    for prepared in [true, false] {
+        if !prepared {
+            std::fs::remove_file(dir.join("M.p01.tmp.hdf")).unwrap();
+        }
+        open(h.state_mut(), &dir.join("M.prj"));
+        choose(&mut h, 0);
+        wait(&mut h, "map", |a| a.map_job.is_none());
+        h.run_steps(3);
+        let plan = h.state().plan().unwrap();
+        assert_eq!(
+            plan.native_results,
+            Some(own.join("M.p01-1").join("M.p01.hdf"))
+        );
+        assert_eq!(plan.results_not_read, [cut]);
+        let said = h.get_by_label_contains(cut).accesskit_node().label();
+        let said = said.unwrap_or_default();
+        assert_eq!(said.matches(cut).count(), 1, "{said}");
+        h.get_by_label_contains("Older results of HEC-RAS are used instead.");
+        h.get_by_label("View HEC-RAS results");
+    }
+    picture(&mut h, "older results instead");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }

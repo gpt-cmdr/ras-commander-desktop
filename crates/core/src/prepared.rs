@@ -30,7 +30,6 @@ pub fn problem(hdf: &Path, companions: &Companions) -> Option<String> {
 }
 
 fn check(hdf: &Path, companions: &Companions) -> Result<(), String> {
-    whole(hdf)?;
     let session = open(hdf)?;
     let attribute = |group: &str, name: &str| {
         let all = session.typed_group_attributes(group).ok()?;
