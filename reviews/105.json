@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "pull_request": 105,
+  "reviewed_commit": "4c0814759096aca6862b48036f7432c9fd0af148",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the zip built by GitHub: 30 files, no Microsoft runtime file, all 29 checksums right by its own count",
+        "the imports of all 18 programs and DLLs with a reader of its own, delayed ones too: nothing is missing except the runtime file",
+        "112 script tests, and the new ones on the code from before: 20 errors",
+        "HEC-RAS 6.6 and 7.0.2: 44 files of 64 bits in each need the runtime file, and neither has a copy of it"
+      ],
+      "tried_to_break": [
+        "18 other missing DLLs, among them the neighbours of the file with similar names: all refused",
+        "ten spellings of the file in the folder: all refused",
+        "the refusal and the exception taken out: a test fails each time"
+      ]
+    }
+  ],
+  "rounds": 1,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The check looks for the file only in the top folder of the package.",
+      "at": "scripts/pe.py",
+      "outcome": "later",
+      "why": "The build puts programs and DLLs nowhere else.",
+      "issue": 112
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "No test holds that a missing DLL with a similar name is an error.",
+      "at": "scripts/test_package.py",
+      "outcome": "later",
+      "why": "The code was tried and is right.",
+      "issue": 112
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The texts do not say that the runtime needs administrator rights.",
+      "at": "scripts/START HERE.txt",
+      "outcome": "later",
+      "why": "Microsoft's installer asks for them itself.",
+      "issue": 112
+    }
+  ],
+  "files_reviewed": [
+    ".github/workflows/checks.yml",
+    "README.md",
+    "docs/development.md",
+    "scripts/Microsoft.txt",
+    "scripts/START HERE.txt",
+    "scripts/package.py",
+    "scripts/pe.py",
+    "scripts/test_package.py"
+  ],
+  "not_checked": "A Windows computer without the runtime, and installing it there."
+}

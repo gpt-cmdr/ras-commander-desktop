@@ -127,6 +127,8 @@ pub struct Layer {
 
 #[derive(Debug, Clone, Default)]
 pub struct Layers {
+    /// True only where a cell has both a level and a ground height, and no depth.
+    pub dry: Vec<bool>,
     /// In the order of RAS Mapper's list, top layer first.
     pub layers: Vec<Layer>,
     /// Whether the file holds results.
@@ -163,6 +165,7 @@ fn finite(v: Option<f64>) -> Option<f64> {
 /// one layer too.
 #[derive(Default)]
 struct Cells {
+    dry: Vec<bool>,
     /// The name of each area and how many cells it has.
     areas: Vec<(String, usize)>,
     id: Vec<i64>,
@@ -203,6 +206,7 @@ impl Cells {
             any |= depth.is_some();
             // A dry cell has the level of its ground, which is not a water surface.
             let is_wet = depth.is_some_and(|d| d > 0.0);
+            self.dry.push(depth == Some(0.));
             wet |= is_wet;
             let values = [depth, at(&velocity, id), level];
             for (all, v) in self.highest.iter_mut().zip(values) {
@@ -247,17 +251,21 @@ impl Cells {
 
 /// The highest velocity at any face of each cell. `None` without velocities in the file.
 fn cell_max_velocity(s: &ReadOnlyHdfSession, area: &str, mesh: &Topology) -> Option<Vec<f64>> {
-    let name = "Maximum Face Velocity";
-    let faces = s.read_mesh_summary_values(area, name, None, META_BYTES, VALUE_BYTES);
-    // The value of every face furthest from zero comes first, with the sign of its direction, then
-    // its time. A flow that turned is in it: HEC-RAS writes -5 for a face that had -5 and +1.
-    let faces = floats(&faces.ok()?).ok()?;
+    let faces = face_velocities(s, area)?;
     let cells = mesh.cell_info.rows().into_iter().map(|cell| {
         let own = (cell[0]..cell[0] + cell[1]).filter_map(|i| mesh.cell_faces.get([i as usize, 0]));
         let own = own.filter_map(|face| faces.get(*face as usize));
         own.fold(f64::NAN, |high, v| high.max(v.abs()))
     });
     Some(cells.collect())
+}
+
+pub(crate) fn face_velocities(s: &ReadOnlyHdfSession, area: &str) -> Option<Vec<f64>> {
+    let name = "Maximum Face Velocity";
+    let faces = s.read_mesh_summary_values(area, name, None, META_BYTES, VALUE_BYTES);
+    // The value of every face furthest from zero comes first, with the sign of its direction, then
+    // its time. A flow that turned is in it: HEC-RAS writes -5 for a face that had -5 and +1.
+    floats(&faces.ok()?).ok()
 }
 
 /// The ring's points, with the first one again at the end.
@@ -568,6 +576,7 @@ pub fn read_while(path: &Path, wanted: &dyn Fn() -> bool) -> Result<Layers, Stri
     }
     go_on()?;
     out.results = cells.results;
+    out.dry = std::mem::take(&mut cells.dry);
     out.areas = cells.areas.clone();
     out.layers.push(cells.layer());
     go_on()?;

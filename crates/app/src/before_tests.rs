@@ -1162,6 +1162,11 @@ fn what_waits_for_hec_ras_is_asked_about_again_when_the_model_changes() {
         question(&mut h);
         h.get_by_label(CHANGED);
         assert!(h.state().runs.is_empty() && computed(&dir).is_empty());
+        let snapshots = h.state().agent.snapshots.texts();
+        assert!(
+            snapshots.iter().all(|s| !s.contains("p03")),
+            "{snapshots:?}"
+        );
         let plan = dir.join("M.p03");
         let runs_dir = h.state().project.as_ref().unwrap().runs_dir();
         assert!(ras_gui_core::native::made(&runs_dir, &plan).is_empty());

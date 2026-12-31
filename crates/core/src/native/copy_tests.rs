@@ -37,6 +37,49 @@ fn contents(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
+/// They are compared as they are read, before their line ends are made whole.
+#[test]
+fn a_text_that_was_looked_at_is_copied_as_it_was_or_not_at_all() {
+    let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-files").unwrap();
+    let from = dir.0.join("model");
+    fs::create_dir(&from).unwrap();
+    let texts = ["M.prj", "M.p01", "M.g02", "M.u01", "M.p02"].map(|name| {
+        fs::write(from.join(name), "Geom File=g02\nFlow File=u01\n").unwrap();
+        from.join(name)
+    });
+    let [project, plan, .., another] = &texts;
+    // The other plan of the same question is in an order of its own.
+    let looks = [plan, another].map(|p| Texts::of(project, p));
+    let order = Order {
+        project: project.clone(),
+        runs_dir: from.join("runs"),
+        plans: vec![plan.clone()],
+        task: Task::Compute,
+        hec_ras: Err(String::new()),
+        precompute: None,
+        named: None,
+        notes: PathBuf::new(),
+        texts: Texts::all(&looks),
+    };
+    let copied = || {
+        let to = Temporary::new(&dir.0, "copy").unwrap();
+        copy_project(&order, &from, &to.0, &|| false, &|_| {}).map(drop)
+    };
+    for text in &texts[..4] {
+        let old = fs::read_to_string(text).unwrap();
+        for new in [old.replace("01", "03"), old.replace('\n', "\r\n")] {
+            fs::write(text, new).unwrap();
+            assert_eq!(copied(), Err(CHANGED.into()), "{}", text.display());
+        }
+        fs::remove_file(text).unwrap();
+        assert_eq!(copied(), Err(CHANGED.into()), "{}", text.display());
+        fs::write(text, old).unwrap();
+        assert_eq!(copied(), Ok(()));
+    }
+    fs::remove_file(another).unwrap();
+    assert_eq!(copied(), Ok(()));
+}
+
 #[test]
 fn both_plans_read_and_write_only_in_the_copy() {
     let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-files").unwrap();
@@ -346,6 +389,41 @@ fn an_unreadable_outside_input_stops_the_copy_and_names_the_file() {
         .unwrap();
     let error = copy(&from, &dir.0.join("copy"), &["M.p01"]).unwrap_err();
     assert!(error.contains("locked.dss"), "{error}");
+    let text = crate::snapshots::clean(&from, &error);
+    assert!(
+        text.contains("can't be read") && text.contains("close that program"),
+        "{text}"
+    );
+    assert!(!text.contains("locked.dss"), "{text}");
+}
+
+#[test]
+fn a_copy_error_keeps_its_reason_in_the_snapshot() {
+    let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-copy-error").unwrap();
+    let from = dir.0.join("model");
+    fs::create_dir_all(from.join("terrain")).unwrap();
+    let to = dir.0.join("copy");
+    fs::create_dir(&to).unwrap();
+    fs::write(to.join("terrain"), "in the way").unwrap();
+    let order = Order {
+        project: from.join("M.prj"),
+        runs_dir: from.join("runs"),
+        plans: vec![],
+        task: Task::Compute,
+        hec_ras: Err(String::new()),
+        precompute: None,
+        named: None,
+        notes: PathBuf::new(),
+        texts: Texts::default(),
+    };
+    let error = copy_project(&order, &from, &to, &|| false, &|_| {}).unwrap_err();
+    assert!(error.contains("terrain"), "{error}");
+    let text = crate::snapshots::clean(&from, &error);
+    assert!(
+        text.contains("could not be copied") && text.contains("HEC-RAS was not started"),
+        "{text}"
+    );
+    assert!(!text.contains("terrain"), "{text}");
 }
 
 #[test]
@@ -946,7 +1024,11 @@ fn hec_ras_gets_the_ends_of_lines_it_can_read() {
             b"Plan Title=T\r\nGEOM FILE= G01\nFlow File=u01\r\nSediment File=s01\n",
         ),
         ("M.g01", b"Geom Title=G\r\r\n\nRiver Reach=A,B\n"),
-        ("M.p02", b"Plan Title=T\rGeom File=g03\r\rFlow File=u01\r"),
+        // The mark of UTF-8 is no part of the first name.
+        (
+            "M.p02",
+            b"\xef\xbb\xbfGeom File=g03\rPlan Title=T\r\rFlow File=u01\r",
+        ),
         // Not a text, whatever its name says.
         ("M.u01", b"Flow Title=F\n\0\n"),
         ("M.s01", xml),
@@ -961,10 +1043,36 @@ fn hec_ras_gets_the_ends_of_lines_it_can_read() {
     assert_eq!(copy("M.g01"), b"Geom Title=G\r\n\r\nRiver Reach=A,B\r\n");
     assert_eq!(copy("M.u01"), b"Flow Title=F\n\0\n");
     assert_eq!(copy("M.s01"), xml);
-    let plan = b"Plan Title=T\r\nGeom File=g03\r\n\r\nFlow File=u01\r\n";
+    let plan = b"\xef\xbb\xbfGeom File=g03\r\nPlan Title=T\r\n\r\nFlow File=u01\r\n";
     assert_eq!(copy("M.p02"), plan);
     for (plan, geometry) in [("M.p01", "01"), ("M.p02", "03")] {
         let plan = model.dir.0.join("model").join(plan);
         assert_eq!(geometry_number(&plan).as_deref(), Some(geometry));
     }
+}
+
+/// Nor does HEC-RAS begin with the next plan then.
+#[test]
+fn stop_when_hashing_preserves_the_native_time_and_records_why() {
+    let (model, mut order, extras) = started("ras-gui-stop-at-hash", "dss");
+    order.notes = model.dir.0.join("notes");
+    computed(&model.dir.0.join("copy"));
+    crate::validate::stop_on_hash(|cancel| {
+        let number = attempt::new_key().unwrap();
+        let mut job = Job::begin(&order, &number).unwrap();
+        job.extras = extras;
+        let end = serde_json::json!({"ended": "02", "at": runs::now_ms()});
+        let end = format!("RAS-GUI {end}");
+        job.hear(&end, &mut String::new(), Some(cancel), &|_| ());
+        assert!(!order.notes.join(number).join("02.taken").exists());
+        let listed = runs(&order.runs_dir, &order.project);
+        let r = &listed[0];
+        assert_eq!(
+            r.result_hash_issue,
+            Some(crate::validate::HashIssue::Stopped)
+        );
+        assert!(r.result_sha256.is_none());
+        job.close(1);
+        r.seconds
+    });
 }

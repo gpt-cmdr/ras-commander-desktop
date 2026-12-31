@@ -76,17 +76,21 @@ impl Model {
         self.0.join("notes")
     }
 
-    /// `compute 07 04`, or `rust 07` to have the Rust pre-compute program tried first.
+    /// `compute 07 04`, or `rust 07` to have the Rust pre-compute program tried first, or `asked 07` when a
+    /// person was asked about the model before that.
     fn order(&self, what: &str) -> Order {
         let mut words = what.split(' ');
         let task = words.next().unwrap();
+        let plans: Vec<_> = words
+            .map(|n| self.project().with_extension(format!("p{n}")))
+            .collect();
+        let texts = plans.iter().filter(|_| task == "asked");
+        let texts: Vec<_> = texts.map(|p| Texts::of(&self.project(), p)).collect();
         Order {
             project: self.project(),
             runs_dir: self.0.join("model").join("fast-unsteady-runs"),
             notes: self.notes(),
-            plans: words
-                .map(|n| self.project().with_extension(format!("p{n}")))
-                .collect(),
+            plans,
             task: match task {
                 "compute" => Task::Compute,
                 _ => Task::Prepare,
@@ -98,9 +102,9 @@ impl Model {
                 },
                 python: stand_in(),
             }),
-            precompute: (task == "rust").then(stand_in),
+            precompute: matches!(task, "rust" | "asked").then(stand_in),
             named: None,
-            texts: Texts::default(),
+            texts: Texts::all(&texts),
         }
     }
 
@@ -361,7 +365,8 @@ fn while_hec_ras_runs() {
         assert!(job.is_none() && runs.len() == 2, "{at}");
         model.assert_results(&runs, "p07", "plan 07\n");
         model.assert_results(&runs, "p04", "plan 07\nplan 04\n");
-        assert!(runs.iter().all(|r| r.seconds.is_some()), "{runs:?}");
+        let told = |r: &NativeRun| r.seconds.is_some() && r.result_sha256.is_some();
+        assert!(runs.iter().all(told), "{runs:?}");
         let record = read(&record);
         assert_eq!(record["later"], json!({"x": 42}));
         assert!(record["pid"].is_u64() && record["created"].is_u64());
@@ -429,6 +434,11 @@ fn ended_while_no_window_was_open() {
     let (job, runs) = model.open();
     assert!(job.is_none());
     model.assert_results(&runs, "p07", "plan 07\n");
+    // To open the project doesn't take as long as to read all of its results.
+    assert_eq!(
+        (runs[0].result_sha256, runs[0].result_hash_issue),
+        (None, None)
+    );
     model.assert_clean("meanwhile");
 }
 
@@ -703,6 +713,45 @@ fn preparing_goes_on_too() {
         assert!(model.open().1.is_empty(), "{what}");
         model.assert_clean(what);
     }
+}
+
+/// The Rust pre-compute program reads the copy when a person was asked about the model. What it makes
+/// counts, whatever is in the project by then, and HEC-RAS gets the same copy for what it doesn't take.
+#[test]
+fn what_a_person_was_asked_about() {
+    for taken_over in [true, false] {
+        let model = Model::new("asked and gone");
+        model.ended_at("asked 07", "identified");
+        let program = model.script();
+        let order = model.order("asked 07");
+        let text = fs::read_to_string(&order.plans[0]).unwrap();
+        fs::write(&order.plans[0], text.replace("g02", "g01")).unwrap();
+        if taken_over {
+            let job = model.open().0.expect("it goes on");
+            model.go();
+            assert_eq!(model.finish(job).0, Ok(()));
+        } else {
+            model.go();
+            wait("the program", || !runs_on(&program));
+        }
+        let (job, runs) = model.open();
+        assert!(job.is_none() && runs.is_empty(), "{runs:?}");
+        let [file] = &made(&order.runs_dir, &order.plans[0])[..] else {
+            panic!("{taken_over}")
+        };
+        assert!(file.with_file_name("M.x02").is_file());
+        model.assert_clean("asked and gone");
+    }
+    let model = Model::new("asked");
+    let order = model.order("asked 05 04");
+    let (runs_dir, plans) = (order.runs_dir.clone(), order.plans.clone());
+    let (end, news) = ended(Work::start(order, || ()));
+    assert_eq!(end, Ok(()), "{news:?}");
+    // The stand-in for HEC-RAS makes nothing of plan 05 and says so.
+    let of = |s: &&Said| matches!(s, Said::Ended(p, Some(why)) if p == "p05" && why.contains("no files"));
+    assert_eq!(news.iter().filter(of).count(), 1, "{news:?}");
+    assert_eq!(made(&runs_dir, &plans[1]).len(), 1);
+    model.assert_clean("asked");
 }
 
 /// HEC-RAS isn't started by a window that only takes over: what waited for it says so.

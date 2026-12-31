@@ -1,0 +1,285 @@
+{
+  "schema": 1,
+  "pull_request": 86,
+  "reviewed_commit": "29315ebc13ed336d5accb55c4dfef1ae39b6557e",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "behaviour and code",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the window and core tests in trials of its own on GitHub, with probes for orders, versions, settings and restarts",
+        "both joins with main after round 3, file by file and with tests, the last one with snapshots and the origins of results"
+      ],
+      "tried_to_break": [
+        "two windows and two processes that save settings at once, also while the settings file is blocked, and a restart in the middle of it",
+        "a HEC-RAS version that is removed while it is chosen, and plans of two versions, one selected and one ticked: what is on the screen is what runs",
+        "six protections taken out one at a time: a test fails each time"
+      ]
+    },
+    {
+      "lane": "look and words",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the contrast of all colours counted again on its own, and measured in pictures",
+        "more than 45 pictures of round 2, light and dark, 900 to 1920 points wide and at 200 %",
+        "290 window tests and 3 of its own, 311 core tests"
+      ],
+      "tried_to_break": [
+        "About made small while it is open with 60 lines of an engine's message",
+        "the longest names in the top bar at three widths",
+        "every name a screen reader gets, on four screens",
+        "four protections taken out one at a time: a test fails each time"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "behaviour and code",
+      "severity": "major",
+      "summary": "Opening the drawer could turn the street map on again at the next start.",
+      "at": "crates/app/src/frame.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "behaviour and code",
+      "severity": "major",
+      "summary": "Run plan could use another HEC-RAS version than the one shown.",
+      "at": "crates/app/src/frame.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "behaviour and code",
+      "severity": "major",
+      "summary": "A chosen HEC-RAS version that was missing was silently replaced by another.",
+      "at": "crates/app/src/frame.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "behaviour and code",
+      "severity": "major",
+      "summary": "Closing while the settings file was blocked could lose the choice about the street map.",
+      "at": "crates/app/src/settings.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "behaviour and code",
+      "severity": "major",
+      "summary": "A quick restart could ask for street tiles after they had been turned off.",
+      "at": "crates/app/src/settings.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "look and words",
+      "severity": "major",
+      "summary": "About ran out of the window when file paths were included.",
+      "at": "crates/app/src/about.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "look and words",
+      "severity": "major",
+      "summary": "Buttons that cannot be pressed were almost unreadable.",
+      "at": "crates/app/src/look.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "look and words",
+      "severity": "major",
+      "summary": "Some warnings were told by their colour only.",
+      "at": "crates/app/src/checks.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "behaviour and code",
+      "severity": "minor",
+      "summary": "Reload with the keyboard left the menu open.",
+      "at": "crates/app/src/frame.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "behaviour and code",
+      "severity": "minor",
+      "summary": "An enlarged drawer came back at ordinary height.",
+      "at": "crates/app/src/frame.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "behaviour and code",
+      "severity": "minor",
+      "summary": "The top bar did not say which solver is chosen.",
+      "at": "crates/app/src/frame.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "behaviour and code",
+      "severity": "minor",
+      "summary": "Long messages pushed the text of About out of sight.",
+      "at": "crates/app/src/about.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "behaviour and code",
+      "severity": "minor",
+      "summary": "About claimed graphics card solvers without evidence.",
+      "at": "crates/app/src/about.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "behaviour and code",
+      "severity": "minor",
+      "summary": "Opening a project erased the tab a newer version had saved.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "behaviour and code",
+      "severity": "minor",
+      "summary": "The stand-in for the engine could try for ever.",
+      "at": "crates/core/examples/fake_engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "look and words",
+      "severity": "minor",
+      "summary": "Messages and README named buttons that are gone.",
+      "at": "README.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "look and words",
+      "severity": "minor",
+      "summary": "A faint sign, faint edges, buttons of different height and an unclear split between plan and layers.",
+      "at": "crates/app/src/look.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "look and words",
+      "severity": "minor",
+      "summary": "The mode that is on looked like a switch for a panel.",
+      "at": "crates/app/src/look.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "look and words",
+      "severity": "minor",
+      "summary": "Pictures without a name for screen readers, and names that differ from their hints.",
+      "at": "crates/app/src/frame.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "look and words",
+      "severity": "minor",
+      "summary": "Headings depended on a font of a library.",
+      "at": "crates/app/src/look.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "look and words",
+      "severity": "minor",
+      "summary": "The welcome page did not mention HEC-RAS.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "look and words",
+      "severity": "minor",
+      "summary": "A label in About stood in the middle of a long message.",
+      "at": "crates/app/src/about.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "look and words",
+      "severity": "minor",
+      "summary": "The Tab key reaches the bottom line before the middle of the window.",
+      "at": "crates/app/src/frame.rs",
+      "outcome": "later",
+      "why": "The order of the panels has to change for it, which is a change of its own.",
+      "issue": 93
+    },
+    {
+      "lane": "behaviour and code",
+      "severity": "minor",
+      "summary": "An agent hears that HEC-RAS is ready when the chosen version is missing.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "later",
+      "why": "Repaired in the change about HEC-RAS jobs, which follows.",
+      "issue": 114
+    },
+    {
+      "lane": "behaviour and code",
+      "severity": "minor",
+      "summary": "Some places still say gpu-amg instead of GPU-assisted.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "later",
+      "why": "The names come with the change about the solver list, which follows.",
+      "issue": 114
+    },
+    {
+      "lane": "behaviour and code",
+      "severity": "minor",
+      "summary": "A test of About failed once by chance.",
+      "at": "crates/app/src/frame_tests.rs",
+      "outcome": "later",
+      "why": "It passed in the later runs.",
+      "issue": 114
+    }
+  ],
+  "files_reviewed": [
+    "Cargo.lock",
+    "README.md",
+    "changelog.d/86.md",
+    "crates/app/Cargo.toml",
+    "crates/app/assets/clb-small.png",
+    "crates/app/assets/clb.png",
+    "crates/app/assets/icon.ico",
+    "crates/app/assets/icon.png",
+    "crates/app/assets/mark-small.png",
+    "crates/app/assets/mark.png",
+    "crates/app/build.rs",
+    "crates/app/src/about.rs",
+    "crates/app/src/agent.rs",
+    "crates/app/src/before.rs",
+    "crates/app/src/checks.rs",
+    "crates/app/src/copy.rs",
+    "crates/app/src/copy_tests.rs",
+    "crates/app/src/early.rs",
+    "crates/app/src/early_tests.rs",
+    "crates/app/src/frame.rs",
+    "crates/app/src/frame_tests.rs",
+    "crates/app/src/layer_panel.rs",
+    "crates/app/src/layer_properties.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/look.rs",
+    "crates/app/src/main.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/map.rs",
+    "crates/app/src/map_tests.rs",
+    "crates/app/src/offer.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/app/src/settings.rs",
+    "crates/app/src/small_window_tests.rs",
+    "crates/app/src/tables_panel.rs",
+    "crates/app/src/tables_tests.rs",
+    "crates/app/src/tests.rs",
+    "crates/app/src/waits_tests.rs",
+    "crates/core/src/copy.rs",
+    "crates/core/src/engine.rs",
+    "crates/core/src/engine/recovery.rs",
+    "crates/core/src/native.rs",
+    "crates/core/tests/engine.rs"
+  ],
+  "not_checked": "A real screen at 200 %, a real screen reader, a graphics card and a really slow drive."
+}

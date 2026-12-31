@@ -161,7 +161,6 @@ fn hec_ras(project: &str, exe: &str, task: &str, n: &str) {
 
 /// Stands in for the Rust pre-compute program: makes a plan's files, except for plan 05, which it does
 /// not take, plan 06, with which it never ends, and plan 07, with which it goes on until a test says so.
-/// While it works on a plan with `Fake=edited meanwhile`, somebody saves the geometry.
 fn pre_compute(plan: &str, out: &str) {
     let (_, n) = plan.rsplit_once(".p").unwrap();
     if n == "05" {
@@ -178,10 +177,6 @@ fn pre_compute(plan: &str, out: &str) {
         wait_for_go(out.parent().unwrap().parent().unwrap());
     }
     made(out, n, true, "");
-    let text = std::fs::read_to_string(plan).unwrap_or_default();
-    if text.contains("Fake=edited meanwhile") {
-        std::fs::write(plan.with_extension("g02"), "Geom Title=Other\n").unwrap();
-    }
     if n == "06" {
         std::thread::sleep(std::time::Duration::from_secs(60));
     }
@@ -368,8 +363,8 @@ fn main() {
         std::process::exit(3);
     }
     match mode {
-        "ok" | "no record" | "hold" => {
-            if mode == "hold" {
+        "ok" | "no record" | "hold" | "snapshot" => {
+            if matches!(mode, "hold" | "snapshot") {
                 std::fs::write(out, "half").unwrap();
                 for _ in 0..600 {
                     if let Ok(action) =
@@ -384,7 +379,11 @@ fn main() {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
             }
-            std::fs::write(out, "results").unwrap();
+            if mode == "snapshot" {
+                std::fs::write(out, include_bytes!("../tests/data/turned.hdf")).unwrap();
+            } else {
+                std::fs::write(out, "results").unwrap();
+            }
             if mode == "no record" {
                 // Something else has the name of the record.
                 let p = std::path::Path::new(out).with_file_name("run.json");

@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FILE: &str = extras::RUN;
-const SCHEMA: &str = "ras-commander-desktop-hec-ras-run/v1";
 
 /// A plan that HEC-RAS computes or prepares, from before it starts. Kept as `run.json` beside the
 /// results.
@@ -32,6 +31,10 @@ pub struct NativeRun {
     /// When the project was copied for it: milliseconds since 1970. Later edits are not in it.
     pub read_ms: u64,
     pub seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_sha256: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_hash_issue: Option<crate::validate::HashIssue>,
     /// Why there are no results.
     pub(super) error: Option<String>,
     /// Whether HEC-RAS finished it and a person left its files where they were made. Its status says
@@ -54,6 +57,8 @@ pub struct NativeRun {
     #[serde(skip)]
     pub not_kept: Option<String>,
     #[serde(skip)]
+    pub snapshot_error: Option<String>,
+    #[serde(skip)]
     pub folder: PathBuf,
     /// Whether a window looks after it, or this one will.
     #[serde(skip)]
@@ -74,16 +79,23 @@ pub(super) fn now_ms() -> u64 {
 
 /// The record in a folder.
 pub(super) fn record(folder: &Path) -> Option<NativeRun> {
-    let text = std::fs::read_to_string(folder.join(FILE)).ok()?;
-    let mut run: NativeRun = serde_json::from_str(&text).ok()?;
+    let bytes = crate::engine::run_bytes(&folder.join(FILE)).ok()?;
+    let mut run = NativeRun::parse(&bytes)?;
     run.folder = folder.to_owned();
-    Some(run).filter(|r| r.schema == SCHEMA)
+    Some(run)
 }
 
 impl NativeRun {
+    pub(crate) const SCHEMA: &str = "ras-commander-desktop-hec-ras-run/v1";
+
+    pub(crate) fn parse(bytes: &[u8]) -> Option<Self> {
+        let run: Self = serde_json::from_slice(bytes).ok()?;
+        (run.schema == Self::SCHEMA).then_some(run)
+    }
+
     fn new(plan: &Path, hec_ras: &str, task: Task, ms: u64) -> Self {
         Self {
-            schema: SCHEMA.into(),
+            schema: Self::SCHEMA.into(),
             plan: plan_number(plan),
             task,
             status: None,
@@ -91,6 +103,8 @@ impl NativeRun {
             started_ms: ms,
             read_ms: ms,
             seconds: None,
+            result_sha256: None,
+            result_hash_issue: None,
             error: None,
             left: false,
             extra: Map::new(),
@@ -98,6 +112,7 @@ impl NativeRun {
             not_read: None,
             messages: None,
             not_kept: None,
+            snapshot_error: None,
             folder: PathBuf::new(),
             other_window: false,
             waits: false,
@@ -253,13 +268,14 @@ impl NativeRun {
         run.plan = plan_number(Path::new(plan));
         run.not_read = output.as_deref().and_then(|p| prepared::whole(p).err());
         run.output = output.filter(|_| run.not_read.is_none());
+        run.snapshot_error = crate::snapshots::Store::problem_in(&folder);
         run.folder = folder;
         Some(run)
     }
 }
 
 /// What HEC-RAS did for a project through this program, newest first. Prepared files are no run.
-pub(crate) fn runs(runs_dir: &Path, project: &Path) -> Vec<NativeRun> {
+pub fn runs(runs_dir: &Path, project: &Path) -> Vec<NativeRun> {
     let stem = project.file_stem().unwrap_or_default();
     let folders = std::fs::read_dir(made_dir(runs_dir)).into_iter().flatten();
     let folders = folders.flatten().map(|e| e.path());

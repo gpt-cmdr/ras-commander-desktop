@@ -615,7 +615,6 @@ impl<'a> Job<'a> {
                     .zip(&aligned)
                     .map(|(r, aligned)| {
                         let (columns, n) = aligned.as_ref()?;
-                        let a = source.tables[0].as_ref()?;
                         if places.kind == Kind::BoundaryLines {
                             let name = &places.names[source.places[0]];
                             let (table, column) = r.usable(r.boundary_flow(1, name))??;
@@ -624,6 +623,7 @@ impl<'a> Job<'a> {
                                 columns: vec![Some(column)],
                             })
                         } else {
+                            let a = source.tables[0].as_ref()?;
                             let table = r.usable(r.over_time(1, &a.path, &[*n]))?;
                             let columns = source.places.iter().map(|&i| columns[i]).collect();
                             Some(Extra { table, columns })
