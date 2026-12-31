@@ -457,8 +457,8 @@ fn stop_after_the_window_was_ended() {
     other_hec_ras.kill().unwrap();
     other_hec_ras.wait().unwrap();
     let (_, runs) = model.open();
-    let status: Vec<_> = runs.iter().map(NativeRun::status).collect();
-    assert_eq!(status, [Status::Cancelled, Status::Failed]);
+    let [run] = &runs[..] else { panic!("{runs:?}") };
+    assert_eq!((&*run.plan, run.status()), ("p07", Status::Cancelled));
     model.assert_clean("stop");
 }
 

@@ -287,6 +287,8 @@ impl Job {
             return Err(attempt::LOST.into());
         };
         let result = self.over(end, false);
+        // Whoever stops it knows that the plans after this one don't come.
+        self.taken_over &= !result.as_ref().is_err_and(|e| e == STOPPED);
         self.close(PATIENT);
         result
     }
