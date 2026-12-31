@@ -319,7 +319,7 @@ fn judge(out: impl Read) -> PythonCheck {
     let mut verdict = PythonCheck::NoAnswer;
     let mut line = Vec::new();
     let bytes = BufReader::new(out).bytes().map_while(Result::ok);
-    for byte in bytes.chain([b'\n']) {
+    for byte in bytes.chain(std::iter::once(b'\n')) {
         if byte != b'\n' {
             // No more of a long line is kept than shows that it is neither word.
             if line.len() < 64 {
