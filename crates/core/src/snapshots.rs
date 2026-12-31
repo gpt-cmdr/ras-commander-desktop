@@ -196,85 +196,204 @@ pub fn unchanged<T>(file: &Path, make: impl FnOnce() -> Result<T, String>) -> Re
 }
 
 pub fn clean(project: &Path, message: &str) -> String {
-    message
-        .lines()
-        .map(|line| clean_line(project, line))
-        .collect::<Vec<_>>()
-        .join(" ")
+    clean_lines(project, &[], message).join(" ")
 }
 
-// A relative path can also look like two words. Preserve known terms, units and dates.
+/// Keep separate log lines so that a failure can lead with the last error.
+pub fn clean_lines(project: &Path, folders: &[&Path], message: &str) -> Vec<String> {
+    let mut roots = vec![(project.to_path_buf(), "the project's folder")];
+    roots.extend(folders.iter().map(|p| (p.to_path_buf(), OMIT)));
+    roots.push((std::env::temp_dir(), OMIT));
+    if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
+        roots.push((home.into(), OMIT));
+    }
+    roots.sort_by_key(|(p, _)| std::cmp::Reverse(p.as_os_str().len()));
+    let joined = message
+        .replace("\\\r\n", "\\")
+        .replace("\\\n", "\\")
+        .replace("/\r\n", "/")
+        .replace("/\n", "/");
+    joined
+        .lines()
+        .filter(|s| !s.trim().is_empty())
+        .map(|line| {
+            let mut text = line.to_owned();
+            for (root, label) in &roots {
+                let folder = root.to_string_lossy();
+                if !folder.is_empty() {
+                    text = replace_matches(&text, &folder, label, true);
+                }
+            }
+            // A closing quote limits a path containing spaces.
+            let mut result = String::new();
+            for fragment in text.split_inclusive(['"', '\'', '“', '”']) {
+                let body = fragment.trim_end_matches(['"', '\'', '“', '”']);
+                let mut rest = body;
+                while !rest.is_empty() {
+                    let word = rest.trim_start();
+                    result.push_str(&rest[..rest.len() - word.len()]);
+                    let end = word.find(char::is_whitespace).unwrap_or(word.len());
+                    if path(&word[..end]) {
+                        result.push_str(OMIT);
+                        rest = after_path(word);
+                    } else {
+                        result.push_str(&word[..end]);
+                        rest = &word[end..];
+                    }
+                }
+                result.push_str(&fragment[body.len()..]);
+            }
+            for var in ["USERNAME", "COMPUTERNAME", "USER", "HOSTNAME"] {
+                if let Ok(name) = std::env::var(var)
+                    && !name.is_empty()
+                {
+                    result = without_name(&result, &name);
+                }
+            }
+            visible(result.trim())
+        })
+        .collect()
+}
+
+const OMIT: &str = "[path omitted]";
+
+fn after_path(word: &str) -> &str {
+    let end = word.find(['"', '\'', '“', '”']).unwrap_or(word.len());
+    let part = &word[..end];
+    let first = part.find(char::is_whitespace).unwrap_or(end);
+    let token = &part[..first];
+    let has_extension = |s: &str| {
+        s.rsplit(['/', '\\'])
+            .next()
+            .is_some_and(|file| file.contains('.'))
+    };
+    if has_extension(token) {
+        return &word[first..];
+    }
+    // A space can be part of a folder. Resume at a file extension or the closing quote.
+    for (at, _) in part.char_indices().filter(|(_, c)| c.is_whitespace()) {
+        if has_extension(&part[..at]) {
+            return &word[at..];
+        }
+    }
+    &word[end..]
+}
+
 fn path(word: &str) -> bool {
-    let w = word.trim_matches(|c: char| !"./\\".contains(c) && !c.is_alphanumeric());
-    let drive = word.as_bytes().windows(2).enumerate().any(|(i, p)| {
-        p[0].is_ascii_alphabetic()
-            && p[1] == b':'
-            && (i == 0 || !word.as_bytes()[i - 1].is_ascii_alphanumeric())
-    });
-    if drive || w.contains('\\') {
+    let lower = word
+        .trim_matches(['(', ')', '[', ']', ',', ';', '.'])
+        .to_lowercase();
+    let w = lower.as_str();
+    if w.contains('\\') || w.starts_with("file:") || w.contains("%5c") || w.contains("%2f") {
         return true;
     }
-    let term = w.trim_end_matches('.');
-    if !term.contains('/') || matches!(term, "SA/2D" | "1D/2D" | "pow/powf" | "dss_output/dss_file")
+    if let Some((prefix, suffix)) = w.split_once(':')
+        && prefix.ends_with(|c: char| c.is_ascii_alphabetic())
+        && (prefix.len() == 1 || !prefix[..prefix.len() - 1].ends_with(char::is_alphanumeric))
+        && (suffix.starts_with('/') || suffix.contains('.'))
     {
-        return false;
+        return true;
     }
-    if let Some(("ft" | "m" | "ft3" | "m3" | "in" | "mm" | "cm" | "km", "s" | "hr" | "h" | "day")) =
-        term.split_once('/')
-    {
+    let Some((head, tail)) = w.rsplit_once('/') else {
         return false;
+    };
+    if (w.starts_with('/') || w.starts_with("~/")) && !tail.is_empty() {
+        return true;
     }
-    let date: Vec<_> = term.split('/').collect();
-    !(date.len() == 3 && date.iter().all(|v| v.parse::<u16>().is_ok()))
+    if head.contains('/') && head.chars().any(char::is_alphabetic) {
+        let unit = |s: &str| {
+            matches!(
+                s,
+                "m" | "ft"
+                    | "s"
+                    | "hr"
+                    | "in"
+                    | "mm"
+                    | "cm"
+                    | "m3"
+                    | "ft3"
+                    | "m³"
+                    | "ft³"
+                    | "m²"
+                    | "ft²"
+                    | "kg"
+                    | "lb"
+            )
+        };
+        return !w.split('/').all(unit);
+    }
+    tail.rsplit_once('.').is_some_and(|(_, ext)| {
+        matches!(
+            ext,
+            "txt"
+                | "dss"
+                | "hdf"
+                | "h5"
+                | "prj"
+                | "rasmap"
+                | "csv"
+                | "log"
+                | "json"
+                | "xml"
+                | "tif"
+                | "shp"
+                | "dll"
+                | "exe"
+                | "dat"
+                | "zip"
+                | "png"
+                | "pdf"
+        ) || (ext.len() == 3
+            && ext.starts_with(['g', 'p', 'u', 'f'])
+            && ext[1..].bytes().all(|b| b.is_ascii_digit()))
+    })
 }
 
 fn without_name(s: &str, name: &str) -> String {
+    replace_matches(s, name, "…", false)
+}
+
+fn replace_matches(s: &str, name: &str, replacement: &str, folder: bool) -> String {
+    let fold = |s: &str| s.replace('\\', "/").to_uppercase();
+    let needle = fold(name);
+    let first = needle.chars().next();
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let mut out = String::new();
-    let n = name.chars().count();
-    let lower = name.to_lowercase();
     let mut from = 0;
-    for (i, _) in s.char_indices() {
-        if i < from || s[..i].ends_with(word) {
+    for (i, c) in s.char_indices() {
+        if i < from
+            || (!folder && s[..i].ends_with(word))
+            || c.to_uppercase()
+                .next()
+                .map(|x| if x == '\\' { '/' } else { x })
+                != first
+        {
             continue;
         }
-        let end = s[i..].char_indices().nth(n).map_or(s.len(), |(j, _)| i + j);
-        if !s[end..].starts_with(word) && s[i..end].to_lowercase() == lower {
-            out.push_str(&s[from..i]);
-            out.push('…');
-            from = end;
+        let mut size = 0;
+        for (j, next) in s[i..].char_indices() {
+            size += next.to_uppercase().map(char::len_utf8).sum::<usize>();
+            if size < needle.len() {
+                continue;
+            }
+            let end = i + j + next.len_utf8();
+            let rest = &s[end..];
+            if fold(&s[i..end]) == needle
+                && !rest.starts_with(word)
+                && !(folder && rest.starts_with(['-', '.']))
+            {
+                out.push_str(&s[from..i]);
+                out.push_str(replacement);
+                from = if folder && rest.starts_with(['/', '\\']) {
+                    s.len() - after_path(rest).len()
+                } else {
+                    end
+                };
+            }
+            break;
         }
     }
     out + &s[from..]
-}
-fn clean_line(project: &Path, line: &str) -> String {
-    let mut text = String::new();
-    for word in line.split_whitespace() {
-        if !text.is_empty() {
-            text.push(' ');
-        }
-        if path(word) {
-            let normal = |s: &str| s.replace('\\', "/").to_lowercase();
-            let folder = normal(&project.to_string_lossy());
-            text.push_str(
-                if !folder.is_empty() && normal(line).contains(&(folder + "/")) {
-                    "the project's folder"
-                } else {
-                    "[path omitted]"
-                },
-            );
-            break;
-        }
-        text.push_str(word);
-    }
-    for var in ["USERNAME", "COMPUTERNAME", "USER", "HOSTNAME"] {
-        if let Ok(name) = std::env::var(var)
-            && !name.is_empty()
-        {
-            text = without_name(&text, &name);
-        }
-    }
-    visible(&text)
 }
 
 pub fn visible(text: &str) -> String {

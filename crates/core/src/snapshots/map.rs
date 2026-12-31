@@ -83,6 +83,7 @@ pub struct Map {
     pub facts: MapFacts,
     pub marker: Vec<[f64; 2]>,
     pub notes: Vec<String>,
+    pub sections_omitted: bool,
 }
 #[derive(Clone, Copy)]
 struct Bounds {
@@ -133,7 +134,7 @@ fn area_name<'a>(areas: &'a [String], name: Option<&str>) -> Result<&'a str, Str
     }
 }
 impl Map {
-    /// Use the same owner for each pixel in the statistics and the drawing.
+    /// Record who owns each pixel, including cells cut by the edge of a local view.
     pub fn raster(layer: &Layer, centre: [f64; 2], scale: f64) -> Vec<usize> {
         let mut pixels = vec![usize::MAX; 720 * 600];
         let mut crossings = vec![];
@@ -364,13 +365,17 @@ impl Map {
         let mut by_area = BTreeMap::new();
         let mut dry = 0;
         for (i, parts) in layer.shapes.iter().enumerate() {
-            if !shown[i] {
-                continue;
-            }
             let is_dry = !section && layers.dry[i];
             let label_areas = !section && areas.len() > 1;
             if r.place.is_some() || label_areas {
                 let b = Bounds::of(parts.flatten());
+                // A whole-model result includes even cells smaller than one pixel.
+                if r.place.is_some() && !shown[i] {
+                    let mid = b.mid();
+                    if (0..2).any(|k| (mid[k] - centre[k]).abs() * scale > [360., 300.][k]) {
+                        continue;
+                    }
+                }
                 if section
                     && (0..2).any(|k| {
                         b.max[k] < centre[k] - [360., 300.][k] / scale
@@ -451,16 +456,7 @@ impl Map {
             scale,
             legend: vec![],
         };
-        if ramp == 1 {
-            layers
-                .notes
-                .push("Velocity is the highest speed at any face of each wet cell.".into());
-        }
-        if !section && layers.layers.iter().any(|l| l.name == "Cross Sections") {
-            layers
-                .notes
-                .push("Cross sections are left out of the cell map.".into());
-        }
+        let sections_omitted = !section && layers.layers.iter().any(|l| l.name == "Cross Sections");
         Ok(Self {
             pixels,
             dry: layers.dry,
@@ -470,6 +466,7 @@ impl Map {
             facts,
             marker,
             notes: layers.notes,
+            sections_omitted,
         })
     }
 }

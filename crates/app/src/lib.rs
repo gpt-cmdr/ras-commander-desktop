@@ -620,7 +620,9 @@ impl App {
                 };
                 self.compared.clear();
                 self.to_compare.clear();
-                self.agent.snapshots.open(&p, &runs, self.selected, ctx);
+                self.agent
+                    .snapshots
+                    .open(&p, &runs, self.selected, self.settings.attempts(), ctx);
                 self.runs = runs;
                 self.watch_runs(ctx);
                 if !same {

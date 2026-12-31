@@ -316,7 +316,7 @@ fn looking_and_listing_do_not_create_a_folder() {
     let dir = folder();
     let project = dir.join("a.prj");
     fs::write(&project, "").unwrap();
-    let s = Store::open(&project);
+    let mut s = Store::open(&project);
     assert_eq!(s.list(None).unwrap().value["left"], 0);
     assert!(!dir.join("fast-unsteady-runs").exists());
     fs::remove_dir_all(dir).unwrap();
@@ -382,6 +382,14 @@ fn slashes_in_a_reason_and_paths_on_separate_lines() {
         ("Read ../hidden/plan", "Read [path omitted]"),
         ("Read hidden/file.txt", "Read [path omitted]"),
         ("Read hidden/file", "Read hidden/file"),
+        (
+            r#"Read "D:\Private Site" now"#,
+            r#"Read "[path omitted]" now"#,
+        ),
+        (
+            r"Read D:\Private Site\run.dss failed",
+            "Read [path omitted] failed",
+        ),
         (
             "Folder not writable: D:\\Hidden Site\\Project",
             "Folder not writable: the project's folder",
@@ -469,6 +477,14 @@ fn slashes_in_a_reason_and_paths_on_separate_lines() {
     assert_eq!(
         without_name("User Straße failed; STRASSE", "Straße"),
         "User … failed; …"
+    );
+    assert_eq!(
+        clean_lines(
+            project,
+            &[Path::new("Notes Folder"), Path::new("Solver Folder")],
+            "Failure at Notes Folder in Solver Folder"
+        ),
+        ["Failure at [path omitted] in [path omitted]"]
     );
     assert_eq!(without_name("failed Ed ED", "ed"), "failed … …");
     assert_eq!(without_name("ÉTÉ ÉtéX", "été"), "… ÉtéX");
@@ -760,12 +776,15 @@ fn an_interrupted_removal_and_a_replaced_text_do_not_cost_other_files() {
     drop(first);
     let mut second = Store::open(&p);
     assert!(second.get(1).unwrap().png.is_none());
-    fs::write(&text, "unrelated").unwrap();
     second.limit = 1000;
     assert!(second.save(2, "two", &json!({}), &[0; 1200]).is_err());
     assert!(root.join("1/snapshot.json").exists());
-    assert!(second.save(2, "two", &json!({}), &[0; 690]).is_err());
-    assert_eq!(fs::read_to_string(text).unwrap(), "unrelated");
+    second.save(2, "two", &json!({}), &[0; 690]).unwrap();
+    let replaced = root.join("2/2.txt");
+    fs::write(&replaced, "unrelated").unwrap();
+    assert!(second.save(3, "three", &json!({}), &[0; 690]).is_err());
+    assert_eq!(fs::read_to_string(replaced).unwrap(), "unrelated");
+    assert!(root.join("2/2.png").is_file());
     drop(second);
     fs::remove_dir_all(dir).unwrap();
 }

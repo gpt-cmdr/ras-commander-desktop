@@ -11,6 +11,7 @@ struct Entry {
     picture: Option<String>,
     facts: Value,
 }
+#[derive(Clone, Copy)]
 struct Size {
     text: u64,
     picture: u64,
@@ -20,6 +21,8 @@ pub struct Store {
     writer: Option<fs::File>,
     entries: BTreeMap<u64, Size>,
     next: u64,
+    reserved: Option<u64>,
+    jobs_seen: Option<String>,
     pub(super) limit: u64,
 }
 
@@ -86,6 +89,8 @@ impl Store {
             writer: None,
             entries: BTreeMap::new(),
             next: 1,
+            reserved: None,
+            jobs_seen: None,
             limit: LIMIT,
         }
     }
@@ -151,13 +156,7 @@ impl Store {
                 .as_bytes(),
         );
         let path = std::env::temp_dir().join(format!("snapshot-{key}.lock"));
-        let mut options = fs::OpenOptions::new();
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.create_new(true).custom_flags(0x04000000); // FILE_FLAG_DELETE_ON_CLOSE
-        }
-        let f = options
+        let f = fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
@@ -167,10 +166,10 @@ impl Store {
         Ok(f)
     }
     fn reserve(&mut self) -> io::Result<()> {
+        for dir in self.parents() {
+            ensure(dir)?;
+        }
         if self.writer.is_none() {
-            for dir in self.parents() {
-                ensure(dir)?;
-            }
             let writer = self.claim()?;
             self.scan()?;
             self.writer = Some(writer);
@@ -193,7 +192,7 @@ impl Store {
             .truncate(false)
             .open(&lock)?;
         inside(&lock)?;
-        f.try_lock()?;
+        f.lock()?;
         Ok(f)
     }
     fn check(&self, lock: &fs::File) -> io::Result<()> {
@@ -218,6 +217,10 @@ impl Store {
                 continue;
             }
             self.next = self.next.max(n.saturating_add(1));
+            if let Some(&size) = self.entries.get(&n) {
+                entries.insert(n, size);
+                continue;
+            }
             let Ok(e) = entry(&dir, n) else { continue };
             let [text, png] = paths(&dir, n);
             if inside(&text).is_err() {
@@ -271,17 +274,34 @@ impl Store {
             .ok()
             .filter(|s| s.starts_with("Snapshot: "))
     }
+    pub fn abandon(&mut self) {
+        if let Some(n) = self.reserved.take()
+            && self.parents().all(|d| inside(d).is_ok())
+        {
+            // Only an empty reservation can be removed.
+            let _ = fs::remove_dir(self.dir.join(n.to_string()));
+        }
+    }
     pub fn number(&mut self) -> Option<u64> {
         self.reserve().ok()?;
-        let n = self.next;
-        self.next = n.checked_add(1)?;
-        Some(n)
-    }
-    pub fn list(&self, before: Option<u64>) -> Result<Reply, String> {
-        if !self.entries.is_empty() {
-            for d in self.parents() {
-                inside(d).map_err(|_| "The snapshot list could not be read.")?;
+        loop {
+            let n = self.next;
+            self.next = n.checked_add(1)?;
+            match fs::create_dir(self.dir.join(n.to_string())) {
+                Ok(()) => {
+                    self.reserved = Some(n);
+                    return Some(n);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return None,
             }
+        }
+    }
+    pub fn list(&mut self, before: Option<u64>) -> Result<Reply, String> {
+        match self.scan() {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => self.entries.clear(),
+            Err(_) => return Err("The snapshot list could not be read.".into()),
         }
         let mut rows = self.entries.range(..before.unwrap_or(u64::MAX)).rev();
         let mut items = vec![];
@@ -332,6 +352,11 @@ impl Store {
         if need > self.limit {
             return Err(full());
         }
+        // A folder may have been removed or another computer may have
+        // made room since the last list. Recheck before deleting anything.
+        self.entries.clear();
+        self.scan()?;
+        used = self.used();
         let numbers: Vec<_> = self.entries.keys().copied().collect();
         for picture in [true, false] {
             for &n in &numbers {
@@ -404,28 +429,37 @@ impl Store {
                 picture: png.len() as u64,
             };
             self.room(&lock, size.text + size.picture)?;
-            let stage = self.dir.join(format!(
-                "{n}-{:016x}.part",
-                getrandom::u64().map_err(|_| io::ErrorKind::Other)?
-            ));
             self.check(&lock)?;
-            fs::create_dir(&stage)?;
-            let [txt, image] = paths(&stage, n);
+            let dir = self.dir.join(n.to_string());
+            if self.reserved.take() != Some(n) {
+                fs::create_dir(&dir)?;
+            }
+            inside(&dir)?;
+            let [txt, image] = paths(&dir, n);
+            // The manifest publishes the pair. Never remove a file that
+            // was already in this directory when a write failed.
+            let mut created = vec![];
             let publish = || {
-                inside(&stage)?;
-                write(&image, png)?;
-                write(&txt, text.as_bytes())?;
-                write(&stage.join(MANIFEST), &manifest)?;
-                self.check(&lock)?;
-                inside(&stage)?;
-                fs::rename(&stage, self.dir.join(n.to_string()))
+                for (path, bytes) in [
+                    (image, png),
+                    (txt, text.as_bytes()),
+                    (dir.join(MANIFEST), &manifest),
+                ] {
+                    self.check(&lock)?;
+                    inside(&dir)?;
+                    let mut file = fs::File::create_new(&path)?;
+                    created.push(path);
+                    file.write_all(bytes)?;
+                    file.sync_all()?;
+                }
+                Ok(())
             };
-            publish().inspect_err(|_| {
-                if self.check(&lock).is_ok() && inside(&stage).is_ok() {
-                    for p in [txt, image, stage.join(MANIFEST)] {
+            publish().inspect_err(|_: &io::Error| {
+                if self.check(&lock).is_ok() && inside(&dir).is_ok() {
+                    for p in created {
                         let _ = fs::remove_file(p);
                     }
-                    let _ = fs::remove_dir(stage);
+                    let _ = fs::remove_dir(dir);
                 }
             })?;
             self.entries.insert(n, size);
@@ -433,18 +467,29 @@ impl Store {
             Ok(())
         };
         save().map_err(|e| {
+            self.abandon();
             format!(
                 "not saved — {}",
                 clean(&self.dir, &crate::engine::recovery::reason(e))
             )
         })
     }
-    pub fn load_jobs<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
+    pub fn load_jobs<T: serde::de::DeserializeOwned>(&mut self) -> Option<T> {
         self.writer.as_ref()?;
         for d in self.parents() {
             inside(d).ok()?;
         }
-        serde_json::from_slice(&read(&self.dir.join("jobs.json")).ok()?).ok()
+        let bytes = read(&self.dir.join("jobs.json")).ok()?;
+        let jobs = serde_json::from_slice(&bytes).ok()?;
+        self.jobs_seen = Some(digest(&bytes));
+        Some(jobs)
+    }
+    pub fn inherited_jobs(&mut self) -> Option<Jobs> {
+        if self.jobs_seen.is_some() || !self.dir.is_dir() {
+            return None;
+        }
+        self.reserve().ok()?;
+        self.load_jobs()
     }
     pub fn keep_jobs(&mut self, lists: &impl Serialize) -> io::Result<()> {
         let lock = self.lock()?;
@@ -452,8 +497,15 @@ impl Store {
         let file = self.dir.join("jobs.json");
         if file.symlink_metadata().is_ok() {
             inside(&file)?;
-            serde_json::from_slice::<Jobs>(&read(&file)?)?;
+            let bytes = read(&file)?;
+            let other: Jobs = serde_json::from_slice(&bytes)?;
+            if !other.pending().is_empty() && self.jobs_seen.as_ref() != Some(&digest(&bytes)) {
+                return Err(io::Error::other("Another list of runs is still open."));
+            }
         }
-        replace(&file, lists)
+        let data = serde_json::to_vec_pretty(lists)?;
+        replace_bytes(&file, &data)?;
+        self.jobs_seen = Some(digest(&data));
+        Ok(())
     }
 }

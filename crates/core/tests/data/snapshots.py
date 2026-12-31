@@ -47,9 +47,9 @@ for name in ["turned", "metric-grid", "two-areas", "shifted"]:
                 ds.attrs["Rows Variables"] = np.array([b"WSEL" if key=="Water Surface" else b"Velocity",b"Time"],"S16")
                 ds.attrs["Units"] = np.array([unit,"days"],"S16")
                 ds.attrs["Location"] = np.bytes_("Cells" if key=="Water Surface" else "Faces")
-    # Map panel centred at (400,620), with 720 by 600 available for the model.
+    # Map panel centred at (400,620), leaving margins for outlines and area names.
     cx,cy,width,height = (8,31,64,62) if name=="turned" else (55,20,110,40) if double else (25,20,50,40)
-    scale = min(720/width,600/height)
+    scale = min(704/width,(500 if double else 584)/height)
     with (root / (name+".csv")).open("w", newline="\n") as check:
         for x,y,d in points:
             t = (math.ceil(round(d*60/(5 if metric else 15),8))-.5)/60

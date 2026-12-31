@@ -334,9 +334,11 @@ pub fn draw(f: &mut Facts, map: Option<&mut Map>) -> Result<Vec<u8>, String> {
         .chars()
         .any(|c| !c.is_whitespace() && page.font.glyph_id(c).0 == 0)
     {
-        f.notes.insert(
-            0,
-            "Some letters can't be shown here. The text has them.".into(),
+        y = page.paragraph(
+            y,
+            "Some letters can't be shown here. The text has them.",
+            RED,
+            2,
         );
     }
     for note in &f.notes {

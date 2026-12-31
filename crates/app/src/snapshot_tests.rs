@@ -530,7 +530,7 @@ fn the_marker_keeps_the_section_colour_and_missing_is_not_grey() {
             project: "Small".into(),
             title: "Rain".into(),
             run: label.into(),
-            solver: "faer".into(),
+            solver: Solver::Faer.label().into(),
             version: "0.7.0".into(),
             number: Some(4),
             started: "2026-01-01 15:00 UTC".into(),

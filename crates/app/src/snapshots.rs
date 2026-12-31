@@ -7,7 +7,9 @@ use ras_gui_core::{
     mcp::{Message, Reply},
     native::{self, NativeRun, Order, Said, Task},
     project::{Age, Project},
-    snapshots::{Facts, Jobs, Map, Request, Store, clean, now, started, unchanged, visible},
+    snapshots::{
+        Facts, Jobs, Map, Request, Store, clean, clean_lines, now, started, unchanged, visible,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -51,7 +53,14 @@ impl Service {
     pub fn opening(&self, on: bool) {
         self.0.lock().unwrap().opening = on;
     }
-    pub fn open(&self, p: &Project, runs: &[Record], selected: usize, ctx: &egui::Context) {
+    pub fn open(
+        &self,
+        p: &Project,
+        runs: &[Record],
+        selected: usize,
+        notes: PathBuf,
+        ctx: &egui::Context,
+    ) {
         if self.0.lock().unwrap().project.as_ref() == Some(&p.path) {
             let (p, runs) = (p.clone(), runs.to_vec());
             self.send(move |w| {
@@ -73,10 +82,11 @@ impl Service {
         let (project, runs, ctx) = (p.clone(), runs.to_vec(), ctx.clone());
         let shared = Arc::downgrade(&self.0);
         std::thread::spawn(move || {
-            let store = Store::open(&project.path);
+            let mut store = Store::open(&project.path);
             let jobs = store.load_jobs().unwrap_or_default();
             let mut w = Worker {
                 project,
+                notes,
                 runs,
                 store,
                 jobs,
@@ -202,6 +212,12 @@ impl Service {
             return;
         }
         self.send(move |w| {
+            if w.jobs.pending().is_empty()
+                && let Some(previous) = w.store.inherited_jobs()
+            {
+                w.jobs = previous;
+                w.recover();
+            }
             w.jobs.begin(keys);
             w.keep();
         });
@@ -216,11 +232,12 @@ impl Service {
         ctx: &egui::Context,
     ) -> engine::Running {
         let key = key(&req);
-        let (plan, solver) = (req.plan.clone(), req.choice.solver.flag());
+        let (plan, solver) = (req.plan.clone(), req.choice.solver.label());
         let id = key.clone();
         let release = version.clone();
         self.send(move |w| w.start(&id, &plan, &format!("Requested {solver}"), &release));
         let service = self.clone();
+        let exe = req.engine.exe.clone();
         let ctx = ctx.clone();
         engine::Running::observed(
             req,
@@ -229,13 +246,15 @@ impl Service {
             move |event| {
                 let key = key.clone();
                 let event = event.clone();
+                let exe = exe.clone();
                 service.send(move |w| {
                     let Some(f) = w.active.get_mut(&key) else {
                         return;
                     };
                     match event {
                         Event::Line(line) => {
-                            f.lines.push(clean(w.project.dir(), &line));
+                            let roots = [w.notes.as_path(), exe.parent().unwrap_or(Path::new(""))];
+                            f.lines.extend(clean_lines(w.project.dir(), &roots, &line));
                             if f.lines.len() > 8 {
                                 f.lines.remove(0);
                             }
@@ -331,6 +350,19 @@ pub fn key(r: &engine::Request) -> String {
 pub fn native_key(plan: &str) -> String {
     format!("{plan}-hec-ras")
 }
+fn solver_name(record: &Record) -> String {
+    let label = |s| engine::Solver::from_flag(s).map(engine::Solver::label);
+    let Some(ran) = record.solver() else {
+        return "Solver not reported".into();
+    };
+    let name = label(ran).unwrap_or(ran);
+    match record.asked() {
+        Some(asked) if asked != ran => {
+            format!("{name}, asked for {}", label(asked).unwrap_or(asked))
+        }
+        _ => name.to_owned(),
+    }
+}
 fn record_key(r: &Record) -> String {
     format!("{}-{}", r.plan, r.asked().unwrap_or("unknown"))
 }
@@ -371,6 +403,7 @@ fn tail(path: &Path) -> Vec<String> {
 
 struct Worker {
     project: Project,
+    notes: PathBuf,
     runs: Vec<Record>,
     store: Store,
     jobs: Jobs,
@@ -419,13 +452,17 @@ impl Worker {
         let mut f = self.base(
             &r.plan,
             run,
-            &r.solver_text()
-                .unwrap_or_else(|| "Solver not reported".into()),
+            &solver_name(r),
             version,
             r.started_unix,
             r.status,
         );
-        let clean = |s: &str| clean(self.project.dir(), s);
+        let roots = [
+            self.notes.as_path(),
+            r.engine.parent().unwrap_or(Path::new("")),
+        ];
+        let lines = |s: &str| clean_lines(self.project.dir(), &roots, s);
+        let clean = |s: &str| lines(s).join(" ");
         let quoted = |s: &str| format!("“{}”", clean(s));
         if r.status == Status::Written {
             f.notes
@@ -460,12 +497,15 @@ impl Worker {
         }
         f.notes
             .extend(r.prepared.iter().chain(&r.unsaved).map(|s| quoted(s)));
-        f.reason = r.message.as_deref().map(clean).unwrap_or_default();
-        if r.status != Status::Written
-            && !r.folder.as_os_str().is_empty()
-            && !r.message.as_deref().is_some_and(|m| m.contains('\n'))
-        {
-            f.lines = tail(&r.folder).iter().map(|s| clean(s)).collect();
+        let mut messages = lines(r.message.as_deref().unwrap_or_default());
+        if matches!(r.status, Status::Failed | Status::Refused) && messages.len() > 1 {
+            f.reason = messages.pop().unwrap();
+            f.lines = messages;
+        } else {
+            f.reason = messages.join(" ");
+            if r.status != Status::Written && !r.folder.as_os_str().is_empty() {
+                f.lines = lines(&tail(&r.folder).join("\n"));
+            }
         }
         f
     }
@@ -576,19 +616,25 @@ impl Worker {
         let png = if let Some(file) = file {
             unchanged(&file, || {
                 let mut map = Map::read(&file, r)?;
-                for note in &map.notes {
-                    if note.starts_with("Cross sections are left out") {
-                        f.notes.insert(0, note.clone());
-                    } else {
-                        f.notes
-                            .push(format!("“{}”", clean(self.project.dir(), note)));
-                    }
+                if map.sections_omitted {
+                    f.notes
+                        .insert(0, "Cross sections are left out of the cell map.".into());
                 }
+                if map.ramp == 1 {
+                    f.notes
+                        .push("Velocity is the highest speed at any face of each wet cell.".into());
+                }
+                f.notes.extend(
+                    map.notes
+                        .iter()
+                        .map(|note| format!("“{}”", clean(self.project.dir(), note))),
+                );
                 snapshot_picture::draw(&mut f, Some(&mut map))
-            })?
+            })
         } else {
-            snapshot_picture::draw(&mut f, None)?
-        };
+            snapshot_picture::draw(&mut f, None)
+        }
+        .inspect_err(|_| self.store.abandon())?;
         let text = f.text();
         let facts = json!(f);
         let save = f
@@ -647,9 +693,8 @@ impl Worker {
             Ok(_) => return,
             Err(why) => why,
         };
-        if self.store.problem(folder, &why).is_err() {
-            self.notice = Some(format!("Snapshot: {why}"));
-        }
+        let _ = self.store.problem(folder, &why);
+        self.notice = Some(format!("Snapshot: {why}"));
     }
     fn finish(
         &mut self,
