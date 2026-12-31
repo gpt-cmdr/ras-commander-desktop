@@ -512,14 +512,14 @@ fn a_slow_settings_write_does_not_hold_up_the_window_or_pass_a_later_write() {
     let app = h.state_mut();
     app.settings.save_blocked = true;
     app.saving = Some(Writes::new(&ctx, move |s: Settings| {
-        sent.send(s.street_map).unwrap();
-        if !s.street_map {
+        sent.send(s.python.is_some()).unwrap();
+        if s.python.is_none() {
             hold.recv_timeout(Duration::from_secs(10)).unwrap();
         }
         s.save()
     }));
     app.save_settings(&ctx);
-    app.settings.street_map = true;
+    app.settings.python = Some("p.exe".into());
     app.save_settings(&ctx);
     assert!(!received.recv_timeout(Duration::from_secs(5)).unwrap());
     press(&mut h, "Runs");
@@ -554,11 +554,11 @@ fn a_choice_made_just_before_the_end_is_saved_unless_the_drive_hangs() {
         let (saved, last) = channel();
         app.saving = Some(Writes::new(&ctx, move |s: Settings| {
             std::thread::sleep(takes);
-            let _ = saved.send(s.street_map);
+            let _ = saved.send(s.python.is_some());
             Err("a failure before the last one does not end the wait".into())
         }));
-        for street_map in [false, true] {
-            app.settings.street_map = street_map;
+        for python in [None, Some("p.exe".into())] {
+            app.settings.python = python;
             app.save_settings(&ctx);
         }
         let start = Instant::now();

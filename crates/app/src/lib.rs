@@ -481,8 +481,6 @@ impl App {
             .iter()
             .map(|s| (Notice::Settings, s.clone()))
             .collect();
-        let mut map = Map::default();
-        map.streets = settings.street_map;
         let log = settings.file.as_ref();
         let agent = agent::Agent::new(log.map(|f| f.with_file_name("agent-log.jsonl")));
         Self {
@@ -526,7 +524,7 @@ impl App {
             check_owners: None,
             settled_here: Vec::new(),
             viewed: None,
-            map,
+            map: Map::default(),
             map_job: None,
             map_wanted: Arc::default(),
             #[cfg(test)]
