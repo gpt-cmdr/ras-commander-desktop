@@ -1,22 +1,21 @@
 //! Looks at plans that are not prepared. HEC-RAS can take hours to prepare a large one, and a plan that
 //! no solver of the engine runs is better known before.
 
-use super::checks::{Look, details, old_files};
+use super::checks::{Look, STOPPED, details, old_files};
 use super::make::lacks_files;
 use super::{App, Job, bad, warn};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Description, Early, Engine, Version};
-use ras_gui_core::project::{PlanRow, Stamp};
+use ras_gui_core::project::PlanRow;
 use ras_gui_core::refusals;
 use ras_gui_core::turns;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// A plan's text file, how its files were when the project was read, and the HEC-RAS version it is to
-/// be run as.
-type Asked = (PathBuf, Stamp, Option<Version>);
+/// A plan's text file, and the HEC-RAS version it is to be run as.
+type Asked = (PathBuf, Option<Version>);
 /// An answer that could not be had says nothing against a plan.
-type Found = Vec<(Asked, Option<Early>)>;
+type Found = Vec<(Asked, Result<Early, String>)>;
 
 /// Whether HEC-RAS is still to write the files the engine reads for a plan, or to write them again.
 fn unprepared(p: &PlanRow) -> bool {
@@ -24,12 +23,12 @@ fn unprepared(p: &PlanRow) -> bool {
 }
 
 fn asked(p: &PlanRow, version: Option<Version>) -> Asked {
-    (p.path.clone(), p.stamp.clone(), version)
+    (p.path.clone(), version)
 }
 
 #[derive(Default)]
 pub(super) struct EarlyLooks {
-    found: HashMap<Asked, Option<Early>>,
+    found: HashMap<Asked, Result<Early, String>>,
     pub(super) going: HashMap<Asked, Look<Found>>,
 }
 
@@ -42,7 +41,8 @@ impl App {
     /// one first.
     pub(super) fn poll_early(&mut self, ctx: &egui::Context) {
         for (key, look) in &mut self.early.going {
-            look.job.poll_or(|| vec![(key.clone(), None)]);
+            look.job
+                .poll_or(|| vec![(key.clone(), Err(STOPPED.into()))]);
         }
         let ended = |_: &Asked, look: &mut Look<Found>| look.job.ready().is_some();
         for (_, look) in self.early.going.extract_if(ended) {
@@ -84,21 +84,23 @@ impl App {
         let versions = self.description().map(|d| d.versions.clone());
         let versions = versions.unwrap_or_default();
         let engine = engine.clone();
-        Look::start(ctx, 1 + versions.len(), move |waiting| {
-            let (plan, files, version) = key;
+        Look::start(ctx, move |wanted| {
+            let (plan, version) = key;
             let look = |v| {
-                let _turn = turns::LOOKS.turn(false, waiting)?;
-                let wanted = || waiting.strong_count() > 0;
-                engine.early_check(&plan, v, &wanted).ok()
+                let _turn = turns::LOOKS
+                    .turn(false, wanted)
+                    .ok_or("nobody waits for this")?;
+                let wanted = || wanted.strong_count() > 0;
+                engine.early_check(&plan, v, &wanted)
             };
             let mut found = Found::new();
             let first = look(version);
-            if first.as_ref().is_some_and(|e| !e.refusals.is_empty()) {
+            if first.as_ref().is_ok_and(|e| !e.refusals.is_empty()) {
                 // Another version may run it.
                 let others = versions.iter().map(|v| Some(*v)).filter(|v| *v != version);
-                found.extend(others.map(|v| ((plan.clone(), files.clone(), v), look(v))));
+                found.extend(others.map(|v| ((plan.clone(), v), look(v))));
             }
-            found.push(((plan, files, version), first));
+            found.push(((plan, version), first));
             found
         })
     }
@@ -131,7 +133,7 @@ impl App {
         if !unprepared(p) {
             return None;
         }
-        let found = self.early.found.get(&self.early_key(p))?.as_ref();
+        let found = self.early.found.get(&self.early_key(p))?.as_ref().ok();
         found.filter(|e| !e.refusals.is_empty())
     }
 
@@ -140,7 +142,7 @@ impl App {
         let found = |v: &Version| self.early.found.get(&asked(p, Some(*v)));
         let known = self.description().map(|d: &Description| &d.versions)?;
         let mut free = known.iter().filter(|v| {
-            let early = found(v).and_then(Option::as_ref);
+            let early = found(v).and_then(|e| e.as_ref().ok());
             early.is_some_and(|e| e.refusals.is_empty()) && self.not_as(**v, [p]).is_none()
         });
         free.next().copied()
@@ -148,6 +150,13 @@ impl App {
 
     /// Why it is of no use to have a plan prepared, and what to do instead. Whether that is so.
     pub(super) fn early_box(&mut self, ui: &mut Ui, p: &PlanRow, ctx: &egui::Context) -> bool {
+        if unprepared(p)
+            && let Some(Err(why)) = self.early.found.get(&self.early_key(p))
+        {
+            ui.weak(format!(
+                "The engine could not say yet whether it can run this plan: {why}. Reload asks it again."
+            ));
+        }
         let Some(early) = self.early(p).cloned() else {
             return false;
         };

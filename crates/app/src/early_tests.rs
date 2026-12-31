@@ -353,7 +353,7 @@ fn plans_are_looked_at_a_few_at_a_time_and_only_while_somebody_wants_to_know() {
 
     // Others look at plans, as many as may.
     let line = &turns::LOOKS;
-    let count = Arc::new(AtomicUsize::new(line.at_once));
+    let count = Arc::new(());
     let held = (0..line.at_once).map(|_| line.turn(false, &Arc::downgrade(&count)).unwrap());
     let held: Vec<_> = held.collect();
     open(&mut app, &dir.join("M.prj"));

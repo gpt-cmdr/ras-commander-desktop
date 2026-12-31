@@ -25,10 +25,10 @@ use map::{Map, Prepared};
 use ras_gui_core::engine::{
     self, Assessment, Choice, Description, Engine, OptIn, Record, Request, Solver, Status, Version,
 };
-use ras_gui_core::layers;
 use ras_gui_core::project::{Input, InputKind, PlanRow, Project};
 use ras_gui_core::results::{self, Comparison, Difference, Summary};
 use ras_gui_core::stage::Stage;
+use ras_gui_core::{layers, native};
 use results_panel::belongs_to;
 use settings::Settings;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -174,13 +174,7 @@ impl<T: Send + 'static> Job<T> {
     fn start(ctx: &egui::Context, work: impl FnOnce() -> T + Send + 'static) -> Self {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            // Also after a panic the window is to look, and finds that nobody answers.
-            if let Ok(v) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
-                let _ = tx.send(v);
-            }
-            ctx.request_repaint();
-        });
+        std::thread::spawn(move || ras_gui_core::tell(tx, work, || ctx.request_repaint()));
         Self::Working(rx)
     }
 
@@ -218,7 +212,7 @@ impl<T: Send + 'static> Job<T> {
 impl<T: Send + 'static> Job<Result<T, String>> {
     /// Polls `what` is being done. A worker that ended without answering has failed.
     fn poll_doing(&mut self, what: &str) {
-        self.poll_or(|| Err(format!("{what} stopped unexpectedly. Try again.")));
+        self.poll_or(|| Err(format!("{what} stopped unexpectedly")));
     }
 }
 
@@ -252,11 +246,18 @@ impl<T: Send + 'static> Writes<T> {
         let (failed, errors) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            for job in jobs {
-                if let Err(e) = write(job) {
-                    let _ = failed.send(e);
-                    ctx.request_repaint();
+            let again = ctx.clone();
+            let write = move || {
+                for job in jobs {
+                    if let Err(e) = write(job) {
+                        let _ = failed.send(e);
+                        ctx.request_repaint();
+                    }
                 }
+            };
+            // After a panic the window is to look too, and finds that nobody writes any more.
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(write)).is_err() {
+                again.request_repaint();
             }
         });
         Self { queue, errors }
@@ -294,10 +295,20 @@ impl Drop for App {
     }
 }
 
+/// The text field that has the keyboard.
+fn typing(ctx: &egui::Context) -> Option<egui::Id> {
+    let focused = ctx.memory(|m| m.focused());
+    focused.filter(|_| ctx.text_edit_focused())
+}
+
 #[derive(PartialEq)]
 enum Notice {
     Settings,
     General,
+    /// A project that could not be opened.
+    Opening,
+    /// The open project could not be read again.
+    Rereading,
     Project,
     Map,
 }
@@ -314,6 +325,8 @@ pub struct App {
     opening: Option<(PathBuf, Job<Opened>)>,
     /// When each wait started, including ones hidden behind a longer wait.
     waits: [Option<f64>; 6],
+    /// The text field that had the keyboard at the end of the last frame.
+    typing: Option<egui::Id>,
     selected: usize,
     /// The panels around the map. `below` is the one under it.
     plan_panel: bool,
@@ -322,6 +335,8 @@ pub struct App {
     checks: HashMap<Key, Look<Answers>>,
     /// What one solver said of a plan that was ticked or was to be run.
     looks: HashMap<(Key, Solver), Look<Result<Assessment, String>>>,
+    /// How often what the engine said was forgotten ([`Key::read`]).
+    read: u64,
     /// What stops plans that are not prepared.
     early: early::EarlyLooks,
     /// Unqualified features the user has allowed, by plan number, until the project is reopened.
@@ -355,7 +370,7 @@ pub struct App {
     map: Map,
     map_job: Option<(PathBuf, Job<Result<Prepared, String>>)>,
     /// Gone when the map is to show something else: its reading is given up then.
-    map_wanted: Arc<AtomicUsize>,
+    map_wanted: Arc<()>,
     /// A test answers in place of the reading of files, however fast that is.
     #[cfg(test)]
     hold_maps: bool,
@@ -386,7 +401,7 @@ pub struct App {
 /// nothing it started is left behind.
 enum Stopping {
     Run(Box<engine::Running>),
-    Work(ras_gui_core::native::Work),
+    Work(native::Work),
     Server(ras_gui_core::mcp::Server),
 }
 
@@ -394,7 +409,13 @@ impl Stopping {
     fn what(&self) -> String {
         match self {
             Self::Run(r) => format!("The run of plan {}", r.plan),
-            Self::Work(_) => "HEC-RAS, and clearing away its copy of the project".into(),
+            Self::Work(w) => {
+                let what = match w.task {
+                    native::Task::Prepare => "Preparing the plans",
+                    native::Task::Compute => "HEC-RAS",
+                };
+                format!("{what}, and clearing away the copy of the project")
+            }
             Self::Server(_) => "Agent access".into(),
         }
     }
@@ -428,12 +449,14 @@ impl App {
             project: None,
             opening: None,
             waits: [None; 6],
+            typing: None,
             selected: 0,
             plan_panel: true,
             layer_panel: true,
             below: None,
             checks: HashMap::new(),
             looks: HashMap::new(),
+            read: 0,
             early: early::EarlyLooks::default(),
             allowed: HashMap::new(),
             solver: Solver::default(),
@@ -531,14 +554,14 @@ impl App {
                 self.settings.last_project = Some(p.path.clone());
                 self.project = Some(Arc::new(p));
                 self.fit_solver();
-                self.checks.clear();
-                self.looks.clear();
-                self.forget_early();
+                self.forget_answers();
                 self.allowed.clear();
                 self.agent.ask = None;
                 self.before = None;
                 self.viewed = None;
                 self.forget_map_error();
+                self.notices
+                    .retain(|(kind, _)| !matches!(kind, Notice::Opening | Notice::Rereading));
                 if !same {
                     self.notices.retain(|(kind, _)| *kind != Notice::Project);
                     self.crs.clear();
@@ -555,7 +578,7 @@ impl App {
                 self.map_selected(ctx);
             }
             Err(e) => self.report(
-                Notice::General,
+                Notice::Opening,
                 format!("Could not open {}: {e}", path.display()),
             ),
         }
@@ -633,7 +656,7 @@ impl App {
     }
 
     /// Stops everything, and then closes the window.
-    fn stop_and_close(&mut self) {
+    fn stop_and_close(&mut self, ctx: &egui::Context) {
         self.closing = true;
         self.stop_all();
         self.make.stop();
@@ -645,11 +668,14 @@ impl App {
         if let Some(server) = self.agent.server.take() {
             self.stop_server(server);
         }
-        // A look that nobody waits for any more ends its engine.
+        self.forget_calls();
+        // A look that nobody waits for any more ends its engine, and so does the reading of a map.
         self.checks.clear();
         self.looks.clear();
         self.before = None;
         self.forget_early();
+        self.map_wanted = Arc::default();
+        ctx.request_repaint();
     }
 
     /// Closes the window once everything has ended, or at the second click on its close button. What is
@@ -699,10 +725,7 @@ impl App {
                 }
             }
         }
-        for look in self.checks.values_mut() {
-            let stopped = |s| (s, Err(checks::STOPPED.into()));
-            look.job.poll_or(|| Solver::ALL.map(stopped).into());
-        }
+        self.poll_checks();
         if let Some(v) = &mut self.viewed {
             v.summary.poll_doing("Reading the results");
             if let Some(j) = &mut v.comparison {
@@ -751,6 +774,9 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.confirm_close = true;
             }
+        } else {
+            // What it asks about has ended by itself.
+            self.confirm_close = false;
         }
     }
 
@@ -772,6 +798,7 @@ impl App {
             egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, &ctx));
             self.offer_question(&ctx);
             offer::hint(&ctx);
+            self.typing = typing(&ctx);
             return;
         }
         // Every panel can be resized. The limits leave some of the map in view.
@@ -824,6 +851,7 @@ impl App {
             self.offer_question(&ctx);
         }
         offer::hint(&ctx);
+        self.typing = typing(&ctx);
     }
 
     /// The panel below the map, which leaves the map its height.
@@ -896,10 +924,19 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.closing || egui::Popup::is_any_open(ctx) {
+        if self.closing {
             return;
         }
         let escape = || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        // egui has left the field at this press already. That is all it does, in a list too. A field
+        // that went away with the last frame had the keys no more.
+        let typing = self.typing;
+        if typing.is_some_and(|id| ctx.memory(|m| m.had_focus_last_frame(id))) && escape() {
+            return;
+        }
+        if egui::Popup::is_any_open(ctx) {
+            return;
+        }
         if self.confirm_close || self.agent.ask.is_some() || self.question().is_some() {
             if !escape() {
                 return;
@@ -914,13 +951,26 @@ impl App {
             return;
         }
         if self.offer_is_shown() {
+            if escape() {
+                self.offer = None;
+            }
             return;
         }
         if (self.engine_files || self.agent.shown) && escape() {
-            let top = ctx.top_layer_id().map(|layer| layer.id);
-            if self.agent.shown
-                && (!self.engine_files || top == Some(egui::Id::unique("Agent access")))
-            {
+            // The map legend is another area at the same level as the windows.
+            let agent = egui::Id::unique("Agent access");
+            let engine = egui::Id::unique("Engine files");
+            let top = ctx.memory(|m| {
+                m.layer_ids()
+                    .map(|layer| layer.id)
+                    .filter(|&id| {
+                        (self.agent.shown && id == agent) || (self.engine_files && id == engine)
+                    })
+                    .last()
+            });
+            // Escape can arrive before egui records a newly opened window.
+            let top = top.unwrap_or(if self.agent.shown { agent } else { engine });
+            if top == agent {
                 self.agent.shown = false;
             } else {
                 self.engine_files = false;
@@ -972,7 +1022,7 @@ impl App {
                 }
                 if ui.button("Stop them and close").clicked() {
                     self.confirm_close = false;
-                    self.stop_and_close();
+                    self.stop_and_close(ctx);
                 }
             });
         });
@@ -1136,9 +1186,7 @@ impl App {
                 self.save_settings(ctx);
                 self.about = None;
                 self.before = None;
-                self.checks.clear();
-                self.looks.clear();
-                self.forget_early();
+                self.forget_answers();
                 self.check_selected(ctx);
             }
         }
@@ -1303,7 +1351,9 @@ impl App {
             ui.set_height(18.0);
             if let Some((first, rest)) = visible.split_first() {
                 let spin = ui.add(egui::Spinner::new().size(16.0));
-                let label = ui.add(egui::Label::new(*first).truncate());
+                // The hover says it whole, with everything else.
+                let label = egui::Label::new(*first).truncate();
+                let label = ui.add(label.show_tooltip_when_elided(false));
                 let line = spin.union(label);
                 let path = self
                     .opening
@@ -1312,19 +1362,19 @@ impl App {
                 let layer = reading
                     .filter(|s| visible.contains(s))
                     .and_then(|_| self.map.reading());
-                if !rest.is_empty() || path.is_some() || layer.is_some() {
-                    line.on_hover_ui(|ui| {
-                        if let Some((path, _)) = path {
-                            ui.label(path.display().to_string());
-                        }
-                        for text in rest {
-                            ui.label(*text);
-                        }
-                        if let Some(layer) = layer {
-                            ui.label(layer);
-                        }
-                    });
-                }
+                line.on_hover_ui(|ui| {
+                    if let Some((path, _)) = path {
+                        ui.label(path.display().to_string());
+                    } else {
+                        ui.label(*first);
+                    }
+                    for text in rest {
+                        ui.label(*text);
+                    }
+                    if let Some(layer) = layer {
+                        ui.label(layer);
+                    }
+                });
             }
         });
     }
@@ -1338,8 +1388,9 @@ impl App {
         // What the search found for Python, before the window borrows the settings.
         let tools = if open { self.tools(ctx).cloned() } else { None };
         let python_found = tools.as_ref().and_then(|t| t.python.clone());
-        let python_problem = tools.as_ref().and_then(|t| t.chosen_python_problem.clone());
+        let python_problem = tools.and_then(|t| t.broken.or(t.chosen_python_problem));
         egui::Window::new("Engine files")
+            .id(egui::Id::unique("Engine files"))
             .open(&mut open)
             .default_width(640.0)
             .show(ctx, |ui| {
@@ -1443,9 +1494,7 @@ impl App {
             self.make.look_again();
             self.about = None;
             self.before = None;
-            self.checks.clear();
-            self.looks.clear();
-            self.forget_early();
+            self.forget_answers();
             self.check_selected(ctx);
         }
         if changed {
@@ -1456,9 +1505,7 @@ impl App {
             self.save_settings(ctx);
             self.about = None;
             self.before = None;
-            self.checks.clear();
-            self.looks.clear();
-            self.forget_early();
+            self.forget_answers();
             self.check_selected(ctx);
         }
     }

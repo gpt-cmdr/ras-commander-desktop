@@ -32,9 +32,12 @@ impl App {
         }
     }
 
-    /// Whether the question is on screen. A search that still runs leaves the window usable.
+    /// Whether the question is on screen. A search that still runs leaves the window usable, and the
+    /// questions about the open project come first.
     pub(super) fn offer_is_shown(&self) -> bool {
-        self.offer.as_ref().is_some_and(|j| j.ready().is_some())
+        let closes = self.closing || self.confirm_close;
+        let behind = closes || self.agent.ask.is_some() || self.before.is_some();
+        !behind && self.offer.as_ref().is_some_and(|j| j.ready().is_some())
     }
 
     pub(super) fn offer_question(&mut self, ctx: &egui::Context) {
@@ -74,13 +77,13 @@ impl App {
                 {
                     chosen = Some(one.path.clone());
                 }
-                cancel = ui.button("Cancel").clicked();
+                cancel = ui.button("Cancel").on_hover_text("Esc").clicked();
             });
         });
         if let Some(path) = chosen {
             self.offer = None;
             self.open_project(&path, ctx);
-        } else if cancel || modal.should_close() {
+        } else if cancel || modal.backdrop_response.clicked() {
             self.offer = None;
         }
     }
