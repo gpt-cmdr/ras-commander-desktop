@@ -1,0 +1,116 @@
+{
+  "schema": 1,
+  "pull_request": 64,
+  "reviewed_commit": "a92e7f92caa24275fc0fecade8a6fdb91198ce5a",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra, repairs of the second round by claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "program",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the tests of core in every round, 133 at the end; format and clippy for core",
+        "a check of its own with h5py on 12 real files of HEC-RAS 5.0.7 to 7.0.2 and two made-up ones: 2,012 places, 510,796 curve values, 6,202 single values and 16,119 headings, all the same bit for bit",
+        "the sample script against the Rust example on five real files, 870 lines, all the same",
+        "twelve repairs taken back one at a time in the second round and eight in the third; all but one made a test fail, and that one was repaired",
+        "a file with a million cells: opened in 3 ms, a place read in 4 to 5 ms, below 8 MB of memory"
+      ],
+      "tried_to_break": [
+        "contradicting, unknown, empty and numeric units",
+        "the same section tables under both spellings, linked and different, also with only the last of 50,000 rows different",
+        "names with trailing blanks, two areas of one name, groups without tables",
+        "whole numbers and 64-bit numbers that a 32-bit number cannot hold"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Units that contradict each other in one file were shown and compared.",
+      "at": "crates/core/src/tables.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "The area and lowest level of a simple storage area were cut to 32 bits.",
+      "at": "crates/core/src/tables.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Section tables of HEC-RAS 6.1 and 6.2, which have another group name, were not found.",
+      "at": "crates/core/src/tables.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Settings were shown with digits that are not in the file, and switches as 0 and 1.",
+      "at": "crates/core/src/tables.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Seven smaller ones: units of renamed columns, names with trailing blanks, an empty group of storage areas, layers that are not shown, changes that are switched off, headings of the sample script, and safeguards without a test.",
+      "at": "crates/core/src/tables.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "A file marked SI Metric, or with an unknown unit system, could be read as feet.",
+      "at": "crates/core/src/tables.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Infiltration and percent impervious inside a 2D area were not named, because HEC-RAS keeps them as groups.",
+      "at": "crates/core/src/tables.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Numbers of different kinds could be put in order, units that are no text were passed over, and trailing blanks counted for sections and storage areas.",
+      "at": "crates/core/src/tables.rs",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/64.md",
+    "crates/core/examples/table_sample.rs",
+    "crates/core/src/lib.rs",
+    "crates/core/src/tables.rs",
+    "crates/core/tests/data/collision.hdf",
+    "crates/core/tests/data/conflict.hdf",
+    "crates/core/tests/data/extra.hdf",
+    "crates/core/tests/data/guards.hdf",
+    "crates/core/tests/data/legacy.hdf",
+    "crates/core/tests/data/metric.hdf",
+    "crates/core/tests/data/no-geometry.hdf",
+    "crates/core/tests/data/no-units.hdf",
+    "crates/core/tests/data/no-values.hdf",
+    "crates/core/tests/data/precision.hdf",
+    "crates/core/tests/data/short.hdf",
+    "crates/core/tests/data/si-metric-conflict.hdf",
+    "crates/core/tests/data/si-metric.hdf",
+    "crates/core/tests/data/tables.hdf",
+    "crates/core/tests/data/tables.py",
+    "crates/core/tests/data/unknown-units.hdf",
+    "crates/core/tests/tables.rs",
+    "scripts/table_sample.py",
+    "scripts/test_table_sample.py"
+  ],
+  "not_checked": "A metric model computed by HEC-RAS, models with roughness that depends on flow or season, and a network drive that goes away while a table is read."
+}
