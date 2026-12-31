@@ -6,7 +6,17 @@ use crate::{
 };
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct Area {
+    pub name: String,
+    pub count: usize,
+    pub gaps: usize,
+    pub peak: Option<(f64, i64)>,
+    pub top: [f64; 2],
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct MapFacts {
+    pub areas: Vec<Area>,
     pub quantity: String,
     pub unit: String,
     pub place: String,
@@ -40,6 +50,15 @@ impl MapFacts {
             "{} values shown. {} dry or without a value (grey).",
             self.count, self.gaps
         ));
+        for a in &self.areas {
+            let peak = a.peak.map_or_else(String::new, |(v, id)| {
+                format!(" Peak {v:.3} {} at cell {id}.", self.unit)
+            });
+            lines.push(format!(
+                "“{}” · {} values, {} dry or missing.{peak}",
+                a.name, a.count, a.gaps
+            ));
+        }
         lines
     }
 }
@@ -258,14 +277,43 @@ impl Map {
         }
         let (mut low, mut peak, mut at, mut count, mut gaps) =
             (f64::INFINITY, f64::NEG_INFINITY, 0, 0, 0);
+        let mut by_area = BTreeMap::new();
         for (i, parts) in layer.shapes.iter().enumerate() {
-            if r.place.is_some() {
+            let label_areas = !section && areas.len() > 1;
+            if r.place.is_some() || label_areas {
                 let b = Bounds::of(parts.flatten());
                 if (0..2).any(|k| {
                     b.max[k] < centre[k] - [360., 300.][k] / scale
                         || b.min[k] > centre[k] + [360., 300.][k] / scale
                 }) {
                     continue;
+                }
+                if label_areas {
+                    let name = area(i);
+                    let (extent, a) = by_area.entry(name).or_insert_with(|| {
+                        (
+                            b,
+                            Area {
+                                name: visible(name),
+                                count: 0,
+                                gaps: 0,
+                                peak: None,
+                                top: [0.; 2],
+                            },
+                        )
+                    });
+                    extent.min[0] = extent.min[0].min(b.min[0]);
+                    extent.max[0] = extent.max[0].max(b.max[0]);
+                    extent.max[1] = extent.max[1].max(b.max[1]);
+                    a.top = [extent.mid()[0], extent.max[1]];
+                    if let Some(v) = values[i] {
+                        a.count += 1;
+                        if a.peak.is_none_or(|(peak, _)| v > peak) {
+                            a.peak = Some((v, id(i)));
+                        }
+                    } else {
+                        a.gaps += 1;
+                    }
                 }
             }
             if let Some(v) = values[i] {
@@ -289,6 +337,7 @@ impl Map {
             unit.to_owned()
         };
         let facts = MapFacts {
+            areas: by_area.into_values().map(|(_, a)| a).collect(),
             quantity,
             unit,
             place,

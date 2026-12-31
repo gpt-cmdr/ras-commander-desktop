@@ -164,7 +164,9 @@ pub(crate) fn beside(results: &Path) -> Vec<PathBuf> {
         let extension = p.extension().unwrap_or_default().to_string_lossy();
         let numbered = matches!(extension.as_bytes(), [b'b' | b'B' | b'x' | b'X', n @ ..]
             if n.len() == 2 && n.iter().all(u8::is_ascii_digit));
-        numbered || p == results || [NOT_KEPT, MESSAGES, RUN].contains(&name(p).as_str())
+        numbered
+            || p == results
+            || [NOT_KEPT, MESSAGES, RUN, crate::snapshots::ERROR_FILE].contains(&name(p).as_str())
     };
     let mut files: Vec<_> = files.filter(|p| !ours(p)).collect();
     files.sort();

@@ -1444,6 +1444,7 @@ fn read_record(folder: &Path) -> Option<Record> {
         .and_then(|p| Some(folder.join(p.file_name()?)))
         .filter(|p| p.is_file());
     record.folder = folder.to_owned();
+    record.unsaved = crate::snapshots::Store::problem_in(folder);
     if record.status == Status::Unknown {
         record.wall_seconds = None;
         record.output = None;

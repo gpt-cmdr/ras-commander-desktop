@@ -13,6 +13,7 @@ use std::{
 
 mod files;
 pub use files::Store;
+pub(crate) const ERROR_FILE: &str = "snapshot-error.txt";
 mod map;
 pub use map::{Map, MapFacts};
 
@@ -295,6 +296,8 @@ struct Group {
     list: bool,
     totals: List,
     started: u64,
+    #[serde(default)]
+    episode: u64,
 }
 impl Jobs {
     pub fn begin(&mut self, keys: BTreeSet<String>, list: bool) {
@@ -307,6 +310,7 @@ impl Jobs {
                 list: list || keys.len() > 1,
                 left: keys,
                 totals: List::default(),
+                episode: 0,
                 started: now(),
             });
         }
@@ -317,12 +321,18 @@ impl Jobs {
             .flat_map(|g| g.left.iter().map(|k| (k.clone(), g.started)))
             .collect()
     }
+    /// HEC-RAS started moving again. A later box with the same words is a new one.
+    pub fn moving(&mut self, key: &str) {
+        if let Some(g) = self.groups.iter_mut().find(|g| g.left.contains(key)) {
+            g.episode += 1;
+        }
+    }
     pub fn waiting(&mut self, key: &str, id: &str) -> bool {
         let Some(g) = self.groups.iter_mut().find(|g| g.left.contains(key)) else {
             return false;
         };
         let before = g.totals.boxes;
-        let first = g.totals.waiting(&format!("{key}/{id}"));
+        let first = g.totals.waiting(&format!("{key}/{}/{id}", g.episode));
         first || (!g.list && before != g.totals.boxes)
     }
     pub fn finish(&mut self, key: &str, status: Status, reason: &str) -> (bool, Option<List>) {

@@ -178,6 +178,7 @@ fn hec_ras_json(r: &NativeRun) -> Value {
         "results": r.output,
         "message": r.why(),
         "hec_ras_messages": r.messages,
+        "snapshot_error": r.snapshot_error,
         "hec_ras_wrote_but_not_kept": r.not_kept,
         "wall_seconds": r.seconds,
         "folder": r.folder,
@@ -209,6 +210,7 @@ impl App {
 
     /// Lets go of the calls that still wait for an answer.
     pub(super) fn forget_calls(&mut self) {
+        self.agent.snapshots.disconnect();
         self.agent.ask = None;
         self.agent.map = None;
         self.agent.loaded = None;

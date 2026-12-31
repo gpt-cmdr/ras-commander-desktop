@@ -417,6 +417,9 @@ pub struct Order {
     pub precompute: Option<PathBuf>,
 }
 
+/// Only an actual message box, not a period with no progress, needs an answer.
+pub const ANSWER_BOX: &str = "Answer it in its window, or stop it. Your project stays as it is.";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Said {
     /// What is being done now.
@@ -681,7 +684,7 @@ fn follow(
         if let Some(what) = said["asks"].as_str() {
             say(Said::Stuck(
                 format!("{now}, but it shows a message that this program can't answer: {what}"),
-                "Answer it in its window, or stop it. Your project stays as it is.",
+                ANSWER_BOX,
             ));
         }
         if said["moving"] == true {

@@ -329,6 +329,9 @@ impl App {
             if let Some(messages) = &r.messages {
                 ui.colored_label(warn(ui), format!("HEC-RAS showed this:\n{messages}"));
             }
+            if let Some(why) = &r.snapshot_error {
+                ui.colored_label(warn(ui), why);
+            }
             if let Some(files) = &r.not_kept {
                 ui.colored_label(warn(ui), format!("Could not be kept:\n{files}"));
             }

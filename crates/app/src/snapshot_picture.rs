@@ -207,6 +207,25 @@ impl Page {
             Transform::identity(),
             None,
         );
+        // Label only clear space, without hiding a cell or another name.
+        for area in &f.areas {
+            let (x, y) = xy(area.top);
+            let w = self.width(&area.name, 34.).ceil() as i32;
+            let x = 40 + x as i32 - w / 2;
+            let y = 320 + y as i32 - 14;
+            if x >= 45
+                && x + w <= 755
+                && (354..915).contains(&y)
+                && (y - 32..y + 9).all(|row| {
+                    (x - 5..x + w + 5).all(|col| {
+                        let at = ((row * 800 + col) * 4) as usize;
+                        self.pic.data()[at..at + 4] == PAPER
+                    })
+                })
+            {
+                self.line(x, y, &area.name, 34., NAVY);
+            }
+        }
         let length = 10f64.powf((165. / f.scale).log10().floor());
         let length = [5., 2., 1.]
             .into_iter()

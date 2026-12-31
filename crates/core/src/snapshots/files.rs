@@ -1,5 +1,5 @@
 use super::*;
-use crate::engine::recovery::{inside, replace};
+use crate::engine::recovery::{inside, replace, replace_bytes};
 const LIMIT: u64 = 200_000_000;
 const GONE: &str = "\nThe picture is no longer kept.";
 const MANIFEST: &str = "snapshot.json";
@@ -227,7 +227,16 @@ impl Store {
             inside(dir.parent().unwrap())?;
             inside(dir)?;
         }
-        write(&dir.join("snapshot-error.txt"), why.as_bytes())
+        write(&dir.join(ERROR_FILE), format!("Snapshot: {why}").as_bytes())
+    }
+    pub(crate) fn problem_in(folder: &Path) -> Option<String> {
+        let path = folder.join(ERROR_FILE);
+        if path.metadata().ok()?.len() > 4096 {
+            return None;
+        }
+        String::from_utf8(read(&path).ok()?)
+            .ok()
+            .filter(|s| s.starts_with("Snapshot: "))
     }
     pub fn number(&mut self) -> u64 {
         let n = self.next;
@@ -264,7 +273,7 @@ impl Store {
         };
         let mut text = String::from_utf8(checked(&txt, e.text)?).map_err(|_| missing)?;
         let bytes = e.picture.map(|hash| checked(&png, hash)).transpose()?;
-        if bytes.is_none() {
+        if bytes.is_none() && !text.ends_with(GONE) {
             text.push_str(GONE);
         }
         Ok(Reply {
@@ -294,7 +303,14 @@ impl Store {
                     if Some(digest(&read(&png)?)) != e.picture {
                         continue;
                     }
+                    let mut text = read(&txt)?;
+                    if digest(&text) != e.text {
+                        continue;
+                    }
+                    text.extend_from_slice(GONE.as_bytes());
                     e.picture = None;
+                    e.text = digest(&text);
+                    replace_bytes(&txt, &text)?;
                     replace(&dir.join(MANIFEST), &e)?;
                     fs::remove_file(png)?;
                     used -= size.picture;
@@ -370,6 +386,7 @@ impl Store {
         let file = self.dir.join("jobs.json");
         if file.symlink_metadata().is_ok() {
             inside(&file)?;
+            serde_json::from_slice::<Jobs>(&read(&file)?)?;
         }
         replace(&file, lists)
     }

@@ -145,6 +145,7 @@ fn oldest_pictures_then_texts_and_never_an_unlisted_file() {
     let old = store.get(1).unwrap();
     assert!(old.png.is_none() && old.value["picture_file"].is_null());
     assert!(old.value["text"].as_str().unwrap().contains("picture"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), old.value["text"]);
     assert_eq!(store.get(2).unwrap().png.unwrap(), png);
     for n in 3..20 {
         store.save(n, &"x".repeat(1500), &json!({}), b"x").unwrap();
@@ -231,6 +232,9 @@ fn exactly_one_end_and_a_first_failure_for_each_list() {
     ] {
         jobs.begin(["single".into()].into(), false);
         assert!(jobs.waiting("single", "first"));
+        assert!(!jobs.waiting("single", "first"));
+        jobs.moving("single");
+        assert!(jobs.waiting("single", "first"));
         assert!(jobs.waiting("single", "second"));
         let (one, end) = jobs.finish("single", state, "why");
         assert!(one && end.is_none());
@@ -307,5 +311,35 @@ fn looking_and_listing_do_not_create_a_folder() {
     let s = Store::open(&project);
     assert_eq!(s.list(None).unwrap().value["left"], 0);
     assert!(!dir.join("fast-unsteady-runs").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn no_room_for_a_picture_leaves_the_run_and_its_record_alone() {
+    let dir = folder();
+    let project = dir.join("a.prj");
+    fs::write(&project, "").unwrap();
+    let mut store = Store::open(&project);
+    let mut jobs = Jobs::default();
+    jobs.begin(["p01".into(), "p02".into()].into(), true);
+    assert!(jobs.waiting("p01", "question"));
+    store.keep_jobs(&jobs).unwrap();
+    drop(store);
+    let mut store = Store::open(&project);
+    let mut jobs: Jobs = store.load_jobs().unwrap();
+    assert!(!jobs.waiting("p01", "question"));
+    let run = dir.join("fast-unsteady-runs/run");
+    fs::create_dir(&run).unwrap();
+    fs::write(run.join("run.json"), "completed").unwrap();
+    store.limit = 1;
+    let why = store.save(1, "details", &json!({}), b"image").unwrap_err();
+    store.problem(Some(&run), &why).unwrap();
+    assert!(Store::problem_in(&run).unwrap().contains("full"));
+    assert_eq!(
+        fs::read_to_string(run.join("run.json")).unwrap(),
+        "completed"
+    );
+    assert_eq!(store.state(), (None, 0));
+    drop(store);
     fs::remove_dir_all(dir).unwrap();
 }

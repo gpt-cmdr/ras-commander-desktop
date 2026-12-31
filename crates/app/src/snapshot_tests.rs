@@ -105,6 +105,11 @@ fn depth_colour_place_and_value_agree_with_the_independent_grid() {
             continue;
         }
         assert!(text.contains("Not checked against HEC-RAS on this model"));
+        if name == "two-areas" {
+            assert_eq!(data["facts"]["map"]["areas"][0]["peak"][1], 0);
+            assert_eq!(data["facts"]["map"]["areas"][1]["peak"][1], 19);
+            assert!(text.contains("East") && text.contains("West"));
+        }
         let pic = tiny_skia::Pixmap::decode_png(&bytes).unwrap();
         let expected = fs::read_to_string(format!("../core/tests/data/{name}.csv")).unwrap();
         for (i, line) in expected.lines().enumerate() {
@@ -367,4 +372,51 @@ fn a_million_cells_after_the_results_are_read() {
         )
         .unwrap();
     }
+}
+
+#[test]
+fn hec_ras_keeps_the_question_and_the_failure_without_an_agent() {
+    let _window = one_window();
+    let (mut app, dir) = super::tests::with_hec_ras("snapshot-question");
+    let prj = dir.join("M.prj");
+    let plans = fs::read_to_string(&prj).unwrap();
+    fs::write(&prj, plans + "Plan File=p08\n").unwrap();
+    let plan = fs::read_to_string(dir.join("M.p04")).unwrap();
+    fs::write(dir.join("M.p08"), plan.replace("04", "08")).unwrap();
+    open(&mut app, &prj);
+    let ctx = egui::Context::default();
+    let index = app
+        .project
+        .as_ref()
+        .unwrap()
+        .plans
+        .iter()
+        .position(|p| p.number == "p08")
+        .unwrap();
+    app.run_in_hec_ras(&[index], &ctx);
+    let start = Instant::now();
+    while app.make.working() {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(20));
+        app.poll(&ctx);
+    }
+    assert!(app.agent.server.is_none());
+    app.set_agent_access(true, &ctx);
+    let list = success(request(&app, json!({"kind":"list"})).join().unwrap());
+    assert_eq!(list["items"].as_array().unwrap().len(), 2, "{list}");
+    let get = |n| {
+        success(
+            request(&app, json!({"kind":"get","number":n}))
+                .join()
+                .unwrap(),
+        )
+    };
+    let waiting = get(1);
+    assert_eq!(waiting["facts"]["solver"], "HEC-RAS");
+    assert!(waiting["text"].as_str().unwrap().contains("Which one?"));
+    let end = get(2);
+    assert_eq!(end["facts"]["outcome"], "The run failed.", "{end}");
+    assert_eq!(end["facts"]["plan"], "p08");
+    drop(app);
+    fs::remove_dir_all(dir).unwrap();
 }

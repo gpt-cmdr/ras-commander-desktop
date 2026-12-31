@@ -29,6 +29,7 @@ struct Shared {
     state: (Option<u64>, usize),
     reports: Vec<Report>,
     generation: u64,
+    connection: u64,
     project: Option<PathBuf>,
 }
 #[derive(Clone, Default)]
@@ -132,8 +133,12 @@ impl Service {
     pub fn reports(&self) -> Vec<Report> {
         std::mem::take(&mut self.0.lock().unwrap().reports)
     }
+    pub fn disconnect(&self) {
+        self.0.lock().unwrap().connection += 1;
+    }
     pub fn route(&self) -> impl Fn(&Message) -> bool + Send + Sync + 'static + use<> {
         let shared = self.0.clone();
+        let connection = shared.lock().unwrap().connection;
         move |message| {
             let Message::Call {
                 command: Command::Snapshot(r),
@@ -145,6 +150,10 @@ impl Service {
                 return false;
             };
             let s = shared.lock().unwrap();
+            if s.connection != connection {
+                let _ = reply.send(Err("Agent access was switched off.".into()));
+                return true;
+            }
             let Some(tx) = s.queue.as_ref().filter(|_| !s.opening) else {
                 let _ = reply.send(Err("No project is open in the window.".into()));
                 return true;
@@ -161,7 +170,9 @@ impl Service {
                 if let Some(shared) = shared.upgrade() {
                     let state = w.store.state();
                     let mut s = shared.lock().unwrap();
-                    if s.generation != generation || s.opening {
+                    if s.connection != connection {
+                        answer = Err("Agent access was switched off.".into());
+                    } else if s.generation != generation || s.opening {
                         answer = Err("The open project changed.".into());
                     } else {
                         s.state = state;
@@ -294,7 +305,7 @@ impl Service {
                         }
                         Said::Doing(s) => w.progress(&key, &s, false),
                         Said::Stuck(s, help) => {
-                            w.progress(&key, &format!("{s} {help}"), help.starts_with("Answer it"))
+                            w.progress(&key, &format!("{s} {help}"), help == native::ANSWER_BOX)
                         }
                     }
                 });
@@ -461,6 +472,7 @@ impl Worker {
         );
         let clean = |s: &str| clean(self.project.dir(), s);
         f.reason = r.why().map(clean).unwrap_or_default();
+        f.notes.extend(r.snapshot_error.iter().map(|s| clean(s)));
         f.lines = r
             .messages
             .iter()
@@ -593,6 +605,9 @@ impl Worker {
         let Some(f) = self.active.get_mut(key) else {
             return;
         };
+        if !waiting {
+            self.jobs.moving(key);
+        }
         f.reason = clean(self.project.dir(), text);
         f.outcome = if waiting {
             "HEC-RAS is waiting for an answer.".into()
