@@ -142,6 +142,10 @@ impl File {
         // counts those that it unpacks, and that shows which ones were never written.
         let s = ReadOnlyHdfSession::with_cache_options(path, 1, false, 1, 1);
         let s = s.map_err(|e| unread(e.to_string()))?;
+        // Some of a file that is cut off can be read, and a part would pass for the whole.
+        if crate::prepared::whole(path).is_err() {
+            return Err(refused("is cut off or still being written", None));
+        }
         s.set_decode_budget(budget);
         let has = |path: &str| there(s.group_members(path)).map_err(unread);
         if has(TIME)?.is_none() && has(HIGHEST)?.is_none() {

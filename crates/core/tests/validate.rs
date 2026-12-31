@@ -2998,6 +2998,22 @@ fn a_file_without_results_is_refused() {
 }
 
 #[test]
+fn a_file_that_is_cut_off_is_not_compared_in_part() {
+    let files = written(&mixed(), &mixed());
+    let go = AtomicBool::new(false);
+    let found = || compare(&files.0[0], &files.0[1], None, &go, &|_| {});
+    assert!(found().is_ok());
+    // It says at its beginning how long it is. That is a byte more than what is there.
+    let mut bytes = std::fs::read(&files.0[1]).unwrap();
+    let long = bytes.len() as u64 + 1;
+    bytes[40..48].copy_from_slice(&long.to_le_bytes());
+    std::fs::write(&files.0[1], bytes).unwrap();
+    let why = found().unwrap_err().reason;
+    assert!(why.ends_with("is cut off or still being written."), "{why}");
+    assert!(why.starts_with(&files.0[1].display().to_string()), "{why}");
+}
+
+#[test]
 fn a_file_that_does_not_say_its_times_keeps_its_rows() {
     let mut b = mixed();
     b.remove(&time(STAMPS));
