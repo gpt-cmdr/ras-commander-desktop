@@ -167,8 +167,10 @@ fn main() {
     let mode = input.lines().last().unwrap_or_default().trim();
     let solver = args.iter().position(|a| a == "--solver");
     let solver = solver.map_or("", |i| args[i + 1].as_str());
+    let on_gpu = solver.starts_with("gpu");
+    let off = if on_gpu { "0.89" } else { "0.10" };
     // What only some of the solvers run.
-    let mode = match (mode, solver.starts_with("gpu")) {
+    let mode = match (mode, on_gpu) {
         ("not on the gpu" | "not on the gpu, breach", true) => "refuse",
         ("breach on the gpu", true) | ("not on the gpu, breach", false) => "breach",
         ("not on the gpu" | "breach on the gpu", false) => "ok",
@@ -224,9 +226,12 @@ fn main() {
         }
         let support = if refused { "refused" } else { "supported" };
         let hint = if mode == "breach" && refused {
-            r#""opt_in":{"keys":["plan.breach"],"verdict_with_keys":"supported"},"#
+            format!(
+                r#""opt_in":{{"keys":["plan.breach"],"verdict_with_keys":"supported",
+"known_differences":{{"plan.breach":"a breach is up to {off} ft off"}}}},"#
+            )
         } else {
-            ""
+            String::new()
         };
         println!(
             r#"{{{hint}{omitted},"features":[{{"key":"plan.breach","detail":"breach","support":"{support}"}}]}}"#

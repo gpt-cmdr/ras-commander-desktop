@@ -49,7 +49,11 @@ impl Row {
     /// Whether another solver can run it.
     fn others(&self) -> bool {
         self.done()
-            .is_some_and(|a| a.others.iter().any(|(_, other)| helps(&a.run, other)))
+            .is_some_and(|a| a.others.iter().any(|(s, its)| self.helped(a, *s, its)))
+    }
+
+    fn helped(&self, a: &Answer, other: Solver, its: &Result<Assessment, String>) -> bool {
+        helps((self.solver, &a.run), (other, its))
     }
 
     /// What the engine says of it with a solver that can run it in place of the chosen one. That one is
@@ -60,8 +64,9 @@ impl Row {
             let run = answer.run.as_ref().ok();
             return run.filter(|a| needs(a).is_some());
         }
-        let (_, other) = answer.others.iter().find(|(s, _)| *s == solver)?;
-        other.as_ref().ok().filter(|_| helps(&answer.run, other))
+        let (_, its) = answer.others.iter().find(|(s, _)| *s == solver)?;
+        let help = self.helped(answer, solver, its);
+        its.as_ref().ok().filter(|_| help)
     }
 }
 

@@ -24,14 +24,20 @@ pub(super) fn needs(a: &Assessment) -> Option<&OptIn> {
     a.opt_in.as_ref().filter(|_| !a.supported)
 }
 
-/// Whether to offer a solver for a plan, by what the engine says of it and of the chosen one. Where a
-/// permission is all that the chosen one needs, another that needs one is no help.
+/// Whether to offer a solver for a plan that the chosen one does not simply run, by what the engine
+/// says of both. Where each needs a permission, one that comes before the chosen one is a help when
+/// its results were found to be otherwise off from those of HEC-RAS.
 pub(super) fn helps(
-    chosen: &Result<Assessment, String>,
-    other: &Result<Assessment, String>,
+    (chosen, said): (Solver, &Result<Assessment, String>),
+    (other, its): (Solver, &Result<Assessment, String>),
 ) -> bool {
-    let need = |a: &Result<Assessment, String>| a.as_ref().is_ok_and(|a| needs(a).is_some());
-    other.as_ref().is_ok_and(|a| a.supported) || need(other) && !need(chosen)
+    let Ok(its) = its else { return false };
+    let place = |solver| OFFERED.iter().position(|s| *s == solver);
+    its.supported
+        || needs(its).is_some()
+            && said.as_ref().ok().is_none_or(|a| {
+                needs(a).is_none() || place(other) < place(chosen) && a.differs != its.differs
+            })
 }
 
 /// The list to pick another solver from. What was picked before stays if it is `offered`.
@@ -175,7 +181,8 @@ impl App {
         let fit = self.fitting(&key).into_iter();
         fit.filter(|s| *s != self.solver)
             .filter_map(|s| {
-                let other = self.answer(&key, s).filter(|a| helps(chosen, a))?;
+                let other = self.answer(&key, s)?;
+                let other = Some(other).filter(|a| helps((self.solver, chosen), (s, a)))?;
                 Some((s, other.as_ref().ok()?))
             })
             .collect()

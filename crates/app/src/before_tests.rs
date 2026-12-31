@@ -170,6 +170,29 @@ fn no_permission_is_asked_for_where_another_solver_needs_none() {
     end(h, &dir);
 }
 
+/// The engine knows how far each solver is off with what the permission is for.
+#[test]
+fn where_each_solver_needs_a_permission_the_one_on_the_card_is_not_the_only_one() {
+    let _window = one_window();
+    let (mut h, dir) = window("each-permission", &[("01", "breach")]);
+    ask(&mut h, &["p01"]);
+    h.get_by_label("gpu-amg cannot run these, or only with your permission:");
+    h.get_by_label("Compared with HEC-RAS: a breach is up to 0.89 ft off");
+    h.get_by_label("Compared with HEC-RAS: a breach is up to 0.10 ft off");
+    picture(&mut h, "each solver with permission");
+    let one = [ran("p01", "faer", true)];
+    assert_eq!(run(&mut h, "Run 1 plan"), one);
+
+    // Nothing is gained by leaving faer for another solver that is as far off.
+    h.state_mut().allowed.clear();
+    h.state_mut().solver = Solver::Faer;
+    ask(&mut h, &["p01"]);
+    h.get_by_label("Run them anyway");
+    assert!(h.query_by_label(TICK).is_none());
+    press(&mut h, "Cancel");
+    end(h, &dir);
+}
+
 #[test]
 fn a_plans_page_offers_the_other_solvers_faer_first() {
     let _window = one_window();
