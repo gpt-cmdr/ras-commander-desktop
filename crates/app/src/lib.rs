@@ -480,7 +480,7 @@ impl App {
             .map(|s| (Notice::Settings, s.clone()))
             .collect();
         let mut map = Map::default();
-        map.streets = !settings.no_street_map;
+        map.streets = settings.street_map;
         let log = settings.file.as_ref();
         let agent = agent::Agent::new(log.map(|f| f.with_file_name("agent-log.jsonl")));
         Self {
