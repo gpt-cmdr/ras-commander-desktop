@@ -381,7 +381,7 @@ fn an_agent_is_told_why_it_gets_no_picture() {
     h.state_mut().map.see_through(i, 99);
     let (text, error) = ask(&mut h, &line);
     assert!(!error, "{text}");
-    // Cells that are too fine to be drawn with the whole model in view, and dry ones.
+    // Cells that are too fine to be drawn with the whole model in view.
     let cells = |side: f64, columns: Vec<(String, layers::Column)>| {
         let mut shapes = layers::Shapes::default();
         for i in 0..1000 {
@@ -405,13 +405,11 @@ fn an_agent_is_told_why_it_gets_no_picture() {
     let i = h.state().map.row("Cell Faces");
     assert!(h.state().map.too_small(i));
     h.state_mut().map.turn(i, false);
-    let depths = |depth: Option<f64>| {
-        let depths = layers::Column::Number(vec![depth; 1000]);
+    let depths = || {
+        let depths = layers::Column::Number(vec![Some(2.0); 1000]);
         cells(1.0, vec![("max_depth".into(), depths)])
     };
-    let (text, error) = ask(&mut h, &|| depths(None));
-    assert!(error && text.contains("switched off"), "{text}");
-    let (text, error) = ask(&mut h, &|| depths(Some(2.0)));
+    let (text, error) = ask(&mut h, &depths);
     assert!(!error, "{text}");
     let shown: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(shown["layers"], json!(["Depth (Max)"]));

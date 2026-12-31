@@ -259,7 +259,10 @@ fn a_box_turns_everything_below_it_off_and_everything_above_it_on() {
 
 /// Puts results from RAS Mapper's list on the map, as if they had been read from their file.
 fn add_results(map: &mut Map, name: &str, depths: [f64; 3]) {
-    let i = map.row(name);
+    add_results_at(map, map.row(name), depths);
+}
+
+fn add_results_at(map: &mut Map, i: usize, depths: [f64; 3]) {
     let place = map::Place {
         crs: "EPSG:2965".into(),
         unit: "ft".into(),
@@ -293,7 +296,8 @@ fn a_picture_holds_the_results_that_were_asked_for_and_no_others() {
     assert_eq!(shown.iter().filter(|n| *n == "Depth (Max)").count(), 2);
     let picture = map.picture().unwrap();
     assert_eq!(picture.layers, layers);
-    assert_eq!(picture.left_out, ["Results: Before"]);
+    let before = ("Results: Before".to_owned(), dir.join("a.p01.hdf"));
+    assert_eq!(picture.left_out, [before]);
     assert!(picture.draw().unwrap() == alone, "the other results show");
     assert_eq!(showing(&map), shown, "the window changed");
 
@@ -323,26 +327,134 @@ fn a_picture_holds_the_results_that_were_asked_for_and_no_others() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Changes RAS Mapper's list.
+fn relist(dir: &Path, from: &str, to: &str) {
+    let list = dir.join("a.rasmap");
+    let text = std::fs::read_to_string(&list).unwrap();
+    assert!(text.contains(from));
+    std::fs::write(list, text.replacen(from, to, 1)).unwrap();
+}
+
 #[test]
-fn a_mesh_that_stayed_dry_has_no_depths_to_show() {
-    let mut dry = results([0.0; 3]);
-    for (_, column) in &mut dry.layers[1].columns {
-        *column = layers::Column::Number(vec![None; 3]);
-    }
-    let made = map::make(
-        Path::new("a.p01.hdf"),
-        Some(dry),
-        Mapper::default(),
-        wish("", "ft"),
+fn other_results_stay_out_of_a_picture_wherever_they_are_listed() {
+    let dir = mapped("anywhere");
+    relist(
+        &dir,
+        "<Features />",
+        r#"<Features Checked="True"><Layer Name="Before" Type="RASResults" Filename=".\b.p01.hdf" />
+           </Features>"#,
     );
     let mut map = Map::default();
     map.streets = false;
-    map.show("a.p01.hdf".into(), made.unwrap()).unwrap();
-    map.land();
-    assert!(map.rows.iter().all(|r| r.map.is_none()));
+    show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
+    read_all(&mut map);
+    let alone = map.picture().unwrap().draw().unwrap();
+    // Two that have the same name.
+    let both = map
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.name == "Before");
+    let both: Vec<usize> = both.map(|(i, _)| i).collect();
+    assert_eq!(both.len(), 2);
+    for i in both.into_iter().rev() {
+        add_results_at(&mut map, i, [8.0; 3]);
+    }
+    let left_out = [
+        ("Features: Before", "b.p01.hdf"),
+        ("Results: Before", "a.p01.hdf"),
+    ];
+    let left_out = left_out.map(|(name, file)| (name.to_owned(), dir.join(file)));
     let picture = map.picture().unwrap();
-    assert!(picture.depths.is_none() && !picture.layers.contains(&"Depth (Max)".into()));
-    assert!(picture.draw().is_ok());
+    assert_eq!(picture.left_out, left_out);
+    assert_eq!(picture.around, ["Terrains: Ground"]);
+    assert!(picture.draw().unwrap() == alone, "the other results show");
+    // The window's boxes count, not whether anything can be seen of them there.
+    for i in 0..map.rows.len() {
+        if map.rows[i].draws() && map.rows[i].key.contains("p01") {
+            map.see_through(i, 100);
+        }
+    }
+    assert_eq!(map.picture().unwrap().left_out, left_out);
+    turn(&mut map, "Results", false);
+    turn(&mut map, "Results", true);
+    let i = map
+        .rows
+        .iter()
+        .position(|r| r.key.contains("a.p01"))
+        .unwrap();
+    map.turn(i, false);
+    assert_eq!(map.picture().unwrap().left_out, left_out[..1]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn what_shows_stays_when_the_same_file_is_read_again() {
+    let dir = mapped("again");
+    let mut map = Map::default();
+    map.streets = false;
+    show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
+    add_results(&mut map, "Before", [8.0; 3]);
+    let own = map.row("a.p02.hdf");
+    let of = |map: &Map, i: usize| {
+        let below = i + 1..tree::end(&map.rows, i);
+        let rows = map.rows[below].iter();
+        let rows = rows.map(|r| (r.name.clone(), r.on, r.transparency));
+        rows.collect::<Vec<_>>()
+    };
+    let before = of(&map, own);
+    // The other results' depths are switched off, and their cells made see-through.
+    let other = map.row("Before");
+    for i in other + 1..tree::end(&map.rows, other) {
+        match map.rows[i].map {
+            Some(_) => map.turn(i, false),
+            None => map.see_through(i, 70),
+        }
+    }
+    assert_eq!(of(&map, own), before);
+    let there = map.picture().unwrap().layers;
+    show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
+    assert_eq!(of(&map, map.row("a.p02.hdf")), before);
+    assert_eq!(map.picture().unwrap().layers, there);
+    // A plan that was not looked at yet gets the choice.
+    show_now(&mut map, &dir, "a.p03.hdf", [1.0, 2.0, 3.0]);
+    let new = of(&map, map.row("a.p03.hdf"));
+    assert!(new.iter().all(|(n, on, _)| *n != "Depth (Max)" || !on));
+    assert!(new.iter().any(|(_, _, through)| *through == 70));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_file_that_is_listed_twice_is_read_for_both() {
+    let dir = mapped("twice");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/data");
+    std::fs::copy(data.join("mesh-2d-no-xs.hdf"), dir.join("a.g01.hdf")).unwrap();
+    relist(
+        &dir,
+        r#"<Layer Name="Gone" Type="RASGeometry" Filename=".\a.g09.hdf" />"#,
+        r#"<Layer Name="First" Type="RASGeometry" Filename=".\a.g01.hdf" />
+           <Layer Name="Second" Type="RASGeometry" Filename=".\A.g01.hdf" />"#,
+    );
+    let mut map = Map::default();
+    map.streets = false;
+    show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
+    for name in ["Second", "First"] {
+        turn(&mut map, name, true);
+        read_all(&mut map);
+        assert!(
+            map.rows[map.row(name)].what.is_none(),
+            "{name} was not read"
+        );
+    }
+    let first = map.row("First");
+    map.turn(first, false);
+    assert!(map.rows[map.row("Second")].on);
+    let mut keys: Vec<&str> = map.rows.iter().map(|r| r.key.as_str()).collect();
+    keys.sort_unstable();
+    let all = keys.len();
+    keys.dedup();
+    assert_eq!(keys.len(), all);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

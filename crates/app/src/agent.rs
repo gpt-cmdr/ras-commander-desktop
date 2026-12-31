@@ -595,7 +595,9 @@ impl App {
             "notes": self.map.notes,
             "layers": picture.layers,
             "drawn_around_it": picture.around,
-            "left_out": picture.left_out,
+            "left_out": picture.left_out.iter().map(|(name, file)| {
+                json!({"name": name, "file": file})
+            }).collect::<Vec<_>>(),
             "has_real_position": self.map.placed,
             "max_depth_classes": picture.depths.iter().map(|(name, classes)| {
                 let ranges: Vec<_> = classes.iter().map(|(_, a, b)| [a, b]).collect();

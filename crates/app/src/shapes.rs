@@ -188,9 +188,7 @@ pub fn rows(mut read: Layers, parts: &[Part], file: &Row, place: &Place) -> Resu
         let all = layers::MAPS.iter().enumerate();
         let found = all.filter_map(|(map, (_, field))| {
             let values = &layer.columns.iter().find(|(name, _)| name == field)?.1;
-            // Without a value there is nothing to draw, and no colours to explain.
-            let range = range(values).filter(|_| layer.kind == LayerKind::Cells)?;
-            Some((map, range))
+            (layer.kind == LayerKind::Cells).then(|| (map, range(values)))
         });
         let found: Vec<_> = found.collect();
         let pixels = match name.as_str() {
@@ -221,7 +219,7 @@ pub fn rows(mut read: Layers, parts: &[Part], file: &Row, place: &Place) -> Resu
                 ..row(file.level + 1, title)
             });
             if title == "WSE" {
-                out.wse = Some(range);
+                out.wse = range;
             }
         }
         let color = paint(&mut drawn, &name, part(&name).and_then(|p| p.pen));

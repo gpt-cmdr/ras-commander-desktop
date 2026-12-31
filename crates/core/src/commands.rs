@@ -76,7 +76,7 @@ pub const COMMANDS: [Spec; 5] = [
                   return a picture of the whole model with it. `layers` are its layers in the \
                   picture, `drawn_around_it` the others, such as a terrain. A layer can lie under \
                   another one. Other runs and geometries are not in the picture; `left_out` names \
-                  those that are switched on in the window.",
+                  those that are switched on in the window, with their files.",
         read_only: false,
         properties: || {
             json!({"run": {"type": "string",

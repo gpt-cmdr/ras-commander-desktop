@@ -71,8 +71,9 @@ pub struct Picture {
     pub layers: Vec<String>,
     /// The other layers, such as a terrain, with their group.
     pub around: Vec<String>,
-    /// Other geometries and results that are switched on in the window and not in the picture.
-    pub left_out: Vec<String>,
+    /// Other geometries and results that are switched on in the window and not in the picture,
+    /// each with its file. Two can have the same name.
+    pub left_out: Vec<(String, PathBuf)>,
     /// The name of the file's depths and their colours, if they are among its layers.
     pub depths: Option<(String, Vec<DepthClass>)>,
     own: Vec<u32>,
@@ -575,6 +576,16 @@ impl Map {
 
     fn choose(&mut self, i: usize, set: impl Fn(&mut Choice)) {
         let key = self.rows[i].key.clone();
+        // It is also for its like in files not looked at yet. Those in the list stay as they are,
+        // also when they are read again.
+        for row in &self.rows {
+            if row.key != key && like(&row.key) == like(&key) && row.problem.is_none() {
+                let choice = self.kept.entry(row.key.clone()).or_default();
+                choice.on.get_or_insert(row.on);
+                choice.open.get_or_insert(row.open);
+                choice.transparency.get_or_insert(row.transparency);
+            }
+        }
         for key in [like(&key).to_owned(), key] {
             set(self.kept.entry(key).or_default());
         }
@@ -848,12 +859,19 @@ impl Map {
         };
         let (mut layers, mut around, mut left_out) = (Vec::new(), Vec::new(), Vec::new());
         let (mut depths, mut ids, mut hidden) = (None, Vec::new(), Vec::new());
-        let (mut group, mut item) = ("", "");
+        let mut group = "";
+        // Where the rows of another geometry or result end.
+        let mut others = 0;
         for (i, row) in self.rows.iter().enumerate() {
-            match row.level {
-                0 => group = &row.name,
-                1 => item = &row.name,
-                _ => {}
+            if row.level == 0 {
+                group = &row.name;
+            }
+            if row.model && !own.contains(&i) {
+                others = tree::end(&self.rows, i);
+                if (i..others).any(|k| on[k] && self.rows[k].draws()) {
+                    let file = row.path.clone().unwrap_or_default();
+                    left_out.push((format!("{group}: {}", row.name), file));
+                }
             }
             let shows = row.ids.iter().any(drawn);
             if own.contains(&i) {
@@ -864,12 +882,8 @@ impl Map {
                         depths = Some((row.name.clone(), self.depth_classes()));
                     }
                 }
-            } else if group == "Geometries" || group == "Results" {
+            } else if i < others {
                 hidden.extend(&row.ids);
-                let name = format!("{group}: {item}");
-                if shows && left_out.last() != Some(&name) {
-                    left_out.push(name);
-                }
             } else if shows {
                 around.push(format!("{group}: {}", row.name));
             }
