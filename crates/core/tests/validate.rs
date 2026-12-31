@@ -4059,3 +4059,6 @@ fn the_quick_comparison_agrees() {
     let d = differences(row);
     assert_eq!((quick.elements, quick.identical), (2, d.equal as usize));
 }
+
+#[path = "validate/solvers.rs"]
+mod solvers;
