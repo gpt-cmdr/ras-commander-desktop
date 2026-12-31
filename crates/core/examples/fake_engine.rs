@@ -140,6 +140,9 @@ fn main() {
         return;
     }
     let has = |a: &str| args.iter().any(|x| x == a);
+    if args[0] == "bridge.py" {
+        return project_copy();
+    }
     if args[0].ends_with("run.py") {
         return hec_ras(&args[1..]);
     }
@@ -284,5 +287,80 @@ fn main() {
             std::io::stderr().flush().unwrap();
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
+    }
+}
+
+fn project_copy() {
+    use serde_json::{Value, json};
+    let request: Value = serde_json::from_slice(&std::fs::read("request.json").unwrap()).unwrap();
+    let project = std::path::Path::new(request["project"].as_str().unwrap());
+    let mode = std::fs::read_to_string(project.with_extension("case")).unwrap_or_default();
+    let send = |v: Value| {
+        println!("{v}");
+        std::io::stdout().flush().unwrap();
+    };
+    if mode == "old" {
+        send(
+            json!({"error":"Making a copy needs a newer RAS Commander than the one found (1.2.3)."}),
+        );
+        return;
+    }
+    let all = request["plans"].is_null();
+    if !all {
+        assert_eq!(request["plans"], json!(["p02"]));
+    }
+    let full = request["full"] == true;
+    let mut blocked = serde_json::Map::new();
+    if mode == "blocked" {
+        for n in 1..=40 {
+            blocked.insert(
+                format!("{n:02}"),
+                json!([format!(
+                    "Plan {n:02} — Flow file u{n:02}, line 17 reads Rain.dss, which isn't there."
+                )]),
+            );
+        }
+    }
+    let answer = if blocked.is_empty() {
+        "Every plan can be run"
+    } else {
+        "Can't be run as it is"
+    };
+    let mut info = json!({"fingerprint":"seen","answer":answer,"blocked":blocked,"files":if mode == "blocked" {92} else if all {if full {27} else {21}} else {8},
+        "outside":2,"sizes":{"none":12000000,"full":34000000},"missing":["Rain.dss"],"warnings":["Prepare all plans again."]});
+    let Some(folder) = request["destination"].as_str() else {
+        if mode == "late" && all && !full {
+            std::thread::sleep(std::time::Duration::from_millis(650));
+        }
+        send(json!({"inventory":info}));
+        return;
+    };
+    assert_eq!(request["reviewed"], "seen");
+    assert_eq!(request["make_anyway"], !blocked.is_empty());
+    if mode == "changed" {
+        info["fingerprint"] = json!("new");
+        info["answer"] = json!("Can't be run as it is");
+        info["blocked"] = json!({"02":["Plan 02 — Rain.dss is missing."]});
+        send(json!({"changed":info}));
+        return;
+    }
+    if mode == "stop" || mode == "left" {
+        if mode == "left" {
+            send(json!({"staging":project.parent().unwrap()}));
+        }
+        send(json!({"doing":"Copying terrain…"}));
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "stop");
+        if mode == "stop" {
+            std::fs::write(folder, "yes").unwrap();
+        }
+        send(json!({"error":"Copy stopped. You can start again."}));
+    } else if std::path::Path::new(folder).exists() {
+        send(json!({"error":"That folder already exists. Choose a new name."}));
+    } else {
+        send(
+            json!({"done":{"project":std::path::Path::new(folder).join("M.prj"),"inventory":info,"changed":["M.prj"]}}),
+        );
     }
 }

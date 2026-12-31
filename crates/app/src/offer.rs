@@ -20,7 +20,11 @@ impl App {
         let files = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
         if !files.is_empty() {
             let paths = files.iter().map(|f| f.path().to_path_buf()).collect();
-            self.offer(paths, ctx);
+            if self.copying() {
+                self.report(super::Notice::General, super::COPYING.into());
+            } else {
+                self.offer(paths, ctx);
+            }
             // The program the files came from is still in front.
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
@@ -36,11 +40,15 @@ impl App {
     /// questions about the open project come first.
     pub(super) fn offer_is_shown(&self) -> bool {
         let closes = self.closing || self.confirm_close;
-        let behind = closes || self.agent.ask.is_some() || self.before.is_some();
+        let behind =
+            self.copy.is_some() || closes || self.agent.ask.is_some() || self.before.is_some();
         !behind && self.offer.as_ref().is_some_and(|j| j.ready().is_some())
     }
 
     pub(super) fn offer_question(&mut self, ctx: &egui::Context) {
+        if self.copy.is_some() {
+            return;
+        }
         let Some(Ok(found)) = self.offer.as_ref().and_then(Job::ready) else {
             return;
         };
