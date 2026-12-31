@@ -161,3 +161,63 @@ Not in the first version: flow over lateral structures and through connections o
 | C. Report and agents | 2.11, 2.12 | The same numbers four times |
 
 Records of today hold no hashes of the inputs; rules 1.3 to 1.6 bring them. Until then *Out of date* goes by the hashes of the two results and, for the inputs, by their dates, and it says "The inputs are compared by date only". No run is taken again by itself (2.9) before the records can prove it: until then the person picks it.
+
+## Step 3: geometry tables, and preparing without HEC-RAS
+
+HEC-RAS doesn't calculate with the terrain itself. It prepares **tables** from terrain and roughness: how much water a cell holds at each water surface, and the area, wetted perimeter and roughness of each face and cross section. A person can click a place on the map and see its tables, and put those of HEC-RAS and those of the Rust programs side by side. Like Validate, this shows numbers, places and tolerances. It doesn't say which program is right.
+
+Two Rust programs make files that HEC-RAS makes otherwise. **fast-preprocess** makes the geometry tables. **fast-precompute** makes the files of a plan (`.p##.tmp.hdf`, `.b##`, `.x##`) from a geometry that has its tables.
+
+Not in the first version: rating curves of structures, tables of pipes, tables of infiltration, and changing a table by hand. If a model has one of them, the drawer lists it under "Not shown: not built yet".
+
+### What is shown
+
+| No. | Rule | Test |
+|---|---|---|
+| 3.1 | **The tables are those of a named file.** A model can have several: in the geometry file, in the plan's prepared file, in results, and those a Rust program made. The first choice is the file that the selected plan would run from; the person can take another. Beside the tables stand the file, which program and version made them and when, and whether the geometry, terrain or land cover is newer, as far as the file names them. What isn't recorded is called "not recorded". The kind of file is told by what is in it: HEC-RAS marks some geometry files as results | A project whose geometry was edited after it was prepared: the plan's file and the geometry file show different tables, each with its own origin. A geometry file marked `HEC-RAS Results`, and one without tables: the first shows them, the second says that HEC-RAS or fast-preprocess has to make them |
+| 3.2 | **These places have tables,** in the list below. Columns and units are read from the file, never taken from their position: storage areas have the volume first, cells the elevation. A column with a name or unit the program doesn't know is shown under the name it has and isn't compared | Swap two columns together with their names: the same values stand under the same names. Rename one: shown as it is, not compared. A metric model shows metres |
+| 3.3 | **Values are shown as stored.** Nothing is filled in between the rows, and nothing is rounded except on the screen; copying gives every digit. A curve goes through the stored rows with straight lines between them, and ends at the first and last row. A place without a table says so with the reason: 374 of 5,765 cells of the HEC example Muncie are ghost cells and have none. A table that points outside its data, or runs backwards, is refused for that place, and the others stay | Copy a table and compare it byte for byte with a second, independent script, for 100 places of each kind. A face whose first row has no area but a wetted perimeter, as HEC-RAS writes it. Damage one entry of the index: that place says so, the next one is right |
+| 3.4 | **One click finds the place.** What is under the pointer is marked on the map: a face or a cross section if the pointer is within 6 points of it, otherwise the cell or storage area. If several places overlap, a list lets the person choose. The same place is found by typing its number or name, and with the keyboard. Where cells are too small to be drawn, a click says how far to zoom in. A click never changes the map's view | At known places on a rotated and on a metric model: the right face, cell, section and storage area. Two 2D areas with the same cell numbers. A click between two faces that meet. The marked place read out by a screen reader |
+
+**The tables,** version 1:
+
+| Place | Table | Taken from |
+|---|---|---|
+| Cell of a 2D area | volume by water surface | `Cells Volume Elevation Info` and `Values` |
+| | lowest ground, surface area, roughness at the centre | `Cells Minimum Elevation`, `Cells Surface Area`, `Cells Center Manning's n` |
+| Face of a 2D area | area, wetted perimeter and roughness by water surface | `Faces Area Elevation Info` and `Values` |
+| | lowest ground, length, the two cells beside it | `Faces Minimum Elevation`, `Faces NormalUnitVector and Length`, `Faces Cell Indexes` |
+| Cross section | everything in its table, left bank, channel and right bank | `Property Tables/XSEC Info` and `XSEC Value`, with its `Variables` |
+| Storage area | volume by water surface | `Volume Elevation Info` and `Values` |
+
+### Side by side
+
+| No. | Rule | Test |
+|---|---|---|
+| 3.5 | **Two files are compared place by place.** Rules 2.2, 2.2a, 2.5 and 2.7 apply: matched by name and number, only on the same mesh, bit for bit first, *Identical*, *Within the tolerance*, *Differs* or *Not compared*, and numbers in one file only are never passed over. There is one row for each table and 2D area, and one for all cross sections and one for all storage areas, with how many places are equal, within the tolerance and outside, and the largest difference with its place and both values. A click on a row goes there | The two files of rule 2.1 for tables: one value changed in each table. A table with one row more in one file. The same model prepared twice by HEC-RAS 6.6 and by 7.0.2 |
+| 3.6 | **Tables whose rows stand at other elevations** can't be compared value by value. Then both are shown in full, and the largest distance between the two curves is given, read at every elevation that either of them has and that lies in both. It is marked "between rows", because one of the values is read from a straight line. Such a place is never *Identical* | A table with one row left out that lies on the straight line: distance zero, and not *Identical*. One with other elevations and a known largest distance. Two tables that have no elevation in common: *Not compared* |
+| 3.7 | **Tolerances** stand beside the numbers and can be changed: 0.01 ft (0.003 m) for elevations, 0.1 % of the table's largest value in that column for the others. Changing one counts again and makes nothing again | A value just inside, one on it and one just outside, for each column |
+
+### Making the files
+
+| No. | Rule | Test |
+|---|---|---|
+| 3.8 | **The person can choose what prepares a plan:** "Rust, and HEC-RAS where Rust can't", as today, or "HEC-RAS only". Which one made the files stands with them from then on, in the list, in the record of every run from them and in every report. If one plan's tables come from one program and its other files from the other, both are named. Files of both can be there at the same time, and neither replaces the other | Prepare one plan both ways and run it from each: two records with two origins. A plan that fast-precompute refuses: made by HEC-RAS, and the refusal is still to be read. "HEC-RAS only" without HEC-RAS installed: nothing starts, with the reason |
+| 3.9 | **A refusal is an answer.** Before anything is made, fast-preprocess and fast-precompute say whether they can do the model, and what they refuse is named in words with the place. What they can do is asked of the programs that are installed, never kept in a list of ours. Their switches that go past a refusal aren't offered. A program that ends with an error, is stopped or loses its folder leaves nothing that looks finished | A model with a bridge that is refused, one in HEC-RAS 6.4.1, one that is taken. Stop at every stage. A newer program that takes more: offered without a change here |
+| 3.10 | **The model stays as it is.** Rules 1.1 to 1.2b apply to both programs. They get copies, and what they make goes into the program's folder with its record. The geometry file of the project is never replaced, also when it has no tables | Hashes of the whole project before and after every job, a stopped and a failed one too |
+
+### Speed and agents
+
+| No. | Rule | Test |
+|---|---|---|
+| 3.11 | **Only what is needed is read.** A click on a model with a million cells shows its table in less than a fifth of a second once the map is there (*goal*), without reading all tables. A whole comparison reads in blocks (2.13) and can be stopped. While HEC-RAS works, no file of the project is held open | The largest geometry we have, and a made-up one with a million cells: time and memory. Start HEC-RAS while a table is shown: it can write its files |
+| 3.12 | **An agent** can read the tables of any place and the comparison without a yes, by the same names and numbers as the window, and can show the person a place. Making files needs the person's yes | The same place by click and by agent: the same digits. An agent that starts a preparation without a yes: nothing runs |
+
+### In which order it is built
+
+| Piece | Rules | First test |
+|---|---|---|
+| A. Reading and comparing, in the core | 3.1 to 3.3, 3.5 to 3.7, 3.11 | 100 places of each kind against the independent script |
+| B. Click, drawer and curves | 3.4 | Known places on a rotated model |
+| C. Making the tables and files in Rust | 3.8 to 3.10 | A model that is refused |
+| D. Agents | 3.12 | A place that both ask for |
