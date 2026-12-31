@@ -7,7 +7,7 @@ use super::small_window_tests::sized;
 use super::tests::*;
 use super::*;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::native::Tools;
 use ras_gui_core::turns;
@@ -116,7 +116,7 @@ fn ran(plan: &str, solver: &str, allowed: bool) -> (String, String, bool) {
 
 /// A solver in a list, as a screen reader says it.
 fn hinted(solver: Solver) -> String {
-    format!("{} {}", solver.flag(), solver.hint())
+    format!("{} {}", solver.label(), solver.hint())
 }
 
 /// Writes other contents of the same size and time.
@@ -145,8 +145,8 @@ fn what_the_graphics_card_cannot_run_goes_to_faer_and_not_to_hec_ras() {
     assert_eq!(default, Some(Solver::Mkl));
     ask(&mut h, &["p01", "p02", "p03"]);
     h.get_by_label("Run 3 plans?");
-    h.get_by_label("p01, p03: can't run with gpu-amg");
-    h.get_by_label("p02: ready with gpu-amg as 6.6");
+    h.get_by_label("p01, p03: can't run with the GPU-assisted solver");
+    h.get_by_label("p02: ready with the GPU-assisted solver as 6.6");
     h.get_by_label("Run them with");
     none(&h, "results may differ");
     none(&h, "Compared with HEC-RAS");
@@ -183,12 +183,12 @@ fn the_question_keeps_what_was_picked_in_it() {
     let (mut h, dir) = window("only-amg", &plans);
     assert_eq!(h.state().plan().unwrap().number, "p02");
     ask(&mut h, &["p01", "p03"]);
-    h.get(list_that_shows("faer, 1 of 2 plans"));
-    h.get_by_label("p03: left out, can't run with faer");
+    h.get(list_that_shows("Pure Rust, 1 of 2 plans"));
+    h.get_by_label("p03: left out, can't run with the Pure Rust solver");
     h.get_by_label("Run 1 plan");
     h.run_steps(5);
     picture(&mut h, "question 2 one left out");
-    pick(&mut h, "faer, 1 of 2 plans", &hinted(Solver::Amg));
+    pick(&mut h, "Pure Rust, 1 of 2 plans", &hinted(Solver::Amg));
     none(&h, ": left out");
     h.run_steps(5);
     let both = [ran("p01", "amg", false), ran("p03", "amg", false)];
@@ -196,8 +196,8 @@ fn the_question_keeps_what_was_picked_in_it() {
 
     // The next question begins anew, and faer stays when it is picked again.
     ask(&mut h, &["p01"]);
-    pick(&mut h, "faer", &hinted(Solver::Amg));
-    pick(&mut h, "amg", &hinted(Solver::Faer));
+    pick(&mut h, "Pure Rust", &hinted(Solver::Amg));
+    pick(&mut h, "Multigrid", &hinted(Solver::Faer));
     h.run_steps(5);
     assert_eq!(run(&mut h, "Run 1 plan"), [ran("p01", "faer", false)]);
     end(h, &dir);
@@ -216,7 +216,7 @@ fn a_permission_is_for_one_run_with_one_solver() {
     };
     let (cpu, card) = (off("0.10"), off("0.89"));
     ask(&mut h, &["p01"]);
-    h.get_by_label("p01: needs your permission with gpu-amg");
+    h.get_by_label("p01: needs your permission with the GPU-assisted solver");
     let faer = |h: &Harness<'static, App>| {
         assert!(h.state().question() == Some(With::Solver(Solver::Faer)));
     };
@@ -228,7 +228,7 @@ fn a_permission_is_for_one_run_with_one_solver() {
 
     // The yes to faer is none to the card, and none to faer the next time.
     ask(&mut h, &["p01"]);
-    pick(&mut h, "faer", &hinted(Solver::GpuAmg));
+    pick(&mut h, "Pure Rust", &hinted(Solver::GpuAmg));
     h.get_by_label(&card);
     none(&h, "0.10");
     assert_eq!(run(&mut h, "Run 1 plan"), [ran("p01", "gpu-amg", true)]);
@@ -307,7 +307,7 @@ fn a_project_read_again_starts_nothing_while_the_question_is_open() {
     read_again(&mut h);
     question(&mut h);
     assert!(h.state().runs.is_empty() && !h.state().busy());
-    h.get_by_label("p01, p02: ready with gpu-amg as 6.6");
+    h.get_by_label("p01, p02: ready with the GPU-assisted solver as 6.6");
     none(&h, "results may differ");
     let both = [ran("p01", "gpu-amg", false), ran("p02", "gpu-amg", false)];
     assert_eq!(run(&mut h, "Run 2 plans"), both);
@@ -327,7 +327,7 @@ fn a_run_keeps_the_solver_and_version_it_was_asked_for_with() {
     h.state_mut().ticked = ["p01".to_owned()].into();
     h.run_steps(2);
     let off = |h: &Harness<'static, App>| {
-        let list = h.get(list_that_shows("gpu-amg"));
+        let list = h.get(list_that_shows("GPU-assisted"));
         list.accesskit_node().is_disabled()
     };
     assert!(!off(&h));
@@ -339,7 +339,7 @@ fn a_run_keeps_the_solver_and_version_it_was_asked_for_with() {
     h.state_mut().version = Some(Version::V70);
     drop(held);
     question(&mut h);
-    h.get_by_label("p01: can't run with gpu-amg");
+    h.get_by_label("p01: can't run with the GPU-assisted solver");
     h.get_by_label("as 6.6");
     assert_eq!(run(&mut h, "Run 1 plan"), [ran("p01", "faer", false)]);
     let version = h.state().runs[0].solved_as();
@@ -362,12 +362,12 @@ fn a_check_that_failed_or_is_not_over_is_no_refusal() {
         assert_eq!(leading(h), ["Run plan"]);
     };
     page(&mut h, 0, "Small storm Could not be checked");
-    page(&mut h, 2, "Large storm after Not with gpu-amg");
+    page(&mut h, 2, "Large storm after Not with GPU-assisted");
 
     ask(&mut h, &["p01", "p03"]);
-    h.get_by_label("p01: could not be checked with gpu-amg");
-    h.get_by_label("p03: can't run with gpu-amg");
-    h.get_by_label("p03: left out, could not be checked with faer");
+    h.get_by_label("p01: could not be checked with the GPU-assisted solver");
+    h.get_by_label("p03: can't run with the GPU-assisted solver");
+    h.get_by_label("p03: left out, could not be checked with the Pure Rust solver");
     none(&h, "any solver");
     picture(&mut h, "question a failed check");
     assert_eq!(run(&mut h, "Run 1 plan"), [ran("p01", "faer", false)]);
@@ -388,7 +388,7 @@ fn a_check_that_failed_or_is_not_over_is_no_refusal() {
     let held: Vec<_> = (0..turns::LOOKS.at_once).map(turn).collect();
     choose(&mut h, 1);
     h.run_steps(3);
-    h.get_by_label("Large storm Not with gpu-amg");
+    h.get_by_label("Large storm Not with GPU-assisted");
     none(&h, "HEC-RAS can run it");
     assert_eq!(leading(&mut h), ["Run plan"]);
     drop(held);
@@ -408,8 +408,8 @@ fn plans_with_and_without_2d_areas_can_be_run_together() {
     read_again(&mut h);
     on_the_card(&mut h);
     ask(&mut h, &["p01", "p03"]);
-    h.get_by_label("p01: can't run with gpu-amg");
-    h.get_by_label("p03: ready with gpu-amg as 6.6");
+    h.get_by_label("p01: can't run with the GPU-assisted solver");
+    h.get_by_label("p03: ready with the GPU-assisted solver as 6.6");
     press(&mut h, "Why?");
     h.run_steps(20);
     h.get_by_label("• Only for 2D flow areas (p01)");
@@ -444,7 +444,43 @@ fn what_no_solver_runs_is_offered_to_hec_ras() {
     end(h, &dir);
 }
 
-/// Every list has faer first and HEC-RAS last, and says in a few words what each solver is for.
+/// A person reads names everywhere. The command-line word is under the pointer, and [`picture`] looks for
+/// it in every picture.
+#[test]
+fn a_solver_has_one_name_in_the_whole_window() {
+    let _window = one_window();
+    let (mut h, dir) = window("names", &[]);
+    h.get(list_that_shows("GPU-assisted")).click();
+    h.run_steps(5);
+    let item = hinted(Solver::GpuAmgVram);
+    h.get_all_by_label(&item).last().unwrap().hover();
+    h.run_steps(20);
+    h.get_by_label(&Solver::GpuAmgVram.about());
+    picture(&mut h, "names, under the pointer");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    press(&mut h, "Solvers");
+    h.run_steps(20);
+    for solver in Solver::ALL {
+        let radio = By::new().role(egui::accesskit::Role::RadioButton);
+        h.get(radio.label(solver.label()));
+    }
+    picture(&mut h, "names on the plan's page");
+    assert_eq!(run(&mut h, "Run with all 5 solvers").len(), 5);
+    h.state_mut().below = Some(Tab::Runs);
+    h.run_steps(5);
+    // The stand-in always reports the same solver.
+    h.get_by_label("solver: Pure Rust, asked for Full GPU");
+    picture(&mut h, "names in the runs");
+
+    h.state_mut()
+        .report(Notice::General, "p01 with gpu-amg".into());
+    h.run_steps(5);
+    assert_eq!(bare_words(&h), ["gpu-amg"]);
+    end(h, &dir);
+}
+
+/// Every list has Pure Rust first and HEC-RAS last, and says in a few words what each solver is for.
 #[test]
 fn the_lists_of_solvers_say_what_each_is_for() {
     let _window = one_window();
@@ -465,7 +501,11 @@ fn the_lists_of_solvers_say_what_each_is_for() {
             above = item.top();
         }
     };
-    listed(&mut h, "gpu-amg", &OFFERED, "HEC-RAS");
+    // The names leave the words beside them whole.
+    let words = By::new().role(egui::accesskit::Role::Label);
+    let at_once = h.get(words.value("At once")).rect();
+    assert!(at_once.height() < 25.0, "{at_once:?} is on two lines");
+    listed(&mut h, "GPU-assisted", &OFFERED, "HEC-RAS");
     picture(&mut h, "hints in the run bar");
     h.get_all_by_label(&hinted(Solver::GpuAmg))
         .last()
@@ -473,7 +513,7 @@ fn the_lists_of_solvers_say_what_each_is_for() {
         .click();
     h.run_steps(3);
     ask(&mut h, &["p01"]);
-    listed(&mut h, "faer", &OFFERED[..3], "HEC-RAS 6.4.1");
+    listed(&mut h, "Pure Rust", &OFFERED[..3], "HEC-RAS 6.4.1");
     picture(&mut h, "hints in the question");
     end(h, &dir);
 }
@@ -521,7 +561,7 @@ fn a_permission_is_in_view_in_the_smallest_window_and_with_99_plans() {
     fn shown(app: &App, plans: usize) -> String {
         assert!(app.question() == Some(With::Solver(Solver::Faer)));
         let (some, all) = if plans == 3 { (1, 3) } else { (66, 99) };
-        format!("faer, {some} of {all} plans")
+        format!("Pure Rust, {some} of {all} plans")
     }
     let three = ["p01", "p02", "p03"].map(String::from);
     let again = || {
@@ -569,8 +609,8 @@ fn a_comparison_of_solvers_asks_for_all_its_permissions_at_once() {
     h.get_by_label("Run p01 with 5 solvers?");
     let of = h.query_all_by_label_contains(": needs your permission");
     assert_eq!(of.count(), 1);
-    h.get_by_label_contains("faer, mkl, amg: results may differ");
-    let card = h.get_by_label_contains("gpu-amg, gpu-amg-vram: results may differ");
+    h.get_by_label_contains("Pure Rust, Intel MKL, Multigrid: results may differ");
+    let card = h.get_by_label_contains("GPU-assisted, Full GPU: results may differ");
     assert!(card.accesskit_node().value().unwrap().contains("0.89"));
     none(&h, "Run them with");
     picture(&mut h, "question all solvers");
@@ -606,7 +646,7 @@ fn plans_of_another_version_are_preprocessed_and_go_on_to_run() {
     let own = std::fs::read(&file).unwrap();
 
     ask(&mut h, &["p02", "p03"]);
-    h.get_by_label("p02: ready with gpu-amg as 6.6");
+    h.get_by_label("p02: ready with the GPU-assisted solver as 6.6");
     h.get_by_label("p03: preprocessed with 6.4.1");
     h.get_by_label("Preprocess and run as");
     h.get(list_that_shows("7.0.2"));
@@ -652,7 +692,7 @@ fn a_permission_that_comes_up_after_preprocessing_is_asked_for() {
     press(&mut h, "Run 1 plan");
     question(&mut h);
     assert!(h.state().runs.is_empty(), "it ran without the permission");
-    h.get_by_label("p03: needs your permission with gpu-amg");
+    h.get_by_label("p03: needs your permission with the GPU-assisted solver");
     h.get_by_label_contains("p03: results may differ from HEC-RAS.");
     none(&h, "Preprocess and run as");
     assert_eq!(run(&mut h, "Run 1 plan"), [ran("p03", "faer", true)]);
@@ -729,8 +769,7 @@ fn an_agent_hears_of_other_solvers_and_of_a_failed_check() {
         h.state_mut().perform(Command::StartRun(run), &ctx)
     };
     let why = start(&mut h, StartRun::default()).err().unwrap();
-    let others =
-        r#"Other solvers that would run it: faer with allow_unqualified ["plan.breach"], mkl"#;
+    let others = r#"Other solvers that would run it: faer (Pure Rust) with allow_unqualified ["plan.breach"], mkl (Intel MKL)"#;
     assert!(why.contains("refuses") && why.contains(others), "{why}");
     let of = |h: &mut Harness<'static, App>, solver: &str| {
         let state = h.state_mut().perform(Command::ProjectState, &ctx);
@@ -739,6 +778,7 @@ fn an_agent_hears_of_other_solvers_and_of_a_failed_check() {
         all.find(|s| s["solver"] == solver).unwrap().clone()
     };
     let faer = of(&mut h, "faer");
+    assert_eq!(faer["solver_name"], "Pure Rust");
     assert_eq!(faer["needs"], serde_json::json!(["plan.breach"]));
     let known = "plan.breach: a breach is up to 0.10 ft off";
     assert_eq!(faer["known_differences"], serde_json::json!([known]));
@@ -749,7 +789,9 @@ fn an_agent_hears_of_other_solvers_and_of_a_failed_check() {
         allow_unqualified: vec!["plan.breach".into()],
         ..StartRun::default()
     };
-    start(&mut h, run).unwrap();
+    let asked = start(&mut h, run).unwrap().value;
+    assert_eq!(asked["solver"], "faer");
+    assert_eq!(asked["solver_name"], "Pure Rust");
     wait(&mut h, "answer", |a| {
         let ask = a.agent.ask.as_ref().unwrap();
         a.answer(&ask.key, ask.solver).is_some()

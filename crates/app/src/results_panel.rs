@@ -186,7 +186,7 @@ impl App {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for a in &self.running {
                 ui.horizontal(|ui| {
-                    ui.strong(format!("{} with {}", a.run.plan, a.run.solver.flag()));
+                    ui.strong(format!("{} with {}", a.run.plan, a.run.solver.in_words()));
                     if ui.button("Stop").clicked() {
                         a.run.cancel();
                     }

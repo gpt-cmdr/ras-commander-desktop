@@ -448,7 +448,7 @@ impl App {
                     Can::No(word, why) => return state(&word, warn(ui), format!("{why} {hint}")),
                     Can::Yes => "Ready",
                     Can::Unknown => {
-                        let with = self.solver.flag();
+                        let with = self.solver.in_words();
                         let when = "is checked when you select or tick the plan";
                         hint = format!(
                             "{hint} Its files are there. Whether {with} can run it {when}."
@@ -495,7 +495,7 @@ impl App {
             return Can::Yes;
         }
         let solver = self.solver;
-        let not_with = || format!("Not with {}", solver.flag());
+        let not_with = || format!("Not with {}", solver.label());
         if let Some(why) = self.unfit(solver, [p]) {
             return Can::No(not_with(), format!("{why}."));
         }
@@ -515,7 +515,10 @@ impl App {
         match self.others(p).first() {
             Some((other, a)) => {
                 let with = needs(a).map_or("", |_| " with your permission");
-                Can::No(not_with(), format!("{} can run it{with}.", other.flag()))
+                Can::No(
+                    not_with(),
+                    format!("The {} solver can run it{with}.", other.label()),
+                )
             }
             None if self.none_runs(&key) => Can::No(
                 "Can't run".into(),
@@ -796,7 +799,7 @@ impl App {
             let shown = if self.hec_ras {
                 HEC_RAS
             } else {
-                self.solver.flag()
+                self.solver.label()
             };
             egui::ComboBox::from_id_salt("solver")
                 .width(80.0)
@@ -806,8 +809,8 @@ impl App {
                         ui.add_enabled_ui(why.is_none(), |ui| {
                             let on = !self.hec_ras && self.solver == s;
                             let item = ui
-                                .selectable_label(on, solver_text(s.flag().into(), s))
-                                .on_hover_text(s.label())
+                                .selectable_label(on, solver_text(s.label().into(), s))
+                                .on_hover_text(s.about())
                                 .on_disabled_hover_text(why.unwrap_or_default());
                             if item.clicked() {
                                 self.solver = s;
@@ -830,7 +833,7 @@ impl App {
             }
             self.version_choice(ui, ctx, &plans);
             let label = ui
-                .label("At once")
+                .add(egui::Label::new("At once").extend())
                 .on_hover_text("Plans that run at the same time. Large 2D plans need much memory.");
             ui.add(egui::DragValue::new(&mut self.at_once).range(1..=cores()))
                 .labelled_by(label.id);

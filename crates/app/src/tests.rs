@@ -194,7 +194,37 @@ fn a_large_mesh_leaves_the_window_free() {
     picture(&mut h, "mesh-near");
 }
 
+/// The solvers on the screen that have their command-line word for a name. In the engine's log, which is
+/// in the type of a console, and under the pointer it belongs.
+pub(super) fn bare_words(h: &Harness<'static, App>) -> Vec<String> {
+    fn add(shape: &egui::Shape, found: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().for_each(|s| add(s, found)),
+            egui::Shape::Text(t) => {
+                let text = t.galley.text();
+                let mut parts = t.galley.job.sections.iter();
+                let log = parts.any(|s| s.format.font_id.family == egui::FontFamily::Monospace);
+                if log || Solver::ALL.iter().any(|s| s.about() == text) {
+                    return;
+                }
+                // The name of a file or folder is one word.
+                let words = text.split(|c: char| !c.is_alphanumeric() && !"-_".contains(c));
+                let bare = words.filter(|w| Solver::from_flag(w).is_some());
+                found.extend(bare.map(str::to_owned));
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for s in &h.output().shapes {
+        add(&s.shape, &mut found);
+    }
+    found
+}
+
 pub(super) fn picture(h: &mut Harness<'static, App>, name: &str) {
+    let bare = bare_words(h);
+    assert!(bare.is_empty(), "{name} names solvers {bare:?}");
     if let Some(dir) = std::env::var_os("RAS_GUI_TEST_PICTURES") {
         let image = h.render().unwrap();
         image
@@ -1889,7 +1919,7 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     let row =
         |h: &Harness<'static, App>, i: usize| h.state().project.as_ref().unwrap().plans[i].clone();
     assert!(!h.state().can_tick(&row(&h, 3)));
-    pick(&mut h, "faer", "HEC-RAS");
+    pick(&mut h, "Pure Rust", "HEC-RAS");
     assert!(h.state().hec_ras && h.state().can_tick(&row(&h, 3)));
     // The installed versions, with the one the plans were authored in picked beforehand.
     h.get(list_that_shows("6.4.1"));
@@ -1952,7 +1982,7 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     // What the map says moves the lists.
     wait(&mut h, "map", |a| a.map_job.is_none());
     h.run_steps(2);
-    let faer = format!("faer {}", Solver::Faer.hint());
+    let faer = format!("Pure Rust {}", Solver::Faer.hint());
     pick(&mut h, "HEC-RAS", &faer);
     assert!(!h.state().hec_ras);
     // Picking a solver of the engine under the plan does the same.
@@ -1960,7 +1990,7 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     h.run_steps(2);
     press(&mut h, "Solvers");
     let radio = By::new().role(egui::accesskit::Role::RadioButton);
-    let faer = radio.label_contains("faer");
+    let faer = radio.label("Pure Rust");
     h.get(faer.clone()).scroll_to_me();
     h.run_steps(5);
     h.get(faer).click();
@@ -2025,11 +2055,11 @@ fn no_plan_is_started_only_to_be_refused() {
     wait(&mut h, "answers", |a| !looking(a));
     picture(&mut h, "before they run");
     assert!(h.state().running.is_empty(), "it started before the answer");
-    h.get_by_label("p01: ready with faer as 6.6");
-    h.get_by_label("p02: needs your permission with faer");
+    h.get_by_label("p01: ready with the Pure Rust solver as 6.6");
+    h.get_by_label("p02: needs your permission with the Pure Rust solver");
     // HEC-RAS is not started for the refused one unless that is asked for.
     h.get_by_label("p03: can't run with any solver");
-    h.get_by_label("p03: left out, can't run with faer");
+    h.get_by_label("p03: left out, can't run with the Pure Rust solver");
     press(&mut h, "Run 2 plans");
     wait(&mut h, "runs", |a| !a.busy());
     let mut ran: Vec<_> = h
@@ -2045,7 +2075,7 @@ fn no_plan_is_started_only_to_be_refused() {
     // The permission was for that run.
     press(&mut h, "Run 3 ticked plans");
     wait(&mut h, "answers", |a| !looking(a));
-    h.get_by_label("p02: needs your permission with faer");
+    h.get_by_label("p02: needs your permission with the Pure Rust solver");
     press(&mut h, "Cancel");
     assert!(h.state().before.is_none() && !h.state().busy());
 
@@ -2074,7 +2104,7 @@ fn a_plan_with_new_files_is_looked_at_again_before_it_runs() {
     h.run_steps(2);
     press(&mut h, "Run 1 ticked plan");
     wait(&mut h, "answers", |a| !looking(a));
-    h.get_by_label("p02: needs your permission with faer");
+    h.get_by_label("p02: needs your permission with the Pure Rust solver");
 
     // HEC-RAS finishes with the plan while the question is open.
     let new = dir.join("M.p02.new.hdf");

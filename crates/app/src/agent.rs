@@ -150,6 +150,7 @@ fn run_json(r: &Record) -> Value {
         "message": r.message,
         "solver_that_ran": r.solver(),
         "solver_asked_for": r.asked(),
+        "solver_name": r.solver_text(),
         "solved_as_hec_ras": r.solved_as().map(Version::release),
         "followed_hec_ras_exactly": r.follows_ras(),
         "steps_taken_again": r.steps_redone(),
@@ -412,13 +413,14 @@ impl App {
                 } else {
                     format!(" It would run with allow_unqualified {names:?}.")
                 };
+                let both = |s: Solver| format!("{} ({})", s.flag(), s.label());
                 let others = OFFERED.into_iter().filter(|s| *s != solver);
                 let others = others.filter_map(|s| {
                     let a = runs(self.answer(&key, s)?)?;
                     let names = permission_names(needs(a).unwrap_or(&key.allowed));
                     Some(match names.is_empty() {
-                        true => s.flag().to_owned(),
-                        false => format!("{} with allow_unqualified {names:?}", s.flag()),
+                        true => both(s),
+                        false => format!("{} with allow_unqualified {names:?}", both(s)),
                     })
                 });
                 let others = others.collect::<Vec<_>>().join(", ");
@@ -441,7 +443,8 @@ impl App {
             follow_ras,
             key,
         });
-        Ok(json!({"state": "awaiting_approval", "solver": solver.flag()}).into())
+        let (word, name) = (solver.flag(), solver.label());
+        Ok(json!({"state": "awaiting_approval", "solver": word, "solver_name": name}).into())
     }
 
     fn status_json(&self) -> Value {
@@ -451,6 +454,7 @@ impl App {
                 json!({
                     "plan": a.run.plan,
                     "solver": a.run.solver.flag(),
+                    "solver_name": a.run.solver.label(),
                     "status": "running", "has_results": false,
                     "seconds": a.run.started.elapsed().as_secs(),
                     "progress": a.progress.map(|p| p.fraction()),
@@ -520,9 +524,8 @@ impl App {
         let answer = |solver: Solver| {
             let (_, answer) = answers.as_ref()?.iter().find(|(s, _)| *s == solver)?;
             Some(match answer {
-                Err(e) => json!({"solver": solver.flag(), "can_run": null, "error": e}),
+                Err(e) => json!({"can_run": null, "error": e}),
                 Ok(a) => json!({
-                    "solver": solver.flag(),
                     "can_run": a.supported,
                     "refuses": refused(&a.blocking),
                     "cleared_by_same_permission":
@@ -539,11 +542,15 @@ impl App {
             let why = self
                 .unfit(solver, self.plan())
                 .filter(|_| answers.is_some())?;
-            Some(json!({"solver": solver.flag(), "can_run": false, "refuses": [why]}))
+            Some(json!({"can_run": false, "refuses": [why]}))
         };
         let solvers = Solver::ALL.into_iter();
         let solvers: Vec<Value> = solvers
-            .filter_map(|s| unfit(s).or_else(|| answer(s)))
+            .filter_map(|s| {
+                let mut said = unfit(s).or_else(|| answer(s))?;
+                (said["solver"], said["solver_name"]) = (s.flag().into(), s.label().into());
+                Some(said)
+            })
             .collect();
         let about = self.description();
         let tools = self.make.tools.as_ref().and_then(Job::ready);
@@ -565,6 +572,7 @@ impl App {
                 || project.plans.iter().any(|p| self.early_waits(p)),
             "solvers": solvers,
             "selected_solver": self.solver.flag(),
+            "selected_solver_name": self.solver.label(),
             "follow_hec_ras_exactly": self.follow_ras,
             "solved_as_hec_ras": key.as_ref().and_then(|k| k.version).map(Version::release),
             "hec_ras_now": self.make.now(),
@@ -573,7 +581,7 @@ impl App {
             "runs": self.running.iter().filter_map(|a|a.run.resumed()).chain(&self.runs).take(20).map(|r| json!({
                 "run": r.folder.file_name().unwrap_or_default().to_string_lossy(),
                 "status": status(r.status), "message": r.message, "plan": r.plan,
-                "solver": r.solver(), "has_results": r.output.is_some(),
+                "solver": r.solver(), "solver_name": r.solver_text(), "has_results": r.output.is_some(),
             })).collect::<Vec<_>>(),
             "hec_ras_runs": project.hec_ras_runs.iter().take(20).map(|r| json!({
                 "run": hec_ras_name(r), "plan": r.plan, "hec_ras": r.hec_ras,
@@ -685,12 +693,8 @@ impl App {
             ui.set_max_width(520.0);
             ui.heading("An agent asks to run a plan");
             ui.strong(plan);
-            ui.label(format!(
-                "Solver: {} ({}), threads: {}",
-                ask.solver.label(),
-                ask.solver.flag(),
-                ask.threads
-            ));
+            let solver = format!("Solver: {}, threads: {}", ask.solver.label(), ask.threads);
+            ui.label(solver).on_hover_text(ask.solver.about());
             if let Some(version) = ask.key.version {
                 ui.label(format!("Solved as HEC-RAS {}", version.release()));
             }

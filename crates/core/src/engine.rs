@@ -695,14 +695,46 @@ impl Solver {
         Self::ALL.into_iter().find(|s| s.flag() == flag)
     }
 
+    /// Its name wherever a person reads it. The engine, its records and agents have [`Self::flag`].
     pub fn label(self) -> &'static str {
         match self {
-            Self::Mkl => "oneMKL PARDISO",
-            Self::Faer => "faer",
-            Self::Amg => "AMG on the CPU",
-            Self::GpuAmg => "AMG on the GPU",
-            Self::GpuAmgVram => "Whole 2D solve on the GPU",
+            Self::Mkl => "Intel MKL",
+            Self::Faer => "Pure Rust",
+            Self::Amg => "Multigrid",
+            Self::GpuAmg => "GPU-assisted",
+            Self::GpuAmgVram => "Full GPU",
         }
+    }
+
+    /// Its name in a sentence.
+    pub fn in_words(self) -> String {
+        format!("the {} solver", self.label())
+    }
+
+    /// What it does, for the text under the pointer. The command-line word at the end is what support
+    /// and the logs know it by.
+    pub fn about(self) -> String {
+        let does = match self {
+            Self::Mkl => {
+                "Solves the equations directly on the processor with Intel's math library."
+            }
+            Self::Faer => {
+                "Solves the equations directly on the processor. Written entirely in Rust."
+            }
+            Self::Amg => {
+                "Nears the solution step by step, with the help of coarser groups of cells. Runs on \
+                 the processor."
+            }
+            Self::GpuAmg => {
+                "The NVIDIA graphics card solves the large sets of equations, the processor does the \
+                 rest."
+            }
+            Self::GpuAmgVram => {
+                "The 2D time steps run on the NVIDIA graphics card. The processor adds structures \
+                 and output."
+            }
+        };
+        format!("{does} ({})", self.flag())
     }
 
     /// What to pick it for, in a few words beside its name.
@@ -711,7 +743,7 @@ impl Solver {
             Self::Mkl => "slower, closest to HEC-RAS",
             Self::Faer => "fast, a good choice for most plans",
             Self::Amg => "experimental, for comparisons",
-            Self::GpuAmg => "experimental, graphics card helps on large 2D areas",
+            Self::GpuAmg => "experimental, helps on large 2D areas",
             Self::GpuAmgVram => "experimental, fastest on very large 2D areas",
         }
     }
@@ -872,14 +904,19 @@ impl Record {
         self.arguments.get(at + 1).map(String::as_str)
     }
 
-    /// The solver to show: the one that ran, and the one asked for when that is another. The
+    /// The name of the solver that ran, and of the one asked for when that is another. The
     /// engine's 1D finite-difference solver is its own, and small systems of a GPU solver are
     /// solved on the CPU.
     pub fn solver_text(&self) -> Option<String> {
+        let name = |word| match Solver::from_flag(word) {
+            Some(solver) => solver.label(),
+            None if word == "native-skyline" => "the engine's own 1D solver",
+            None => word,
+        };
         let ran = self.solver()?;
         Some(match self.asked() {
-            Some(asked) if asked != ran => format!("{ran}, asked for {asked}"),
-            _ => ran.to_owned(),
+            Some(asked) if asked != ran => format!("{}, asked for {}", name(ran), name(asked)),
+            _ => name(ran).to_owned(),
         })
     }
 
@@ -1929,8 +1966,10 @@ mod tests {
             unsaved: None,
         };
         let text = |ran| record(ran).solver_text().unwrap();
-        assert_eq!(text("gpu-amg"), "gpu-amg");
-        assert_eq!(text("amg"), "amg, asked for gpu-amg");
+        assert_eq!(text("gpu-amg"), "GPU-assisted");
+        assert_eq!(text("amg"), "Multigrid, asked for GPU-assisted");
+        let own = "the engine's own 1D solver, asked for GPU-assisted";
+        assert_eq!(text("native-skyline"), own);
     }
 
     #[test]
@@ -1975,10 +2014,13 @@ mod tests {
     }
 
     #[test]
-    fn every_solver_has_a_short_hint() {
+    fn every_solver_has_a_name_a_short_hint_and_its_command_line_word_under_the_pointer() {
         for s in Solver::ALL {
             assert!((1..=60).contains(&s.hint().chars().count()), "{s:?}");
+            assert!(Solver::from_flag(s.label()).is_none(), "{s:?}");
+            assert!(s.about().ends_with(&format!(". ({})", s.flag())), "{s:?}");
         }
+        assert_eq!(Solver::GpuAmgVram.in_words(), "the Full GPU solver");
     }
 
     #[test]

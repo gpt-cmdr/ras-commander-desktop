@@ -963,7 +963,7 @@ impl App {
         self.properties_window(&ctx);
         egui::Panel::bottom("notice").show(ui, |ui| {
             ui.label(
-                "Experimental. The fast-unsteady engine is not HEC-RAS and its results are not \
+                "Experimental. The Fast Unsteady Engine is not HEC-RAS and its results are not \
                  for regulatory use. Validate each model against HEC-RAS.",
             );
         });
@@ -1498,7 +1498,7 @@ impl App {
                     }
                 }
                 None => {
-                    ui.colored_label(bad(ui), "fast-unsteady engine not found");
+                    ui.colored_label(bad(ui), "Fast Unsteady Engine not found");
                 }
             }
             if ui
@@ -1669,7 +1669,7 @@ impl App {
                 if row_pick {
                     pick_wanted = Some(Pick::Engine);
                 }
-                ui.small("The fast-unsteady program.");
+                ui.small("The Fast Unsteady Engine, fast-unsteady.exe.");
                 let (row_changed, row_pick) =
                     file_row(ui, can_pick, "oneMKL folder", &mut set.mkl_dir, None);
                 changed |= row_changed;
@@ -1778,7 +1778,7 @@ impl App {
         ui.add_space(ui.available_height() * 0.22);
         ui.vertical_centered(|ui| {
             ui.heading(RichText::new("Open a HEC-RAS project").size(24.0));
-            ui.label("Inspect its plans and run them with the fast-unsteady engine.");
+            ui.label("Inspect its plans and run them with the Fast Unsteady Engine.");
             ui.add_space(12.0);
             if self
                 .open_button(ui, primary("Choose a .prj file…"))

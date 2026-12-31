@@ -281,7 +281,7 @@ fn escape_closes_only_the_front_window() {
     // A line of each window that lies free of the other one.
     let lines = [
         ("Off each time the program starts", false),
-        ("The fast-unsteady program.", true),
+        ("The Fast Unsteady Engine, fast-unsteady.exe.", true),
     ];
     for (front, agent_stays) in lines {
         let mut h = window("front");

@@ -43,8 +43,16 @@ What HEC-RAS itself computed here is under `hec_ras_runs`, with the HEC-RAS vers
 `run_status` says why one failed. You cannot start HEC-RAS; the person can, in the window. A plan that
 HEC-RAS computes again keeps its earlier results, so check the time of the results you compare with.
 
-Choosing a solver: `mkl` and `faer` run 1D and 2D plans. `amg`, `gpu-amg` and `gpu-amg-vram` are
-experimental and run 2D diffusion-wave plans; the last two need an NVIDIA GPU and the CUDA plugin.
+The window names the solvers in its own words. Pass `solver`, and say `solver_name` to the person:
+
+| `solver` | `solver_name` | Runs |
+|---|---|---|
+| `faer` | Pure Rust | 1D and 2D plans |
+| `mkl` | Intel MKL | the same |
+| `amg` | Multigrid | 2D diffusion-wave plans, experimental |
+| `gpu-amg` | GPU-assisted | the same, with an NVIDIA GPU and the CUDA plugin |
+| `gpu-amg-vram` | Full GPU | the same |
+
 When the solver the person wants cannot run a plan, say why and suggest another from the list, `faer`
 first: one whose `can_run` is true, or else one with `needs`, with that permission and what
 `known_differences` says of it. Suggest HEC-RAS only when every solver refuses the plan without `needs`.
@@ -54,7 +62,7 @@ compared with HEC-RAS: such steps are kept, as HEC-RAS keeps them. Pass false fo
 they are taken again in smaller pieces. Without it, the switch in the window decides. It is refused for
 plans without 2D areas and for engines before 0.7.
 
-Name the solver from `solver_that_ran`, not the one asked for. 1D finite-difference plans always use the
+Name the solver that ran, not the one asked for: `solver_name` of a run has both when they differ. 1D finite-difference plans always use the
 engine's own solver, and `gpu-amg` solves small systems on the CPU.
 
 Report honestly:

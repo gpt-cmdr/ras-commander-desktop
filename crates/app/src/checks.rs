@@ -553,7 +553,7 @@ impl App {
     /// What the engine says about this plan: for the chosen solver, then for each of them.
     pub(super) fn solvers(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         if self.engine.is_none() {
-            ui.label("The fast-unsteady engine was not found. Use Engine files… at the top to see what can run this plan.");
+            ui.label("The Fast Unsteady Engine was not found. Use Engine files… at the top to see what can run this plan.");
             return;
         }
         if let Some(Err(e)) = self.about.as_ref().and_then(Job::ready) {
@@ -568,7 +568,6 @@ impl App {
         self.answer_detail(ui, &key, answer.as_ref(), ctx);
         // None is marked while HEC-RAS is what runs plans.
         let mut solver = (!self.hec_ras).then_some(self.solver);
-        let compact = ui.available_width() < 780.0;
         ui.collapsing("Solvers", |ui| {
             egui::Grid::new("solvers")
                 .num_columns(3)
@@ -581,12 +580,10 @@ impl App {
                     ui.end_row();
                     for s in Solver::ALL {
                         let info = about.as_ref().map(|d| d.solver(s)).unwrap_or_default();
-                        let name = format!("{} ({})", s.label(), s.flag());
-                        let label = if compact { s.flag() } else { name.as_str() };
                         let unfit = self.unfit(s, self.plan());
                         ui.add_enabled_ui(unfit.is_none(), |ui| {
-                            ui.radio_value(&mut solver, Some(s), label)
-                                .on_hover_text(&name)
+                            ui.radio_value(&mut solver, Some(s), s.label())
+                                .on_hover_text(s.about())
                                 .on_disabled_hover_text(unfit.as_deref().unwrap_or_default());
                         });
                         let mut notes = Vec::new();

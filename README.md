@@ -1,8 +1,8 @@
 # RAS Commander Desktop
 
 By [CLB Engineering](https://clbengineering.com/). Open a HEC-RAS project, inspect its plans, run them
-with HEC-RAS or the [ras-commander-fast-unsteady](https://github.com/gpt-cmdr/ras-commander-fast-unsteady)
-Rust engine, and look at the results on a map. Until December 2026 this was RAS Commander Fast GUI; its
+with HEC-RAS or the [Fast Unsteady Engine](https://github.com/gpt-cmdr/ras-commander-fast-unsteady),
+written in Rust, and look at the results on a map. Until December 2026 this was RAS Commander Fast GUI; its
 settings and earlier runs are taken over, and [agent connections](#agents) are set up once more.
 
 > **Experimental. Not for regulatory use.** The engine is not HEC-RAS and is not produced, reviewed
@@ -16,7 +16,7 @@ Under **Artifacts**, download **RAS Commander Desktop.zip**. GitHub keeps it for
 Choose **Extract All**, read `START HERE.txt` and open `ras-commander-desktop.exe` on 64-bit Windows.
 Keep the files together. Work in a copy of your project.
 
-The zip includes the Rust engine, oneMKL and fast-precompute. It leaves out the CUDA plugin,
+The zip includes the Fast Unsteady Engine, oneMKL and fast-precompute. It leaves out the CUDA plugin,
 HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you need them.
 
 ## What it does
@@ -36,9 +36,9 @@ HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you
   what each is for.
 - **The question before a run**: the engine looks at each plan before it runs. When the chosen solver does
   not simply run one, a short question says so, with a list of what can run it instead: the other
-  solvers, `faer` first, and HEC-RAS last. For a feature that is not shown to match HEC-RAS, a line beside
+  solvers, **Pure Rust** first, and HEC-RAS last. For a feature that is not shown to match HEC-RAS, a line beside
   the button says how far results were off in tests on other models. Pressing the button is the
-  permission, for that run only, and the run is marked for testing only. Choosing `gpu-amg-vram` is the
+  permission, for that run only, and the run is marked for testing only. Choosing **Full GPU** is the
   permission that solver itself needs. A run does not start when the plan's files have changed since.
 - **Preprocessed with 6.4.1**: the engine does not take the files that this HEC-RAS version made for the
   plan. The question then offers to preprocess the plan as 7.0.2 or 6.6, and goes on to run it.
@@ -83,16 +83,16 @@ HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you
 
 ## Solvers
 
-| Solver | Runs | Needs |
-|---|---|---|
-| `mkl` | 1D, 2D and coupled plans | Intel oneMKL libraries |
-| `faer` | the same plans | nothing else |
-| `amg` | 2D diffusion wave | nothing else |
-| `gpu-amg` | 2D diffusion wave | NVIDIA GPU and the engine's CUDA plugin |
-| `gpu-amg-vram` | 2D diffusion wave, all on the GPU | the same, from a build with the resident solver |
+| Solver | Runs | Needs | In the engine's log and for agents |
+|---|---|---|---|
+| **Pure Rust** | 1D, 2D and coupled plans | nothing else | `faer` |
+| **Intel MKL** | the same plans | Intel oneMKL libraries | `mkl` |
+| **Multigrid** | 2D diffusion wave | nothing else | `amg` |
+| **GPU-assisted** | 2D diffusion wave | NVIDIA GPU and the engine's CUDA plugin | `gpu-amg` |
+| **Full GPU** | 2D diffusion wave, its time steps on the GPU | the same, from a build with the resident solver | `gpu-amg-vram` |
 
-`amg` and the GPU solvers are experimental in the engine. 1D finite-difference plans always use the
-engine's own solver, whichever is asked for, and `gpu-amg` solves small systems on the CPU.
+Multigrid and the GPU solvers are experimental in the engine. 1D finite-difference plans always use the
+engine's own solver, whichever is asked for, and GPU-assisted solves small systems on the CPU.
 The engine, oneMKL and the CUDA plugin are found on their own when they are beside this program.
 When one is missing or does not load, **Engine files** appears and sets where they are. The engine's release archives
 hold no CUDA plugin; it is built from the engine source, `crates/fast-unsteady-gpu-dw-cuda/cuda`. A plugin that loads can still lack

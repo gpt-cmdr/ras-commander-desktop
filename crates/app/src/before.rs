@@ -85,7 +85,7 @@ impl Row {
         // Among several solvers of one plan the line begins with their names.
         let with = match several {
             true => String::new(),
-            false => format!(" with {}", self.solver.flag()),
+            false => format!(" with {}", self.solver.in_words()),
         };
         match self.said(self.solver) {
             Some(Err(_)) | None => format!("could not be checked{with}"),
@@ -478,7 +478,7 @@ impl App {
             ui.set_width((screen.width() - 60.0).min(560.0));
             let several = before.several;
             let name = |r: &Row| match several {
-                true => r.solver.flag().to_owned(),
+                true => r.solver.label().to_owned(),
                 false => r.plan.clone(),
             };
             let all = before.rows.len();
@@ -508,7 +508,7 @@ impl App {
                             && s != r.solver
                             && before.way(r).is_none()
                         {
-                            let with = format!("With {}: ", s.flag());
+                            let with = format!("With {}: ", s.in_words());
                             said.extend(r.said(s).map(|s| (name(r), with, s)));
                         }
                     }
@@ -524,8 +524,8 @@ impl App {
                 let text = |s: Solver| {
                     let n = before.others().filter(|r| r.runs(s).is_some()).count();
                     match n < others {
-                        true => format!("{}, {n} of {others} plans", s.flag()),
-                        false => s.flag().into(),
+                        true => format!("{}, {n} of {others} plans", s.label()),
+                        false => s.label().into(),
                     }
                 };
                 let mut with = before.with;
@@ -541,7 +541,7 @@ impl App {
                             for s in offered {
                                 let on = With::Solver(s);
                                 ui.selectable_value(&mut with, on, solver_text(text(s), s))
-                                    .on_hover_text(s.label());
+                                    .on_hover_text(s.about());
                             }
                             ui.add_enabled_ui(problem.is_none(), |ui| {
                                 ui.selectable_value(&mut with, With::HecRas, native.as_str())
@@ -593,7 +593,7 @@ impl App {
                             Some(Err(_)) => "could not be checked",
                             _ => "can't run",
                         };
-                        let text = format!("left out, {text} with {}", s.flag());
+                        let text = format!("left out, {text} with {}", s.in_words());
                         group(&mut out, text, name(r));
                     }
                     (None, With::HecRas) if !several => {

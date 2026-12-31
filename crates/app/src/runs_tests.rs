@@ -1195,7 +1195,7 @@ fn what_was_about_the_old_files_is_refreshed_and_nothing_starts_by_itself() {
     h.state_mut().run_in_hec_ras(&[2], &ctx);
     wait(&mut h, "HEC-RAS", |a| !a.make.working());
     wait(&mut h, "question", |a| a.question().is_some());
-    h.get_by_label("p03: ready with faer as 6.6");
+    h.get_by_label("p03: ready with the Pure Rust solver as 6.6");
     assert_eq!(h.state().runs[0].plan, "p02", "it ran without a yes");
     press(&mut h, "Run 1 plan");
     wait(&mut h, "run", |a| a.before.is_none() && !a.busy());
