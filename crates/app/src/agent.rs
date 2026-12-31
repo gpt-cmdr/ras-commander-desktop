@@ -50,6 +50,8 @@ struct Entry {
 pub(super) struct Agent {
     pub snapshots: super::snapshots::Service,
     pub server: Option<Server>,
+    #[cfg(windows)]
+    channel: Option<ras_gui_core::mcp::channel::Channel>,
     pub ask: Option<Ask>,
     pub shown: bool,
     /// The last run asked for was declined.
@@ -186,6 +188,17 @@ fn hec_ras_json(r: &NativeRun) -> Value {
 }
 
 impl App {
+    #[cfg(windows)]
+    pub fn agent_channel(&mut self, channel: std::io::Result<ras_gui_core::mcp::channel::Channel>) {
+        match channel {
+            Ok(channel) => self.agent.channel = Some(channel),
+            Err(e) => self.report(
+                super::Notice::General,
+                format!("The local agent connection could not start. {e}"),
+            ),
+        }
+    }
+
     pub(super) fn set_agent_access(&mut self, on: bool, ctx: &egui::Context) {
         if on == self.agent.server.is_some() {
             return;
@@ -193,7 +206,13 @@ impl App {
         if on {
             let ctx = ctx.clone();
             match Server::routed(move || ctx.request_repaint(), self.agent.snapshots.route()) {
-                Ok(server) => self.agent.server = Some(server),
+                Ok(server) => {
+                    #[cfg(windows)]
+                    if let Some(channel) = &self.agent.channel {
+                        channel.allow(&server);
+                    }
+                    self.agent.server = Some(server);
+                }
                 Err(e) => self.report(super::Notice::General, e),
             }
         } else if let Some(server) = self.agent.server.take() {

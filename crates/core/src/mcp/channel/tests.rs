@@ -1,0 +1,307 @@
+use super::super::{Message, Reply, Server};
+use super::*;
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    io::{BufRead, BufReader, Write},
+    path::PathBuf,
+    process::{Child, ChildStdout, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+fn command(role: &str, dir: &std::path::Path) -> Command {
+    let mut c = Command::new(env::current_exe().unwrap());
+    c.args(["--exact", "mcp::channel::tests::child", "--nocapture"])
+        .env("CHANNEL_ROLE", role)
+        .env("CHANNEL_DIR", dir);
+    c
+}
+
+#[test]
+fn child() {
+    let Some(role) = env::var_os("CHANNEL_ROLE") else {
+        return;
+    };
+    let dir = PathBuf::from(env::var_os("CHANNEL_DIR").unwrap());
+    let key = dir.file_name().unwrap().to_str().unwrap().to_owned();
+    if role == "helper" {
+        stdio_for(&key, move || command("auto", &dir));
+        std::process::exit(0)
+    }
+    if let Some(pid) = env::var_os("CHANNEL_CLAIM") {
+        let scope = Scope::new(&key).unwrap();
+        let _claimed = scope.bind(scope.path(pid.to_str().unwrap())).unwrap();
+        fs::write(dir.join("claimed"), []).unwrap();
+        until(|| !dir.exists());
+        return;
+    }
+    let channel = Channel::listen(&key).unwrap();
+    let server = Server::start(|| {}).unwrap();
+    if role != "off" && role != "auto" {
+        channel.allow(&server);
+    }
+    let name = role.to_str().unwrap();
+    let record = dir.join(format!("{}-{name}", std::process::id()));
+    fs::write(&record, []).unwrap();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(25) && dir.exists() {
+        for msg in server.messages() {
+            if let Message::Call {
+                reply, name: tool, ..
+            } = msg
+            {
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(&record)
+                    .unwrap()
+                    .write_all(b"x")
+                    .unwrap();
+                if tool == "start_run" {
+                    while !dir.join("resume").is_file()
+                        && dir.exists()
+                        && start.elapsed() < Duration::from_secs(25)
+                    {
+                        if dir.join("off").exists() {
+                            server.stop();
+                            fs::write(dir.join("stopped"), []).unwrap();
+                        }
+                        thread::sleep(Duration::from_millis(5))
+                    }
+                }
+                let _ = reply.send(Ok(Reply {
+                    value: json!({"project":name}),
+                    png: Some(vec![1; if tool == "snapshot" { 1 << 20 } else { 3 }]),
+                }));
+            }
+        }
+        thread::sleep(Duration::from_millis(5))
+    }
+}
+
+struct Client(Child, BufReader<ChildStdout>);
+impl Client {
+    fn send(&mut self, body: &str) {
+        writeln!(self.0.stdin.as_mut().unwrap(), "{body}").unwrap();
+    }
+    fn read(&mut self) -> Value {
+        loop {
+            let mut s = String::new();
+            assert_ne!(
+                self.1.read_line(&mut s).unwrap(),
+                0,
+                "helper exited without answering"
+            );
+            if let Some(i) = s.find('{') {
+                return serde_json::from_str(&s[i..]).unwrap();
+            }
+        }
+    }
+    fn call(&mut self) -> Value {
+        self.send(STATE);
+        self.read()
+    }
+    fn close(mut self) {
+        let before = Instant::now();
+        self.0.stdin.take();
+        until(|| self.0.try_wait().unwrap().is_some());
+        assert!(before.elapsed() < Duration::from_secs(2));
+    }
+}
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+fn until(mut ok: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ok() {
+        assert!(Instant::now() < deadline, "timed out");
+        thread::sleep(Duration::from_millis(10))
+    }
+}
+struct Trial(PathBuf);
+impl Trial {
+    fn new() -> Self {
+        let path = env::temp_dir().join(format!("channel-{}", getrandom::u64().unwrap()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn helper(&self) -> Client {
+        let mut c = command("helper", &self.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = c.stdout.take().unwrap();
+        Client(c, BufReader::new(out))
+    }
+    fn window(&self, name: &str) -> (Child, PathBuf) {
+        let c = command(name, &self.0)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let file = self.0.join(format!("{}-{name}", c.id()));
+        until(|| file.exists());
+        (c, file)
+    }
+}
+impl Drop for Trial {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+const STATE: &str = r#"{"id":7,"method":"tools/call","params":{"name":"project_state"}}"#;
+const ASK: &str = r#"{"id":8,"method":"tools/call","params":{"name":"start_run"}}"#;
+
+#[test]
+fn two_helpers_start_one_window() {
+    let t = Trial::new();
+    let (mut a, mut b) = (t.helper(), t.helper());
+    a.send(STATE);
+    b.send(STATE);
+    for reply in [a.read(), b.read()] {
+        assert_eq!(reply["result"]["content"][0]["text"], OFF, "{reply}");
+    }
+    until(|| fs::read_dir(&t.0).unwrap().count() == 1);
+    assert_eq!(fs::read_dir(&t.0).unwrap().count(), 1);
+    a.close();
+    b.close();
+}
+#[test]
+fn only_the_allowed_window_and_never_a_guess() {
+    let t = Trial::new();
+    let (mut off, file) = t.window("off");
+    let mut h = t.helper();
+    let denied = h.call();
+    assert_eq!(
+        denied["result"]["content"][0]["text"],
+        "The person hasn't allowed agents yet"
+    );
+    assert!(!denied.to_string().contains("project"));
+    let (mut a, _) = t.window("first");
+    assert!(h.call().to_string().contains("first"));
+    let (mut b, path) = t.window("second");
+    assert_eq!(h.call()["result"]["isError"], true);
+    assert!(fs::read(path).unwrap().is_empty() && fs::read(file).unwrap().is_empty());
+    a.kill().unwrap();
+    a.wait().unwrap();
+    assert!(h.call().to_string().contains("second"));
+    for c in [&mut off, &mut b] {
+        c.kill().unwrap();
+        c.wait().unwrap();
+    }
+    h.close();
+}
+#[test]
+fn no_replay_after_a_kill_and_no_wait_on_eof() {
+    let t = Trial::new();
+    let (mut a, file) = t.window("first");
+    let mut h = t.helper();
+    h.send(ASK);
+    until(|| fs::read(&file).unwrap() == b"x");
+    a.kill().unwrap();
+    a.wait().unwrap();
+    let (mut b, file) = t.window("second");
+    let error = h.read();
+    assert_eq!(error["id"], 8);
+    assert!(error.to_string().contains("lost"), "{error}");
+    assert!(h.call().to_string().contains("second"));
+    assert_eq!(fs::read(&file).unwrap(), b"x");
+    h.send(ASK);
+    until(|| fs::read(&file).unwrap() == b"xx");
+    h.close();
+    b.kill().unwrap();
+    b.wait().unwrap();
+}
+#[test]
+fn malformed_and_oversize_lines_are_not_dispatched() {
+    let t = Trial::new();
+    let mut h = t.helper();
+    let start = Instant::now();
+    h.send(r#"{"id":1,"method":"initialize"}"#);
+    assert!(h.read()["result"]["protocolVersion"].is_string());
+    assert!(start.elapsed() < Duration::from_secs(2));
+    h.send("{");
+    assert_eq!(h.read()["error"]["code"], -32700);
+    h.send(&format!("{}{STATE}", " ".repeat(90000)));
+    assert!(h.read()["error"].is_object());
+    h.send(r#"{"id":2,"method":"tools/list"}"#);
+    assert_eq!(h.read()["result"]["tools"].as_array().unwrap().len(), 6);
+    h.close();
+}
+
+#[test]
+fn another_listener_cannot_share_the_name() {
+    let t = Trial::new();
+    let key = t.0.file_name().unwrap().to_str().unwrap();
+    let mut other = command("other", &t.0)
+        .env("CHANNEL_CLAIM", process::id().to_string())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    until(|| t.0.join("claimed").exists());
+    let scope = Scope::new(key).unwrap();
+    let refused = scope.connect(process::id(), Instant::now() + QUICK);
+    assert!(matches!(refused,Err(e) if e.kind()==io::ErrorKind::PermissionDenied));
+    assert!(Channel::listen(key).is_err());
+    other.kill().unwrap();
+    other.wait().unwrap();
+}
+#[test]
+fn turning_off_withholds_a_pending_answer() {
+    let t = Trial::new();
+    let (mut a, file) = t.window("first");
+    let mut h = t.helper();
+    h.send(ASK);
+    until(|| fs::read(&file).unwrap() == b"x");
+    fs::write(t.0.join("off"), []).unwrap();
+    until(|| t.0.join("stopped").is_file());
+    fs::write(t.0.join("resume"), []).unwrap();
+    let reply = h.read();
+    assert_eq!(reply["result"]["isError"], true);
+    assert!(!reply.to_string().contains("first"));
+    h.close();
+    a.kill().unwrap();
+    a.wait().unwrap();
+}
+
+#[test]
+fn verify_both_ends_even_if_the_pipe_name_matches() {
+    let mut scope = Scope::new("test").unwrap();
+    let pid = process::id();
+    let session = scope.login.session;
+    scope.verify(pid, session).unwrap();
+    assert!(scope.verify(pid, session.wrapping_add(1)).is_err());
+    scope.image.push('x');
+    assert!(scope.verify(pid, session).is_err());
+    scope.image.pop();
+    scope.login.user.push('x');
+    assert!(scope.verify(pid, session).is_err());
+}
+#[test]
+fn all_six_tools_and_an_image_larger_than_the_pipe_buffer() {
+    let t = Trial::new();
+    let (mut a, file) = t.window("first");
+    fs::write(t.0.join("resume"), []).unwrap();
+    let mut h = t.helper();
+    for spec in crate::commands::COMMANDS {
+        h.send(&json!({"id":2,"method":"tools/call","params":{"name":spec.name}}).to_string());
+        let answer = h.read();
+        assert_eq!(answer["result"]["isError"], false, "{}", spec.name);
+        if spec.name == "snapshot" {
+            assert_eq!(
+                answer["result"]["content"][1]["data"]
+                    .as_str()
+                    .unwrap()
+                    .len(),
+                1398104
+            );
+        }
+    }
+    assert_eq!(fs::read(file).unwrap(), b"xxxxxx");
+    h.close();
+    a.kill().unwrap();
+    a.wait().unwrap();
+}

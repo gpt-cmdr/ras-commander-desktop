@@ -101,11 +101,16 @@ with the engine's message.
 ## Agents
 
 **Agent access** lets an MCP client, such as Claude Code, work in the open window. It is off each time
-the program starts. It has five tools: `project_state`, `select_plan`, `start_run`, `run_status` and
-`view_map`.
+the program starts. It has six tools: `project_state`, `select_plan`, `start_run`, `run_status`,
+`view_map` and `snapshot`.
+
+On Windows, add a local MCP server with the full path to `ras-commander-desktop.exe` as the command
+and `["mcp"]` as its arguments. The first tool call finds or opens a window. Turn on **Agent access**
+in just the window you want. After a restart, turn it on again. If a call loses its connection,
+check what happened before asking again. The helper never repeats it.
 
 - Every run an agent asks for waits for **Allow this run** in the window.
-- The server listens on this computer only, on a random port, and needs a new token each time.
+- The optional HTTP server listens on this computer only, on a random port, and needs a new token each time.
 - The window shows that access is on. Each call is written to `agent-log.jsonl` in the settings folder.
 - No tool opens another project, changes a file or runs code.
 

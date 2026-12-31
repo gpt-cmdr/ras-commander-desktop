@@ -1,4 +1,4 @@
-//! `ras-commander-desktop [project.prj]`
+//! `ras-commander-desktop [project.prj | mcp]`
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use eframe::egui;
@@ -19,6 +19,14 @@ impl eframe::App for Window {
 
 fn main() -> eframe::Result {
     let project = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    #[cfg(windows)]
+    if project.as_deref() == Some(std::path::Path::new("mcp")) {
+        ras_gui_core::mcp::channel::stdio();
+        return Ok(());
+    }
+    // Be discoverable before the graphics driver starts.
+    #[cfg(windows)]
+    let channel = ras_gui_core::mcp::channel::Channel::open();
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("RAS Commander Desktop")
@@ -39,6 +47,8 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let mut app = App::new(ras_commander_desktop::settings::load());
+            #[cfg(windows)]
+            app.agent_channel(channel);
             if let Some(p) = project {
                 // Dropped on the program's icon, a folder arrives here too.
                 if p.is_dir() {
