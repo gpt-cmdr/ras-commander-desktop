@@ -89,7 +89,7 @@ fn on_gpu(solver: Solver) -> bool {
     matches!(solver, Solver::GpuAmg | Solver::GpuAmgVram)
 }
 
-fn count(n: usize, what: &str) -> String {
+pub(super) fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
@@ -501,7 +501,19 @@ impl App {
             return;
         };
         ui.add_space(4.0);
-        ui.heading(&project.title);
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 110.0).max(40.0);
+            ui.allocate_ui(egui::vec2(width, 22.0), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(&project.title).heading()).truncate())
+                    .on_hover_text(&project.title);
+            });
+            if ui.small_button("Make a copy…").clicked() {
+                self.start_copy(ctx, &project);
+            }
+        });
+        let path = std::path::absolute(&project.path).unwrap_or_else(|_| project.path.clone());
+        ui.add(egui::Label::new(super::folder_name(&path)).truncate())
+            .on_hover_text(path.display().to_string());
         for note in &project.notes {
             ui.colored_label(warn(ui), note);
         }
@@ -864,12 +876,6 @@ impl App {
                 if prepared != authored {
                     ui.label(format!("Its files were made by HEC-RAS {prepared}"));
                 }
-                if let Some(messages) = &p.input_messages {
-                    let text = format!(
-                        "While HEC-RAS made the plan's files, it showed this, and nobody saw it:\n{messages}"
-                    );
-                    ui.colored_label(warn(ui), text);
-                }
                 self.plan_status(ui, ctx, &p);
                 if self.can_tick(&p) || self.hec_ras && can_be_computed(&p) {
                     self.run_controls(ui, &p, ctx);
@@ -902,6 +908,7 @@ impl App {
                 if self.input().is_some() {
                     self.solvers(ui, ctx);
                 }
+                what_hec_ras_said(ui, &p);
                 ui.collapsing("Files and intervals", |ui| plan_files(ui, &p));
             });
     }
@@ -949,29 +956,6 @@ impl App {
                         view = Some(native.clone());
                     }
                 });
-            }
-            if let Some(folder) = p.also_written.first().and_then(|f| f.parent()) {
-                let names = p.also_written.iter().filter_map(|f| f.file_name());
-                let names: Vec<_> = names.map(|n| n.to_string_lossy()).collect();
-                ui.label(format!(
-                    "With these results HEC-RAS also wrote {}. It worked on a copy, so files with \
-                     these names in or beside your project are as they were. The new ones are in",
-                    names.join(" and ")
-                ));
-                ui.small(folder.display().to_string());
-            }
-            if let Some(messages) = &p.messages {
-                let text = format!(
-                    "While it made these results, HEC-RAS showed this, and nobody saw it:\n{messages}"
-                );
-                ui.colored_label(warn(ui), text);
-            }
-            if let Some(files) = &p.not_kept {
-                let text = format!(
-                    "HEC-RAS also wrote these files, but they could not be kept. Another program \
-                     may have had them open. If you need them, compute the plan again.\n{files}"
-                );
-                ui.colored_label(warn(ui), text);
             }
             // Under the buttons, which then stay where they are when the comparison comes in.
             if ran_or_ready && !state.hint.is_empty() {
@@ -1154,6 +1138,38 @@ fn problems(p: &PlanRow) -> String {
     let all = p.problems.iter();
     let all: Vec<String> = all.map(|x| format!("{}: {}", x.what, x.detail)).collect();
     all.join("\n")
+}
+
+/// What HEC-RAS said and wrote beside the plan's files and results. It can be long, so it is below what
+/// can be done with the plan.
+fn what_hec_ras_said(ui: &mut Ui, p: &PlanRow) {
+    let mut say = |text: String| ui.colored_label(warn(ui), text);
+    if let Some(messages) = &p.input_messages {
+        say(format!(
+            "While HEC-RAS made the plan's files, it showed this, and nobody saw it:\n{messages}"
+        ));
+    }
+    if let Some(messages) = &p.messages {
+        say(format!(
+            "While HEC-RAS computed the plan, it showed this, and nobody saw it:\n{messages}"
+        ));
+    }
+    if let Some(files) = &p.not_kept {
+        say(format!(
+            "HEC-RAS also wrote these files, but they could not be kept. Another program may have \
+             had them open. If you need them, compute the plan again.\n{files}"
+        ));
+    }
+    if let Some(folder) = p.also_written.first().and_then(|f| f.parent()) {
+        let names = p.also_written.iter().filter_map(|f| f.file_name());
+        let names: Vec<_> = names.map(|n| n.to_string_lossy()).collect();
+        ui.label(format!(
+            "With its results HEC-RAS also wrote {}. It worked on a copy, so files with these names \
+             in or beside your project are as they were. The new ones are in",
+            names.join(" and ")
+        ));
+        ui.small(folder.display().to_string());
+    }
 }
 
 /// What the plan's files name and the project does not have.

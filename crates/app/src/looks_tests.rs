@@ -110,6 +110,39 @@ fn a_plan_whose_run_was_refused_is_not_called_ready() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// What HEC-RAS said can be long. Why the plan can't run, and what can be done about it, come first.
+#[test]
+fn a_refusal_stands_above_what_hec_ras_said() {
+    let _window = one_window();
+    let (prj, engine) = small_project("refused-with-messages");
+    let dir = prj.parent().unwrap().to_owned();
+    does(&dir, "01", "refuse");
+    let mut h = window(&prj, engine);
+    choose(&mut h, 0);
+    wait(&mut h, "assessment", checked);
+    let project = h.state_mut().project.as_mut().unwrap();
+    let plan = &mut Arc::make_mut(project).plans[0];
+    plan.input_messages = Some("RAS: Warning of the preparation".into());
+    plan.messages = Some("RAS: Warning of the run".into());
+    plan.not_kept = Some("Two.dss (in use)".into());
+    plan.also_written = vec![dir.join("made").join("Out.dss")];
+    h.run_steps(3);
+    let refused = h.get_by_label("This solver cannot run this plan:").rect();
+    let solvers = h.get_by_label("Solvers").rect();
+    for said in [
+        "Warning of the preparation",
+        "Warning of the run",
+        "Two.dss (in use)",
+        "HEC-RAS also wrote Out.dss",
+    ] {
+        let said = h.get_by_label_contains(said).rect();
+        assert!(said.top() >= refused.bottom() && said.top() >= solvers.bottom());
+    }
+    picture(&mut h, "refused with messages");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn an_answer_that_comes_late_does_not_replace_one_asked_for_since() {
     let _window = one_window();

@@ -4,8 +4,10 @@
 mod agent;
 mod before;
 mod checks;
+mod copy;
 mod early;
 mod layer_panel;
+mod layer_properties;
 mod legend;
 pub mod make;
 mod map;
@@ -69,6 +71,7 @@ fn primary(label: &str) -> egui::Button<'static> {
 
 /// How long the end of the program waits for a slow drive.
 const SAVED_WITHIN: Duration = Duration::from_secs(2);
+const COPYING: &str = "Wait for the copy to finish or stop it before opening another project.";
 const OPENING: &str = "A project is already opening.";
 
 /// The smallest heights of the map and of the panel below it, in points.
@@ -115,24 +118,42 @@ fn short(ui: &mut Ui, notes: &[String], color: Color32) {
     });
 }
 
+/// The project and its folder, so that a copy and its original can be told apart in the taskbar.
+fn window_title(project: &Project) -> String {
+    let full = std::path::absolute(&project.path).unwrap_or_else(|_| project.path.clone());
+    let title = project.title.trim();
+    let folder = full.parent().unwrap_or(&full).display();
+    format!("{title} — {folder} — RAS Commander Desktop")
+}
+
+fn folder_name(project: &Path) -> String {
+    let folder = project.parent().unwrap_or(project);
+    folder
+        .file_name()
+        .unwrap_or(folder.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn scroll_keys(ui: &mut Ui, height: f32) {
+    let step = ui.input(|i| {
+        let by = |key, step| if i.key_pressed(key) { step } else { 0.0 };
+        by(egui::Key::PageUp, 0.8 * height) - by(egui::Key::PageDown, 0.8 * height)
+            + by(egui::Key::Home, 1.0e6)
+            - by(egui::Key::End, 1.0e6)
+    });
+    if step != 0.0 {
+        ui.scroll_with_delta_animation(egui::vec2(0.0, step), egui::style::ScrollAnimation::none());
+    }
+}
+
 /// A list that can be longer than the window. Page Up, Page Down, Home and End go through it too.
 fn all_of(ui: &mut Ui, notes: &[String], color: Color32) {
     let height = ui.ctx().content_rect().height() * 0.6;
     egui::ScrollArea::vertical()
         .max_height(height)
         .show(ui, |ui| {
-            let step = ui.input(|i| {
-                let by = |key, step| if i.key_pressed(key) { step } else { 0.0 };
-                by(egui::Key::PageUp, 0.8 * height) - by(egui::Key::PageDown, 0.8 * height)
-                    + by(egui::Key::Home, 1.0e6)
-                    - by(egui::Key::End, 1.0e6)
-            });
-            if step != 0.0 {
-                ui.scroll_with_delta_animation(
-                    egui::vec2(0.0, step),
-                    egui::style::ScrollAnimation::none(),
-                );
-            }
+            scroll_keys(ui, height);
             for note in notes {
                 ui.add(egui::Label::new(RichText::new(note).color(color)).wrap());
             }
@@ -365,6 +386,7 @@ pub struct App {
     to_compare: VecDeque<plans::Pair>,
     agent: agent::Agent,
     make: make::Make,
+    copy: Option<copy::Dialog>,
     runs: Vec<Record>,
     viewed: Option<Viewed>,
     map: Map,
@@ -389,10 +411,15 @@ pub struct App {
     notices: Vec<(Notice, String)>,
     /// The map still needs to explain a blank view after Dismiss.
     map_error: Option<String>,
+    /// The layer whose Properties window is open, if any.
+    properties: Option<layer_properties::Properties>,
+    /// The file window being opened for a layer, and how that went.
+    folder_job: Option<Job<Result<(), String>>>,
     confirm_close: bool,
     offer: Option<offer::Offer>,
     /// What was told to stop and has not ended yet.
     stopping: Vec<Stopping>,
+    unfinished_copy: Option<String>,
     /// The window closes as soon as nothing is left in `stopping`.
     closing: bool,
 }
@@ -402,6 +429,7 @@ pub struct App {
 enum Stopping {
     Run(Box<engine::Running>),
     Work(native::Work),
+    Copy(ras_gui_core::copy::Work),
     Server(ras_gui_core::mcp::Server),
 }
 
@@ -416,6 +444,7 @@ impl Stopping {
                 };
                 format!("{what}, and clearing away the copy of the project")
             }
+            Self::Copy(_) => "Making a copy".into(),
             Self::Server(_) => "Agent access".into(),
         }
     }
@@ -424,6 +453,7 @@ impl Stopping {
         match self {
             Self::Run(r) => r.is_done(),
             Self::Work(w) => w.is_done(),
+            Self::Copy(w) => w.is_done(),
             Self::Server(s) => s.is_done(),
         }
     }
@@ -474,6 +504,7 @@ impl App {
             to_compare: VecDeque::new(),
             agent,
             make: make::Make::default(),
+            copy: None,
             runs: Vec::new(),
             viewed: None,
             map,
@@ -490,15 +521,22 @@ impl App {
             engine_files_shown: false,
             notices,
             map_error: None,
+            properties: None,
+            folder_job: None,
             confirm_close: false,
             offer: None,
             stopping: Vec::new(),
+            unfinished_copy: None,
             closing: false,
         }
     }
 
     /// Reads a project in the background: on a network folder that can take seconds.
     pub fn open_project(&mut self, path: &Path, ctx: &egui::Context) {
+        if self.copying() {
+            self.report(Notice::General, COPYING.into());
+            return;
+        }
         // Opening a project another way drops a project choice that is still open.
         if matches!(self.pick, Some((Pick::Project, _))) {
             self.pick = None;
@@ -517,6 +555,10 @@ impl App {
     fn opened(&mut self, path: &Path, result: Opened, ctx: &egui::Context) {
         match result {
             Ok((p, mut runs)) => {
+                if !self.copying() {
+                    self.dismiss_copy();
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title(&p)));
                 // Sibling projects share fast-unsteady-runs and can both have a p01.
                 // Match the input name, not the parent directory (projects can move).
                 runs.retain(|r| belongs_to(&p, r));
@@ -559,6 +601,8 @@ impl App {
                 self.agent.ask = None;
                 self.before = None;
                 self.viewed = None;
+                self.properties = None;
+                self.folder_job = None;
                 self.forget_map_error();
                 self.notices
                     .retain(|(kind, _)| !matches!(kind, Notice::Opening | Notice::Rereading));
@@ -649,7 +693,18 @@ impl App {
     }
 
     fn poll_stopping(&mut self, ctx: &egui::Context) {
-        self.stopping.retain(|s| !s.is_done());
+        self.stopping.retain_mut(|s| {
+            if !s.is_done() {
+                return true;
+            }
+            if let Stopping::Copy(w) = s
+                && let Some(Err(reason)) = w.finished()
+                && w.left_files()
+            {
+                self.unfinished_copy = Some(reason);
+            }
+            false
+        });
         if !self.stopping.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -660,6 +715,7 @@ impl App {
         self.closing = true;
         self.stop_all();
         self.make.stop();
+        self.dismiss_copy();
         let runs = std::mem::take(&mut self.running).into_iter();
         self.stopping
             .extend(runs.map(|a| Stopping::Run(Box::new(a.run))));
@@ -682,7 +738,9 @@ impl App {
     /// still to be cleared away then is, without a window.
     fn close_when_stopped(&mut self, ctx: &egui::Context) {
         self.poll_stopping(ctx);
-        if self.stopping.is_empty() || ctx.input(|i| i.viewport().close_requested()) {
+        if (self.stopping.is_empty() && self.unfinished_copy.is_none())
+            || ctx.input(|i| i.viewport().close_requested())
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -691,6 +749,14 @@ impl App {
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_stopping(ctx);
         while let Some(e) = Writes::error(&mut self.saving) {
+            self.report(Notice::General, e);
+        }
+        if let Some(job) = &mut self.folder_job {
+            job.poll_doing("Opening the folder");
+        }
+        if let Some(Job::Ready(result)) = self.folder_job.take_if(|j| matches!(j, Job::Ready(_)))
+            && let Err(e) = result
+        {
             self.report(Notice::General, e);
         }
         self.poll_projection(ctx);
@@ -738,6 +804,7 @@ impl App {
         if let Some((path, Job::Ready(result))) =
             self.map_job.take_if(|(_, j)| matches!(j, Job::Ready(_)))
         {
+            self.properties = None;
             let shown = result.and_then(|made| self.map.show(path.clone(), made));
             self.forget_map_error();
             if let Err(e) = &shown {
@@ -758,6 +825,7 @@ impl App {
         self.look_at_ticked(ctx);
         self.poll_runs(ctx);
         self.poll_make(ctx);
+        self.poll_copy(ctx);
     }
 
     pub fn logic(&mut self, ctx: &egui::Context, render: Option<RenderState>) {
@@ -767,7 +835,7 @@ impl App {
         self.dropped(ctx);
         self.map.logic(ctx, render);
         self.poll(ctx);
-        if !self.running.is_empty() || self.make.working() {
+        if !self.running.is_empty() || self.make.working() || self.copying() {
             // The elapsed time.
             ctx.request_repaint_after(Duration::from_millis(250));
             if ctx.input(|i| i.viewport().close_requested()) {
@@ -788,6 +856,7 @@ impl App {
         egui::Panel::top("top").show(ui, |ui| self.top(ui, &ctx));
         self.agent_window(&ctx);
         self.engine_window(&ctx);
+        self.properties_window(&ctx);
         egui::Panel::bottom("notice").show(ui, |ui| {
             ui.label(
                 "Experimental. The fast-unsteady engine is not HEC-RAS and its results are not \
@@ -847,6 +916,8 @@ impl App {
             self.approval(&ctx);
         } else if self.before.is_some() {
             self.before_question(&ctx);
+        } else if self.copy.as_ref().is_some_and(|d| !d.hidden) {
+            self.copy_window(&ctx);
         } else {
             self.offer_question(&ctx);
         }
@@ -950,27 +1021,46 @@ impl App {
             }
             return;
         }
+        if self.copy.as_ref().is_some_and(|d| !d.hidden) {
+            if escape() {
+                self.escape_copy();
+            }
+            return;
+        }
         if self.offer_is_shown() {
             if escape() {
                 self.offer = None;
             }
             return;
         }
-        if (self.engine_files || self.agent.shown) && escape() {
+        if (self.properties.is_some() || self.engine_files || self.agent.shown) && escape() {
             // The map legend is another area at the same level as the windows.
+            let properties = egui::Id::unique("Properties");
             let agent = egui::Id::unique("Agent access");
             let engine = egui::Id::unique("Engine files");
             let top = ctx.memory(|m| {
                 m.layer_ids()
                     .map(|layer| layer.id)
                     .filter(|&id| {
-                        (self.agent.shown && id == agent) || (self.engine_files && id == engine)
+                        (self.properties.is_some() && id == properties)
+                            || (self.agent.shown && id == agent)
+                            || (self.engine_files && id == engine)
                     })
                     .last()
             });
             // Escape can arrive before egui records a newly opened window.
-            let top = top.unwrap_or(if self.agent.shown { agent } else { engine });
-            if top == agent {
+            let top = top.unwrap_or_else(|| {
+                if self.properties.is_some() {
+                    properties
+                } else if self.agent.shown {
+                    agent
+                } else {
+                    engine
+                }
+            });
+            if top == properties {
+                self.properties = None;
+            } else if top == agent {
                 self.agent.shown = false;
             } else {
                 self.engine_files = false;
@@ -981,6 +1071,10 @@ impl App {
             let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key);
             ctx.input_mut(|i| i.consume_shortcut(&shortcut))
         };
+        if self.copying() && (pressed(egui::Key::O) || ctx.input(|i| i.key_pressed(egui::Key::F5)))
+        {
+            self.report(Notice::General, COPYING.into());
+        }
         if self.can_open() {
             if pressed(egui::Key::O) {
                 self.start_pick(Pick::Project, ctx);
@@ -1011,7 +1105,9 @@ impl App {
 
     fn close_question(&mut self, ctx: &egui::Context) {
         egui::Modal::new(egui::Id::unique("close")).show(ctx, |ui| {
-            ui.label(if self.make.working() {
+            ui.label(if self.copying() {
+                "Closing the window stops the copy and any running plans."
+            } else if self.make.working() {
                 "HEC-RAS is still working on a plan. Closing the window stops it, and plans that run."
             } else {
                 "Plans are still running. Closing the window stops them."
@@ -1031,6 +1127,14 @@ impl App {
     /// Says what the window waits for before it closes.
     fn stopping_notice(&self, ctx: &egui::Context) {
         egui::Modal::new(egui::Id::unique("stopping")).show(ctx, |ui| {
+            if let Some(note) = &self.unfinished_copy {
+                ui.set_max_width(520.0);
+                ui.label(note);
+                if ui.button("Close").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.strong("Stopping…");
@@ -1145,6 +1249,18 @@ impl App {
         let Some(path) = path else { return };
         // A question on screen, or work that has started, keeps its say.
         let working = self.busy() || self.opening.is_some() || self.make.working();
+        if self.copy.is_some() {
+            self.report(
+                Notice::General,
+                if self.copying() {
+                    COPYING
+                } else {
+                    "Finish choosing the copy first, then choose the file again."
+                }
+                .into(),
+            );
+            return;
+        }
         let blocked = working
             || self.offer_is_shown()
             || self.agent.ask.is_some()
@@ -1193,7 +1309,8 @@ impl App {
     }
 
     fn can_open(&self) -> bool {
-        !self.busy()
+        !self.copying()
+            && !self.busy()
             && !self.make.working()
             && self.opening.is_none()
             && self.before.is_none()
@@ -1203,7 +1320,9 @@ impl App {
 
     fn open_button(&self, ui: &mut Ui, button: egui::Button<'_>) -> egui::Response {
         let response = ui.add_enabled(self.can_open(), button);
-        if self.opening.is_some() {
+        if self.copying() {
+            response.on_disabled_hover_text(COPYING)
+        } else if self.opening.is_some() {
             response.on_disabled_hover_text(OPENING)
         } else {
             response
@@ -1221,8 +1340,8 @@ impl App {
             }
             let open = self.project.as_ref().map(|p| p.path.clone());
             if let Some(path) = open
-                && ui
-                    .add_enabled(self.can_open(), egui::Button::new("Reload"))
+                && self
+                    .open_button(ui, egui::Button::new("Reload"))
                     .on_hover_text("F5")
                     .clicked()
             {
@@ -1321,6 +1440,9 @@ impl App {
             format!("Opening {}…", name.to_string_lossy())
         });
         let reading = (self.map_job.is_some() || self.map.busy()).then_some("Reading map data…");
+        if self.copy.as_ref().is_some_and(|d| d.hidden) {
+            ui.label("Making a copy… Use Make a copy… to see progress or stop.");
+        }
         let work = [
             opening.as_deref(),
             self.make
@@ -1388,7 +1510,11 @@ impl App {
         // What the search found for Python, before the window borrows the settings.
         let tools = if open { self.tools(ctx).cloned() } else { None };
         let python_found = tools.as_ref().and_then(|t| t.python.clone());
-        let python_problem = tools.and_then(|t| t.broken.or(t.chosen_python_problem));
+        let python_problem = tools.and_then(|t| {
+            // The button below searches again here.
+            let broken = t.broken.map(|_| format!("{}.", make::BROKEN));
+            broken.or(t.chosen_python_problem)
+        });
         egui::Window::new("Engine files")
             .id(egui::Id::unique("Engine files"))
             .open(&mut open)

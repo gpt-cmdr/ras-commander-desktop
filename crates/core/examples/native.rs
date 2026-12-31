@@ -31,6 +31,7 @@ fn main() -> Result<(), String> {
             let at = work.started.elapsed().as_secs_f64();
             match said {
                 Said::Doing(what) => println!("{at:6.1} {what}"),
+                Said::Stuck(what, help) => println!("{at:6.1} {what}. {help}"),
                 Said::Ended(plan, None) => println!("{at:6.1} {plan} ended"),
                 Said::Ended(plan, Some(e)) => println!("{at:6.1} {plan}: {e}"),
             }

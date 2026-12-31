@@ -1,0 +1,125 @@
+{
+  "schema": 1,
+  "pull_request": 58,
+  "reviewed_commit": "7a2b70083bf35c034356a41a53b8916227c67475",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "program",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the tests of core in a build of its own in every round, 109 at the end; clippy for core",
+        "22 files written with h5py: every version of the format with addresses of 2, 4 and 8 bytes, whole and cut off, with a block in front, and the form HEC-RAS 5.0.7 writes",
+        "the repairs taken back in core: the test of the stopped copy and the tests of cut-off files fail",
+        "the window tests on GitHub, 162 passed, and the pictures of the refusal and of HEC-RAS at work",
+        "after the cut: the difference to the third round and to main, the text, the changelog and the checks on GitHub"
+      ],
+      "tried_to_break": [
+        "files of no length, of a few bytes, of plain text, and files that go on behind their stated end",
+        "a copy stopped before and after a file is opened",
+        "a message of HEC-RAS with several sentences",
+        "a refusal under messages of many lines",
+        "the test of closing the window, frame by frame, when the work ends within one frame"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "program",
+      "severity": "blocker",
+      "summary": "The new window test for a prepared file that is cut off failed.",
+      "at": "crates/core/src/project.rs",
+      "outcome": "withdrawn",
+      "why": "What happens with results that are cut off was taken out after the third round. It is pull request 65 now, with a review of its own."
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Files with short addresses or of a newer form were called cut off.",
+      "at": "crates/core/src/prepared.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "What HEC-RAS asks was cut after its first sentence.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "The solvers still stood below the messages of HEC-RAS.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "The test of the stopped copy passed when the next file was opened first.",
+      "at": "crates/core/src/native/copy_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A short text file was called cut off, a block in front of the file was not known, and the file was looked at twice.",
+      "at": "crates/core/src/prepared.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "Results that are cut off still counted as the plan's results, and the map tried to draw them.",
+      "at": "crates/core/src/project.rs",
+      "outcome": "withdrawn",
+      "why": "What happens with results that are cut off was taken out after the third round. It is pull request 65 now, with a review of its own."
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "The search for the start of a file could run past the largest number.",
+      "at": "crates/core/src/prepared.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "blocker",
+      "summary": "The window tests did not compile.",
+      "at": "crates/app/src/runs_tests.rs",
+      "outcome": "withdrawn",
+      "why": "What happens with results that are cut off was taken out after the third round. It is pull request 65 now, with a review of its own."
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "The page did not say that older results are used instead, and could say a reason twice.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "withdrawn",
+      "why": "What happens with results that are cut off was taken out after the third round. It is pull request 65 now, with a review of its own."
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/58.md",
+    "crates/app/src/early_tests.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/looks_tests.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/app/src/tests.rs",
+    "crates/core/examples/native.rs",
+    "crates/core/src/native.rs",
+    "crates/core/src/native/copy_tests.rs",
+    "crates/core/src/prepared.rs",
+    "crates/core/tests/engine.rs"
+  ],
+  "not_checked": "A real run in HEC-RAS and the five window tests that need real projects. A file that is damaged in the middle but has its full length still gives the reader's own words."
+}
