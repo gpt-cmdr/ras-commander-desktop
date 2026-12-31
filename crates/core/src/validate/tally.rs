@@ -325,6 +325,17 @@ mod tests {
         }
     }
 
+    /// The last digit of 1 and of 1.125 is the same in 32 bits.
+    #[test]
+    fn exactly_the_rounding_of_both_numbers_is_no_longer_inside() {
+        let digit = f64::from(f32::EPSILON);
+        for (over, expected) in [(0.0, true), (0.5, true), (0.99, true), (1.0, false)] {
+            let values = [1.0, 1.125 + over * digit];
+            assert_eq!(inside(values, [true; 2], 0.125), expected, "{over}");
+            assert_eq!(inside(values, [false; 2], 0.125), over == 0.0, "{over}");
+        }
+    }
+
     /// A file can keep the ground with other digits than the water surface.
     #[test]
     fn the_ground_of_a_dry_cell_counts_with_its_own_digits() {

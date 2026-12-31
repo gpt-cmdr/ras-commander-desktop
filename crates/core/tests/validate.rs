@@ -1925,6 +1925,47 @@ fn a_face_wet_at_its_highest_and_dry_at_one_time_is_left_out_then() {
     assert_eq!((d.values, d.too_shallow), (16, 0));
 }
 
+/// A few times are gone through together.
+#[test]
+fn a_run_of_many_times_finds_its_difference_at_the_right_one() {
+    let stamp = |hour: usize| format!("{:02}JAN2024 {:02}:00:00:000", 1 + hour / 24, hour % 24);
+    let stamps: Vec<_> = (0..40).map(stamp).collect();
+    let stamps: Vec<_> = stamps.iter().map(String::as_str).collect();
+    let run = || {
+        let (start, end) = ("01Jan2024 00:00:00", "02Jan2024 15:00:00");
+        let mut f = empty("US Customary", &stamps, start, end);
+        add_area(&mut f, "Area", 10.0, [1.0; 3], [100.0; 3]);
+        // Dry once, late in the run.
+        (0..3).for_each(|cell| f.set(&time(&area("Area", LEVEL)), [36, cell], 10.0));
+        f
+    };
+    let (a, mut b) = (run(), run());
+    b.set(&time(&area("Area", LEVEL)), [35, 1], 0.0);
+    b.set(&time(&area("Area", SPEED)), [38, 2], 50.0);
+    let c = both(&a, &b);
+    for (quantity, kind, place, when, values) in [
+        (
+            WaterSurface,
+            cells("Area"),
+            1,
+            "2024-01-02 11:00:00",
+            [117, 3],
+        ),
+        (Velocity, faces("Area"), 2, "2024-01-02 14:00:00", [156, 4]),
+    ] {
+        let row = row(&c, quantity, &kind);
+        let d = differences(row);
+        // At one time none of its places has water.
+        assert_eq!([d.values, d.dry_in_both + d.too_shallow], values);
+        assert_eq!((d.places, d.outside), (values[1], 1), "{quantity}");
+        let found = largest(row);
+        assert_eq!(
+            (found.0, found.1.as_deref()),
+            (Place::Number(place), Some(when))
+        );
+    }
+}
+
 // 2.4: flooded cells
 
 #[test]
