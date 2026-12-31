@@ -262,10 +262,6 @@ fn runs_on(id: &attempt::Identity) -> bool {
 fn helper() {
     if let Some(root) = std::env::var_os("JOB_ROOT") {
         let (model, what) = (Model(root.into()), std::env::var("JOB_ORDER").unwrap());
-        if what == "leave" {
-            model.list().remove(0).leave(&model.notes());
-            return;
-        }
         let order = model.order(&what);
         pause("before", &order.project);
         let number = attempt::new_key().unwrap();
@@ -1128,61 +1124,50 @@ fn results_go_on_waiting() {
     }
 }
 
-/// A person doesn't want to wait for them any more. Also when the window is ended by force meanwhile.
+/// The plan is computed again while older results wait. Those are kept too, but the plan has the newer ones.
 #[test]
-fn files_that_wait_are_left_where_they_are() {
-    for at in ["", "written", "settled", "clearing", "cleared"] {
-        let model = Model::new(&format!("left there {at}-"));
-        fs::write(model.0.join("nobody"), "").unwrap();
-        model.go();
-        model.ended_at("compute 07 04", "ended");
-        wait("the script", || !runs_on(&model.script()));
+fn a_newer_run_beside_results_that_wait() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    // Moved, and copied because another program reads them.
+    for read_by_another in [false, true] {
+        let model = finished_alone(&format!("waits beside a newer one {read_by_another}"));
         let copy = model.copies().remove(0);
-        let made = contents(&copy);
-        let held = alone(&copy.join("M.p07.hdf"));
+        let (source, waiting) = (copy.join("M.p07.hdf"), contents(&copy));
+        let held = alone(&source);
+        assert_waits(&model, &model.open().1[0]);
+        let (end, _) = ended(Work::start(model.order("compute 07"), || ()));
+        assert_eq!(end, Ok(()));
+        // The newest is the first.
         let (_, runs) = model.open();
-        assert_eq!(model.records(), ["p07 running", "p04 failed"]);
-        assert_waits(&model, &runs[0]);
-        if !at.is_empty() {
-            model.ended_at("leave", at);
-        }
-        if at == "written" {
-            // The record says so, but not yet the job.
-            assert_waits(&model, &model.open().1[0]);
-        }
-        let left = runs[0].clone().leave(&model.notes());
-        let whole = |run: &NativeRun| {
-            let why = run.why().unwrap();
-            assert!(why.contains(&*outside::shown(&copy)), "{why}");
-            assert!(why.contains("They were left in"), "{why}");
-            assert_eq!(run.status(), Status::Failed);
-            assert!(!run.unresolved() && !run.waits && run.output.is_none());
+        let [newer, older] = &runs[..] else {
+            panic!("{runs:?}")
         };
-        whole(&left);
-        // Nothing tries again, whether it could be kept or not.
-        let began = Instant::now();
-        for held in [Some(held), None] {
-            let (job, runs) = model.open();
-            assert!(job.is_none());
-            whole(&runs[0]);
-            let notes = fs::read_dir(model.notes()).unwrap().count();
-            assert_eq!(notes, 0, "{at}");
-            drop(held);
+        assert_waits(&model, older);
+        assert_eq!(newer.status(), Status::Written);
+        let made = contents(&newer.folder);
+        drop(held);
+        assert!(contents(&copy) == waiting);
+        // What deletes a file asks for more than this allows.
+        let reads = fs::File::options().read(true).share_mode(1).open(&source);
+        let reads = reads.unwrap();
+        if !read_by_another {
+            drop(reads);
+            model.open();
+        } else {
+            model.open();
+            drop(reads);
         }
-        assert!(began.elapsed() < Duration::from_secs(2));
-        assert_eq!(model.records(), ["p07 failed", "p04 failed"]);
-        assert!(contents(&copy) == made, "{at}");
+        let (_, runs) = model.open();
+        assert_eq!(model.records(), ["p07 written", "p07 written"]);
+        assert_eq!(runs[0].folder, newer.folder);
+        assert!(contents(&newer.folder) == made);
+        let kept = fs::read(runs[1].output.as_ref().unwrap()).unwrap();
+        assert!(waiting.contains(&(source, kept)));
+        let project = Project::open(&model.project()).unwrap();
+        let plan = project.plans.iter().find(|p| p.number == "p07").unwrap();
+        assert_eq!(plan.native_results, newer.output);
+        model.assert_clean("waits beside a newer one");
     }
-    // They could be kept before the person said so.
-    let model = finished_alone("left too late");
-    let held = alone(&model.copies()[0].join("M.p07.hdf"));
-    let (_, runs) = model.open();
-    drop(held);
-    model.open();
-    let kept = runs[0].clone().leave(&model.notes());
-    assert_eq!(kept.status(), Status::Written);
-    model.assert_results(&[kept], "p07", "plan 07\n");
-    model.assert_clean("left too late");
 }
 
 /// A person's word that it is over, while something is in the way of results that nobody tried to keep.

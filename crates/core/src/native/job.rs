@@ -666,21 +666,6 @@ impl Job {
         }
     }
 
-    /// Ends a plan whose files wait, because a person doesn't want to wait for that. They stay where they
-    /// are.
-    fn leave(mut self) {
-        let copy = std::mem::take(&mut self.extras.copy);
-        self.copies.retain(|c| *c != copy);
-        self.waits = None;
-        let why = format!(
-            "HEC-RAS has finished this plan, but the files it made were not kept. They were left in {}. \
-             Delete that folder when you no longer need them.",
-            outside::shown(&copy)
-        );
-        self.end(0, Status::Failed, Some(&why), None);
-        self.close(1);
-    }
-
     fn read(place: &Path) -> Option<Self> {
         let mut job: Self = serde_json::from_slice(&fs::read(place.join(NOTE)).ok()?).ok()?;
         job.place = place.to_owned();
@@ -923,15 +908,6 @@ impl NativeRun {
     /// says more about it.
     pub fn free(&self, notes: &Path) -> bool {
         place(self, notes).is_some_and(|p| !p.exists() || lock(&p).is_ok())
-    }
-
-    /// Has the files that wait stay where they are, and doesn't wait for them any more.
-    pub fn leave(self, notes: &Path) -> Self {
-        let ours = |j: &Job| here(&j.computer) && j.has(&self.folder) && j.waits.is_some();
-        if let Some(job) = place(&self, notes).and_then(|p| Job::hold(&p, ours)) {
-            job.leave();
-        }
-        self.now(notes)
     }
 
     /// The same as it is by now.

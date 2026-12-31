@@ -11,7 +11,6 @@ use std::process::Child;
 use std::time::{Duration, Instant};
 
 const SETTLE: &str = "It isn't running any more";
-const LEAVE: &str = "Leave them there";
 
 /// The folder with the project's folder.
 fn beside(prj: &Path) -> &Path {
@@ -223,7 +222,6 @@ fn results_that_cannot_be_kept_yet_wait_for_a_reload() {
     assert!(h.query_by_label_contains("Under Runs, choose").is_none());
     let app = h.state();
     assert_eq!(app.not_now(&[app.plan().unwrap()]), None);
-    h.get_by_label(LEAVE);
     assert!(state(&mut h)["hec_ras_runs"][0]["message"] == why);
     h.get_by_label("Files of p07 not kept yet");
     pictures(&mut h, "leftover job, its files wait");
@@ -238,37 +236,6 @@ fn results_that_cannot_be_kept_yet_wait_for_a_reload() {
         runs.iter().any(|r| r.status() == Status::Written)
     });
     assert_finished(&h, &prj);
-    drop(h);
-    std::fs::remove_dir_all(beside(&prj)).unwrap();
-}
-
-/// The person doesn't want to wait for them.
-#[test]
-fn results_that_wait_can_be_left_where_they_are() {
-    let _window = one_window();
-    let (mut h, prj, in_the_way) = results_wait("hec-ras-results-left");
-    press(&mut h, LEAVE);
-    wait(&mut h, "the end of the waiting", |a| {
-        !a.make.working() && a.make.settling.is_none() && !hec_ras_run(a).waits
-    });
-    h.run_steps(3);
-    let run = hec_ras_run(h.state());
-    let why = run.why().unwrap().to_owned();
-    assert_eq!(run.status(), Status::Failed);
-    assert!(why.contains("They were left in"), "{why}");
-    assert!(h.query_all_by_label_contains(&why).count() >= 2);
-    assert!(h.query_by_label(LEAVE).is_none() && h.query_by_label(SETTLE).is_none());
-    assert!(h.query_by_label_contains("not kept yet").is_none());
-    pictures(&mut h, "leftover job, its files were left there");
-    std::fs::remove_dir(&in_the_way).unwrap();
-    press_reload(&mut h);
-    wait(&mut h, "the project", |a| a.opening.is_none());
-    assert_eq!(hec_ras_run(h.state()).why(), Some(&*why));
-    let left = std::fs::read_dir(beside(&prj)).unwrap().flatten();
-    let left = left.filter(|e| e.path().join("M.p07.hdf").is_file());
-    assert_eq!(left.count(), 1);
-    let notes = std::fs::read_dir(beside(&prj).join("settings/attempts"));
-    assert_eq!(notes.unwrap().count(), 0);
     drop(h);
     std::fs::remove_dir_all(beside(&prj)).unwrap();
 }
