@@ -42,6 +42,8 @@ pub struct NativeRun {
     #[serde(skip)]
     pub not_kept: Option<String>,
     #[serde(skip)]
+    pub snapshot_error: Option<String>,
+    #[serde(skip)]
     pub folder: PathBuf,
 }
 
@@ -74,6 +76,7 @@ impl Going {
                 not_read: None,
                 messages: None,
                 not_kept: None,
+                snapshot_error: None,
                 folder: PathBuf::new(),
             },
             plan: plan.to_owned(),
@@ -180,13 +183,14 @@ impl NativeRun {
         run.plan = plan_number(Path::new(plan));
         run.not_read = output.as_deref().and_then(|p| prepared::whole(p).err());
         run.output = output.filter(|_| run.not_read.is_none());
+        run.snapshot_error = crate::snapshots::Store::problem_in(&folder);
         run.folder = folder;
         Some(run)
     }
 }
 
 /// What HEC-RAS computed for a project through this program, newest first.
-pub(crate) fn runs(runs_dir: &Path, project: &Path) -> Vec<NativeRun> {
+pub fn runs(runs_dir: &Path, project: &Path) -> Vec<NativeRun> {
     let stem = project.file_stem().unwrap_or_default();
     let folders = std::fs::read_dir(made_dir(runs_dir)).into_iter().flatten();
     let folders = folders.flatten().map(|e| e.path());

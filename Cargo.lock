@@ -4422,14 +4422,18 @@ checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
 name = "ras-commander-desktop"
 version = "0.1.0-exp"
 dependencies = [
+ "ab_glyph",
  "eframe",
  "egui_kittest",
+ "epaint_default_fonts",
  "ras-gui-core",
  "rfd",
  "rustgis-engine",
  "rustgis-ui-egui",
  "serde",
  "serde_json",
+ "tiny-skia",
+ "winit",
 ]
 
 [[package]]

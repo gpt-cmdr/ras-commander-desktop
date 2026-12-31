@@ -65,3 +65,4 @@ mod tests {
         super::tell(end, || panic!("on purpose"), gone);
     }
 }
+pub mod snapshots;

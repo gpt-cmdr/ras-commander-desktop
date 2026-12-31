@@ -445,6 +445,7 @@ pub fn run(
                 &r,
                 stop,
                 |_| {},
+                &desc.version,
                 |record| {
                     c.attempts.push(Attempt {
                         solver: solver.flag().into(),

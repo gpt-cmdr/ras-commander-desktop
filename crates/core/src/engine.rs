@@ -4,7 +4,7 @@
 //! the child's, Cancel can stop it at any time, and the GUI works with any engine build (oneMKL,
 //! faer or CUDA) without being rebuilt.
 
-mod recovery;
+pub(crate) mod recovery;
 use crate::native::read_to_end;
 use crate::project::Companions;
 use crate::refusals;
@@ -831,6 +831,18 @@ impl Record {
         self.report["engine_report"]["solver"].as_str()
     }
 
+    pub fn engine_version(&self) -> Option<&str> {
+        self.report["engine_report"]["version"]
+            .as_str()
+            .or_else(|| self.report["version"].as_str())
+            .or_else(|| {
+                self.report["producer"]
+                    .as_str()?
+                    .strip_prefix("ras-commander-fast-unsteady ")
+            })
+            .or_else(|| self.extra.get("engine_version")?.as_str())
+    }
+
     /// The solver the run was asked to use.
     pub fn asked(&self) -> Option<&str> {
         let at = self.arguments.iter().position(|a| a == "--solver")?;
@@ -1231,6 +1243,15 @@ fn begun(req: &Request) -> Record {
 /// Carries out one run in a new folder of its own, and saves its record and log there. Whatever goes
 /// wrong is in the record.
 pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 'static) -> Record {
+    run_versioned(req, cancel, event, "")
+}
+
+fn run_versioned(
+    req: &Request,
+    cancel: &AtomicBool,
+    event: impl Fn(Event) + Send + 'static,
+    version: &str,
+) -> Record {
     let _job = match crate::solvers::solver_job(&req.notes) {
         Ok(job) => job,
         Err(e) => {
@@ -1239,7 +1260,7 @@ pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 's
             return record;
         }
     };
-    run_observed(req, cancel, event, |_| Ok(()))
+    run_observed(req, cancel, event, version, |_| Ok(()))
 }
 
 /// A comparison already holds the job slot. Save its link to this run before the child starts.
@@ -1247,9 +1268,13 @@ pub(crate) fn run_observed(
     req: &Request,
     cancel: &AtomicBool,
     event: impl Fn(Event) + Send + 'static,
+    version: &str,
     starting: impl FnOnce(&Record) -> Result<(), String>,
 ) -> Record {
     let mut record = begun(req);
+    if !version.is_empty() {
+        record.extra.insert("engine_version".into(), json!(version));
+    }
     record.input_written_ms = written_ms(&req.input);
     record.folder = match new_folder(req, record.started_unix) {
         Ok(folder) => folder,
@@ -1481,6 +1506,7 @@ fn read_record(folder: &Path) -> Option<Record> {
         .and_then(|p| Some(folder.join(p.file_name()?)))
         .filter(|p| p.is_file());
     record.folder = folder.to_owned();
+    record.unsaved = crate::snapshots::Store::problem_in(folder);
     if record.status == Status::Unknown {
         record.wall_seconds = None;
         record.output = None;
@@ -1578,6 +1604,16 @@ pub struct Running {
 impl Running {
     /// Starts a run; `wake` is called when there is something new to show.
     pub fn start(req: Request, wake: impl Fn() + Clone + Send + 'static) -> Self {
+        Self::observed(req, String::new(), wake, |_| {}, |_| {})
+    }
+
+    pub fn observed(
+        req: Request,
+        version: String,
+        wake: impl Fn() + Clone + Send + 'static,
+        progress: impl Fn(&Event) + Send + 'static,
+        ended: impl FnOnce(&Record) + Send + 'static,
+    ) -> Self {
         let cancel = Arc::new(Control::default());
         let news = Arc::new(Mutex::new(News::default()));
         let (done_tx, done) = channel();
@@ -1590,10 +1626,18 @@ impl Running {
         let thread = std::thread::spawn(move || {
             let on_line = wake.clone();
             let work = || {
-                run(&req, &flag.stop, move |e| {
-                    told.lock().unwrap().add(e);
-                    on_line();
-                })
+                let record = run_versioned(
+                    &req,
+                    &flag.stop,
+                    move |e| {
+                        progress(&e);
+                        told.lock().unwrap().add(e);
+                        on_line();
+                    },
+                    &version,
+                );
+                ended(&record);
+                record
             };
             crate::tell(done_tx, work, wake);
         });
@@ -1612,7 +1656,16 @@ impl Running {
 
     #[cfg(windows)]
     /// Watches a live solver found when the project was read, without starting another one.
-    pub fn resume(mut record: Record, notes: PathBuf, wake: impl Fn() + Send + 'static) -> Self {
+    pub fn resume(record: Record, notes: PathBuf, wake: impl Fn() + Send + 'static) -> Self {
+        Self::resume_observed(record, notes, wake, |_| {})
+    }
+    #[cfg(windows)]
+    pub fn resume_observed(
+        mut record: Record,
+        notes: PathBuf,
+        wake: impl Fn() + Send + 'static,
+        ended: impl FnOnce(&Record) + Send + 'static,
+    ) -> Self {
         let cancel = Arc::new(Control::default());
         let (tx, rx) = channel();
         let started = Instant::now();
@@ -1641,6 +1694,7 @@ impl Running {
                     let _job = crate::solvers::solver_job(&notes).ok();
                     recovery::Search::default().recover(&mut record, &notes, Some(&flag));
                     record.owner = None;
+                    ended(&record);
                     record
                 },
                 wake,
@@ -1904,6 +1958,17 @@ mod tests {
             unsaved.contains("the disk is full") && unsaved.contains("the pipe broke"),
             "{unsaved}"
         );
+    }
+
+    #[test]
+    fn snapshot_version_from_a_producer_record() {
+        let r: Record = serde_json::from_value(json!({
+            "schema":"test", "plan":"p01", "engine":"engine", "input":"p01.hdf",
+            "arguments":[], "started_unix":1, "status":"written",
+            "report":{"producer":"ras-commander-fast-unsteady 0.7.0"}
+        }))
+        .unwrap();
+        assert_eq!(r.engine_version(), Some("0.7.0"));
     }
 
     #[test]
