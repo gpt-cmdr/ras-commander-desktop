@@ -379,7 +379,12 @@ fn sorted(points: impl IntoIterator<Item = [f64; 2]>) -> Vec<[u64; 2]> {
 /// What is drawn has the numbers its tables have: the same corners stand at both.
 #[test]
 fn a_drawn_cell_is_the_cell_with_that_number() {
-    for name in ["places", "places-metric", "places-degrees"] {
+    for name in [
+        "places",
+        "places-metric",
+        "places-degrees",
+        "places-several",
+    ] {
         let f = file(name);
         let drawn = ras_gui_core::layers::read(&f.path).unwrap();
         assert_eq!(
@@ -414,6 +419,39 @@ fn a_drawn_cell_is_the_cell_with_that_number() {
     }
 }
 
+/// One row on the map is one place, with all of its parts, under the name its table has.
+#[test]
+fn a_drawn_section_or_storage_area_has_all_its_parts() {
+    let f = file("places-several");
+    let drawn = ras_gui_core::layers::read(&f.path).unwrap();
+    let rows = |name: &str| {
+        let layer = drawn.layers.iter().find(|l| l.name == name).unwrap();
+        let parts = |parts: &mut dyn Iterator<Item = &[[f64; 2]]>| {
+            parts.map(<[_]>::to_vec).collect::<Vec<_>>()
+        };
+        let shapes = layer.shapes.iter().map(|mut row| parts(&mut row));
+        let texts = layer.columns.iter().filter_map(|(_, c)| match c {
+            Column::Text(all) => Some(all.clone()),
+            _ => None,
+        });
+        (texts.collect::<Vec<_>>(), shapes.collect::<Vec<_>>())
+    };
+    let (names, shapes) = rows("Storage Areas");
+    assert_eq!(names[0], ["Lake", "Pond", "Basin"]);
+    // Two points are no area.
+    assert_eq!(shapes.iter().map(Vec::len).collect::<Vec<_>>(), [3, 1, 1]);
+    for (name, shape) in names[0].iter().zip(shapes) {
+        assert_eq!(f.shape(Storage(name)).unwrap(), shape);
+    }
+    let (names, shapes) = rows("Cross Sections");
+    assert_eq!(names, [["White"; 2], ["Upper"; 2], ["1000", "900"]]);
+    assert_eq!(shapes.iter().map(Vec::len).collect::<Vec<_>>(), [1, 2]);
+    for (station, shape) in names[2].iter().zip(shapes) {
+        let section = Section("White", "Upper", station.as_str());
+        assert_eq!(f.shape(section).unwrap(), shape);
+    }
+}
+
 #[test]
 fn every_place_has_its_shape() {
     let f = file("places-degrees");
@@ -444,6 +482,11 @@ fn every_place_has_its_shape() {
     assert_eq!(shape(Cell("West", 2)).len(), 5);
     assert_eq!(f.beside("West", 1).unwrap(), [0, 2]);
     assert_eq!(f.beside("West", 5).unwrap(), [2]);
+    // A cell that doesn't have the face, none at all, and one that isn't there.
+    for face in [5, 4, 6] {
+        let e = file("places-damaged").beside("West", face).unwrap_err();
+        assert!(e.to_string().contains("contradicts itself"), "{e}");
+    }
     // A ghost cell is the outer side of a face.
     assert!(near(
         &shape(Cell("West", 3))[0],

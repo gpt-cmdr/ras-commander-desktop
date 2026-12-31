@@ -322,7 +322,8 @@ pub(crate) fn stamp(path: &Path) -> Answer<Stamp> {
     })
 }
 
-fn clean(s: &str) -> String {
+/// A name as the window shows it. HEC-RAS 5.0.7 has blanks after some.
+pub(crate) fn clean(s: &str) -> String {
     s.trim_matches([' ', '\0']).to_owned()
 }
 fn number(v: &Value, ty: &AttributeType, i: usize) -> Option<Number> {
@@ -1010,11 +1011,15 @@ fn face(s: &File, base: &str, i: f64) -> Answer<Line> {
     Ok(line)
 }
 
-fn faces(s: &File, base: &str, cell: usize) -> Answer<Vec<(usize, Line)>> {
+/// The numbers of a cell's faces.
+fn around(s: &File, base: &str, cell: usize) -> Answer<Vec<[f64; 1]>> {
     let path = format!("{base}/Cells Face and Orientation");
     let [start, count] = rows(s, &format!("{path} Info"), cell as f64, 1.0)?[0];
-    let own: Vec<[f64; 1]> = rows(s, &format!("{path} Values"), start, count)?;
-    let own = own.into_iter();
+    rows(s, &format!("{path} Values"), start, count)
+}
+
+fn faces(s: &File, base: &str, cell: usize) -> Answer<Vec<(usize, Line)>> {
+    let own = around(s, base, cell)?.into_iter();
     own.map(|[i]| Ok((i as usize, face(s, base, i)?))).collect()
 }
 
@@ -1119,12 +1124,19 @@ impl Catalog {
         })
     }
 
-    /// The cells on the two sides of a face.
+    /// The cells on the two sides of a face. Each of them has to have the face too.
     pub fn beside(&self, area: &str, face: usize) -> Result<Vec<usize>, Refusal> {
-        let path = format!("{}/Faces Cell Indexes", self.area(area)?.path());
-        let cells = self.with(|s| rows::<2>(s, &path, face as f64, 1.0))?;
-        let cells = cells.into_iter().flatten().filter(|i| *i >= 0.0);
-        Ok(cells.map(|i| i as usize).collect())
+        let (base, face) = (self.area(area)?.path(), face as f64);
+        self.with(|s| {
+            let cells: Vec<[f64; 2]> = rows(s, &format!("{base}/Faces Cell Indexes"), face, 1.0)?;
+            let cells = cells.into_iter().flatten().filter(|i| *i >= 0.0);
+            let cells: Vec<_> = cells.map(|i| i as usize).collect();
+            let has = |cell: &usize| around(s, &base, *cell).is_ok_and(|own| own.contains(&[face]));
+            if cells.is_empty() || !cells.iter().all(has) {
+                return Err("The file contradicts itself about the cells beside this face".into());
+            }
+            Ok(cells)
+        })
     }
 
     /// The lines around a place: those of its faces for a cell.
@@ -1140,10 +1152,9 @@ impl Catalog {
             Section(..) => parts(s, &format!("{XS}/Polyline"), i),
             Storage(_) => {
                 let rings = parts(s, &format!("{SA}/Polygon"), i)?;
-                Ok(rings
-                    .iter()
-                    .map(|r| crate::layers::close(r).collect())
-                    .collect())
+                // The map leaves out those with fewer points.
+                let rings = rings.iter().filter(|r| r.len() > 2);
+                Ok(rings.map(|r| crate::layers::close(r).collect()).collect())
             }
         })
     }

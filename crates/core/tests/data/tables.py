@@ -177,11 +177,14 @@ EAST = ([(x, y) for y in (100, 150) for x in (300, 350, 400, 450)],
         [[0, 7, 3, 6], [1, 8, 4, 7], [2, 9, 5, 8], [6]], 3)
 
 
-def lines(group, kind, shapes, to_file):
+def lines(group, kind, shapes, to_file, part=100):
+    """Each shape has another part after so many points."""
     starts = np.cumsum([0] + [len(s) for s in shapes])
+    parts = [[[i, min(part, len(s) - i)] for i in range(0, len(s), part)] for s in shapes]
+    first = np.cumsum([0] + [len(p) for p in parts])
     dataset(group, kind + " Info", ["Point Starting Index", "Point Count", "Part Starting Index", "Part Count"],
-            [[starts[i], len(s), i, 1] for i, s in enumerate(shapes)], "i4")
-    dataset(group, kind + " Parts", ["Point Starting Index", "Point Count"], [[0, len(s)] for s in shapes], "i4")
+            [[starts[i], len(s), first[i], len(parts[i])] for i, s in enumerate(shapes)], "i4")
+    dataset(group, kind + " Parts", ["Point Starting Index", "Point Count"], sum(parts, []), "i4")
     dataset(group, kind + " Points", ["X", "Y"], [to_file(p) for s in shapes for p in s], "f8")
 
 
@@ -219,7 +222,10 @@ def mesh(g, name, first, to_file, points, faces, between, cells, real):
     a.attrs["Min Face Length Ratio"] = np.float64(np.float32(0.05))
 
 
-def places(name, to_file, metric=False, projection=None, west=WEST, moved=0):
+def places(name, to_file, metric=False, projection=None, west=WEST, moved=0, several=False):
+    # As HEC-RAS 5.0.7 does it, a space can be at the end of a name.
+    text = lambda name: name + b" " * several
+    more = [(40, -60), (60, -60), (60, -40), (40, -40), (300, -100), (400, -100), (400, 0), (300, 0)] if several else []
     with h5py.File(name, "w") as f:
         f.attrs["File Version"] = np.bytes_("HEC-RAS 6.6")
         f.attrs["Units System"] = np.bytes_("SI" if metric else "US Customary")
@@ -227,29 +233,31 @@ def places(name, to_file, metric=False, projection=None, west=WEST, moved=0):
             f.attrs["Projection"] = np.bytes_(projection)
         g = f.create_group("Geometry")
         g.attrs["Property Tables Last Computed"] = np.bytes_("01Jan2026 10:00:00")
-        mesh(g, "West", 100, to_file, *west)
+        mesh(g, text(b"West").decode(), 100, to_file, *west)
         mesh(g, "East", 200, to_file, *EAST)
         areas = g["2D Flow Areas"]
-        areas["Attributes"] = np.array([(b"West", 3), (b"East", 3)], [("Name", "S8"), ("Cell Count", "i4")])
+        areas["Attributes"] = np.array([(text(b"West"), 3), (b"East", 3)], [("Name", "S8"), ("Cell Count", "i4")])
         lines(areas, "Polygon", [[(0, 100), (200, 100), (250, 150), (200, 200), (0, 200)],
                                  [(300, 100), (450, 100), (450, 150), (300, 150)]], to_file)
         # It has no table.
         lines(g.create_group("2D Flow Area Break Lines"), "Polyline", [[(275, 110), (275, 200)]], to_file)
         xs = g.create_group("Cross Sections")
-        xs["Attributes"] = np.array([(b"White", b"Upper", b"1000"), (b"White", b"Upper", b"900")],
+        xs["Attributes"] = np.array([(text(b"White"), text(b"Upper"), text(rs)) for rs in (b"1000", b"900")],
                                     [("River", "S8"), ("Reach", "S8"), ("RS", "S8")])
         there = lambda p: to_file((p[0] + moved, p[1]))
-        lines(xs, "Polyline", [[(-50, 250), (250, 250)], [(50, 60), (50, 240)]], there)
+        cut = [(50, 60), *[(50, 140), (50, 160)] * several, (50, 240)]
+        lines(xs, "Polyline", [[(-50, 250), (250, 250)], cut], there, 2)
         t = g.create_group("GeomPreprocess/Property Tables")
         dataset(t, "XSEC Info", ["Starting Index", "Count"], [[0, 2], [2, 2]], "i4", "Column=")
         dataset(t, "XSEC Value", [["Elevation", ""], ["Area Chan", ""], ["Conv Chan", ""]],
                 [[1, 0, 0], [2, 301, 3300000.5], [1, 0, 0], [2, 302, 0.123456789]], key="Variables")
         sa = g.create_group("Storage Areas")
-        sa["Attributes"] = np.array([(b"Lake", b"Elev Vol RC", 0, 0), (b"Pond", b"Simple Area", 5, 2),
-                                     (b"Basin", b"Elev Vol RC", 0, 0)],
+        sa["Attributes"] = np.array([(text(b"Lake"), b"Elev Vol RC", 0, 0), (b"Pond", b"Simple Area", 5, 2),
+                                     (text(b"Basin"), b"Elev Vol RC", 0, 0)],
             [("Name", "S8"), ("Mode", "S16"), ("Avg Area", "f4"), ("Min Elev", "f4")])
-        lines(sa, "Polygon", [[(0, -100), (100, -100), (100, 0), (0, 0)], [(150, -100), (250, -100), (250, 0), (150, 0)],
-                              [(400, 100), (450, 100), (450, 150), (400, 150)]], there)
+        lines(sa, "Polygon", [[(0, -100), (100, -100), (100, 0), (0, 0), *more],
+                              [(150, -100), (250, -100), (250, 0), (150, 0)],
+                              [(400, 100), (450, 100), (450, 150), (400, 150), *[(410, 90), (420, 90)] * several]], there, 4)
         dataset(sa, "Volume Elevation Info", ["Starting Index", "Count"], [[0, 2], [0, 0], [2, 2]], "i4")
         dataset(sa, "Volume Elevation Values", ["Volume", "Elevation"], [[0, 1], [401, 2], [0, 1], [403, 2]])
 
@@ -271,3 +279,42 @@ with h5py.File("places-no-tables.hdf", "r+") as f:
     for name in ("West", "East"):
         for table in ("Cells Volume", "Faces Area"):
             del g[f"2D Flow Areas/{name}/{table} Elevation Info"], g[f"2D Flow Areas/{name}/{table} Elevation Values"]
+
+
+def exchange(group, names, a, b):
+    for name in names:
+        rows = group[name][()]
+        rows[[a, b]] = rows[[b, a]]
+        group[name][()] = rows
+
+
+# Lake has an island and a second basin, Basin a part of two points, and cross section 900 a gap. In the other file
+# the same places are under each other's number or name: faces 4 and 5 of West, both of cell 2, cells 0 and 1 of
+# East, both cross sections, and the storage areas Lake and Basin.
+for name in ("places-several.hdf", "places-exchanged.hdf"):
+    places(name, turned(30, 406000, 1800000), projection="EPSG:2965", several=True)
+with h5py.File("places-exchanged.hdf", "r+") as f:
+    g = f["Geometry"]
+    west, east = g["2D Flow Areas/West "], g["2D Flow Areas/East"]
+    exchange(west, ["Faces FacePoint Indexes", "Faces Cell Indexes", "Faces Area Elevation Info"], 4, 5)
+    exchange(east, ["Cells Face and Orientation Info", "Cells Volume Elevation Info"], 0, 1)
+    for a, name, x, y in [(west, "Cells Face and Orientation Values", 4, 5), (east, "Faces Cell Indexes", 0, 1)]:
+        rows = a[name][()]
+        own = rows[:, :1] if a == west else rows
+        own[:] = np.where(own == x, y, np.where(own == y, x, own))
+        a[name][()] = rows
+    exchange(g, ["Cross Sections/Attributes"], 0, 1)
+    exchange(g, ["Storage Areas/Attributes"], 0, 2)
+
+# Three faces of cell 2 say that they are beside cell 0, beside none, and beside one that isn't there.
+places("places-damaged.hdf", turned(30, 406000, 1800000), projection="EPSG:2965", west=moved, moved=500)
+with h5py.File("places-damaged.hdf", "r+") as f:
+    beside = f["Geometry/2D Flow Areas/West/Faces Cell Indexes"]
+    for face, cell in [(5, 0), (4, -1), (6, 99)]:
+        beside[face, 0] = cell
+
+# Cross section 900 has both ends at one place.
+places("places-point.hdf", turned(30, 406000, 1800000), projection="EPSG:2965")
+with h5py.File("places-point.hdf", "r+") as f:
+    points = f["Geometry/Cross Sections/Polyline Points"]
+    points[3] = points[2]
