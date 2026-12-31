@@ -90,7 +90,7 @@ pub struct Column {
     pub unit: String,
     pub compare: bool,
 }
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Number {
     Float(f32),
     Index(i32),
@@ -107,6 +107,19 @@ impl std::fmt::Display for Number {
             Self::Signed(x) => x.fmt(f),
             Self::Unsigned(x) => x.fmt(f),
         }
+    }
+}
+
+/// Whether an elevation is below the one before. One column holds one kind of number.
+fn lower(a: Number, b: Number) -> bool {
+    use Number::*;
+    match (a, b) {
+        (Float(a), Float(b)) => a < b,
+        (Double(a), Double(b)) => a < b,
+        (Index(a), Index(b)) => a < b,
+        (Signed(a), Signed(b)) => a < b,
+        (Unsigned(a), Unsigned(b)) => a < b,
+        _ => false,
     }
 }
 
@@ -260,7 +273,7 @@ const US: &str = "US Customary";
 fn system(header: &[TypedAttribute], geom: &[TypedAttribute]) -> Option<String> {
     let root = attr(header, "Units System").map(|s| match s.to_ascii_lowercase().as_str() {
         "us customary" => US.into(),
-        "si" | "si units" | "metric" => "SI".into(),
+        "si" | "si units" | "si metric" | "metric" => "SI".into(),
         _ => s,
     });
     let flag = attr(geom, "SI Units").and_then(|s| match s.to_ascii_lowercase().as_str() {
@@ -269,8 +282,8 @@ fn system(header: &[TypedAttribute], geom: &[TypedAttribute]) -> Option<String> 
         _ => None,
     });
     match (root.as_deref(), flag) {
-        (Some(a @ (US | "SI")), Some(b)) if a != b => Some(CONFLICT.into()),
-        (_, Some(s)) => Some(s.into()),
+        (Some(a), Some(b)) if a != b => Some(CONFLICT.into()),
+        (None, Some(s)) => Some(s.into()),
         _ => root,
     }
 }
@@ -438,9 +451,13 @@ pub fn open(path: &Path) -> Answer<Catalog> {
                         a.settings.push((key.into(), v));
                     }
                 }
-                let ds = s.group_members(&path).map_err(|e| e.to_string())?.datasets;
+                let inside = s.group_members(&path).map_err(|e| e.to_string())?;
+                let ds = inside.datasets;
+                // HEC-RAS keeps these two as groups.
                 for label in ["Infiltration", "Percent Impervious"] {
-                    if has(&ds, label) && !f.not_shown.contains(&label) {
+                    if (has(&inside.groups, label) || has(&ds, label))
+                        && !f.not_shown.contains(&label)
+                    {
                         f.not_shown.push(label);
                     }
                 }
@@ -720,9 +737,6 @@ impl<'a> Dataset<'a> {
                 return Ok(None);
             };
             let Value::Strings(v) = &a.value else {
-                if name == "Units" {
-                    return Ok(None);
-                }
                 return Err(format!("Cannot read {name} in {path}"));
             };
             if name == "Variables" && (a.shape.len() != 2 || a.shape[1] != 2) {
@@ -841,7 +855,7 @@ fn curve(
         {
             return Err("An elevation is missing".into());
         }
-        if last.is_some_and(|v| z < v) {
+        if last.is_some_and(|v| lower(z, v)) {
             return Err("An elevation is lower than the one before".into());
         }
         last = Some(z);
@@ -970,6 +984,7 @@ impl Catalog {
                 c
             }
             Section(r, b, x) => {
+                let (r, b, x) = (clean(r), clean(b), clean(x));
                 let i = unique(self.sections.iter().enumerate().filter_map(|(i, v)| {
                     (v.river == r && v.reach == b && v.station == x).then_some(i)
                 }))?;
@@ -983,6 +998,7 @@ impl Catalog {
                 )?
             }
             Storage(name) => {
+                let name = clean(name);
                 let i = unique(
                     self.storage
                         .iter()

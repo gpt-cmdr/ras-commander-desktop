@@ -189,6 +189,25 @@ fn units_must_agree() {
 }
 
 #[test]
+fn units_of_the_whole_file() {
+    const DIFFER: &str = "units differ in this file";
+    for (name, units, plain, feet) in [
+        ("si-metric", Some("SI"), "unit not recorded", DIFFER),
+        ("si-metric-conflict", Some(DIFFER), DIFFER, DIFFER),
+        ("unknown-units", Some(DIFFER), DIFFER, DIFFER),
+        ("no-units", None, "unit not recorded", "ft"),
+    ] {
+        let f = file(name);
+        assert_eq!(f.units.as_deref(), units, "{name}");
+        for (area, unit) in [("Plain", plain), ("Feet", feet)] {
+            let c = f.read(Cell(area, 0)).unwrap().curve.unwrap();
+            assert_eq!(c.columns[0].unit, unit, "{name} {area}");
+            assert_eq!(c.columns[0].compare, unit == "ft", "{name} {area}");
+        }
+    }
+}
+
+#[test]
 fn empty_root_and_lowercase_units() {
     for name in ["legacy", "guards"] {
         assert_eq!(file(name).units.as_deref(), Some("US Customary"));
@@ -262,6 +281,9 @@ fn raw_group_and_clean_choice() {
     for name in ["Pool", "Pool "] {
         assert!(f.read(Cell(name, 0)).is_ok());
     }
+    let f = file("tables");
+    assert!(f.read(Storage("Lake ")).is_ok());
+    assert!(f.read(Section("A ", "B ", "1 ")).is_ok());
     assert_eq!(file("guards").areas.last().unwrap().name, "Wrong");
     assert!(
         open(Path::new("tests/data/collision.hdf"))
@@ -290,7 +312,10 @@ fn omitted_layers_inside_areas() {
 #[test]
 fn inconsistent_columns_and_singles() {
     let f = file("guards");
+    let c = f.read(Cell("Unstated", 0)).unwrap().curve.unwrap();
+    assert_eq!(c.columns[0].unit, "ft");
     for (area, why) in [
+        ("Numbered", "Cannot read Units"),
         ("Units", "unit count is 1 for 2 columns"),
         ("Repeated", "repeated"),
         ("Blank", "Missing"),

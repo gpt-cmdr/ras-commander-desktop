@@ -92,7 +92,8 @@ with h5py.File("legacy.hdf", "w") as f:
     a = cell(g, "Pool ")
     a.attrs["Cell Volume Tolerance"] = np.float32(0.01)
     a.attrs["Laminar Depth"] = np.float32(1)
-    a["Infiltration"] = a["Percent Impervious"] = [1]
+    # HEC-RAS keeps these two as groups with their own datasets.
+    a["Infiltration/Curve Number"] = a["Percent Impervious/Percent Impervious"] = [1]
     g["Cross Sections/Attributes"] = np.array([(b"A", b"B", b"1")],
         [("River", "S4"), ("Reach", "S4"), ("RS", "S4")])
     section(g, "GeomPreprocess/Property Tables")
@@ -123,6 +124,8 @@ with h5py.File("guards.hdf", "w") as f:
     dataset(a, "Cells Surface Area", ["Surface Area"], [1, 2])
     cell(g, "Wrong ", units=["M", "m^3"])
     cell(g, "Good")
+    cell(g, "Numbered")["Cells Volume Elevation Values"].attrs["Units"] = [1, 2]
+    cell(g, "Unstated")["Cells Volume Elevation Values"].attrs["Units"] = h5py.Empty("S1")
     g.create_group("Storage Areas")
     g.create_group("Percent Impervious")
     section(g, "GeomPreprocess/Hyd Property Tables", 2)
@@ -138,6 +141,17 @@ with h5py.File("collision.hdf", "w") as f:
     g = f.create_group("Geometry")
     cell(g, "Pool")
     cell(g, "Pool ")
+
+# The units a file states for the whole model, and one table that states feet.
+for name, system, si in [("si-metric", "SI Metric", None), ("si-metric-conflict", "SI Metric", "False"),
+                         ("unknown-units", "Fathoms", "False"), ("no-units", " ", None)]:
+    with h5py.File(name + ".hdf", "w") as f:
+        f.attrs["Units System"] = np.bytes_(system)
+        g = f.create_group("Geometry")
+        if si:
+            g.attrs["SI Units"] = np.bytes_(si)
+        cell(g, "Plain")
+        cell(g, "Feet", units=["ft", "ft^3"])
 
 with h5py.File("no-geometry.hdf", "w") as f:
     f.create_group("Terrain")
