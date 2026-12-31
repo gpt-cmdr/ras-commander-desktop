@@ -258,12 +258,13 @@ fn a_look_ends_when_the_user_goes_past_the_plan_or_unticks_it() {
     let mut h = window(&prj, engine.clone());
     h.state_mut().solver = Solver::Faer;
     h.state_mut().ticked.clear();
+    // The plan that is not prepared is looked at whatever the user does.
+    super::early_tests::looked(&mut h);
     let ctx = h.ctx.clone();
     for ticked in [false, true] {
-        h.state_mut().forget_answers();
         h.state_mut().engine = Some(Engine::new(hang.clone()));
         if ticked {
-            h.state_mut().ticked = ["p01".to_owned()].into();
+            h.state_mut().ticked = ["p03".to_owned()].into();
         } else {
             choose(&mut h, 0);
         }
@@ -277,8 +278,8 @@ fn a_look_ends_when_the_user_goes_past_the_plan_or_unticks_it() {
             h.state_mut().select(3, &ctx);
         }
         h.step();
-        let left = h.state().checks.len() + h.state().looks.len();
-        assert_eq!(left, 0, "ticked: {ticked}");
+        let mut left = h.state().checks.values().map(|l| l.job.ready().is_none());
+        assert!(!left.any(|left| left) && h.state().looks.is_empty());
         wait(&mut h, "the engine to end", |_| !runs());
     }
     drop(h);

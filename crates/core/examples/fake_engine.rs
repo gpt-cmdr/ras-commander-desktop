@@ -132,7 +132,8 @@ fn main() {
             return std::thread::sleep(std::time::Duration::from_secs(8));
         }
         let exe = std::env::current_exe().unwrap();
-        std::process::Command::new(exe).arg("stay").spawn().unwrap();
+        #[expect(clippy::zombie_processes, reason = "it is there to outlive this one")]
+        let _stays = std::process::Command::new(exe).arg("stay").spawn().unwrap();
         return;
     }
     let has = |a: &str| args.iter().any(|x| x == a);
