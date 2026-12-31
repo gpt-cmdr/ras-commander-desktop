@@ -232,11 +232,28 @@ fn main() {
         std::process::exit(3);
     }
     match mode {
-        "ok" | "no record" => {
+        "ok" | "no record" | "hold" => {
+            if mode == "hold" {
+                std::fs::write(out, "half").unwrap();
+                for _ in 0..600 {
+                    if let Ok(action) =
+                        std::fs::read_to_string(std::path::Path::new(out).with_file_name("go"))
+                    {
+                        if action == "fail" {
+                            eprintln!("no boundary at A\nstopped");
+                            std::process::exit(101);
+                        }
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
             std::fs::write(out, "results").unwrap();
             if mode == "no record" {
                 // Something else has the name of the record.
-                std::fs::create_dir(std::path::Path::new(out).with_file_name("run.json")).unwrap();
+                let p = std::path::Path::new(out).with_file_name("run.json");
+                let _ = std::fs::remove_file(&p);
+                std::fs::create_dir(p).unwrap();
             }
             println!(r#"{{"verdict":"written","engine_report":{{"solver":"faer"}}}}"#);
         }

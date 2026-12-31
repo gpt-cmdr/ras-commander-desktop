@@ -44,6 +44,12 @@ impl Active {
     }
 
     pub fn bar(&self, ui: &mut Ui) {
+        if self.run.stop_denied() {
+            ui.colored_label(
+                warn(ui),
+                "Windows did not allow this solver to stop. It is still running.",
+            );
+        }
         match &self.progress {
             Some(p) => {
                 let text = format!("{:.1} of {:.1} simulated hours", p.sim_hours, p.total_hours);
@@ -261,7 +267,7 @@ impl App {
     }
 
     /// Notes a finished run to be compared with the HEC-RAS results of its plan.
-    fn compare_with_native(&mut self, record: &Record) {
+    pub(super) fn compare_with_native(&mut self, record: &Record) {
         let mut plans = self.project.iter().flat_map(|p| &p.plans);
         let native = plans
             .find(|p| p.number == record.plan)
@@ -355,9 +361,9 @@ impl App {
         }
         let latest = self.latest(&p.number);
         // Why an earlier input was refused or failed does not hold for the present one.
-        if let Some(r) =
-            latest.filter(|r| r.status == Status::Written || p.age_of(r) == Age::Present)
-        {
+        if let Some(r) = latest.filter(|r| {
+            matches!(r.status, Status::Written | Status::Unknown) || p.age_of(r) == Age::Present
+        }) {
             let message = || r.message.clone().unwrap_or_default();
             let comparison_notes = || {
                 let notes = r
@@ -375,6 +381,13 @@ impl App {
                 }
             };
             return match r.status {
+                Status::Unknown | Status::Starting | Status::Running => {
+                    let mut text = message();
+                    if r.unresolved() && !r.other_window {
+                        text.push_str("\nUnder Runs, choose “It isn't running any more” only if you know it has stopped.");
+                    }
+                    state("Unknown", warn(ui), text)
+                }
                 Status::Refused => state("Can't run", warn(ui), message()),
                 Status::Failed => state("Failed", bad(ui), message()),
                 Status::Cancelled => state("Stopped", quiet, String::new()),
@@ -985,7 +998,9 @@ impl App {
                 });
             }
             // Under the buttons, which then stay where they are when the comparison comes in.
-            if ran_or_ready && !state.hint.is_empty() {
+            if (ran_or_ready || self.latest(&p.number).is_some_and(Record::unresolved))
+                && !state.hint.is_empty()
+            {
                 ui.label(&state.hint);
             }
         });
@@ -1044,6 +1059,17 @@ impl App {
         }
         plans.iter().find_map(|p| {
             let n = &p.number;
+            if let Some(run) = self.runs.iter().find(|r| r.plan == *n && r.unresolved()) {
+                if run.other_window {
+                    return Some(format!(
+                        "{n} is open in another window and will appear here when it closes."
+                    ));
+                }
+                return Some(format!(
+                    "It isn't known whether {n} is still running. If you know it has stopped, \
+                     choose “It isn't running any more” under Runs."
+                ));
+            }
             if self.active(n).is_some() {
                 return Some(format!("The engine is running {n}"));
             }

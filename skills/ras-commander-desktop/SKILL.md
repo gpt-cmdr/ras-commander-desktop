@@ -25,7 +25,11 @@ another one.
    them, also with `awaiting_approval`; the person may have started others. You can ask while others run;
    `declined` is true then when the answer was no. Do not ask again after a no. An answer that starts with
    "not now" is no refusal: the plan is being run, or HEC-RAS is working on it. Ask again when that has
-   ended.
+   ended. After an unexpected close, `unknown` means the outcome could not be established. Tell the
+   person what the message says. There are no results to map or compare while it is unknown.
+   A run in another window updates automatically. Only the person can choose **It isn't running
+   any more** under **Runs** after checking that the solver has stopped. Ask for status again
+   afterwards because complete results may have been recovered.
 4. `run_status` of a finished run gives the results HDF path. Read numbers from that file with code
    (RAS Commander, h5py), not from the map picture.
 5. `view_map` shows the run in the window and returns a picture of the whole model with it. Other runs and
@@ -33,7 +37,7 @@ another one.
    you describe the picture to the person.
 
 What HEC-RAS itself computed here is under `hec_ras_runs`, with the HEC-RAS version. `runs` and
-`hec_ras_runs` name the newest 20 each, newest first. `run_status` and `view_map` take these names too;
+`hec_ras_runs` list up to 20 each, with any reconnected solver runs first. `run_status` and `view_map` take these names too;
 `run_status` says why one failed. You cannot start HEC-RAS; the person can, in the window. A plan that
 HEC-RAS computes again keeps its earlier results, so check the time of the results you compare with.
 
