@@ -209,9 +209,9 @@ fn map_stays(name: &str, size: [f32; 2], pixels: f32) {
     // Also between the widest panels at the sides.
     all_notes(h.state_mut());
     h.run_steps(5);
-    drag_edge(&mut h, map.left_center(), egui::vec2(600.0, 0.0));
-    let map = map_in_view(&h, "wide at the left");
     drag_edge(&mut h, map.right_center(), egui::vec2(-600.0, 0.0));
+    let map = map_in_view(&h, "wide at the right");
+    drag_edge(&mut h, map.left_center(), egui::vec2(600.0, 0.0));
     picture(&mut h, &format!("{name}, wide sides"));
     let map = map_in_view(&h, "wide sides");
     let below = egui::pos2(map.center().x, window(&h).bottom() - 60.0);
@@ -322,7 +322,8 @@ fn drag_edge(h: &mut Harness<'static, App>, near: egui::Pos2, by: egui::Vec2) {
     let level = |r: &egui::Rect| r.width() > r.height();
     let mut edges = edges.iter().filter(|r| level(r) == (by.x == 0.0));
     let edge = edges.find(|r| r.expand(14.0).contains(near));
-    let from = edge.expect("no edge there").center();
+    let edge = *edge.expect("no edge there");
+    let from = edge.center();
     h.hover_at(from);
     h.run_steps(2);
     h.drag_at(from);
@@ -333,10 +334,13 @@ fn drag_edge(h: &mut Harness<'static, App>, near: egui::Pos2, by: egui::Vec2) {
     }
     h.drop_at(from + by);
     h.run_steps(3);
+    let mut edges = h.get_all_by_role(egui::accesskit::Role::Splitter);
+    let stayed = edges.any(|n| n.rect() == edge);
+    assert!(!stayed, "the edge at {from:?} did not move");
 }
 
 /// Drags the edge between the map and the panel below it up or down.
-fn drag_below(h: &mut Harness<'static, App>, by: f32) {
+pub(super) fn drag_below(h: &mut Harness<'static, App>, by: f32) {
     let map = map_in_view(h, "before dragging");
     drag_edge(h, map.center_bottom(), egui::vec2(0.0, by));
 }
@@ -487,7 +491,7 @@ fn only_an_output_this_plan_asks_for_is_a_warning() {
     let style = h.ctx.global_style();
     let small = egui::TextStyle::Small.resolve(&style).size;
     let normal = style.visuals.text_color();
-    let amber = Color32::from_rgb(139, 76, 0);
+    let amber = look::LIGHT.warn.text;
     assert!(!style.visuals.dark_mode);
     for plan in [0, 1] {
         h.state_mut().select(plan, &ctx);

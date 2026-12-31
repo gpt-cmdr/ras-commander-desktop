@@ -2,6 +2,7 @@
 
 use super::plans::Lead;
 use super::*;
+use look::Tone;
 use ras_gui_core::engine::{Feature, Omission};
 use ras_gui_core::native::Task;
 use ras_gui_core::project::Companions;
@@ -368,7 +369,7 @@ impl App {
     /// What the engine says about this plan: for the chosen solver, then for each of them.
     pub(super) fn solvers(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         if self.engine.is_none() {
-            ui.label("The fast-unsteady engine was not found. Use Engine files… at the top to see what can run this plan.");
+            ui.label("The fast-unsteady engine was not found. Press “Engine not found” at the top to choose it.");
             return;
         }
         if let Some(Err(e)) = self.about.as_ref().and_then(Job::ready) {
@@ -423,18 +424,18 @@ impl App {
                                     ui.spinner();
                                 }
                                 Some(Err(_)) => {
-                                    ui.colored_label(bad(ui), "Could not be checked");
+                                    look::says(ui, Tone::Bad, "Could not be checked");
                                 }
                                 Some(Ok(a)) if a.supported => {
-                                    ui.colored_label(good(ui), "Can run this plan");
+                                    look::says(ui, Tone::Good, "Can run this plan");
                                 }
                                 Some(Ok(a)) => match &a.opt_in {
                                     Some(o) => {
-                                        ui.colored_label(warn(ui), "Needs your permission")
+                                        look::says(ui, Tone::Warn, "Needs your permission")
                                             .on_hover_text(o.names().join("\n"));
                                     }
                                     None => {
-                                        ui.colored_label(bad(ui), "Cannot run this plan");
+                                        look::says(ui, Tone::Bad, "Cannot run this plan");
                                     }
                                 },
                             }
@@ -526,12 +527,11 @@ impl App {
                         .striped(true)
                         .show(ui, |ui| {
                             for f in &a.features {
-                                let color = if f.support == "refused" {
-                                    bad(ui)
-                                } else {
-                                    good(ui)
+                                let tone = match f.support == "refused" {
+                                    true => Tone::Bad,
+                                    false => Tone::Good,
                                 };
-                                ui.colored_label(color, &f.support);
+                                look::says(ui, tone, &f.support);
                                 ui.label(RichText::new(&f.key).monospace());
                                 ui.label(&f.detail);
                                 ui.end_row();
@@ -556,7 +556,7 @@ impl App {
         ui.horizontal_wrapped(|ui| match (able, hec_ras) {
             (Some(solver), _) => {
                 ui.label(format!("{} can run it.", solver.flag()));
-                let use_it = button(&format!("Use {}", solver.flag()), leads);
+                let use_it = button(ui, &format!("Use {}", solver.flag()), leads);
                 if ui.add(use_it).clicked() {
                     self.solver = solver;
                     self.hec_ras = false;
@@ -564,7 +564,7 @@ impl App {
             }
             (None, Some(None)) if !self.hec_ras => {
                 ui.label("HEC-RAS can run it.");
-                self.hec_ras = ui.add(button("Use HEC-RAS", leads)).clicked();
+                self.hec_ras = ui.add(button(ui, "Use HEC-RAS", leads)).clicked();
             }
             (None, Some(Some(why))) => {
                 ui.label(format!("Only HEC-RAS can run it. {why}."));

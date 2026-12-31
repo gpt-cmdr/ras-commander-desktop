@@ -1369,6 +1369,7 @@ fn a_projection_file_can_be_chosen() {
     h.run_steps(3);
     h.get_by_label("Choose a .prj file…");
     picture(&mut h, "no-coordinates");
+    h.state_mut().hold_maps = true;
     h.state_mut().projection = Some(Job::Ready(Some(Ok("EPSG:2965".into()))));
     h.step();
     assert_eq!(h.state().crs, "EPSG:2965");

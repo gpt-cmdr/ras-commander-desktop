@@ -107,7 +107,7 @@ impl App {
     }
 
     /// Whether there is no map at all. The project's terrain can be looked at without a plan.
-    fn nothing_drawn(&self) -> bool {
+    pub(super) fn nothing_drawn(&self) -> bool {
         self.map.shown.is_none() && self.map.empty()
     }
 
@@ -144,30 +144,32 @@ impl App {
     pub(super) fn above_map(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let mut result = Ok(());
         let source = self.map_source();
-        ui.horizontal(|ui| {
-            if let Some(path) = &source
-                && self.map.shown.as_ref() != Some(path)
-                && ui
-                    .add_enabled(self.map_job.is_none(), egui::Button::new("Show this plan"))
-                    .clicked()
-            {
-                self.load_map(path.clone(), ctx);
-            }
-            if !self.map.empty() && ui.button("Full extent").clicked() {
-                result = self.map.zoom_full();
-            }
-            if self.map.explained().is_some() {
-                ui.toggle_value(&mut self.map.legend, "Legend")
-                    .on_hover_text("What the colours of the top layer mean");
-            }
-            if let Some(shown) = self.map.shown.clone() {
-                self.file_label(ui, &shown);
-            }
-        });
+        let nothing = self.nothing_drawn();
+        if source.is_some() || !nothing {
+            ui.horizontal(|ui| {
+                if let Some(path) = &source
+                    && self.map.shown.as_ref() != Some(path)
+                    && ui
+                        .add_enabled(self.map_job.is_none(), egui::Button::new("Show this plan"))
+                        .clicked()
+                {
+                    self.load_map(path.clone(), ctx);
+                }
+                if !self.map.empty() && ui.button("Full extent").clicked() {
+                    result = self.map.zoom_full();
+                }
+                if self.map.explained().is_some() {
+                    ui.toggle_value(&mut self.map.legend, "Legend")
+                        .on_hover_text("What the colours of the top layer mean");
+                }
+                if let Some(shown) = self.map.shown.clone() {
+                    self.file_label(ui, &shown);
+                }
+            });
+        }
         if let Err(e) = result {
             self.report(Notice::Project, e);
         }
-        let nothing = self.nothing_drawn();
         // Where there is no map, there is room for the first of these below.
         let mut notes = if nothing { Vec::new() } else { self.undrawn() };
         let color = if !notes.is_empty() && self.map_error.is_some() {
@@ -189,10 +191,12 @@ impl App {
                 Some(_) => bad(ui),
                 None => ui.visuals().text_color(),
             };
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for line in self.undrawn() {
-                    ui.colored_label(color, line);
-                }
+            look::panel(ui).show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for line in self.undrawn() {
+                        ui.colored_label(color, line);
+                    }
+                });
             });
             return;
         }
@@ -208,7 +212,7 @@ impl App {
         let shown = self.map.shown.as_ref();
         if self.map_job.is_some() && shown.is_some_and(|f| self.of_another_plan(f)) {
             // The map of the plan before stays until this one's is read, but does not pass for it.
-            let veil = ui.visuals().panel_fill.gamma_multiply(0.7);
+            let veil = look::of(ui).canvas.gamma_multiply(0.7);
             ui.painter().rect_filled(rect, 0.0, veil);
         }
         if self.map.legend {
@@ -262,6 +266,7 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
+                ui.spacing_mut().interact_size.y = look::TREE;
                 self.layer_rows(ui);
             });
     }
@@ -287,7 +292,10 @@ impl App {
         match change {
             Some((i, Change::Turn(on))) => self.map.turn(i, on),
             Some((i, Change::Fold(open))) => self.map.fold(i, open),
-            Some((i, Change::Zoom)) => result = self.map.zoom(self.map.extent_of(i)),
+            Some((i, Change::Zoom)) => {
+                self.enlarged = false;
+                result = self.map.zoom(self.map.extent_of(i));
+            }
             Some((i, Change::SeeThrough(percent))) => self.map.see_through(i, percent),
             Some((i, Change::Shift(to))) => self.map.shift(i, to),
             Some((i, Change::OpenFolder)) => self.open_layer_folder(i, &ctx),
@@ -421,6 +429,7 @@ impl App {
                 if row.draws() {
                     let mut percent = row.transparency;
                     let slider = egui::Slider::new(&mut percent, 0..=100).suffix("%");
+                    look::slider(ui);
                     if ui.add(slider.text("Transparency")).changed() {
                         change = Some(Change::SeeThrough(percent));
                     }

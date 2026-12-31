@@ -1,6 +1,7 @@
 //! The runs, their results and how those compare.
 
 use super::*;
+use look::Tone;
 use ras_gui_core::native::NativeRun;
 use ras_gui_core::project::Age;
 use ras_gui_core::refusals;
@@ -81,6 +82,7 @@ impl App {
             self.change_plan(i);
             self.check_selected(ctx);
         }
+        self.enlarged = false;
         self.load_map(results, ctx);
     }
 
@@ -214,10 +216,10 @@ impl App {
                 while let Some(h) = hec_ras.next_if(|h| h.started_ms / 1000 >= r.started_unix) {
                     self.hec_ras_run(ui, h, &mut view, &mut show);
                 }
-                ui.group(|ui| {
+                look::card(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        let (color, word) = status(ui, r.status);
-                        ui.colored_label(color, word);
+                        let (tone, word) = status(r.status);
+                        look::state(ui, tone, word);
                         ui.strong(run_name(r));
                         if let Some(seconds) = r.wall_seconds {
                             ui.label(format!("{seconds:.1} s in total"));
@@ -309,10 +311,10 @@ impl App {
 
     /// A plan that HEC-RAS computed, in the list of runs.
     fn hec_ras_run(&self, ui: &mut Ui, r: &NativeRun, view: &mut Pick, show: &mut Pick) {
-        ui.group(|ui| {
+        look::card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                let (color, word) = status(ui, r.status());
-                ui.colored_label(color, word);
+                let (tone, word) = status(r.status());
+                look::state(ui, tone, word);
                 ui.strong(hec_ras_run_name(r));
                 if let Some(s) = r.seconds {
                     ui.label(format!("{s:.1} s in total"));
@@ -371,7 +373,8 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.heading("Compared with");
                     egui::ComboBox::from_id_salt("reference")
-                        .width(320.0)
+                        .width(ui.available_width().min(320.0))
+                        .truncate()
                         .selected_text(name)
                         .show_ui(ui, |ui| {
                             for r in &references {
@@ -420,6 +423,7 @@ impl App {
             }
         });
         if let Some(path) = open {
+            self.enlarged = false;
             self.load_map(path, ctx);
         }
         if let Some((path, reference)) = against {
@@ -478,13 +482,13 @@ fn results_buttons(
     });
 }
 
-fn status(ui: &Ui, status: Status) -> (Color32, &'static str) {
+fn status(status: Status) -> (Tone, &'static str) {
     match status {
-        Status::Unknown | Status::Starting | Status::Running => (warn(ui), "Unknown"),
-        Status::Written => (good(ui), "Completed"),
-        Status::Refused => (warn(ui), "Refused"),
-        Status::Failed => (bad(ui), "Failed"),
-        Status::Cancelled => (warn(ui), "Cancelled"),
+        Status::Unknown | Status::Starting | Status::Running => (Tone::Warn, "Unknown"),
+        Status::Written => (Tone::Good, "Completed"),
+        Status::Refused => (Tone::Warn, "Refused"),
+        Status::Failed => (Tone::Bad, "Failed"),
+        Status::Cancelled => (Tone::Idle, "Cancelled"),
     }
 }
 

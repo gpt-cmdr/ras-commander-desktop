@@ -178,7 +178,7 @@ impl App {
             ui.colored_label(
                 warn(ui),
                 "The geometry was edited after RAS Mapper last wrote its HDF file, which is what was \
-                 looked at. Open the geometry in RAS Mapper and press Reload to have it looked at as \
+                 looked at. Open the geometry in RAS Mapper and press F5 to have it looked at as \
                  it is now.",
             );
         }
@@ -187,7 +187,7 @@ impl App {
                 let name = other.release();
                 ui.label(format!("Nothing was found against running it as {name}."));
                 let leads = self.lead(p) == Lead::Another;
-                let button = ui.add(button(&format!("Run as {name}"), leads));
+                let button = ui.add(button(ui, &format!("Run as {name}"), leads));
                 let hint = "The engine then solves every plan by the rules of that HEC-RAS version";
                 if button.on_hover_text(hint).clicked() {
                     self.version = Some(other);

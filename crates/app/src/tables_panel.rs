@@ -394,7 +394,7 @@ impl App {
             }
             let left = egui::Layout::right_to_left(egui::Align::Center);
             ui.with_layout(left, |ui| {
-                close = ui.small_button("Close").on_hover_text("Esc").clicked();
+                close = ui.button("Close").on_hover_text("Esc").clicked();
             });
         });
         let entered = t.field(ui);
@@ -442,6 +442,7 @@ impl App {
             });
         self.tables = Some(t);
         if zoom {
+            self.enlarged = false;
             self.map.zoom_to_mark();
         }
         if let Some(asked) = ask {
@@ -616,9 +617,9 @@ impl Shown {
         let mut zoom = false;
         ui.horizontal_wrapped(|ui| {
             ui.strong(self.place.to_string());
-            zoom = self.mark.is_some() && ui.small_button("Zoom to it").clicked();
+            zoom = self.mark.is_some() && ui.button("Zoom to it").clicked();
             if let Ok(table) = &self.table {
-                let copy = ui.add_enabled(fresh, egui::Button::new("Copy").small());
+                let copy = ui.add_enabled(fresh, egui::Button::new("Copy"));
                 let copy = copy.on_hover_text("With all digits, for a spreadsheet");
                 let copy = copy.on_disabled_hover_text("Read the file again first");
                 if copy.clicked() {

@@ -1,6 +1,6 @@
 //! Opening a project by dropping its folder or its `.prj` file on the window.
 
-use super::{App, Job, primary};
+use super::{App, Job, look, primary};
 use eframe::egui;
 use ras_gui_core::find::{self, Found};
 use std::path::{Path, PathBuf};
@@ -55,7 +55,7 @@ impl App {
         // A run belongs to the open project.
         let idle = !self.busy() && !self.make.working() && self.opening.is_none();
         let (mut chosen, mut cancel) = (None, false);
-        let modal = egui::Modal::new(egui::Id::unique("open dropped")).show(ctx, |ui| {
+        let modal = look::question(ctx, "open dropped").show(ctx, |ui| {
             ui.set_max_width(560.0);
             if let [one] = found.as_slice() {
                 ui.heading("Open this HEC-RAS project?");
@@ -81,7 +81,7 @@ impl App {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if let [one] = found.as_slice()
-                    && ui.add_enabled(idle, primary("Open")).clicked()
+                    && ui.add_enabled(idle, primary(ui, "Open")).clicked()
                 {
                     chosen = Some(one.path.clone());
                 }
@@ -105,13 +105,13 @@ pub(super) fn hint(ctx: &egui::Context) {
     let area = ctx.content_rect();
     let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop hint"));
     let painter = ctx.layer_painter(layer);
-    painter.rect_filled(area, 0.0, egui::Color32::from_black_alpha(170));
+    painter.rect_filled(area, 0.0, look::VEIL);
     painter.text(
         area.center(),
         egui::Align2::CENTER_CENTER,
         "Drop a HEC-RAS project folder or .prj file to open it",
-        egui::FontId::proportional(24.0),
-        egui::Color32::WHITE,
+        egui::FontId::proportional(look::ALONE),
+        look::ON_VEIL,
     );
 }
 

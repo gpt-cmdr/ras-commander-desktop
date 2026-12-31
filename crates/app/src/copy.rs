@@ -81,6 +81,12 @@ impl App {
             .is_some_and(|w| w.copying)
     }
 
+    pub(super) fn stop_copy(&self) {
+        if let Some(w) = self.copy.as_ref().and_then(|d| d.work.as_ref()) {
+            w.cancel();
+        }
+    }
+
     pub(super) fn escape_copy(&mut self) {
         if self.copying() {
             self.copy.as_mut().unwrap().hidden = true;
@@ -144,7 +150,7 @@ impl App {
     pub(super) fn copy_window(&mut self, ctx: &egui::Context) {
         let mut d = self.copy.take().unwrap();
         let mut close = false;
-        egui::Modal::new(egui::Id::unique("Make a copy")).show(ctx, |ui| {
+        look::question(ctx, "Make a copy").show(ctx, |ui| {
             ui.set_width(590.0);
             ui.heading(if d.done.is_some() {
                 "Copy made"
@@ -174,7 +180,7 @@ impl App {
                     if ui
                         .add_enabled(
                             self.can_open() && !self.make.working(),
-                            primary("Open the copy"),
+                            primary(ui, "Open the copy"),
                         )
                         .clicked()
                     {
@@ -276,7 +282,7 @@ impl App {
                                 d.choosing.is_none()
                                     && self.opening.is_none()
                                     && !d.folder.trim().is_empty(),
-                                primary(action),
+                                primary(ui, action),
                             )
                             .clicked()
                             && let Some(tools) = self.tools(ctx)
@@ -415,9 +421,9 @@ fn report(ui: &mut Ui, i: &Inventory, full: bool) {
         i.outside
     ));
     if i.blocked.is_empty() {
-        ui.colored_label(good(ui), &i.answer);
+        look::says(ui, look::Tone::Good, &i.answer);
     } else {
-        ui.colored_label(warn(ui), &i.answer);
+        look::says(ui, look::Tone::Warn, &i.answer);
         let numbers = i
             .blocked
             .keys()

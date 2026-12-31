@@ -1,7 +1,7 @@
 //! Has the files a plan lacks made, or a plan computed in HEC-RAS.
 
 use super::plans::Lead;
-use super::{App, Input, Job, bad, button, warn};
+use super::{App, Input, Job, bad, button, look, warn};
 use eframe::egui::{self, Ui};
 use ras_gui_core::native::{Order, Said, Task, Tools, Work};
 use ras_gui_core::project::{PlanRow, Project};
@@ -190,8 +190,7 @@ impl App {
             Task::Prepare => ("Preparing plans", "Stop preparing"),
             Task::Compute => ("HEC-RAS is working", "Stop HEC-RAS"),
         };
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        look::card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spinner();
                 ui.strong(what);
@@ -389,7 +388,7 @@ impl App {
         let missing = p.missing_files();
         if !missing.is_empty() {
             let text = format!(
-                "Files this plan names are not there: {}. Put them in place and press Reload. The plan \
+                "Files this plan names are not there: {}. Put them in place and press F5. The plan \
                  cannot be prepared without them.",
                 missing.join(", ")
             );
@@ -407,7 +406,7 @@ impl App {
                     true => "Create them",
                     false => "Prepare again",
                 };
-                button(what, self.lead(p) == Lead::Prepare)
+                button(ui, what, self.lead(p) == Lead::Prepare)
             };
             let button = ui.add_enabled(not_now.is_none() && problem.is_none(), button);
             let button = match problem.as_ref().or(not_now.as_ref()) {

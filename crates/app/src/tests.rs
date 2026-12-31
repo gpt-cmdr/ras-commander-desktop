@@ -115,6 +115,19 @@ pub(super) fn press(h: &mut Harness<'static, App>, label: &str) {
     h.run_steps(2);
 }
 
+/// Opens Engine files, with the button at the top that says how the engine stands.
+pub(super) fn press_engine(h: &mut Harness<'static, App>) {
+    let (_, word, _) = h.state().engine_state();
+    press(h, &word);
+}
+
+/// Reads the project again, with the menu behind its name.
+fn press_reload(h: &mut Harness<'static, App>) {
+    let title = h.state().project.as_ref().unwrap().title.clone();
+    press(h, &format!("Project: {title}"));
+    press(h, "Reload");
+}
+
 pub(super) fn wait_for_map(h: &mut Harness<'static, App>) {
     wait(h, "map", |a| a.map_job.is_none());
     assert_eq!(h.state().error(), None);
@@ -234,7 +247,7 @@ fn without_a_project_the_window_offers_to_open_one() {
     // The engine's files can be looked at, here with none found.
     h.state_mut().engine = None;
     h.run_steps(2);
-    press(&mut h, "Engine files…");
+    press_engine(&mut h);
     h.run_steps(5);
     picture(&mut h, "engine");
 }
@@ -248,7 +261,7 @@ fn engine_files_can_be_opened_with_a_working_engine() {
     )));
     let mut h = harness(app);
     h.run_steps(4);
-    press(&mut h, "Engine files…");
+    press_engine(&mut h);
     h.run_steps(4);
     h.get_by_label("Engine");
 }
@@ -260,7 +273,7 @@ fn the_engine_files_window_names_a_python_and_looking_again() {
     app.engine = None;
     let mut h = harness(app);
     h.run_steps(4);
-    press(&mut h, "Engine files…");
+    press_engine(&mut h);
     h.run_steps(4);
     h.get_by_label("Python");
     h.get_by_label("Look again");
@@ -308,7 +321,7 @@ fn look_again_in_the_window_searches_again() {
     }));
     let mut h = harness(app);
     h.run_steps(4);
-    press(&mut h, "Engine files…");
+    press_engine(&mut h);
     h.run_steps(4);
     press(&mut h, "Look again");
     h.run_steps(4);
@@ -343,7 +356,7 @@ fn a_bad_chosen_python_is_said_in_the_engine_files_window() {
     }));
     let mut h = harness(app);
     h.run_steps(4);
-    press(&mut h, "Engine files…");
+    press_engine(&mut h);
     h.run_steps(4);
     h.get_by_label("Python");
     h.get_by_label(
@@ -477,7 +490,7 @@ fn look_again_is_not_offered_while_a_chooser_is_open() {
     app.engine = None;
     let mut h = harness(app);
     h.run_steps(4);
-    press(&mut h, "Engine files…");
+    press_engine(&mut h);
     h.run_steps(4);
     let (_keep, rx) = std::sync::mpsc::channel();
     h.state_mut().pick = Some((Pick::Engine, Job::Working(rx)));
@@ -862,8 +875,7 @@ fn a_refused_plan_runs_only_with_a_permission_and_can_be_inspected() {
         h.run_steps(3);
     }
     assert!(h.state().plan_panel && h.state().below == Some(Tab::Runs));
-    // RustGIS follows the operating system, independently of the harness theme.
-    h.input_mut().system_theme = Some(egui::Theme::Dark);
+    h.state_mut().settings.dark = true;
     h.run_steps(5);
     picture(&mut h, "dark");
     h.set_size(SIZE.into());
@@ -1600,7 +1612,7 @@ fn ticked_plans_run_together_and_each_shows_how_it_ended() {
     h.run_steps(3);
     picture(&mut h, "ticked-done");
     // Reloading finds the same runs, and keeps what is ticked.
-    press(&mut h, "Reload");
+    press_reload(&mut h);
     wait(&mut h, "reload", |a| a.opening.is_none());
     assert_eq!((h.state().runs.len(), h.state().ticked.len()), (3, 3));
     drop(h);
@@ -1931,13 +1943,13 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     assert!(h.state().runs.is_empty(), "the engine ran too");
     picture(&mut h, "HEC-RAS done");
     // Each is in the list of runs, with the reason of the one that failed.
-    press(&mut h, "Runs");
+    press(&mut h, "Runs and results");
     h.run_steps(3);
     assert_eq!(h.query_all_by_label_contains("(HEC-RAS 7.0.2)").count(), 3);
     h.get_by_label_contains("No boundary at A");
     assert_eq!(h.get_all_by_label("Show on map").count(), 2);
     picture(&mut h, "HEC-RAS runs");
-    press(&mut h, "Runs");
+    press(&mut h, "Runs and results");
     // Computed once more, the results before are still there to compare with.
     h.state_mut().ticked = ["p04".into()].into();
     let before = h.state().project.as_ref().unwrap().plans[3]
@@ -1956,7 +1968,7 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     h.state_mut().ticked = ["p01", "p04", "p05"].map(Into::into).into();
 
     // A reload keeps what is ticked, also a plan that only HEC-RAS can take.
-    press(&mut h, "Reload");
+    press_reload(&mut h);
     wait(&mut h, "reload", |a| a.opening.is_none());
     assert_eq!(h.state().ticked.len(), 3);
     wait(&mut h, "assessment", checked);
@@ -1984,7 +1996,7 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     wait(&mut h, "HEC-RAS a third time", |a| !a.make.working());
     let text = std::fs::read_to_string(dir.join("M.p04")).unwrap();
     std::fs::write(dir.join("M.p04"), text + "Description=edited\n").unwrap();
-    press(&mut h, "Reload");
+    press_reload(&mut h);
     wait(&mut h, "reload", |a| a.opening.is_none());
     let reference = h.state().what_is(&second).unwrap().1;
     h.state_mut()

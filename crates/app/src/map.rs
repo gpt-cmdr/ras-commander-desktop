@@ -363,6 +363,9 @@ const EMPTY_FRAMES: u8 = 4;
 
 fn new_gis() -> RustGisApp {
     let mut gis = RustGisApp::new(Session::new(Project::default()));
+    // The map is light in a dark window too: a model's lines are made for a light ground.
+    gis.ui.dark_follows_system = false;
+    gis.ui.dark = false;
     // The processor draws the map, as RustGIS does by default. Drawing on the graphics card is a
     // beta there. With much of a mesh of 593,000 cells in view it took longer, and its first frame
     // held up the window for 0.2 s.
@@ -1261,7 +1264,11 @@ impl Map {
             self.gis.session.tool = Tool::MoveLabel;
             self.gis.map.popup = None;
         }
+        let id = ui.next_auto_id();
         self.gis.map_view(ui);
+        // The map would cover half of each edge that is dragged to resize a panel beside it.
+        let edge = ui.style().interaction.resize_grab_radius_side;
+        ui.interact(rect.shrink(edge), id, egui::Sense::click_and_drag());
         self.gis.session.tool = Tool::Explore;
         self.draw_mark(ui);
         if self.fit > 0 {

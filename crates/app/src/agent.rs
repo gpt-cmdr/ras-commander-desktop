@@ -4,7 +4,9 @@
 //! allows it in the window, and every call is shown and logged.
 
 use super::checks::refusal_list;
-use super::{App, Job, Key, Writes, bad, good, warn};
+use super::frame;
+use super::look::{self, Tone};
+use super::{App, Job, Key, Writes, bad, warn};
 use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
@@ -569,6 +571,7 @@ impl App {
         }
         let Some(name) = run else {
             let file = self.map_source().ok_or("this plan has no HDF to draw")?;
+            self.enlarged = false;
             self.load_map(file.clone(), ctx);
             return Ok(file);
         };
@@ -660,7 +663,7 @@ impl App {
         let plan = plan.unwrap_or_default();
         let ready = matches!(answer, Some(Ok(a)) if a.supported);
         let (mut allow, mut decline) = (false, false);
-        egui::Modal::new(egui::Id::unique("approve run")).show(ctx, |ui| {
+        look::question(ctx, "approve run").show(ctx, |ui| {
             ui.set_max_width(520.0);
             ui.heading("An agent asks to run a plan");
             ui.strong(plan);
@@ -699,10 +702,10 @@ impl App {
                     ui.colored_label(bad(ui), e);
                 }
                 Some(Ok(a)) if a.supported => {
-                    ui.colored_label(good(ui), "The engine can run this plan.");
+                    look::says(ui, Tone::Good, "The engine can run this plan.");
                 }
                 Some(Ok(a)) => {
-                    ui.colored_label(bad(ui), "The engine cannot run this plan:");
+                    look::says(ui, Tone::Bad, "The engine cannot run this plan:");
                     refusal_list(ui, a);
                 }
             }
@@ -753,6 +756,7 @@ impl App {
         let mut on = self.agent.server.is_some();
         egui::Window::new("Agent access")
             .id(egui::Id::unique("Agent access"))
+            .constrain_to(frame::under_bar(ctx))
             .open(&mut shown)
             .default_width(560.0)
             .show(ctx, |ui| self.agent_panel(ui, &mut on));
@@ -806,7 +810,7 @@ impl App {
                         let time = format!("{:02}:{:02}:{:02}Z", s / 3600, s % 3600 / 60, s % 60);
                         ui.label(RichText::new(time).monospace());
                         ui.label(&e.what);
-                        ui.colored_label(if e.ok { good(ui) } else { warn(ui) }, &e.outcome);
+                        look::says(ui, if e.ok { Tone::Good } else { Tone::Warn }, &e.outcome);
                     });
                 }
             });

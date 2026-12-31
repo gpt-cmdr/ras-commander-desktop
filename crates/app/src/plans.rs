@@ -1,10 +1,11 @@
 //! The plan list beside the map, the details of the selected plan, and the runs that are going.
 
 use super::checks::old_files;
+use super::look::{self, Tone};
 use super::make::lacks_files;
 use super::results_panel::{MADE_AGAIN, OLD_RESULTS, run_name};
-use super::{App, Input, InputKind, Job, bad, button, good, path_label, primary, warn};
-use eframe::egui::{self, Atom, AtomExt as _, Color32, RichText, Ui};
+use super::{App, Input, InputKind, Job, bad, button, path_label, primary, warn};
+use eframe::egui::{self, Atom, AtomExt as _, RichText, Ui};
 use ras_gui_core::commands::MAX_THREADS;
 use ras_gui_core::engine::{
     self, Assessment, Progress, Record, Request, Running, Solver, Status, Version,
@@ -28,9 +29,6 @@ pub(super) const FOLLOW_HINT: &str = "When a time step of a 2D area does not con
      goes on. The engine takes it again in smaller pieces, so its results differ from HEC-RAS there. Turn \
      this on to compare the two. It changes nothing for a plan whose steps all converge.";
 
-/// The height of a plan in the list, in points.
-const ROW: f32 = 27.0;
-
 /// A run in progress, with what it has said so far.
 pub(super) struct Active {
     pub run: Running,
@@ -52,8 +50,11 @@ impl Active {
         }
         match &self.progress {
             Some(p) => {
-                let text = format!("{:.1} of {:.1} simulated hours", p.sim_hours, p.total_hours);
-                ui.add(egui::ProgressBar::new(p.fraction() as f32).text(text));
+                ui.label(format!(
+                    "{:.1} of {:.1} simulated hours",
+                    p.sim_hours, p.total_hours
+                ));
+                look::progress(ui, p.fraction() as f32);
             }
             None => {
                 ui.horizontal(|ui| {
@@ -80,7 +81,7 @@ pub(super) enum Verdict {
 /// Where a plan stands, in a word or two for the list.
 struct State {
     word: String,
-    color: Color32,
+    tone: Tone,
     hint: String,
 }
 
@@ -325,25 +326,28 @@ impl App {
         )
     }
 
-    fn state(&self, ui: &Ui, p: &PlanRow) -> State {
-        let quiet = ui.visuals().weak_text_color();
-        let state = |word: &str, color, hint: String| State {
+    fn state(&self, p: &PlanRow) -> State {
+        let state = |word: &str, tone, hint: String| State {
             word: word.into(),
-            color,
+            tone,
             hint,
         };
         if let Some(e) = &p.error {
-            return state("Unreadable", bad(ui), e.clone());
+            return state("Unreadable", Tone::Bad, e.clone());
         }
         if let Some(a) = self.active(&p.number) {
             let word = match &a.progress {
                 Some(p) => format!("Running {:.0}%", 100.0 * p.fraction()),
                 None => format!("Running {}", a.elapsed()),
             };
-            return state(&word, ui.visuals().hyperlink_color, String::new());
+            return state(&word, Tone::Going, String::new());
         }
         if self.waiting(&p.number) {
-            return state("Waiting", quiet, "It starts when another run ends.".into());
+            return state(
+                "Waiting",
+                Tone::Idle,
+                "It starts when another run ends.".into(),
+            );
         }
         match self.make.stage(&p.number) {
             Some(true) => {
@@ -351,13 +355,13 @@ impl App {
                     Some(Task::Compute) => "In HEC-RAS",
                     _ => "Preparing",
                 };
-                return state(word, ui.visuals().hyperlink_color, String::new());
+                return state(word, Tone::Going, String::new());
             }
-            Some(false) => return state("Waiting", quiet, "Another plan goes first.".into()),
+            Some(false) => return state("Waiting", Tone::Idle, "Another plan goes first.".into()),
             None => {}
         }
         if let Some(why) = self.make.failed.get(&p.number) {
-            return state("Failed", bad(ui), why.clone());
+            return state("Failed", Tone::Bad, why.clone());
         }
         let latest = self.latest(&p.number);
         // Why an earlier input was refused or failed does not hold for the present one.
@@ -386,24 +390,24 @@ impl App {
                     if r.unresolved() && !r.other_window {
                         text.push_str("\nUnder Runs, choose “It isn't running any more” only if you know it has stopped.");
                     }
-                    state("Unknown", warn(ui), text)
+                    state("Unknown", Tone::Warn, text)
                 }
-                Status::Refused => state("Can't run", warn(ui), message()),
-                Status::Failed => state("Failed", bad(ui), message()),
-                Status::Cancelled => state("Stopped", quiet, String::new()),
+                Status::Refused => state("Can't run", Tone::Warn, message()),
+                Status::Failed => state("Failed", Tone::Bad, message()),
+                Status::Cancelled => state("Stopped", Tone::Idle, String::new()),
                 Status::Written if r.output.is_some() && p.age_of(r) == Age::Edited => state(
                     "Edited since run",
-                    warn(ui),
+                    Tone::Warn,
                     "The plan was edited after its last run. Run it again for results of the plan \
                      as it is now."
                         .into(),
                 ),
                 Status::Written => match r.output.as_deref().map(|o| self.verdict(o)) {
-                    Some(Verdict::Working) => state("Comparing", quiet, String::new()),
+                    Some(Verdict::Working) => state("Comparing", Tone::Idle, String::new()),
                     Some(Verdict::Matches(d, unit)) => {
                         let text =
                             Self::verdict_text(&d, unit) + &comparison_notes() + &caveats(p, r);
-                        state("Matches", good(ui), text)
+                        state("Matches", Tone::Good, text)
                     }
                     Some(Verdict::Differs(d, unit)) => {
                         let word = {
@@ -413,18 +417,18 @@ impl App {
                         };
                         let text =
                             Self::verdict_text(&d, unit) + &comparison_notes() + &caveats(p, r);
-                        state(&word, warn(ui), text)
+                        state(&word, Tone::Warn, text)
                     }
                     Some(Verdict::Not(why)) => {
-                        state("Done, not compared", warn(ui), why + &caveats(p, r))
+                        state("Done, not compared", Tone::Warn, why + &caveats(p, r))
                     }
                     Some(Verdict::None) => {
                         let why = "There are no HEC-RAS results of this plan to compare with.";
-                        state("Done", good(ui), why.to_owned() + &caveats(p, r))
+                        state("Done", Tone::Good, why.to_owned() + &caveats(p, r))
                     }
                     None => state(
                         "Results gone",
-                        quiet,
+                        Tone::Idle,
                         "The results file was removed.".into(),
                     ),
                 },
@@ -440,7 +444,7 @@ impl App {
                     hint = format!("It has results from HEC-RAS {}. {hint}", p.results_from);
                 }
                 let ready = match self.can_run(p) {
-                    Can::No(word, why) => return state(&word, warn(ui), format!("{why} {hint}")),
+                    Can::No(word, why) => return state(&word, Tone::Warn, format!("{why} {hint}")),
                     Can::Yes => "Ready",
                     Can::Unknown => {
                         let with = self.solver.flag();
@@ -451,26 +455,26 @@ impl App {
                         "Prepared"
                     }
                 };
-                let (word, color) = match (&p.native_results, p.problems.is_empty()) {
-                    (_, false) => (format!("{ready}, inputs missing"), warn(ui)),
-                    (Some(_), true) => ("HEC-RAS results".into(), good(ui)),
-                    (None, true) => (ready.into(), quiet),
+                let (word, tone) = match (&p.native_results, p.problems.is_empty()) {
+                    (_, false) => (format!("{ready}, inputs missing"), Tone::Warn),
+                    (Some(_), true) => ("HEC-RAS results".into(), Tone::Good),
+                    (None, true) => (ready.into(), Tone::Idle),
                 };
-                state(&word, color, hint.replace("  ", " "))
+                state(&word, tone, hint.replace("  ", " "))
             }
             Input::Missing { reason, .. } if p.flow_kind == "unsteady" => {
                 let missing = format!("Missing: {reason}.");
                 if let Some(early) = self.early(p) {
                     let why = refusals::reasons(&early.refusals).join(" ");
                     let hint = format!("No solver of the engine can run it. {why}");
-                    return state("Can't run", warn(ui), hint);
+                    return state("Can't run", Tone::Warn, hint);
                 }
                 if p.native_results.is_none() {
-                    return state("Not prepared", warn(ui), missing);
+                    return state("Not prepared", Tone::Warn, missing);
                 }
                 let from = format!("It has results from HEC-RAS {}.", p.results_from);
                 let hint = format!("{} {missing}", from.replace(" .", "."));
-                state("Results, not prepared", warn(ui), hint)
+                state("Results, not prepared", Tone::Warn, hint)
             }
             Input::Missing { reason, .. } => {
                 let kind = match p.flow_kind {
@@ -478,7 +482,7 @@ impl App {
                     "quasi-unsteady" => "Quasi-unsteady",
                     _ => "No flow file",
                 };
-                state(kind, quiet, format!("Not run here: {reason}."))
+                state(kind, Tone::Idle, format!("Not run here: {reason}."))
             }
         }
     }
@@ -525,20 +529,15 @@ impl App {
         let Some(project) = self.project.clone() else {
             return;
         };
-        ui.add_space(4.0);
+        let path = std::path::absolute(&project.path).unwrap_or_else(|_| project.path.clone());
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - 110.0).max(40.0);
-            ui.allocate_ui(egui::vec2(width, 22.0), |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(&project.title).heading()).truncate())
-                    .on_hover_text(&project.title);
-            });
-            if ui.small_button("Make a copy…").clicked() {
+            if ui.button("Make a copy…").clicked() {
                 self.start_copy(ctx, &project);
             }
+            // The project's name is at the top. Copies of it differ in their folder.
+            ui.add(egui::Label::new(super::folder_name(&path)).truncate())
+                .on_hover_text(path.display().to_string());
         });
-        let path = std::path::absolute(&project.path).unwrap_or_else(|_| project.path.clone());
-        ui.add(egui::Label::new(super::folder_name(&path)).truncate())
-            .on_hover_text(path.display().to_string());
         for note in &project.notes {
             ui.colored_label(warn(ui), note);
         }
@@ -649,8 +648,8 @@ impl App {
         p: &PlanRow,
         chosen: &mut Option<usize>,
     ) -> (usize, egui::Response, egui::Response) {
-        let state = self.state(ui, p);
-        let size = egui::vec2(ui.available_width(), ROW);
+        let state = self.state(p);
+        let size = egui::vec2(ui.available_width(), look::ROW);
         let across = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(size, across, |ui| {
             let ready = self.can_tick(p);
@@ -671,7 +670,7 @@ impl App {
             } else {
                 RichText::new(&p.title)
             };
-            let status = RichText::new(&state.word).small().color(state.color);
+            let status = state.tone.text(ui, &state.word).small();
             let current = if p.current {
                 "\nThe project's current plan"
             } else {
@@ -684,11 +683,11 @@ impl App {
             let row = egui::Button::new((title.atom_shrink(true), Atom::grow(), status))
                 .truncate()
                 .selected(selected)
-                .corner_radius(5.0)
                 .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                .min_size(egui::vec2(ui.available_width(), ROW));
+                .min_size(egui::vec2(ui.available_width(), look::ROW));
             hint.push_str("\nUp and Down to select, Space to tick or clear");
-            let row = ui.add(row).on_hover_text(hint);
+            let name = format!("{} {}", p.title, state.word);
+            let row = ui.add(row).on_hover_text(hint).accessible_name(name);
             // egui also counts Space as a click on the focused button.
             let space = row.has_focus()
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
@@ -714,7 +713,7 @@ impl App {
     /// The button that runs the ticked plans, how they run, and how far they are.
     fn run_bar(&mut self, ui: &mut Ui, ctx: &egui::Context, plans: &[PlanRow]) {
         if self.busy() {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            look::card(ui, |ui| {
                 let (going, waiting) = (self.running.len(), self.queue.len());
                 let total = self.finished + going + waiting;
                 ui.horizontal(|ui| {
@@ -731,8 +730,7 @@ impl App {
                 });
                 let parts = self.running.iter().filter_map(|a| a.progress);
                 let done = self.finished as f64 + parts.map(|p| p.fraction()).sum::<f64>();
-                let bar = egui::ProgressBar::new((done / total.max(1) as f64) as f32);
-                ui.add(bar.desired_height(6.0));
+                look::progress(ui, (done / total.max(1) as f64) as f32);
                 ui.small(format!("{going} running, {waiting} waiting"));
             });
         }
@@ -753,7 +751,7 @@ impl App {
                 0 => "Run ticked plans".into(),
                 n => format!("Run {}", count(n, "ticked plan")),
             };
-            let run = ui.add_enabled(can, primary(&text));
+            let run = ui.add_enabled(can, primary(ui, &text));
             let run = match &unfit {
                 Some(why) => run.on_disabled_hover_text(why),
                 None => run,
@@ -768,7 +766,7 @@ impl App {
                 self.ticked.clear();
             }
         });
-        ui.horizontal_wrapped(|ui| {
+        let row = ui.horizontal_wrapped(|ui| {
             // What the choice is for: the ticked plans, or the selected one.
             let selected = self.plan().cloned();
             let plans: Vec<&PlanRow> = if ticked.is_empty() {
@@ -814,9 +812,16 @@ impl App {
                 .on_hover_text("What runs the plans");
             if self.hec_ras {
                 self.release_choice(ui, ctx, &plans);
-                return;
+                return None;
             }
             self.version_choice(ui, ctx, &plans);
+            Some(plans.iter().any(|p| self.can_follow(p)))
+        });
+        let Some(can_follow) = row.inner else {
+            return;
+        };
+        // Or a word could stand at the end of a line, and its number at the start of the next.
+        ui.horizontal_wrapped(|ui| {
             let label = ui
                 .label("At once")
                 .on_hover_text("Plans that run at the same time. Large 2D plans need much memory.");
@@ -827,7 +832,7 @@ impl App {
                 .on_hover_text("One is the engine's recommended setting.");
             ui.add(egui::DragValue::new(&mut self.threads).range(1..=MAX_THREADS))
                 .labelled_by(label.id);
-            if plans.iter().any(|p| self.can_follow(p)) {
+            if can_follow {
                 ui.checkbox(&mut self.follow_ras, FOLLOW)
                     .on_hover_text(FOLLOW_HINT);
             }
@@ -893,7 +898,9 @@ impl App {
                     ui.colored_label(bad(ui), e);
                     return;
                 }
-                ui.label(&p.window);
+                if !p.window.is_empty() {
+                    ui.label(&p.window);
+                }
                 let (authored, prepared) = (&p.authored_in, &p.written_by);
                 if !authored.is_empty() {
                     ui.label(format!("Model was authored in HEC-RAS {authored}"));
@@ -942,12 +949,11 @@ impl App {
     fn plan_status(&mut self, ui: &mut Ui, ctx: &egui::Context, p: &PlanRow) {
         let (mut view, mut show, mut stop) = (None, None, false);
         ui.add_space(4.0);
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let state = self.state(ui, p);
+        look::card(ui, |ui| {
+            let state = self.state(p);
             let ran_or_ready =
                 self.active(&p.number).is_none() && matches!(p.input, Input::Ready { .. });
-            ui.label(RichText::new(&state.word).strong().color(state.color));
+            look::state(ui, state.tone, &state.word);
             if let Some(a) = self.active(&p.number) {
                 a.bar(ui);
                 if p.native_results.is_some() {
@@ -1014,6 +1020,7 @@ impl App {
             self.view_results(path, ctx);
         }
         if let Some(path) = show {
+            self.enlarged = false;
             self.load_map(path, ctx);
         }
     }
@@ -1115,7 +1122,7 @@ impl App {
             let run = if lacks {
                 egui::Button::new("Run it anyway")
             } else {
-                button("Run plan", leads)
+                button(ui, "Run plan", leads)
             };
             let mut run = ui.add_enabled(unfit.is_none(), run);
             if let Some(why) = &unfit {
@@ -1252,8 +1259,7 @@ fn missing_inputs(ui: &mut Ui, p: &PlanRow) {
         return;
     }
     ui.add_space(4.0);
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.set_width(ui.available_width());
+    look::card(ui, |ui| {
         ui.label(
             RichText::new("Missing from this project")
                 .strong()

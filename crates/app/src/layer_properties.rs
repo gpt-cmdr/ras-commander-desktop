@@ -186,7 +186,7 @@ pub(crate) fn date_text(time: SystemTime) -> String {
 }
 
 /// The coordinate system in plain words if it is known. A projection text holds its name first.
-fn plain_system(text: &str) -> &str {
+pub(super) fn plain_system(text: &str) -> &str {
     let text = text.trim();
     if let Some((head, rest)) = text.split_once(['[', '('])
         && matches!(
@@ -455,6 +455,7 @@ impl App {
         if let Some(properties) = &self.properties {
             egui::Window::new("Properties")
                 .id(egui::Id::unique("Properties"))
+                .constrain_to(crate::frame::under_bar(ctx))
                 .default_height(310.)
                 .open(&mut open)
                 .default_width(520.0)

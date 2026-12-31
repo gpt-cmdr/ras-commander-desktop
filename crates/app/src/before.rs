@@ -3,7 +3,7 @@
 #[cfg(test)]
 use super::Job;
 use super::checks::{STOPPED, old_files, refusal_list};
-use super::{App, Key, Look, bad, primary, warn};
+use super::{App, Key, Look, bad, look, primary, warn};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Assessment, OptIn, Request, Solver};
 use ras_gui_core::native::Task;
@@ -289,7 +289,7 @@ impl App {
         let mut natives: Vec<&str> = never.iter().map(|r| r.plan.as_str()).collect();
         natives.dedup();
         let on = matches!(hec_ras, Some(None));
-        egui::Modal::new(egui::Id::unique("before")).show(ctx, |ui| {
+        look::question(ctx, "before").show(ctx, |ui| {
             ui.set_max_width(560.0);
             ui.heading("Before they run");
             let height = ctx.content_rect().height() * 0.55;
@@ -359,7 +359,7 @@ impl App {
                     _ if several => format!("Start {n} runs"),
                     _ => format!("Run {n} plans"),
                 };
-                run = ui.add_enabled(n > 0, primary(&text)).clicked();
+                run = ui.add_enabled(n > 0, primary(ui, &text)).clicked();
                 cancel = ui.button("Cancel").on_hover_text("Esc").clicked();
             });
         });

@@ -20,6 +20,12 @@ pub struct Settings {
     pub last_project: Option<PathBuf>,
     /// The user has turned the street map off, whose tiles are downloaded for the area on screen.
     pub no_street_map: bool,
+    /// Whether the window has dark colours.
+    pub dark: bool,
+    /// What is open below the map, by its name in the window.
+    pub drawer: Option<String>,
+    /// How high that is, in points, once the user has chosen it.
+    pub drawer_height: Option<f32>,
     /// Fields from a newer version of the program, kept as they are.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,

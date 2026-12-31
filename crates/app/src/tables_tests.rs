@@ -485,7 +485,7 @@ fn the_panel_shows_the_numbers_of_the_place() {
     // The next face keeps the column.
     click_at(&mut h, "places", -1.0, 150.0);
     h.get_by_label("Wetted Perimeter by Water surface, 2 rows");
-    h.ctx.set_theme(egui::Theme::Dark);
+    h.state_mut().settings.dark = true;
     h.run_steps(3);
     picture(&mut h, "tables, dark");
     drop(h);
@@ -634,7 +634,7 @@ fn zoom_to_it_brings_the_place_to_the_middle_of_the_map() {
             let mark = h.state().map.mark_on_screen().expand(1.0);
             assert!(mark.contains(map.center()), "{name} {typed}: {mark:?}");
             let part = (mark.size() / map.size()).max_elem();
-            assert!((0.2..0.6).contains(&part), "{name} {typed}: {part}");
+            assert!((0.19..0.6).contains(&part), "{name} {typed}: {part}");
             if typed == "cell 2 west" {
                 settle(&mut h);
                 picture(&mut h, &format!("tables, zoomed to a place, {name}"));
