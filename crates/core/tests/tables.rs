@@ -1,5 +1,5 @@
 use ras_gui_core::layers::Column;
-use ras_gui_core::tables::{Catalog, Kind, Number, Place, Place::*, open};
+use ras_gui_core::tables::{Catalog, Kind, Number, Place, Place::*, Refusal, open};
 use std::path::Path;
 
 fn file(name: &str) -> Catalog {
@@ -22,7 +22,7 @@ fn names_follow_values_and_copy_round_trips() {
     let a = &f.areas[0];
     assert_eq!(a.computed.as_deref(), Some("01Jan2026"));
     assert_eq!(a.settings.len(), 3);
-    assert!(f.not_shown.contains(&"Ground along faces"));
+    assert!(f.not_shown.contains(&"Ground profiles along faces"));
     let t = f.read(Cell("Pool", 0)).unwrap();
     assert!(t.note.unwrap().contains("surface area"));
     assert_eq!(t.singles[2].column.name, "Roughness");
@@ -65,7 +65,7 @@ fn damage_stays_at_one_cell() {
         (8, "ghost"),
         (9, "outside"),
     ] {
-        let e = f.read(Cell("Pool", i)).unwrap_err();
+        let e = f.read(Cell("Pool", i)).unwrap_err().to_string();
         assert!(e.contains(why), "{i}: {e}");
         assert_eq!(
             f.read(Cell("Pool", 7)).unwrap().curve.unwrap().values,
@@ -101,7 +101,7 @@ fn section_counts_and_structure() {
     assert_eq!(c.values, [1., 1., 1.].map(Number::Float));
     assert!(c.columns.iter().all(|v| v.compare));
     for (name, n) in [("short", 1), ("extra", 4)] {
-        let why = file(name).read(section).unwrap_err();
+        let why = file(name).read(section).unwrap_err().to_string();
         assert!(
             why.contains("2 cross sections") && why.contains(&format!("{n} table")),
             "{why}"
@@ -121,22 +121,49 @@ fn storage_uses_acre_feet_and_simple_area_has_both_numbers() {
     assert_eq!(t.singles[1].value, Number::Float(2.));
 }
 
+/// A sentence for everybody, and the technical reason apart from it.
+fn passing(refusal: Refusal) -> (&'static str, String) {
+    match refusal {
+        Refusal::File(why, reason) => (why, reason),
+        Refusal::Place(why) => panic!("not the file: {why}"),
+    }
+}
+
 #[test]
-fn replacement_and_truncation() {
+fn what_is_wrong_with_the_file_may_pass() {
     let p = std::env::temp_dir().join(format!("tables-{}.hdf", std::process::id()));
     std::fs::copy("tests/data/tables.hdf", &p).unwrap();
     let f = open(&p).unwrap();
     f.read(Cell("Pool", 0)).unwrap();
+    let read = |f: &Catalog| passing(f.read(Cell("Pool", 0)).unwrap_err());
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let all = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&p);
+        let (why, reason) = read(&f);
+        assert!(why.starts_with("Another program"), "{why}");
+        assert!(reason.contains("os error 32"), "{reason}");
+        drop(all);
+        f.read(Cell("Pool", 0)).unwrap();
+    }
     std::fs::remove_file(&p).unwrap();
+    let (why, reason) = read(&f);
+    assert_eq!(why, "The file isn't there any more");
+    assert!(reason.contains("os error 2"), "{reason}");
     std::fs::copy("tests/data/metric.hdf", &p).unwrap();
-    assert!(f.read(Cell("Pool", 0)).unwrap_err().contains("out of date"));
+    assert!(read(&f).0.starts_with("Out of date"));
     std::fs::OpenOptions::new()
         .write(true)
         .open(&p)
         .unwrap()
         .set_len(1000)
         .unwrap();
-    assert!(open(&p).unwrap_err().contains("cut off"));
+    let (why, reason) = passing(open(&p).unwrap_err());
+    assert!(why.starts_with("The file isn't complete"), "{why}");
+    assert!(reason.contains("cut off"), "{reason}");
     std::fs::remove_file(p).unwrap();
 }
 
@@ -150,6 +177,7 @@ fn units_from_file_and_wrong_counts() {
         short
             .read(Face("Pool", 0))
             .unwrap_err()
+            .to_string()
             .contains("2 names for 4 columns")
     );
     assert!(short.read(Cell("Pool", 0)).is_ok());
@@ -157,6 +185,7 @@ fn units_from_file_and_wrong_counts() {
         file("extra")
             .read(Storage("Lake"))
             .unwrap_err()
+            .to_string()
             .contains("2 names but the index has 1")
     );
 }
@@ -286,28 +315,27 @@ fn raw_group_and_clean_choice() {
     assert!(f.read(Storage("Lake ")).is_ok());
     assert!(f.read(Section("A ", "B ", "1 ")).is_ok());
     assert_eq!(file("guards").areas.last().unwrap().name, "Wrong");
-    assert!(
-        open(Path::new("tests/data/collision.hdf"))
-            .unwrap_err()
-            .contains("same name")
-    );
+    let (_, reason) = passing(open(Path::new("tests/data/collision.hdf")).unwrap_err());
+    assert!(reason.contains("same name"));
 }
 
 #[test]
 fn empty_storage_and_wrong_file() {
     assert!(file("guards").read(Cell("Good", 0)).is_ok());
-    assert_eq!(
-        open(Path::new("tests/data/no-geometry.hdf")).unwrap_err(),
-        "This file has no HEC-RAS geometry"
-    );
+    let (_, reason) = passing(open(Path::new("tests/data/no-geometry.hdf")).unwrap_err());
+    assert_eq!(reason, "This file has no HEC-RAS geometry");
 }
 
 #[test]
 fn omitted_layers_inside_areas() {
     let f = file("legacy");
-    assert!(f.not_shown.contains(&"Infiltration"));
-    assert!(f.not_shown.contains(&"Percent Impervious"));
-    assert!(file("guards").not_shown.contains(&"Percent Impervious"));
+    assert!(f.not_shown.contains(&"Infiltration layers"));
+    assert!(f.not_shown.contains(&"Percent Impervious layers"));
+    assert!(
+        file("guards")
+            .not_shown
+            .contains(&"Percent Impervious layers")
+    );
 }
 
 #[test]
@@ -325,7 +353,8 @@ fn inconsistent_columns_and_singles() {
             "place count is 1 but Cells Surface Area has 2 rows",
         ),
     ] {
-        assert!(f.read(Cell(area, 0)).unwrap_err().contains(why), "{area}");
+        let said = f.read(Cell(area, 0)).unwrap_err().to_string();
+        assert!(said.contains(why), "{area}");
     }
 }
 
@@ -409,6 +438,8 @@ fn every_place_has_its_shape() {
         (vec![0, 1, 2, 3], vec![4, 5, 6, 7, 1])
     );
     assert_eq!(shape(Cell("West", 2)).len(), 5);
+    assert_eq!(f.beside("West", 1).unwrap(), [0, 2]);
+    assert_eq!(f.beside("West", 5).unwrap(), [2]);
     // A ghost cell is the outer side of a face.
     assert!(near(
         &shape(Cell("West", 3))[0],
@@ -433,7 +464,7 @@ fn every_place_has_its_shape() {
         (Face("North", 0), "not in this file"),
         (Storage("Sea"), "not in this file"),
     ] {
-        let e = f.shape(place).unwrap_err();
+        let e = f.shape(place).unwrap_err().to_string();
         assert!(e.contains(why), "{e}");
     }
     // This file has the tables of a cell without its faces, and the next one a mesh without tables.
@@ -455,6 +486,8 @@ fn a_place_is_found_by_number_and_name() {
     assert_eq!(find("cell west 2"), ["Cell 2 in West"]);
     assert_eq!(find("West, 4"), ["Cell 4 in West", "Face 4 in West"]);
     assert_eq!(find("face 9"), ["Face 9 in East"]);
+    // A number that is typed twice, like that of a cell and of its area, is one place.
+    assert_eq!(find("cell 2 west 2"), ["Cell 2 in West"]);
     assert_eq!(
         find("white/upper/1000"),
         ["Cross section White / Upper / 1000"]

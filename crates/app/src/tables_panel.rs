@@ -1,15 +1,18 @@
 //! The geometry table and curve of a place that was clicked on the map or found by its name.
 
 use super::*;
-use crate::map::{Near, REACH};
-use egui::{ComboBox, ScrollArea, Sense, Stroke, vec2};
-use ras_gui_core::tables::{self, Catalog, Curve, Kind, Line, Number, Place, Table};
+use crate::checks::Look;
+use crate::map::{Click, Near, Outlines, REACH};
+use egui::accesskit::Role;
+use egui::{ComboBox, ScrollArea, Sense, Stroke, UiBuilder, vec2};
+use ras_gui_core::tables::{self, Catalog, Curve, Kind, Number, Place, Refusal, Table};
+use ras_gui_core::turns;
 use rustgis_engine::geom::Coord;
 use std::collections::BTreeSet;
 
 /// What the tables are asked for.
 #[derive(Clone, Default)]
-enum Ask {
+pub(super) enum Ask {
     /// What places the file has.
     #[default]
     File,
@@ -29,13 +32,18 @@ pub(super) struct Tables {
     /// The column that the curve shows, by its name in the file.
     column: String,
     asked: Ask,
-    pub(super) job: Option<Job<Result<Answer, String>>>,
-    answer: Option<Result<Answer, String>>,
+    /// What was read last, for the next place in the same file.
+    catalog: Option<Arc<Catalog>>,
+    pub(super) job: Option<Look<Result<Answer, Refusal>>>,
+    /// Read, and shown once its file was looked at again.
+    late: Option<Answer>,
+    answer: Option<Answer>,
     /// Looks once a second whether the file is still what it was.
-    watch: Option<Job<bool>>,
-    changed: bool,
-    /// When it was opened, in the window's time.
-    opened: f64,
+    watch: Option<Look<Option<Refusal>>>,
+    /// Why the file must be read again.
+    wrong: Option<Refusal>,
+    /// What a click on the map took the place of, if it was one: a double-click brings it back.
+    before: Option<Option<Box<Tables>>>,
 }
 
 pub(super) struct Answer {
@@ -48,36 +56,55 @@ pub(super) struct Answer {
 
 struct Shown {
     place: Place,
+    /// Or a sentence that says why there is none.
     table: Result<Table, String>,
-    mark: Vec<Vec<Coord>>,
+    /// Where it is, if the map shows it.
+    mark: Option<Vec<Vec<Coord>>>,
 }
 
-/// Where lines in the model's coordinates are on the map.
-type Drawing<'a> = &'a dyn Fn(&[Line]) -> Result<Vec<Vec<Coord>>, String>;
+/// What is wrong with the file ends the reading. What is wrong with a place is an answer.
+fn told<T>(read: Result<T, Refusal>) -> Result<Result<T, String>, Refusal> {
+    match read {
+        Err(Refusal::Place(why)) => Ok(Err(why)),
+        read => read.map(Ok),
+    }
+}
 
-fn answer(
+/// Reads what was asked for, as long as somebody wants it.
+pub(super) fn answer(
     file: &Path,
     known: Option<Arc<Catalog>>,
     asked: Ask,
-    drawing: Drawing<'_>,
-) -> Result<Answer, String> {
+    map: &Outlines,
+    wanted: &dyn Fn() -> bool,
+) -> Result<Answer, Refusal> {
+    let go_on = || wanted().then_some(()).ok_or_else(given_up);
+    go_on()?;
     let known = known.filter(|c| c.path == file && c.check().is_ok());
     let catalog = known.map_or_else(|| tables::open(file).map(Arc::new), Ok)?;
-    let places = match asked {
+    go_on()?;
+    let places = told(match asked {
         Ask::File => Ok(Vec::new()),
         Ask::Place(place) => Ok(vec![place]),
-        Ask::Click(near) => clicked(&catalog, &near, drawing),
-    };
+        Ask::Click(near) => clicked(&catalog, &near, map),
+    })?;
     let shown = match places.as_deref() {
-        Ok([place]) => Some(Shown {
-            place: place.clone(),
-            table: catalog.read(place.clone()),
-            // A place without a shape in the file still has its table.
-            mark: catalog
-                .shape(place.clone())
-                .and_then(|lines| drawing(&lines))
-                .unwrap_or_default(),
-        }),
+        Ok([place]) => {
+            go_on()?;
+            let (table, mark) = match told(on_map(&catalog, place, map, &go_on))? {
+                Ok(mark) => {
+                    go_on()?;
+                    let table = told(catalog.read(place.clone()))?;
+                    (table.map_err(|why| format!("No table: {why}.")), mark)
+                }
+                Err(why) => (Err(why), None),
+            };
+            Some(Shown {
+                place: place.clone(),
+                table,
+                mark,
+            })
+        }
         _ => None,
     };
     Ok(Answer {
@@ -87,39 +114,76 @@ fn answer(
     })
 }
 
+fn given_up() -> Refusal {
+    ras_gui_core::layers::GIVEN_UP.to_owned().into()
+}
+
+fn corners(lines: &[Vec<Coord>]) -> BTreeSet<(u64, u64)> {
+    let all = lines.iter().flatten();
+    all.map(|p| (p.x.to_bits(), p.y.to_bits())).collect()
+}
+
+/// The lines of a place that is the same in the file and on the map, or none if the map doesn't show
+/// it. The map draws no face by itself, so the cells beside it have to be the same.
+fn on_map(
+    catalog: &Catalog,
+    place: &Place,
+    map: &Outlines,
+    go_on: &dyn Fn() -> Result<(), Refusal>,
+) -> Result<Option<Vec<Vec<Coord>>>, Refusal> {
+    let parts = match place {
+        Place::Face(area, i) => told(catalog.beside(area, *i))?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|cell| Place::Cell(area.clone(), cell))
+            .collect(),
+        _ => vec![place.clone()],
+    };
+    let mut shows = false;
+    for part in parts {
+        let Some(drawn) = map.of(&part) else {
+            continue;
+        };
+        go_on()?;
+        let own = told(catalog.shape(part.clone()))?.unwrap_or_default();
+        if corners(&drawn) != corners(&map.draw(&own)?) {
+            return Err(Refusal::Place(format!(
+                "{part} has another shape in this file than on the map, so its table can be that of \
+                 another place. Choose another file under Tables of, or reload the map."
+            )));
+        }
+        shows = true;
+    }
+    let lines = shows.then(|| map.draw(&catalog.shape(place.clone())?).map_err(Into::into));
+    lines.transpose()
+}
+
 /// The one line that is within reach of the click, or else every place there is at it.
-fn clicked(catalog: &Catalog, near: &Near, drawing: Drawing<'_>) -> Result<Vec<Place>, String> {
+fn clicked(catalog: &Catalog, near: &Near, map: &Outlines) -> Result<Vec<Place>, Refusal> {
+    if near.hits.is_empty() {
+        return Err(Refusal::Place(match near.closer {
+            closer if closer > 1.0 => format!(
+                "The cells are too small to tell apart here. Zoom in, about {:.0} times closer.",
+                closer.ceil()
+            ),
+            _ => "Nothing with a table is drawn here. Click a drawn feature or use Find.".into(),
+        }));
+    }
     let (mut lines, mut areas, mut cells) = (Vec::new(), Vec::new(), Vec::new());
     for hit in &near.hits {
         match &hit.place {
             Place::Cell(area, number) => cells.push(((area.as_str(), *number), hit)),
-            Place::Storage(_) => areas.extend(hit.inside.then(|| hit.place.clone())),
+            Place::Storage(_) => areas.push(hit.place.clone()),
             _ => lines.push((near.view.distance(&hit.lines), hit.place.clone())),
         }
     }
-    lines.retain(|(far, _)| *far <= REACH);
-    if near.closer > 1.0 && !cells.is_empty() {
-        if lines.is_empty() && areas.is_empty() {
-            return Err(format!(
-                "The cells are too small to tell apart here. Zoom in, about {:.0} times closer.",
-                near.closer.ceil()
-            ));
-        }
-        cells.clear();
-    }
     let numbers: Vec<_> = cells.iter().map(|(number, _)| *number).collect();
-    for (((area, number), hit), faces) in cells.into_iter().zip(catalog.faces(&numbers)?) {
+    for (((area, _), hit), faces) in cells.into_iter().zip(catalog.faces(&numbers)?) {
         let (faces, own): (Vec<_>, Vec<_>) = faces.into_iter().unzip();
-        let own = drawing(&own)?;
-        let corners = |lines: &[Vec<Coord>]| -> BTreeSet<_> {
-            let all = lines.iter().flatten();
-            all.map(|p| (p.x.to_bits(), p.y.to_bits())).collect()
-        };
+        let own = map.draw(&own)?;
         if corners(&hit.lines) != corners(&own) {
-            return Err(format!(
-                "Cell {number} of {area} has another shape in this file than on the map, so its \
-                 numbers may mean other cells."
-            ));
+            // The faces of this one are not where the map has them.
+            return Ok(vec![hit.place.clone()]);
         }
         for (face, line) in faces.into_iter().zip(own) {
             let face = Place::Face(area.to_owned(), face);
@@ -130,9 +194,6 @@ fn clicked(catalog: &Catalog, near: &Near, drawing: Drawing<'_>) -> Result<Vec<P
             }
         }
         areas.extend(hit.inside.then(|| hit.place.clone()));
-    }
-    if lines.is_empty() && areas.is_empty() {
-        return Err("Nothing with a table is drawn here.".into());
     }
     if lines.len() == 1 {
         areas.clear();
@@ -176,33 +237,75 @@ impl App {
 
     pub(super) fn close_tables(&mut self) {
         if self.tables.take().is_some() {
+            turns::TABLES.look_again();
             self.map.mark.clear();
             self.map.keep_still = !self.plan_panel && !self.layer_panel;
         }
     }
 
-    pub(super) fn click_map(&mut self, at: egui::Pos2, double: bool, ctx: &egui::Context) {
-        if double {
-            // It zooms the map. The panel that the first of its clicks opened goes again.
-            let now = ctx.input(|i| i.time);
-            if self.tables.as_ref().is_some_and(|t| now - t.opened < 0.5) {
-                self.close_tables();
-            }
-        } else if let Some(near) = self.map.near(at)
-            // A click beside the model opens no panel.
-            && (self.tables.is_some() || !near.hits.is_empty())
-        {
-            self.ask_tables(Ask::Click(near), ctx);
+    pub(super) fn click_map(&mut self, click: Click, ctx: &egui::Context) {
+        let Click::One(near) = click else {
+            return self.take_back(ctx);
+        };
+        // A click beside the model opens no panel.
+        if self.tables.is_none() && near.hits.is_empty() && near.closer <= 1.0 {
+            return;
+        }
+        let before = self.tables.as_mut().map(|t| {
+            let new = Tables {
+                file: t.file.clone(),
+                column: t.column.clone(),
+                catalog: t.catalog.clone(),
+                ..Tables::default()
+            };
+            Box::new(Tables {
+                job: None,
+                before: None,
+                ..std::mem::replace(t, new)
+            })
+        });
+        self.ask_tables(Ask::Click(near), ctx);
+        if let Some(t) = &mut self.tables {
+            t.before = Some(before);
         }
     }
 
-    /// Marks the place again after the map was read again.
-    pub(super) fn mark_again(&mut self, ctx: &egui::Context) {
-        if let Some(t) = &self.tables {
-            let shown = t.answer.iter().flatten().find_map(|a| a.shown.as_ref());
-            let place = shown.map(|s| Ask::Place(s.place.clone()));
-            self.ask_tables(place.unwrap_or_default(), ctx);
+    /// A double-click zooms the map. What the first of its clicks changed comes back.
+    fn take_back(&mut self, ctx: &egui::Context) {
+        match self.tables.as_mut().and_then(|t| t.before.take()) {
+            Some(Some(before)) => {
+                self.tables = Some(*before);
+                self.mark_shown();
+                // It was still being read.
+                if let Some(t) = self.tables.as_ref().filter(|t| t.answer.is_none()) {
+                    self.ask_tables(t.asked.clone(), ctx);
+                }
+            }
+            Some(None) => self.close_tables(),
+            None => {}
         }
+    }
+
+    /// Marks the place that the panel shows.
+    fn mark_shown(&mut self) {
+        let shown = self
+            .tables
+            .iter()
+            .filter_map(|t| t.answer.as_ref()?.shown.as_ref());
+        self.map.mark = shown.filter_map(|s| s.mark.clone()).flatten().collect();
+    }
+
+    /// Asks for the place again after the map was read again.
+    pub(super) fn mark_again(&mut self, ctx: &egui::Context) {
+        let Some(t) = &self.tables else { return };
+        let shown = t.answer.as_ref().or(t.late.as_ref());
+        let asked = match (shown.and_then(|a| a.shown.as_ref()), &t.asked) {
+            (Some(shown), _) => Ask::Place(shown.place.clone()),
+            (None, Ask::Place(place)) => Ask::Place(place.clone()),
+            // What was near the click is no longer known.
+            _ => Ask::File,
+        };
+        self.ask_tables(asked, ctx);
     }
 
     fn ask_tables(&mut self, asked: Ask, ctx: &egui::Context) {
@@ -210,45 +313,65 @@ impl App {
         if self.tables.is_none() {
             self.map.keep_still = !self.plan_panel && !self.layer_panel;
         }
-        let t = self.tables.get_or_insert_with(|| Tables {
-            opened: ctx.input(|i| i.time),
-            ..Tables::default()
-        });
-        let known = t.answer.take().and_then(Result::ok).map(|a| a.catalog);
+        let map = self.map.outlines();
+        let t = self.tables.get_or_insert_default();
+        (t.late, t.answer, t.watch, t.wrong, t.before) = (None, None, None, None, None);
         t.asked = asked.clone();
-        t.watch = None;
-        t.changed = false;
-        self.map.mark.clear();
-        let drawing = self.map.drawing_of();
-        // What was asked before is dropped with its answer.
+        let known = t.catalog.clone();
+        // What was asked before is given up.
         t.job = t.file.clone().or(first).map(|file| {
-            let work = move || answer(&file, known, asked, &drawing);
-            Job::start(ctx, work)
+            Look::start(ctx, move |wanted| {
+                let _turn = turns::TABLES.turn(false, wanted).ok_or_else(given_up)?;
+                answer(&file, known, asked, &map, &|| wanted.strong_count() > 0)
+            })
         });
+        turns::TABLES.look_again();
+        self.mark_shown();
     }
 
     pub(super) fn poll_tables(&mut self, ctx: &egui::Context) {
         let Some(t) = &mut self.tables else { return };
-        if let Some(job) = &mut t.job {
-            job.poll_doing("Reading the tables");
+        if let Some(look) = &mut t.job {
+            let reason = "Reading the tables stopped unexpectedly";
+            let why = "The file could not be read";
+            look.job.poll_or(|| Err(Refusal::File(why, reason.into())));
         }
-        if let Some(Job::Ready(answer)) = t.job.take_if(|j| matches!(j, Job::Ready(_))) {
-            let shown = answer.as_ref().ok().and_then(|a| a.shown.as_ref());
-            self.map.mark = shown.map(|s| s.mark.clone()).unwrap_or_default();
-            t.answer = Some(answer);
+        if let Some(look) = t.job.take_if(|l| l.job.ready().is_some())
+            && let Job::Ready(read) = look.job
+        {
+            match read {
+                Ok(answer) => {
+                    t.catalog = Some(answer.catalog.clone());
+                    t.late = Some(answer);
+                }
+                Err(why) => t.wrong = Some(why),
+            }
         }
-        if let Some(watch) = &mut t.watch {
-            watch.poll_or(|| false);
+        if let Some(look) = &mut t.watch {
+            look.job.poll_or(|| None);
         }
-        if let Some(Job::Ready(changed)) = t.watch.take_if(|j| matches!(j, Job::Ready(_))) {
-            t.changed = changed;
+        let mut new = false;
+        if let Some(look) = t.watch.take_if(|l| l.job.ready().is_some())
+            && let Job::Ready(wrong) = look.job
+        {
+            t.wrong = wrong;
+            new = t.late.is_some();
+            t.answer = t.late.take().or(t.answer.take());
         }
-        if let (Some(Ok(a)), None, false) = (&t.answer, &t.watch, t.changed) {
+        if let Some(a) = t.late.as_ref().or(t.answer.as_ref())
+            && t.watch.is_none()
+            && t.wrong.is_none()
+        {
             let catalog = a.catalog.clone();
-            t.watch = Some(Job::start(ctx, move || {
-                std::thread::sleep(Duration::from_secs(1));
-                catalog.check().is_err()
+            let pause = Duration::from_secs(if t.late.is_some() { 0 } else { 1 });
+            t.watch = Some(Look::start(ctx, move |wanted| {
+                std::thread::sleep(pause);
+                let _turn = turns::TABLES.turn(false, wanted)?;
+                catalog.check().err()
             }));
+        }
+        if new {
+            self.mark_shown();
         }
     }
 
@@ -257,51 +380,59 @@ impl App {
         let Some(mut t) = self.tables.take() else {
             return;
         };
-        let mut ask = None;
-        let mut close = false;
-        let mut zoom = false;
+        let (mut ask, mut close, mut zoom) = (None, false, false);
+        ui.horizontal(|ui| {
+            ui.strong("Geometry tables");
+            if t.reads() {
+                ui.spinner();
+                ui.label("Reading…");
+            }
+            let left = egui::Layout::right_to_left(egui::Align::Center);
+            ui.with_layout(left, |ui| {
+                close = ui.small_button("Close").on_hover_text("Esc").clicked();
+            });
+        });
+        let entered = t.field(ui);
+        if files.is_empty() {
+            ui.label("This plan has no file with a geometry yet.");
+        } else {
+            self.table_file(ui, &mut t, &files, &mut ask);
+        }
+        let shown = t.answer.as_ref().and_then(|a| a.shown.as_ref());
+        if let Some(shown) = shown {
+            zoom = shown.head(ui, t.wrong.is_none());
+        }
+        if let Some(why) = &t.wrong {
+            let copy = shown.is_some_and(|s| s.table.is_ok());
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(if copy { warn(ui) } else { bad(ui) }, format!("{why}."));
+                if copy {
+                    ui.label("Copy is off until it is read again.");
+                }
+                if ui.button("Read again").clicked() {
+                    ask = Some(t.asked.clone());
+                }
+            });
+            if let Refusal::File(_, reason) = why
+                && !reason.is_empty()
+            {
+                ui.collapsing("Details", |ui| ui.label(reason));
+            }
+        }
+        ui.separator();
+        let finds = !t.typed.trim().is_empty();
         ScrollArea::vertical()
-            .id_salt("tables")
+            .id_salt(("tables", finds))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 // They belong to the field while something is typed.
                 if t.typed.is_empty() {
                     scroll_keys(ui, ui.clip_rect().height());
                 }
-                ui.horizontal(|ui| {
-                    ui.strong("Geometry tables");
-                    let left = egui::Layout::right_to_left(egui::Align::Center);
-                    ui.with_layout(left, |ui| {
-                        close = ui.small_button("Close").on_hover_text("Esc").clicked();
-                    });
-                });
-                t.find(ui, &mut ask);
-                if files.is_empty() {
-                    ui.label("This plan has no file with a geometry yet.");
-                } else {
-                    self.table_file(ui, &mut t, &files, &mut ask);
-                }
-                if t.job.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Reading the tables…");
-                    });
-                }
-                let wrong = match &t.answer {
-                    Some(Err(e)) => Some((bad(ui), e.as_str())),
-                    _ if t.changed => Some((warn(ui), "Out of date: the file has changed.")),
-                    _ => None,
-                };
-                if let Some((color, why)) = wrong {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(color, why);
-                        if ui.button("Read again").clicked() {
-                            ask = Some(t.asked.clone());
-                        }
-                    });
-                }
-                if let Some(Ok(a)) = &t.answer {
-                    zoom = a.show(ui, &mut t.column, &mut ask);
+                if finds {
+                    t.fitting(ui, entered, &mut ask);
+                } else if let Some(a) = &t.answer {
+                    a.show(ui, &mut t.column, &mut ask);
                 }
             });
         self.tables = Some(t);
@@ -316,7 +447,7 @@ impl App {
         }
     }
 
-    /// The file the tables come from, and what stands in it about them.
+    /// The file the tables come from.
     fn table_file(&self, ui: &mut Ui, t: &mut Tables, files: &[PathBuf], ask: &mut Option<Ask>) {
         let name = |file: &Path| {
             let what = self.what_is(file).map(|(_, what)| what + ", ");
@@ -324,8 +455,8 @@ impl App {
         };
         // The plan can have got another first file since.
         let now = match &t.answer {
-            Some(Ok(a)) => a.catalog.path.clone(),
-            _ => t.file.clone().unwrap_or_else(|| files[0].clone()),
+            Some(a) => a.catalog.path.clone(),
+            None => t.file.clone().unwrap_or_else(|| files[0].clone()),
         };
         ui.horizontal(|ui| {
             let label = ui.label("Tables of");
@@ -343,75 +474,64 @@ impl App {
             let list = list.response.labelled_by(label.id);
             list.on_hover_text(now.display().to_string());
         });
-        let Some(Ok(a)) = &t.answer else { return };
-        let c = &a.catalog;
-        let kind = match c.kind {
-            Kind::Geometry => "a geometry file",
-            Kind::Prepared => "a prepared plan",
-            Kind::Results => "a file with results",
-        };
-        let area = a.shown.as_ref().and_then(|s| match &s.place {
-            Place::Cell(area, _) | Place::Face(area, _) => c.area(area).ok()?.computed.as_ref(),
-            _ => None,
-        });
-        let unknown = "not recorded";
-        let made = area.or(c.computed.as_ref()).map_or(unknown, String::as_str);
-        let version = c.version.as_ref().map_or(unknown.into(), |version| {
-            format!("{version}, which is no proof of what made them")
-        });
-        ui.small(format!(
-            "As found: {kind}. Tables made: {made}. Version in the file: {version}."
-        ));
     }
 }
 
 impl Tables {
+    pub(super) fn reads(&self) -> bool {
+        self.job.is_some() || self.late.is_some()
+    }
+
     /// The places it shows, or what it says in place of them.
     #[cfg(test)]
     pub(super) fn found(&self) -> Vec<String> {
-        match self.answer.as_ref().map(|a| a.as_ref().map(|a| &a.places)) {
-            Some(Ok(Ok(places))) => places.iter().map(ToString::to_string).collect(),
-            Some(Ok(Err(why)) | Err(why)) => vec![why.clone()],
-            None => Vec::new(),
+        match (&self.answer, &self.wrong) {
+            (Some(a), _) => match &a.places {
+                Ok(places) => places.iter().map(ToString::to_string).collect(),
+                Err(why) => vec![why.clone()],
+            },
+            (None, why) => why.iter().map(ToString::to_string).collect(),
         }
     }
 
-    /// The field for a place's number or name, and what fits it.
-    fn find(&mut self, ui: &mut Ui, ask: &mut Option<Ask>) {
-        let entered = ui
-            .horizontal(|ui| {
-                let label = ui.label("Find");
-                let field = egui::TextEdit::singleline(&mut self.typed)
-                    .hint_text("cell 12, or a name")
-                    .desired_width(ui.available_width());
-                let field = ui.add(field).labelled_by(label.id);
-                if std::mem::take(&mut self.focus) {
-                    field.request_focus();
-                }
-                field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
-            })
-            .inner;
-        let Some(Ok(a)) = self
-            .answer
-            .as_ref()
-            .filter(|_| !self.typed.trim().is_empty())
-        else {
-            return;
-        };
-        let found = a.catalog.find(&self.typed);
-        *ask = found
-            .first()
-            .filter(|_| entered)
-            .map(|p| Ask::Place(p.clone()));
-        if found.is_empty() {
-            ui.label("No place in this file has this number or name.");
+    /// The field for a place's number or name. Returns whether Enter was pressed in it.
+    fn field(&mut self, ui: &mut Ui) -> bool {
+        let field = ui.horizontal(|ui| {
+            let label = ui.label("Find");
+            let field = egui::TextEdit::singleline(&mut self.typed)
+                .hint_text("cell 12, or a name")
+                .desired_width(ui.available_width());
+            ui.add(field).labelled_by(label.id)
+        });
+        let field = field.inner;
+        if std::mem::take(&mut self.focus) {
+            field.request_focus();
         }
-        choose(ui, &found[..found.len().min(8)], ask);
+        field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+    }
+
+    /// The places that fit what was typed.
+    fn fitting(&mut self, ui: &mut Ui, entered: bool, ask: &mut Option<Ask>) {
+        let Some(a) = &self.answer else { return };
+        let found = a.catalog.find(&self.typed);
+        let mut chosen = None;
+        match found.as_slice() {
+            [] => {
+                ui.label("No place in this file has this number or name.");
+            }
+            [only] => chosen = entered.then(|| Ask::Place(only.clone())),
+            _ => {
+                ui.label("Several places fit. Choose one, or type more of its name.");
+                self.focus = entered;
+            }
+        }
+        choose(ui, &found[..found.len().min(8)], &mut chosen);
         if found.len() > 8 {
             ui.small(format!("and {} more", found.len() - 8));
         }
-        if ask.is_some() {
+        if chosen.is_some() {
             self.typed.clear();
+            *ask = chosen;
         }
     }
 }
@@ -425,68 +545,91 @@ fn choose(ui: &mut Ui, places: &[Place], ask: &mut Option<Ask>) {
 }
 
 impl Answer {
-    /// Returns whether the map is to show the place.
-    fn show(&self, ui: &mut Ui, column: &mut String, ask: &mut Option<Ask>) -> bool {
-        ui.separator();
-        let mut zoom = false;
+    fn show(&self, ui: &mut Ui, column: &mut String, ask: &mut Option<Ask>) {
+        let c = &self.catalog;
         match (&self.places, &self.shown) {
             (Err(why), _) => {
                 ui.label(why);
             }
-            (_, Some(shown)) => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(shown.place.to_string());
-                    zoom = !shown.mark.is_empty() && ui.small_button("Zoom to it").clicked();
-                    if let Ok(table) = &shown.table {
-                        let copy = ui.small_button("Copy");
-                        let copy = copy.on_hover_text("With all digits, for a spreadsheet");
-                        if copy.clicked() {
-                            ui.ctx().copy_text(table.copy());
-                        }
-                    }
-                });
-                shown.show(ui, &self.catalog, column);
-            }
+            (_, Some(shown)) => shown.show(ui, c, column),
             (Ok(several), None) if !several.is_empty() => {
                 ui.label("There are several places here:");
                 choose(ui, several, ask);
             }
             _ => {
                 ui.label("Click a cell, a face, a cross section or a storage area on the map.");
-                if let Some(why) = self.catalog.no_tables() {
+                if let Some(why) = c.no_tables() {
                     ui.colored_label(warn(ui), format!("This file has no tables: {why}."));
                 }
             }
         }
-        if self.catalog.unassigned > 0 {
-            let n = self.catalog.unassigned;
+        let kind = match c.kind {
+            Kind::Geometry => "a geometry file",
+            Kind::Prepared => "a prepared plan",
+            Kind::Results => "a file with results",
+        };
+        let area = self.shown.as_ref().and_then(|s| match &s.place {
+            Place::Cell(area, _) | Place::Face(area, _) => c.area(area).ok()?.computed.as_ref(),
+            _ => None,
+        });
+        let unknown = "not recorded";
+        let made = area.or(c.computed.as_ref()).map_or(unknown, String::as_str);
+        let version = c.version.as_ref().map_or(unknown.into(), |version| {
+            format!("{version}, which is no proof of what made them")
+        });
+        ui.small(format!(
+            "As found: {kind}. Tables made: {made}. Version in the file: {version}."
+        ));
+        if c.unassigned > 0 {
+            let n = c.unassigned;
             ui.small(format!("Tables that belong to no cross section: {n}"));
         }
-        if !self.catalog.not_shown.is_empty() {
-            let names = self.catalog.not_shown.join(", ");
-            ui.small(format!("Not shown: not built yet: {names}"));
+        if !c.not_shown.is_empty() {
+            let names = c.not_shown.join(", ");
+            ui.small(format!("{names} aren't available in this version."));
         }
-        zoom
     }
 }
 
 /// A number as it fits on the screen. The exact one is there on hovering.
-fn number(ui: &mut Ui, before: &str, value: Number, unit: &str) {
+fn number(ui: &mut Ui, before: &str, value: Number, unit: &str) -> egui::Response {
     let exact = value.to_string();
     let short = value.short();
     let label = ui.label(format!("{before}{short} {unit}").trim_end());
-    if short != exact {
-        label.on_hover_text(exact);
+    if short == exact {
+        return label;
     }
+    label.on_hover_text(exact)
 }
 
 impl Shown {
+    /// What stays in view above the numbers. Returns whether the map is to show the place.
+    fn head(&self, ui: &mut Ui, fresh: bool) -> bool {
+        let mut zoom = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(self.place.to_string());
+            zoom = self.mark.is_some() && ui.small_button("Zoom to it").clicked();
+            if let Ok(table) = &self.table {
+                let copy = ui.add_enabled(fresh, egui::Button::new("Copy").small());
+                let copy = copy.on_hover_text("With all digits, for a spreadsheet");
+                let copy = copy.on_disabled_hover_text("Read the file again first");
+                if copy.clicked() {
+                    ui.ctx().copy_text(table.copy());
+                }
+            }
+        });
+        if self.table.is_ok() && self.mark.is_none() {
+            ui.colored_label(warn(ui), "The map doesn't show this place.");
+        }
+        zoom
+    }
+
     fn show(&self, ui: &mut Ui, catalog: &Catalog, column: &mut String) {
         let table = match &self.table {
             Ok(table) => table,
             Err(why) => {
-                ui.label(format!("No table: {why}."));
-                return self.meaning(ui, catalog);
+                ui.label(why);
+                return;
             }
         };
         for single in &table.singles {
@@ -630,34 +773,80 @@ fn draw(ui: &mut Ui, curve: &Curve, column: usize) {
 /// The width of a column of the table, in points.
 const WIDTH: f32 = 84.0;
 
+/// Says to a screen reader what a text in the table is. It doesn't see what stands above it.
+fn says(text: &egui::Response, role: Role, name: String) {
+    text.ctx.accesskit_node_builder(text.id, |node| {
+        node.set_role(role);
+        node.set_label(name);
+        node.clear_value();
+    });
+}
+
 fn rows(ui: &mut Ui, curve: &Curve) {
     use egui::{Align, Layout};
-    ScrollArea::horizontal().id_salt("table").show(ui, |ui| {
-        ui.horizontal_top(|ui| {
-            for column in &curve.columns {
-                let right = Layout::top_down(Align::Max);
-                ui.allocate_ui_with_layout(vec2(WIDTH, 0.0), right, |ui| {
-                    let name = RichText::new(column.heading()).small().strong();
-                    ui.add(egui::Label::new(name).wrap());
-                });
+    let table = UiBuilder::new()
+        // It keeps the keyboard when another place is shown.
+        .scope_id(egui::Id::unique("rows of a geometry table"))
+        .sense(Sense::focusable_noninteractive())
+        .accessibility_role(Role::Table)
+        .accessibility_label("Table");
+    let table = ui.scope_builder(table, |ui| {
+        let mut right = 0.0;
+        if ui.response().has_focus() {
+            let keys = egui::EventFilter {
+                horizontal_arrows: true,
+                ..Default::default()
+            };
+            let id = ui.unique_id();
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, keys));
+            let pressed = |key| ui.input(|i| i32::from(i.key_pressed(key)) as f32);
+            right = pressed(egui::Key::ArrowRight) - pressed(egui::Key::ArrowLeft);
+        }
+        ScrollArea::horizontal().id_salt("table").show(ui, |ui| {
+            if right != 0.0 {
+                let none = egui::style::ScrollAnimation::none();
+                ui.scroll_with_delta_animation(vec2(-right * WIDTH, 0.0), none);
+            }
+            let heads = Layout::left_to_right(Align::Min);
+            let heads = UiBuilder::new().layout(heads).accessibility_role(Role::Row);
+            ui.scope_builder(heads, |ui| {
+                for column in &curve.columns {
+                    let right = Layout::top_down(Align::Max);
+                    ui.allocate_ui_with_layout(vec2(WIDTH, 0.0), right, |ui| {
+                        let name = RichText::new(column.heading()).small().strong();
+                        let head = ui.add(egui::Label::new(name).wrap());
+                        says(&head, Role::ColumnHeader, column.heading());
+                    });
+                }
+            });
+            let height = ui.text_style_height(&egui::TextStyle::Body);
+            for row in curve.values.chunks(curve.columns.len()) {
+                let width = (WIDTH + ui.spacing().item_spacing.x) * row.len() as f32;
+                let (_, line) = ui.allocate_space(vec2(width, height));
+                // A long table would hold up the window.
+                if !ui.is_rect_visible(line) {
+                    continue;
+                }
+                let left = Layout::left_to_right(Align::Center);
+                let line = UiBuilder::new().max_rect(line).layout(left);
+                let mut line = ui.new_child(line.accessibility_role(Role::Row));
+                for (value, column) in row.iter().zip(&curve.columns) {
+                    let right = Layout::right_to_left(Align::Center);
+                    line.allocate_ui_with_layout(vec2(WIDTH, height), right, |ui| {
+                        let text = number(ui, "", *value, "");
+                        says(&text, Role::Cell, format!("{}: {value}", column.heading()));
+                    });
+                }
             }
         });
-        let height = ui.text_style_height(&egui::TextStyle::Body);
-        for row in curve.values.chunks(curve.columns.len()) {
-            let width = (WIDTH + ui.spacing().item_spacing.x) * row.len() as f32;
-            let (_, line) = ui.allocate_space(vec2(width, height));
-            // A long table would hold up the window.
-            if !ui.is_rect_visible(line) {
-                continue;
-            }
-            let left = Layout::left_to_right(Align::Center);
-            let mut line = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(left));
-            for value in row {
-                let right = Layout::right_to_left(Align::Center);
-                line.allocate_ui_with_layout(vec2(WIDTH, height), right, |ui| {
-                    number(ui, "", *value, "");
-                });
-            }
-        }
     });
+    let table = table.response;
+    if table.has_focus() {
+        let line = ui.visuals().selection.stroke;
+        let painter = ui.painter();
+        painter.rect_stroke(table.rect, 2.0, line, egui::StrokeKind::Inside);
+    }
+    if table.gained_focus() {
+        table.scroll_to_me(None);
+    }
 }

@@ -197,6 +197,8 @@ def mesh(g, name, first, to_file, points, faces, between, cells, real):
     ends = np.cumsum([0] + [len(c) for c in cells])
     dataset(a, "Cells Face and Orientation Info", index, [[ends[i], len(c)] for i, c in enumerate(cells)], "i4")
     dataset(a, "Cells Face and Orientation Values", ["Face Index", "Orientation"], [[f, 1] for c in cells for f in c], "i4")
+    beside = [[c for c, own in enumerate(cells) if i in own] + [-1] for i in range(len(faces))]
+    dataset(a, "Faces Cell Indexes", ["Cell 0", "Cell 1"], [b[:2] for b in beside], "i4")
     # The volume of the second row is the area's first number plus the cell's or face's.
     n, m = len(cells), len(faces)
     dataset(a, "Cells Volume Elevation Info", index, [[2*i, 2] for i in range(real)] + [[0, 0]]*(n - real), "i4")
@@ -224,6 +226,8 @@ def places(name, to_file, metric=False, projection=None, west=WEST):
         areas["Attributes"] = np.array([(b"West", 3), (b"East", 3)], [("Name", "S8"), ("Cell Count", "i4")])
         lines(areas, "Polygon", [[(0, 100), (200, 100), (250, 150), (200, 200), (0, 200)],
                                  [(300, 100), (450, 100), (450, 150), (300, 150)]], to_file)
+        # It has no table.
+        lines(g.create_group("2D Flow Area Break Lines"), "Polyline", [[(275, 110), (275, 200)]], to_file)
         xs = g.create_group("Cross Sections")
         xs["Attributes"] = np.array([(b"White", b"Upper", b"1000"), (b"White", b"Upper", b"900")],
                                     [("River", "S8"), ("Reach", "S8"), ("RS", "S8")])

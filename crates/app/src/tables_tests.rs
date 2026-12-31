@@ -1,10 +1,20 @@
 //! The tables of a place that is clicked on the map or typed, in the real window without a screen.
 
+use super::map::{Click, Map};
 use super::small_window_tests::{map_in_view, sized};
+use super::tables_panel::{Ask, answer};
 use super::tests::*;
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui::accesskit::Role;
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+use ras_gui_core::tables::{Place, Refusal};
+use ras_gui_core::turns;
 use std::time::Instant;
+
+const NOTHING: &str = "Nothing with a table is drawn here. Click a drawn feature or use Find.";
 
 fn data(name: &str) -> PathBuf {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/data");
@@ -83,9 +93,54 @@ fn double_click(h: &mut Harness<'static, App>, at: egui::Pos2) {
 
 fn answered(h: &mut Harness<'static, App>) -> Vec<String> {
     wait(h, "tables", |a| {
-        a.tables.as_ref().is_none_or(|t| t.job.is_none())
+        a.tables.as_ref().is_none_or(|t| !t.reads())
     });
     h.state().tables.as_ref().map_or(Vec::new(), |t| t.found())
+}
+
+fn says(h: &Harness<'static, App>, text: &str) -> bool {
+    h.query_all_by_label_contains(text).next().is_some()
+}
+
+/// Steps until the panel says something.
+fn wait_until_said(h: &mut Harness<'static, App>, text: &str) {
+    let start = Instant::now();
+    while !says(h, text) {
+        assert!(start.elapsed() < Duration::from_secs(60), "no {text:?}");
+        std::thread::sleep(Duration::from_millis(50));
+        h.step();
+    }
+}
+
+/// Types a place into the open panel and presses Enter.
+fn find(h: &mut Harness<'static, App>, text: &str) -> Vec<String> {
+    h.get_by_role(Role::TextInput).focus();
+    h.run_steps(2);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    answered(h)
+}
+
+/// Another file in place of one. A copy would have the time of the made-up file, which can be the
+/// same for both.
+fn replace(file: &Path, name: &str) {
+    std::fs::write(file, std::fs::read(data(name)).unwrap()).unwrap();
+}
+
+/// Makes the selected plan run from another file than the geometry that is on the map.
+fn prepared(h: &mut Harness<'static, App>, dir: &Path, name: &str) {
+    let path = dir.join("M.p04.tmp.hdf");
+    replace(&path, name);
+    let project = Arc::make_mut(h.state_mut().project.as_mut().unwrap());
+    project.plans[3].input = Input::Ready {
+        path,
+        kind: InputKind::PreSolve,
+        newer_sources: Vec::new(),
+        passed_over: None,
+        companions: Default::default(),
+    };
 }
 
 /// Clicks a place of the sketch and returns what the panel says.
@@ -116,9 +171,16 @@ fn a_click_finds_the_place_and_leaves_the_map_where_it_is() {
             (50.0, 235.0, &["Cross section White / Upper / 900"]),
             (-40.0, 251.0, &["Cross section White / Upper / 1000"]),
             (50.0, -50.0, &["Storage area Lake"]),
-            (275.0, 60.0, &["Nothing with a table is drawn here."]),
+            (275.0, 60.0, &[NOTHING]),
         ] {
             assert_eq!(click_at(&mut h, name, x, y), places, "{name} {x} {y}");
+            // It is the same in the file, or it would not be marked.
+            let marked = !h.state().map.mark.is_empty();
+            assert_eq!(
+                marked,
+                places.len() == 1 && places != [NOTHING],
+                "{places:?}"
+            );
         }
         // Two faces meet here, and the cell is there too.
         let mut corner = click_at(&mut h, name, 199.0, 198.0);
@@ -179,6 +241,61 @@ fn a_double_click_and_dragging_do_what_they_did() {
 }
 
 #[test]
+fn a_double_click_keeps_the_table_that_was_open() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places", "tables-double-open", SIZE, 1.0);
+    let other = model("places", 180.0, 150.0);
+    assert_eq!(click_at(&mut h, "places", 80.0, 180.0), ["Cell 0 in West"]);
+    let mark = h.state().map.mark.clone();
+    let zoom = h.state().map.camera().res;
+    let at = h.state().map.seen_at(other);
+    double_click(&mut h, at);
+    assert_eq!(answered(&mut h), ["Cell 0 in West"]);
+    assert_eq!(h.state().map.mark, mark);
+    assert!(h.state().map.camera().res < 0.7 * zoom);
+    h.get_by_label("Cell 0 in West");
+    // Nothing older comes back when the first click fell into the reading of the map.
+    let ctx = h.ctx.clone();
+    click_at(&mut h, "places", 80.0, 180.0);
+    find(&mut h, "cell 1 east");
+    h.state_mut().click_map(Click::Double, &ctx);
+    assert_eq!(answered(&mut h), ["Cell 1 in East"]);
+    // A list to choose from stays too, and one click still takes the next place.
+    h.state_mut().map.zoom_out(2.0);
+    settle(&mut h);
+    assert_eq!(click_at(&mut h, "places", 199.0, 198.0).len(), 3);
+    let at = h.state().map.seen_at(other);
+    double_click(&mut h, at);
+    assert_eq!(answered(&mut h).len(), 3);
+    h.get_by_label("Face 6 in West");
+    assert_eq!(click_at(&mut h, "places", 180.0, 150.0), ["Cell 2 in West"]);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_feature_without_a_table_still_says_what_it_is() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places", "tables-feature", SIZE, 1.0);
+    // A breakline.
+    let line = h.state().map.seen_at(model("places", 275.0, 150.0));
+    click(&mut h, line);
+    assert!(h.state().map.raw_values().is_some());
+    assert!(h.state().tables.is_none());
+    h.run_steps(3);
+    picture(&mut h, "tables, a feature without a table");
+    // Where there is a table, the panel answers alone.
+    assert_eq!(click_at(&mut h, "places", 80.0, 180.0), ["Cell 0 in West"]);
+    assert!(h.state().map.raw_values().is_none());
+    let line = h.state().map.seen_at(model("places", 275.0, 150.0));
+    click(&mut h, line);
+    assert_eq!(answered(&mut h), [NOTHING]);
+    assert!(h.state().map.raw_values().is_some());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn the_map_stays_where_it_is_when_the_panel_comes_and_goes() {
     let _window = one_window();
     let (mut h, dir) = opened("places", "tables-still", SIZE, 1.0);
@@ -217,9 +334,19 @@ fn cells_too_small_to_be_drawn_say_how_much_closer() {
         settle(h);
     };
     zoom(&mut h, 20.0);
-    let said = click_at(&mut h, name, 375.0, 125.0).remove(0);
-    let closer = said.split_whitespace().find_map(|w| w.parse::<f64>().ok());
-    let closer = closer.unwrap_or_else(|| panic!("{said}"));
+    let said = click_at(&mut h, name, 375.0, 125.0);
+    let [said] = said.as_slice() else {
+        panic!("not one answer: {said:?}");
+    };
+    let closer = said
+        .strip_prefix("The cells are too small to tell apart here. Zoom in, about ")
+        .and_then(|s| s.strip_suffix(" times closer."));
+    let closer: f64 = closer.and_then(|n| n.parse().ok()).expect(said);
+    h.get_by_label(said);
+    for other in ["Copy", "There are several places here:"] {
+        assert!(h.query_by_label(other).is_none(), "{other}");
+    }
+    assert!(h.state().map.mark.is_empty());
     picture(&mut h, "tables, cells too small");
     assert_eq!(click_at(&mut h, name, 50.0, -90.0), ["Storage area Lake"]);
     zoom(&mut h, 1.0 / closer);
@@ -245,19 +372,23 @@ fn the_keyboard_alone_finds_a_place_and_closes_the_panel() {
     assert_eq!(open(&mut h), [""; 0]);
     h.get_by_label_contains("Click a cell, a face");
     picture(&mut h, "tables, nothing chosen");
-    let find = |h: &mut Harness<'static, App>, text: &str| {
+    // Enter takes no place while several fit, and the typing goes on.
+    let write = |h: &mut Harness<'static, App>, text: &str| {
         h.event(egui::Event::Text(text.into()));
         h.run_steps(3);
-        picture(h, &format!("tables, find {text}"));
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
         answered(h)
     };
-    assert_eq!(find(&mut h, "west 2"), ["Cell 2 in West"]);
+    assert_eq!(write(&mut h, "cell 2"), [""; 0]);
+    h.get_by_label("Several places fit. Choose one, or type more of its name.");
+    for place in ["Cell 2 in East", "Cell 2 in West"] {
+        h.get_by_label(place);
+    }
+    picture(&mut h, "tables, several fit");
+    assert_eq!(write(&mut h, " west"), ["Cell 2 in West"]);
     assert_eq!(h.state().map.mark.len(), 5);
     // A ghost cell is found by its number only, and says why it has no table.
-    h.get_by_role(egui::accesskit::Role::TextInput).focus();
-    h.run_steps(2);
     assert_eq!(find(&mut h, "cell 4 west"), ["Cell 4 in West"]);
     h.get_by_label("No table: A ghost cell has no table.");
     picture(&mut h, "tables, ghost cell");
@@ -287,22 +418,28 @@ fn the_panel_shows_the_numbers_of_the_place() {
             150.0,
             150.0,
             "cell",
-            "102",
+            "Volume (ft³): 102",
             "Water surface (ft)\tVolume (ft³)\n1\t0\n2\t102",
         ),
         (
             120.0,
             150.0,
             "face",
-            "101",
+            "Area (ft²): 101",
             "1\t0\t0\t0.05\n2\t101\t100\t0.035",
         ),
-        (50.0, 235.0, "section", "1.2345678", "2\t302\t1.2345678"),
+        (
+            50.0,
+            235.0,
+            "section",
+            "Conveyance (channel) (ft³/s): 1.2345678",
+            "2\t302\t1.2345678",
+        ),
         (
             50.0,
             -50.0,
             "storage area",
-            "401",
+            "Volume (acre-feet): 401",
             "Volume (acre-feet)\tWater surface (ft)\n0\t1\n401\t2",
         ),
         (
@@ -340,35 +477,94 @@ fn the_panel_shows_the_numbers_of_the_place() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+const INPUT: &str = "input, not computed, M.p04.tmp.hdf";
+const GEOMETRY: &str = "geometry, M.g02.hdf";
+
 #[test]
 fn the_tables_come_from_the_file_the_plan_would_run_from_or_a_chosen_one() {
     let _window = one_window();
     let (mut h, dir) = opened("places", "tables-files", SIZE, 1.0);
     // Its mesh is not the one on the map: a corner was moved.
-    let prepared = dir.join("M.p04.tmp.hdf");
-    std::fs::copy(data("places-moved"), &prepared).unwrap();
-    let project = Arc::make_mut(h.state_mut().project.as_mut().unwrap());
-    project.plans[3].input = Input::Ready {
-        path: prepared,
-        kind: InputKind::PreSolve,
-        newer_sources: Vec::new(),
-        passed_over: None,
-        companions: Default::default(),
-    };
-    // Clicked while the map still shows the geometry.
+    prepared(&mut h, &dir, "places-moved");
     assert_eq!(click_at(&mut h, "places", 80.0, 180.0), ["Cell 0 in West"]);
-    let why = click_at(&mut h, "places", 160.0, 150.0).remove(0);
-    assert!(
-        why.contains("has another shape in this file than on the map"),
-        "{why}"
-    );
+    click_at(&mut h, "places", 160.0, 150.0);
+    refused(&mut h, "Cell 2 in West");
     picture(&mut h, "tables, another mesh");
-    pick(
-        &mut h,
-        "input, not computed, M.p04.tmp.hdf",
-        "geometry, M.g02.hdf",
-    );
+    pick(&mut h, INPUT, GEOMETRY);
     assert_eq!(answered(&mut h), ["Cell 2 in West"]);
+    h.get_by_label("Copy");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The panel shows nothing of a place that has another shape in its file than on the map.
+fn refused(h: &mut Harness<'static, App>, place: &str) {
+    answered(h);
+    assert!(h.query_by_label("Copy").is_none(), "{place} can be copied");
+    let why = format!("{place} has another shape in this file than on the map");
+    h.get_by_label_contains(&why);
+    h.get_by_label_contains("Choose another file under Tables of, or reload the map.");
+    // The last number of the cell's table and its lowest ground.
+    assert!(!says(h, "102") && !says(h, "Lowest ground"));
+    assert!(h.state().map.mark.is_empty());
+}
+
+#[test]
+fn another_mesh_shows_no_numbers_however_the_place_was_chosen() {
+    let _window = one_window();
+    // Chosen from the list where faces meet, and read again after the file was replaced.
+    let (mut h, dir) = opened("places", "tables-mesh", SIZE, 1.0);
+    let file = dir.join("M.g02.hdf");
+    click_at(&mut h, "places", 199.0, 198.0);
+    press(&mut h, "Cell 2 in West");
+    answered(&mut h);
+    h.get_by_label("Copy");
+    replace(&file, "places-moved");
+    wait_until_said(&mut h, "Out of date");
+    press(&mut h, "Read again");
+    refused(&mut h, "Cell 2 in West");
+    // The map is read again too, and is of the same mesh.
+    let ctx = h.ctx.clone();
+    h.state_mut().load_map(file.clone(), &ctx);
+    wait_for_map(&mut h);
+    assert_eq!(answered(&mut h), ["Cell 2 in West"]);
+    h.get_by_label("Copy");
+    assert_eq!(h.state().map.mark.len(), 5);
+    // Another of the plan's files, after the map was read again.
+    replace(&file, "places");
+    h.state_mut().load_map(file, &ctx);
+    wait_for_map(&mut h);
+    answered(&mut h);
+    prepared(&mut h, &dir, "places-moved");
+    pick(&mut h, GEOMETRY, INPUT);
+    refused(&mut h, "Cell 2 in West");
+    // Typed. The cell beside a face says whether the face is the same.
+    find(&mut h, "cell 2 west");
+    refused(&mut h, "Cell 2 in West");
+    assert_eq!(find(&mut h, "face 5 west"), ["Face 5 in West"]);
+    refused(&mut h, "Cell 2 in West");
+    // What is the same in both files is shown.
+    assert_eq!(find(&mut h, "face 3 west"), ["Face 3 in West"]);
+    h.get_by_label("Copy");
+    assert_eq!(h.state().map.mark.len(), 1);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_place_the_map_does_not_show_says_so() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places", "tables-elsewhere", SIZE, 1.0);
+    prepared(&mut h, &dir, "tables");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num5);
+    h.run_steps(3);
+    answered(&mut h);
+    assert_eq!(find(&mut h, "cell 0 pool"), ["Cell 0 in Pool"]);
+    h.get_by_label("Copy");
+    h.get_by_label("The map doesn't show this place.");
+    assert!(h.query_by_label("Zoom to it").is_none());
+    assert!(h.state().map.mark.is_empty());
+    picture(&mut h, "tables, not on the map");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -393,20 +589,25 @@ fn a_file_that_was_replaced_is_out_of_date_until_it_is_read_again() {
     // The file is not held open.
     let file = dir.join("M.g02.hdf");
     std::fs::remove_file(&file).unwrap();
-    // A copy would have the time of the made-up file, which can be the same for both.
-    std::fs::write(&file, std::fs::read(data("places-no-tables")).unwrap()).unwrap();
-    let start = Instant::now();
-    while h.query_by_label_contains("Out of date").is_none() {
-        assert!(start.elapsed() < Duration::from_secs(60), "it says nothing");
-        std::thread::sleep(Duration::from_millis(50));
-        h.step();
-    }
+    replace(&file, "places-no-tables");
+    wait_until_said(&mut h, "Out of date");
     picture(&mut h, "tables, out of date");
-    h.get_all_by_label("102").next().unwrap();
+    h.get_by_label("Volume (ft³): 102");
     press(&mut h, "Read again");
     assert_eq!(answered(&mut h), ["Cell 2 in West"]);
     assert!(h.query_by_label_contains("Out of date").is_none());
     h.get_by_label_contains("No table: HEC-RAS or fast-preprocess");
+    // It is read again too while something is typed, which stays.
+    replace(&file, "places");
+    wait_until_said(&mut h, "Out of date");
+    h.get_by_role(Role::TextInput).focus();
+    h.run_steps(2);
+    h.event(egui::Event::Text("cell 2".into()));
+    h.run_steps(3);
+    press(&mut h, "Read again");
+    answered(&mut h);
+    assert!(h.query_by_label_contains("Out of date").is_none());
+    h.get_by_label_contains("Several places fit");
     // Gone for good, it is an error with the same button.
     std::fs::remove_file(&file).unwrap();
     click_at(&mut h, "places", 80.0, 180.0);
@@ -414,6 +615,239 @@ fn a_file_that_was_replaced_is_out_of_date_until_it_is_read_again() {
     picture(&mut h, "tables, file gone");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn cut_off(file: &Path) {
+    let file = std::fs::OpenOptions::new().write(true).open(file).unwrap();
+    file.set_len(5000).unwrap();
+}
+
+#[test]
+fn a_warning_stays_above_the_numbers_and_stops_copying() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places", "tables-warning", [900.0, 600.0], 1.5);
+    let file = dir.join("M.g02.hdf");
+    click_at(&mut h, "places", 120.0, 150.0);
+    h.key_press(egui::Key::End);
+    h.run_steps(5);
+    cut_off(&file);
+    wait_until_said(&mut h, "Out of date");
+    h.run_steps(5);
+    picture(&mut h, "tables, out of date, end");
+    let above = h.get_by_label("Geometry tables").rect().bottom();
+    let numbers = h.get_all_by_label_contains("101").last().unwrap().rect();
+    for text in [
+        "geometry, M.g02.hdf",
+        "Face 1 in West",
+        "Copy",
+        "Out of date: the file has changed.",
+        "Copy is off until it is read again.",
+        "Read again",
+    ] {
+        let found =
+            |n: &egui_kittest::Node<'_>| (above..numbers.top()).contains(&n.rect().center().y);
+        let all = h.query_all_by_label(text).chain(h.query_all_by_value(text));
+        assert!(
+            all.filter(found).count() > 0,
+            "{text} is not above the numbers"
+        );
+    }
+    let copy = h.get_by_label("Copy");
+    assert!(copy.accesskit_node().is_disabled());
+    // An answer that is there already, of a file that changed before anybody saw it.
+    replace(&file, "places");
+    press(&mut h, "Read again");
+    answered(&mut h);
+    let at = h.state().map.seen_at(model("places", 80.0, 180.0));
+    click(&mut h, at);
+    std::thread::sleep(Duration::from_millis(700));
+    cut_off(&file);
+    let start = Instant::now();
+    while !says(&h, "Cell 0 in West") {
+        assert!(start.elapsed() < Duration::from_secs(60), "no answer");
+        h.step();
+    }
+    let copy = h.get_by_label("Copy");
+    assert!(copy.accesskit_node().is_disabled(), "old numbers");
+    h.get_by_label_contains("Out of date");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_file_that_cannot_be_read_now_can_be_read_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let _window = one_window();
+    let (mut h, dir) = opened("places", "tables-unreadable", SIZE, 1.0);
+    let file = dir.join("M.g02.hdf");
+    let ask = |h: &mut Harness<'static, App>| {
+        click_at(h, "places", 80.0, 180.0);
+    };
+    for (what, said, details) in [
+        ("gone", "The file isn't there any more", "os error 2"),
+        ("in use", "Another program is using the file", "os error 32"),
+        ("cut off", "The file isn't complete", "cut off"),
+        (
+            "no geometry",
+            "The file isn't complete",
+            "no HEC-RAS geometry",
+        ),
+    ] {
+        replace(&file, "places");
+        ask(&mut h);
+        h.get_by_label("Copy");
+        let mut held = None;
+        match what {
+            "gone" => std::fs::remove_file(&file).unwrap(),
+            "cut off" => cut_off(&file),
+            "no geometry" => replace(&file, "no-geometry"),
+            _ => {
+                let all = std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(&file);
+                held = Some(all.unwrap());
+            }
+        }
+        ask(&mut h);
+        picture(&mut h, &format!("tables, file {what}"));
+        h.get_by_label_contains(said);
+        assert!(h.query_by_label("Copy").is_none(), "{what}");
+        for technical in ["os error", "HDF", "cut off"] {
+            assert!(!says(&h, technical), "{what}: {technical}");
+        }
+        press(&mut h, "Details");
+        h.run_steps(10);
+        h.get_by_label_contains(details);
+        press(&mut h, "Details");
+        drop(held);
+        replace(&file, "places");
+        press(&mut h, "Read again");
+        assert_eq!(answered(&mut h), ["Cell 0 in West"], "{what}");
+        h.get_by_label("Copy");
+    }
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_keys_reach_every_column_of_the_table() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places", "tables-columns", [900.0, 600.0], 1.5);
+    click_at(&mut h, "places", 120.0, 150.0);
+    let camera = h.state().map.camera();
+    h.key_press(egui::Key::End);
+    h.run_steps(5);
+    let right = |h: &Harness<'static, App>, name: &str| h.get_by_label(name).rect().right();
+    assert!(right(&h, "Roughness") > 900.0);
+    let on_table = |h: &Harness<'static, App>| {
+        let table = h.query_by_role(Role::Table);
+        table.is_some_and(|t| t.is_focused())
+    };
+    let mut tabs = 0;
+    while !on_table(&h) {
+        tabs += 1;
+        assert!(tabs < 60, "the table can't get the keyboard");
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+    }
+    for _ in 0..4 {
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(3);
+    }
+    picture(&mut h, "tables, last column");
+    assert!(on_table(&h) && right(&h, "Roughness") <= 900.0);
+    // A screen reader says the column of every number.
+    for number in [
+        "Water surface (ft): 2",
+        "Area (ft²): 101",
+        "Roughness: 0.035",
+    ] {
+        h.get_by_label(number);
+    }
+    assert_eq!(h.get_all_by_role(Role::Row).count(), 3);
+    assert_eq!(h.get_all_by_role(Role::ColumnHeader).count(), 4);
+    assert_eq!(h.get_all_by_role(Role::Cell).count(), 8);
+    for _ in 0..4 {
+        h.key_press(egui::Key::ArrowLeft);
+        h.run_steps(3);
+    }
+    assert!(right(&h, "Roughness") > 900.0);
+    assert_eq!(h.state().map.camera(), camera, "the map moved");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A click whose answer nobody takes yet.
+fn ask(h: &mut Harness<'static, App>, at: egui::Pos2) {
+    let ctx = h.ctx.clone();
+    let near = h.state_mut().map.near(at).unwrap();
+    h.state_mut().click_map(Click::One(near), &ctx);
+}
+
+#[test]
+fn one_read_goes_at_a_time_and_the_last_one_counts() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places", "tables-turns", SIZE, 1.0);
+    let at = |h: &Harness<'static, App>, x| h.state().map.seen_at(model("places", x, 125.0));
+    let (first, last) = (at(&h, 325.0), at(&h, 375.0));
+    let count = Arc::new(());
+    let turn = || turns::TABLES.turn(false, &Arc::downgrade(&count));
+    let held = turn();
+    for _ in 0..20 {
+        ask(&mut h, first);
+    }
+    ask(&mut h, last);
+    std::thread::sleep(Duration::from_millis(500));
+    h.run_steps(5);
+    let waits = h.state().tables.as_ref().unwrap().job.is_some();
+    assert!(waits, "it was read while another one was");
+    drop(held);
+    assert_eq!(answered(&mut h), ["Cell 1 in East"]);
+    // Closed, it reads nothing more.
+    let held = turn();
+    ask(&mut h, first);
+    h.state_mut().close_tables();
+    drop(held);
+    let _next = turn().unwrap();
+    h.run_steps(5);
+    assert!(h.state().tables.is_none() && h.state().map.mark.is_empty());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_read_stops_between_two_steps_and_notices_a_file_that_is_cut_off() {
+    let file = std::env::temp_dir().join(format!("ras-gui-steps-{}.hdf", std::process::id()));
+    let map = Map::default().outlines();
+    let read = |wanted: &dyn Fn() -> bool| {
+        replace(&file, "places");
+        let place = Ask::Place(Place::Face("West".into(), 1));
+        answer(&file, None, place, &map, wanted).err()
+    };
+    let asked = std::cell::Cell::new(0);
+    let step = || {
+        asked.set(asked.get() + 1);
+        asked.get()
+    };
+    assert_eq!(read(&|| step() > 0), None);
+    let steps = asked.get();
+    assert!(steps >= 4, "{steps}");
+    for end in 1..=steps {
+        asked.set(0);
+        let given_up = read(&|| step() < end).unwrap();
+        assert_eq!(given_up.to_string(), layers::GIVEN_UP);
+        assert_eq!(asked.get(), end, "it went on");
+        asked.set(0);
+        let cut = read(&|| {
+            if step() == end {
+                cut_off(&file);
+            }
+            true
+        });
+        assert!(matches!(cut, Some(Refusal::File(..))), "{end}: {cut:?}");
+    }
+    std::fs::remove_file(&file).unwrap();
 }
 
 #[test]
@@ -424,11 +858,11 @@ fn a_late_answer_and_another_plan_leave_nothing_behind() {
     // The answer to the first click is there, and nobody took it before the second.
     let (first, second) = (at(&h, 325.0), at(&h, 375.0));
     let ctx = h.ctx.clone();
-    h.state_mut().click_map(first, false, &ctx);
+    ask(&mut h, first);
     std::thread::sleep(Duration::from_millis(500));
-    h.state_mut().click_map(second, false, &ctx);
+    ask(&mut h, second);
     assert_eq!(answered(&mut h), ["Cell 1 in East"]);
-    h.state_mut().click_map(first, false, &ctx);
+    ask(&mut h, first);
     h.state_mut().select(1, &ctx);
     std::thread::sleep(Duration::from_millis(500));
     h.run_steps(5);
@@ -493,7 +927,8 @@ fn the_panel_fits_the_smallest_window() {
         h.key_press(egui::Key::End);
         h.run_steps(20);
         picture(&mut h, &format!("tables, {what}, end"));
-        let end = h.get_by_label_contains("Not shown").rect();
+        let end = h.get_by_label("Ground profiles along faces aren't available in this version.");
+        let end = end.rect();
         let below = h.get_by_label("Features").rect();
         assert!(end.bottom() <= below.top(), "{what}: {end:?} {below:?}");
         drop(h);
@@ -526,7 +961,7 @@ fn a_click_on_a_large_mesh_shows_its_table_soon() {
             let frame = Instant::now();
             h.step();
             longest = longest.max(frame.elapsed());
-            if h.state().tables.as_ref().is_some_and(|t| t.job.is_none()) {
+            if h.state().tables.as_ref().is_some_and(|t| !t.reads()) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));

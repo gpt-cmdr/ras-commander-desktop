@@ -9,6 +9,7 @@ use ras_commander_fast_hdf::hdf::{
     metadata::{CompoundColumn, CompoundTable, MetadataValue as Value, TypedAttribute},
 };
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -17,7 +18,37 @@ type Answer<T> = Result<T, String>;
 const XS: &str = "Geometry/Cross Sections";
 const SA: &str = "Geometry/Storage Areas";
 const MAKE: &str = "HEC-RAS or fast-preprocess needs to make the tables";
-const STALE: &str = "The file is out of date";
+
+/// Why there is no answer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refusal {
+    /// The file can't be read now, which may pass: why, and the technical reason if there is one.
+    File(&'static str, String),
+    /// What was asked for has none.
+    Place(String),
+}
+impl From<String> for Refusal {
+    fn from(why: String) -> Self {
+        Self::Place(why)
+    }
+}
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File(why, _) => f.write_str(why),
+            Self::Place(why) => f.write_str(why),
+        }
+    }
+}
+
+fn unreadable(path: &Path, reason: String) -> Refusal {
+    let why = match std::fs::File::open(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "The file isn't there any more",
+        Err(_) => "Another program is using the file, or it can't be opened",
+        Ok(_) => "The file isn't complete, or has no geometry that can be read",
+    };
+    Refusal::File(why, reason)
+}
 
 #[derive(Debug, PartialEq)]
 pub enum Kind {
@@ -43,7 +74,7 @@ pub struct Catalog {
     pub section_tables: Answer<String>,
     /// Each trailing table belongs to no cross section.
     pub unassigned: usize,
-    /// List under `Not shown: not built yet`.
+    /// What it has that this program doesn't show.
     pub not_shown: Vec<&'static str>,
 }
 
@@ -405,7 +436,13 @@ fn shape(s: &File, path: &str) -> Answer<Vec<u64>> {
 }
 
 /// Inspect names, attributes and dataset dimensions. No curve rows are read.
-pub fn open(path: &Path) -> Answer<Catalog> {
+pub fn open(path: &Path) -> Result<Catalog, Refusal> {
+    let catalog = catalog(path).map_err(|e| unreadable(path, e))?;
+    catalog.check()?;
+    Ok(catalog)
+}
+
+fn catalog(path: &Path) -> Answer<Catalog> {
     let before = stamp(path)?;
     prepared::whole(path)?;
     let s = results::open(path)?;
@@ -444,9 +481,9 @@ pub fn open(path: &Path) -> Answer<Catalog> {
         ("Pipe Networks", "Pipes"),
         ("Junctions", "Junctions"),
         ("River Centerlines", "1D reaches"),
-        ("Infiltration", "Infiltration"),
-        ("Percent Impervious", "Percent Impervious"),
-        ("Land Cover", "Land cover"),
+        ("Infiltration", "Infiltration layers"),
+        ("Percent Impervious", "Percent Impervious layers"),
+        ("Land Cover", "Land cover layers"),
     ] {
         if all.iter().any(|n| n.starts_with(group)) && !f.not_shown.contains(&label) {
             f.not_shown.push(label);
@@ -511,8 +548,11 @@ pub fn open(path: &Path) -> Answer<Catalog> {
                 let inside = s.group_members(&path).map_err(|e| e.to_string())?;
                 let ds = inside.datasets;
                 // HEC-RAS keeps these two as groups.
-                for label in ["Infiltration", "Percent Impervious"] {
-                    if (has(&inside.groups, label) || has(&ds, label))
+                for (name, label) in [
+                    ("Infiltration", "Infiltration layers"),
+                    ("Percent Impervious", "Percent Impervious layers"),
+                ] {
+                    if (has(&inside.groups, name) || has(&ds, name))
                         && !f.not_shown.contains(&label)
                     {
                         f.not_shown.push(label);
@@ -532,9 +572,9 @@ pub fn open(path: &Path) -> Answer<Catalog> {
                 if ds
                     .iter()
                     .any(|n| n.starts_with("Faces Profile") || n == "Faces Perimeter Info")
-                    && !f.not_shown.contains(&"Ground along faces")
+                    && !f.not_shown.contains(&"Ground profiles along faces")
                 {
-                    f.not_shown.push("Ground along faces");
+                    f.not_shown.push("Ground profiles along faces");
                 }
             }
             f.areas.push(a);
@@ -544,7 +584,7 @@ pub fn open(path: &Path) -> Answer<Catalog> {
     if has(&all, "Cross Sections") {
         let m = s.group_members(XS).map_err(|e| e.to_string())?;
         if has(&m.groups, "Flow Distribution") || has(&m.datasets, "Flow Distribution") {
-            f.not_shown.push("Flow distribution");
+            f.not_shown.push("Flow distributions");
         }
         if has(&m.datasets, "Attributes") {
             let t = records(&s, XS)?;
@@ -587,7 +627,6 @@ pub fn open(path: &Path) -> Answer<Catalog> {
     if has(&all, "Storage Areas") {
         let ds = s.group_members(SA).map_err(|e| e.to_string())?.datasets;
         if !has(&ds, "Attributes") {
-            f.check()?;
             return Ok(f);
         }
         let t = records(&s, SA)?;
@@ -625,7 +664,6 @@ pub fn open(path: &Path) -> Answer<Catalog> {
             });
         }
     }
-    f.check()?;
     Ok(f)
 }
 
@@ -1001,20 +1039,25 @@ impl Catalog {
     }
     /// Cheap freshness check between clicks. A full comparison needs its own
     /// content hashes because a writer can restore a file's dates.
-    pub fn check(&self) -> Answer<()> {
-        if stamp(&self.path).as_ref() != Ok(&self.stamp) {
-            return Err(STALE.into());
+    pub fn check(&self) -> Result<(), Refusal> {
+        match stamp(&self.path) {
+            Ok(now) if now == self.stamp => Ok(()),
+            Ok(_) => Err(Refusal::File(
+                "Out of date: the file has changed",
+                String::new(),
+            )),
+            Err(e) => Err(unreadable(&self.path, e)),
         }
-        Ok(())
     }
     /// Open a fresh session and discard it before returning.
-    fn with<R>(&self, work: impl FnOnce(&File) -> Answer<R>) -> Answer<R> {
+    fn with<R>(&self, work: impl FnOnce(&File) -> Answer<R>) -> Result<R, Refusal> {
         self.check()?;
-        let result = results::open(&self.path).and_then(|s| work(&s));
+        let file = results::open(&self.path).map_err(|e| unreadable(&self.path, e));
+        let result = file.map(|s| work(&s));
         self.check()?;
-        result
+        Ok(result??)
     }
-    pub fn read(&self, place: Place<impl AsRef<str>>) -> Answer<Table> {
+    pub fn read(&self, place: Place<impl AsRef<str>>) -> Result<Table, Refusal> {
         self.with(|s| self.table(s, place))
     }
 
@@ -1027,10 +1070,10 @@ impl Catalog {
             words.map(Into::into).collect()
         };
         let typed = words(text);
-        let numbers = || typed.iter().filter_map(|w| w.parse::<usize>().ok());
+        let numbers: BTreeSet<usize> = typed.iter().filter_map(|w| w.parse().ok()).collect();
         let mut all = vec![];
         for a in &self.areas {
-            for i in numbers() {
+            for &i in &numbers {
                 all.extend((Some(i) < a.cells).then(|| Place::Cell(a.name.clone(), i)));
                 all.extend((Some(i) < a.faces).then(|| Place::Face(a.name.clone(), i)));
             }
@@ -1054,15 +1097,23 @@ impl Catalog {
     }
 
     /// The faces of cells, which are given by area and number: each with its number and its line.
-    pub fn faces(&self, cells: &[(&str, usize)]) -> Answer<Vec<Vec<(usize, Line)>>> {
+    pub fn faces(&self, cells: &[(&str, usize)]) -> Result<Vec<Vec<(usize, Line)>>, Refusal> {
         self.with(|s| {
             let own = |(area, i): &(&str, usize)| faces(s, &self.area(area)?.path(), *i);
             cells.iter().map(own).collect()
         })
     }
 
+    /// The cells on the two sides of a face.
+    pub fn beside(&self, area: &str, face: usize) -> Result<Vec<usize>, Refusal> {
+        let path = format!("{}/Faces Cell Indexes", self.area(area)?.path());
+        let cells = self.with(|s| rows::<2>(s, &path, face as f64, 1.0))?;
+        let cells = cells.into_iter().flatten().filter(|i| *i >= 0.0);
+        Ok(cells.map(|i| i as usize).collect())
+    }
+
     /// The lines around a place: those of its faces for a cell.
-    pub fn shape(&self, place: Place<impl AsRef<str>>) -> Answer<Vec<Line>> {
+    pub fn shape(&self, place: Place<impl AsRef<str>>) -> Result<Vec<Line>, Refusal> {
         use Place::*;
         let i = self.row(&place)?;
         self.with(|s| match &place {

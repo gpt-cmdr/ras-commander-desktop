@@ -200,10 +200,10 @@ impl App {
         // With its own id it is still the same map when a panel appears between two clicks.
         let own = egui::UiBuilder::new().scope_id(egui::Id::unique("map"));
         let clicked = ui.scope_builder(own, |ui| self.map.view(ui)).inner;
-        if let Some((at, double)) = clicked
+        if let Some(click) = clicked
             && self.map_job.is_none()
         {
-            self.click_map(at, double, ctx);
+            self.click_map(click, ctx);
         }
         let shown = self.map.shown.as_ref();
         if self.map_job.is_some() && shown.is_some_and(|f| self.of_another_plan(f)) {
