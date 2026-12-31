@@ -322,6 +322,31 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
+    /// Its tiles tell another server where the model is.
+    #[test]
+    fn the_street_map_stays_off_unless_it_was_turned_on_and_saved() {
+        for text in [
+            "{}",
+            r#"{"no_street_map":false}"#,
+            r#"{"no_street_map":true}"#,
+            r#"{"street_map":true,"engine":5}"#,
+            r#"{"street_map":true,"#,
+        ] {
+            for program in ["ras-commander-desktop", "ras-commander-fast-gui"] {
+                let base = folder("streets", &[(program, text)]);
+                assert!(!load_from(Some(base)).street_map, "{program} {text}");
+            }
+        }
+        let base = folder("streets", &[("ras-commander-desktop", "{}")]);
+        for on in [true, false] {
+            let mut s = load_from(Some(base.clone()));
+            s.street_map = on;
+            s.save().unwrap();
+            assert_eq!(load_from(Some(base.clone())).street_map, on);
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
     #[test]
     fn own_settings_win_over_earlier_ones_even_when_they_cannot_be_read() {
         for text in ["{}", "not JSON"] {
