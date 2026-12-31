@@ -345,7 +345,7 @@ impl App {
         };
         ui.horizontal_wrapped(|ui| {
             ui.spinner();
-            // The rest, with what can be done about it, is below the list of plans.
+            // The rest, with what can be done about it, is above the list of plans.
             let doing = self.make.doing.split_once(". ");
             let doing = doing.map_or(self.make.doing.as_str(), |(first, _)| first);
             ui.label(if now {
