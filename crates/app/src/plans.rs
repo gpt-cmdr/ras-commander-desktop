@@ -279,6 +279,7 @@ impl App {
                 self.compare_with_native(&record);
                 self.runs.insert(0, record);
             }
+            self.refresh_validation();
             self.start_waiting(ctx);
         }
         for job in self.compared.values_mut() {

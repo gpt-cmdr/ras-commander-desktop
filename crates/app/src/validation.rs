@@ -3,6 +3,7 @@ use super::*;
 use ras_gui_core::validate::{self as v, Fact, Fact::Known, Numbers, Row, Settings as Limits};
 use std::sync::atomic::AtomicBool;
 
+mod copy;
 mod table;
 use table::*;
 
@@ -13,6 +14,7 @@ struct Entry {
     name: String,
     when: String,
     date: u64,
+    source_date: u64,
     hec: bool,
     old: bool,
     repeat: bool,
@@ -23,6 +25,12 @@ type Answer = Result<Option<(Arc<v::Comparison>, bool)>, v::Refused>;
 #[derive(Default)]
 pub(super) struct Page {
     plan: Option<usize>,
+    number: String,
+    project: String,
+    title: String,
+    project_file: Option<PathBuf>,
+    automatic: Option<Job<Result<bool, v::Refused>>>,
+    edit: table::Editor,
     entries: Vec<Entry>,
     pair: [usize; 2],
     inputs: Vec<(PathBuf, Option<u64>)>,
@@ -45,6 +53,89 @@ fn hec(file: &v::ResultFile) -> bool {
             .record
             .as_ref()
             .is_ok_and(|r| r.program == Known("Fast Unsteady Engine"))
+}
+
+fn date_text(date: u64, old: bool) -> String {
+    let mut when = i64::try_from(date)
+        .ok()
+        .filter(|&ms| ms > 0)
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map_or_else(
+            || "Date not recorded".into(),
+            |t| {
+                t.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M:%S")
+                    .to_string()
+            },
+        );
+    if old {
+        when += " · Out of date";
+    }
+    when
+}
+
+fn millis(time: std::time::SystemTime) -> u64 {
+    time.duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn run_label(r: &Record) -> String {
+    let solver = |s: &str| match s {
+        "native-skyline" => "1D skyline".to_string(),
+        key => Solver::from_flag(key).map_or_else(|| key.to_owned(), |s| s.label().to_owned()),
+    };
+    let version = r
+        .engine_version()
+        .map_or(String::new(), |v| format!(" {v}"));
+    let mut name = results_panel::run_name(r);
+    if let Some(s) = r.solver() {
+        // Translate only the solver in parentheses, never a part of the folder name.
+        if let Some(tail) = name.rfind(&format!("({s}")) {
+            name.replace_range(tail + 1..tail + 1 + s.len(), &solver(s));
+        }
+    } else if let Some(s) = r.asked() {
+        name += &format!(" (requested {})", solver(s));
+    }
+    format!("{name} · Fast Unsteady Engine{version}")
+}
+
+fn unavailable(e: std::io::Error) -> v::Refused {
+    v::Refused {
+        reason: "Could not check the results.".into(),
+        detail: Some(e.to_string()),
+    }
+}
+
+fn changed(inputs: &[(PathBuf, Option<u64>)]) -> Result<bool, v::Refused> {
+    for (path, before) in inputs {
+        let now = match path.metadata().and_then(|m| m.modified()) {
+            Ok(t) => Some(millis(t)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(unavailable(e)),
+        };
+        if now != *before {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn check_files(
+    c: &v::Comparison,
+    inputs: &[(PathBuf, Option<u64>)],
+    cancel: Option<&AtomicBool>,
+) -> Result<bool, v::Refused> {
+    let mut stale = changed(inputs)?;
+    for f in &c.files {
+        let same = match cancel {
+            Some(flag) => f.matches_until(&f.path, v::Check::Contents, flag),
+            None => f.matches(&f.path, v::Check::SizeAndDate),
+        }
+        .map_err(unavailable)?;
+        stale |= !same;
+    }
+    Ok(stale)
 }
 
 impl Page {
@@ -71,6 +162,25 @@ impl Page {
     }
 
     pub(super) fn poll(&mut self, ctx: &egui::Context) {
+        if let Some(job) = &mut self.automatic {
+            job.poll_or(|| Err(unavailable(std::io::Error::other("Check interrupted"))));
+            if let Some(Job::Ready(result)) = self.automatic.take_if(|j| j.ready().is_some()) {
+                self.next = Some(Instant::now() + Duration::from_secs(60));
+                match result {
+                    Ok(old) => {
+                        self.old |= old;
+                        if self
+                            .error
+                            .as_ref()
+                            .is_some_and(|e| e.reason == "Could not check the results.")
+                        {
+                            self.error = None;
+                        }
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+            }
+        }
         let Some(job) = &mut self.work else { return };
         ctx.request_repaint_after(Duration::from_millis(80));
         job.poll_or(|| {
@@ -90,15 +200,29 @@ impl Page {
         self.error = None;
         match answer {
             Err(e) => {
-                self.old = self.table.is_some();
+                self.old |= self.table.is_some() && e.reason.starts_with("Out of date.");
                 self.error = Some(e);
-                self.next = None;
             }
             Ok(Some((_, old))) if check => self.old = old,
             Ok(Some((c, old))) => {
                 self.old = old;
-                for (i, f) in c.files.iter().take(2).enumerate() {
-                    self.pair[i] = self.entries.iter().position(|r| r.path == f.path).unwrap();
+                for (i, f) in c.files.iter().enumerate() {
+                    let Some(index) = self.entries.iter().position(|e| e.path == f.path) else {
+                        return;
+                    };
+                    if i < 2 {
+                        self.pair[i] = index;
+                    }
+                    let e = &mut self.entries[index];
+                    e.date = millis(f.modified);
+                    if Some(&e.path) == self.project_file.as_ref() {
+                        e.old = self
+                            .inputs
+                            .iter()
+                            .any(|(_, t)| t.is_some_and(|t| t > e.date));
+                    }
+                    e.when = date_text(e.date, e.old);
+                    self.old |= e.old;
                 }
                 self.table = Some(c);
                 self.row = None;
@@ -112,6 +236,7 @@ impl Page {
         if self.work.is_some() {
             return;
         }
+        self.automatic = None;
         self.cancel = Arc::default();
         self.percent = Arc::default();
         self.checking = check;
@@ -126,6 +251,11 @@ impl Page {
             .filter(|e| e.repeat)
             .map(|e| e.path.clone())
             .collect();
+        let recount = limits.is_some();
+        let custom = previous
+            .as_ref()
+            .filter(|c| c.settings != Limits::of(c.unit));
+        let limits = limits.or_else(|| custom.map(|c| c.settings));
         let old = self
             .entries
             .iter()
@@ -133,30 +263,10 @@ impl Page {
             .any(|(i, e)| (self.pair.contains(&i) || e.repeat) && e.old);
         self.error = None;
         self.work = Some(Job::start(ctx, move || {
-            let changed = || {
-                inputs
-                    .iter()
-                    .any(|(p, date)| engine::written_ms(p) != *date)
-            };
             if check {
                 let c = previous.unwrap();
-                let mut stale = old || changed();
-                for f in &c.files {
-                    match f.matches_until(&f.path, v::Check::Contents, &cancel) {
-                        Ok(true) => (),
-                        Ok(false) => {
-                            stale = true;
-                            break;
-                        }
-                        Err(e) => {
-                            return Err(v::Refused {
-                                reason: "Could not check the results.".into(),
-                                detail: Some(e.to_string()),
-                            });
-                        }
-                    }
-                }
-                return Ok(Some((c, stale)));
+                let stale = check_files(&c, &inputs, Some(&cancel))?;
+                return Ok(Some((c, stale || old)));
             }
             let paths: Vec<_> = repeats.iter().map(PathBuf::as_path).collect();
             let compare = |pair: &[PathBuf; 2]| {
@@ -174,7 +284,7 @@ impl Page {
                 answer = compare(&pair)?;
             }
             if let (Some(c), Some(before)) = (&answer, previous)
-                && limits.is_some()
+                && recount
                 && (c.unit != before.unit
                     || c.files
                         .iter()
@@ -186,37 +296,85 @@ impl Page {
                     detail: None,
                 });
             }
-            Ok(answer.map(|c| (Arc::new(c), old || changed())))
+            let stale = changed(&inputs)?;
+            Ok(answer.map(|c| (Arc::new(c), stale)))
         }));
+    }
+
+    // Resolve the plan by number and the choices by path, even when sorting changes.
+    pub(super) fn refresh(&mut self, project: &Project, runs: &[Record]) {
+        if self.plan.is_none() {
+            return;
+        }
+        let Some(i) = project.plans.iter().position(|p| p.number == self.number) else {
+            self.clear();
+            return;
+        };
+        let mut fresh = Self::default();
+        fresh.choose(project, runs, i);
+        let mut unchanged = self.inputs == fresh.inputs;
+        for (old, e) in self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| self.pair.contains(i) || e.repeat)
+        {
+            let Some(index) = fresh.entries.iter().position(|n| n.path == e.path) else {
+                unchanged = false;
+                break;
+            };
+            let n = &mut fresh.entries[index];
+            let same_date = n.source_date == e.source_date || n.source_date == e.date;
+            if !same_date || n.name != e.name {
+                unchanged = false;
+                break;
+            }
+            n.date = e.date;
+            n.when.clone_from(&e.when);
+            n.old = e.old;
+            n.repeat = e.repeat;
+            for side in 0..2 {
+                if old == self.pair[side] {
+                    fresh.pair[side] = index;
+                }
+            }
+        }
+        if unchanged && self.entries.len() >= 2 {
+            self.plan = fresh.plan;
+            self.pair = fresh.pair;
+            self.entries = fresh.entries;
+            self.title = fresh.title;
+            self.project = fresh.project;
+            self.next = Some(Instant::now());
+        } else {
+            let stopped = self.work.is_some();
+            self.choose(project, runs, i);
+            if stopped {
+                self.error = Some(v::Refused {
+                    reason: "Comparison stopped because the results or inputs changed.".into(),
+                    detail: None,
+                });
+            }
+        }
     }
 
     fn choose(&mut self, project: &Project, runs: &[Record], i: usize) {
         self.clear();
         self.plan = Some(i);
         let p = &project.plans[i];
+        self.number.clone_from(&p.number);
+        self.title.clone_from(&p.title);
+        self.project.clone_from(&project.title);
+        self.project_file = p.project_result.as_ref().map(|(p, _)| p.clone());
         self.inputs = p.source_dates.clone();
         let old = |ms| p.edited_ms.is_some_and(|t| t > ms);
         let mut add = |path: &Path, name: String, date: u64, hec, old: bool| {
-            let mut when = i64::try_from(date)
-                .ok()
-                .filter(|&ms| ms > 0)
-                .and_then(chrono::DateTime::from_timestamp_millis)
-                .map_or_else(
-                    || "Date not recorded".into(),
-                    |t| {
-                        t.with_timezone(&chrono::Local)
-                            .format("%Y-%m-%d %H:%M:%S")
-                            .to_string()
-                    },
-                );
-            if old {
-                when += " · Out of date";
-            }
             self.entries.push(Entry {
                 path: path.into(),
                 name,
-                when,
+                when: date_text(date, old),
                 date,
+                source_date: date,
                 hec,
                 old,
                 repeat: false,
@@ -254,18 +412,10 @@ impl Page {
                 && r.report["placeholder"] != true
                 && r.report["solution"] != "placeholder"
             {
-                let solver = r
-                    .solver()
-                    .or_else(|| r.asked())
-                    .and_then(Solver::from_flag)
-                    .map_or("solver not recorded", Solver::label);
-                let version = r
-                    .engine_version()
-                    .map_or(String::new(), |v| format!(" {v}"));
                 let date = r.started_unix.saturating_mul(1000);
                 add(
                     path,
-                    format!("Fast Unsteady Engine{version}, {solver}"),
+                    run_label(r),
                     date,
                     false,
                     old(r.input_written_ms.unwrap_or(date)),
@@ -293,7 +443,13 @@ impl Page {
         let mut repeats = false;
         let count = self.entries.len();
 
-        for (i, e) in self.entries.iter_mut().enumerate() {
+        let selected = self.pair;
+        for (i, e) in self
+            .entries
+            .iter_mut()
+            .enumerate()
+            .filter(|(i, e)| *i < 100 || selected.contains(i) || e.repeat)
+        {
             ui.horizontal(|ui| {
                 for (j, (side, width)) in CHOICES.into_iter().enumerate() {
                     ui.allocate_ui_with_layout(
@@ -332,15 +488,28 @@ impl Page {
                 });
             });
         }
-        if pair != self.pair {
+        let extra = self
+            .entries
+            .iter()
+            .enumerate()
+            .skip(100)
+            .filter(|(i, e)| !selected.contains(i) && !e.repeat)
+            .count();
+        if extra > 0 {
+            ui.weak(format!("{extra} more results"));
+        }
+        let before = self.pair;
+        self.pair = pair;
+        self.order();
+        if self.pair != before {
             for e in &mut self.entries {
                 e.repeat = false
             }
-            self.pair = pair;
-            self.order();
+
             changed = true;
         }
         if changed {
+            self.automatic = None;
             self.old = false;
             self.table = None;
             self.error = None;
@@ -354,6 +523,12 @@ impl Page {
 }
 
 impl App {
+    pub(super) fn refresh_validation(&mut self) {
+        if let Some(project) = &self.project {
+            self.validation.refresh(project, &self.runs);
+        }
+    }
+
     pub(super) fn validate_page(&mut self, ui: &mut Ui) {
         let project = self.project.as_ref().unwrap();
         if project.plans.is_empty() {
@@ -385,6 +560,7 @@ impl App {
                                 )
                                 .on_hover_text(&name)
                                 .clicked()
+                                && page.plan != Some(i)
                             {
                                 page.choose(project, &self.runs, i);
                             }
@@ -418,25 +594,52 @@ impl App {
                                 "One more result needed"
                             });
                         }
-                        for (i, r) in self.runs.iter().enumerate() {
-                            if r.plan != plan.number || r.status == Status::Written {
-                                continue;
-                            }
-                            ui.label(match r.status {
-                                Status::Running | Status::Starting => "Running",
-                                Status::Unknown => "Unknown",
-                                Status::Cancelled => "Stopped",
-                                Status::Refused => "Refused",
-                                _ => "Failed",
-                            });
-                            if let Some(m) = &r.message {
-                                ui.push_id(i, |ui| ui.collapsing("Details", |ui| ui.label(m)));
+                        for reason in plan
+                            .results_not_read
+                            .iter()
+                            .chain(self.make.failed.get(&plan.number))
+                        {
+                            ui.label(reason);
+                        }
+                        for run in project
+                            .hec_ras_runs
+                            .iter()
+                            .filter(|r| r.plan == plan.number)
+                        {
+                            if let Some(why) = run.why() {
+                                ui.label(format!(
+                                    "{} · {} · {why}",
+                                    results_panel::hec_ras_run_name(run),
+                                    date_text(run.started_ms, false)
+                                ));
                             }
                         }
-                        if self.running.iter().any(|a| a.run.plan == plan.number)
-                            || self.make.stage(&plan.number) == Some(true)
+                        for r in self
+                            .runs
+                            .iter()
+                            .filter(|r| r.plan == plan.number && r.status != Status::Written)
                         {
-                            ui.label("Running");
+                            let status = match r.status {
+                                Status::Running | Status::Starting => "Running",
+                                s => results_panel::status(s).1,
+                            };
+                            ui.label(format!("{} · {status}", run_label(r)));
+                            ui.weak(date_text(r.started_unix.saturating_mul(1000), false));
+                            if let Some(m) = &r.message {
+                                ui.label(m);
+                            }
+                        }
+                        for a in self.running.iter().filter(|a| a.run.plan == plan.number) {
+                            let name = a.run.resumed().map(run_label).unwrap_or_else(|| {
+                                format!("Fast Unsteady Engine · requested {}", a.run.solver.label())
+                            });
+                            ui.label(format!(
+                                "{name} · Running ({:.0} s)",
+                                a.run.started.elapsed().as_secs_f64()
+                            ));
+                        }
+                        if self.make.stage(&plan.number) == Some(true) {
+                            ui.label(format!("HEC-RAS · {} · Running", plan.number));
                         }
                     });
                 if primary(
@@ -468,3 +671,6 @@ impl App {
             .show(ui, |ui| page.center(ui));
     }
 }
+
+#[cfg(test)]
+mod repairs;

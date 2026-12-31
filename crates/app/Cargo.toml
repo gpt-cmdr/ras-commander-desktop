@@ -33,6 +33,7 @@ winresource = { version = "0.1", default-features = false }
 winit = { version = "=0.30.13", default-features = false }
 
 [dev-dependencies]
+csv = "=1.4.0"
 # The core test writer makes the results for the window tests too.
 hdf5-reader = { workspace = true }
 egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }

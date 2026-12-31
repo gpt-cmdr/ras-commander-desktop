@@ -595,7 +595,11 @@ impl App {
                         .map(|r| r.number.clone())
                         .collect()
                 };
-                self.validation.clear();
+                if same {
+                    self.validation.refresh(&p, &runs);
+                } else {
+                    self.validation.clear();
+                }
                 self.compared.clear();
                 self.to_compare.clear();
                 self.agent
@@ -907,6 +911,7 @@ impl App {
                         self.runs[i] = record;
                     }
                     self.watch_runs(ctx);
+                    self.refresh_validation();
                 }
                 _ => self.report(
                     Notice::Project,

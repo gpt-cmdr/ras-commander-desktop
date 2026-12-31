@@ -483,7 +483,7 @@ fn results_buttons(
     });
 }
 
-fn status(status: Status) -> (Tone, &'static str) {
+pub(super) fn status(status: Status) -> (Tone, &'static str) {
     match status {
         Status::Unknown | Status::Starting | Status::Running => (Tone::Warn, "Unknown"),
         Status::Written => (Tone::Good, "Completed"),
@@ -493,7 +493,7 @@ fn status(status: Status) -> (Tone, &'static str) {
     }
 }
 
-fn hec_ras_run_name(r: &NativeRun) -> String {
+pub(super) fn hec_ras_run_name(r: &NativeRun) -> String {
     let hec_ras = format!("HEC-RAS {}", r.hec_ras);
     format!("{} ({})", r.name(), hec_ras.trim_end())
 }

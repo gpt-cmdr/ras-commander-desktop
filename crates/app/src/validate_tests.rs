@@ -34,15 +34,15 @@ fn validate_starts_with_only_the_results_that_exist() {
         "First",
         "Second",
         "Repeat",
-        "Fast Unsteady Engine, Pure Rust",
+        "one (requested Pure Rust) · Fast Unsteady Engine",
     ] {
         h.get_all_by_label(label)
             .next()
             .unwrap_or_else(|| panic!("Missing {label}"));
     }
     h.get_by_label("One more result needed");
-    h.get_by_label("Running");
-    h.get_by_label("Unknown");
+    h.get_by_label_contains("· Running");
+    h.get_by_label_contains("· Unknown");
     assert!(h.get_by_label("Compare").accesskit_node().is_disabled());
     h.get_by_label("p04  Never computed").click();
     h.run_steps(4);
@@ -71,7 +71,7 @@ fn validate_starts_with_only_the_results_that_exist() {
 mod hdf;
 
 // One cross section, two times. The solver is inside the repeat range only at peak stage.
-fn result(path: &Path, rise: f64, solver: bool) {
+pub(super) fn result(path: &Path, rise: f64, solver: bool) {
     use hdf::{File, Values::*, texts};
     let mut file = File::default();
     let mut say = |p, key, text| file.say(p, key, &[], Text(texts(&[text])));
@@ -167,13 +167,15 @@ fn validate_without_either_program() {
     picture(&mut h, "validate-pair");
     assert!(h.state().validation.work.is_none() && h.state().validation.table.is_none());
     h.get_by_label_contains("First · Project result · ");
-    h.get_by_label_contains("Second · Fast Unsteady Engine 0.7.1, Pure Rust · ");
+    h.get_by_label_contains(
+        "Second · solver (requested Pure Rust) · Fast Unsteady Engine 0.7.1 · ",
+    );
     press(&mut h, "Compare");
     wait(&mut h, "pair without repeats", |a| {
         a.validation.work.is_none()
     });
     h.get_by_label("Largest difference");
-    assert!(h.query_by_label("HEC-RAS repeats").is_none());
+    assert!(h.query_by_label("HEC-RAS runs apart").is_none());
     h.get_by_label_contains("Repeat · ").click();
     h.run_steps(3);
     press(&mut h, "Compare");
@@ -182,20 +184,15 @@ fn validate_without_either_program() {
     for label in [
         "Cross sections",
         "Whole model",
-        "HEC-RAS repeats",
+        "HEC-RAS runs apart",
         "Where and when",
         "Result",
     ] {
         h.get_by_label(label);
     }
-    assert!(h.query_by_label_contains("unknown why").is_none());
-    assert!(h.query_by_label_contains("Neither result").is_none());
-    press(&mut h, "3 not compared");
-    h.run_steps(6);
-    h.get_by_label("Neither result has Maximum Flow.");
-    h.get_by_label("The second result has no Maximum Channel Velocity.");
-    press(&mut h, "3 not compared");
-    h.run_steps(6);
+    h.get_by_label_contains("Neither result has Maximum Flow");
+    h.get_by_label_contains("The second result has no");
+    assert!(h.query_all_by_label_contains("unknown").next().is_some());
     for word in [
         "Within HEC-RAS's own repeats",
         "Identical",
@@ -210,7 +207,7 @@ fn validate_without_either_program() {
     h.get_by_label("Mean  1 ft");
     picture(&mut h, "validate-row");
     let copy = super::frame_tests::copied(&mut h);
-    assert!(copy.contains("Within HEC-RAS's own repeats") && !copy.contains("unknown why"));
+    assert!(copy.contains("Within HEC-RAS's own repeats") && copy.contains("unknown"));
     assert!(copy.contains("\t1\tft\t") && copy.contains("\t10\t11\t"));
     for dark in [false, true] {
         h.state_mut().settings.dark = dark;
