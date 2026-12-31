@@ -339,6 +339,38 @@ fn an_unreadable_outside_input_stops_the_copy_and_names_the_file() {
         .unwrap();
     let error = copy(&from, &dir.0.join("copy"), &["M.p01"]).unwrap_err();
     assert!(error.contains("locked.dss"), "{error}");
+    let text = crate::snapshots::clean(&from, &error);
+    assert!(
+        text.contains("can't be read") && text.contains("close that program"),
+        "{text}"
+    );
+    assert!(!text.contains("locked.dss"), "{text}");
+}
+
+#[test]
+fn a_copy_error_keeps_its_reason_in_the_snapshot() {
+    let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-copy-error").unwrap();
+    let from = dir.0.join("model");
+    fs::create_dir_all(from.join("terrain")).unwrap();
+    let to = dir.0.join("copy");
+    fs::create_dir(&to).unwrap();
+    fs::write(to.join("terrain"), "in the way").unwrap();
+    let order = Order {
+        project: from.join("M.prj"),
+        runs_dir: from.join("runs"),
+        plans: vec![],
+        task: Task::Compute,
+        hec_ras: Err(String::new()),
+        precompute: None,
+    };
+    let error = copy_project(&order, &from, &to, &|| false, &|_| {}).unwrap_err();
+    assert!(error.contains("terrain"), "{error}");
+    let text = crate::snapshots::clean(&from, &error);
+    assert!(
+        text.contains("could not be copied") && text.contains("HEC-RAS was not started"),
+        "{text}"
+    );
+    assert!(!text.contains("terrain"), "{text}");
 }
 
 #[test]

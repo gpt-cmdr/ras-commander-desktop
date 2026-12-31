@@ -139,13 +139,72 @@ fn refusal_reasons_keep_their_order() {
     let app = project("snapshot-refused");
     let (tx, rx) = channel();
     app.agent.snapshots.send(move |w| {
-        let mut record = w.runs[0].clone();
+        let mut record = w
+            .runs
+            .iter()
+            .find(|r| r.folder.ends_with("failure"))
+            .unwrap()
+            .clone();
         record.status = Status::Refused;
         record.message = Some("An SA/2D connection has a weir.\nA structure breaches.".into());
-        tx.send(w.engine_facts(&record).reason).unwrap();
+        tx.send(w.engine_facts(&record)).unwrap();
+    });
+    let facts = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(facts.lines.is_empty(), "{:?}", facts.lines);
+    assert_eq!(
+        facts.reason,
+        "An SA/2D connection has a weir. A structure breaches."
+    );
+}
+
+#[test]
+fn a_list_keeps_the_first_snapshot_even_if_another_window_tries_to_save() {
+    let _window = one_window();
+    let app = project("snapshot-reserve");
+    let service = &app.agent.snapshots;
+    let keys = ["p11-mkl", "p12-mkl"];
+    service.group(keys.map(String::from).into());
+    let (tx, rx) = channel();
+    service.send(move |w| {
+        let mut other = Store::open(&w.project.path);
+        let saved = other.save(1, "other", &json!({}), b"image").is_ok();
+        for key in keys {
+            w.finish(key, Status::Written, Facts::default(), None, None);
+        }
+        let record = w.store.get(1).unwrap();
+        tx.send((saved, record.value["facts"]["counts"]["completed"].clone()))
+            .unwrap();
+        drop(other);
     });
     assert_eq!(
         rx.recv_timeout(Duration::from_secs(20)).unwrap(),
-        "An SA/2D connection has a weir. A structure breaches."
+        (false, json!(2))
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_run_found_again_gets_its_own_snapshot() {
+    let _window = one_window();
+    let mut app = project("snapshot-recovered");
+    let record = app
+        .runs
+        .iter_mut()
+        .find(|r| r.folder.ends_with("failure"))
+        .unwrap();
+    record.status = Status::Running;
+    app.watch_runs(&egui::Context::default());
+    let start = std::time::Instant::now();
+    while app.running[0].run.finished().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (tx, rx) = channel();
+    app.agent.snapshots.send(move |w| {
+        tx.send(w.store.list(None).unwrap().value["items"].clone())
+            .unwrap();
+    });
+    let items = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    assert_eq!(items[0]["run"], "failure");
 }

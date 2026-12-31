@@ -341,6 +341,23 @@ fn no_room_for_a_picture_leaves_the_run_and_its_record_alone() {
 fn slashes_in_a_reason_and_paths_on_separate_lines() {
     let project = Path::new(r"D:\Hidden Site\Project");
     for (input, expected) in [
+        (
+            r"read error: D:\Site's Dam\Example.b03: first line is not a HEC-RAS release header",
+            "read error: [path omitted]: first line is not a HEC-RAS release header",
+        ),
+        (
+            r"D:\Hidden Site\Project\M.dss: could not copy to C:\Other Site\M.dss: disk full",
+            "the project's folder: could not copy to [path omitted]: disk full",
+        ),
+        (r"Read D:\Private\M.dss:", "Read [path omitted]"),
+        (
+            r"D:\Private\M.dss: file: M.dss is missing on drive D: try again",
+            "[path omitted]: file: M.dss is missing on drive D: try again",
+        ),
+        (
+            r"file: D: read error in D:\Private\M.dss: cannot open file: D:\Other\M.dss",
+            "file: D: read error in [path omitted]: cannot open file: [path omitted]",
+        ),
         ("“x=D:/Private”", "[path omitted]"),
         (r"(error:D:\Private Site\M.p01.hdf)", "[path omitted]"),
         (r"(path=D:\Private Site\M.p01.hdf)", "[path omitted]"),
