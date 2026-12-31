@@ -1217,6 +1217,7 @@ fn interrupted_runs_are_never_results() {
             .next()
             .is_some()
     );
+    assert!(h.query_by_label("1.0 s in total").is_none());
     picture(&mut h, "interrupted run");
 }
 

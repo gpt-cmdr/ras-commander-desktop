@@ -179,6 +179,7 @@ fn future() {
     let p = r.folder.join("run.json");
     let mut v = read(&p);
     v["status"] = json!("later");
+    assert!(v["wall_seconds"].is_number());
     fs::write(p, v.to_string()).unwrap();
     let bad = req.runs_dir.join("bad");
     fs::create_dir(&bad).unwrap();
@@ -186,6 +187,7 @@ fn future() {
     let s = state(&req);
     assert_eq!(s["status"], "unknown");
     assert!(s["output"].is_null());
+    assert!(s["wall_seconds"].is_null());
 }
 #[test]
 fn linked() {

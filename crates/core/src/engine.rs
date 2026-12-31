@@ -1404,6 +1404,7 @@ pub fn reopen(runs_dir: &Path, _notes: &Path) -> Vec<Record> {
                 recovery::unknown(&mut record);
             }
             Status::Unknown => {
+                record.wall_seconds = None;
                 record.output = None;
                 record
                     .message

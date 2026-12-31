@@ -170,6 +170,7 @@ pub(super) fn finish(r: &mut Record, notes: &Path) {
 const UNKNOWN: &str = "The program ended while this was running. How it ended isn't known.";
 pub(super) fn unknown(r: &mut Record) {
     r.status = Status::Unknown;
+    r.wall_seconds = None;
     r.message = Some(UNKNOWN.into());
     r.output = None;
     r.exit_code = None;
