@@ -246,6 +246,16 @@ impl<'a> Job<'a> {
         }
     }
 
+    pub(super) fn first_only(&self) -> Self {
+        Self::new(
+            [self.files[0]; 2],
+            self.unit,
+            self.set,
+            self.cancel,
+            self.say,
+        )
+    }
+
     pub(super) fn run(&mut self) -> Got<()> {
         if let Ok(both) = &self.times {
             for (file, only) in self.times_left_out.iter_mut().enumerate() {
@@ -262,7 +272,7 @@ impl<'a> Job<'a> {
             self.not_in_model.push("2D areas".into());
         }
         let sizes = names.iter().map(|area| self.size(area));
-        self.total = sizes.fold(1, usize::saturating_add);
+        self.total = sizes.fold(4, usize::saturating_add);
         self.go_on()?;
         (self.say)(0.0);
 
@@ -303,7 +313,7 @@ impl<'a> Job<'a> {
                 Kind::CrossSections | Kind::StorageAreas => self.named(&kind, places),
                 _ => self.lines(&kind, places, &other),
             }
-            self.told(0);
+            self.told(1);
         }
         self.go_on()?;
 
@@ -311,7 +321,11 @@ impl<'a> Job<'a> {
     }
 
     pub(super) fn go_on(&self) -> Got<()> {
-        stopped(self.cancel)
+        stopped(self.cancel)?;
+        if self.repeats.iter().any(|r| r.rejected.borrow().is_some()) {
+            return Err(Not::default());
+        }
+        Ok(())
     }
 
     /// The 2D areas that a file speaks of, also those of which it holds only a part, and what is
@@ -798,7 +812,7 @@ mod tests {
             path
         });
         let go = AtomicBool::new(false);
-        let files = File::both(paths.each_ref().map(|p| &**p), &go).unwrap();
+        let files = File::both(paths.each_ref().map(|p| &**p), &go, &|_| {}).unwrap();
         // Of 648 and of 864 differences, 7 and 9 have to be held, with 10 bytes for each.
         for sizes in [super::super::SIZES, 80, 0] {
             let mut job = Job::new(files.each_ref(), "ft", Settings::of("ft"), &go, &|_| {});
@@ -814,6 +828,12 @@ mod tests {
             assert_eq!(size(Quantity::WaterSurface), (648, Some(642.0)), "{sizes}");
             assert_eq!(size(Quantity::Velocity), (864, Some(856.0)), "{sizes}");
         }
+        // Once a repeat fails, this pass cannot contribute any of its rows.
+        let mut job = Job::new(files.each_ref(), "ft", Settings::of("ft"), &go, &|_| {});
+        job.repeats
+            .push(Job::new(files.each_ref(), "ft", job.set, &go, &|_| {}));
+        job.repeats[0].reject(Not::default());
+        assert!(job.go_on().is_err());
         drop(files);
         for path in paths {
             std::fs::remove_file(path).unwrap();
