@@ -9,6 +9,7 @@ use ras_commander_fast_hdf::hdf::{
     metadata::{CompoundColumn, CompoundTable, MetadataValue as Value, TypedAttribute},
 };
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -17,7 +18,37 @@ type Answer<T> = Result<T, String>;
 const XS: &str = "Geometry/Cross Sections";
 const SA: &str = "Geometry/Storage Areas";
 const MAKE: &str = "HEC-RAS or fast-preprocess needs to make the tables";
-const STALE: &str = "The file is out of date";
+
+/// Why there is no answer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refusal {
+    /// The file can't be read now, which may pass: why, and the technical reason if there is one.
+    File(&'static str, String),
+    /// What was asked for has none.
+    Place(String),
+}
+impl From<String> for Refusal {
+    fn from(why: String) -> Self {
+        Self::Place(why)
+    }
+}
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File(why, _) => f.write_str(why),
+            Self::Place(why) => f.write_str(why),
+        }
+    }
+}
+
+fn unreadable(path: &Path, reason: String) -> Refusal {
+    let why = match std::fs::File::open(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "The file isn't there any more",
+        Err(_) => "Another program is using the file, or it can't be opened",
+        Ok(_) => "The file isn't complete, or has no geometry that can be read",
+    };
+    Refusal::File(why, reason)
+}
 
 #[derive(Debug, PartialEq)]
 pub enum Kind {
@@ -43,7 +74,7 @@ pub struct Catalog {
     pub section_tables: Answer<String>,
     /// Each trailing table belongs to no cross section.
     pub unassigned: usize,
-    /// List under `Not shown: not built yet`.
+    /// What it has that this program doesn't show.
     pub not_shown: Vec<&'static str>,
 }
 
@@ -56,6 +87,11 @@ pub struct Area {
     pub real_cells: Option<usize>,
     pub cells: Option<usize>,
     pub faces: Option<usize>,
+}
+impl Area {
+    fn path(&self) -> String {
+        format!("{AREAS}/{}", self.group)
+    }
 }
 #[derive(Debug)]
 pub struct CrossSection {
@@ -75,13 +111,30 @@ pub struct StorageArea {
 }
 
 /// Zero-based, like the map.
-#[derive(Clone, Copy, Debug)]
-pub enum Place<'a> {
-    Cell(&'a str, usize),
-    Face(&'a str, usize),
-    Section(&'a str, &'a str, &'a str),
-    Storage(&'a str),
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place<T = String> {
+    /// The name of its 2D area, and its number there.
+    Cell(T, usize),
+    Face(T, usize),
+    /// River, reach and station.
+    Section(T, T, T),
+    Storage(T),
 }
+impl<T: std::fmt::Display> std::fmt::Display for Place<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cell(area, i) => write!(f, "Cell {i} in {area}"),
+            Self::Face(area, i) => write!(f, "Face {i} in {area}"),
+            Self::Section(river, reach, station) => {
+                write!(f, "Cross section {river} / {reach} / {station}")
+            }
+            Self::Storage(name) => write!(f, "Storage area {name}"),
+        }
+    }
+}
+
+/// Points in the model's coordinates.
+pub type Line = Vec<[f64; 2]>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Column {
@@ -106,6 +159,51 @@ impl std::fmt::Display for Number {
             Self::Index(x) => x.fmt(f),
             Self::Signed(x) => x.fmt(f),
             Self::Unsigned(x) => x.fmt(f),
+        }
+    }
+}
+
+impl Number {
+    /// For drawing. A whole number can lose its last digits.
+    pub fn value(&self) -> f64 {
+        match self {
+            Self::Float(x) => f64::from(*x),
+            Self::Double(x) => *x,
+            Self::Index(x) => f64::from(*x),
+            Self::Signed(x) => *x as f64,
+            Self::Unsigned(x) => *x as f64,
+        }
+    }
+
+    /// For the screen. It says when digits are left out.
+    pub fn short(&self) -> String {
+        let exact = self.to_string();
+        if !matches!(self, Self::Float(_) | Self::Double(_)) {
+            return exact;
+        }
+        let value = self.value();
+        if value.is_nan() {
+            return "missing".into();
+        }
+        if exact.len() <= 9 {
+            return exact;
+        }
+        let power = value.abs().log10().floor();
+        let plain = (-5.0..9.0).contains(&power);
+        let rounded = if plain {
+            let digits = (5.0 - power) as usize;
+            format!("{value:.digits$}")
+        } else {
+            format!("{value:.5e}")
+        };
+        let (same, brief) = match self {
+            Self::Float(x) => (rounded.parse() == Ok(*x), format!("{x:e}")),
+            _ => (rounded.parse() == Ok(value), format!("{value:e}")),
+        };
+        match (same, plain) {
+            (true, true) => exact,
+            (true, false) => brief,
+            _ => format!("≈ {rounded}"),
         }
     }
 }
@@ -162,7 +260,7 @@ pub struct Curve {
 }
 
 impl Column {
-    fn heading(&self) -> String {
+    pub fn heading(&self) -> String {
         if self.unit.is_empty() {
             self.name.clone()
         } else {
@@ -224,7 +322,8 @@ pub(crate) fn stamp(path: &Path) -> Answer<Stamp> {
     })
 }
 
-fn clean(s: &str) -> String {
+/// A name as the window shows it. HEC-RAS 5.0.7 has blanks after some.
+pub(crate) fn clean(s: &str) -> String {
     s.trim_matches([' ', '\0']).to_owned()
 }
 fn number(v: &Value, ty: &AttributeType, i: usize) -> Option<Number> {
@@ -241,7 +340,11 @@ fn number(v: &Value, ty: &AttributeType, i: usize) -> Option<Number> {
 fn setting(name: &str, v: &Value, ty: &AttributeType, i: usize) -> Option<String> {
     let text = match v {
         Value::Strings(x) => clean(x.get(i)?),
-        _ => number(v, ty, i)?.to_string(),
+        _ => match number(v, ty, i)? {
+            // HEC-RAS writes some of its numbers with 32 bits as ones with 64.
+            Number::Double(x) if f64::from(x as f32) == x => (x as f32).to_string(),
+            number => number.to_string(),
+        },
     };
     if text.is_empty() {
         return None;
@@ -348,7 +451,13 @@ fn shape(s: &File, path: &str) -> Answer<Vec<u64>> {
 }
 
 /// Inspect names, attributes and dataset dimensions. No curve rows are read.
-pub fn open(path: &Path) -> Answer<Catalog> {
+pub fn open(path: &Path) -> Result<Catalog, Refusal> {
+    let catalog = catalog(path).map_err(|e| unreadable(path, e))?;
+    catalog.check()?;
+    Ok(catalog)
+}
+
+fn catalog(path: &Path) -> Answer<Catalog> {
     let before = stamp(path)?;
     prepared::whole(path)?;
     let s = results::open(path)?;
@@ -387,9 +496,9 @@ pub fn open(path: &Path) -> Answer<Catalog> {
         ("Pipe Networks", "Pipes"),
         ("Junctions", "Junctions"),
         ("River Centerlines", "1D reaches"),
-        ("Infiltration", "Infiltration"),
-        ("Percent Impervious", "Percent Impervious"),
-        ("Land Cover", "Land cover"),
+        ("Infiltration", "Infiltration layers"),
+        ("Percent Impervious", "Percent Impervious layers"),
+        ("Land Cover", "Land cover layers"),
     ] {
         if all.iter().any(|n| n.starts_with(group)) && !f.not_shown.contains(&label) {
             f.not_shown.push(label);
@@ -454,8 +563,11 @@ pub fn open(path: &Path) -> Answer<Catalog> {
                 let inside = s.group_members(&path).map_err(|e| e.to_string())?;
                 let ds = inside.datasets;
                 // HEC-RAS keeps these two as groups.
-                for label in ["Infiltration", "Percent Impervious"] {
-                    if (has(&inside.groups, label) || has(&ds, label))
+                for (name, label) in [
+                    ("Infiltration", "Infiltration layers"),
+                    ("Percent Impervious", "Percent Impervious layers"),
+                ] {
+                    if (has(&inside.groups, name) || has(&ds, name))
                         && !f.not_shown.contains(&label)
                     {
                         f.not_shown.push(label);
@@ -475,9 +587,9 @@ pub fn open(path: &Path) -> Answer<Catalog> {
                 if ds
                     .iter()
                     .any(|n| n.starts_with("Faces Profile") || n == "Faces Perimeter Info")
-                    && !f.not_shown.contains(&"Ground along faces")
+                    && !f.not_shown.contains(&"Ground profiles along faces")
                 {
-                    f.not_shown.push("Ground along faces");
+                    f.not_shown.push("Ground profiles along faces");
                 }
             }
             f.areas.push(a);
@@ -487,7 +599,7 @@ pub fn open(path: &Path) -> Answer<Catalog> {
     if has(&all, "Cross Sections") {
         let m = s.group_members(XS).map_err(|e| e.to_string())?;
         if has(&m.groups, "Flow Distribution") || has(&m.datasets, "Flow Distribution") {
-            f.not_shown.push("Flow distribution");
+            f.not_shown.push("Flow distributions");
         }
         if has(&m.datasets, "Attributes") {
             let t = records(&s, XS)?;
@@ -530,7 +642,6 @@ pub fn open(path: &Path) -> Answer<Catalog> {
     if has(&all, "Storage Areas") {
         let ds = s.group_members(SA).map_err(|e| e.to_string())?.datasets;
         if !has(&ds, "Attributes") {
-            f.check()?;
             return Ok(f);
         }
         let t = records(&s, SA)?;
@@ -568,7 +679,6 @@ pub fn open(path: &Path) -> Answer<Catalog> {
             });
         }
     }
-    f.check()?;
     Ok(f)
 }
 
@@ -667,7 +777,9 @@ fn column(key: &str, unit: &str, system: Option<&str>, source: &str) -> Column {
         | ("XSEC", "Top Width") => (key, "ft"),
         ("Simple Area", "Avg Area") => ("Area", "acres"),
         ("Simple Area", "Min Elev") => ("Lowest level", "ft"),
-        ("Faces Cell Indexes", "Cell 0" | "Cell 1") | ("XSEC", "Alpha" | "Beta") => (key, ""),
+        ("Faces Cell Indexes", "Cell 0") => ("Cell on one side", ""),
+        ("Faces Cell Indexes", "Cell 1") => ("Cell on the other side", ""),
+        ("XSEC", "Alpha" | "Beta") => (key, ""),
         ("XSEC", _) => match key.rsplit_once(' ') {
             Some((stem, "LOB" | "Chan" | "ROB")) => match stem {
                 "Area" | "Area Ineff" => (key, "ft²"),
@@ -704,7 +816,8 @@ fn column(key: &str, unit: &str, system: Option<&str>, source: &str) -> Column {
     Column {
         name: display,
         stored: key.into(),
-        unit: unit.into(),
+        // As the program writes them everywhere else.
+        unit: unit.replace("^2", "²").replace("^3", "³"),
         compare: fallback != "?"
             && unit != CONFLICT
             && unit != "unit not recorded"
@@ -867,8 +980,62 @@ fn curve(
     })
 }
 
-fn unique(matches: impl Iterator<Item = usize>) -> Answer<usize> {
-    let mut found = matches;
+/// Rows of a dataset whose first columns are the same in every version of HEC-RAS.
+fn rows<const N: usize>(s: &File, path: &str, start: f64, count: f64) -> Answer<Vec<[f64; N]>> {
+    if start < 0.0 || count < 0.0 {
+        return Err(format!("A negative index in {path}"));
+    }
+    let slices = [
+        Slice::new(start as u64, (start + count) as u64, 1),
+        Slice::new(0, N as u64, 1),
+    ];
+    let read = s.read_numeric_bounded(path, Some(&slices), META_BYTES);
+    let read = read.map_err(|_| format!("Cannot read the selected rows in {path}"))?;
+    let values = match read.values {
+        NumericValues::I32(v) => v.into_iter().map(f64::from).collect(),
+        _ => results::floats(&read)?,
+    };
+    Ok(values.as_chunks().0.to_vec())
+}
+
+fn face(s: &File, base: &str, i: f64) -> Answer<Line> {
+    let ends: Vec<[f64; 2]> = rows(s, &format!("{base}/Faces FacePoint Indexes"), i, 1.0)?;
+    let end = |k: usize| rows(s, &format!("{base}/FacePoints Coordinate"), ends[0][k], 1.0);
+    let mut line = end(0)?;
+    let [start, count] = rows(s, &format!("{base}/Faces Perimeter Info"), i, 1.0)?[0];
+    if count > 0.0 {
+        let path = format!("{base}/Faces Perimeter Values");
+        line.extend(rows::<2>(s, &path, start, count)?);
+    }
+    line.extend(end(1)?);
+    Ok(line)
+}
+
+/// The numbers of a cell's faces.
+fn around(s: &File, base: &str, cell: usize) -> Answer<Vec<[f64; 1]>> {
+    let path = format!("{base}/Cells Face and Orientation");
+    let [start, count] = rows(s, &format!("{path} Info"), cell as f64, 1.0)?[0];
+    rows(s, &format!("{path} Values"), start, count)
+}
+
+fn faces(s: &File, base: &str, cell: usize) -> Answer<Vec<(usize, Line)>> {
+    let own = around(s, base, cell)?.into_iter();
+    own.map(|[i]| Ok((i as usize, face(s, base, i)?))).collect()
+}
+
+/// The parts of a cross section's or a storage area's line.
+fn parts(s: &File, base: &str, i: usize) -> Answer<Vec<Line>> {
+    let [start, _, part, count] = rows(s, &format!("{base} Info"), i as f64, 1.0)?[0];
+    let parts: Vec<[f64; 2]> = rows(s, &format!("{base} Parts"), part, count)?;
+    let points = format!("{base} Points");
+    let line = |[from, n]: [f64; 2]| rows(s, &points, start + from, n);
+    parts.into_iter().map(line).collect()
+}
+
+fn unique(matches: impl Iterator<Item = bool>) -> Answer<usize> {
+    let mut found = matches
+        .enumerate()
+        .filter_map(|(i, same)| same.then_some(i));
     let i = found.next().ok_or("The place is not in this file")?;
     if found.next().is_some() {
         return Err("More than one place has this name".into());
@@ -892,40 +1059,149 @@ impl Catalog {
     }
     /// Cheap freshness check between clicks. A full comparison needs its own
     /// content hashes because a writer can restore a file's dates.
-    pub fn check(&self) -> Answer<()> {
-        if stamp(&self.path).as_ref() != Ok(&self.stamp) {
-            return Err(STALE.into());
+    pub fn check(&self) -> Result<(), Refusal> {
+        match stamp(&self.path) {
+            Ok(now) if now == self.stamp => Ok(()),
+            Ok(_) => Err(Refusal::File(
+                "Out of date: the file has changed",
+                String::new(),
+            )),
+            Err(e) => Err(unreadable(&self.path, e)),
         }
-        Ok(())
     }
-    /// Open a fresh session for one place and discard it before returning.
-    pub fn read(&self, place: Place<'_>) -> Answer<Table> {
+    /// Open a fresh session and discard it before returning.
+    fn with<R>(&self, work: impl FnOnce(&File) -> Answer<R>) -> Result<R, Refusal> {
         self.check()?;
-        let result = results::open(&self.path).and_then(|s| self.table(&s, place));
+        let file = results::open(&self.path).map_err(|e| unreadable(&self.path, e));
+        let result = file.map(|s| work(&s));
         self.check()?;
-        result
+        Ok(result??)
     }
-    fn table(&self, s: &File, place: Place<'_>) -> Answer<Table> {
+    pub fn read(&self, place: Place<impl AsRef<str>>) -> Result<Table, Refusal> {
+        self.with(|s| self.table(s, place))
+    }
+
+    /// The places whose name has all these words, or words that begin with them. Those that have
+    /// just these words come first.
+    pub fn find(&self, text: &str) -> Vec<Place> {
+        let words = |text: &str| -> Vec<String> {
+            let text = text.to_lowercase();
+            let words = text.split([' ', '/', ',']).filter(|w| !w.is_empty());
+            words.map(Into::into).collect()
+        };
+        let typed = words(text);
+        let numbers: BTreeSet<usize> = typed.iter().filter_map(|w| w.parse().ok()).collect();
+        let mut all = vec![];
+        for a in &self.areas {
+            for &i in &numbers {
+                all.extend((Some(i) < a.cells).then(|| Place::Cell(a.name.clone(), i)));
+                all.extend((Some(i) < a.faces).then(|| Place::Face(a.name.clone(), i)));
+            }
+        }
+        all.extend(
+            self.sections
+                .iter()
+                .map(|x| Place::Section(x.river.clone(), x.reach.clone(), x.station.clone())),
+        );
+        let storage = self.storage.iter();
+        all.extend(storage.map(|a| Place::Storage(a.name.clone())));
+        let all = all.into_iter().filter_map(|place| {
+            let name = words(&place.to_string());
+            let begins = |w: &String| name.iter().any(|n| n.starts_with(w));
+            let other = !typed.iter().all(|w| name.contains(w));
+            typed.iter().all(begins).then_some((other, place))
+        });
+        let mut all: Vec<_> = all.collect();
+        all.sort_by_key(|(other, _)| *other);
+        all.into_iter().map(|(_, place)| place).collect()
+    }
+
+    /// The faces of cells, which are given by area and number: each with its number and its line.
+    pub fn faces(&self, cells: &[(&str, usize)]) -> Result<Vec<Vec<(usize, Line)>>, Refusal> {
+        self.with(|s| {
+            let own = |(area, i): &(&str, usize)| faces(s, &self.area(area)?.path(), *i);
+            cells.iter().map(own).collect()
+        })
+    }
+
+    /// The cells on the two sides of a face. Each of them has to have the face too.
+    pub fn beside(&self, area: &str, face: usize) -> Result<Vec<usize>, Refusal> {
+        let (base, face) = (self.area(area)?.path(), face as f64);
+        self.with(|s| {
+            let cells: Vec<[f64; 2]> = rows(s, &format!("{base}/Faces Cell Indexes"), face, 1.0)?;
+            let cells = cells.into_iter().flatten().filter(|i| *i >= 0.0);
+            let cells: Vec<_> = cells.map(|i| i as usize).collect();
+            let has = |cell: &usize| around(s, &base, *cell).is_ok_and(|own| own.contains(&[face]));
+            // None, or the same one twice.
+            if cells.first() == cells.get(1) || !cells.iter().all(has) {
+                return Err("The file contradicts itself about the cells beside this face".into());
+            }
+            Ok(cells)
+        })
+    }
+
+    /// The lines around a place: those of its faces for a cell.
+    pub fn shape(&self, place: Place<impl AsRef<str>>) -> Result<Vec<Line>, Refusal> {
+        use Place::*;
+        let i = self.row(&place)?;
+        self.with(|s| match &place {
+            Cell(area, _) => {
+                let faces = faces(s, &self.area(area.as_ref())?.path(), i)?;
+                Ok(faces.into_iter().map(|(_, line)| line).collect())
+            }
+            Face(area, _) => Ok(vec![face(s, &self.area(area.as_ref())?.path(), i as f64)?]),
+            Section(..) => parts(s, &format!("{XS}/Polyline"), i),
+            Storage(_) => {
+                let rings = parts(s, &format!("{SA}/Polygon"), i)?;
+                // The map leaves out those with fewer points.
+                let rings = rings.iter().filter(|r| r.len() > 2);
+                Ok(rings.map(|r| crate::layers::close(r).collect()).collect())
+            }
+        })
+    }
+
+    pub fn area(&self, name: &str) -> Answer<&Area> {
+        let name = clean(name);
+        Ok(&self.areas[unique(self.areas.iter().map(|a| a.name == name))?])
+    }
+
+    /// The row of a place in the file's tables.
+    fn row(&self, place: &Place<impl AsRef<str>>) -> Answer<usize> {
+        use Place::*;
+        match place {
+            Cell(area, i) | Face(area, i) => {
+                let a = self.area(area.as_ref())?;
+                let cell = matches!(place, Cell(..));
+                match if cell { a.cells } else { a.faces } {
+                    Some(n) if *i >= n => Err(format!("The number is outside the {n} rows")),
+                    _ => Ok(*i),
+                }
+            }
+            Section(r, b, x) => {
+                let [r, b, x] = [r, b, x].map(|s| clean(s.as_ref()));
+                let sections = self.sections.iter();
+                unique(sections.map(|v| v.river == r && v.reach == b && v.station == x))
+            }
+            Storage(name) => {
+                let name = clean(name.as_ref());
+                unique(self.storage.iter().map(|v| v.name == name))
+            }
+        }
+    }
+
+    fn table(&self, s: &File, place: Place<impl AsRef<str>>) -> Answer<Table> {
         use Place::*;
         let system = self.units.as_deref();
         let mut singles = vec![];
         let mut not_recorded = vec![];
         let mut note = None;
-        let c = match place {
-            Cell(name, i) | Face(name, i) => {
-                let name = clean(name);
-                let a = &self.areas[unique(
-                    self.areas
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(j, a)| (a.name == name).then_some(j)),
-                )?];
-                let base = format!("{AREAS}/{}", a.group);
+        let i = self.row(&place)?;
+        let c = match &place {
+            Cell(name, _) | Face(name, _) => {
+                let a = self.area(name.as_ref())?;
+                let base = a.path();
                 let cell = matches!(place, Cell(..));
                 let n = if cell { a.cells } else { a.faces }.ok_or(MAKE)?;
-                if i >= n {
-                    return Err(format!("The number is outside the {n} rows"));
-                }
                 if cell
                     && let Some(real) = a.real_cells
                     && real > n
@@ -983,28 +1259,15 @@ impl Catalog {
                 }
                 c
             }
-            Section(r, b, x) => {
-                let (r, b, x) = (clean(r), clean(b), clean(x));
-                let i = unique(self.sections.iter().enumerate().filter_map(|(i, v)| {
-                    (v.river == r && v.reach == b && v.station == x).then_some(i)
-                }))?;
-                curve(
-                    s,
-                    self.section_tables.as_ref().map_err(Clone::clone)?,
-                    "XSEC",
-                    i,
-                    system,
-                    None,
-                )?
-            }
-            Storage(name) => {
-                let name = clean(name);
-                let i = unique(
-                    self.storage
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, v)| (v.name == name).then_some(i)),
-                )?;
+            Section(..) => curve(
+                s,
+                self.section_tables.as_ref().map_err(Clone::clone)?,
+                "XSEC",
+                i,
+                system,
+                None,
+            )?,
+            Storage(_) => {
                 let a = &self.storage[i];
                 if !a.has_curve {
                     return Ok(Table {
