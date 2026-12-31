@@ -116,11 +116,12 @@ both jobs. The zip lasts 30 days. A release is a separate decision.
 
 On `main` the four programs in the zip are signed as CLB Engineering Corporation with
 [Azure Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/overview), and the second PC checks
-the signatures. Azure trusts only `main` of this repository, so a zip from a pull request or built by hand is unsigned.
+the signatures. That is a job of its own, **package for Windows, signed**, and the only one that may ask Azure to sign
+in. Azure trusts only `main` of this repository, so a zip from a pull request, a fork or built by hand is unsigned.
 There is no key or password to keep: the secrets `AZURE_CLIENT_ID` and `AZURE_TENANT_ID` only name the account.
 Signing changes a program, so its hash differs from the one in the engine's own release; the download is checked
-before. If signing fails, `main` fails, and no unsigned zip takes its place. Windows can still warn about a signed
-program until enough people have used it.
+before. If signing fails, `main` fails and has no zip to download. Windows can still warn about a signed program until
+enough people have used it.
 
 To repeat this on Windows, use Python 3.11 or later in the checkout that built the program.
 

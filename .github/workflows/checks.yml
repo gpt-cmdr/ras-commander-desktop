@@ -11,7 +11,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: checks-${{ github.event.pull_request.number || github.run_id }}
@@ -26,9 +25,13 @@ jobs:
     name: rules
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # to see what was built before
     outputs:
       build: ${{ steps.plan.outputs.build }}
       package: ${{ steps.plan.outputs.package }}
+      sign: ${{ steps.plan.outputs.sign }}
     steps:
       # The change itself, not GitHub's trial merge with main.
       - &change
@@ -50,11 +53,15 @@ jobs:
           package=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD" > "$RUNNER_TEMP/changed"
-            if ! grep -Eq '^([.]github/workflows/checks[.]yml|scripts/(package[.]py|pe[.]py|notices[.]py|test_package[.]py|engines[.]json|START HERE[.]txt)|LICENSE)$' "$RUNNER_TEMP/changed"; then
+            if ! grep -Eq '^([.]github/workflows/checks[.]yml|scripts/(package[.]py|pe[.]py|notices[.]py|test_package[.]py|engines[.]json|signatures[.]ps1|START HERE[.]txt)|LICENSE)$' "$RUNNER_TEMP/changed"; then
               package=false
             fi
           fi
           echo "package=$package" >> "$GITHUB_OUTPUT"
+          # Compared here, because GitHub's own conditions take "Main" for "main".
+          sign=false
+          if [ "$GITHUB_REPOSITORY $GITHUB_REF" = 'gpt-cmdr/ras-commander-desktop refs/heads/main' ]; then sign=true; fi
+          echo "sign=$sign" | tee -a "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
             # What would be built is GitHub's trial merge, which differs while main is ahead.
             git fetch -q origin "$GITHUB_SHA"
@@ -207,32 +214,52 @@ jobs:
   package:
     name: package for Windows
     needs: [rules, program]
-    if: ${{ !cancelled() && needs.program.result == 'success' && needs.rules.outputs.package == 'true' }}
+    if: ${{ !cancelled() && needs.program.result == 'success' && needs.rules.outputs.package == 'true' && needs.rules.outputs.sign != 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - &merged
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &program
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: program-without-engines
+          path: input
+      - &pack
+        name: Pack the program with the engines
+        run: python scripts/package.py build input/ras-commander-desktop.exe dist
+      - &zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/RAS Commander Desktop.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+  # The same on `main`, signed. Azure trusts only `main` of this repository, and only this job may ask
+  # for its sign-in. The zip can be downloaded once Windows knows the signatures, not before.
+  signed:
+    name: package for Windows, signed
+    needs: [rules, program]
+    if: ${{ !cancelled() && needs.rules.result == 'success' && needs.program.result == 'success' && needs.rules.outputs.sign == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
       contents: read
       id-token: write # to sign in to Azure without a password
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: program-without-engines
-          path: input
-      - name: Pack the program with the engines
-        run: python scripts/package.py build input/ras-commander-desktop.exe dist
-      # Azure lets only `main` of this repository sign. A zip from a pull request stays unsigned.
+      - *merged
+      - *program
+      - *pack
       - name: Sign in to Azure
-        if: github.ref == 'refs/heads/main'
         uses: Azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           allow-no-subscriptions: true
       - name: Sign the programs
-        if: github.ref == 'refs/heads/main'
         uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           endpoint: https://eus.codesigning.azure.net/
@@ -254,19 +281,17 @@ jobs:
           exclude-azure-powershell-credential: true
           exclude-azure-developer-cli-credential: true
       - name: Make the checksums and the zip again
-        if: github.ref == 'refs/heads/main'
         run: python scripts/package.py signed dist
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: dist/RAS Commander Desktop.zip
-          archive: false
-          if-no-files-found: error
-          retention-days: 30
+      - name: Windows knows who signed them
+        run: |
+          Expand-Archive 'dist/RAS Commander Desktop.zip' unpacked
+          scripts/signatures.ps1 'unpacked/RAS Commander Desktop'
+      - *zip
 
   unpack:
     name: try the zip on a fresh Windows PC
-    needs: package
-    if: ${{ !cancelled() && needs.package.result == 'success' }}
+    needs: [rules, package, signed]
+    if: ${{ !cancelled() && (needs.package.result == 'success' || needs.signed.result == 'success') }}
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -285,6 +310,7 @@ jobs:
           $folder = Resolve-Path 'Rivière test/RAS Commander Desktop'
           python scripts/package.py check "$folder"
           if ($LASTEXITCODE) { throw 'The files or DLLs failed the check.' }
+          if ('${{ needs.rules.outputs.sign }}' -eq 'true') { scripts/signatures.ps1 "$folder" }
           $report = & "$folder\fast-unsteady.exe" describe | ConvertFrom-Json
           if ($LASTEXITCODE -or $report.schema -ne 'fast-unsteady-describe/v1') { throw 'The engine could not describe itself.' }
           $versions = Get-Content "$folder\versions.json" -Raw | ConvertFrom-Json
@@ -308,7 +334,6 @@ jobs:
             $element = [Windows.Automation.AutomationElement]
             $window = $element::FromHandle($program.MainWindowHandle)
             # About asks the engine beside the program for its version, which nothing else does without a project.
-            $names = { $window.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } }
             $about = New-Object Windows.Automation.PropertyCondition($element::NameProperty, 'CLB Engineering, about this program')
             foreach ($try in 1..20) {
               $button = $window.FindFirst('Descendants', $about)
@@ -317,29 +342,21 @@ jobs:
             }
             if (!$button) { throw 'The window has no button for About.' }
             $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-            foreach ($try in 1..20) {
-              $said = & $names
-              $engine = $said -match "^$([regex]::Escape($report.version))(,|$)"
-              if ($engine) { break }
+            # The engine gets 30 seconds to answer.
+            foreach ($try in 1..40) {
               Start-Sleep 1
+              try {
+                $all = $window.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)
+                $said = @($all | ForEach-Object { "$($_.Current.Name)" })
+              } catch { continue } # something went away while it was read
+              $engine = $said[[array]::IndexOf($said, 'Engine') + 1]
+              $right = $engine -cmatch "^$([regex]::Escape($report.version))(,|$)"
+              if ($right) { break }
             }
-            if (!$engine) { throw "The window does not say the engine's version. It says: $($said -join ' | ')" }
+            if (!$right) { throw "The window does not say the engine's version. It says: $($said -join ' | ')" }
             "Engine: $engine"
           } finally {
             if (!$program.HasExited) { Stop-Process -InputObject $program }
-          }
-      - name: Windows knows who signed the programs
-        if: github.ref == 'refs/heads/main'
-        run: |
-          $programs = Get-ChildItem 'Rivière test/RAS Commander Desktop' -Filter *.exe
-          if (!$programs) { throw 'No programs.' }
-          foreach ($program in $programs) {
-            $signature = Get-AuthenticodeSignature -LiteralPath $program.FullName
-            $who = $signature.SignerCertificate.Subject
-            if ($signature.Status -ne 'Valid') { throw "$($program.Name): $($signature.Status), $($signature.StatusMessage)" }
-            if ($who -notlike 'CN=CLB Engineering Corporation,*') { throw "$($program.Name) is signed by $who" }
-            if (!$signature.TimeStamperCertificate) { throw "$($program.Name) has no time stamp." }
-            "$($program.Name): $who"
           }
 
   built:
@@ -382,6 +399,7 @@ jobs:
     needs: [rules, review, built]
     if: always()
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - env:
           RULES: ${{ needs.rules.result }}

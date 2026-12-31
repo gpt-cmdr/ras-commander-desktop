@@ -86,7 +86,9 @@ class Package(unittest.TestCase):
         self.build()
         self.assertEqual(archive.read_bytes(), (self.out / archive.name).read_bytes())
         with zipfile.ZipFile(archive) as z:
-            self.assertEqual(z.namelist(), sorted(z.namelist()))
+            *names, last = z.namelist()
+            self.assertEqual(names, sorted(names))
+            self.assertEqual(last, package.NAME + "/SHA256SUMS")
             for item in z.infolist():
                 self.assertEqual(item.date_time, (1980, 1, 1, 0, 0, 0))
                 self.assertEqual(item.create_system, 3)
@@ -102,7 +104,8 @@ class Package(unittest.TestCase):
     def test_signed(self):
         self.build()
         folder, archive = self.out / package.NAME, self.out / (package.NAME + ".zip")
-        unsigned = archive.read_bytes()
+        unsigned, checksums = archive.read_bytes(), folder / "SHA256SUMS"
+        before = checksums.read_bytes()
         first, *others = sorted(folder.glob("*.exe"))
         self.assertEqual(len(others), 3)
         for program in others:
@@ -113,7 +116,14 @@ class Package(unittest.TestCase):
         library = folder / "mkl_core.3.dll"
         library.write_bytes(b"changed")
         self.assertRaisesRegex(ValueError, why, package.signed, self.out)
-        self.assertEqual(archive.read_bytes(), unsigned)
+        library.write_bytes(b"mkl_core.3.dll")
+        archives = zipfile.ZipFile
+
+        def changed_meanwhile(*args):
+            library.write_bytes(b"MKL_core.3.dll")
+            return archives(*args)
+        with patch("zipfile.ZipFile", changed_meanwhile):
+            self.assertRaisesRegex(ValueError, why, package.signed, self.out)
         library.write_bytes(b"mkl_core.3.dll")
         extra = folder / "extra.exe"
         extra.write_bytes(b"extra")
@@ -121,8 +131,18 @@ class Package(unittest.TestCase):
         extra.unlink()
         with patch.object(zipfile.ZipFile, "_open_to_write", side_effect=OSError("disk full")):
             self.assertRaisesRegex(OSError, "disk full", package.signed, self.out)
-        self.assertEqual(archive.read_bytes(), unsigned)
+        self.assertEqual((archive.read_bytes(), checksums.read_bytes()), (unsigned, before))
+        # Cut off after the zip: it is whole, and the same command ends the work.
+        def only_the_zip(source, target):
+            if source.suffix != ".zip":
+                raise KeyboardInterrupt
+            os.replace(source, target)
+        with patch.object(Path, "replace", only_the_zip):
+            self.assertRaises(KeyboardInterrupt, package.signed, self.out)
+        self.assertNotEqual(archive.read_bytes(), unsigned)
+        self.assertEqual(checksums.read_bytes(), before)
         package.signed(self.out)
+        package.verify(folder)
         self.assertEqual({p.name for p in self.out.iterdir()}, {folder.name, archive.name})
         with zipfile.ZipFile(archive) as z:
             z.extractall(self.root)
@@ -267,12 +287,12 @@ class Package(unittest.TestCase):
         workflow = (package.HERE.parent / ".github/workflows/checks.yml").read_text(encoding="utf-8")
         pattern = re.search("grep -Eq '([^']+)'", workflow)[1]
         for path in ("package.py", "pe.py", "notices.py", "test_package.py", "engines.json",
-                     "START HERE.txt"):
+                     "signatures.ps1", "START HERE.txt"):
             self.assertRegex("scripts/" + path, pattern)
             self.assertNotRegex("scripts/" + path.replace(".", "-"), pattern)
         smoke = workflow.split("  unpack:\n")[1].split("  built:\n")[0]
         for check in ("$report.version", ".'fast-unsteady'.version", "Start-Sleep 5",
-                      "FindAll", "MainWindowHandle"):
+                      "FindAll", "'Engine'", "InvokePattern", "MainWindowHandle"):
             self.assertIn(check, smoke)
         # The trial presses this button, and runs only when these files change.
         about = "CLB Engineering, about this program"
@@ -282,17 +302,23 @@ class Package(unittest.TestCase):
 
     def test_only_main_signs(self):
         workflow = (package.HERE.parent / ".github/workflows/checks.yml").read_text(encoding="utf-8")
-        main = "if: github.ref == 'refs/heads/main'\n"
-        steps = workflow.split("  package:\n")[1].split("  unpack:\n")[0].split("      - ")
-        order = ["package.py build", "uses: Azure/login@", "uses: Azure/artifact-signing-action@",
-                 "package.py signed dist", "uses: actions/upload-artifact@"]
-        found = [next(i for i, step in enumerate(steps) if text in step) for text in order]
+        top, jobs = workflow.split("\njobs:\n")
+        jobs = {job.split(":")[0]: job for job in re.split(r"(?m)^  (?=\w+:$)", jobs)[1:]}
+        self.assertIn("= 'gpt-cmdr/ras-commander-desktop refs/heads/main' ]; then sign=true; fi", jobs["rules"])
+        self.assertIn("needs.rules.outputs.sign != 'true'", jobs["package"].split("steps:")[0])
+        self.assertIn("needs.rules.outputs.sign == 'true'", jobs["signed"].split("steps:")[0])
+        for word in ("id-token", "AZURE_", "Azure/"):
+            self.assertEqual([name for name, job in jobs.items() if word in job], ["signed"], word)
+            self.assertNotIn(word, top)
+        steps = jobs["signed"].split("steps:")[1]
+        self.assertNotIn(" if:", steps)
+        self.assertNotIn("continue-on-error", steps)
+        order = ["*pack", "uses: Azure/login@", "uses: Azure/artifact-signing-action@", "package.py signed dist",
+                 "Expand-Archive", "signatures.ps1", "*zip"]
+        found = [steps.index(text) for text in order]
         self.assertEqual(found, sorted(found))
-        for i in found[1:4]:
-            self.assertIn(main, steps[i])
-        self.assertEqual(workflow.count("id-token: write"), 1)
-        self.assertIn("id-token: write", steps[0])
-        check = next(step for step in workflow.split("  unpack:\n")[1].split("  built:\n")[0].split("      - ")
-                     if "Get-AuthenticodeSignature" in step)
-        for text in (main, "'Valid'", "CN=CLB Engineering Corporation,", "TimeStamperCertificate"):
+        # On the other PC they are looked at before one of them is started.
+        self.assertLess(jobs["unpack"].index("signatures.ps1"), jobs["unpack"].index("fast-unsteady.exe"))
+        check = (package.HERE / "signatures.ps1").read_text(encoding="utf-8")
+        for text in ("'Valid'", "CN=CLB Engineering Corporation,", "TimeStamperCertificate"):
             self.assertIn(text, check)

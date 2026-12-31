@@ -87,32 +87,39 @@ def verify(folder):
 
 
 def seal(folder, archive):
-    (folder / "SHA256SUMS").write_bytes(sums(folder).encode())
+    """Returns the checksums of the bytes that went into the zip. They are its last file."""
+    text = b""
     with zipfile.ZipFile(archive, "w") as z:
-        for name in files(folder):
+        for name in [f for f in files(folder) if f != "SHA256SUMS"] + ["SHA256SUMS"]:
             info = zipfile.ZipInfo(f"{NAME}/{name}")
             info.create_system = 3
             info.external_attr = 0o100644 << 16
             info.compress_type = zipfile.ZIP_DEFLATED
+            if name == "SHA256SUMS":
+                z.writestr(info, text)
+                continue
+            digest = hashlib.sha256()
             with (folder / name).open("rb") as src, z.open(info, "w") as dest:
-                shutil.copyfileobj(src, dest)
+                while chunk := src.read(1024 * 1024):
+                    digest.update(chunk)
+                    dest.write(chunk)
+            text += f"{digest.hexdigest()}  {name}\n".encode()
+    return text
 
 
 def signed(out):
     """A signature changes a program, so its checksum and the zip are made again."""
     folder, archive = out / NAME, out / (NAME + ".zip")
-    before = (folder / "SHA256SUMS").read_bytes()
-    old, new = ({line[66:]: line[:64] for line in text.splitlines()} for text in (before.decode(), sums(folder)))
-    if old.keys() != new.keys() or any((old[f] != new[f]) != f.endswith(".exe") for f in old):
-        raise ValueError("Signing has to change every program and nothing else.")
     with tempfile.TemporaryDirectory(dir=out) as temp:
-        fresh = Path(temp) / archive.name
-        try:
-            seal(folder, fresh)
-            fresh.replace(archive)
-        except BaseException:
-            (folder / "SHA256SUMS").write_bytes(before)
-            raise
+        zipped, checksums = Path(temp) / archive.name, Path(temp) / "SHA256SUMS"
+        checksums.write_bytes(seal(folder, zipped))
+        old, new = ({line[66:]: line[:64] for line in f.read_bytes().decode().splitlines()}
+                    for f in (folder / checksums.name, checksums))
+        if old.keys() != new.keys() or any((old[f] != new[f]) != f.endswith(".exe") for f in old):
+            raise ValueError("Signing has to change every program and nothing else.")
+        # In this order it can be done again after it was cut off between the two.
+        zipped.replace(archive)
+        checksums.replace(folder / checksums.name)
 
 
 def build(program, out, pins, commit):
@@ -132,7 +139,7 @@ def build(program, out, pins, commit):
         versions = {"program": {"version": notices(legal), "commit": commit}, **pins}
         (folder / "versions.json").write_bytes((json.dumps(versions, indent=2, sort_keys=True) + "\n").encode())
         archive = Path(temp) / filename
-        seal(folder, archive)
+        (folder / "SHA256SUMS").write_bytes(seal(folder, archive))
         folder.rename(out / NAME)
         try:
             archive.rename(out / filename)
