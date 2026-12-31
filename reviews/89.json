@@ -1,0 +1,332 @@
+{
+  "schema": 1,
+  "pull_request": 89,
+  "reviewed_commit": "3c5924d74d1c7fe5d0a3061a6e6b44ec13ceb0bb",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra"
+  },
+  "reviewers": [
+    {
+      "lane": "pictures, numbers and privacy",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "186 core tests, 1 ignored, and 273 probes of its own of the cleaning of messages, after the last cut",
+        "pictures and numbers of made-up models counted again on its own in the first two rounds"
+      ],
+      "tried_to_break": [
+        "folder names with spaces, dots, apostrophes, brackets and accents in every form of a path, also behind the reason of an error",
+        "47 refusals of the solver and real messages of HEC-RAS: they stay readable"
+      ]
+    },
+    {
+      "lane": "files, runs and speed",
+      "family": "anthropic",
+      "model": "claude-opus-5-6",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the change's own tests on this computer and on GitHub, 4 window probes and 66 core tests of its own trial",
+        "20,000 random orders of lists and single runs against a model of its own: every list ended once with true counts",
+        "three lines taken out one at a time after the last cut: each time only its own test fails"
+      ],
+      "tried_to_break": [
+        "a program ended by force in the middle of a list, and a second window or computer with the same project",
+        "a list during another window's comparison of solvers",
+        "a history of 2,000 snapshots, and forced ends while saving"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "pictures, numbers and privacy",
+      "severity": "blocker",
+      "summary": "A zoomed map counted cells outside of the view.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "pictures, numbers and privacy",
+      "severity": "blocker",
+      "summary": "Cleaning the messages let file names through and destroyed hydraulic words.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "pictures, numbers and privacy",
+      "severity": "blocker",
+      "summary": "\"Highest in view\" left out cells smaller than a pixel.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "pictures, numbers and privacy",
+      "severity": "major",
+      "summary": "The version of the solver was missing.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "pictures, numbers and privacy",
+      "severity": "major",
+      "summary": "Dry cells and missing ones were counted together.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "pictures, numbers and privacy",
+      "severity": "major",
+      "summary": "Warnings on the map were hidden.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "pictures, numbers and privacy",
+      "severity": "major",
+      "summary": "Text of a model could break out of its quotation marks.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "pictures, numbers and privacy",
+      "severity": "major",
+      "summary": "Reasons of several lines showed raw signs.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "pictures, numbers and privacy",
+      "severity": "major",
+      "summary": "The mark of the highest value was missing or covered it.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "pictures, numbers and privacy",
+      "severity": "major",
+      "summary": "Hydraulic words with a slash or a colon were cut.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "pictures, numbers and privacy",
+      "severity": "major",
+      "summary": "Folder names with an apostrophe or a dot got through.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "pictures, numbers and privacy",
+      "severity": "major",
+      "summary": "After the first cut other kinds of paths got through.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "pictures, numbers and privacy",
+      "severity": "major",
+      "summary": "After the first cut a curly quotation mark ended the worker.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and speed",
+      "severity": "major",
+      "summary": "The reason of a failure was cut off at the first slash.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and speed",
+      "severity": "major",
+      "summary": "The newest results of HEC-RAS were called out of date.",
+      "at": "crates/app/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and speed",
+      "severity": "major",
+      "summary": "Each snapshot made the next one slower.",
+      "at": "crates/core/src/snapshots/files.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and speed",
+      "severity": "major",
+      "summary": "A second window said wrong things about runs.",
+      "at": "crates/app/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and speed",
+      "severity": "major",
+      "summary": "After a loss of power no snapshot was saved again.",
+      "at": "crates/core/src/snapshots/files.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and speed",
+      "severity": "major",
+      "summary": "Two computers lost each other's snapshots.",
+      "at": "crates/core/src/snapshots/files.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and speed",
+      "severity": "major",
+      "summary": "The picture of a failed run showed a warning and not the error.",
+      "at": "crates/app/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and speed",
+      "severity": "major",
+      "summary": "A second computer called a running list ended.",
+      "at": "crates/app/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and speed",
+      "severity": "major",
+      "summary": "A reason behind a path was lost for a locked file.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "pictures, numbers and privacy",
+      "severity": "minor",
+      "summary": "Small faults of legends, labels, grammar and descriptions for agents.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "pictures, numbers and privacy",
+      "severity": "minor",
+      "summary": "Compact numbers and some units were cut as if they were paths.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and speed",
+      "severity": "minor",
+      "summary": "Some safeguards had no test.",
+      "at": "crates/app/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and speed",
+      "severity": "minor",
+      "summary": "Rules and instructions did not fit the code.",
+      "at": "docs/rules.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and speed",
+      "severity": "minor",
+      "summary": "A caution had gone out of the instructions for agents.",
+      "at": "skills/ras-commander-desktop/SKILL.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and speed",
+      "severity": "minor",
+      "summary": "A refused plan showed only its last reason.",
+      "at": "crates/app/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and speed",
+      "severity": "minor",
+      "summary": "With two windows the summary of a list could be lost.",
+      "at": "crates/app/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and speed",
+      "severity": "minor",
+      "summary": "Folders of interrupted saves stayed for ever.",
+      "at": "crates/core/src/snapshots/files.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and speed",
+      "severity": "minor",
+      "summary": "A single ticked plan gave no map, and large files were read twice.",
+      "at": "crates/app/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "pictures, numbers and privacy",
+      "severity": "minor",
+      "summary": "A few unusual forms of a path stay visible.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "later",
+      "why": "No message with one of them was found for Windows files.",
+      "issue": 111
+    },
+    {
+      "lane": "files, runs and speed",
+      "severity": "minor",
+      "summary": "Three messages about copying a project still lose their reason.",
+      "at": "crates/core/src/native/outside.rs",
+      "outcome": "later",
+      "why": "They need an unusually saved model file, and the window shows the whole text.",
+      "issue": 111
+    }
+  ],
+  "files_reviewed": [
+    "Cargo.lock",
+    "changelog.d/89.md",
+    "crates/app/Cargo.toml",
+    "crates/app/src/agent.rs",
+    "crates/app/src/before.rs",
+    "crates/app/src/copy.rs",
+    "crates/app/src/legend.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/app/src/snapshot_picture.rs",
+    "crates/app/src/snapshot_tests.rs",
+    "crates/app/src/snapshot_worker_tests.rs",
+    "crates/app/src/snapshots.rs",
+    "crates/core/examples/fake_engine.rs",
+    "crates/core/src/commands.rs",
+    "crates/core/src/copy.rs",
+    "crates/core/src/engine.rs",
+    "crates/core/src/engine/recovery.rs",
+    "crates/core/src/layers.rs",
+    "crates/core/src/lib.rs",
+    "crates/core/src/mcp.rs",
+    "crates/core/src/native.rs",
+    "crates/core/src/native/copy_tests.rs",
+    "crates/core/src/native/extras.rs",
+    "crates/core/src/native/outside.rs",
+    "crates/core/src/native/runs.rs",
+    "crates/core/src/snapshots.rs",
+    "crates/core/src/snapshots/files.rs",
+    "crates/core/src/snapshots/map.rs",
+    "crates/core/src/snapshots/tests.rs",
+    "crates/core/src/solvers.rs",
+    "crates/core/tests/data/metric-grid.csv",
+    "crates/core/tests/data/metric-grid.hdf",
+    "crates/core/tests/data/missing.hdf",
+    "crates/core/tests/data/narrow.hdf",
+    "crates/core/tests/data/repeated.hdf",
+    "crates/core/tests/data/sections.hdf",
+    "crates/core/tests/data/shifted.csv",
+    "crates/core/tests/data/shifted.hdf",
+    "crates/core/tests/data/snapshots.py",
+    "crates/core/tests/data/turned.csv",
+    "crates/core/tests/data/turned.hdf",
+    "crates/core/tests/data/two-areas.csv",
+    "crates/core/tests/data/two-areas.hdf",
+    "docs/rules.md",
+    "skills/ras-commander-desktop/SKILL.md"
+  ],
+  "not_checked": "A locked screen or a closed remote session, a real run of HEC-RAS, a full disk, macOS, and the memory a very large model needs."
+}
