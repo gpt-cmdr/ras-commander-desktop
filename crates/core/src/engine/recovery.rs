@@ -107,6 +107,24 @@ fn restore_log(folder: &Path) -> (String, Option<String>) {
     (end, error)
 }
 
+// Only local recovery notes identify a solver left running when its window closed.
+#[cfg(windows)]
+pub(crate) fn other_solver(notes: &Path) -> bool {
+    let Some(host) = attempt::host() else {
+        return false;
+    };
+    let read = |entry: fs::DirEntry| {
+        let place = attempt::note_path(entry.file_name().to_str()?, notes)?;
+        serde_json::from_slice::<Note>(&fs::read(place).ok()?).ok()
+    };
+    let notes = fs::read_dir(notes).into_iter().flatten().flatten();
+    notes
+        .filter_map(read)
+        .filter(|note| note.computer == host)
+        .filter_map(|note| note.identity)
+        .any(|id| attempt::identify(id.pid).as_ref() == Some(&id))
+}
+
 pub(super) fn note_path(r: &Record, notes: &Path) -> Option<PathBuf> {
     attempt::note_path(r.extra.get("attempt")?.as_str()?, notes)
 }

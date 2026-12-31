@@ -4,7 +4,8 @@ use ras_gui_core::engine::{
     Assessment, Choice, Description, Early, Engine, Event, LOG_LINES, OptIn, Record, Request,
     Running, Solver, Status, Version, history, run,
 };
-use ras_gui_core::native::{HecRas, NativeRun, Order, Release, Said, Task, Work, made};
+use ras_gui_core::native::made;
+use ras_gui_core::native::{CHANGED, HecRas, NativeRun, Order, Release, Said, Task, Texts, Work};
 use ras_gui_core::project::{Companions, Project};
 use ras_gui_core::refusals;
 use ras_gui_core::stage::contents;
@@ -522,6 +523,8 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
             // HEC-RAS is not tried after a stop. That would be another error.
             hec_ras: Err("not here".into()),
             precompute: Some(fake()),
+            named: None,
+            texts: Texts::default(),
         },
         || (),
     );
@@ -544,6 +547,133 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(work.finished().is_none(), "a second end");
+}
+
+/// A project with plan 04 for an order, and the order to prepare it.
+fn to_prepare(test: &str, more: &str) -> Order {
+    let req = request(test, "ok");
+    let folder = req.input.with_file_name("model");
+    std::fs::create_dir(&folder).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+    write("M.prj", "Proj Title=M\nPlan File=p04\n");
+    let plan = "Plan Title=P\nGeom File=g02\nFlow File=u01\n";
+    write("M.p04", &format!("{plan}{more}"));
+    write("M.g02", "Geom Title=G\n");
+    write("M.u01", "Flow Title=F\n");
+    let (project, plan) = (folder.join("M.prj"), folder.join("M.p04"));
+    Order {
+        texts: Texts::of(&project, &plan),
+        project,
+        runs_dir: folder.join("fast-unsteady-runs"),
+        notes: folder.with_file_name("notes"),
+        plans: vec![plan],
+        task: Task::Prepare,
+        hec_ras: Err("not here".into()),
+        precompute: Some(fake()),
+        named: None,
+    }
+}
+
+/// How an order ends, and why plan 04 has no files, if so.
+fn worked(order: Order, wake: impl Fn() + Clone + Send + 'static) -> (Result<(), String>, String) {
+    let mut work = Work::start(order, wake);
+    let start = Instant::now();
+    let end = loop {
+        if let Some(end) = work.finished() {
+            break end;
+        }
+        assert!(start.elapsed() < Duration::from_secs(40), "it did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // It clears up in the folder that the next one needs.
+    while !work.is_done() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut whys = work.news().into_iter().filter_map(|n| match n {
+        Said::Ended(_, why) => why,
+        _ => None,
+    });
+    (end, whys.next().unwrap_or_default())
+}
+
+fn hec_ras(name: &str) -> HecRas {
+    HecRas {
+        release: Release {
+            name: name.into(),
+            exe: name.into(),
+        },
+        python: fake(),
+    }
+}
+
+/// Before the order begins, while the pre-compute program works, and while the project is copied.
+#[test]
+fn nothing_is_made_of_a_model_that_changed_since_a_person_was_asked() {
+    let changed = Err(CHANGED.to_owned());
+    let nothing = |order: &Order| {
+        assert!(made(&order.runs_dir, &order.plans[0]).is_empty());
+        assert!(
+            Project::open(&order.project)
+                .unwrap()
+                .hec_ras_runs
+                .is_empty()
+        );
+    };
+    let geometry = |order: &Order| order.project.with_extension("g02");
+
+    // Nothing is tried then, not even what is missing here.
+    let mut order = to_prepare("changed-before", "");
+    order.precompute = None;
+    std::fs::write(geometry(&order), "Geom Title=H\n").unwrap();
+    assert_eq!(worked(order.clone(), || ()).0, changed);
+    nothing(&order);
+
+    let order = to_prepare("changed-in-rust", "Fake=edited meanwhile\n");
+    assert_eq!(worked(order.clone(), || ()).0, changed);
+    nothing(&order);
+
+    for task in [Task::Prepare, Task::Compute] {
+        let mut order = to_prepare("changed-in-copy", "");
+        (order.task, order.hec_ras, order.precompute) = (task, Ok(hec_ras("6.6")), None);
+        // It says that it copies when it has the first of the files.
+        let file = geometry(&order);
+        let save = move || std::fs::write(&file, "Geom Title=H\n").unwrap();
+        assert_eq!(worked(order.clone(), save).0, changed);
+        nothing(&order);
+        order.texts = Texts::of(&order.project, &order.plans[0]);
+        assert_eq!(worked(order.clone(), || ()).0, Ok(()));
+        assert!(!made(&order.runs_dir, &order.plans[0]).is_empty());
+    }
+}
+
+/// The program says in the files whose they are. The stand-in makes those of 6.6.
+#[test]
+fn the_pre_compute_program_does_the_work_only_for_the_release_it_names() {
+    let by = |order: &Order| {
+        Project::open(&order.project).unwrap().plans[0]
+            .written_by
+            .clone()
+    };
+    for named in [None, Some("6.6")] {
+        let mut order = to_prepare("rust-names", "");
+        order.named = named.map(Into::into);
+        assert_eq!(worked(order.clone(), || ()), (Ok(()), String::new()));
+        assert_eq!(by(&order), "6.6");
+    }
+    let mut order = to_prepare("rust-names", "");
+    order.named = Some("7.0.2".into());
+    order.hec_ras = Err("HEC-RAS 7.0.2 is not installed".into());
+    let (end, why) = worked(order.clone(), || ());
+    assert_eq!(end, Ok(()));
+    assert!(why.contains("HEC-RAS 7.0.2 is not installed.\n"), "{why}");
+    assert!(
+        why.ends_with("it makes the files of 6.6, not of 7.0.2"),
+        "{why}"
+    );
+    assert!(made(&order.runs_dir, &order.plans[0]).is_empty());
+    order.hec_ras = Ok(hec_ras("7.0.2"));
+    assert_eq!(worked(order.clone(), || ()), (Ok(()), String::new()));
+    assert_eq!(by(&order), "7.0.2");
 }
 
 /// The stand-in engine under a name that makes it behave badly.
@@ -678,6 +808,8 @@ fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
                 python: fake(),
             }),
             precompute: None,
+            named: None,
+            texts: Texts::default(),
         },
         || (),
     );
@@ -801,6 +933,8 @@ fn computed(name: &str, plans: &[&str], stop: bool) -> Computed {
             python: fake(),
         }),
         precompute: None,
+        named: None,
+        texts: Texts::default(),
     };
     let mut work = Work::start(order, || ());
     let start = Instant::now();

@@ -99,6 +99,8 @@ impl Model {
                 python: stand_in(),
             }),
             precompute: (task == "rust").then(stand_in),
+            named: None,
+            texts: Texts::default(),
         }
     }
 
@@ -722,6 +724,27 @@ fn preparing_that_did_not_come_to_hec_ras() {
             .any(|r| r.why().unwrap().contains("did not begin"))
     );
     model.assert_clean("rust gone");
+}
+
+/// The program made the files of 6.6, but the person had named another version.
+#[test]
+fn files_of_another_version_than_the_named_one() {
+    let model = Model::new("rust named");
+    model.ended_at("rust 07", "identified");
+    change(&model.note(), |v| v["named"] = json!("7.0.2"));
+    model.go();
+    let (job, _) = model.open();
+    if let Some(job) = job {
+        assert_eq!(model.finish(job).0, Ok(()));
+    }
+    let (_, runs) = model.open();
+    let [run] = &runs[..] else { panic!("{runs:?}") };
+    let why = run.why().unwrap();
+    assert!(why.contains("the files of 6.6, not of 7.0.2"), "{why}");
+    assert_eq!(run.status(), Status::Failed);
+    let order = model.order("rust 07");
+    assert!(made(&order.runs_dir, &order.plans[0]).is_empty());
+    model.assert_clean("rust named");
 }
 
 /// Closing the window ends HEC-RAS with it, as before.

@@ -7,7 +7,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::layers::Layers;
 use ras_gui_core::mapper::Mapper;
-use ras_gui_core::native::Tools;
+use ras_gui_core::native::{Texts, Tools};
 use ras_gui_core::turns;
 use rustgis_engine::geom::Extent;
 use serde_json::json;
@@ -1260,7 +1260,7 @@ fn closing_lets_go_of_agents_and_maps() {
         (native::Task::Compute, "HEC-RAS"),
     ] {
         let app = h.state_mut();
-        app.order(&[&plan], task, None, &ctx);
+        app.order(&[&plan], task, None, &Texts::default(), &ctx);
         let work = Stopping::Work(app.make.work.take().unwrap());
         let copy = ", and clearing away the copy of the project";
         assert_eq!(work.what(), format!("{what}{copy}"));

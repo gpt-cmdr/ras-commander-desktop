@@ -39,9 +39,15 @@ HEC-RAS and Python. See [Solvers](#solvers) and [HEC-RAS](#hec-ras) for when you
   solvers, **Pure Rust** first, and HEC-RAS last. For a feature that is not shown to match HEC-RAS, a line beside
   the button says how far results were off in tests on other models. Pressing the button is the
   permission, for that run only, and the run is marked for testing only. Choosing **Full GPU** is the
-  permission that solver itself needs. A run does not start when the plan's files have changed since.
+  permission that solver itself needs. A chosen solver that can run the plan and only needs a permission
+  stays chosen, unless another needs none or was found closer to HEC-RAS. A run does not start when the
+  plan's files have changed since. When the project, plan, geometry or flow file was saved while the
+  question was open, or before HEC-RAS began with a plan that had to wait, the question comes again and
+  says so.
 - **Preprocessed with 6.4.1**: the engine does not take the files that this HEC-RAS version made for the
-  plan. The question then offers to preprocess the plan as 7.0.2 or 6.6, and goes on to run it.
+  plan. The question then offers to preprocess the plan as 7.0.2 or 6.6, and goes on to run it. The
+  release that is named does the work, and no other: `fast-precompute` only when its files are of that
+  release. If it is not installed, the question says so and offers those that are.
 - **HEC-RAS version**: the list beside the solver picks the version to solve as, 6.6 or 7.0.2, whatever
   version wrote the plan. Until one is picked, each plan is solved as its own version or the nearest to
   it. Plans with cross sections and 2D areas, and finite-volume 1D plans, are solved as 7.0.2 only.

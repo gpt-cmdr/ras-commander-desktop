@@ -28,11 +28,19 @@ const NO_RESTART: &str = r#""omitted_outputs":{"entries":[{"output":"dss_file","
 {"output":"restart_file_at_sim_end","reason":"no restart file"}]}"#;
 
 /// Writes what HEC-RAS leaves for a plan, prepared or computed. `Then=breach` in the plan's text says
-/// what the engine does with that.
-fn made(folder: &std::path::Path, n: &str, prepared: bool) {
+/// what the engine does with that. A `release` such as `7.0.2` stands in the files, and otherwise 6.6.
+fn made(folder: &std::path::Path, n: &str, prepared: bool, release: &str) {
     let text = std::fs::read_to_string(folder.join(format!("M.p{n}"))).unwrap_or_default();
     let then = text.lines().find_map(|l| l.strip_prefix("Then="));
-    let write = |name: String, bytes: &[u8]| std::fs::write(folder.join(name), bytes).unwrap();
+    let write = |name: String, bytes: &[u8]| {
+        let mut bytes = bytes.to_vec();
+        if release.starts_with(|c: char| c.is_ascii_digit())
+            && let Some(at) = bytes.windows(10).position(|w| w == b"RAS 6.6 Se")
+        {
+            bytes[at..at + 10].copy_from_slice(format!("RAS {release:<6}").as_bytes());
+        }
+        std::fs::write(folder.join(name), bytes).unwrap();
+    };
     let pre_solve = if prepared { ".tmp" } else { "" };
     write(
         format!("M.p{n}{pre_solve}.hdf"),
@@ -71,7 +79,7 @@ fn wait_for_go(folder: &std::path::Path) {
 /// Goes on with the next plan when the caller has taken away what this one wrote, and ends when a file
 /// `nobody` beside the project says that nobody does.
 fn script(args: &[String]) {
-    let [run_py, _model, project, _exe, task, plans @ ..] = args else {
+    let [run_py, _model, project, exe, task, plans @ ..] = args else {
         panic!("{args:?}")
     };
     let folder = std::path::Path::new(project).parent().unwrap();
@@ -119,7 +127,7 @@ fn script(args: &[String]) {
             _ => {}
         }
         let mut hec_ras = std::process::Command::new(std::env::current_exe().unwrap());
-        hec_ras.args(["hec-ras", project, task, n]);
+        hec_ras.args(["hec-ras", project, exe, task, n]);
         let hec_ras = hec_ras.stdin(std::process::Stdio::piped()).spawn();
         let mut hec_ras = hec_ras.unwrap();
         // Waiting would close it, and that is how it learns that this program has ended.
@@ -131,7 +139,7 @@ fn script(args: &[String]) {
 
 /// Stands in for HEC-RAS. With plan 07 it goes on until a test says so with a file `go` beside the
 /// project. Windows ends the real one with the script. This one watches its input for that.
-fn hec_ras(project: &str, task: &str, n: &str) {
+fn hec_ras(project: &str, exe: &str, task: &str, n: &str) {
     let folder = std::path::Path::new(project).parent().unwrap();
     if n == "07" {
         std::thread::spawn(|| {
@@ -144,7 +152,7 @@ fn hec_ras(project: &str, task: &str, n: &str) {
         std::fs::write(beside.join("hec-ras.pid"), std::process::id().to_string()).unwrap();
         wait_for_go(beside);
     }
-    made(folder, n, task == "prepare");
+    made(folder, n, task == "prepare", exe);
     if task == "compute" {
         write_more(folder, n);
     }
@@ -152,6 +160,7 @@ fn hec_ras(project: &str, task: &str, n: &str) {
 
 /// Stands in for the Rust pre-compute program: makes a plan's files, except for plan 05, which it does
 /// not take, plan 06, with which it never ends, and plan 07, with which it goes on until a test says so.
+/// While it works on a plan with `Fake=edited meanwhile`, somebody saves the geometry.
 fn pre_compute(plan: &str, out: &str) {
     let (_, n) = plan.rsplit_once(".p").unwrap();
     if n == "05" {
@@ -167,7 +176,11 @@ fn pre_compute(plan: &str, out: &str) {
     if n == "07" {
         wait_for_go(out.parent().unwrap().parent().unwrap());
     }
-    made(out, n, true);
+    made(out, n, true, "");
+    let text = std::fs::read_to_string(plan).unwrap_or_default();
+    if text.contains("Fake=edited meanwhile") {
+        std::fs::write(plan.with_extension("g02"), "Geom Title=Other\n").unwrap();
+    }
     if n == "06" {
         std::thread::sleep(std::time::Duration::from_secs(60));
     }
@@ -197,7 +210,7 @@ fn main() {
         return script(&args);
     }
     if args[0] == "hec-ras" {
-        return hec_ras(&args[1], &args[2], &args[3]);
+        return hec_ras(&args[1], &args[2], &args[3], &args[4]);
     }
     if args[0] == "build" {
         return pre_compute(&args[1], &args[3]);
@@ -228,14 +241,15 @@ fn main() {
     let solver = args.iter().position(|a| a == "--solver");
     let solver = solver.map_or("", |i| args[i + 1].as_str());
     let on_gpu = solver.starts_with("gpu");
-    let off = if on_gpu { "0.89" } else { "0.10" };
+    let equal = mode == "breach, equal everywhere";
+    let off = if on_gpu && !equal { "0.89" } else { "0.10" };
     let and_more = ", and so on".repeat(if mode == "breach at length" { 80 } else { 0 });
     // What only some of the solvers run.
     let mode = match (mode, on_gpu) {
         ("not on the gpu" | "not on the gpu, breach", true) => "refuse",
         ("breach on the gpu", true) | ("not on the gpu, breach", false) => "breach",
         ("not on the gpu" | "breach on the gpu", false) => "ok",
-        ("breach at length", _) => "breach",
+        ("breach at length" | "breach, equal everywhere", _) => "breach",
         ("only amg", _) if solver == "amg" => "ok",
         ("only amg", _) => "refuse",
         ("error on the gpu", true) => "error",
@@ -270,7 +284,17 @@ fn main() {
     } else {
         OMITTED
     };
-    let refused = mode == "refuse" || (mode == "breach" && !has("plan.breach"));
+    // Two features that each need a permission of their own.
+    let exception = match mode {
+        "breach" => Some((
+            "plan.breach",
+            format!("a breach is up to {off} ft off{and_more}"),
+        )),
+        "wind" => Some(("plan.wind", "wind is up to 0.30 ft off".to_owned())),
+        _ => None,
+    };
+    let exception = exception.filter(|(key, _)| !has(key));
+    let refused = mode == "refuse" || exception.is_some();
     let failed = match mode {
         "no rules" => Some((
             "root: File Version has a rule set (HEC-RAS 7.0.x or 6.6)",
@@ -319,14 +343,12 @@ fn main() {
             std::process::exit(3);
         }
         let support = if refused { "refused" } else { "supported" };
-        let hint = if mode == "breach" && refused {
+        let hint = exception.map_or_else(String::new, |(key, off)| {
             format!(
-                r#""opt_in":{{"keys":["plan.breach"],"verdict_with_keys":"supported",
-"known_differences":{{"plan.breach":"a breach is up to {off} ft off{and_more}"}}}},"#
+                r#""opt_in":{{"keys":["{key}"],"verdict_with_keys":"supported",
+"known_differences":{{"{key}":"{off}"}}}},"#
             )
-        } else {
-            String::new()
-        };
+        });
         println!(
             r#"{{{hint}{omitted},"features":[{{"key":"plan.breach","detail":"breach","support":"{support}"}}]}}"#
         );
@@ -391,7 +413,7 @@ fn main() {
                 3 - redone
             );
         }
-        "omit" | "breach" | "restart" => {
+        "omit" | "breach" | "wind" | "restart" => {
             std::fs::write(out, "results").unwrap();
             std::fs::write(format!("{out}.omitted_outputs.json"), "{}").unwrap();
             println!(

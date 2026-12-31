@@ -13,6 +13,8 @@ fn copy(from: &Path, to: &Path, plans: &[&str]) -> Result<(), String> {
         hec_ras: Err(String::new()),
         precompute: None,
         notes: PathBuf::new(),
+        named: None,
+        texts: Texts::default(),
     };
     copy_project(&order, from, to, &|| false, &|_| {}).map(drop)
 }
@@ -204,6 +206,8 @@ fn a_copy_can_be_stopped_before_each_file() {
             hec_ras: Err(String::new()),
             precompute: None,
             notes: PathBuf::new(),
+            named: None,
+            texts: Texts::default(),
         };
         let try_it = |stop_at: usize| {
             let to = of(&format!("copy-{stop_at}"));
@@ -631,6 +635,8 @@ fn the_copy_can_be_stopped_and_is_never_half_of_a_changed_file() {
             hec_ras: Err(String::new()),
             precompute: None,
             notes: PathBuf::new(),
+            named: None,
+            texts: Texts::default(),
         };
         copy_project(&order, &from, &to, &stop, &|_| meanwhile()).map(drop)
     };
@@ -751,6 +757,8 @@ fn started(name: &str, dss: &str) -> (Model, Order, Extras) {
         hec_ras: Err(String::new()),
         precompute: None,
         notes: PathBuf::new(),
+        named: None,
+        texts: Texts::default(),
     };
     fs::create_dir_all(made_dir(&order.runs_dir)).unwrap();
     let written = copy_project(&order, &from, &to, &|| false, &|_| {}).unwrap();

@@ -1,7 +1,7 @@
 //! Prepares or computes plans as the window does: `native <project.prj> prepare|compute <release> <p01>...`.
 //! First it looks after a job that was left behind, and without plans it does only that.
 
-use ras_gui_core::native::{Order, Said, Task, Tools, Work, look, recover};
+use ras_gui_core::native::{Order, Said, Task, Texts, Tools, Work, look, recover};
 use ras_gui_core::project::Project;
 use std::path::Path;
 
@@ -33,6 +33,8 @@ fn main() -> Result<(), String> {
                 },
                 hec_ras: tools.hec_ras(release),
                 precompute: tools.precompute,
+                named: None,
+                texts: Texts::default(),
             };
             follow(Work::start(order, || ()))
         }

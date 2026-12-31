@@ -10,7 +10,7 @@ use super::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
 use ras_gui_core::commands::{Command, StartRun};
-use ras_gui_core::native::Tools;
+use ras_gui_core::native::{Release, Tools};
 use ras_gui_core::turns;
 
 /// The folder of a project whose plans are all 2D and do as told. Of one that HEC-RAS 6.4.1
@@ -822,6 +822,7 @@ fn plans_of_another_version_are_preprocessed_and_go_on_to_run() {
     picture(&mut h, "question 5 preprocess");
     press(&mut h, "Run 2 plans");
     // The one that is ready does not wait for the other.
+    wait(&mut h, "the start", |a| a.before.is_none());
     assert!(h.state().busy() && h.state().make.working());
     let p03 = h.state().project.as_ref().unwrap().plans[2].clone();
     let not_now = h.state().not_now(&[&p03]);
@@ -1016,5 +1017,326 @@ fn an_agent_hears_of_other_solvers_and_of_a_failed_check() {
         why.contains("could not check") && !why.contains("refuses"),
         "{why}"
     );
+    end(h, &dir);
+}
+
+const CHANGED: &str = "The model was changed meanwhile.";
+
+/// Gives each installed release a program of its name, which the stand-in writes into what it prepares.
+fn installed(app: &mut App, releases: &[&str], rust: bool) {
+    let mut tools = app.make.tools.as_ref().unwrap().ready().unwrap().clone();
+    let releases = releases.iter().map(|name| Release {
+        name: (*name).into(),
+        exe: PathBuf::from(name),
+    });
+    tools.releases = releases.collect();
+    tools.precompute = rust.then(|| app.engine.as_ref().unwrap().exe.clone());
+    app.make.tools = Some(Job::Ready(tools));
+}
+
+/// The version in a plan's files, and the one that its only run was solved as.
+fn versions(h: &Harness<'static, App>, plan: usize) -> (String, Option<Version>) {
+    let app = h.state();
+    let [run] = &app.runs[..] else {
+        panic!("{:?}", app.runs)
+    };
+    let plans = &app.project.as_ref().unwrap().plans;
+    (plans[plan].written_by.clone(), run.solved_as())
+}
+
+/// Somebody saves the model in another program. Neither HEC-RAS nor the engine gets what nobody was
+/// asked about.
+#[test]
+fn a_model_that_changes_while_the_question_is_open_is_asked_about_again() {
+    let _window = one_window();
+    for (name, what) in [("changed", "6.4.1 lacks a table"), ("changed-2", "refuse")] {
+        let (mut app, dir) = project(name, &[("03", what)]);
+        installed(&mut app, &["6.4.1", "6.6", "7.0.2"], false);
+        let mut h = harness(app);
+        on_the_card(&mut h);
+        ask(&mut h, &["p03"]);
+        for file in ["M.prj", "M.p03", "M.g02", "M.u01"] {
+            none(&h, CHANGED);
+            let text = std::fs::read_to_string(dir.join(file)).unwrap();
+            let text = text.replace("Large storm after", "Revised storm");
+            std::fs::write(dir.join(file), text + "Changed=1\n").unwrap();
+            press(&mut h, "Run 1 plan");
+            question(&mut h);
+            h.get_by_label(CHANGED);
+            let app = h.state();
+            let made = app.project.as_ref().unwrap().runs_dir().join("hec-ras");
+            assert!(!made.exists() && !app.make.working(), "{file}: it began");
+            if file == "M.p03" {
+                picture(&mut h, &format!("question 7 {name}"));
+                press(&mut h, "Why?");
+                h.run_steps(20);
+                h.get_by_label("p03  Revised storm");
+            }
+            press(&mut h, "Cancel");
+            ask(&mut h, &["p03"]);
+        }
+        // Nothing has changed since, so one press is enough.
+        press(&mut h, "Run 1 plan");
+        wait(&mut h, "the end", |a| {
+            assert!(a.question().is_none(), "it asked again");
+            a.before.is_none() && a.later.is_empty() && !a.make.working() && !a.busy()
+        });
+        match what {
+            "refuse" => assert_eq!(computed(&dir), [pair("p03", "6.4.1")]),
+            _ => assert_eq!(versions(&h, 2), ("7.0.2".into(), Some(Version::V70))),
+        }
+        end(h, &dir);
+    }
+}
+
+/// Nothing starts by itself either when every plan is ready by then, has no files any more, or can't be
+/// read.
+#[test]
+fn a_changed_model_starts_nothing_whatever_became_of_it() {
+    let _window = one_window();
+    let (mut h, dir) = window("changed-ready", &[("01", "not on the gpu")]);
+    let change = |file: &str| {
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        std::fs::write(dir.join(file), text + "Changed=1\n").unwrap();
+    };
+    ask(&mut h, &["p01"]);
+    does(&dir, "01", "ok");
+    change("M.p01");
+    press(&mut h, "Run 1 plan");
+    question(&mut h);
+    h.get_by_label(CHANGED);
+    h.get_by_label("p01: ready with the GPU-assisted solver as 6.6");
+    press(&mut h, "Cancel");
+
+    let nothing = |h: &mut Harness<'static, App>, says: &str| {
+        press(h, "Run 1 plan");
+        wait(h, "the project", |a| {
+            a.before.is_none() && !a.make.working()
+        });
+        h.run_steps(3);
+        h.get_by_label_contains(says);
+        assert!(h.state().question().is_none() && h.state().runs.is_empty());
+    };
+    does(&dir, "01", "not on the gpu");
+    read_again(&mut h);
+    ask(&mut h, &["p01"]);
+    std::fs::remove_file(dir.join("M.b01")).unwrap();
+    change("M.g01");
+    nothing(&mut h, "Not run: p01.");
+    std::fs::write(dir.join("M.b01"), prepared::boundary("01")).unwrap();
+    read_again(&mut h);
+    ask(&mut h, &["p01"]);
+    std::fs::remove_file(dir.join("M.prj")).unwrap();
+    nothing(&mut h, "The project could not be read again");
+    end(h, &dir);
+}
+
+/// The same for what still waits for another plan when the model changes.
+#[test]
+fn what_waits_for_hec_ras_is_asked_about_again_when_the_model_changes() {
+    let _window = one_window();
+    for (name, what) in [("queued", "6.4.1 lacks a table"), ("queued-2", "refuse")] {
+        let (mut app, dir) = project(name, &[("03", what)]);
+        installed(&mut app, &["6.4.1", "6.6", "7.0.2"], false);
+        let mut h = harness(app);
+        on_the_card(&mut h);
+        // The one that never ends.
+        let ctx = h.ctx.clone();
+        h.state_mut().run_in_hec_ras(&[5], &ctx);
+        ask(&mut h, &["p03"]);
+        press(&mut h, "Run 1 plan");
+        wait(&mut h, "p03 to wait", |a| {
+            a.make.stage("p03") == Some(false)
+        });
+        std::fs::write(
+            dir.join("M.g02"),
+            "Geom Title=Other\nStorage Area Is2D=-1\n",
+        )
+        .unwrap();
+        h.state().make.work.as_ref().unwrap().cancel();
+        question(&mut h);
+        h.get_by_label(CHANGED);
+        assert!(h.state().runs.is_empty() && computed(&dir).is_empty());
+        let plan = dir.join("M.p03");
+        let runs_dir = h.state().project.as_ref().unwrap().runs_dir();
+        assert!(ras_gui_core::native::made(&runs_dir, &plan).is_empty());
+        press(&mut h, "Run 1 plan");
+        wait(&mut h, "the end", |a| {
+            a.before.is_none() && a.later.is_empty() && !a.make.working() && !a.busy()
+        });
+        assert!(!ras_gui_core::native::made(&runs_dir, &plan).is_empty());
+        end(h, &dir);
+    }
+}
+
+/// Where a release is named, no other does the work, and one that is not there is said to be missing.
+#[test]
+fn a_release_that_is_named_is_used_exactly_or_not_at_all() {
+    let _window = one_window();
+    // The Rust program makes only files of 6.6, and 7.0 is not 7.0.2.
+    for (name, releases, rust, first, then) in [
+        (
+            "not-7.0.2",
+            &["6.4.1", "6.6", "7.0"][..],
+            false,
+            "6.6",
+            None,
+        ),
+        ("rust-6.6", &["6.4.1", "7.0.2"], true, "7.0.2", None),
+        ("no-7.0.2", &["6.4.1", "6.6"], true, "7.0.2", Some("6.6")),
+        ("only-6.4.1", &["6.4.1"], true, "7.0.2", Some("")),
+    ] {
+        let (mut app, dir) = project(name, &[("03", "6.4.1 lacks a table")]);
+        installed(&mut app, releases, rust);
+        let mut h = harness(app);
+        on_the_card(&mut h);
+        ask(&mut h, &["p03"]);
+        h.get(list_that_shows(first));
+        if name == "not-7.0.2" {
+            h.get(list_that_shows(first)).click();
+            h.run_steps(5);
+            for other in ["7.0", "7.0.2"] {
+                assert_eq!(h.query_all_by_label(other).count(), 0, "{other}");
+            }
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+        }
+        if let Some(then) = then {
+            press(&mut h, "Run 1 plan");
+            question(&mut h);
+            h.get_by_label("p03: HEC-RAS 7.0.2 is not installed");
+            assert!(h.state().runs.is_empty(), "another one did it");
+            if then.is_empty() {
+                none(&h, "Preprocess and run as");
+                h.get(list_that_shows("HEC-RAS 6.4.1"));
+                press(&mut h, "Cancel");
+                end(h, &dir);
+                continue;
+            }
+            h.get(list_that_shows(then));
+            picture(&mut h, "question 8 a release that is not there");
+        }
+        run(&mut h, "Run 1 plan");
+        let release = then.unwrap_or(first);
+        let version = Version::ALL.into_iter().find(|v| v.release() == release);
+        assert_eq!(versions(&h, 2), (release.into(), version));
+        end(h, &dir);
+    }
+}
+
+#[test]
+fn only_versions_that_the_engine_names_are_offered() {
+    let _window = one_window();
+    let (mut app, dir) = project("rules", &[("03", "6.4.1 lacks a table")]);
+    installed(&mut app, &["6.4.1", "6.6", "7.0.2"], false);
+    let mut h = harness(app);
+    on_the_card(&mut h);
+    let names = |h: &mut Harness<'static, App>, versions: &[Version]| {
+        let mut engine = h.state().description().unwrap().clone();
+        engine.versions = versions.to_vec();
+        h.state_mut().about = Some(Job::Ready(Ok(engine)));
+        h.run_steps(4);
+    };
+    // One that names none is promised none.
+    names(&mut h, &[]);
+    ask(&mut h, &["p03"]);
+    none(&h, "Preprocess and run as");
+    h.get(list_that_shows("HEC-RAS 6.4.1"));
+    press(&mut h, "Cancel");
+    names(&mut h, &[Version::V66]);
+    ask(&mut h, &["p03"]);
+    h.get(list_that_shows("6.6"));
+    run(&mut h, "Run 1 plan");
+    assert_eq!(versions(&h, 2), ("6.6".into(), Some(Version::V66)));
+    end(h, &dir);
+}
+
+/// The owner's rule: another solver stands in only where the chosen one can't run a plan or does worse.
+#[test]
+fn a_chosen_solver_that_needs_the_same_permission_as_pure_rust_stays_chosen() {
+    let _window = one_window();
+    for (name, what, solver) in [
+        ("tie-mkl", "breach", Solver::Mkl),
+        ("tie-card", "breach, equal everywhere", Solver::GpuAmg),
+    ] {
+        let (mut h, dir) = window(name, &[("01", what)]);
+        h.state_mut().solver = solver;
+        h.run_steps(3);
+        ask(&mut h, &["p01"]);
+        assert!(h.state().question() == Some(With::Solver(solver)));
+        h.get_by_label_contains("up to 0.10 ft off");
+        let one = [ran("p01", solver.flag(), true)];
+        assert_eq!(run(&mut h, "Run 1 plan"), one);
+        end(h, &dir);
+    }
+}
+
+#[test]
+fn each_plan_has_the_line_of_its_own_exception() {
+    let _window = one_window();
+    let plans = [("01", "breach"), ("02", "breach"), ("03", "wind")];
+    let (mut h, dir) = window("two-exceptions", &plans);
+    ask(&mut h, &["p01", "p02", "p03"]);
+    let line = |plans: &str, off: &str| {
+        format!("{plans}: results may differ from HEC-RAS. In tests on other models: {off} ft off.")
+    };
+    h.get_by_label(&line("p01, p02", "a breach is up to 0.10"));
+    h.get_by_label(&line("p03", "wind is up to 0.30"));
+    picture(&mut h, "question 9 two exceptions");
+    run(&mut h, "Run 3 plans");
+    for r in &h.state().runs {
+        let has = |key: &str| r.arguments.iter().any(|a| a == key);
+        let wind = r.plan == "p03";
+        assert_eq!((has("plan.wind"), has("plan.breach")), (wind, !wind));
+    }
+    end(h, &dir);
+}
+
+/// With the keyboard, and with what a screen reader or an agent does.
+#[test]
+fn a_list_closes_after_a_choice_however_it_was_made() {
+    let _window = one_window();
+    let plans = [("01", "not on the gpu"), ("03", "6.4.1 lacks a table")];
+    let (mut h, dir) = window("lists", &plans);
+    let choose = |h: &mut Harness<'static, App>, shows: &str, item: &str, then: &str| {
+        h.get(list_that_shows(shows)).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert!(egui::Popup::is_any_open(&h.ctx), "{shows} does not open");
+        for _ in 0..8 {
+            if h.get_all_by_label(item).any(|n| n.is_focused()) {
+                break;
+            }
+            h.key_press(egui::Key::ArrowDown);
+            h.run_steps(2);
+        }
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        h.get(list_that_shows(then));
+        assert!(!egui::Popup::is_any_open(&h.ctx), "{shows} stays open");
+        // And back again, without the keyboard.
+        h.get(list_that_shows(then)).click_accesskit();
+        h.run_steps(3);
+        let first = match shows {
+            "as 6.6" => "HEC-RAS 6.6".into(),
+            "GPU-assisted" => hinted(Solver::GpuAmg),
+            "Pure Rust" => hinted(Solver::Faer),
+            _ => shows.to_owned(),
+        };
+        h.get_all_by_label(&first).last().unwrap().click_accesskit();
+        h.run_steps(3);
+        h.get(list_that_shows(shows));
+        assert!(!egui::Popup::is_any_open(&h.ctx), "{then} stays open");
+    };
+    let (faer, amg) = (hinted(Solver::Faer), hinted(Solver::Amg));
+    choose(&mut h, "GPU-assisted", &faer, "Pure Rust");
+    choose(&mut h, "as 6.6", "HEC-RAS 7.0.2", "as 7.0.2");
+    ask(&mut h, &["p01", "p03"]);
+    choose(&mut h, "Pure Rust", &amg, "Multigrid");
+    choose(&mut h, "6.6", "7.0.2", "7.0.2");
+    press(&mut h, "Cancel");
+    pick(&mut h, "GPU-assisted", "HEC-RAS");
+    choose(&mut h, "6.4.1", "7.0.2", "7.0.2");
     end(h, &dir);
 }

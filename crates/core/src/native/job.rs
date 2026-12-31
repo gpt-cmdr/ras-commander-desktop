@@ -9,7 +9,7 @@ use super::extras::{Extras, patient};
 use super::runs::{NativeRun, now_ms, record};
 use super::{
     DEEP, HecRas, NotKept, Order, SCRIPT, STOPPED, Said, Task, copy_project, declined, keep,
-    made_dir, new_name, outside, plan_number, quiet, with_messages,
+    made_dir, new_name, of_another_release, outside, plan_number, quiet, with_messages,
 };
 use crate::attempt::{self, Control, EndState, Identity, inside, lock, way};
 use crate::engine::Status;
@@ -42,6 +42,8 @@ pub struct Job {
     pub(super) task: Task,
     /// The version.
     hec_ras: String,
+    /// [`Order::named`].
+    named: Option<String>,
     /// The plans that have not ended yet. HEC-RAS works on the first.
     left: Vec<Attempt>,
     /// Why what HEC-RAS made for the first can't be kept yet. It stays in the copy until it can.
@@ -111,6 +113,7 @@ impl Job {
                 Ok(h) => h.release.name.clone(),
                 Err(_) => String::new(),
             },
+            named: order.named.clone(),
             left: Vec::new(),
             waits: None,
             unsaved: Vec::new(),
@@ -272,6 +275,8 @@ impl Job {
                         if matches!(end, EndState::Exited(_, true)) {
                             return self.over(end, false, say);
                         }
+                        // The person is asked again before HEC-RAS is tried.
+                        order.unchanged()?;
                         self.precomputed(&n, &end)
                     }
                 };
@@ -298,6 +303,8 @@ impl Job {
         let copy = self.new_copy(beside, &format!(".hec-ras-copy-of-{stem}"), "")?;
         let stopped = || control.stop.load(Ordering::Relaxed);
         let written = copy_project(order, folder, &copy, &stopped, say)?;
+        // A large project takes a while. From here on HEC-RAS sees only the copy.
+        order.unchanged()?;
         self.extras = Extras::new(&copy, written);
         self.pause("copied");
 
@@ -555,6 +562,10 @@ impl Job {
         // The copy that `out` is in can have become a link as well.
         if let Err(e) = inside(out.parent()?) {
             return Some(e.to_string());
+        }
+        let wanted = self.named.as_ref();
+        if let Some(why) = wanted.and_then(|w| of_another_release(out, &a.plan, w)) {
+            return Some(why);
         }
         if let Err(NotKept::Useless(why) | NotKept::NotYet(why)) =
             keep(out, &a.plan, &a.folder, Task::Prepare, None)

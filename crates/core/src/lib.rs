@@ -27,6 +27,7 @@ pub mod prepared;
 pub mod project;
 pub mod refusals;
 pub mod results;
+pub mod solvers;
 pub mod sources;
 pub mod stage;
 pub mod tables;

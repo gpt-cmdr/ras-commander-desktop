@@ -5,7 +5,7 @@ use super::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use ras_gui_core::commands::{Command, StartRun};
-use ras_gui_core::native::{HecRas, Order, Release, Task, Work};
+use ras_gui_core::native::{HecRas, Order, Release, Task, Texts, Work};
 use serde_json::json;
 use std::process::Child;
 use std::time::{Duration, Instant};
@@ -41,6 +41,8 @@ fn start_in_another_process() {
             python: stand_in,
         }),
         precompute: None,
+        named: None,
+        texts: Texts::default(),
     };
     let mut work = Work::start(order, || ());
     let start = Instant::now();

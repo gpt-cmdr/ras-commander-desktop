@@ -6,9 +6,9 @@ use super::plans::{HEC_RAS, ITSELF, Lead};
 use super::{App, Input, Job};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::Version;
-use ras_gui_core::native::{self, NativeRun, Order, Said, Task, Tools, Work};
+use ras_gui_core::native::{self, CHANGED, NativeRun, Order, Said, Task, Texts, Tools, Work};
 use ras_gui_core::project::{PlanRow, Project};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,6 +26,8 @@ pub(super) struct Make {
     pub failed: HashMap<String, String>,
     /// The same for plans that have files, which another HEC-RAS version was to make again.
     pub stopped: HashMap<String, String>,
+    /// Plans with which nothing was begun, because the model had changed since the person was asked.
+    pub changed: HashSet<String>,
     /// The installed HEC-RAS chosen to run plans. `None` is the one each plan was authored in, or the
     /// nearest to it.
     pub release: Option<String>,
@@ -36,7 +38,7 @@ pub(super) struct Make {
     pub all_the_same: bool,
     /// When to look whether the window that has a run is still there.
     others: Option<Instant>,
-    /// A run of which a person says that it isn't running any more, or that its files stay where they are.
+    /// A run of which a person says that it isn't running any more.
     pub settling: Option<Job<NativeRun>>,
     /// The ones that could not be saved so.
     settled_here: Vec<NativeRun>,
@@ -193,7 +195,8 @@ impl App {
         let chosen = all.filter(|(i, p)| plans.contains(i) && self.make.stage(&p.number).is_none());
         let chosen: Vec<PlanRow> = chosen.map(|(_, p)| p.clone()).collect();
         if !chosen.is_empty() {
-            self.order(&chosen.iter().collect::<Vec<_>>(), Task::Compute, None, ctx);
+            let chosen: Vec<_> = chosen.iter().collect();
+            self.order(&chosen, Task::Compute, None, &Texts::default(), ctx);
         }
     }
 
@@ -219,20 +222,26 @@ impl App {
         (name.trim_end().into(), problem)
     }
 
-    /// The HEC-RAS versions here that can preprocess these plans for the engine, the one chosen to
-    /// solve as first.
-    pub(super) fn preprocesses(&mut self, plans: &[&PlanRow], ctx: &egui::Context) -> Vec<Version> {
+    /// The HEC-RAS versions that can preprocess these plans here and that the engine has rules for,
+    /// the one chosen to solve as first. `installed` leaves out those that only the pre-compute program
+    /// may do.
+    pub(super) fn preprocesses(
+        &mut self,
+        plans: &[&PlanRow],
+        installed: bool,
+        ctx: &egui::Context,
+    ) -> Vec<Version> {
         let tools = self.tools(ctx).cloned().unwrap_or_default();
         if plans.is_empty() || tools.problem(Task::Prepare).is_some() {
             return Vec::new();
         }
-        let here = |v: &Version| {
-            let mut releases = tools.releases.iter();
-            tools.precompute.is_some() || releases.any(|r| r.name.starts_with(v.flag()))
-        };
+        let rust = tools.precompute.is_some() && !installed;
+        let here = |v: &Version| rust || tools.has(v.release());
+        let known = self.description().map(|d| &d.versions);
+        let known = |v: &Version| known.is_some_and(|k| k.contains(v));
         let fits = |v: &Version| self.not_as(*v, plans.iter().copied()).is_none();
         let mut all = vec![Version::V70, Version::V66];
-        all.retain(|v| here(v) && fits(v));
+        all.retain(|v| here(v) && known(v) && fits(v));
         all.sort_by_key(|v| Some(*v) != self.version);
         all
     }
@@ -310,10 +319,10 @@ impl App {
             .selected_text(&shown)
             .show_ui(ui, |ui| {
                 if common.is_none() {
-                    ui.selectable_value(&mut self.make.release, None, EACH);
+                    look::choose(ui, &mut self.make.release, None, EACH);
                 }
                 for r in tools.releases.iter().rev() {
-                    if ui.selectable_label(r.name == shown, &r.name).clicked() {
+                    if look::choice(ui, r.name == shown, &r.name).clicked() {
                         self.make.release = Some(r.name.clone());
                     }
                 }
@@ -360,12 +369,14 @@ impl App {
         });
     }
 
-    /// Has HEC-RAS prepare or compute plans, as `version` or else the one that goes with each.
+    /// Has HEC-RAS prepare or compute plans, as `version` and no other, or else as the one that goes
+    /// with each. `texts` are what the person was asked about, if at all.
     pub(super) fn order(
         &mut self,
         plans: &[&PlanRow],
         task: Task,
         version: Option<Version>,
+        texts: &Texts,
         ctx: &egui::Context,
     ) {
         let Some(project) = &self.project else { return };
@@ -387,10 +398,12 @@ impl App {
         for (name, plan) in named {
             let hec_ras = match &problem {
                 Some(why) => Err(why.clone()),
+                None if version.is_some() => tools.exactly(&name),
                 None => tools.hec_ras(&name),
             };
             self.make.failed.remove(&plan.number);
             self.make.stopped.remove(&plan.number);
+            self.make.changed.remove(&plan.number);
             match orders.iter_mut().find(|o| o.hec_ras == hec_ras) {
                 Some(o) => o.plans.push(plan.path.clone()),
                 None => orders.push(Order {
@@ -401,6 +414,8 @@ impl App {
                     task,
                     hec_ras,
                     precompute: tools.precompute.clone(),
+                    named: version.map(|v| v.release().to_owned()),
+                    texts: texts.clone(),
                 }),
             }
         }
@@ -448,7 +463,11 @@ impl App {
             if let Some(end) = end {
                 if let Err(e) = end {
                     for plan in std::mem::take(&mut work.left) {
-                        fail(plan, e.clone());
+                        if e == CHANGED {
+                            self.make.changed.insert(plan);
+                        } else {
+                            fail(plan, e.clone());
+                        }
                     }
                 }
                 self.make.work = None;
@@ -490,12 +509,11 @@ impl App {
         match done {
             Some(Job::Ready(Ok((project, left)))) => self.refreshed(project, left, ctx),
             Some(Job::Ready(Err(e))) => {
+                // Nobody can be asked about what cannot be read.
+                self.before.take_if(|b| b.waits_for_project());
                 self.report(
                     super::Notice::Rereading,
-                    format!(
-                        "The files were made, but the project could not be read again: {e}. Press \
-                         F5 to use them."
-                    ),
+                    format!("The project could not be read again: {e}. Press F5 to try once more."),
                 );
             }
             _ => {}
@@ -689,7 +707,7 @@ impl App {
                 (None, None) => {}
             }
             if button.clicked() {
-                self.order(&[p], Task::Prepare, None, ctx);
+                self.order(&[p], Task::Prepare, None, &Texts::default(), ctx);
             }
         });
         if let Some(why) = &problem {
@@ -774,7 +792,7 @@ impl App {
             .on_disabled_hover_text(problem.unwrap_or_default())
             .clicked()
         {
-            self.order(&lacking, Task::Prepare, None, ctx);
+            self.order(&lacking, Task::Prepare, None, &Texts::default(), ctx);
         }
     }
 }

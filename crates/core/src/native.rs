@@ -7,7 +7,7 @@
 
 use crate::attempt::{self, Control, inside};
 use crate::prepared;
-use crate::project::Companions;
+use crate::project::{Companions, hdf_version};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -25,12 +25,15 @@ mod extras;
 mod job;
 mod outside;
 mod runs;
+mod texts;
 
 use extras::Extras;
 pub(crate) use extras::{beside, messages, not_kept};
 pub use job::{Job, look, recover};
 pub use runs::NativeRun;
 pub(crate) use runs::runs;
+pub use texts::Texts;
+use texts::named;
 
 const SCRIPT: &str = include_str!("native.py");
 
@@ -161,6 +164,19 @@ impl Tools {
                 )
             })?,
         })
+    }
+
+    /// Whether this very release is installed.
+    pub fn has(&self, name: &str) -> bool {
+        self.releases.iter().any(|r| r.name == name)
+    }
+
+    /// The HEC-RAS of this very name, or what is missing, in words.
+    pub fn exactly(&self, name: &str) -> Result<HecRas, String> {
+        match self.hec_ras(name) {
+            Ok(_) if !self.has(name) => Err(format!("HEC-RAS {name} is not installed")),
+            found => found,
+        }
     }
 
     /// What is wrong with a Python that is there, when nothing has to be installed.
@@ -423,6 +439,20 @@ pub struct Order {
     pub hec_ras: Result<HecRas, String>,
     /// Tried before HEC-RAS when plans are to be prepared.
     pub precompute: Option<PathBuf>,
+    /// The release a person named to prepare the plans, such as `7.0.2`. What the pre-compute program
+    /// makes for another one is not taken then.
+    pub named: Option<String>,
+    /// What a person was asked about. Nothing starts once these hold something else.
+    pub texts: Texts,
+}
+
+impl Order {
+    fn unchanged(&self) -> Result<(), String> {
+        match self.texts.changed() {
+            true => Err(CHANGED.into()),
+            false => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -503,16 +533,28 @@ impl Drop for Temporary {
 
 const STOPPED: &str = "stopped";
 
+/// The end of an order whose [`Order::texts`] hold something else by now.
+pub const CHANGED: &str = "The model was changed meanwhile";
+
 fn carry_out(
     order: &Order,
     number: &str,
     control: &Control,
     say: &dyn Fn(Said),
 ) -> Result<(), String> {
+    order.unchanged()?;
     let mut job = Job::begin(order, number)?;
     let result = job.work(order, control, say);
     job.close(job::PATIENT);
     result
+}
+
+/// What is against files that are not of the release a person named. They say themselves whose they are.
+fn of_another_release(folder: &Path, plan: &Path, wanted: &str) -> Option<String> {
+    let name = plan.file_name()?.to_string_lossy();
+    let is = hdf_version(&folder.join(format!("{name}.tmp.hdf")));
+    let is = is.unwrap_or_else(|| "an unknown version".into());
+    (is != wanted).then(|| format!("it makes the files of {is}, not of {wanted}"))
 }
 
 /// Why the pre-compute program does not take a plan, from its report.
@@ -723,12 +765,8 @@ fn keep(
 
 /// `04` from the plan's `Geom File=g04`.
 fn geometry_number(plan: &Path) -> Option<String> {
-    let bytes = outside::whole_lines(std::fs::read(plan).ok()?);
-    let text = String::from_utf8_lossy(&bytes);
-    let mut lines = text.lines().filter_map(|l| l.split_once('='));
-    let (_, name) = lines.find(|(key, _)| key.trim().eq_ignore_ascii_case("geom file"))?;
-    let number = name.trim().strip_prefix(['g', 'G'])?;
-    Some(number.to_owned())
+    let name = named(plan, "geom file")?;
+    Some(name.strip_prefix(['g', 'G'])?.to_owned())
 }
 
 /// The project's files, without earlier results the plans do not name. Returns where in the copy the
@@ -864,6 +902,7 @@ impl Work {
         let own = number.clone().unwrap_or_default();
         let (task, now) = (order.task, Instant::now());
         Self::with(own, task, left, now, wake, move |control, say| {
+            let _job = crate::solvers::ordinary_job()?;
             carry_out(&order, &number?, control, say)
         })
     }
@@ -875,6 +914,8 @@ impl Work {
         let started = started.checked_sub(since).unwrap_or(started);
         let (number, task, left) = (job.number().to_owned(), job.task, job.left());
         Self::with(number, task, left, started, wake, move |control, say| {
+            // HEC-RAS is already running. Never delay its watcher or Stop.
+            let _job = crate::solvers::ordinary_job().ok();
             job.go_on(control, say)
         })
     }
@@ -1034,6 +1075,26 @@ mod tests {
         std::fs::write(&exe, "").unwrap();
         let places = [dir.0.join("absent"), dir.0.clone()];
         assert_eq!(pythons(places.into_iter()).collect::<Vec<_>>(), [exe]);
+    }
+
+    /// Where none is named, the nearest one does.
+    #[test]
+    fn a_release_that_is_named_is_that_very_one() {
+        let releases = ["6.6", "7.0"].map(|name| Release {
+            name: name.into(),
+            exe: PathBuf::new(),
+        });
+        let tools = Tools {
+            releases: releases.into(),
+            python: Some("python".into()),
+            ..Tools::default()
+        };
+        for (name, nearest) in [("6.5", "6.6"), ("7.0.2", "7.0")] {
+            assert_eq!(tools.hec_ras(name).unwrap().release.name, nearest);
+            let why = tools.exactly(name).unwrap_err();
+            assert_eq!(why, format!("HEC-RAS {name} is not installed"));
+        }
+        assert_eq!(tools.exactly("6.6").unwrap().release.name, "6.6");
     }
 
     #[test]
@@ -1286,6 +1347,8 @@ mod tests {
             hec_ras: Err(String::new()),
             precompute: None,
             notes: PathBuf::new(),
+            named: None,
+            texts: Texts::default(),
         };
         copy_project(&order, &from, &to, &|| false, &|_| ()).unwrap();
         for (name, there) in [

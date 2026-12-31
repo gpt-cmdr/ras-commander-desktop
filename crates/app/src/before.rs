@@ -1,15 +1,13 @@
 //! Has the engine look at every plan before a run starts, so none is started only to be refused, and
 //! asks what is to run those the chosen solver does not take.
 
-#[cfg(test)]
-use super::Job;
 use super::checks::{OFFERED, STOPPED, Said, solver_text, unfit_answer, why};
 use super::checks::{consequence, group, helps, names, needs, of_version, runs};
 use super::look::{self, Tone, primary};
-use super::{App, Key, Look};
+use super::{App, Job, Key, Look, Notice};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Assessment, Request, Solver, Version};
-use ras_gui_core::native::Task;
+use ras_gui_core::native::{Task, Texts};
 use ras_gui_core::project::{Companions, Input, PlanRow};
 use ras_gui_core::stage::contents;
 use ras_gui_core::turns;
@@ -47,10 +45,16 @@ struct Row {
     unfit: Option<String>,
     /// What was said before of it with the solver, when that one simply runs it.
     known: Option<Assessment>,
-    look: Option<Look<Answer>>,
+    look: Option<Look<(Answer, Texts)>>,
     answer: Option<Answer>,
+    /// What it comes from in the model, as it was when the engine looked at it.
+    texts: Texts,
+    /// Whether that was changed after the person had said yes.
+    changed: bool,
     /// Why it could not be preprocessed just now.
     stopped: Option<String>,
+    /// The release that was to preprocess it, when that is not installed.
+    absent: Option<Version>,
 }
 
 impl Row {
@@ -72,11 +76,20 @@ impl Row {
     /// Whether another HEC-RAS version has to preprocess it before a solver takes it.
     fn old(&self) -> bool {
         let said = self.answer.iter().flatten().map(|(_, said)| said);
-        self.stopped.is_none() && of_version(&self.written_by, said)
+        let again = self.stopped.is_none() || self.absent.is_some();
+        again && of_version(&self.written_by, said)
+    }
+
+    /// Has the engine look at it again.
+    fn look_again(&mut self) {
+        (self.look, self.answer) = (None, None);
     }
 
     /// How it stands with the solver it is to be run with.
     fn state(&self, several: bool) -> String {
+        if let Some(release) = self.absent.filter(|_| !self.ready()) {
+            return format!("HEC-RAS {} is not installed", release.release());
+        }
         if let Some(why) = self.stopped.as_ref().filter(|_| !self.ready()) {
             return format!("preprocessing stopped: {}", first_reason(why));
         }
@@ -127,6 +140,10 @@ pub(super) struct Before {
     ask: bool,
     /// Whether the yes to these runs was given with the one to preprocess them.
     agreed: bool,
+    /// Whether the model still is what the question was about, once its button was pressed.
+    pressed: Option<Job<bool>>,
+    /// Whether the project is to be read again first, because it is not.
+    reread: bool,
     /// What runs the plans that the chosen solver does not take.
     with: With,
     /// Whether HEC-RAS can be used here.
@@ -184,8 +201,27 @@ impl Before {
         first.map_or(With::HecRas, |s| With::Solver(*s))
     }
 
-    pub(super) fn has(&self, plan: &str) -> bool {
-        self.rows.iter().any(|r| r.plan == plan)
+    /// Whether a plan is run once it is preprocessed.
+    pub(super) fn runs_later(&self, plan: &str) -> bool {
+        self.agreed && self.rows.iter().any(|r| r.plan == plan)
+    }
+
+    /// Whether nothing is known of it before the project is read again.
+    pub(super) fn waits_for_project(&self) -> bool {
+        self.reread
+    }
+
+    /// The same for these plans only.
+    fn of(&self, rows: Vec<Row>) -> Self {
+        Self {
+            rows,
+            pressed: None,
+            ..*self
+        }
+    }
+
+    fn texts(&self) -> Texts {
+        Texts::all(self.rows.iter().map(|r| &r.texts))
     }
 }
 
@@ -213,7 +249,10 @@ impl App {
                     known: known.cloned(),
                     look: None,
                     answer: None,
+                    texts: Texts::default(),
+                    changed: false,
                     stopped: None,
+                    absent: None,
                 });
             }
         }
@@ -226,6 +265,8 @@ impl App {
                 open: false,
                 ask: false,
                 agreed: false,
+                pressed: None,
+                reread: false,
                 with: With::HecRas,
                 native: false,
                 version: None,
@@ -242,26 +283,38 @@ impl App {
     }
 
     /// Gives the plans to be run the files they have by now, and has the engine look at those that
-    /// have others than it looked at. Whether there is one.
-    fn take_new_files(&self, rows: &mut Vec<Row>) -> bool {
-        let all: Vec<&PlanRow> = self.project.iter().flat_map(|p| &p.plans).collect();
-        let before = rows.len();
-        let mut others = false;
+    /// have others than it looked at. Whether there is one. A plan without any is not run, and that is
+    /// said.
+    fn take_new_files(&mut self, rows: &mut Vec<Row>) -> bool {
+        let project = self.project.clone();
+        let all: Vec<&PlanRow> = project.iter().flat_map(|p| &p.plans).collect();
+        let (mut others, mut gone) = (false, Vec::new());
         rows.retain_mut(|row| {
             let p = all.iter().find(|p| p.number == row.plan);
             let Some((p, now)) = p.and_then(|p| Some((p, self.key_of(p)?))) else {
+                gone.push(row.plan.clone());
                 return false;
             };
+            (row.title, row.written_by) = (p.title.clone(), p.written_by.clone());
+            row.unfit = self.unfit(row.solver, [*p]);
             if !now.same_files(&row.key) || companions(p) != row.companions {
                 (row.key.input, row.key.read) = (now.input, now.read);
-                (row.companions, row.written_by) = (companions(p), p.written_by.clone());
-                (row.look, row.answer) = (None, None);
-                row.unfit = self.unfit(row.solver, [*p]);
+                row.companions = companions(p);
+                row.look_again();
                 others = true;
             }
             true
         });
-        others || rows.len() != before
+        if !gone.is_empty() {
+            gone.dedup();
+            let text = format!(
+                "Not run: {}. Meanwhile the files that the engine reads are gone or do not fit any \
+                 more.",
+                names(&gone)
+            );
+            self.report(Notice::General, text);
+        }
+        others || !gone.is_empty()
     }
 
     /// Looks at the plans again when one of them has other files by now. Nothing starts by itself then
@@ -271,9 +324,10 @@ impl App {
             return;
         };
         if self.take_new_files(&mut before.rows) {
-            before.ask |= before.open;
-            before.open = false;
+            before.ask |= before.open || before.pressed.is_some();
+            (before.open, before.pressed) = (false, None);
         }
+        before.reread = false;
         if !before.rows.is_empty() {
             self.before = Some(before);
             self.poll_before(ctx);
@@ -285,20 +339,53 @@ impl App {
         if self.before.is_none()
             && let Some(i) = self.later.iter().position(over)
         {
-            // Preprocessed, or not. The yes to the runs was given with the one to that.
+            // Preprocessed, or not. The yes to the runs was given with the one to that. What HEC-RAS
+            // was to run is over, except where it did not begin because the model had changed.
             let mut later = self.later.remove(i);
+            for row in &mut later.rows {
+                row.changed = self.make.changed.remove(&row.plan);
+                if row.changed {
+                    row.look_again();
+                }
+            }
+            later.rows.retain(|r| later.agreed || r.changed);
             self.take_new_files(&mut later.rows);
+            let tools = self.make.tools.as_ref().and_then(Job::ready);
+            let here = |v: &Version| tools.is_some_and(|t| t.has(v.release()));
             for row in &mut later.rows {
                 let stopped = self.make.stopped.get(&row.plan).cloned();
+                let missing = later.version.filter(|v| !here(v));
+                row.absent = missing.filter(|_| stopped.is_some());
                 let mut waits = self.kept_back().filter(|r| r.plan == row.plan);
                 let waits = || Some(waits.next()?.why()?.to_owned());
                 row.stopped = stopped.or_else(waits);
             }
-            self.before = Some(later);
+            self.before = Some(later).filter(|b| !b.rows.is_empty());
         }
-        let Some(mut before) = self.before.take_if(|b| !b.open) else {
+        let Some(mut before) = self.before.take_if(|b| !b.open && !b.reread) else {
             return;
         };
+        if let Some(job) = &mut before.pressed {
+            job.poll_or(|| false);
+            match job.ready().copied() {
+                None => self.before = Some(before),
+                Some(true) => {
+                    (before.pressed, before.open) = (None, true);
+                    self.start_asked(before, ctx);
+                }
+                Some(false) => {
+                    for row in &mut before.rows {
+                        row.changed = true;
+                        row.look_again();
+                    }
+                    (before.pressed, before.reread) = (None, true);
+                    self.make.more = true;
+                    ctx.request_repaint();
+                    self.before = Some(before);
+                }
+            }
+            return;
+        }
         let mut going = 0;
         for row in before.rows.iter_mut().filter(|r| r.answer.is_none()) {
             if row.look.is_none() && going < turns::LOOKS.at_once {
@@ -306,8 +393,9 @@ impl App {
             }
             let Some(look) = &mut row.look else { continue };
             let chosen = row.solver;
-            look.job.poll_or(|| vec![(chosen, Err(STOPPED.into()))]);
-            let Some(answer) = look.job.ready().cloned() else {
+            let broken = || (vec![(chosen, Err(STOPPED.into()))], Texts::default());
+            look.job.poll_or(broken);
+            let Some((answer, texts)) = look.job.ready().cloned() else {
                 going += 1;
                 continue;
             };
@@ -316,25 +404,22 @@ impl App {
                 let look = Look::done(said.clone(), look.asked);
                 self.keep(row.key.clone(), *solver, look);
             }
-            row.answer = Some(answer);
+            (row.answer, row.texts) = (Some(answer), texts);
         }
         if before.rows.iter().any(|r| r.answer.is_none()) {
             self.before = Some(before);
             return;
         }
-        let all_ready = !before.ask && before.rows.iter().all(Row::ready);
+        let goes_on = |r: &Row| r.ready() && !r.changed;
+        let all_ready = !before.ask && before.rows.iter().all(goes_on);
         if all_ready || before.agreed {
             // What was agreed to goes on, and the question is only about the rest.
             let rows = std::mem::take(&mut before.rows).into_iter();
-            let (ready, rest): (Vec<Row>, Vec<Row>) = rows.partition(Row::ready);
+            let (ready, rest): (Vec<Row>, Vec<Row>) = rows.partition(goes_on);
             before.rows = rest;
             before.agreed = false;
             if !ready.is_empty() {
-                let ready = Before {
-                    rows: ready,
-                    ..before
-                };
-                self.start_asked(ready, ctx);
+                self.start_asked(before.of(ready), ctx);
             }
             if before.rows.is_empty() {
                 return;
@@ -351,23 +436,33 @@ impl App {
 
     /// Has the engine look at a plan with its solver, if its files hold anything else than when that
     /// was done before, and `or_others` with the others if that one does not simply run it.
-    fn look_before(&self, row: &Row, or_others: bool, ctx: &egui::Context) -> Option<Look<Answer>> {
+    fn look_before(
+        &self,
+        row: &Row,
+        or_others: bool,
+        ctx: &egui::Context,
+    ) -> Option<Look<(Answer, Texts)>> {
         let (solver, unfit) = (row.solver, row.unfit.clone());
         let mut fit = self.fitting(&row.key);
         fit.retain(|s| or_others && *s != solver);
         let (known, companions) = (row.known.clone(), row.companions.clone());
         let input = row.key.input.clone();
+        let project = self.project.as_ref()?;
+        let plan = project.plans.iter().find(|p| p.number == row.plan)?;
+        let (project, plan) = (project.path.clone(), plan.path.clone());
         self.look(&row.key, true, ctx, move |ask| {
+            let texts = Texts::of(&project, &plan);
             let same = |a: &Assessment| a.looked_at == Some(contents(&input, &companions));
             if let Some(known) = known.filter(same) {
-                return vec![(solver, Ok(known))];
+                return (vec![(solver, Ok(known))], texts);
             }
             let first = unfit.map_or_else(|| ask(solver), unfit_answer);
             if first.as_ref().is_ok_and(|a| a.supported) {
                 fit.clear();
             }
             let others = fit.into_iter().map(|s| (s, ask(s)));
-            std::iter::once((solver, first)).chain(others).collect()
+            let all = std::iter::once((solver, first)).chain(others).collect();
+            (all, texts)
         })
     }
 
@@ -385,6 +480,9 @@ impl App {
         let index = |row: &Row| plans.iter().position(|p| p.number == row.plan);
         let mut requests: Vec<Request> = Vec::new();
         let (mut natives, mut preprocess) = (Vec::new(), Vec::new());
+        for row in &mut before.rows {
+            row.changed = false;
+        }
         for row in &before.rows {
             let Some(i) = index(row) else { continue };
             match before.way(row) {
@@ -399,23 +497,34 @@ impl App {
                     requests.extend(self.request(i, solver, threads, follow, &key, seen));
                 }
                 Some(Way::Preprocess) => preprocess.push(&plans[i]),
-                Some(Way::HecRas) => natives.push(i),
+                Some(Way::HecRas) => natives.push(&plans[i]),
                 None => {}
             }
         }
+        (before.open, before.ask) = (false, false);
+        let rows = std::mem::take(&mut before.rows).into_iter();
+        let is_of = |plans: &[&PlanRow], r: &Row| plans.iter().any(|p| p.number == r.plan);
+        let (mut to_preprocess, rest): (Vec<Row>, Vec<Row>) =
+            rows.partition(|r| is_of(&preprocess, r));
+        let to_compute: Vec<Row> = rest.into_iter().filter(|r| is_of(&natives, r)).collect();
         if let Some(version) = before.version.filter(|_| !preprocess.is_empty()) {
-            self.order(&preprocess, Task::Prepare, Some(version), ctx);
             // They go on from there with the solver that was chosen.
-            before.rows.retain(|r| r.old());
-            for row in &mut before.rows {
-                let known = self.description().map(|d| &d.versions);
-                row.key.version = known.and_then(|k| k.contains(&version).then_some(version));
-                (row.look, row.answer) = (None, None);
+            for row in &mut to_preprocess {
+                row.key.version = Some(version);
+                row.look_again();
             }
-            (before.open, before.ask, before.agreed) = (false, false, true);
-            self.later.push(before);
+            let mut later = before.of(to_preprocess);
+            later.agreed = true;
+            let texts = later.texts();
+            self.order(&preprocess, Task::Prepare, Some(version), &texts, ctx);
+            self.later.push(later);
         }
-        self.run_in_hec_ras(&natives, ctx);
+        natives.retain(|p| self.make.stage(&p.number).is_none());
+        if !natives.is_empty() {
+            let later = before.of(to_compute);
+            self.order(&natives, Task::Compute, None, &later.texts(), ctx);
+            self.later.push(later);
+        }
         self.enqueue(requests, ctx);
         self.check_selected(ctx);
     }
@@ -427,7 +536,7 @@ impl App {
 
     /// The looks at the plans to be run that are not over.
     #[cfg(test)]
-    pub(super) fn looks_before(&mut self) -> Vec<&mut Job<Answer>> {
+    pub(super) fn looks_before(&mut self) -> Vec<&mut Job<(Answer, Texts)>> {
         let rows = self.before.iter_mut().flat_map(|b| &mut b.rows);
         let looks = rows.filter_map(|r| r.look.as_mut());
         looks
@@ -446,7 +555,9 @@ impl App {
         let mut cancel = false;
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(if all == 1 {
+            ui.label(if before.reread || before.pressed.is_some() {
+                "Reading the model's files again".into()
+            } else if all == 1 {
                 "Checking that the engine can run it".into()
             } else {
                 format!("Checking that the engine can run them: {done} of {all}")
@@ -469,7 +580,9 @@ impl App {
             let mine = |p: &&PlanRow| before.rows.iter().any(|r| r.plan == p.number && of(r));
             all.filter(mine).collect::<Vec<_>>()
         };
-        let versions = self.preprocesses(&plans(&|r| !before.several && r.old()), ctx);
+        let absent = before.rows.iter().any(|r| r.absent.is_some());
+        let old = plans(&|r| !before.several && r.old());
+        let versions = self.preprocesses(&old, absent, ctx);
         let picked = before.version.filter(|v| versions.contains(v));
         before.version = picked.or(versions.first().copied());
         let others = plans(&|r| !r.ready() && !before.preprocessed(r));
@@ -491,9 +604,14 @@ impl App {
                 (false, 1) => "Run 1 plan?".into(),
                 (false, n) => format!("Run {n} plans?"),
             });
+            let above = ui.min_rect().height();
+            if before.rows.iter().any(|r| r.changed) {
+                look::says(ui, Tone::Warn, "The model was changed meanwhile.");
+            }
+            let above = ui.min_rect().height() - above;
             // What can be long is scrolled. What is agreed to stays in view.
             let scrolled = egui::ScrollArea::vertical()
-                .max_height((screen.height() - 100.0 - before.below).max(56.0))
+                .max_height((screen.height() - 100.0 - above - before.below).max(56.0))
                 // Or the bar would stand beside the longest line.
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
@@ -546,11 +664,11 @@ impl App {
                         .show_ui(ui, |ui| {
                             for s in offered {
                                 let on = With::Solver(s);
-                                ui.selectable_value(&mut with, on, solver_text(text(s), s))
+                                look::choose(ui, &mut with, on, solver_text(text(s), s))
                                     .on_hover_text(s.about());
                             }
                             ui.add_enabled_ui(problem.is_none(), |ui| {
-                                ui.selectable_value(&mut with, With::HecRas, native.as_str())
+                                look::choose(ui, &mut with, With::HecRas, native.as_str())
                                     .on_disabled_hover_text(problem.clone().unwrap_or_default());
                             });
                         })
@@ -574,7 +692,7 @@ impl App {
                         .selected_text(version.release())
                         .show_ui(ui, |ui| {
                             for v in versions {
-                                ui.selectable_value(&mut before.version, Some(v), v.release());
+                                look::choose(ui, &mut before.version, Some(v), v.release());
                             }
                         })
                         .response
@@ -612,13 +730,9 @@ impl App {
             for (text, of) in out {
                 ui.label(format!("{}: {text}", names(&of)));
             }
-            // Of several solvers each has its own, and there are few.
             let mut permissions = Vec::new();
-            let all: Vec<&Assessment> = risks.iter().map(|(_, a)| *a).collect();
             for (of, a) in risks {
-                let own = [a];
-                let needed = if several { &own[..] } else { &all[..] };
-                group(&mut permissions, consequence(needed), of);
+                group(&mut permissions, consequence(a), of);
             }
             for (text, of) in permissions {
                 look::says(ui, Tone::Warn, format!("{}: {text}", names(&of)));
@@ -637,8 +751,11 @@ impl App {
             before.below = ui.min_rect().bottom() - scrolled.inner_rect.bottom();
         });
         if run {
-            self.start_asked(before, ctx);
-        } else if !cancel {
+            let texts = before.texts();
+            before.open = false;
+            before.pressed = Some(Job::start(ctx, move || !texts.changed()));
+        }
+        if !cancel {
             self.before = Some(before);
         }
     }
