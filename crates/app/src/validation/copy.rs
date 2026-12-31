@@ -169,7 +169,11 @@ impl Page {
                 Some(Numbers::Volume(pair)) => {
                     for (i, v) in pair.iter().enumerate() {
                         cells[8 + i] = num(v.error);
-                        cells[10 + i] = text(&v.unit);
+                        cells[10 + i] = text(if v.unit.trim().is_empty() {
+                            "unit not recorded"
+                        } else {
+                            &v.unit
+                        });
                         cells[12 + i] = num(v.percent);
                     }
                 }

@@ -20,7 +20,13 @@ struct Entry {
     repeat: bool,
 }
 
-type Answer = Result<Option<(Arc<v::Comparison>, bool)>, v::Refused>;
+type Inputs = Vec<(PathBuf, Option<u64>)>;
+
+#[derive(Debug)]
+pub(super) enum Answer {
+    Compared(Arc<v::Comparison>, Inputs, bool),
+    Checked { stale: bool, hidden_change: bool },
+}
 
 #[derive(Default)]
 pub(super) struct Page {
@@ -33,8 +39,12 @@ pub(super) struct Page {
     edit: table::Editor,
     entries: Vec<Entry>,
     pair: [usize; 2],
-    inputs: Vec<(PathBuf, Option<u64>)>,
-    pub(super) work: Option<Job<Answer>>,
+    inputs: Inputs,
+    compared_inputs: Inputs,
+    runs_old: bool,
+    hidden_change: bool,
+    notice: Option<&'static str>,
+    pub(super) work: Option<Job<Result<Option<Answer>, v::Refused>>>,
     pub(super) cancel: Arc<AtomicBool>,
     percent: Arc<AtomicUsize>,
     pub(super) table: Option<Arc<v::Comparison>>,
@@ -104,26 +114,37 @@ fn unavailable(e: std::io::Error) -> v::Refused {
     }
 }
 
+// Windows can also report NotFound when the drive or share is offline.
+fn check_folder(path: &Path) -> Result<(), v::Refused> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        parent.metadata().map_err(unavailable)?;
+    }
+    Ok(())
+}
+
 fn changed(inputs: &[(PathBuf, Option<u64>)]) -> Result<bool, v::Refused> {
+    let mut stale = false;
     for (path, before) in inputs {
         let now = match path.metadata().and_then(|m| m.modified()) {
             Ok(t) => Some(millis(t)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                check_folder(path)?;
+                None
+            }
             Err(e) => return Err(unavailable(e)),
         };
-        if now != *before {
-            return Ok(true);
-        }
+        stale |= now != *before;
     }
-    Ok(false)
+    Ok(stale)
 }
 
 fn check_files(
     c: &v::Comparison,
     inputs: &[(PathBuf, Option<u64>)],
     contents: Option<(&AtomicBool, &AtomicUsize)>,
-) -> Result<bool, v::Refused> {
+) -> Result<(bool, bool), v::Refused> {
     let mut stale = changed(inputs)?;
+    let mut hidden_change = false;
     let all: u64 = c.files.iter().map(|f| f.length).sum();
     let mut before = 0;
     for f in &c.files {
@@ -140,10 +161,19 @@ fn check_files(
             Some((cancel, _)) => v::Check::Contents { cancel, say: &say },
             None => v::Check::SizeAndDate,
         };
-        stale |= !f.matches(&f.path, check).map_err(unavailable)?;
+        if !f.matches(&f.path, check).map_err(unavailable)? {
+            check_folder(&f.path)?;
+            stale = true;
+            // A size/date check cannot clear a mismatch it could never have seen.
+            if contents.is_some() {
+                hidden_change |= f
+                    .matches(&f.path, v::Check::SizeAndDate)
+                    .map_err(unavailable)?;
+            }
+        }
         before += f.length;
     }
-    Ok(stale)
+    Ok((stale, hidden_change))
 }
 
 impl Page {
@@ -178,7 +208,7 @@ impl Page {
                 self.next = Some(Instant::now() + Duration::from_secs(60));
                 match result {
                     Ok(old) => {
-                        self.old |= old;
+                        self.old = old || self.runs_old || self.hidden_change;
                         if self
                             .error
                             .as_ref()
@@ -202,7 +232,7 @@ impl Page {
         let Some(Job::Ready(answer)) = self.work.take_if(|j| j.ready().is_some()) else {
             return;
         };
-        let check = std::mem::take(&mut self.checking);
+        self.checking = false;
         self.next = Some(Instant::now() + Duration::from_secs(60));
         if self.cancel.load(Ordering::Relaxed) {
             return;
@@ -213,9 +243,17 @@ impl Page {
                 self.old |= self.table.is_some() && e.reason.starts_with("Out of date.");
                 self.error = Some(e);
             }
-            Ok(Some((_, old))) if check => self.old = old,
-            Ok(Some((c, old))) => {
-                self.old = old;
+            Ok(Some(Answer::Checked {
+                stale,
+                hidden_change,
+            })) => {
+                self.hidden_change = hidden_change;
+                self.old = stale || self.runs_old;
+            }
+            Ok(Some(Answer::Compared(c, inputs, old))) => {
+                self.compared_inputs = inputs;
+                self.hidden_change = false;
+                self.runs_old = false;
                 for (i, f) in c.files.iter().enumerate() {
                     let Some(index) = self.entries.iter().position(|e| e.path == f.path) else {
                         return;
@@ -224,16 +262,18 @@ impl Page {
                         self.pair[i] = index;
                     }
                     let e = &mut self.entries[index];
-                    e.date = millis(f.modified);
-                    if Some(&e.path) == self.project_file.as_ref() || f.origin.record.is_err() {
+                    // A recorded run depends on when it read the inputs, not when it finished.
+                    if Some(&e.path) == self.project_file.as_ref() {
+                        e.date = millis(f.modified);
                         e.old = self
                             .inputs
                             .iter()
                             .any(|(_, t)| t.is_some_and(|t| t > e.date));
+                        e.when = date_text(e.date, e.old);
                     }
-                    e.when = date_text(e.date, e.old);
-                    self.old |= e.old;
+                    self.runs_old |= e.old;
                 }
+                self.old = old || self.runs_old;
                 self.table = Some(c);
                 self.row = None;
                 self.limits = None;
@@ -252,7 +292,13 @@ impl Page {
         self.checking = check;
         let cancel = self.cancel.clone();
         let percent = self.percent.clone();
-        let inputs = self.inputs.clone();
+        let recount = limits.is_some();
+        let inputs = if check || recount {
+            &self.compared_inputs
+        } else {
+            &self.inputs
+        }
+        .clone();
         let previous = self.table.clone();
         let mut pair = self.pair.map(|i| self.entries[i].path.clone());
         let repeats: Vec<_> = self
@@ -261,53 +307,57 @@ impl Page {
             .filter(|e| e.repeat)
             .map(|e| e.path.clone())
             .collect();
-        let recount = limits.is_some();
         let custom = previous
             .as_ref()
             .filter(|c| c.settings != Limits::of(c.unit));
-        let limits = limits.or_else(|| custom.map(|c| c.settings));
-        let old = self
-            .entries
-            .iter()
-            .enumerate()
-            .any(|(i, e)| (self.pair.contains(&i) || e.repeat) && e.old);
+        let limits = limits
+            .or(self.limits)
+            .or_else(|| custom.map(|c| c.settings));
+        self.notice = None;
         self.error = None;
         self.work = Some(Job::start(ctx, move || {
             if check {
                 let c = previous.unwrap();
-                let stale = check_files(&c, &inputs, Some((&cancel, &percent)))?;
-                return Ok(Some((c, stale || old)));
+                let (stale, hidden_change) = check_files(&c, &inputs, Some((&cancel, &percent)))?;
+                return Ok(Some(Answer::Checked {
+                    stale,
+                    hidden_change,
+                }));
             }
             let paths: Vec<_> = repeats.iter().map(PathBuf::as_path).collect();
-            let compare = |pair: &[PathBuf; 2]| {
+            let compare = |pair: &[PathBuf; 2], limits| {
                 v::compare_with_repeats(&pair[0], &pair[1], &paths, limits, &cancel, &|p| {
                     percent.store((100. * p) as usize, Ordering::Relaxed)
                 })
             };
-            let mut answer = compare(&pair)?;
+            let mut answer = compare(&pair, limits)?;
             // A solver result may have been copied over the project's own result.
             if answer
                 .as_ref()
                 .is_some_and(|c| !hec(&c.files[0]) && hec(&c.files[1]))
             {
                 pair.swap(0, 1);
-                answer = compare(&pair)?;
+                answer = compare(&pair, limits)?;
             }
-            if let (Some(c), Some(before)) = (&answer, previous)
-                && recount
-                && (c.unit != before.unit
-                    || c.files
-                        .iter()
-                        .map(|f| f.sha256)
-                        .ne(before.files.iter().map(|f| f.sha256)))
-            {
-                return Err(v::Refused {
-                    reason: "Out of date. The results changed before recounting.".into(),
-                    detail: None,
-                });
+            if let (Some(c), Some(before)) = (&answer, previous) {
+                if recount
+                    && (c.unit != before.unit
+                        || c.files
+                            .iter()
+                            .map(|f| f.sha256)
+                            .ne(before.files.iter().map(|f| f.sha256)))
+                {
+                    return Err(v::Refused {
+                        reason: "Out of date. The results changed before recounting.".into(),
+                        detail: None,
+                    });
+                }
+                if c.unit != before.unit && limits.is_some() {
+                    answer = compare(&pair, None)?;
+                }
             }
             let stale = changed(&inputs)?;
-            Ok(answer.map(|c| (Arc::new(c), stale)))
+            Ok(answer.map(|c| Answer::Compared(Arc::new(c), inputs, stale)))
         }));
     }
 
@@ -323,6 +373,7 @@ impl Page {
         let mut fresh = Self::default();
         fresh.choose(project, runs, i);
         let mut unchanged = self.inputs == fresh.inputs;
+        let mut pair_found = self.entries.len() >= 2;
         for (old, e) in self
             .entries
             .iter()
@@ -331,17 +382,20 @@ impl Page {
         {
             let Some(index) = fresh.entries.iter().position(|n| n.path == e.path) else {
                 unchanged = false;
-                break;
+                pair_found &= !self.pair.contains(&old);
+                continue;
             };
             let n = &mut fresh.entries[index];
             let same_date = n.source_date == e.source_date || n.source_date == e.date;
-            if !same_date || n.name != e.name {
-                unchanged = false;
-                break;
+            unchanged &= same_date && n.name == e.name;
+            if same_date
+                && self.inputs == fresh.inputs
+                && Some(&e.path) == self.project_file.as_ref()
+            {
+                n.date = e.date;
+                n.when.clone_from(&e.when);
+                n.old = e.old;
             }
-            n.date = e.date;
-            n.when.clone_from(&e.when);
-            n.old = e.old;
             n.repeat = e.repeat;
             for side in 0..2 {
                 if old == self.pair[side] {
@@ -349,22 +403,34 @@ impl Page {
                 }
             }
         }
-        if unchanged && self.entries.len() >= 2 {
+        let stopped = self.work.is_some() && !unchanged;
+        if pair_found {
             self.plan = fresh.plan;
             self.pair = fresh.pair;
             self.entries = fresh.entries;
             self.title = fresh.title;
             self.project = fresh.project;
+            self.project_file = fresh.project_file;
+            self.inputs = fresh.inputs;
+            self.automatic = None;
             self.next = Some(Instant::now());
-        } else {
-            let stopped = self.work.is_some();
-            self.choose(project, runs, i);
-            if stopped {
-                self.error = Some(v::Refused {
-                    reason: "Comparison stopped because the results or inputs changed.".into(),
-                    detail: None,
-                });
+            if !unchanged {
+                self.stop();
+                self.old = self.table.is_some();
             }
+        } else {
+            let had_table = self.table.is_some();
+            self.choose(project, runs, i);
+            if had_table {
+                self.notice =
+                    Some("Comparison cleared because a selected result is no longer available.");
+            }
+        }
+        if stopped {
+            self.error = Some(v::Refused {
+                reason: "Comparison stopped because the results or inputs changed.".into(),
+                detail: None,
+            });
         }
     }
 
@@ -446,67 +512,83 @@ impl Page {
         }
     }
 
-    fn pick(&mut self, ui: &mut Ui) {
+    fn pick(&mut self, ui: &mut Ui, viewport: egui::Rect) {
         let mut pair = self.pair;
         let mut changed = false;
         let can_repeat = self.entries.get(pair[0]).is_some_and(|e| e.hec && !e.old);
-        let mut repeats = false;
         let count = self.entries.len();
-
-        let selected = self.pair;
-        for (i, e) in self
-            .entries
-            .iter_mut()
-            .enumerate()
-            .filter(|(i, e)| *i < 100 || selected.contains(i) || e.repeat)
-        {
-            ui.horizontal(|ui| {
-                for (j, (side, width)) in CHOICES.into_iter().enumerate() {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(width, 31.),
-                        egui::Layout::top_down(egui::Align::Center),
-                        |ui| {
-                            ui.set_min_width(width);
-                            ui.add_space(5.);
-                            let label = format!("{side} · {} · {}", e.name, e.when);
-                            if j < 2 && j < count {
-                                if ui.radio(pair[j] == i, "").accessible_name(label).clicked() {
-                                    if pair[1 - j] == i {
-                                        pair.swap(0, 1);
-                                    } else {
-                                        pair[j] = i;
+        let repeats = can_repeat
+            && self
+                .entries
+                .iter()
+                .enumerate()
+                .any(|(i, e)| e.hec && !e.old && !pair.contains(&i));
+        // For long lists reserve exactly two lines per result and draw the visible slice.
+        let long = count > 12;
+        let height = (2. * ui.text_style_height(&egui::TextStyle::Body) + 1.).max(34.);
+        let stride = height + ui.spacing().item_spacing.y;
+        let (first, last) = if long {
+            (
+                (viewport.top() / stride).floor() as usize,
+                (viewport.bottom() / stride).ceil() as usize,
+            )
+        } else {
+            (0, count)
+        };
+        let first = first.min(count);
+        let last = last.min(count);
+        if first > 0 {
+            ui.add_space(first as f32 * stride);
+        }
+        for i in first..last {
+            let e = &mut self.entries[i];
+            ui.push_id(i, |ui| {
+                ui.horizontal(|ui| {
+                    if long {
+                        ui.set_min_height(height);
+                    }
+                    for (j, (side, width)) in CHOICES.into_iter().enumerate() {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(width, 31.),
+                            egui::Layout::top_down(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_width(width);
+                                ui.add_space(5.);
+                                let label = format!("{side} · {} · {}", e.name, e.when);
+                                if j < 2 && j < count {
+                                    if ui.radio(pair[j] == i, "").accessible_name(label).clicked() {
+                                        if pair[1 - j] == i {
+                                            pair.swap(0, 1);
+                                        } else {
+                                            pair[j] = i;
+                                        }
                                     }
+                                } else if j == 2
+                                    && (e.repeat || (can_repeat && e.hec && !e.old))
+                                    && !pair.contains(&i)
+                                {
+                                    changed |= ui
+                                        .checkbox(&mut e.repeat, "")
+                                        .on_hover_text("Repeat with the same inputs")
+                                        .accessible_name(label)
+                                        .changed();
                                 }
-                            } else if j == 2 && can_repeat && e.hec && !e.old && !pair.contains(&i)
-                            {
-                                repeats = true;
-                                changed |= ui
-                                    .checkbox(&mut e.repeat, "")
-                                    .on_hover_text("Repeat with the same inputs")
-                                    .accessible_name(label)
-                                    .changed();
-                            }
-                        },
-                    );
-                }
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.;
-                    ui.add(egui::Label::new(&e.name).wrap())
-                        .on_hover_text(&e.name);
-                    ui.add(egui::Label::new(egui::RichText::new(&e.when).weak()).truncate())
-                        .on_hover_text(&e.when);
-                });
+                            },
+                        );
+                    }
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.;
+                        let name = egui::Label::new(&e.name);
+                        ui.add(if long { name.truncate() } else { name.wrap() })
+                            .on_hover_text(&e.name);
+                        ui.add(egui::Label::new(egui::RichText::new(&e.when).weak()).truncate())
+                            .on_hover_text(&e.when);
+                    });
+                })
             });
         }
-        let extra = self
-            .entries
-            .iter()
-            .enumerate()
-            .skip(100)
-            .filter(|(i, e)| !selected.contains(i) && !e.repeat)
-            .count();
-        if extra > 0 {
-            ui.weak(format!("{extra} more results"));
+        if last < count {
+            ui.add_space((count - last) as f32 * stride);
         }
         let before = self.pair;
         self.pair = pair;
@@ -521,7 +603,9 @@ impl Page {
         if changed {
             self.automatic = None;
             self.old = false;
-            self.table = None;
+            if self.table.take().is_some() {
+                self.notice = Some("Comparison cleared because the selection changed.");
+            }
             self.error = None;
             self.row = None;
             self.limits = None;
@@ -576,7 +660,12 @@ impl App {
                                 .clicked()
                                 && page.plan != Some(i)
                             {
+                                let had_table = page.table.is_some();
                                 page.choose(project, &self.runs, i);
+                                if had_table {
+                                    page.notice =
+                                        Some("Comparison cleared because the plan changed.");
+                                }
                             }
                         }
                     });
@@ -598,8 +687,8 @@ impl App {
                     .id_salt("files")
                     .max_height((ui.available_height() - 34.).max(40.))
                     .min_scrolled_height(40.)
-                    .show(ui, |ui| {
-                        ui.add_enabled_ui(page.work.is_none(), |ui| page.pick(ui));
+                    .show_viewport(ui, |ui, viewport| {
+                        ui.add_enabled_ui(page.work.is_none(), |ui| page.pick(ui, viewport));
                         let plan = &project.plans[page.plan.unwrap()];
                         if page.entries.len() < 2 {
                             ui.label(if page.entries.is_empty() {
@@ -662,7 +751,9 @@ impl App {
                     });
                 if primary(
                     ui,
-                    page.entries.len() >= 2 && page.work.is_none(),
+                    page.entries.len() >= 2
+                        && page.work.is_none()
+                        && (page.limits.is_none() || page.edit.valid()),
                     "Compare",
                 )
                 .clicked()

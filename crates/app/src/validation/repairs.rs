@@ -112,7 +112,12 @@ fn late_answers_after_stop_or_change_of_plan_are_dropped() {
                 p.stop();
             }
             assert!(flag.load(Ordering::Relaxed));
-            send.send(Ok(Some((answer.clone(), false)))).unwrap();
+            send.send(Ok(Some(Answer::Compared(
+                answer.clone(),
+                Vec::new(),
+                false,
+            ))))
+            .unwrap();
             h.run_steps(4);
             assert!(h.state().validation.table.is_none());
         }
@@ -355,7 +360,7 @@ fn volume_keeps_each_unit_and_percent() {
         press(h, "Volume error");
         h.run_steps(4);
         h.get_by_label("First  -2.5 Acre Feet (0.125%)");
-        h.get_by_label("Second  -3 1000 ft^3 (0.25%)");
+        h.get_by_label("Second  -3 × 1000 ft³ (0.25%)");
     });
 }
 
@@ -483,13 +488,16 @@ fn evidence_is_visible_without_opening_a_row() {
 fn boundary_and_rounding_are_explained() {
     with_page("precision", |h, _| {
         compare_now(h);
-        for n in [0.0100004, 0.010000000707805157] {
+        for (n, label) in [
+            (0.0100004, "0.0100004 ft"),
+            (0.010000000707805157, "> 0.010 ft"),
+        ] {
             let Some(Numbers::Differences(d)) = &mut table(h).rows[0].numbers else {
                 panic!()
             };
             d.largest.as_mut().unwrap().difference = n;
             h.run_steps(3);
-            h.get_by_label(&format!("{n} ft"));
+            h.get_by_label(label);
         }
         let r = &mut table(h).rows[0];
         let Some(Numbers::Differences(d)) = &mut r.numbers else {
@@ -666,11 +674,18 @@ fn arrival_during_a_refresh_stays_with_its_plan() {
                 date(&m.project, 400);
             }
             read_again(h);
-            send.send(Ok(Some((answer.clone(), false)))).unwrap();
+            let reply = if change {
+                Arc::new((*answer).clone())
+            } else {
+                answer.clone()
+            };
+            send.send(Ok(Some(Answer::Compared(reply, Vec::new(), false))))
+                .unwrap();
             h.run_steps(4);
             let p = &h.state().validation;
             assert_eq!(p.plan, Some(0));
-            assert_eq!(p.table.is_none(), change);
+            assert!(Arc::ptr_eq(&answer, p.table.as_ref().unwrap()));
+            assert_eq!(p.old, change);
             if change {
                 h.get_by_label_contains("Comparison stopped because");
             }
@@ -752,3 +767,6 @@ fn signed_zero_is_zero() {
         assert!(!h.state().validation.copy().contains("\t-0\t"));
     });
 }
+
+#[path = "last_tests.rs"]
+mod last_tests;

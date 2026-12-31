@@ -39,9 +39,9 @@ fn when([a, b]: [Option<v::Moment>; 2], [first, second]: [&str; 2]) -> String {
 }
 
 pub(super) fn place(r: &Row, p: &v::Place) -> String {
-    match r.kind {
-        v::Kind::Cells(_) => format!("cell {p}"),
-        v::Kind::Faces(_) => format!("face {p}"),
+    match (&r.kind, p) {
+        (v::Kind::Cells(_), v::Place::Number(_)) => format!("cell {p}"),
+        (v::Kind::Faces(_), v::Place::Number(_)) => format!("face {p}"),
         _ => p.to_string(),
     }
 }
@@ -148,11 +148,21 @@ fn short(ui: &mut Ui, text: impl Into<String>) {
     response.on_hover_text(text);
 }
 
+fn with_unit(value: &str, unit: &str) -> String {
+    let unit = unit.trim().replace("^3", "³").replace("^2", "²");
+    if unit.is_empty() {
+        format!("{value}, unit not recorded")
+    } else if unit.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("{value} × {unit}")
+    } else {
+        format!("{value} {unit}")
+    }
+}
+
 fn volume(v: &v::Volume) -> String {
-    let value = v.error.map_or_else(
-        || "not recorded".into(),
-        |e| format!("{} {}", size(e), v.unit),
-    );
+    let value = v
+        .error
+        .map_or_else(|| "not recorded".into(), |e| with_unit(&size(e), &v.unit));
     format!(
         "{value}{}",
         shown(v.percent.map(|p| format!(" ({}%)", size(p))))
@@ -218,9 +228,8 @@ pub(super) fn details(ui: &mut Ui, c: &v::Comparison, r: &Row) {
     }
     if let Some(s) = &r.repeats {
         ui.label(format!(
-            "HEC-RAS runs apart  {} {}\n{}  {}",
-            size(s.distance),
-            s.unit,
+            "HEC-RAS runs apart  {}\n{}  {}",
+            with_unit(&size(s.distance), &s.unit),
             shown(s.place.as_ref().map(|p| place(r, p))),
             when(s.times, ["Low run", "High run"])
         ));
@@ -232,7 +241,7 @@ pub(super) fn details(ui: &mut Ui, c: &v::Comparison, r: &Row) {
     for (i, side) in ["First", "Second"].iter().enumerate() {
         let places = &r.left_out.places[i];
         for p in places.iter().take(100) {
-            ui.label(format!("{side} only  {p}"));
+            ui.label(format!("{side} only  {}", place(r, p)));
         }
         if places.len() > 100 {
             ui.weak(format!("{} more places", places.len() - 100));
@@ -274,26 +283,47 @@ pub(super) fn reason(r: &Row) -> String {
     text.to_owned()
 }
 
-fn number(x: f64, unit: &str) -> String {
-    let value = if x == 0. {
+fn rounded(x: f64) -> String {
+    if x == 0. {
         "0.000".into()
     } else if !(0.001..1e6).contains(&x.abs()) {
         size(x)
     } else {
         format!("{x:.3}")
-    };
-    format!("{value} {unit}")
+    }
+}
+
+fn number(x: f64, unit: &str) -> String {
+    with_unit(&rounded(x), unit)
 }
 
 fn difference(l: &v::Largest, unit: &str) -> String {
     let x = l.difference;
-    if x.abs() > l.tolerance
-        && (!(0.001..1e6).contains(&x.abs()) || (x.abs() * 1000.).round() / 1000. <= l.tolerance)
-    {
-        format!("{} {unit}", decimal(x))
-    } else {
-        number(x, unit)
+    let side = x.abs().total_cmp(&l.tolerance);
+    for value in [rounded(x), size(x), decimal(x)] {
+        if value.len() <= 12
+            && value
+                .parse::<f64>()
+                .is_ok_and(|n| n.abs().total_cmp(&l.tolerance) == side)
+        {
+            return with_unit(&value, unit);
+        }
     }
+    // The exact value is in the details. Keep a very close call on the correct side.
+    let edge = l.tolerance.copysign(x);
+    let bound = rounded(edge);
+    if bound.parse::<f64>() == Ok(edge) {
+        let sign = if x > edge { ">" } else { "<" };
+        return format!("{sign} {bound} {unit}");
+    }
+    // For a limit with many digits, use a strict bound on the value itself.
+    let bound = format!("{x:.5e}");
+    let sign = if bound.parse::<f64>().is_ok_and(|b| x > b) {
+        ">"
+    } else {
+        "<"
+    };
+    format!("{sign} {bound} {unit}")
 }
 
 // Fixed widths keep the headings aligned with the scrolling rows. In a narrow
@@ -448,18 +478,22 @@ fn measures(ui: &mut Ui, c: &v::Comparison, columns: &Columns, selected: &mut Op
         }
         skipped.sort_by(|a, b| a.1.cmp(&b.1));
         for same in skipped.chunk_by(|a, b| a.1 == b.1) {
-            let names = same
-                .iter()
-                .map(|(i, _)| c.rows[*i].quantity.to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let line = format!("Not compared: {names}. {}", same[0].1);
-            ui.weak(line);
-            for &(i, _) in same {
-                if let Some(d) = &c.rows[i].detail {
-                    ui.push_id(i, |ui| ui.collapsing("Details", |ui| ui.label(d)));
+            ui.horizontal_wrapped(|ui| {
+                ui.weak("Not compared:");
+                for &(i, _) in same {
+                    let r = &c.rows[i];
+                    if ui
+                        .add(
+                            egui::Button::selectable(*selected == Some(i), r.quantity.to_string())
+                                .small(),
+                        )
+                        .clicked()
+                    {
+                        *selected = Some(i);
+                    }
                 }
-            }
+                ui.weak(&same[0].1);
+            });
         }
     }
 }
@@ -479,7 +513,21 @@ fn origin(ui: &mut Ui, run: &v::Run) {
     macro_rules! list { ($($name:literal:$field:ident),*) => {$(
         if run.$field!=Fact::NotApplicable { ui.label(format!("{}  {}",$name,fact(&run.$field))); }
     )*} }
-    list!("Program":program,"Version":version,"Solver":solver,"Requested":requested_solver,"Cores":cores,"Device":device,"Started (local)":started_local,"Started (UTC)":started_utc,"Computation (s)":computation_seconds,"Total (s)":wall_seconds,"Slim":slim,"Follow HEC-RAS exactly":follow_ras,"Rules":rules,"Other rules allowed":rules_allowed,"Rain factor":rain_scale,"Finished":finished,"Unstable":unstable,"First instability":log_instability,"Steps redone":steps_redone,"Not converged":steps_not_converged);
+    list!("Program":program,"Version":version,"Solver":solver,"Requested":requested_solver,"Cores":cores,"Device":device,"Started (local)":started_local,"Started (UTC)":started_utc,"Computation (s)":computation_seconds,"Total (s)":wall_seconds,"Rules":rules,"Rain factor":rain_scale,"Unstable":unstable,"First instability":log_instability,"Steps redone":steps_redone,"Not converged":steps_not_converged);
+    for (name, value) in [
+        ("Slim", run.slim),
+        ("Follow HEC-RAS exactly", run.follow_ras),
+        ("Other rules allowed", run.rules_allowed),
+        ("Finished", run.finished),
+    ] {
+        let word = match value {
+            Known(true) => "Yes".into(),
+            Known(false) => "No".into(),
+            Fact::NotApplicable => continue,
+            _ => fact(&value),
+        };
+        ui.label(format!("{name}  {word}"));
+    }
     match &run.permissions {
         Known(p) if !p.is_empty() => {
             ui.label(format!("Permissions  {}", p.join(", ")));
@@ -529,11 +577,15 @@ pub(super) fn summary(c: &v::Comparison, i: usize) -> String {
             }
         };
     }
-    let mut parts = vec![format!(
-        "{} {}",
-        fact(field!(program)),
-        fact(field!(version))
-    )];
+    let program = match field!(program) {
+        Known(name) => name.to_string(),
+        value => format!("Program {}", fact(value)),
+    };
+    let mut parts = vec![match field!(version) {
+        Known(version) => format!("{program} {version}"),
+        Fact::Missing | Fact::NotApplicable => program,
+        value => format!("{program} · Version {}", fact(value)),
+    }];
     if !matches!(field!(solver), Fact::NotApplicable) {
         parts.push(match field!(solver) {
             Fact::Missing => "Solver not recorded".into(),
@@ -641,6 +693,10 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn valid(&self) -> bool {
+        !self.invalid.contains(&true)
+    }
+
     fn show(&mut self, ui: &mut Ui, s: &mut Limits, u: &str) -> bool {
         let mut amount = |ui: &mut Ui, i: usize, name: String, x: &mut f64| {
             let scale = if i == 3 { 100. } else { 1. };
@@ -659,7 +715,7 @@ impl Editor {
                         .desired_width(72.),
                 )
                 .accessible_name(name);
-            if field.lost_focus() {
+            if field.changed() || field.lost_focus() {
                 if let Ok(n) = text.trim().parse::<f64>()
                     && n >= 0.
                     && n.is_finite()
@@ -700,9 +756,10 @@ impl Editor {
             }
         });
         if s.highest_flow_time.is_none() {
+            self.text[5] = None;
             self.invalid[5] = false;
         }
-        let valid = !self.invalid.contains(&true);
+        let valid = self.valid();
         if !valid {
             ui.label("Use a point, such as 0.05. Enter a finite, nonnegative number.");
         }
@@ -712,7 +769,6 @@ impl Editor {
 impl Page {
     pub(super) fn why(&self, e: &v::Refused) -> String {
         let mut why = e.reason.clone();
-        let mut repeat = 0;
         for (i, r) in self
             .entries
             .iter()
@@ -724,8 +780,7 @@ impl Page {
             } else if i == self.pair[1] {
                 "Second result".into()
             } else {
-                repeat += 1;
-                format!("Repeat {repeat}")
+                format!("{}, {}", r.name, r.when)
             };
             why = why.replace(&*r.path.to_string_lossy(), &side);
         }
@@ -776,6 +831,9 @@ impl Page {
                 });
             });
         }
+        if let Some(notice) = self.notice {
+            ui.label(notice);
+        }
         if let Some(e) = &self.error {
             self.refusal(ui, e);
         }
@@ -794,10 +852,10 @@ impl Page {
             ui.ctx().request_repaint_after(wait);
             if wait.is_zero() && self.automatic.is_none() {
                 let table = c.clone();
-                let inputs = self.inputs.clone();
+                let inputs = self.compared_inputs.clone();
                 self.next = None;
                 self.automatic = Some(Job::start(ui.ctx(), move || {
-                    check_files(&table, &inputs, None)
+                    check_files(&table, &inputs, None).map(|(stale, _)| stale)
                 }));
             }
         }
