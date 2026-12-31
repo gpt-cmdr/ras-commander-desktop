@@ -306,12 +306,13 @@ with h5py.File("places-exchanged.hdf", "r+") as f:
     exchange(g, ["Cross Sections/Attributes"], 0, 1)
     exchange(g, ["Storage Areas/Attributes"], 0, 2)
 
-# Three faces of cell 2 say that they are beside cell 0, beside none, and beside one that isn't there.
+# Faces of cell 2 say that they are beside cell 0, beside none, beside one that isn't there, and
+# beside cell 0 twice.
 places("places-damaged.hdf", turned(30, 406000, 1800000), projection="EPSG:2965", west=moved, moved=500)
 with h5py.File("places-damaged.hdf", "r+") as f:
     beside = f["Geometry/2D Flow Areas/West/Faces Cell Indexes"]
-    for face, cell in [(5, 0), (4, -1), (6, 99)]:
-        beside[face, 0] = cell
+    for face, side, cell in [(5, 0, 0), (4, 0, -1), (6, 0, 99), (1, 1, 0)]:
+        beside[face, side] = cell
 
 # Cross section 900 has both ends at one place.
 places("places-point.hdf", turned(30, 406000, 1800000), projection="EPSG:2965")

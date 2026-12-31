@@ -114,13 +114,17 @@ fn wait_until_said(h: &mut Harness<'static, App>, text: &str) {
 }
 
 /// Types a place into the open panel and presses Enter.
-fn find(h: &mut Harness<'static, App>, text: &str) -> Vec<String> {
+fn enter(h: &mut Harness<'static, App>, text: &str) {
     h.get_by_role_and_label(Role::TextInput, "Find").focus();
     h.run_steps(2);
     h.event(egui::Event::Text(text.into()));
     h.run_steps(3);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
+}
+
+fn find(h: &mut Harness<'static, App>, text: &str) -> Vec<String> {
+    enter(h, text);
     answered(h)
 }
 
@@ -707,7 +711,10 @@ fn a_reload_of_the_map_leaves_no_place_that_was_not_compared_with_the_old_one() 
     click_at(&mut h, "places", 199.0, 101.0);
     meanwhile(&mut h, &|h| press(h, "Face 4 in West"));
     not_the_chosen(&mut h, "Face 4 in West");
-    // Clicked, or refused, nothing is known of it.
+    // Typed, clicked or refused, nothing is known of it.
+    reload(&mut h, &file, "places-several");
+    assert_eq!(meanwhile(&mut h, &|h| enter(h, "face 4 west")), [""; 0]);
+    no_numbers(&mut h, "Click a cell, a face");
     reload(&mut h, &file, "places-several");
     let at = h.state().map.seen_at(model("places", 325.0, 125.0));
     assert_eq!(meanwhile(&mut h, &|h| ask(h, at)), [""; 0]);
@@ -719,6 +726,56 @@ fn a_reload_of_the_map_leaves_no_place_that_was_not_compared_with_the_old_one() 
     refused(&mut h, "Cell 2 in West");
     reload(&mut h, &file, "places-moved");
     no_numbers(&mut h, "Click a cell, a face");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_plan_that_has_other_files_now_empties_the_panel() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places-several", "tables-other-files", SIZE, 1.0);
+    let plan = dir.join("M.p04");
+    let text = std::fs::read_to_string(&plan).unwrap();
+    // The project is read again, and the plan names a geometry. The map stays, as it doesn't show the
+    // plan's input.
+    let names = |h: &mut Harness<'static, App>, geometry: &str| {
+        std::fs::write(&plan, text.replace("=g02", geometry)).unwrap();
+        read_again(h);
+        h.run_steps(3);
+    };
+    let at = h.state().map.seen_at(model("places", 150.0, 100.0));
+    let count = Arc::new(());
+    for (made, reading) in [(false, false), (false, true), (true, false), (true, true)] {
+        names(&mut h, "=g02");
+        prepared(&mut h, &dir, "places-several");
+        ask(&mut h, at);
+        answered(&mut h);
+        pick(&mut h, INPUT, GEOMETRY);
+        assert_eq!(answered(&mut h), ["Face 4 in West"]);
+        h.get_by_label("Area (ft²): 104");
+        let held = reading.then(|| turns::TABLES.turn(false, &Arc::downgrade(&count)));
+        if reading {
+            ask(&mut h, at);
+        }
+        let why = if made {
+            replace(&dir.join("M.g01.hdf"), "places-exchanged");
+            "Click a cell, a face"
+        } else {
+            "This plan has no file with a geometry yet."
+        };
+        std::fs::remove_file(dir.join("M.p04.tmp.hdf")).unwrap();
+        names(&mut h, "=g01");
+        drop(held);
+        no_numbers(&mut h, why);
+        picture(&mut h, &format!("tables, other files, {made}"));
+    }
+    h.get_by_value("geometry, M.g01.hdf");
+    find(&mut h, "face 4 west");
+    h.get_by_label("Area (ft²): 105");
+    // Nothing is new in the plan.
+    read_again(&mut h);
+    h.run_steps(3);
+    h.get_by_label("Area (ft²): 105");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -784,7 +841,7 @@ fn a_file_that_contradicts_itself_about_a_face_shows_no_numbers() {
     prepared(&mut h, &dir, "places-damaged");
     click_at(&mut h, "places", 80.0, 180.0);
     h.get_by_label("Copy");
-    for typed in ["face 4 west", "face 5 west", "face 6 west"] {
+    for typed in ["face 4 west", "face 5 west", "face 6 west", "face 1 west"] {
         find(&mut h, typed);
         no_numbers(&mut h, why);
     }

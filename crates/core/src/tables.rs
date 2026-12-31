@@ -1132,7 +1132,8 @@ impl Catalog {
             let cells = cells.into_iter().flatten().filter(|i| *i >= 0.0);
             let cells: Vec<_> = cells.map(|i| i as usize).collect();
             let has = |cell: &usize| around(s, &base, *cell).is_ok_and(|own| own.contains(&[face]));
-            if cells.is_empty() || !cells.iter().all(has) {
+            // None, or the same one twice.
+            if cells.first() == cells.get(1) || !cells.iter().all(has) {
                 return Err("The file contradicts itself about the cells beside this face".into());
             }
             Ok(cells)
