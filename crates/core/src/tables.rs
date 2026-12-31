@@ -207,8 +207,8 @@ impl Curve {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Stamp {
-    length: u64,
-    modified: SystemTime,
+    pub length: u64,
+    pub modified: SystemTime,
     created: Option<SystemTime>,
     #[cfg(unix)]
     inode: u64,

@@ -17,7 +17,7 @@ pub(super) fn levels(
     levels: [f64; 2],
     single: [bool; 2],
     ground: f64,
-    ground_single: bool,
+    ground_single: [bool; 2],
 ) -> Seen {
     if levels.iter().any(|l| !l.is_finite()) {
         return Seen::Values(levels, single);
@@ -27,7 +27,7 @@ pub(super) fn levels(
         return Seen::DryInBoth;
     }
     let or = |f: usize| match dry[f] {
-        true => (ground, ground_single),
+        true => (ground, ground_single[f]),
         false => (levels[f], single[f]),
     };
     let [a, b] = [or(0), or(1)];
@@ -407,7 +407,7 @@ mod tests {
     #[test]
     fn the_ground_of_a_dry_cell_counts_with_its_own_digits() {
         for (pair, expected) in [([1.0, 3.0], [true, false]), ([3.0, 1.0], [false, true])] {
-            match levels(pair, [false; 2], 2.0, true) {
+            match levels(pair, [false; 2], 2.0, [true; 2]) {
                 Seen::Values(_, single) => assert_eq!(single, expected),
                 _ => panic!("only one is dry"),
             }
