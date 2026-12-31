@@ -271,18 +271,19 @@ jobs:
             Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
             $element = [Windows.Automation.AutomationElement]
             $window = $element::FromHandle($program.MainWindowHandle)
-            $engine = $null
-            foreach ($try in 1..20) {
-              foreach ($label in ("Engine: $($report.version)", "Engine: fast-unsteady.exe")) {
-                $name = New-Object Windows.Automation.PropertyCondition($element::NameProperty, $label)
-                $engine = $window.FindFirst('Descendants', $name)
-                if ($engine) { break }
-              }
-              if ($engine) { break }
+            # The names come from engine_state in frame.rs. The window looks for the engine and asks it
+            # for its version while it is open already, so the good name has to stay for a while.
+            $button = New-Object Windows.Automation.PropertyCondition($element::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+            $good = 0
+            foreach ($try in 1..30) {
+              $names = $window.FindAll('Descendants', $button) | ForEach-Object { $_.Current.Name }
+              $engine = $names -match '^(Fast Unsteady|Engine not found$|Engine does not start$)'
+              $good = if ("$engine" -like 'Fast Unsteady*') { $good + 1 } else { 0 }
+              if ($good -eq 8) { break }
               Start-Sleep 1
             }
-            if (!$engine) { throw 'The window did not find the engine.' }
-            $engine.Current.Name
+            if ($good -ne 8) { throw "The window has no working engine. It says: '$engine'" }
+            "$engine"
           } finally {
             if (!$program.HasExited) { Stop-Process -InputObject $program }
           }
