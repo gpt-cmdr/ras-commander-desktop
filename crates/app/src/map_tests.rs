@@ -1329,7 +1329,7 @@ fn a_typed_system_is_checked_before_anything_is_drawn_with_it() {
         // As ArcGIS writes it with a system for heights, and with a mark for the encoding.
         let feet = r#"PROJCS["NAD_1983_StatePlane_Indiana_East_FIPS_1301_Feet",GEOGCS["GCS_North_American_1983",DATUM["D_North_American_1983",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",328083.3333333333],PARAMETER["False_Northing",820208.3333333333],PARAMETER["Central_Meridian",-85.66666666666667],PARAMETER["Scale_Factor",0.9999666666666667],PARAMETER["Latitude_Of_Origin",37.5],UNIT["Foot_US",0.3048006096012192]]"#;
         let heights = r#"VERTCS["NAVD_1988",VDATUM["North_American_Vertical_Datum_1988"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Meter",1.0]]"#;
-        for text in [format!("{feet},{heights}"), "\u{feff}EPSG:2965".into()] {
+        for text in [format!("{feet},{heights}"), "\u{feff}2965".into()] {
             let mut map = Map::default();
             let made = make(&text, read.clone()).unwrap();
             map.show("a.g01.hdf".into(), made).unwrap();

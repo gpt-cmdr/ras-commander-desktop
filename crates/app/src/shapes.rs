@@ -403,6 +403,11 @@ fn a_shapefile_is_drawn_with_the_coordinate_system_of_its_prj_file() {
         assert!(drawn.notes.is_empty(), "{:?}", drawn.notes);
         assert!(drawn.extent.contains(Coord::new(a[0], a[1])));
     }
+    // Also in a file with a single shape.
+    let [middle, wrong] = [[-85.393, 40.191], [-9999., -9999.]];
+    write(4326, &[a, middle, wrong, b]);
+    let drawn = read();
+    assert!(drawn.notes.is_empty(), "{:?}", drawn.notes);
     points(4326, &[[179.5, 51.], [181., 52.], [220., 58.]]);
     let drawn = read();
     assert!(drawn.notes.is_empty(), "{:?}", drawn.notes);
@@ -429,30 +434,34 @@ fn a_shapefile_is_drawn_with_the_coordinate_system_of_its_prj_file() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Whether a layer's shapes lie on the Earth. A few wrong points among them say nothing about the
-/// coordinate system, so it goes by most of the first ones.
+/// Whether a layer lies on the Earth. A few wrong points in it say nothing about the coordinate
+/// system, so it goes by most points of its first shapes.
 fn lands(layer: &Layer) -> bool {
     let data = &layer.dataset;
     let Ok(to) = data.lonlat_conversion() else {
         return false;
     };
-    let on_earth = |e: Extent| {
-        // Files about the Pacific count on beyond 180 degrees.
-        let (west, east) = (e.min_x >= -180.5, e.max_x <= 360.5);
-        !e.is_empty() && west && east && e.min_y >= -90.5 && e.max_y <= 90.5
-    };
-    let shapes = data.features.rows().filter_map(|row| row.geometry());
+    // Files about the Pacific count on beyond 180 degrees.
+    let on_earth = |c: Coord| (-180.5..=360.5).contains(&c.x) && (-90.5..=90.5).contains(&c.y);
     let (mut all, mut landed) = (0, 0);
-    for shape in shapes.filter(|g| !g.extent().is_empty()).take(1000) {
-        all += 1;
-        let place = Dataset::converted_to_lonlat(&to, &shape);
-        landed += usize::from(place.is_some_and(|g| on_earth(g.extent())));
+    for shape in data
+        .features
+        .rows()
+        .filter_map(|row| row.geometry())
+        .take(1000)
+    {
+        shape.for_each_coord(|c| all += usize::from(c.is_finite()));
+        if let Some(there) = Dataset::converted_to_lonlat(&to, &shape) {
+            there.for_each_coord(|c| landed += usize::from(on_earth(c)));
+        }
     }
-    match all {
-        // Of a large file, only what is in view is read.
-        0 => layer.extent().is_empty() || on_earth(layer.extent()),
-        _ => landed * 2 >= all,
+    if all > 0 {
+        return landed * 2 >= all;
     }
+    // Of a large file, only what is in view is read.
+    let e = layer.extent();
+    let corners = [Coord::new(e.min_x, e.min_y), Coord::new(e.max_x, e.max_y)];
+    e.is_empty() || corners.into_iter().all(on_earth)
 }
 
 /// Reads a shapefile. It is drawn with the coordinate system its `.prj` file names. When that names
