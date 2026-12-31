@@ -314,7 +314,7 @@ fn other_mesh(
     }))
 }
 
-fn length_unit(s: &ReadOnlyHdfSession) -> Result<&'static str, String> {
+pub(crate) fn length_unit(s: &ReadOnlyHdfSession) -> Result<&'static str, String> {
     let stated = s.unit_system_evidence("/").map_err(|e| e.to_string())?;
     match stated.value.value().map_or("", |s| s.trim()) {
         "US Customary" => Ok("ft"),

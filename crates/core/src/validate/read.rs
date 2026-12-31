@@ -1,0 +1,355 @@
+//! The two files: what they say about their times, and words for what can't be read.
+
+use super::job::{Got, Not, from_each, stopped};
+use super::{HIGHEST, Moment, NAMES, RESULTS, ROOM, TIME, Window};
+use crate::META_BYTES;
+use crate::tables::{Stamp, stamp};
+use hdf5_reader::Hdf5File;
+use hdf5_reader::io::Cursor;
+use hdf5_reader::messages::HdfMessage;
+use hdf5_reader::messages::layout::DataLayout;
+use ras_commander_fast_hdf::hdf::metadata::{MetadataValue, TypedAttribute};
+use ras_commander_fast_hdf::hdf::time::{parse_hec_ms_stamp, parse_hec_stamp};
+use ras_commander_fast_hdf::hdf::{DecodeBudget, ReadOnlyHdfSession};
+use ras_commander_fast_hdf::{Error, ErrorKind};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+/// More texts than this in one list can't be names or times of a model.
+const MANY: u64 = 1_000_000;
+
+/// What isn't there is `None`. What is there and can't be read stays an error.
+pub(super) fn there<T>(read: Result<T, Error>) -> Result<Option<T>, String> {
+    match read {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Something in a file doesn't agree with itself or with the rest.
+pub(super) fn bad(file: &File, name: &str, why: &str) -> Not {
+    format!("\"{name}\" of the {} {why}.", NAMES[file.which]).into()
+}
+
+/// The library can't read something in a file.
+pub(super) fn broken(file: &File, name: &str, detail: &str) -> Not {
+    let mut not = bad(file, name, "can't be read");
+    not.detail = Some(format!("{name}: {detail}"));
+    not
+}
+
+/// `None` also for a value that is no number.
+pub(super) fn number(attributes: &[TypedAttribute], name: &str) -> Option<f64> {
+    let number = match &attributes.iter().find(|a| a.name == name)?.value {
+        MetadataValue::Float(v) => *v.first()?,
+        MetadataValue::Signed(v) => *v.first()? as f64,
+        _ => return None,
+    };
+    number.is_finite().then_some(number)
+}
+
+pub(super) fn texts<'a>(attributes: &'a [TypedAttribute], name: &str) -> &'a [String] {
+    match attributes.iter().find(|a| a.name == name).map(|a| &a.value) {
+        Some(MetadataValue::Strings(v)) => v,
+        _ => &[],
+    }
+}
+
+pub(super) fn last_part(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// When a file's values over time were written.
+pub(super) struct Times {
+    /// In milliseconds since 1970, each later than the one before.
+    pub all: Vec<i64>,
+    /// How many rows the file made room for. HEC-RAS can write fewer times than that.
+    pub rows: usize,
+}
+
+impl Times {
+    /// Those of a run that was planned from `start` to `end`, if the file says so. The reason of an
+    /// error goes on after "The times can't be used:".
+    fn read(file: &File, planned: &Got<[i64; 2]>) -> Got<Self> {
+        let exact = file.list(&format!("{TIME}/Time Date Stamp (ms)"))?;
+        let parse = match exact {
+            Some(_) => parse_hec_ms_stamp,
+            None => parse_hec_stamp,
+        };
+        let stamps = match exact {
+            Some(stamps) => stamps,
+            None => {
+                let none = "it doesn't say when its values were written";
+                let stamps = file.list(&format!("{TIME}/Time Date Stamp"))?;
+                stamps.ok_or_else(|| Not::from(none.to_owned()))?
+            }
+        };
+        let rows = stamps.len();
+        let written = file.written(rows)?;
+        let all = stamps[..written].iter().map(|text| match parse(text) {
+            Ok(stamp) => Ok(stamp.timestamp.ms_since_epoch()),
+            Err(e) => {
+                let mut not = Not::from(format!("\"{text}\" is no date and time"));
+                not.detail = Some(e.to_string());
+                Err(not)
+            }
+        });
+        let all = all.collect::<Got<Vec<_>>>()?;
+        if all.is_empty() {
+            return Err("none was written".to_owned().into());
+        }
+        if !all.is_sorted_by(|a, b| a < b) {
+            return Err("they don't follow each other".to_owned().into());
+        }
+        if let Ok([start, end]) = *planned
+            && (all[0] < start || all[all.len() - 1] > end)
+        {
+            let (start, end) = (Moment(start), Moment(end));
+            return Err(format!("some lie outside of its run, {start} to {end}").into());
+        }
+        Ok(Self { all, rows })
+    }
+
+    /// The time between two outputs: the middle one, because the last can be shorter. `None` with a
+    /// single time.
+    pub fn interval(&self) -> Option<i64> {
+        let mut steps: Vec<_> = self.all.windows(2).map(|t| t[1] - t[0]).collect();
+        steps.sort_unstable();
+        steps.get(steps.len() / 2).copied()
+    }
+}
+
+/// One of the two results.
+pub(super) struct File {
+    pub s: ReadOnlyHdfSession,
+    /// 0 for the first result, 1 for the second.
+    pub which: usize,
+    pub times: Got<Times>,
+    pub window: Got<Window>,
+    /// The version of HEC-RAS, as the file says it.
+    pub version: String,
+    /// The library's own reader. It knows where in the file a table is.
+    places: Hdf5File,
+    /// What the file was before anything was read.
+    before: Stamp,
+}
+
+impl File {
+    /// Opens both, or says what is against either.
+    pub fn both(paths: [&Path; 2], cancel: &AtomicBool) -> Got<[Self; 2]> {
+        // Whatever a damaged file says, the library takes no more than this for all that is read
+        // at the same time.
+        let budget = DecodeBudget::new(ROOM as u64 / 2, Duration::from_secs(10));
+        let budget = Arc::new(budget.map_err(|e| e.to_string())?);
+        from_each(|i| {
+            stopped(cancel)?;
+            Self::open(paths[i], i, budget.clone())
+        })
+    }
+
+    fn open(path: &Path, which: usize, budget: Arc<DecodeBudget>) -> Got<Self> {
+        let refused = |why: &str, detail: Option<String>| Not {
+            detail,
+            ..Not::from(format!("{} {why}.", path.display()))
+        };
+        let unread = |detail: String| refused("can't be read", Some(detail));
+        let before = stamp(path).map_err(unread)?;
+        // Every chunk is needed once, so none is kept. But with a place to keep them the library
+        // counts those that it unpacks, and that shows which ones were never written.
+        let s = ReadOnlyHdfSession::with_cache_options(path, 1, false, 1, 1);
+        let s = s.map_err(|e| unread(e.to_string()))?;
+        // Some of a file that is cut off can be read, and a part would pass for the whole.
+        if crate::prepared::whole(path).is_err() {
+            return Err(refused("is cut off or still being written", None));
+        }
+        s.set_decode_budget(budget);
+        let has = |path: &str| there(s.group_members(path)).map_err(unread);
+        if has(TIME)?.is_none() && has(HIGHEST)?.is_none() {
+            return Err(refused("holds no unsteady results", None));
+        }
+        if has("Geometry")?.is_none() {
+            return Err(refused("holds no geometry", None));
+        }
+        let about = s.typed_group_attributes("/");
+        let about = about.map_err(|e| unread(e.to_string()))?;
+        let mut file = Self {
+            s,
+            which,
+            times: Err(Not::default()),
+            window: Err(Not::default()),
+            version: texts(&about, "File Version").concat(),
+            places: Hdf5File::open(path).map_err(|e| unread(e.to_string()))?,
+            before,
+        };
+        let planned = planned(&file);
+        file.times = Times::read(&file, &planned);
+        file.window = window(&file, planned);
+        Ok(file)
+    }
+
+    /// An error if somebody wrote to it since it was opened.
+    pub fn unchanged(&self) -> Got<()> {
+        let path = self.s.path();
+        match stamp(path) {
+            Ok(now) if now == self.before => Ok(()),
+            _ => Err(format!("{} changed while it was compared.", path.display()).into()),
+        }
+    }
+
+    /// Whether a table that is stored in one piece has a place in the file. One that was never
+    /// written has none, and the library gives zeros for it.
+    pub fn stored(&self, path: &str) -> Got<bool> {
+        let table = self.places.dataset(path);
+        let about = table.and_then(|t| self.places.get_or_parse_header(t.address()));
+        let about = about.map_err(|e| broken(self, last_part(path), &e.to_string()))?;
+        let wide = self.places.superblock().offset_size;
+        Ok(!about.messages.iter().any(|message| {
+            matches!(message, HdfMessage::DataLayout(l) if matches!(l.layout,
+                DataLayout::Contiguous { address, .. } if Cursor::is_undefined_offset(address, wide)))
+        }))
+    }
+
+    /// The groups below a path. Empty if it isn't there.
+    pub fn groups(&self, path: &str) -> Got<Vec<String>> {
+        let members = there(self.s.group_members(path));
+        let members = members.map_err(|e| broken(self, last_part(path), &e))?;
+        Ok(members.map_or_else(Vec::new, |m| m.groups))
+    }
+
+    /// The groups and tables below a path. Empty if it isn't there.
+    pub fn members(&self, path: &str) -> Got<Vec<String>> {
+        let mut all = self.groups(path)?;
+        let members = there(self.s.group_members(path)).ok().flatten();
+        all.extend(members.map_or_else(Vec::new, |m| m.datasets));
+        Ok(all)
+    }
+
+    /// A list of names or of times. `None` if the file has none.
+    pub fn list(&self, path: &str) -> Got<Option<Vec<String>>> {
+        let unread = |e: String| broken(self, last_part(path), &e);
+        let Some(about) = there(self.s.numeric_capability(path)).map_err(unread)? else {
+            return Ok(None);
+        };
+        if !matches!(about.shape[..], [all] if all <= MANY) {
+            return Err(bad(self, last_part(path), "is no list"));
+        }
+        there(self.s.read_strings(path)).map_err(unread)
+    }
+
+    /// How many of the times were written. HEC-RAS makes room for all of them before it starts.
+    fn written(&self, rows: usize) -> Got<usize> {
+        let unclear = |what: String| {
+            Not::from(format!(
+                "how many of them were written isn't clear, because {what}"
+            ))
+        };
+        let path = format!("{TIME}/Time");
+        let about = there(self.s.typed_dataset_attributes(&path, META_BYTES));
+        let about = about.map_err(|e| broken(self, "Time", &e))?;
+        let about = about.as_ref().and_then(|a| a.value());
+        let name = "Number of actual Time Steps";
+        let mut about = about.into_iter().flatten();
+        let Some(count) = about.find(|a| a.name == name) else {
+            return Ok(rows);
+        };
+        let count = match &count.value {
+            MetadataValue::Signed(v) => v.iter().map(|n| i128::from(*n)).collect(),
+            MetadataValue::Unsigned(v) => v.iter().map(|n| i128::from(*n)).collect(),
+            _ => Vec::new(),
+        };
+        let [count] = count[..] else {
+            return Err(unclear(format!("\"{name}\" isn't one whole number")));
+        };
+        let known = usize::try_from(count).ok().filter(|n| *n <= rows);
+        known.ok_or_else(|| unclear(format!("it says {count} and has {rows}")))
+    }
+}
+
+fn attributes(file: &File, path: &str) -> Got<Vec<TypedAttribute>> {
+    let read = there(file.s.typed_group_attributes(path));
+    let read = read.map_err(|e| broken(file, last_part(path), &e))?;
+    Ok(read.unwrap_or_default())
+}
+
+/// The start and the end that a run was to have.
+fn planned(file: &File) -> Got<[i64; 2]> {
+    let plan = attributes(file, "Plan Data/Plan Information")?;
+    let planned = |name: &str| {
+        let text = texts(&plan, name).first();
+        let text = text.ok_or_else(|| Not::from(format!("it has no \"{name}\"")))?;
+        match parse_hec_stamp(text) {
+            Ok(stamp) => Ok(stamp.timestamp.ms_since_epoch()),
+            Err(e) => Err(Not {
+                detail: Some(e.to_string()),
+                ..Not::from(format!("its \"{name}\", {text}, is no date and time"))
+            }),
+        }
+    };
+    let start = planned("Simulation Start Time")?;
+    let end = planned("Simulation End Time")?;
+    if end < start {
+        return Err("its planned end lies before its start".to_owned().into());
+    }
+    Ok([start, end])
+}
+
+/// The reason of an error goes on after "Which time it covers isn't known:".
+fn window(file: &File, planned: Got<[i64; 2]>) -> Got<Window> {
+    let times = file.times.as_ref().map_err(Clone::clone)?;
+    let last = times.all[times.all.len() - 1];
+    let [start, end] = planned?;
+    let summary = attributes(file, &format!("{RESULTS}/Summary"))?;
+    let solution = texts(&summary, "Solution").first();
+    let failed = solution.is_some_and(|s| !s.contains("Successfully"));
+    // The planned end can lie between two outputs. Then the last one before it is no early end.
+    let one_more = times.interval().is_none_or(|step| last + step <= end);
+    let ended_early = failed || last < end && one_more;
+    Ok(Window {
+        start: Moment(start),
+        end: Moment(if ended_early { last } else { end }),
+        ended_early,
+    })
+}
+
+/// A time given in days after the start. HEC-RAS keeps them in 32 bits, and after three days those
+/// are up to a hundredth of a second off. So a time that close to a whole minute or second is that.
+/// `None` for a time that no calendar has.
+pub(super) fn moment(start: i64, days: f64) -> Option<i64> {
+    let ms = days * 86_400_000.0;
+    let off = ms.abs() * f64::from(f32::EPSILON) / 2.0 + 0.5;
+    let near = [60_000.0, 1_000.0].map(|unit| (ms / unit).round() * unit);
+    let near = near.into_iter().find(|n| (n - ms).abs() <= off);
+    let ms = near.unwrap_or(ms.round());
+    // Ten thousand years.
+    let possible = ms.abs() < 3.2e14;
+    possible.then(|| start + ms as i64)
+}
+
+/// Writes small files. The tests of the whole comparison use more of it.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../tests/data/hdf.rs"]
+pub(super) mod made_up;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_in_32_bits_is_the_minute_it_was() {
+        for minutes in 0..200_000 {
+            let days = f64::from((f64::from(minutes) / 1440.0) as f32);
+            assert_eq!(moment(0, days), Some(i64::from(minutes) * 60_000));
+        }
+        // What isn't near a whole second stays as it is.
+        assert_eq!(moment(5, 0.000_01), Some(869));
+        for nonsense in [f64::NAN, f64::INFINITY, 1e300, -1e300] {
+            for start in [-2_208_902_400_000, 0, 1] {
+                assert_eq!(moment(start, nonsense), None);
+            }
+        }
+    }
+}

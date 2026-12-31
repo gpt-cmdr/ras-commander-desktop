@@ -6,6 +6,7 @@
 //! - [`prepared`]: whether the files prepared for a plan are whole and belong together.
 //! - [`refusals`]: what the engine has against a plan, in plain words.
 //! - [`results`]: summaries of a plan HDF, and a quick comparison of two of them.
+//! - [`validate`]: two results of the same plan side by side, quantity by quantity.
 //! - [`layers`]: map layers read from a plan HDF.
 //! - [`mapper`]: RAS Mapper's list of a project's layers, and its terrains and classifications.
 //! - [`commands`]: what an agent can ask of the open window, defined once.
@@ -29,6 +30,7 @@ pub mod sources;
 pub mod stage;
 pub mod tables;
 pub mod turns;
+pub mod validate;
 
 /// Does the work of a thread and tells what came of it, or nothing after a panic. Whoever is woken then
 /// finds one or the other at once.
