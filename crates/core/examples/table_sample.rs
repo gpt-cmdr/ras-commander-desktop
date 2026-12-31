@@ -1,10 +1,13 @@
 //! Compare the copied numbers with scripts/table_sample.py. No model data in the checkout.
-use ras_gui_core::tables::{Place::*, open};
+use ras_gui_core::tables::{Number, Place::*, open};
 use std::{path::Path, time::Instant};
 
 fn main() -> Result<(), String> {
     let path = std::env::args_os().nth(1).expect("Give a model file");
     let f = open(Path::new(&path))?;
+    if f.unassigned > 0 {
+        eprintln!("{} tables belong to no cross section", f.unassigned);
+    }
     if let Some(row) = std::env::args().nth(2) {
         let i = row.parse().expect("Give a cell number");
         for n in 1..=10 {
@@ -18,9 +21,32 @@ fn main() -> Result<(), String> {
         let c = f.read(p)?.curve?;
         let text = c.copy();
         print!("{kind} {i} {} ", text.lines().count() - 1);
-        for v in text.lines().skip(1).flat_map(|r| r.split('\t')) {
-            for b in v.parse::<f32>().unwrap().to_le_bytes() {
-                print!("{b:02x}");
+        for col in &c.columns {
+            print!("{}", col.stored);
+            if !col.unit.is_empty() {
+                print!(" ({})", col.unit);
+            }
+            print!("\t");
+        }
+        for (v, stored) in text
+            .lines()
+            .skip(1)
+            .flat_map(|r| r.split('\t'))
+            .zip(&c.values)
+        {
+            macro_rules! bits {
+                ($t:ty) => {
+                    for b in v.parse::<$t>().unwrap().to_le_bytes() {
+                        print!("{b:02x}");
+                    }
+                };
+            }
+            match stored {
+                Number::Float(_) => bits!(f32),
+                Number::Double(_) => bits!(f64),
+                Number::Index(_) => bits!(i32),
+                Number::Signed(_) => bits!(i64),
+                Number::Unsigned(_) => bits!(u64),
             }
         }
         println!();

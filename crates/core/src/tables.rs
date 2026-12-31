@@ -5,8 +5,8 @@ use crate::{
     results::{self, AREAS},
 };
 use ras_commander_fast_hdf::hdf::{
-    NumericValues, ReadOnlyHdfSession as File, Slice,
-    metadata::{CompoundTable, MetadataValue as Value, TypedAttribute},
+    AttributeType, NumericValues, ReadOnlyHdfSession as File, Slice,
+    metadata::{CompoundColumn, CompoundTable, MetadataValue as Value, TypedAttribute},
 };
 use std::{
     path::{Path, PathBuf},
@@ -49,6 +49,7 @@ pub struct Catalog {
 
 #[derive(Debug)]
 pub struct Area {
+    group: String,
     pub name: String,
     pub computed: Option<String>,
     pub settings: Vec<(String, String)>,
@@ -70,6 +71,7 @@ pub struct StorageArea {
     pub mode: Option<String>,
     pub has_curve: bool,
     simple: Vec<Single>,
+    missing: Vec<&'static str>,
 }
 
 /// Zero-based, like the map.
@@ -81,17 +83,48 @@ pub enum Place<'a> {
     Storage(&'a str),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Column {
     pub name: String,
     pub stored: String,
     pub unit: String,
     pub compare: bool,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub enum Number {
     Float(f32),
     Index(i32),
+    Double(f64),
+    Signed(i64),
+    Unsigned(u64),
+}
+impl std::fmt::Display for Number {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Float(x) => x.fmt(f),
+            Self::Double(x) => x.fmt(f),
+            Self::Index(x) => x.fmt(f),
+            Self::Signed(x) => x.fmt(f),
+            Self::Unsigned(x) => x.fmt(f),
+        }
+    }
+}
+
+fn numbers(row: NumericValues) -> Answer<Vec<Number>> {
+    use NumericValues::*;
+    Ok(match row {
+        F32(v) => v.into_iter().map(Number::Float).collect(),
+        F64(v) => v.into_iter().map(Number::Double).collect(),
+        I32(v) => v.into_iter().map(Number::Index).collect(),
+        I64(v) => v.into_iter().map(Number::Signed).collect(),
+        U64(v) => v.into_iter().map(Number::Unsigned).collect(),
+        I8(v) => v.into_iter().map(|x| Number::Signed(x.into())).collect(),
+        I16(v) => v.into_iter().map(|x| Number::Signed(x.into())).collect(),
+        U8(v) => v.into_iter().map(|x| Number::Unsigned(x.into())).collect(),
+        U16(v) => v.into_iter().map(|x| Number::Unsigned(x.into())).collect(),
+        U32(v) => v.into_iter().map(|x| Number::Unsigned(x.into())).collect(),
+        _ => return Err("Cannot read the type of these numbers".into()),
+    })
 }
 #[derive(Debug, Clone)]
 pub struct Single {
@@ -112,28 +145,45 @@ pub struct Curve {
     pub columns: Vec<Column>,
     pub elevation: usize,
     /// Row-major, including repeated elevations.
-    pub values: Vec<f32>,
+    pub values: Vec<Number>,
 }
 
+impl Column {
+    fn heading(&self) -> String {
+        if self.unit.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{} ({})", self.name, self.unit)
+        }
+    }
+}
+impl Table {
+    /// Copy the single values above the curve, including for a simple storage area.
+    pub fn copy(&self) -> String {
+        let mut rows: Vec<_> = self
+            .singles
+            .iter()
+            .map(|v| format!("{}\t{}", v.column.heading(), v.value))
+            .collect();
+        if let Ok(curve) = &self.curve {
+            rows.push(curve.copy());
+        }
+        rows.join("\n")
+    }
+}
 impl Curve {
     pub fn copy(&self) -> String {
         let mut out = self
             .columns
             .iter()
-            .map(|c| {
-                if c.unit.is_empty() {
-                    c.name.clone()
-                } else {
-                    format!("{} ({})", c.name, c.unit)
-                }
-            })
+            .map(Column::heading)
             .collect::<Vec<_>>()
             .join("\t");
         for row in self.values.chunks(self.columns.len()) {
             out.push('\n');
             out.push_str(
                 &row.iter()
-                    .map(f32::to_string)
+                    .map(Number::to_string)
                     .collect::<Vec<_>>()
                     .join("\t"),
             );
@@ -164,22 +214,99 @@ fn stamp(path: &Path) -> Answer<Stamp> {
 fn clean(s: &str) -> String {
     s.trim_matches([' ', '\0']).to_owned()
 }
+fn number(v: &Value, ty: &AttributeType, i: usize) -> Option<Number> {
+    Some(match v {
+        Value::Float(x) if matches!(ty, AttributeType::Float { bytes: 4, .. }) => {
+            Number::Float(*x.get(i)? as f32)
+        }
+        Value::Float(x) => Number::Double(*x.get(i)?),
+        Value::Signed(x) => Number::Signed(*x.get(i)?),
+        Value::Unsigned(x) => Number::Unsigned(*x.get(i)?),
+        _ => return None,
+    })
+}
+fn setting(name: &str, v: &Value, ty: &AttributeType, i: usize) -> Option<String> {
+    let text = match v {
+        Value::Strings(x) => clean(x.get(i)?),
+        _ => number(v, ty, i)?.to_string(),
+    };
+    if text.is_empty() {
+        return None;
+    }
+    if matches!(
+        name,
+        "Composite LC" | "Multiple Face Mann n" | "Flow Roughness" | "Seasonal Roughness"
+    ) {
+        match text.to_ascii_lowercase().as_str() {
+            "true" | "yes" | "1" => return Some("Yes".into()),
+            "false" | "no" | "0" => return Some("No".into()),
+            _ => (),
+        }
+    }
+    Some(text)
+}
 fn attr(attrs: &[TypedAttribute], name: &str) -> Option<String> {
-    attrs
-        .iter()
-        .find(|a| a.name == name)
-        .map(|a| clean(&results::text(&a.value)))
+    let a = attrs.iter().find(|a| a.name == name)?;
+    setting(name, &a.value, &a.attribute_type, 0)
 }
-fn field<'a>(t: &'a CompoundTable, name: &str) -> Option<&'a Value> {
-    t.columns.iter().find(|c| c.name == name).map(|c| &c.value)
+fn field<'a>(t: &'a CompoundTable, name: &str) -> Option<&'a CompoundColumn> {
+    t.columns.iter().find(|c| c.name == name)
 }
-fn item(v: &Value, i: usize) -> Option<String> {
-    match v {
-        Value::Strings(x) => x.get(i).map(|s| clean(s)),
-        Value::Signed(x) => x.get(i).map(ToString::to_string),
-        Value::Unsigned(x) => x.get(i).map(ToString::to_string),
-        Value::Float(x) => x.get(i).map(ToString::to_string),
+fn item(c: &CompoundColumn, i: usize) -> Option<String> {
+    setting(&c.name, &c.value, &c.attribute_type, i)
+}
+const CONFLICT: &str = "units differ in this file";
+const US: &str = "US Customary";
+fn system(header: &[TypedAttribute], geom: &[TypedAttribute]) -> Option<String> {
+    let root = attr(header, "Units System").map(|s| match s.to_ascii_lowercase().as_str() {
+        "us customary" => US.into(),
+        "si" | "si units" | "metric" => "SI".into(),
+        _ => s,
+    });
+    let flag = attr(geom, "SI Units").and_then(|s| match s.to_ascii_lowercase().as_str() {
+        "true" | "1" => Some("SI"),
+        "false" | "0" => Some(US),
         _ => None,
+    });
+    match (root.as_deref(), flag) {
+        (Some(a @ (US | "SI")), Some(b)) if a != b => Some(CONFLICT.into()),
+        (_, Some(s)) => Some(s.into()),
+        _ => root,
+    }
+}
+fn contradicts(system: Option<&str>, unit: &str) -> bool {
+    match system {
+        Some(CONFLICT) => true,
+        Some("SI") => matches!(
+            unit.to_ascii_lowercase().as_str(),
+            "ft" | "ft²"
+                | "ft³"
+                | "ft^2"
+                | "ft^3"
+                | "ft2"
+                | "ft3"
+                | "ft^3/s"
+                | "ft³/s"
+                | "cfs"
+                | "acres"
+                | "acre-feet"
+                | "feet"
+        ),
+        Some(US) => matches!(
+            unit.to_ascii_lowercase().as_str(),
+            "m" | "m²"
+                | "m³"
+                | "m^2"
+                | "m^3"
+                | "m2"
+                | "m3"
+                | "m^3/s"
+                | "m³/s"
+                | "cms"
+                | "metres"
+                | "meters"
+        ),
+        _ => false,
     }
 }
 fn names(t: &CompoundTable, name: &str) -> Answer<Vec<String>> {
@@ -213,6 +340,9 @@ pub fn open(path: &Path) -> Answer<Catalog> {
     prepared::whole(path)?;
     let s = results::open(path)?;
     let root = groups(&s, "/")?;
+    if !has(&root, "Geometry") {
+        return Err("This file has no HEC-RAS geometry".into());
+    }
     let kind = if has(&root, "Results") {
         Kind::Results
     } else if has(&root, "Plan Data") || has(&root, "Event Conditions") {
@@ -222,13 +352,7 @@ pub fn open(path: &Path) -> Answer<Catalog> {
     };
     let header = attrs(&s, "/")?;
     let geom = attrs(&s, "Geometry")?;
-    let units =
-        attr(&header, "Units System").or_else(|| match attr(&geom, "SI Units").as_deref() {
-            Some("True") => Some("SI".into()),
-            Some("False") => Some("US Customary".into()),
-            _ => None,
-        });
-    let feet = units.as_deref() == Some("US Customary");
+    let units = system(&header, &geom);
     let mut f = Catalog {
         path: path.to_owned(),
         stamp: before,
@@ -251,6 +375,7 @@ pub fn open(path: &Path) -> Answer<Catalog> {
         ("Junctions", "Junctions"),
         ("River Centerlines", "1D reaches"),
         ("Infiltration", "Infiltration"),
+        ("Percent Impervious", "Percent Impervious"),
         ("Land Cover", "Land cover"),
     ] {
         if all.iter().any(|n| n.starts_with(group)) && !f.not_shown.contains(&label) {
@@ -265,11 +390,17 @@ pub fn open(path: &Path) -> Answer<Catalog> {
         let areas = if let Some(t) = &rows {
             names(t, "Name")?
         } else {
-            members.groups.clone()
+            members.groups.iter().map(|s| clean(s)).collect()
         };
         for (i, name) in areas.into_iter().enumerate() {
-            let path = format!("{AREAS}/{name}");
+            let mut matches = members.groups.iter().filter(|g| clean(g) == name);
+            let group = matches.next().cloned();
+            if matches.next().is_some() || f.areas.iter().any(|a| a.name == name) {
+                return Err("Two 2D areas have the same name".into());
+            }
+            let path = format!("{AREAS}/{}", group.as_deref().unwrap_or(&name));
             let mut a = Area {
+                group: group.clone().unwrap_or_else(|| name.clone()),
                 name,
                 computed: None,
                 settings: vec![],
@@ -287,7 +418,7 @@ pub fn open(path: &Path) -> Answer<Catalog> {
             if a.name.is_empty() || a.name.contains('/') {
                 return Err("Missing or invalid 2D area name".into());
             }
-            if has(&members.groups, &a.name) {
+            if group.is_some() {
                 let info = attrs(&s, &path)?;
                 a.computed = attr(&info, "Property Tables Last Computed");
                 for (key, short) in [
@@ -308,6 +439,11 @@ pub fn open(path: &Path) -> Answer<Catalog> {
                     }
                 }
                 let ds = s.group_members(&path).map_err(|e| e.to_string())?.datasets;
+                for label in ["Infiltration", "Percent Impervious"] {
+                    if has(&ds, label) && !f.not_shown.contains(&label) {
+                        f.not_shown.push(label);
+                    }
+                }
                 let count = |stem: &str| -> Answer<Option<usize>> {
                     let key = format!("{stem} Info");
                     if !has(&ds, &key) || !has(&ds, &format!("{stem} Values")) {
@@ -345,8 +481,9 @@ pub fn open(path: &Path) -> Answer<Catalog> {
                 let changes = t
                     .columns
                     .iter()
-                    .filter(|c| c.name.contains("Season") || c.name.contains("Flow"))
-                    .filter_map(|c| Some((c.name.clone(), item(&c.value, i)?)))
+                    .filter(|c| matches!(c.name.as_str(), "Flow Roughness" | "Seasonal Roughness"))
+                    .filter_map(|c| Some((c.name.clone(), item(c, i)?)))
+                    .filter(|(_, v)| v == "Yes")
                     .collect();
                 f.sections.push(CrossSection {
                     river,
@@ -360,7 +497,10 @@ pub fn open(path: &Path) -> Answer<Catalog> {
     }
     let mut inline = 0usize;
     if has(&all, "Structures") {
-        if has(&groups(&s, "Geometry/Structures")?, "Property Tables") {
+        if groups(&s, "Geometry/Structures")?
+            .iter()
+            .any(|g| PROPERTY.contains(&g.as_str()))
+        {
             f.not_shown.push("Structure rating curves");
         }
         if let Some(n) = attr(&attrs(&s, "Geometry/Structures")?, "Inline Structure Count") {
@@ -369,52 +509,30 @@ pub fn open(path: &Path) -> Answer<Catalog> {
                 .map_err(|_| "Cannot read the inline structure count")?;
         }
     }
-    for parent in ["GeomPreprocess", "Cross Sections"] {
-        if !has(&all, parent)
-            || !has(
-                &groups(&s, &format!("Geometry/{parent}"))?,
-                "Property Tables",
-            )
-        {
-            continue;
-        }
-        let p = format!("Geometry/{parent}/Property Tables");
-        let ds = s.group_members(&p).map_err(|e| e.to_string())?.datasets;
-        if !has(&ds, "XSEC Info") {
-            continue;
-        }
-        let n = f.sections.len();
-        let count = *shape(&s, &format!("{p}/XSEC Info"))?
-            .first()
-            .ok_or("Missing section table count")? as usize;
-        if n > 0 && (count < n || count - n > inline) {
-            f.section_tables = Err(format!(
-                "{count} tables for {n} cross sections and {inline} inline structures"
-            ));
-        } else {
-            f.unassigned = count - n;
-            if has(&ds, "XSEC Value") {
-                f.section_tables = Ok(p);
-            }
-        }
-        break;
-    }
+    f.section_tables = section_group(&s, &all, f.sections.len(), inline, &mut f.unassigned);
     if has(&all, "Storage Areas") {
-        let t = records(&s, SA)?;
         let ds = s.group_members(SA).map_err(|e| e.to_string())?.datasets;
+        if !has(&ds, "Attributes") {
+            f.check()?;
+            return Ok(f);
+        }
+        let t = records(&s, SA)?;
         let curves = has(&ds, "Volume Elevation Info") && has(&ds, "Volume Elevation Values");
         for (i, name) in names(&t, "Name")?.into_iter().enumerate() {
             let mode = field(&t, "Mode").and_then(|v| item(v, i));
             let mut simple = vec![];
+            let mut missing = vec![];
             if mode.as_deref() == Some("Simple Area") {
-                for key in ["Avg Area", "Min Elev"] {
-                    if let Some(Value::Float(v)) = field(&t, key)
-                        && let Some(&value) = v.get(i)
+                for (key, label) in [("Avg Area", "Area"), ("Min Elev", "Lowest level")] {
+                    if let Some(value) =
+                        field(&t, key).and_then(|c| number(&c.value, &c.attribute_type, i))
                     {
                         simple.push(Single {
-                            column: column(key, "", feet, "Simple Area"),
-                            value: Number::Float(value as f32),
+                            column: column(key, "", f.units.as_deref(), "Simple Area"),
+                            value,
                         });
+                    } else {
+                        missing.push(label);
                     }
                 }
             }
@@ -429,6 +547,7 @@ pub fn open(path: &Path) -> Answer<Catalog> {
                 mode,
                 has_curve,
                 simple,
+                missing,
             });
         }
     }
@@ -436,7 +555,81 @@ pub fn open(path: &Path) -> Answer<Catalog> {
     Ok(f)
 }
 
-fn column(key: &str, unit: &str, feet: bool, source: &str) -> Column {
+const PROPERTY: [&str; 2] = ["Property Tables", "Hyd Property Tables"];
+
+fn section_group(
+    s: &File,
+    all: &[String],
+    n: usize,
+    inline: usize,
+    unassigned: &mut usize,
+) -> Answer<String> {
+    let mut found: Option<String> = None;
+    for parent in ["GeomPreprocess", "Cross Sections"] {
+        if !has(all, parent) {
+            continue;
+        }
+        let children = groups(s, &format!("Geometry/{parent}"))?;
+        for name in PROPERTY {
+            if !has(&children, name) {
+                continue;
+            }
+            let path = format!("Geometry/{parent}/{name}");
+            let ds = s.group_members(&path).map_err(|e| e.to_string())?.datasets;
+            if !has(&ds, "XSEC Info") || !has(&ds, "XSEC Value") {
+                continue;
+            }
+            if let Some(first) = &found {
+                // The two parents normally link to the same group. Only competing
+                // spellings need a bounded check of the two versions.
+                if first.rsplit('/').next() != Some(name) && !same_sections(s, first, &path)? {
+                    return Err(format!("The section tables in {first} and {path} differ"));
+                }
+            } else {
+                found = Some(path);
+            }
+        }
+    }
+    let path = found.ok_or(MAKE)?;
+    let count = *shape(s, &format!("{path}/XSEC Info"))?
+        .first()
+        .ok_or("Missing section table count")? as usize;
+    if n > 0 && (count < n || count - n > inline) {
+        return Err(format!(
+            "{count} tables for {n} cross sections and {inline} inline structures"
+        ));
+    }
+    *unassigned = count - n;
+    Ok(path)
+}
+fn same_sections(s: &File, left: &str, right: &str) -> Answer<bool> {
+    for key in ["XSEC Info", "XSEC Value"] {
+        let dataset = |path: &str| Dataset::new(s, format!("{path}/{key}"), None, "XSEC");
+        let a = dataset(left)?;
+        let b = dataset(right)?;
+        if a.rows != b.rows || a.columns != b.columns || a.rank != b.rank {
+            return Ok(false);
+        }
+        for i in (0..a.rows).step_by(4096) {
+            let n = (a.rows - i).min(4096);
+            let equal = match (a.read(i, n)?, b.read(i, n)?) {
+                (NumericValues::F32(x), NumericValues::F32(y)) => {
+                    x.iter().zip(y).all(|(x, y)| x.to_bits() == y.to_bits())
+                }
+                (NumericValues::F64(x), NumericValues::F64(y)) => {
+                    x.iter().zip(y).all(|(x, y)| x.to_bits() == y.to_bits())
+                }
+                (x, y) => x == y,
+            };
+            if !equal {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn column(key: &str, unit: &str, system: Option<&str>, source: &str) -> Column {
     // The same word means different things in different tables.
     let (name, fallback) = match (source, key) {
         ("Cells Volume Elevation" | "Storage" | "XSEC", "Elevation")
@@ -471,10 +664,10 @@ fn column(key: &str, unit: &str, feet: bool, source: &str) -> Column {
         _ => (key, "?"),
     };
     let unit = match fallback {
-        "?" => "unit not recorded",
         "" => "",
+        _ if contradicts(system, unit) => CONFLICT,
         _ if !unit.is_empty() => unit,
-        _ if feet => fallback,
+        _ if fallback != "?" && system == Some(US) => fallback,
         _ => "unit not recorded",
     };
     let mut display = name.to_owned();
@@ -495,7 +688,10 @@ fn column(key: &str, unit: &str, feet: bool, source: &str) -> Column {
         name: display,
         stored: key.into(),
         unit: unit.into(),
-        compare: unit != "unit not recorded" && !matches!(key, "Face Length" | "Cell 0" | "Cell 1"),
+        compare: fallback != "?"
+            && unit != CONFLICT
+            && unit != "unit not recorded"
+            && !matches!(key, "Face Length" | "Cell 0" | "Cell 1"),
     }
 }
 
@@ -507,7 +703,7 @@ struct Dataset<'a> {
     rank: usize,
 }
 impl<'a> Dataset<'a> {
-    fn new(file: &'a File, path: String, feet: bool, source: &str) -> Answer<Self> {
+    fn new(file: &'a File, path: String, system: Option<&str>, source: &str) -> Answer<Self> {
         let dims = shape(file, &path)?;
         let (rows, width) = match dims.as_slice() {
             [n] => (*n as usize, 1),
@@ -524,6 +720,9 @@ impl<'a> Dataset<'a> {
                 return Ok(None);
             };
             let Value::Strings(v) = &a.value else {
+                if name == "Units" {
+                    return Ok(None);
+                }
                 return Err(format!("Cannot read {name} in {path}"));
             };
             if name == "Variables" && (a.shape.len() != 2 || a.shape[1] != 2) {
@@ -541,7 +740,9 @@ impl<'a> Dataset<'a> {
             let names = strings("Column")?
                 .or(strings("Column=")?)
                 .ok_or_else(|| format!("Missing column names in {path}"))?;
-            let units = strings("Units")?.unwrap_or_else(|| vec![String::new(); names.len()]);
+            let units = strings("Units")?
+                .filter(|u| u.iter().any(|v| !v.is_empty()))
+                .unwrap_or_else(|| vec![String::new(); names.len()]);
             (names, units)
         };
         if names.len() != width {
@@ -552,7 +753,7 @@ impl<'a> Dataset<'a> {
         }
         if units.len() != width {
             return Err(format!(
-                "{} units for {width} columns in {path}",
+                "The unit count is {} for {width} columns in {path}",
                 units.len()
             ));
         }
@@ -563,7 +764,7 @@ impl<'a> Dataset<'a> {
         let columns = names
             .iter()
             .zip(units)
-            .map(|(n, u)| column(n, &u, feet, source))
+            .map(|(n, u)| column(n, &u, system, source))
             .collect();
         Ok(Self {
             file,
@@ -602,10 +803,10 @@ fn curve(
     base: &str,
     stem: &str,
     i: usize,
-    feet: bool,
+    system: Option<&str>,
     expected: Option<usize>,
 ) -> Answer<Curve> {
-    let info = Dataset::new(s, format!("{base}/{stem} Info"), feet, "")?;
+    let info = Dataset::new(s, format!("{base}/{stem} Info"), system, "")?;
     if let Some(n) = expected
         && info.rows != n
     {
@@ -623,7 +824,7 @@ fn curve(
     let data = Dataset::new(
         s,
         format!("{base}/{stem} {suffix}"),
-        feet,
+        system,
         if base == SA { "Storage" } else { stem },
     )?;
     let elevation = data.position(if stem == "Faces Area Elevation" {
@@ -631,19 +832,19 @@ fn curve(
     } else {
         "Elevation"
     })?;
-    let NumericValues::F32(values) = data.read(start, count)? else {
-        return Err("Expected 32-bit table values".into());
-    };
-    let mut last = f32::NEG_INFINITY;
+    let values = numbers(data.read(start, count)?)?;
+    let mut last = None;
     for row in values.chunks_exact(data.columns.len()) {
         let z = row[elevation];
-        if !z.is_finite() {
+        if matches!(z,Number::Float(x) if !x.is_finite())
+            || matches!(z,Number::Double(x) if !x.is_finite())
+        {
             return Err("An elevation is missing".into());
         }
-        if z < last {
+        if last.is_some_and(|v| z < v) {
             return Err("An elevation is lower than the one before".into());
         }
-        last = z;
+        last = Some(z);
     }
     Ok(Curve {
         columns: data.columns,
@@ -692,19 +893,20 @@ impl Catalog {
     }
     fn table(&self, s: &File, place: Place<'_>) -> Answer<Table> {
         use Place::*;
-        let feet = self.units.as_deref() == Some("US Customary");
+        let system = self.units.as_deref();
         let mut singles = vec![];
         let mut not_recorded = vec![];
         let mut note = None;
         let c = match place {
             Cell(name, i) | Face(name, i) => {
+                let name = clean(name);
                 let a = &self.areas[unique(
                     self.areas
                         .iter()
                         .enumerate()
                         .filter_map(|(j, a)| (a.name == name).then_some(j)),
                 )?];
-                let base = format!("{AREAS}/{name}");
+                let base = format!("{AREAS}/{}", a.group);
                 let cell = matches!(place, Cell(..));
                 let n = if cell { a.cells } else { a.faces }.ok_or(MAKE)?;
                 if i >= n {
@@ -724,7 +926,7 @@ impl Catalog {
                 } else {
                     "Faces Area Elevation"
                 };
-                let c = curve(s, &base, stem, i, feet, None)?;
+                let c = curve(s, &base, stem, i, system, None)?;
                 let ds = s.group_members(&base).map_err(|e| e.to_string())?.datasets;
                 let mut add = |dataset: &str, keys: &[&str]| -> Answer<()> {
                     if !has(&ds, dataset) {
@@ -737,18 +939,17 @@ impl Catalog {
                         });
                         return Ok(());
                     }
-                    let d = Dataset::new(s, format!("{base}/{dataset}"), feet, dataset)?;
+                    let d = Dataset::new(s, format!("{base}/{dataset}"), system, dataset)?;
                     if d.rows != n {
-                        return Err(format!("{n} places for {} rows in {dataset}", d.rows));
+                        return Err(format!(
+                            "The place count is {n} but {dataset} has {} rows",
+                            d.rows
+                        ));
                     }
-                    let row = d.read(i, 1)?;
+                    let row = numbers(d.read(i, 1)?)?;
                     for key in keys {
                         let j = d.position(key)?;
-                        let value = match &row {
-                            NumericValues::F32(v) => Number::Float(v[j]),
-                            NumericValues::I32(v) => Number::Index(v[j]),
-                            _ => return Err(format!("Cannot read {dataset}")),
-                        };
+                        let value = row[j];
                         singles.push(Single {
                             column: d.columns[j].clone(),
                             value,
@@ -777,7 +978,7 @@ impl Catalog {
                     self.section_tables.as_ref().map_err(Clone::clone)?,
                     "XSEC",
                     i,
-                    feet,
+                    system,
                     None,
                 )?
             }
@@ -792,12 +993,19 @@ impl Catalog {
                 if !a.has_curve {
                     return Ok(Table {
                         singles: a.simple.clone(),
-                        not_recorded: vec![],
+                        not_recorded: a.missing.clone(),
                         note: None,
                         curve: Err("This storage area has no curve".into()),
                     });
                 }
-                curve(s, SA, "Volume Elevation", i, feet, Some(self.storage.len()))?
+                curve(
+                    s,
+                    SA,
+                    "Volume Elevation",
+                    i,
+                    system,
+                    Some(self.storage.len()),
+                )?
             }
         };
         Ok(Table {
