@@ -264,6 +264,10 @@ fn runs_on(id: &attempt::Identity) -> bool {
 fn helper() {
     if let Some(root) = std::env::var_os("JOB_ROOT") {
         let (model, what) = (Model(root.into()), std::env::var("JOB_ORDER").unwrap());
+        if what == "leave" {
+            model.list().remove(0).leave(&model.notes());
+            return;
+        }
         let order = model.order(&what);
         pause("before", &order.project);
         let number = attempt::new_key().unwrap();
@@ -1144,50 +1148,72 @@ fn results_go_on_waiting() {
     }
 }
 
-/// The plan is computed again while older results wait. Those are kept too, but the plan has the newer ones.
+/// A person doesn't want to wait for them any more. Also when the window is ended by force meanwhile.
 #[test]
-fn a_newer_run_beside_results_that_wait() {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    // Moved, and copied because another program reads them.
-    for read_by_another in [false, true] {
-        let model = finished_alone(&format!("waits beside a newer one {read_by_another}"));
+fn files_that_wait_are_left_where_they_are() {
+    for at in ["", "written", "settled", "clearing", "cleared"] {
+        let model = Model::new(&format!("left there {at}-"));
+        fs::write(model.0.join("nobody"), "").unwrap();
+        model.go();
+        model.ended_at("compute 07 04", "ended");
+        wait("the script", || !runs_on(&model.script()));
         let copy = model.copies().remove(0);
-        let (source, waiting) = (copy.join("M.p07.hdf"), contents(&copy));
-        let held = alone(&source);
-        assert_waits(&model, &model.open().1[0]);
-        let (end, _) = ended(Work::start(model.order("compute 07"), || ()));
-        assert_eq!(end, Ok(()));
-        // The newest is the first.
+        let made = contents(&copy);
+        let held = alone(&copy.join("M.p07.hdf"));
         let (_, runs) = model.open();
-        let [newer, older] = &runs[..] else {
-            panic!("{runs:?}")
-        };
-        assert_waits(&model, older);
-        assert_eq!(newer.status(), Status::Written);
-        let made = contents(&newer.folder);
-        drop(held);
-        assert!(contents(&copy) == waiting);
-        // What deletes a file asks for more than this allows.
-        let reads = fs::File::options().read(true).share_mode(1).open(&source);
-        let reads = reads.unwrap();
-        if !read_by_another {
-            drop(reads);
-            model.open();
-        } else {
-            model.open();
-            drop(reads);
+        assert_eq!(model.records(), ["p07 running", "p04 failed"]);
+        assert_waits(&model, &runs[0]);
+        if !at.is_empty() {
+            model.ended_at("leave", at);
         }
-        let (_, runs) = model.open();
-        assert_eq!(model.records(), ["p07 written", "p07 written"]);
-        assert_eq!(runs[0].folder, newer.folder);
-        assert!(contents(&newer.folder) == made);
-        let kept = fs::read(runs[1].output.as_ref().unwrap()).unwrap();
-        assert!(waiting.contains(&(source, kept)));
-        let project = Project::open(&model.project()).unwrap();
-        let plan = project.plans.iter().find(|p| p.number == "p07").unwrap();
-        assert_eq!(plan.native_results, newer.output);
-        model.assert_clean("waits beside a newer one");
+        if at == "written" {
+            // The record says so, but not yet the job.
+            assert_waits(&model, &model.open().1[0]);
+        }
+        let left = runs[0].clone().leave(&model.notes());
+        let whole = |run: &NativeRun| {
+            let why = run.why().unwrap();
+            assert!(why.contains(&*outside::shown(&copy)), "{why}");
+            assert!(why.contains("They were left in"), "{why}");
+            assert!(!run.unresolved() && !run.waits && run.output.is_none());
+            // Not to be taken for one that HEC-RAS failed with.
+            assert_eq!(read(&run.folder.join("run.json"))["left"], true);
+        };
+        whole(&left);
+        // Nothing tries again, whether it could be kept or not.
+        let began = Instant::now();
+        for held in [Some(held), None] {
+            let (job, runs) = model.open();
+            assert!(job.is_none());
+            whole(&runs[0]);
+            let notes = fs::read_dir(model.notes()).unwrap().count();
+            assert_eq!(notes, 0, "{at}");
+            drop(held);
+        }
+        assert!(began.elapsed() < Duration::from_secs(2));
+        assert_eq!(model.records(), ["p07 failed", "p04 failed"]);
+        assert!(contents(&copy) == made, "{at}");
     }
+    // They can be kept after all when the person's word was not noted to its end.
+    let model = finished_alone("left and kept");
+    let held = alone(&model.copies()[0].join("M.p07.hdf"));
+    model.open();
+    model.ended_at("leave", "written");
+    drop(held);
+    let (_, runs) = model.open();
+    model.assert_results(&runs, "p07", "plan 07\n");
+    assert_eq!(read(&runs[0].folder.join("run.json"))["left"], Value::Null);
+    model.assert_clean("left and kept");
+    // They could be kept before the person said so.
+    let model = finished_alone("left too late");
+    let held = alone(&model.copies()[0].join("M.p07.hdf"));
+    let (_, runs) = model.open();
+    drop(held);
+    model.open();
+    let kept = runs[0].clone().leave(&model.notes());
+    assert_eq!(kept.status(), Status::Written);
+    model.assert_results(&[kept], "p07", "plan 07\n");
+    model.assert_clean("left too late");
 }
 
 /// A person's word that it is over, while something is in the way of results that nobody tried to keep.
@@ -1316,6 +1342,27 @@ fn half_of_the_results_are_there() {
     fs::write(model.folder("p07").join("M.p07.hdf"), "HALF").unwrap();
     let runs = Project::open(&model.project()).unwrap().hec_ras_runs;
     assert_eq!(runs[0].status(), Status::Unknown);
+}
+
+/// Whole results still count then. Without them nobody knows how the run ended.
+#[test]
+fn a_record_that_cannot_be_read() {
+    let model = finished_alone("unreadable");
+    model.assert_results(&model.open().1, "p07", "plan 07\n");
+    let folder = model.folder("p07");
+    for record in ["", "{", r#"{"schema": "of another program"}"#] {
+        fs::write(folder.join("run.json"), record).unwrap();
+        assert_eq!(model.list()[0].status(), Status::Written, "{record}");
+    }
+    fs::remove_file(folder.join("M.p07.hdf")).unwrap();
+    let runs = model.list();
+    let why = "The record of this run can't be read, so nobody knows how it ended.";
+    assert_eq!(
+        (runs[0].status(), runs[0].why()),
+        (Status::Unknown, Some(why))
+    );
+    // Nobody can say that it is over, and it keeps nothing from being started.
+    assert!(!runs[0].unresolved());
 }
 
 /// The script doesn't wait for ever for a window. The next plan was not begun then.

@@ -892,18 +892,23 @@ fn preprocessing_that_stops_says_why_and_offers_the_rest() {
     none(&h, "Never computed Failed");
 
     // With the one that never ends, the person stops it, and then nothing is run.
-    ask(&mut h, &["p06"]);
-    press(&mut h, "Run 1 plan");
-    wait(&mut h, "HEC-RAS", |a| {
-        a.make.now().is_some_and(|now| now.contains("nothing"))
-    });
-    h.run_steps(3);
-    let stop = "Stop preprocessing";
-    h.get_all_by_label(stop).next().unwrap().click();
-    wait(&mut h, "stop", |a| !a.make.working());
-    h.run_steps(5);
-    let app = h.state();
-    assert!(app.later.is_empty() && app.before.is_none() && app.runs.is_empty());
+    // Above the list of plans, in the line at the bottom, and under Runs.
+    for stop in ["Stop preprocessing", "Stop the work of HEC-RAS", "Stop"] {
+        h.state_mut().below = (stop == "Stop").then_some(Tab::Runs);
+        ask(&mut h, &["p06"]);
+        press(&mut h, "Run 1 plan");
+        wait(&mut h, "HEC-RAS", |a| {
+            a.make.now().is_some_and(|now| now.contains("nothing"))
+        });
+        h.run_steps(3);
+        h.get_all_by_label(stop).next().unwrap().click();
+        wait(&mut h, "stop", |a| !a.make.working());
+        h.run_steps(5);
+        let app = h.state();
+        let nothing = app.later.is_empty() && app.before.is_none() && app.runs.is_empty();
+        assert!(nothing, "{stop}");
+    }
+    h.state_mut().below = None;
 
     // Where no version can preprocess it, the question does not say that one could.
     h.state_mut().make.tools = Some(Job::Ready(Tools::default()));
