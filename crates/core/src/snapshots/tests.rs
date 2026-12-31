@@ -686,9 +686,14 @@ fn slashes_in_a_reason_and_paths_on_separate_lines() {
             format!("D:/Pri{mark}vate"),
             format!("D:/Private{mark}"),
         ] {
+            let expected = if path.ends_with(':') {
+                "Read [path omitted]: now"
+            } else {
+                "Read [path omitted]"
+            };
             assert_eq!(
                 clean(project, &format!("Read {path} now")),
-                "Read [path omitted]",
+                expected,
                 "{path}"
             );
         }
