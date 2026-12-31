@@ -115,6 +115,13 @@ class Package(unittest.TestCase):
         self.assertRaisesRegex(ValueError, why, package.signed, self.out)
         self.assertEqual(archive.read_bytes(), unsigned)
         library.write_bytes(b"mkl_core.3.dll")
+        extra = folder / "extra.exe"
+        extra.write_bytes(b"extra")
+        self.assertRaisesRegex(ValueError, why, package.signed, self.out)
+        extra.unlink()
+        with patch.object(zipfile.ZipFile, "_open_to_write", side_effect=OSError("disk full")):
+            self.assertRaisesRegex(OSError, "disk full", package.signed, self.out)
+        self.assertEqual(archive.read_bytes(), unsigned)
         package.signed(self.out)
         self.assertEqual({p.name for p in self.out.iterdir()}, {folder.name, archive.name})
         with zipfile.ZipFile(archive) as z:

@@ -101,14 +101,18 @@ def seal(folder, archive):
 def signed(out):
     """A signature changes a program, so its checksum and the zip are made again."""
     folder, archive = out / NAME, out / (NAME + ".zip")
-    before = (folder / "SHA256SUMS").read_text(encoding="utf-8")
-    changed = {line[66:] for line in {*before.splitlines()} ^ {*sums(folder).splitlines()}}
-    if changed != {f for f in files(folder) if f.endswith(".exe")}:
+    before = (folder / "SHA256SUMS").read_bytes()
+    old, new = ({line[66:]: line[:64] for line in text.splitlines()} for text in (before.decode(), sums(folder)))
+    if old.keys() != new.keys() or any((old[f] != new[f]) != f.endswith(".exe") for f in old):
         raise ValueError("Signing has to change every program and nothing else.")
     with tempfile.TemporaryDirectory(dir=out) as temp:
-        new = Path(temp) / archive.name
-        seal(folder, new)
-        new.replace(archive)
+        fresh = Path(temp) / archive.name
+        try:
+            seal(folder, fresh)
+            fresh.replace(archive)
+        except BaseException:
+            (folder / "SHA256SUMS").write_bytes(before)
+            raise
 
 
 def build(program, out, pins, commit):
