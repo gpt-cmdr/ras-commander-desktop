@@ -13,6 +13,7 @@ pub struct ResultFile {
     pub length: u64,
     pub modified: SystemTime,
     pub sha256: [u8; 32],
+    pub origin: super::Origin,
 }
 
 pub enum Check {
@@ -35,6 +36,11 @@ impl ResultFile {
             Check::Contents => Ok(hash(file, &AtomicBool::new(false))? == self.sha256),
         }
     }
+}
+
+/// A missing hash leaves a usable result, but no proof of which run wrote it.
+pub(crate) fn result_hash(path: &Path) -> Option<[u8; 32]> {
+    hash(std::fs::File::open(path).ok()?, &AtomicBool::new(false)).ok()
 }
 
 fn hash(mut file: impl Read, cancel: &AtomicBool) -> io::Result<[u8; 32]> {
@@ -76,6 +82,14 @@ pub(super) fn hashes(files: &[&File], cancel: &AtomicBool, initial: bool) -> Vec
                 length: file.before.length,
                 modified: file.before.modified,
                 sha256,
+                origin: super::Origin {
+                    file: file.run.clone(),
+                    record: if initial {
+                        super::origin::record(path, sha256)?
+                    } else {
+                        None
+                    },
+                },
             })
         };
         found.push(read());

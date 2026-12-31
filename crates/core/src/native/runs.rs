@@ -24,6 +24,8 @@ pub struct NativeRun {
     /// When the project was copied for it: milliseconds since 1970. Later edits are not in it.
     pub read_ms: u64,
     pub seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_sha256: Option<[u8; 32]>,
     /// Why it made no results.
     error: Option<String>,
     /// Its results file, when all of it is there.
@@ -64,6 +66,7 @@ impl Going {
                 started_ms: now_ms(),
                 read_ms,
                 seconds: None,
+                result_sha256: None,
                 error: None,
                 output: None,
                 not_read: None,
@@ -80,15 +83,16 @@ impl Going {
     pub fn failed(&self, runs_dir: &Path, why: &str) {
         let folder = new_name(runs_dir, &self.plan);
         if std::fs::create_dir(&folder).is_ok() {
-            self.note(&folder, Some(why));
+            self.note(&folder, Err(why));
         }
     }
 
     /// Writes down how it ended. The results count without this too, so it never fails a run.
-    pub fn note(&self, folder: &Path, error: Option<&str>) {
+    pub fn note(&self, folder: &Path, result: Result<Option<[u8; 32]>, &str>) {
         let run = NativeRun {
             seconds: Some(self.since.elapsed().as_secs_f64()),
-            error: error.map(Into::into),
+            result_sha256: result.ok().flatten(),
+            error: result.err().map(Into::into),
             ..self.run.clone()
         };
         // Under another name first, so that there is never half a record.
@@ -102,6 +106,11 @@ impl Going {
 }
 
 impl NativeRun {
+    pub(crate) fn parse(bytes: &[u8]) -> Option<Self> {
+        let run: Self = serde_json::from_slice(bytes).ok()?;
+        (run.schema == SCHEMA).then_some(run)
+    }
+
     /// `p04-20261230T172912.867Z`. A plan is computed once at a time, so no two have the same.
     pub fn name(&self) -> String {
         let (second, ms) = (self.started_ms / 1000, self.started_ms % 1000);
@@ -137,9 +146,8 @@ impl NativeRun {
         }
         let output = Some(folder.join(format!("{plan}.hdf"))).filter(|p| p.is_file());
         let record = folder.join(FILE);
-        let text = std::fs::read_to_string(&record).ok();
-        let kept = text.and_then(|t| serde_json::from_str::<Self>(&t).ok());
-        let mut run = match kept.filter(|r| r.schema == SCHEMA) {
+        let bytes = std::fs::read(&record).ok();
+        let mut run = match bytes.and_then(|b| Self::parse(&b)) {
             Some(run) => run,
             // Results from before this was kept, or a record that can't be read. Prepared files are no run.
             None if output.is_some() || record.exists() => {

@@ -843,6 +843,8 @@ fn keep(
         (Some((extras, _)), Task::Prepare) => extras.keep_messages(&to),
         (None, _) => Ok(()),
     };
+    let run = extras.and_then(|(extras, _)| extras.run.as_ref());
+    let digest = run.and_then(|_| crate::validate::result_hash(&hdf));
     // The HDF comes after them: once it is there, so is what belongs to it.
     for file in [boundary, execution, hdf] {
         if file.is_file() {
@@ -851,8 +853,8 @@ fn keep(
         }
     }
     // Not before, or a run without results would count as a good one.
-    if let Some(run) = extras.and_then(|(extras, _)| extras.run.as_ref()) {
-        run.note(&to, None);
+    if let Some(run) = run {
+        run.note(&to, Ok(digest));
     }
     Ok(more.err().map(|e| {
         let to = outside::shown(&to);

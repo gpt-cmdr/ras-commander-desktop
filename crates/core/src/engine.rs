@@ -774,6 +774,9 @@ pub struct Record {
     pub exit_code: Option<i32>,
     /// The results HDF, for a run that wrote one.
     pub output: Option<PathBuf>,
+    /// The result as written, before another file can take its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_sha256: Option<[u8; 32]>,
     /// Outputs the plan asks for that this run left out.
     #[serde(default)]
     pub omitted: Vec<String>,
@@ -851,17 +854,21 @@ impl Record {
     /// How many time steps did not converge and were taken again in smaller pieces. HEC-RAS does not
     /// do that.
     pub fn steps_redone(&self) -> u64 {
-        self.steps("steps_redone")
+        self.step_counts().0.unwrap_or(0)
     }
 
     /// How many time steps, or pieces of them, were kept although they did not converge.
     pub fn steps_not_converged(&self) -> u64 {
-        self.steps("steps_not_converged")
+        self.step_counts().1.unwrap_or(0)
     }
 
-    fn steps(&self, what: &str) -> u64 {
+    /// Steps done again and steps kept without convergence, when the engine counted them.
+    pub fn step_counts(&self) -> (Option<u64>, Option<u64>) {
         let steps = &self.report["engine_report"]["converged_steps"];
-        steps[what].as_u64().unwrap_or(0)
+        (
+            steps["steps_redone"].as_u64(),
+            steps["steps_not_converged"].as_u64(),
+        )
     }
 
     /// Seconds spent computing.
@@ -891,7 +898,7 @@ impl Record {
     }
 }
 
-const SCHEMA: &str = "ras-fast-gui-run/v1";
+pub(crate) const SCHEMA: &str = "ras-fast-gui-run/v1";
 
 /// When a file was last written, in milliseconds since 1970.
 pub fn written_ms(file: &Path) -> Option<u64> {
@@ -1201,6 +1208,7 @@ fn begun(req: &Request) -> Record {
         wall_seconds: None,
         exit_code: None,
         output: None,
+        result_sha256: None,
         omitted: Vec::new(),
         prepared: None,
         message: None,
@@ -1352,6 +1360,10 @@ fn judge(record: &mut Record, cancelled: bool, end: &str, recovered: bool) -> Re
         if partial.is_file() {
             if output.exists() {
                 return Err("Another result already has this name.".into());
+            }
+            // A recovered output could already have been replaced.
+            if !recovered {
+                record.result_sha256 = crate::validate::result_hash(&partial);
             }
             name_results(folder, &partial, &output)
                 .map_err(|e| format!("The results could not be named: {e}"))?;
@@ -1865,6 +1877,7 @@ mod tests {
             wall_seconds: None,
             exit_code: Some(0),
             output: None,
+            result_sha256: None,
             omitted: Vec::new(),
             prepared: None,
             message: None,
