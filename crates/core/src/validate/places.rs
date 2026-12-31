@@ -609,50 +609,49 @@ impl<'a> Job<'a> {
             for source in sources {
                 let single = source.tables.each_ref();
                 let single = single.map(|t| t.as_ref().is_some_and(|t| t.single));
-                let mut see = |time: usize, i: usize, pair: [f64; 2]| {
-                    let place = source.places[i];
-                    let seen = Seen::Values(pair, single);
-                    tally.see(time, place, seen, tolerances[place]);
-                };
+                let tables: Vec<_> = self
+                    .repeats
+                    .iter()
+                    .zip(&aligned)
+                    .map(|(r, aligned)| {
+                        let (columns, n) = aligned.as_ref()?;
+                        let a = source.tables[0].as_ref()?;
+                        if places.kind == Kind::BoundaryLines {
+                            let name = &places.names[source.places[0]];
+                            let (table, column) = r.usable(r.boundary_flow(1, name))??;
+                            Some(Extra {
+                                table,
+                                columns: vec![Some(column)],
+                            })
+                        } else {
+                            let table = r.usable(r.over_time(1, &a.path, &[*n]))?;
+                            let columns = source.places.iter().map(|&i| columns[i]).collect();
+                            Some(Extra { table, columns })
+                        }
+                    })
+                    .collect();
+                let mut see =
+                    |time: usize, i: usize, pair: [f64; 2], more: &[Vec<f64>], at: usize| {
+                        let place = source.places[i];
+                        let seen = Seen::Values(pair, single);
+                        tally.see(time, place, seen, tolerances[place]);
+                        if !more.is_empty() {
+                            let ends = span.see(
+                                pair[0],
+                                more.iter().map(|v| v[at]),
+                                || Some(places.names[place].clone()),
+                                |_| [Some(times.ms[time]); 2],
+                            );
+                            span.check(ends, pair, single, tolerances[place]);
+                        }
+                    };
                 let both = Side::Of(&source.columns);
                 match &source.tables {
                     [Some(a), Some(b)] => {
-                        let tables: Vec<_> = self
-                            .repeats
-                            .iter()
-                            .zip(&aligned)
-                            .map(|(r, aligned)| {
-                                let (columns, n) = aligned.as_ref()?;
-                                if places.kind == Kind::BoundaryLines {
-                                    let name = &places.names[source.places[0]];
-                                    let (table, column) = r.usable(r.boundary_flow(1, name))??;
-                                    Some(Extra {
-                                        table,
-                                        columns: vec![Some(column)],
-                                    })
-                                } else {
-                                    let table = r.usable(r.over_time(1, &a.path, &[*n]))?;
-                                    let columns =
-                                        source.places.iter().map(|&i| columns[i]).collect();
-                                    Some(Extra { table, columns })
-                                }
-                            })
-                            .collect();
                         self.through([a, b], Side::Of(&times.rows), both, |tile| {
                             let more = tile.extra(self, &tables, Some(&times.ms));
                             tile.each(|time, i, pair| {
-                                see(time, i, pair);
-                                if !more.is_empty() {
-                                    let place = source.places[i];
-                                    let at = tile.offset(time, i);
-                                    let ends = span.see(
-                                        pair[0],
-                                        more.iter().map(|v| v[at]),
-                                        || Some(places.names[place].clone()),
-                                        |_| [Some(times.ms[time]); 2],
-                                    );
-                                    span.check(ends, pair, single, tolerances[place]);
-                                }
+                                see(time, i, pair, &more, tile.offset(time, i));
                             });
                             Ok(())
                         })?;
@@ -664,10 +663,11 @@ impl<'a> Job<'a> {
                             |all: &[[usize; 2]]| all.iter().map(|i| [i[file]]).collect::<Vec<_>>();
                         let (rows, columns) = (of(&times.rows), of(&source.columns));
                         self.through([table], Side::Of(&rows), Side::Of(&columns), |tile| {
+                            let more = tile.extra(self, &tables, Some(&times.ms));
                             tile.each(|time, i, [value]| {
                                 let mut pair = [f64::NAN; 2];
                                 pair[file] = value;
-                                see(time, i, pair);
+                                see(time, i, pair, &more, tile.offset(time, i));
                             });
                             Ok(())
                         })?;

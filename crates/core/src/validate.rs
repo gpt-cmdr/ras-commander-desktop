@@ -399,7 +399,8 @@ pub enum Numbers {
 pub struct Spread {
     /// Runs with the lowest and highest values. Zero is the first result, then the repeats.
     pub runs: [usize; 2],
-    /// For flooded cells this is a water surface difference, for volume the absolute error spread.
+    /// For flooded cells, the widest water surface difference where the runs disagree
+    /// about wetness. For volume, the absolute error spread.
     pub distance: f64,
     pub unit: String,
     pub place: Option<Place>,
@@ -466,7 +467,8 @@ pub fn compare(
     compare_with_repeats(first, second, &[], settings, cancel, say)
 }
 
-/// The caller supplies further HEC-RAS runs of the first plan with the same inputs.
+/// The caller must supply only HEC-RAS results for `first` and `repeats`, all from the same inputs.
+/// This comparison does not verify which program wrote them.
 pub fn compare_with_repeats(
     first: &Path,
     second: &Path,
@@ -491,15 +493,15 @@ fn side_by_side(
     say: &dyn Fn(f64),
 ) -> Result<Comparison, Not> {
     let files = File::both(paths, cancel)?;
-    let [unit, other] = from_each(|i| {
-        length_unit(&files[i].s).map_err(|e| Not {
+    let units = |file: &File, name: &str| {
+        length_unit(&file.s).map_err(|e| Not {
             detail: Some(e),
             ..Not::from(format!(
-                "Whether the {} is in feet or in metres isn't known.",
-                NAMES[i]
+                "Whether the {name} is in feet or in metres isn't known."
             ))
         })
-    })?;
+    };
+    let [unit, other] = from_each(|i| units(&files[i], NAMES[i]))?;
     if unit != other {
         let [one, other] = [unit, other].map(|u| if u == "ft" { "feet" } else { "metres" });
         let why = format!(
@@ -520,7 +522,7 @@ fn side_by_side(
             cancel,
         )
         .and_then(|file| {
-            if length_unit(&file.s)? != unit {
+            if units(&file, "repeat")? != unit {
                 return Err("The units differ from those of the first result."
                     .to_owned()
                     .into());

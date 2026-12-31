@@ -436,12 +436,17 @@ impl<'a> Job<'a> {
     }
 
     pub(super) fn check_times(&self, table: &Table, columns: usize) -> Got<()> {
-        if table.rows > 1 && matches!(table.name(), "Maximum Water Surface" | "Maximum Flow") {
+        self.peak_outside(table, columns)?.map_or(Ok(()), Err)
+    }
+
+    /// An unreadable time and a time that contradicts its table have different consequences.
+    pub(super) fn peak_outside(&self, table: &Table, columns: usize) -> Got<Option<Not>> {
+        let mut outside = None;
+        if table.rows > 1 {
             let w = table.file.window.as_ref().map_err(Clone::clone)?;
             let end = table.file.planned_end.unwrap_or(w.end);
             let last = [[table.rows - 1]];
             self.through([table], Side::Of(&last), Side::First(columns), |tile| {
-                let mut outside = None;
                 tile.each(|_, _, [days]| {
                     if let Some(ms) = moment(w.start.0, days, table.single)
                         && !(w.start.0..=end.0).contains(&ms)
@@ -449,16 +454,16 @@ impl<'a> Job<'a> {
                         outside.get_or_insert(Moment(ms));
                     }
                 });
-                match outside {
-                    Some(time) => Err(table.bad(&format!(
-                        "has a highest value at {time}, outside the run from {} to {}",
-                        w.start, end
-                    ))),
-                    None => Ok(()),
-                }
+                Ok(())
             })?;
+            if let Some(time) = outside {
+                return Ok(Some(table.bad(&format!(
+                    "has a highest value at {time}, outside the run from {} to {}",
+                    w.start, end
+                ))));
+            }
         }
-        Ok(())
+        Ok(None)
     }
 
     /// When the highest value in this column was. With a single row the file doesn't say.

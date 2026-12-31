@@ -98,11 +98,16 @@ fn against_itself(list: &Table, what: &str) -> Not {
 impl<'a> Job<'a> {
     pub(super) fn check_mesh(&self, area: &str) -> Got<()> {
         let mesh = self.mesh(area)?;
-        mesh.ground.as_ref().map_err(Clone::clone)?;
-        mesh.surface.as_ref().map_err(Clone::clone)?;
+        // A field missing from the first run already prevents every row that needs it.
+        let required = |result: Got<()>| match result {
+            Err(not) if not.lacks.iter().any(|lack| lack.file == 0) => Ok(()),
+            other => other,
+        };
         if mesh.faces > 0 {
-            self.faces(area, &mesh)?;
+            required(self.faces(area, &mesh).map(|_| ()))?;
         }
+        required(mesh.ground.map(|_| ()))?;
+        required(mesh.surface.map(|_| ()))?;
         Ok(())
     }
 
@@ -503,6 +508,14 @@ impl<'a> Job<'a> {
             Ok(ready) => ready,
             Err(not) => return [0; 3].map(|_| Err(not.clone())),
         };
+        let mut peak_read = Ok(());
+        for table in &level {
+            match self.peak_outside(table, mesh.cells) {
+                Ok(Some(not)) => return [0; 3].map(|_| Err(not.clone())),
+                Ok(None) => {}
+                Err(not) => peak_read = Err(not),
+            }
+        }
         let row = Side::Of(&[[0; 2]]);
         let mut tally = Tally::new(mesh.cells, 1);
         let mut flooded = Flooded::default();
@@ -513,7 +526,7 @@ impl<'a> Job<'a> {
             .map(|_| Wet::new(mesh.faces, 1))
             .collect();
         let mut levels_span = Ranges::default();
-        let mut flood_outside = false;
+        let mut flood_span = Ranges::default();
         let extra = self.area_repeats(area, &level[0], mesh.cells, true);
         let single = level.each_ref().map(|t| t.single);
         let (tolerance, depth) = (self.set.water_surface, self.set.wet_depth);
@@ -525,6 +538,11 @@ impl<'a> Job<'a> {
                 let more = tile.extra(self, &extra, None);
                 tile.each(|_, cell, pair| {
                     let low = ground.at(cell);
+                    let seen = levels(pair, single, low, mesh.ground_single);
+                    let within = match seen {
+                        Seen::Values(both, single) => inside(both, single, tolerance),
+                        _ => false,
+                    };
                     if !more.is_empty() {
                         let i = tile.offset(0, cell);
                         let ends = levels_span.levels(
@@ -535,11 +553,18 @@ impl<'a> Job<'a> {
                             more.iter().map(|v| v[i]),
                             tolerance,
                         );
-                        if pair.into_iter().all(f64::is_finite)
+                        if ends.is_some_and(|[a, b]| a - low <= depth && b - low > depth) {
+                            flood_span.see(
+                                surface(pair[0], low),
+                                more.iter().map(|v| surface(v[i], low)),
+                                || Some(Place::Number(cell)),
+                                |_| [None; 2],
+                            );
+                        } else if !within
+                            && pair.into_iter().all(f64::is_finite)
                             && (pair[0] - low > depth) != (pair[1] - low > depth)
-                            && !ends.is_some_and(|[a, b]| a - low <= depth && b - low > depth)
                         {
-                            flood_outside = true;
+                            flood_span.outside = true;
                         }
                         if let Ok(faces) = faces {
                             for (mask, v) in masks.iter_mut().zip(&more) {
@@ -547,12 +572,7 @@ impl<'a> Job<'a> {
                             }
                         }
                     }
-                    let seen = levels(pair, single, low, mesh.ground_single);
                     if let Ok(surface) = &mesh.surface {
-                        let within = match seen {
-                            Seen::Values(both, single) => inside(both, single, tolerance),
-                            _ => false,
-                        };
                         flooded.see(
                             pair,
                             pair.map(|l| l - low > depth),
@@ -573,6 +593,7 @@ impl<'a> Job<'a> {
         }
         let speed = speed.and_then(|speed| {
             faces.as_ref().map_err(Clone::clone)?;
+            from_each::<_, 2>(|i| self.check_times(&speed[i], mesh.faces))?;
             let mut tally = Tally::new(mesh.faces, 1);
             let single = speed.each_ref().map(|t| t.single);
             let speeds = self.area_repeats(area, &speed[0], mesh.faces, true);
@@ -624,8 +645,7 @@ impl<'a> Job<'a> {
             Place::Number,
             [None; 2],
         );
-        let mut when = || {
-            from_each::<_, 2>(|i| self.check_times(&level[i], mesh.cells))?;
+        let checked = peak_read.and_then(|()| {
             self.peak_times(&mut levels_span, &level[0], &extra)?;
             if let Some((_, place)) = most
                 && let Numbers::Differences(d) = &mut numbers
@@ -635,17 +655,10 @@ impl<'a> Job<'a> {
                     from_each(|i| self.when(&level[i], place).map(|ms| ms.map(super::Moment)))?;
             }
             Ok(())
-        };
-        let checked = when();
-        let flooded = mesh.surface.as_ref().map_err(Clone::clone).map(|_| {
-            (
-                Numbers::Flooded(flooded),
-                beside.clone(),
-                Ranges {
-                    widest: levels_span.widest.clone(),
-                    outside: flood_outside,
-                },
-            )
+        });
+        let flooded = mesh.surface.as_ref().map_err(Clone::clone).and_then(|_| {
+            self.peak_times(&mut flood_span, &level[0], &extra)?;
+            Ok(flood_span.finish((Numbers::Flooded(flooded), beside.clone())))
         });
         let level = checked.map(|()| (numbers, beside, levels_span));
         [level, speed, flooded]
@@ -839,6 +852,14 @@ impl Flooded {
     }
 }
 
+fn surface(value: f64, low: f64) -> f64 {
+    if value.is_finite() {
+        value.max(low)
+    } else {
+        value
+    }
+}
+
 impl Ranges {
     fn levels(
         &mut self,
@@ -849,10 +870,9 @@ impl Ranges {
         more: impl Iterator<Item = f64>,
         tolerance: f64,
     ) -> Option<[f64; 2]> {
-        let surface = |v: f64| if v.is_finite() { v.max(low) } else { v };
         let ends = self.see(
-            surface(pair[0]),
-            more.map(surface),
+            surface(pair[0], low),
+            more.map(|v| surface(v, low)),
             || Some(Place::Number(cell)),
             |_| [time; 2],
         );

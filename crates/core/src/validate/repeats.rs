@@ -14,6 +14,7 @@ pub(super) fn refusal(path: &Path, why: Not) -> Refused {
                 .reason
                 .replace("second result", "repeat")
                 .replace("the second ", "the repeat ")
+                .replace("in the second.", "in the repeat.")
         );
     }
     refused
@@ -121,7 +122,7 @@ pub(super) struct Extra<'a> {
     pub columns: Vec<Option<usize>>,
 }
 
-impl Tile<'_, 2> {
+impl<const N: usize> Tile<'_, N> {
     /// Read just this tile from each repeat, matching even sparse times and reordered columns.
     pub fn extra(
         &self,
