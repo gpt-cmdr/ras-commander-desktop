@@ -186,7 +186,7 @@ impl App {
             for a in &self.running {
                 ui.horizontal(|ui| {
                     ui.strong(format!("{} with {}", a.run.plan, a.run.solver.flag()));
-                    if ui.button("Cancel").clicked() {
+                    if ui.button("Stop").clicked() {
                         a.run.cancel();
                     }
                     a.bar(ui);
@@ -218,7 +218,9 @@ impl App {
                         let (color, word) = status(ui, r.status);
                         ui.colored_label(color, word);
                         ui.strong(run_name(r));
-                        ui.label(format!("{:.1} s in total", r.wall_seconds));
+                        if let Some(seconds) = r.wall_seconds {
+                            ui.label(format!("{seconds:.1} s in total"));
+                        }
                         if let Some(s) = r.compute_seconds() {
                             ui.label(format!("{s:.2} s computing"));
                         }
@@ -459,6 +461,7 @@ fn results_buttons(
 
 fn status(ui: &Ui, status: Status) -> (Color32, &'static str) {
     match status {
+        Status::Unknown | Status::Starting | Status::Running => (warn(ui), "Unknown"),
         Status::Written => (good(ui), "Completed"),
         Status::Refused => (warn(ui), "Refused"),
         Status::Failed => (bad(ui), "Failed"),

@@ -1,0 +1,1 @@
+If the window closes unexpectedly, reopen the project to see Rust solver runs that are still going and stop them if needed. Completed results can be recovered, and runs whose outcome is unknown are marked Unknown.

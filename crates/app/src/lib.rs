@@ -542,9 +542,10 @@ impl App {
             self.pick = None;
         }
         let file = path.to_path_buf();
+        let notes = self.settings.attempts();
         let job = Job::start(ctx, move || {
             let project = Project::open(&file)?;
-            let runs = engine::history(&project.runs_dir());
+            let runs = engine::reopen(&project.runs_dir(), &notes);
             Ok((project, runs))
         });
         self.opening = Some((path.to_path_buf(), job));
@@ -585,6 +586,17 @@ impl App {
                 };
                 self.compared.clear();
                 self.to_compare.clear();
+                #[cfg(windows)]
+                for record in runs.extract_if(.., |r| r.status == Status::Running) {
+                    let wake = ctx.clone();
+                    self.running.push(plans::Active {
+                        run: engine::Running::resume(record, self.settings.attempts(), move || {
+                            wake.request_repaint()
+                        }),
+                        progress: None,
+                        log: VecDeque::new(),
+                    });
+                }
                 self.runs = runs;
                 if !same {
                     // Another project's plans have the same numbers.

@@ -1191,3 +1191,117 @@ fn closing_lets_go_of_agents_and_maps() {
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn interrupted_runs_are_never_results() {
+    let _window = one_window();
+    let (prj, engine) = small_project("interrupted");
+    earlier(&prj, "p01", "interrupted", "running", input_of(&prj, "p01"));
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    assert!(app.running.is_empty());
+    assert_eq!(app.runs[0].status, Status::Unknown);
+    assert!(app.runs[0].output.is_none());
+    let status = app
+        .perform(Command::RunStatus { run: None }, &egui::Context::default())
+        .unwrap()
+        .value;
+    assert_eq!(status["state"], "unknown");
+    assert_eq!(status["latest"]["has_results"], false);
+    app.below = Some(Tab::Runs);
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(
+        h.query_all_by_label_contains("How it ended isn't known")
+            .next()
+            .is_some()
+    );
+    picture(&mut h, "interrupted run");
+}
+
+#[cfg(windows)]
+#[test]
+fn start_in_another_process() {
+    let Some(root) = std::env::var_os("DESKTOP_RUN_TEST") else {
+        return;
+    };
+    let dir = PathBuf::from(root);
+    let exe = std::env::current_exe().unwrap();
+    let req = Request {
+        engine: Engine::new(
+            exe.parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("examples/fake_engine.exe"),
+        ),
+        input: dir.join("M.p02.tmp.hdf"),
+        companions: Default::default(),
+        runs_dir: dir.join("fast-unsteady-runs"),
+        notes: dir.join("settings/attempts"),
+        plan: "p02".into(),
+        choice: Choice {
+            solver: Solver::Faer,
+            version: None,
+            opt_in: OptIn::default(),
+            follow_ras: false,
+        },
+        threads: 1,
+        progress: false,
+    };
+    engine::run(&req, &std::sync::atomic::AtomicBool::new(false), |_| {});
+}
+#[cfg(windows)]
+#[test]
+fn reopen_a_running_plan() {
+    let _window = one_window();
+    let (prj, engine) = small_project("return");
+    let dir = prj.parent().unwrap();
+    does(dir, "02", "hold");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "runs_tests::start_in_another_process"])
+        .env("DESKTOP_RUN_TEST", dir)
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    loop {
+        if std::fs::read_dir(dir.join("fast-unsteady-runs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| e.path().join("engine.log").exists())
+        {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 20);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let mut app = App::new(Settings {
+        file: Some(dir.join("settings/settings.json")),
+        ..Settings::default()
+    });
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    assert_eq!(app.running.len(), 1);
+    assert!(
+        app.not_now(&[app.plan().unwrap()])
+            .unwrap()
+            .contains("running")
+    );
+    let status = app
+        .perform(Command::RunStatus { run: None }, &egui::Context::default())
+        .unwrap()
+        .value;
+    assert_eq!(status["state"], "running");
+    assert_eq!(status["runs"][0]["has_results"], false);
+    app.below = Some(Tab::Runs);
+    let mut h = harness(app);
+    h.run_steps(4);
+    picture(&mut h, "reopened running plan");
+    press(&mut h, "Stop");
+    wait(&mut h, "stop", |a| !a.busy());
+    assert_eq!(h.state().runs[0].status, Status::Cancelled);
+}

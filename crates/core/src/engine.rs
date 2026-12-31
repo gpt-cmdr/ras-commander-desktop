@@ -4,6 +4,7 @@
 //! the child's, Cancel can stop it at any time, and the GUI works with any engine build (oneMKL,
 //! faer or CUDA) without being rebuilt.
 
+mod recovery;
 use crate::native::read_to_end;
 use crate::project::Companions;
 use crate::refusals;
@@ -715,6 +716,8 @@ pub struct Request {
     pub companions: Companions,
     /// Folder the run's own new folder is made in.
     pub runs_dir: PathBuf,
+    /// Private folder for this user, never taken from the project.
+    pub notes: PathBuf,
     /// `p04`
     pub plan: String,
     pub choice: Choice,
@@ -730,11 +733,17 @@ pub enum Status {
     Refused,
     Failed,
     Cancelled,
+    Starting,
+    Running,
+    #[serde(other)]
+    Unknown,
 }
 
 /// What a run did, kept as `run.json` in its folder.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(flatten)]
+    extra: serde_json::Map<String, Value>,
     pub schema: String,
     pub status: Status,
     pub plan: String,
@@ -745,7 +754,7 @@ pub struct Record {
     pub input_written_ms: Option<u64>,
     pub arguments: Vec<String>,
     pub started_unix: u64,
-    pub wall_seconds: f64,
+    pub wall_seconds: Option<f64>,
     pub exit_code: Option<i32>,
     /// The results HDF, for a run that wrote one.
     pub output: Option<PathBuf>,
@@ -767,6 +776,11 @@ pub struct Record {
 }
 
 impl Record {
+    pub fn unresolved(&self) -> bool {
+        self.status == Status::Unknown
+            && self.extra.contains_key("attempt")
+            && !self.extra.contains_key("ended")
+    }
     /// The solver that ran, by the engine's own account.
     pub fn solver(&self) -> Option<&str> {
         self.report["engine_report"]["solver"].as_str()
@@ -857,6 +871,7 @@ pub fn written_ms(file: &Path) -> Option<u64> {
 fn new_folder(req: &Request, unix: u64) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&req.runs_dir)
         .map_err(|e| format!("could not create {}: {e}", req.runs_dir.display()))?;
+    recovery::inside(&req.runs_dir).map_err(|e| e.to_string())?;
     for n in 0..1000 {
         let suffix = if n == 0 {
             String::new()
@@ -1134,6 +1149,7 @@ const PARTIAL: &str = "results.partial";
 /// The record of a run that starts now.
 fn begun(req: &Request) -> Record {
     Record {
+        extra: Default::default(),
         schema: SCHEMA.into(),
         status: Status::Failed,
         plan: req.plan.clone(),
@@ -1144,7 +1160,7 @@ fn begun(req: &Request) -> Record {
         started_unix: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs()),
-        wall_seconds: 0.0,
+        wall_seconds: None,
         exit_code: None,
         output: None,
         omitted: Vec::new(),
@@ -1169,13 +1185,16 @@ pub fn run(req: &Request, cancel: &AtomicBool, event: impl Fn(Event) + Send + 's
             return record;
         }
     };
+    #[cfg(all(test, windows))]
+    crash_tests::pause("before", req);
     if let Err(e) = solve(req, cancel, event, &mut record) {
+        record.status = Status::Failed;
         record.message = Some(e);
     }
-    record.wall_seconds = started.elapsed().as_secs_f64();
-    if let Err(e) = save(&record) {
-        record.unsaved = both(record.unsaved.take(), Some(e));
-    }
+    #[cfg(all(test, windows))]
+    crash_tests::pause("complete", req);
+    record.wall_seconds = Some(started.elapsed().as_secs_f64());
+    recovery::finish(&mut record, &req.notes);
     record
 }
 
@@ -1186,8 +1205,9 @@ fn solve(
     event: impl Fn(Event) + Send + 'static,
     record: &mut Record,
 ) -> Result<(), String> {
-    let folder = &record.folder;
-    let output = folder.join(output_name(&req.input));
+    let dir = record.folder.clone();
+    let folder = &dir;
+    recovery::inside(folder).map_err(|e| e.to_string())?;
     let partial = folder.join(PARTIAL);
     let stage = Stage::new(&req.input, &req.companions, &folder.join("input"))?;
     let mut arguments = vec![
@@ -1204,24 +1224,42 @@ fn solve(
     }
     record.arguments = arguments;
     record.prepared = stage.note();
+    let _path = recovery::begin(req, record)?;
+    #[cfg(all(test, windows))]
+    crash_tests::pause("starting", req);
+    let create = |name: &str| {
+        std::fs::File::create_new(folder.join(name))
+            .map_err(|e| format!("The solver's report could not be saved: {e}"))
+    };
+    let stderr = create("engine.stderr")?;
+    let reader = std::fs::File::open(folder.join("engine.stderr")).map_err(|e| e.to_string())?;
     let mut child = req
         .engine
         .command()
         .args(&record.arguments)
+        .stdout(create("report.json")?)
+        .stderr(stderr)
         .spawn()
         .map_err(|e| format!("could not start {}: {e}", req.engine.exe.display()))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    // Both pipes are drained while the engine runs: a full one would stop it.
-    let report = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut s) = stdout {
-            let _ = s.read_to_end(&mut bytes);
-        }
-        bytes
-    });
-    let file = std::fs::File::create(folder.join("engine.log"));
-    let log = std::thread::spawn(move || stderr.map(|s| listen(s, file, event)));
+    #[cfg(all(test, windows))]
+    crash_tests::pause("spawned", req);
+
+    #[cfg(windows)]
+    if let Err(e) = recovery::identify(child.id())
+        .ok_or_else(|| {
+            "Windows could not identify the solver. Keep the window open until the run ends."
+                .to_owned()
+        })
+        .and_then(|id| recovery::remember(record, &_path, id))
+    {
+        record.unsaved = Some(e);
+    }
+    let file = std::fs::File::create_new(folder.join("engine.log"));
+    let done = Arc::new(AtomicBool::new(false));
+    let ended = done.clone();
+    let log = std::thread::spawn(move || listen(Tail(reader, ended), file, event));
+    #[cfg(all(test, windows))]
+    crash_tests::pause("working", req);
     let mut cancelled = false;
     let status = loop {
         if !cancelled && cancel.load(Ordering::Relaxed) {
@@ -1233,31 +1271,58 @@ fn solve(
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(e) => {
                 let _ = child.kill();
+                done.store(true, Ordering::Release);
                 return Err(format!("lost track of the engine: {e}"));
             }
         }
     };
-    let report: Value =
-        serde_json::from_slice(&report.join().unwrap_or_default()).unwrap_or(Value::Null);
+    done.store(true, Ordering::Release);
     let (end, unsaved) = match log.join() {
-        Ok(heard) => heard.unwrap_or_default(),
+        Ok(heard) => heard,
         Err(_) => {
             let why = "The engine's log is not whole, because reading it broke down.";
             (String::new(), Some(why.into()))
         }
     };
-    record.unsaved = unsaved;
+    record.unsaved = both(record.unsaved.take(), unsaved);
+    record.exit_code = status.code();
+    #[cfg(all(test, windows))]
+    crash_tests::pause("reported", req);
+    judge(record, cancelled, &end, false)
+}
 
-    let finished = matches!(status.code(), Some(0 | WITH_OMISSIONS));
-    let written = finished && report["verdict"] == "written" && partial.is_file();
+// The same report and files decide a run whether we launched the process or found it again.
+fn judge(record: &mut Record, cancelled: bool, end: &str, recovered: bool) -> Result<(), String> {
+    let folder = &record.folder;
+    recovery::inside(folder.parent().unwrap())
+        .and_then(|_| recovery::inside(folder))
+        .map_err(|e| e.to_string())?;
+    let output = folder.join(output_name(&record.input));
+    let partial = folder.join(PARTIAL);
+    let report = recovery::read_report(folder);
+    let absent = recovered && record.exit_code.is_none();
+    let finished = absent || matches!(record.exit_code, Some(0 | WITH_OMISSIONS));
+    let written = finished
+        && report["verdict"] == "written"
+        && (partial.is_file() || recovered && output.is_file());
     (record.status, record.message) = if written {
-        match name_results(folder, &partial, &output) {
-            Ok(()) => (Status::Written, None),
-            Err(e) => (
-                Status::Failed,
-                Some(format!("could not name the results file: {e}")),
-            ),
+        if partial.is_file() {
+            if output.exists() {
+                return Err("Another result already has this name.".into());
+            }
+            name_results(folder, &partial, &output)
+                .map_err(|e| format!("The results could not be named: {e}"))?;
         }
+        (
+            Status::Written,
+            absent.then(|| {
+                "The program was closed when this run ended. The solver's exit code is unknown."
+                    .into()
+            }),
+        )
+    } else if absent {
+        recovery::unknown(record);
+        return Ok(());
     } else if cancelled {
         (Status::Cancelled, Some("cancelled".into()))
     } else if report["verdict"] == "refused" {
@@ -1266,58 +1331,100 @@ fn solve(
     } else {
         (
             Status::Failed,
-            Some(failure_text(&report, &end, status.code())),
+            Some(failure_text(&report, end, record.exit_code)),
         )
     };
-    if record.status != Status::Written {
+    if !recovered && record.status != Status::Written {
         // Ours, unfinished, and in a folder made for this run.
         for file in partial_files(folder) {
             let _ = std::fs::remove_file(file);
         }
     }
     record.output = (record.status == Status::Written).then_some(output);
-    record.exit_code = status.code();
     record.omitted = omissions(&report).map(|o| o.what).collect();
     record.report = report;
     Ok(())
 }
 
-/// Saves the record, or says why it could not be.
+// The solver must still be able to write both streams after the window disappears.
+struct Tail(std::fs::File, Arc<AtomicBool>);
+impl Read for Tail {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            let ended = self.1.load(Ordering::Acquire);
+            let n = self.0.read(b)?;
+            if n > 0 || ended || b.is_empty() {
+                return Ok(n);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
 fn save(record: &Record) -> Result<(), String> {
-    let file = record.folder.join("run.json");
-    // Under another name first: half a record would hide the run.
-    let part = record.folder.join("run.json.part");
-    let text = serde_json::to_string_pretty(record).map_err(|e| e.to_string())?;
-    std::fs::write(&part, text)
-        .and_then(|()| std::fs::rename(&part, &file))
+    let folder = &record.folder;
+    recovery::inside(folder.parent().unwrap())
+        .and_then(|_| recovery::inside(folder))
+        .and_then(|_| recovery::replace(&folder.join("run.json"), record))
         .map_err(|e| {
-            let _ = std::fs::remove_file(&part);
             format!(
-                "The record of this run could not be saved, so the run is not listed any more after \
-                 Reload: {e}"
+                "The record of this run could not be saved. {}",
+                recovery::reason(e)
             )
         })
 }
 
 /// The runs recorded for a project, newest first. Folders without a readable record are left out.
 pub fn history(runs_dir: &Path) -> Vec<Record> {
-    let mut runs: Vec<Record> = std::fs::read_dir(runs_dir)
+    reopen(runs_dir, Path::new(""))
+}
+/// Checks unfinished attempts against the user's notes. Call on the project reader thread.
+pub fn reopen(runs_dir: &Path, _notes: &Path) -> Vec<Record> {
+    #[cfg(windows)]
+    let search = recovery::Search::default();
+    let folders: Vec<_> = std::fs::read_dir(runs_dir)
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|entry| {
-            let folder = entry.path();
-            let text = std::fs::read_to_string(folder.join("run.json")).ok()?;
-            let mut record: Record = serde_json::from_str(&text).ok()?;
-            // The project may have moved since: the output is in this folder.
-            record.output = record
-                .output
-                .and_then(|p| Some(folder.join(p.file_name()?)))
-                .filter(|p| p.is_file());
-            record.folder = folder;
-            Some(record)
-        })
+        .map(|entry| entry.path())
         .collect();
+    let read = |folder: &PathBuf| {
+        let text = std::fs::read_to_string(folder.join("run.json")).ok()?;
+        let mut record: Record = serde_json::from_str(&text).ok()?;
+        // The project may have moved since: the output is in this folder.
+        record.output = record
+            .output
+            .and_then(|p| Some(folder.join(p.file_name()?)))
+            .filter(|p| p.is_file());
+        record.folder = folder.clone();
+        match record.status {
+            Status::Starting | Status::Running => {
+                #[cfg(windows)]
+                search.recover(&mut record, _notes, None);
+                #[cfg(not(windows))]
+                recovery::unknown(&mut record);
+            }
+            Status::Unknown => {
+                record.output = None;
+                record
+                    .message
+                    .get_or_insert_with(|| "This version cannot tell how the run ended.".into());
+            }
+            _ => {}
+        }
+        Some(record)
+    };
+    let batch = |dirs: &[PathBuf]| dirs.iter().filter_map(read).collect::<Vec<_>>();
+    let mut runs = if folders.len() < 256 {
+        batch(&folders)
+    } else {
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = folders
+                .chunks(folders.len().div_ceil(4))
+                .map(|dirs| scope.spawn(move || batch(dirs)))
+                .collect();
+            jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+        })
+    };
     runs.sort_by(|a, b| b.folder.cmp(&a.folder));
     runs.sort_by_key(|r| std::cmp::Reverse(r.started_unix));
     runs
@@ -1394,6 +1501,52 @@ impl Running {
         }
     }
 
+    #[cfg(windows)]
+    /// Watches a live solver found when the project was read, without starting another one.
+    pub fn resume(mut record: Record, notes: PathBuf, wake: impl Fn() + Send + 'static) -> Self {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = channel();
+        let started = Instant::now();
+        let started = started
+            .checked_sub(recovery::elapsed(&record))
+            .unwrap_or(started);
+        let plan = record.plan.clone();
+        let solver = record
+            .asked()
+            .and_then(Solver::from_flag)
+            .unwrap_or_default();
+        let threads = record
+            .arguments
+            .get(5)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1);
+        let flag = cancel.clone();
+        let begun = record.clone();
+        let thread = std::thread::spawn(move || {
+            crate::tell(
+                tx,
+                || {
+                    recovery::Search::default().recover(&mut record, &notes, Some(&flag));
+                    record
+                },
+                wake,
+            )
+        });
+        Self {
+            cancel,
+            thread: Some(thread),
+            news: Arc::default(),
+            done: Some(rx),
+            begun,
+            plan,
+            solver,
+            threads,
+            started,
+        }
+    }
+    pub fn resumed(&self) -> Option<&Record> {
+        (!self.begun.folder.as_os_str().is_empty()).then_some(&self.begun)
+    }
     pub fn news(&self) -> News {
         std::mem::take(&mut self.news.lock().unwrap())
     }
@@ -1404,7 +1557,12 @@ impl Running {
             Ok(record) => record,
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Record {
-                wall_seconds: self.started.elapsed().as_secs_f64(),
+                status: if self.resumed().is_some() {
+                    Status::Unknown
+                } else {
+                    Status::Failed
+                },
+                wall_seconds: Some(self.started.elapsed().as_secs_f64()),
                 message: Some("The run stopped unexpectedly. Try again.".into()),
                 ..self.begun.clone()
             },
@@ -1603,6 +1761,7 @@ mod tests {
     #[test]
     fn a_run_shows_the_solver_that_ran() {
         let record = |ran: &str| Record {
+            extra: Default::default(),
             schema: String::new(),
             status: Status::Written,
             plan: String::new(),
@@ -1611,7 +1770,7 @@ mod tests {
             input_written_ms: None,
             arguments: ["solve", "x", "--solver", "gpu-amg"].map(Into::into).into(),
             started_unix: 0,
-            wall_seconds: 0.0,
+            wall_seconds: None,
             exit_code: Some(0),
             output: None,
             omitted: Vec::new(),
@@ -1694,3 +1853,6 @@ mod tests {
         assert_eq!(output_name(Path::new("a/M.p03.hdf")), "M.p03.hdf");
     }
 }
+
+#[cfg(all(test, windows))]
+mod crash_tests;

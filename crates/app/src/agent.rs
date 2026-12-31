@@ -130,6 +130,9 @@ fn refused(features: &[Feature]) -> Vec<String> {
 
 fn status(status: Status) -> &'static str {
     match status {
+        Status::Starting => "starting",
+        Status::Running => "running",
+        Status::Unknown => "unknown",
         Status::Written => "completed",
         Status::Refused => "refused",
         Status::Failed => "failed",
@@ -141,6 +144,7 @@ fn run_json(r: &Record) -> Value {
     json!({
         "run": r.folder.file_name().unwrap_or_default().to_string_lossy(),
         "status": status(r.status),
+        "has_results": r.output.is_some(),
         "plan": r.plan,
         "results": r.output,
         "message": r.message,
@@ -289,7 +293,11 @@ impl App {
     }
 
     fn run_named(&self, name: &str) -> Result<&Record, String> {
-        let mut runs = self.runs.iter();
+        let mut runs = self
+            .running
+            .iter()
+            .filter_map(|a| a.run.resumed())
+            .chain(&self.runs);
         runs.find(|r| r.folder.file_name().is_some_and(|f| f == name))
             .ok_or_else(|| format!("no run named {name}"))
     }
@@ -416,6 +424,7 @@ impl App {
                 json!({
                     "plan": a.run.plan,
                     "solver": a.run.solver.flag(),
+                    "status": "running", "has_results": false,
                     "seconds": a.run.started.elapsed().as_secs(),
                     "progress": a.progress.map(|p| p.fraction()),
                     "log": a.log.range(tail..).collect::<Vec<_>>(),
@@ -438,7 +447,9 @@ impl App {
             return json!({"state": "declined"});
         }
         match self.runs.first() {
-            Some(r) => json!({"state": "finished", "latest": run_json(r)}),
+            Some(r) => {
+                json!({"state": if r.status==Status::Unknown{"unknown"}else{"finished"}, "latest": run_json(r)})
+            }
             None => json!({"state": "idle"}),
         }
     }
@@ -527,9 +538,10 @@ impl App {
             "follow_hec_ras_exactly": self.follow_ras,
             "solved_as_hec_ras": key.as_ref().and_then(|k| k.version).map(Version::release),
             "hec_ras_now": self.make.now(),
-            "runs": self.runs.iter().take(20).map(|r| json!({
+            "runs": self.running.iter().filter_map(|a|a.run.resumed()).chain(&self.runs).take(20).map(|r| json!({
                 "run": r.folder.file_name().unwrap_or_default().to_string_lossy(),
-                "plan": r.plan, "solver": r.solver(), "has_results": r.output.is_some(),
+                "status": status(r.status), "message": r.message, "plan": r.plan,
+                "solver": r.solver(), "has_results": r.output.is_some(),
             })).collect::<Vec<_>>(),
             "hec_ras_runs": project.hec_ras_runs.iter().take(20).map(|r| json!({
                 "run": hec_ras_name(r), "plan": r.plan, "hec_ras": r.hec_ras,

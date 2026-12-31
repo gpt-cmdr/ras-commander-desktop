@@ -343,9 +343,9 @@ impl App {
         }
         let latest = self.latest(&p.number);
         // Why an earlier input was refused or failed does not hold for the present one.
-        if let Some(r) =
-            latest.filter(|r| r.status == Status::Written || p.age_of(r) == Age::Present)
-        {
+        if let Some(r) = latest.filter(|r| {
+            matches!(r.status, Status::Written | Status::Unknown) || p.age_of(r) == Age::Present
+        }) {
             let message = || r.message.clone().unwrap_or_default();
             let comparison_notes = || {
                 let notes = r
@@ -363,6 +363,9 @@ impl App {
                 }
             };
             return match r.status {
+                Status::Unknown | Status::Starting | Status::Running => {
+                    state("Unknown", warn(ui), message())
+                }
                 Status::Refused => state("Can't run", warn(ui), message()),
                 Status::Failed => state("Failed", bad(ui), message()),
                 Status::Cancelled => state("Stopped", quiet, String::new()),
@@ -1012,6 +1015,9 @@ impl App {
         }
         plans.iter().find_map(|p| {
             let n = &p.number;
+            if self.runs.iter().any(|r| r.plan == *n && r.unresolved()) {
+                return Some(format!("It isn't known whether {n} is still running."));
+            }
             if self.active(n).is_some() {
                 return Some(format!("The engine is running {n}"));
             }
