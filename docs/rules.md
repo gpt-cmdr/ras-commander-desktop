@@ -313,4 +313,4 @@ What an agent may do:
 | D. Working together, and the tools by their new names | 4.19 to 4.21 | Agent and person in the same moment |
 | E. Instructions | 4.22, and with every piece before | An agent that has never seen the program |
 
-Maps of differences and tables join when their places in the window are there. Before B a small trial shows that libraries with safe functions cover the channel, the program at its other end and the ten-second limits of common agent programs, because this repository has no `unsafe`. Until C, an agent's request is what it is today: the person at the window starts it. Until the program folder of 1.1 is there, the snapshots lie in `fast-unsteady-runs`.
+Maps of differences and tables join when their places in the window are there. Before B a small trial shows that libraries with safe functions cover the channel and the program at its other end, because this repository has no `unsafe`. Until C, an agent's request is what it is today: the person at the window starts it. Until the program folder of 1.1 is there, the snapshots lie in `fast-unsteady-runs`.
