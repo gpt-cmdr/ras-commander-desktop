@@ -1,0 +1,97 @@
+{
+  "schema": 1,
+  "pull_request": 72,
+  "reviewed_commit": "b6c89ce22af8630c7800bc1c2d2521d3de4e988e",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra"
+  },
+  "reviewers": [
+    {
+      "lane": "program",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the 24 tests of the package on Windows, all passed, and the check of the public texts",
+        "the zip that GitHub built from the reviewed commit: 32 entries with one fixed date, all 31 checksums, and the check of the package itself",
+        "eleven repairs and guards taken back one at a time in the second round: a test fails each time",
+        "the ten linked crates of RustGIS and what they hold from others, against the notices in the zip",
+        "both links to the terms of Microsoft",
+        "the log of the second computer on GitHub: versions of both engines, and the window that names its engine"
+      ],
+      "tried_to_break": [
+        "24 archives and downloads: names that lead out of the folder, reserved in Windows or with forbidden characters, links, too long, too short, a folder that is there already",
+        "14 program files: ordinary, loaded late, tables without a size, 32-bit, empty, cut off, damaged headers and names"
+      ]
+    }
+  ],
+  "rounds": 2,
+  "findings": [
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "The notices of the colour maps, symbols and coordinate tables that RustGIS took from others were missing from the zip.",
+      "at": "scripts/notices.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "major",
+      "summary": "The test for the same zip twice could not fail when dates and other marks of the files got into it.",
+      "at": "scripts/test_package.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "A DLL that is loaded late, or a table whose size is given as zero, could be missed, and no test covered it.",
+      "at": "scripts/pe.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "Links inside an archive, names reserved in Windows and downloads that are too long were not refused, and four guards had no test.",
+      "at": "scripts/package.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "The links led to the terms of an older Visual Studio.",
+      "at": "scripts/Microsoft.txt",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "The first text a person reads, the check of the engines on the second computer and one pattern in the workflow were not exact.",
+      "at": ".github/workflows/checks.yml",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "program",
+      "severity": "minor",
+      "summary": "The limit for the unpacked size looks at the size an archive gives for itself.",
+      "at": "scripts/package.py",
+      "outcome": "withdrawn",
+      "why": "Python never unpacks more of an entry than the size given for it, and the archives are checked against a known checksum before they are opened."
+    }
+  ],
+  "files_reviewed": [
+    ".github/workflows/checks.yml",
+    "README.md",
+    "changelog.d/72.md",
+    "docs/development.md",
+    "scripts/Microsoft.txt",
+    "scripts/START HERE.txt",
+    "scripts/engines.json",
+    "scripts/notices.py",
+    "scripts/package.py",
+    "scripts/pe.py",
+    "scripts/test_package.py"
+  ],
+  "not_checked": "A Windows computer on which the Visual C++ runtime was never installed, and a run of a real model from the unpacked folder."
+}
