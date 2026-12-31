@@ -1,18 +1,32 @@
-Experimental. Do not use these results for regulatory work.
+RAS Commander Desktop, by CLB Engineering
+
+Experimental. Not for regulatory work.
 Check results against HEC-RAS before relying on them.
 
-Right-click the zip and choose Extract All. Keep the files together.
-Open RAS Commander Desktop and double-click ras-commander-desktop.exe.
-Windows may say it does not recognize the program because it is unsigned.
-Only if you trust the download, choose More info and then Run anyway.
+START
 
-Make a copy of your project. Open the copy's .prj file.
-Look for runs in fast-unsteady-runs inside the project folder.
+1. Right-click the zip and choose Extract All. Keep the files together.
+2. Open the folder RAS Commander Desktop and double-click
+   ras-commander-desktop.exe. Windows may say that it doesn't know the
+   program, because it isn't signed. Only if you trust where you got it
+   from, choose More info and then Run anyway.
+3. Work in a copy of your project. Open the copy's .prj file.
 
-The Rust engine can use prepared files. Create them tries fast-precompute
-first. For other plans and for HEC-RAS runs, install HEC-RAS 6.6 or 7.0.2
-and Python with ras-commander (pip install "ras-commander[compute]").
-HEC-RAS needs room beside the project folder for a temporary copy.
+WHAT ELSE IT NEEDS
 
-Report problems at https://github.com/gpt-cmdr/ras-commander-desktop/issues
+- Nothing, to look at a project and its results, and to run a plan that
+  HEC-RAS 6.6 or 7.0.2 has computed.
+- HEC-RAS 6.6 or 7.0.2, and Python with RAS Commander
+  (pip install "ras-commander[compute]"), to run plans in HEC-RAS and to
+  prepare plans that it hasn't computed yet. HEC-RAS then works in a
+  temporary copy beside the project's folder, so leave room there.
+
+WHERE THE RUNS ARE
+
+In the folder fast-unsteady-runs inside the project. The files of HEC-RAS
+are not changed.
+
+SOMETHING WRONG?
+
+https://github.com/gpt-cmdr/ras-commander-desktop/issues
 Leave out private names, paths and project files.
