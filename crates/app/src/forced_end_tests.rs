@@ -214,7 +214,7 @@ fn only_a_person_can_say_that_an_unknown_run_of_hec_ras_is_over() {
         std::fs::create_dir_all(&folder).unwrap();
         let record = json!({
             "schema": "ras-commander-desktop-hec-ras-run/v1", "plan": n, "task": task, "hec_ras": "6.6",
-            "started_ms": 1, "status": "running", "attempt": attempt, "computer": "elsewhere",
+            "started_ms": 1, "read_ms": 1, "status": "running", "attempt": attempt, "computer": "elsewhere",
             "later": 42
         });
         std::fs::write(folder.join("run.json"), record.to_string()).unwrap();
