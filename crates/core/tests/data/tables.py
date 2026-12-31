@@ -210,9 +210,16 @@ def mesh(g, name, first, to_file, points, faces, between, cells, real):
     dataset(a, "Faces Area Elevation Values", ["Z", "Area", "Wetted Perimeter", "Manning's n"],
             [row for i in range(m) for row in ([1, 0, 0, 0.05], [2, first + i, 100, 0.035])])
     a.attrs["Composite LC"] = np.uint8(1)
+    a.attrs["Multiple Face Mann n"] = np.uint8(0)
+    for setting, value in [("Cell Volume Tolerance", 0.01), ("Cell Minimum Area Fraction", 0.01),
+                           ("Face Profile Tolerance", 0.01), ("Face Area Elevation Tolerance", 0.01),
+                           ("Face Area Conveyance Ratio", 0.02), ("Laminar Depth", 0.2)]:
+        a.attrs[setting] = np.float32(value)
+    # HEC-RAS writes this one with 64 bits, from a number with 32.
+    a.attrs["Min Face Length Ratio"] = np.float64(np.float32(0.05))
 
 
-def places(name, to_file, metric=False, projection=None, west=WEST):
+def places(name, to_file, metric=False, projection=None, west=WEST, moved=0):
     with h5py.File(name, "w") as f:
         f.attrs["File Version"] = np.bytes_("HEC-RAS 6.6")
         f.attrs["Units System"] = np.bytes_("SI" if metric else "US Customary")
@@ -231,17 +238,18 @@ def places(name, to_file, metric=False, projection=None, west=WEST):
         xs = g.create_group("Cross Sections")
         xs["Attributes"] = np.array([(b"White", b"Upper", b"1000"), (b"White", b"Upper", b"900")],
                                     [("River", "S8"), ("Reach", "S8"), ("RS", "S8")])
-        lines(xs, "Polyline", [[(-50, 250), (250, 250)], [(50, 60), (50, 240)]], to_file)
+        there = lambda p: to_file((p[0] + moved, p[1]))
+        lines(xs, "Polyline", [[(-50, 250), (250, 250)], [(50, 60), (50, 240)]], there)
         t = g.create_group("GeomPreprocess/Property Tables")
         dataset(t, "XSEC Info", ["Starting Index", "Count"], [[0, 2], [2, 2]], "i4", "Column=")
         dataset(t, "XSEC Value", [["Elevation", ""], ["Area Chan", ""], ["Conv Chan", ""]],
-                [[1, 0, 0], [2, 301, 3300000.5], [1, 0, 0], [2, 302, 1.2345678]], key="Variables")
+                [[1, 0, 0], [2, 301, 3300000.5], [1, 0, 0], [2, 302, 0.123456789]], key="Variables")
         sa = g.create_group("Storage Areas")
         sa["Attributes"] = np.array([(b"Lake", b"Elev Vol RC", 0, 0), (b"Pond", b"Simple Area", 5, 2),
                                      (b"Basin", b"Elev Vol RC", 0, 0)],
             [("Name", "S8"), ("Mode", "S16"), ("Avg Area", "f4"), ("Min Elev", "f4")])
         lines(sa, "Polygon", [[(0, -100), (100, -100), (100, 0), (0, 0)], [(150, -100), (250, -100), (250, 0), (150, 0)],
-                              [(400, 100), (450, 100), (450, 150), (400, 150)]], to_file)
+                              [(400, 100), (450, 100), (450, 150), (400, 150)]], there)
         dataset(sa, "Volume Elevation Info", ["Starting Index", "Count"], [[0, 2], [0, 0], [2, 2]], "i4")
         dataset(sa, "Volume Elevation Values", ["Volume", "Elevation"], [[0, 1], [401, 2], [0, 1], [403, 2]])
 
@@ -255,7 +263,7 @@ places("places.hdf", turned(30, 406000, 1800000), projection="EPSG:2965")
 places("places-metric.hdf", turned(-50, 635000, 4450000), metric=True)
 places("places-degrees.hdf", turned(0, -85.4, 40.2, 1e-5))
 moved = (WEST[0][:6] + [(250, 160)], *WEST[1:])
-places("places-moved.hdf", turned(30, 406000, 1800000), projection="EPSG:2965", west=moved)
+places("places-moved.hdf", turned(30, 406000, 1800000), projection="EPSG:2965", west=moved, moved=500)
 places("places-no-tables.hdf", turned(30, 406000, 1800000), projection="EPSG:2965")
 with h5py.File("places-no-tables.hdf", "r+") as f:
     g = f["Geometry"]

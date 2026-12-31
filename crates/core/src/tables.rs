@@ -189,11 +189,21 @@ impl Number {
             return exact;
         }
         let power = value.abs().log10().floor();
-        if (-5.0..9.0).contains(&power) {
+        let plain = (-5.0..9.0).contains(&power);
+        let rounded = if plain {
             let digits = (5.0 - power) as usize;
-            format!("≈ {value:.digits$}")
+            format!("{value:.digits$}")
         } else {
-            format!("≈ {value:.5e}")
+            format!("{value:.5e}")
+        };
+        let (same, brief) = match self {
+            Self::Float(x) => (rounded.parse() == Ok(*x), format!("{x:e}")),
+            _ => (rounded.parse() == Ok(value), format!("{value:e}")),
+        };
+        match (same, plain) {
+            (true, true) => exact,
+            (true, false) => brief,
+            _ => format!("≈ {rounded}"),
         }
     }
 }
@@ -329,7 +339,11 @@ fn number(v: &Value, ty: &AttributeType, i: usize) -> Option<Number> {
 fn setting(name: &str, v: &Value, ty: &AttributeType, i: usize) -> Option<String> {
     let text = match v {
         Value::Strings(x) => clean(x.get(i)?),
-        _ => number(v, ty, i)?.to_string(),
+        _ => match number(v, ty, i)? {
+            // HEC-RAS writes some of its numbers with 32 bits as ones with 64.
+            Number::Double(x) if f64::from(x as f32) == x => (x as f32).to_string(),
+            number => number.to_string(),
+        },
     };
     if text.is_empty() {
         return None;

@@ -13,6 +13,7 @@ use rustgis_engine::data::value::ValueRef;
 use rustgis_engine::data::{Dataset, Geometry, raster::Crs};
 use rustgis_engine::geom::{Coord, Extent};
 use rustgis_engine::map::{Camera, Layer};
+use rustgis_engine::render::clip_near;
 use rustgis_engine::{Project, Session, Tool};
 use rustgis_ui_egui::RustGisApp;
 use serde_json::{Value, json};
@@ -38,7 +39,7 @@ const UNPLACED: &str = "enter the model's coordinate system first";
 
 const SECTIONS: &str = "Cross Sections";
 const STORAGE: &str = "Storage Areas";
-const MARK: egui::Color32 = egui::Color32::from_rgb(200, 0, 140);
+pub(crate) const MARK: egui::Color32 = egui::Color32::from_rgb(200, 0, 140);
 
 /// Colour, lower bound and upper bound.
 pub type DepthClass = (egui::Color32, f64, f64);
@@ -173,13 +174,29 @@ pub struct View {
 }
 
 impl View {
-    /// Where a place on the map is in the window, from the point.
-    fn seen(&self, p: Coord) -> Option<egui::Vec2> {
+    /// Where the parts of a line in front of the camera are in the window, from the point.
+    fn seen(&self, line: &[Coord]) -> Vec<Vec<egui::Vec2>> {
         let (w, h) = (self.rect.width().into(), self.rect.height().into());
-        let (x, y) = self.camera.try_to_screen(p, w, h)?;
         let at = self.at - self.rect.min;
-        let (x, y) = (x - f64::from(at.x), y - f64::from(at.y));
-        Some(egui::vec2(x as f32, y as f32))
+        let mut parts: Vec<Vec<egui::Vec2>> = Vec::new();
+        for ends in line.windows(2) {
+            let ends = [ends[0], ends[1]].map(|p| self.camera.ground_px(p));
+            // This is for polygons: what comes back after the two ends is the way back.
+            let ends = clip_near(&ends, self.camera.near_v(0.0, h));
+            let ends = ends.into_iter().take(2).filter_map(|(u, v)| {
+                let (x, y) = self.camera.project_raised(u, v, 0.0, w, h)?;
+                let (x, y) = (x - f64::from(at.x), y - f64::from(at.y));
+                Some(egui::vec2(x as f32, y as f32))
+            });
+            let [a, b] = ends.collect::<Vec<_>>()[..] else {
+                continue;
+            };
+            match parts.last_mut() {
+                Some(part) if part.last() == Some(&a) => part.push(b),
+                _ => parts.push(vec![a, b]),
+            }
+        }
+        parts
     }
 
     fn on_map(&self, up: f32) -> Option<Coord> {
@@ -190,12 +207,11 @@ impl View {
 
     /// How far lines are from the point, in points of the window.
     pub fn distance(&self, lines: &[Vec<Coord>]) -> f32 {
-        let ends = lines.iter().flat_map(|line| line.windows(2));
-        let far = ends.filter_map(|ends| {
-            let (a, b) = (self.seen(ends[0])?, self.seen(ends[1])?);
-            let along = b - a;
+        let parts: Vec<_> = lines.iter().flat_map(|line| self.seen(line)).collect();
+        let far = parts.iter().flat_map(|part| part.windows(2)).map(|ends| {
+            let (a, along) = (ends[0], ends[1] - ends[0]);
             let part = -a.dot(along) / along.length_sq().max(f32::MIN_POSITIVE);
-            Some((a + part.clamp(0.0, 1.0) * along).length())
+            (a + part.clamp(0.0, 1.0) * along).length()
         });
         far.fold(f32::INFINITY, f32::min)
     }
@@ -637,7 +653,11 @@ fn ground(rows: &mut [Row], sources: &[String], geometry: bool) {
 fn zoom(session: &mut Session, e: Extent) -> Result<(), String> {
     if e.min_x < e.max_x && e.min_y < e.max_y {
         let extent = [e.min_x, e.min_y, e.max_x, e.max_y];
-        session.run("map.zoomToExtent", &json!({"extent": extent}))
+        let zoomed = session.run("map.zoomToExtent", &json!({"extent": extent}));
+        zoomed.map_err(|_| {
+            "The map can't show this, because it isn't on the Earth. Check the coordinate system."
+                .into()
+        })
     } else {
         session.run("map.zoomFull", &json!({}))
     }
@@ -1260,7 +1280,7 @@ impl Map {
         clicked
     }
 
-    pub fn zoom_to_mark(&mut self) -> Result<(), String> {
+    pub fn zoom_to_mark(&mut self) {
         let mut around = Extent::EMPTY;
         for p in self.mark.iter().flatten() {
             around.expand(*p);
@@ -1271,7 +1291,8 @@ impl Map {
         around.min_y -= more;
         around.max_x += more;
         around.max_y += more;
-        self.zoom(around)
+        let (w, h) = self.gis.session.view_size;
+        self.gis.session.map_mut().fit_map_extent(&around, w, h);
     }
 
     fn draw_mark(&self, ui: &egui::Ui) {
@@ -1281,8 +1302,8 @@ impl Map {
         let painter = ui.painter_at(view.rect);
         // Seen on dark water, on a street map and on white.
         for (width, color) in [(6.0, egui::Color32::WHITE), (3.0, MARK)] {
-            for line in &self.mark {
-                let points = line.iter().filter_map(|p| Some(view.at + view.seen(*p)?));
+            for part in self.mark.iter().flat_map(|line| view.seen(line)) {
+                let points = part.into_iter().map(|p| view.at + p);
                 painter.line(points.collect(), egui::Stroke::new(width, color));
             }
         }
@@ -1298,7 +1319,7 @@ impl Map {
     #[cfg(test)]
     fn on_screen(&self, p: Coord) -> egui::Pos2 {
         let view = self.view_from(|rect| rect.min).unwrap();
-        view.at + view.seen(p).unwrap()
+        view.at + view.seen(&[p, p])[0][0]
     }
 
     #[cfg(test)]
@@ -1312,6 +1333,23 @@ impl Map {
         let camera = &mut self.gis.session.map_mut().camera;
         camera.set_bearing(bearing);
         camera.set_pitch(pitch);
+    }
+
+    /// Puts a place in the model's coordinates in the middle, that many times closer.
+    #[cfg(test)]
+    pub(crate) fn look_at(&mut self, place: [f64; 2], closer: f64) {
+        let line = self.outlines().draw(&[vec![place, place]]).unwrap();
+        let camera = &mut self.gis.session.map_mut().camera;
+        camera.center = line[0][0];
+        camera.res /= closer;
+    }
+
+    /// Whether a place in the model's coordinates is in front of the camera.
+    #[cfg(test)]
+    pub(crate) fn in_front(&self, place: [f64; 2]) -> bool {
+        let line = self.outlines().draw(&[vec![place, place]]).unwrap();
+        let (w, h) = self.gis.session.view_size;
+        self.camera().try_to_screen(line[0][0], w, h).is_some()
     }
 
     #[cfg(test)]

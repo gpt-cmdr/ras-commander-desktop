@@ -118,9 +118,14 @@ fn given_up() -> Refusal {
     ras_gui_core::layers::GIVEN_UP.to_owned().into()
 }
 
-fn corners(lines: &[Vec<Coord>]) -> BTreeSet<(u64, u64)> {
-    let all = lines.iter().flatten();
-    all.map(|p| (p.x.to_bits(), p.y.to_bits())).collect()
+/// The sides of a shape, whichever way and in whichever order they are drawn.
+pub(super) fn outline(lines: &[Vec<Coord>]) -> BTreeSet<[(u64, u64); 2]> {
+    let sides = lines.iter().flat_map(|line| line.windows(2)).map(|ends| {
+        let mut ends = [ends[0], ends[1]].map(|p| (p.x.to_bits(), p.y.to_bits()));
+        ends.sort();
+        ends
+    });
+    sides.filter(|[a, b]| a != b).collect()
 }
 
 /// The lines of a place that is the same in the file and on the map, or none if the map doesn't show
@@ -146,7 +151,7 @@ fn on_map(
         };
         go_on()?;
         let own = told(catalog.shape(part.clone()))?.unwrap_or_default();
-        if corners(&drawn) != corners(&map.draw(&own)?) {
+        if outline(&drawn) != outline(&map.draw(&own)?) {
             return Err(Refusal::Place(format!(
                 "{part} has another shape in this file than on the map, so its table can be that of \
                  another place. Choose another file under Tables of, or reload the map."
@@ -181,7 +186,7 @@ fn clicked(catalog: &Catalog, near: &Near, map: &Outlines) -> Result<Vec<Place>,
     for (((area, _), hit), faces) in cells.into_iter().zip(catalog.faces(&numbers)?) {
         let (faces, own): (Vec<_>, Vec<_>) = faces.into_iter().unzip();
         let own = map.draw(&own)?;
-        if corners(&hit.lines) != corners(&own) {
+        if outline(&hit.lines) != outline(&own) {
             // The faces of this one are not where the map has them.
             return Ok(vec![hit.place.clone()]);
         }
@@ -436,8 +441,8 @@ impl App {
                 }
             });
         self.tables = Some(t);
-        if zoom && let Err(e) = self.map.zoom_to_mark() {
-            self.report(Notice::Project, e);
+        if zoom {
+            self.map.zoom_to_mark();
         }
         if let Some(asked) = ask {
             self.ask_tables(asked, ctx);
@@ -517,7 +522,10 @@ impl Tables {
         let mut chosen = None;
         match found.as_slice() {
             [] => {
-                ui.label("No place in this file has this number or name.");
+                ui.label(match a.catalog.no_tables() {
+                    Some(why) => format!("This file has no tables: {why}."),
+                    None => "No place in this file has this number or name.".into(),
+                });
             }
             [only] => chosen = entered.then(|| Ask::Place(only.clone())),
             _ => {
@@ -639,75 +647,84 @@ impl Shown {
         for name in &table.not_recorded {
             ui.label(format!("{name}: not recorded"));
         }
-        self.meaning(ui, catalog);
-        let curve = match &table.curve {
-            Ok(curve) => curve,
+        self.friction(ui, catalog);
+        match &table.curve {
+            Ok(curve) => show_curve(ui, curve, table.note, column),
             Err(why) => {
                 ui.label(format!("No table: {why}."));
-                return;
             }
-        };
-        let others = || (0..curve.columns.len()).filter(|i| *i != curve.elevation);
-        let find = |name: &str| others().find(|i| curve.columns[*i].stored == name);
-        let Some(mut shown) = find(column).or_else(|| others().next()) else {
-            return;
-        };
-        if others().count() > 1 {
-            ui.horizontal(|ui| {
-                let label = ui.label("Curve of");
-                let list = ComboBox::from_id_salt("curve of");
-                let list = list.selected_text(&curve.columns[shown].name);
-                let list = list.show_ui(ui, |ui| {
-                    for i in others() {
-                        let name = &curve.columns[i].name;
-                        if ui.selectable_value(&mut shown, i, name).clicked() {
-                            column.clone_from(&curve.columns[i].stored);
-                        }
-                    }
-                });
-                list.response.labelled_by(label.id);
-            });
         }
-        draw(ui, curve, shown);
-        if let Some(note) = table.note {
-            ui.small(format!("{note}."));
-        }
-        rows(ui, curve);
+        self.settings(ui, catalog);
     }
 
-    /// What changes the meaning of the numbers.
-    fn meaning(&self, ui: &mut Ui, catalog: &Catalog) {
-        let mut lines = Vec::new();
-        match &self.place {
-            Place::Cell(area, _) | Place::Face(area, _) => {
-                for (name, value) in catalog.area(area).iter().flat_map(|a| &a.settings) {
-                    let name = match name.as_str() {
-                        "Composite LC" => "One roughness for the whole cell",
-                        "Multiple Face Mann n" => "Roughness changes along a face",
-                        other => other,
-                    };
-                    lines.push(format!("{name}: {value}"));
-                }
+    /// What changes the meaning of a cross section's numbers.
+    fn friction(&self, ui: &mut Ui, catalog: &Catalog) {
+        let Place::Section(river, reach, station) = &self.place else {
+            return;
+        };
+        let same =
+            |x: &&tables::CrossSection| (&x.river, &x.reach, &x.station) == (river, reach, station);
+        if let Some(x) = catalog.sections.iter().find(same) {
+            let friction = x.friction.as_deref().unwrap_or("not recorded");
+            ui.small(format!("Kind of friction: {friction}"));
+            for (name, _) in &x.changes {
+                ui.small(match name.as_str() {
+                    "Flow Roughness" => "Roughness changes with the flow",
+                    _ => "Roughness changes with the season",
+                });
             }
-            Place::Section(river, reach, station) => {
-                let same = |x: &&tables::CrossSection| {
-                    (&x.river, &x.reach, &x.station) == (river, reach, station)
-                };
-                if let Some(x) = catalog.sections.iter().find(same) {
-                    let friction = x.friction.as_deref().unwrap_or("not recorded");
-                    lines.push(format!("Kind of friction: {friction}"));
-                    lines.extend(x.changes.iter().map(|(name, _)| match name.as_str() {
-                        "Flow Roughness" => "Roughness changes with the flow".into(),
-                        _ => "Roughness changes with the season".into(),
-                    }));
-                }
-            }
-            Place::Storage(_) => {}
-        }
-        for line in lines {
-            ui.small(line);
         }
     }
+
+    /// What the tables of the whole 2D area were made with.
+    fn settings(&self, ui: &mut Ui, catalog: &Catalog) {
+        let (Place::Cell(area, _) | Place::Face(area, _)) = &self.place else {
+            return;
+        };
+        let settings = catalog.area(area).map_or(&[][..], |a| &a.settings);
+        if settings.is_empty() {
+            return;
+        }
+        ui.collapsing("Settings of the 2D area", |ui| {
+            for (name, value) in settings {
+                let name = match name.as_str() {
+                    "Composite LC" => "One roughness for the whole cell",
+                    "Multiple Face Mann n" => "Roughness changes along a face",
+                    other => other,
+                };
+                ui.small(format!("{name}: {value}"));
+            }
+        });
+    }
+}
+
+fn show_curve(ui: &mut Ui, curve: &Curve, note: Option<&str>, column: &mut String) {
+    let others = || (0..curve.columns.len()).filter(|i| *i != curve.elevation);
+    let find = |name: &str| others().find(|i| curve.columns[*i].stored == name);
+    let Some(mut shown) = find(column).or_else(|| others().next()) else {
+        return;
+    };
+    if others().count() > 1 {
+        ui.horizontal(|ui| {
+            let label = ui.label("Curve of");
+            let list = ComboBox::from_id_salt("curve of");
+            let list = list.selected_text(&curve.columns[shown].name);
+            let list = list.show_ui(ui, |ui| {
+                for i in others() {
+                    let name = &curve.columns[i].name;
+                    if ui.selectable_value(&mut shown, i, name).clicked() {
+                        column.clone_from(&curve.columns[i].stored);
+                    }
+                }
+            });
+            list.response.labelled_by(label.id);
+        });
+    }
+    draw(ui, curve, shown);
+    if let Some(note) = note {
+        ui.small(format!("{note}."));
+    }
+    rows(ui, curve);
 }
 
 /// The water surface upwards and the quantity to the right, with straight lines between the rows.

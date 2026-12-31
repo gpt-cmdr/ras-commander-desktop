@@ -303,6 +303,10 @@ fn settings_are_readable() {
     ] {
         assert!(s.contains(&(key.into(), v.into())), "{s:?}");
     }
+    // Stored with 64 bits, but it is a number with 32.
+    let s = &file("places").areas[0].settings;
+    let ratio = ("Min Face Length Ratio".into(), "0.05".into());
+    assert!(s.contains(&ratio), "{s:?}");
 }
 
 #[test]
@@ -514,8 +518,14 @@ fn a_rounded_number_says_so() {
         (Number::Double(937.123456789), "≈ 937.123"),
         (Number::Double(-1234567.25), "≈ -1234567"),
         (Number::Double(0.000123456789), "≈ 0.000123457"),
-        (Number::Double(1e40), "≈ 1.00000e40"),
-        (Number::Double(1.23e-17), "≈ 1.23000e-17"),
+        (Number::Double(1.23456789e40), "≈ 1.23457e40"),
+        (Number::Double(1.23456789e-17), "≈ 1.23457e-17"),
+        // Written shorter, but nothing is left out.
+        (Number::Double(1_000_000_000.0), "1e9"),
+        (Number::Double(1_234_560_000.0), "1.23456e9"),
+        (Number::Double(1_234_567_000.0), "≈ 1.23457e9"),
+        (Number::Float(1e-10), "1e-10"),
+        (Number::Double(0.000012345), "0.000012345"),
         (Number::Float(f32::NAN), "missing"),
         (Number::Signed(9007199254740993), "9007199254740993"),
     ] {

@@ -1,8 +1,8 @@
 //! The tables of a place that is clicked on the map or typed, in the real window without a screen.
 
-use super::map::{Click, Map};
+use super::map::{Click, MARK, Map};
 use super::small_window_tests::{map_in_view, sized};
-use super::tables_panel::{Ask, answer};
+use super::tables_panel::{Ask, answer, outline};
 use super::tests::*;
 use super::*;
 use egui::accesskit::Role;
@@ -12,6 +12,7 @@ use egui_kittest::{
 };
 use ras_gui_core::tables::{Place, Refusal};
 use ras_gui_core::turns;
+use rustgis_engine::geom::{Coord, Extent};
 use std::time::Instant;
 
 const NOTHING: &str = "Nothing with a table is drawn here. Click a drawn feature or use Find.";
@@ -114,7 +115,7 @@ fn wait_until_said(h: &mut Harness<'static, App>, text: &str) {
 
 /// Types a place into the open panel and presses Enter.
 fn find(h: &mut Harness<'static, App>, text: &str) -> Vec<String> {
-    h.get_by_role(Role::TextInput).focus();
+    h.get_by_role_and_label(Role::TextInput, "Find").focus();
     h.run_steps(2);
     h.event(egui::Event::Text(text.into()));
     h.run_steps(3);
@@ -167,6 +168,7 @@ fn a_click_finds_the_place_and_leaves_the_map_where_it_is() {
             // The same numbers in the other area.
             (325.0, 125.0, &["Cell 0 in East"]),
             (375.0, 125.0, &["Cell 1 in East"]),
+            (350.0, 125.0, &["Face 7 in East"]),
             (425.0, 125.0, &["Storage area Basin", "Cell 2 in East"]),
             (50.0, 235.0, &["Cross section White / Upper / 900"]),
             (-40.0, 251.0, &["Cross section White / Upper / 1000"]),
@@ -429,11 +431,18 @@ fn the_panel_shows_the_numbers_of_the_place() {
             "1\t0\t0\t0.05\n2\t101\t100\t0.035",
         ),
         (
+            350.0,
+            125.0,
+            "face in the other area",
+            "Area (ft²): 207",
+            "1\t0\t0\t0.05\n2\t207\t100\t0.035",
+        ),
+        (
             50.0,
             235.0,
             "section",
-            "Conveyance (channel) (ft³/s): 1.2345678",
-            "2\t302\t1.2345678",
+            "Conveyance (channel) (ft³/s): 0.12345679",
+            "2\t302\t0.12345679",
         ),
         (
             50.0,
@@ -462,6 +471,12 @@ fn the_panel_shows_the_numbers_of_the_place() {
             _ => None,
         });
         assert!(text.unwrap().ends_with(copied), "{place}");
+        // On the screen the longest of these is rounded, and says so.
+        let rounded =
+            h.output().shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "≈ 0.123457"),
+            );
+        assert_eq!(rounded, place == "section");
     }
     click_at(&mut h, "places", 120.0, 150.0);
     pick(&mut h, "Area", "Wetted Perimeter");
@@ -504,8 +519,7 @@ fn refused(h: &mut Harness<'static, App>, place: &str) {
     let why = format!("{place} has another shape in this file than on the map");
     h.get_by_label_contains(&why);
     h.get_by_label_contains("Choose another file under Tables of, or reload the map.");
-    // The last number of the cell's table and its lowest ground.
-    assert!(!says(h, "102") && !says(h, "Lowest ground"));
+    assert!(h.query_by_role(Role::Table).is_none() && !says(h, "Lowest ground"));
     assert!(h.state().map.mark.is_empty());
 }
 
@@ -552,6 +566,177 @@ fn another_mesh_shows_no_numbers_however_the_place_was_chosen() {
 }
 
 #[test]
+fn moved_sections_and_storage_areas_show_no_numbers() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places", "tables-moved", SIZE, 1.0);
+    prepared(&mut h, &dir, "places-moved");
+    for (y, typed, place) in [
+        (235.0, "upper 900", "Cross section White / Upper / 900"),
+        (-50.0, "lake", "Storage area Lake"),
+    ] {
+        click_at(&mut h, "places", 50.0, y);
+        refused(&mut h, place);
+        assert_eq!(find(&mut h, typed), [place]);
+        refused(&mut h, place);
+        pick(&mut h, INPUT, GEOMETRY);
+        assert_eq!(answered(&mut h), [place]);
+        h.get_by_label("Copy");
+        pick(&mut h, GEOMETRY, INPUT);
+        refused(&mut h, place);
+    }
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_same_corners_joined_otherwise_are_another_shape() {
+    let line = |points: &[usize]| {
+        let corners = [(0., 0.), (4., 0.), (4., 4.), (0., 4.), (2., 1.)];
+        let points = points
+            .iter()
+            .map(|i| Coord::new(corners[*i].0, corners[*i].1));
+        points.collect::<Vec<_>>()
+    };
+    let drawn = [line(&[0, 1, 2, 3, 4, 0])];
+    // The faces of a cell come one by one, and each from either end.
+    let faces = [
+        line(&[4, 3]),
+        line(&[1, 2, 3]),
+        line(&[0, 1]),
+        line(&[0, 4]),
+    ];
+    assert_eq!(outline(&drawn), outline(&faces));
+    // The notch is in another side.
+    assert_ne!(outline(&drawn), outline(&[line(&[0, 4, 1, 2, 3, 0])]));
+}
+
+#[test]
+fn zoom_to_it_brings_the_place_to_the_middle_of_the_map() {
+    let _window = one_window();
+    // On the ground, without a place, and in degrees.
+    for name in ["places", "places-metric", "places-degrees"] {
+        let (mut h, dir) = opened(name, "tables-zoom", SIZE, 1.0);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num5);
+        h.run_steps(3);
+        answered(&mut h);
+        for (typed, bearing, pitch) in [
+            ("cell 2 west", 0.0, 0.0),
+            ("face 5 west", 0.0, 0.0),
+            ("upper 1000", 0.0, 0.0),
+            ("cell 1 east", 70.0, 50.0),
+        ] {
+            h.state_mut().map.turn_view(bearing, pitch);
+            assert_eq!(find(&mut h, typed).len(), 1);
+            press(&mut h, "Zoom to it");
+            h.run_steps(4);
+            assert_eq!(h.state().error(), None, "{name} {typed}");
+            let map = h.state().map.drawn_at().unwrap().0;
+            let mark = h.state().map.mark_on_screen().expand(1.0);
+            assert!(mark.contains(map.center()), "{name} {typed}: {mark:?}");
+            let part = (mark.size() / map.size()).max_elem();
+            assert!((0.2..0.6).contains(&part), "{name} {typed}: {part}");
+            if typed == "cell 2 west" {
+                settle(&mut h);
+                picture(&mut h, &format!("tables, zoomed to a place, {name}"));
+            }
+        }
+        drop(h);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    // What RustGIS says about numbers that are not on the Earth is not for the user.
+    let beyond = Map::default().zoom(Extent::new(200.0, 10.0, 210.0, 20.0));
+    let said = beyond.unwrap_err();
+    assert!(!said.contains("minLon"), "{said}");
+}
+
+/// The lines that are painted around the place whose tables are shown.
+fn painted(h: &Harness<'static, App>) -> Vec<Vec<egui::Pos2>> {
+    let shapes = h.output().shapes.iter();
+    let marks = shapes.filter_map(|s| match &s.shape {
+        egui::Shape::Path(p) if p.stroke.color == egui::epaint::ColorMode::Solid(MARK) => {
+            Some(p.points.clone())
+        }
+        egui::Shape::LineSegment { points, stroke } if stroke.color == MARK => {
+            Some(points.to_vec())
+        }
+        _ => None,
+    });
+    marks.collect()
+}
+
+#[test]
+fn a_line_that_ends_behind_the_camera_is_clicked_and_marked() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places", "tables-behind", SIZE, 1.0);
+    let line = "Cross section White / Upper / 1000";
+    let on_it = model("places", 100.0, 250.0);
+    h.state_mut().map.look_at(on_it, 15.0);
+    // Along the section, once from each end.
+    for (bearing, end) in [(60.0, -50.0), (240.0, 250.0)] {
+        h.state_mut().map.turn_view(bearing, 60.0);
+        settle(&mut h);
+        let end = model("places", end, 250.0);
+        assert!(!h.state().map.in_front(end), "{bearing}");
+        assert_eq!(click_at(&mut h, "places", 100.0, 250.0), [line]);
+        h.run_steps(3);
+        picture(
+            &mut h,
+            &format!("tables, from behind the camera, {bearing}"),
+        );
+        // It is painted where it was clicked, and on to the edge of the map.
+        let at = h.state().map.seen_at(on_it);
+        let all = painted(&h);
+        let map = h.state().map.drawn_at().unwrap().0;
+        let through = all.iter().flat_map(|l| l.windows(2)).any(|l| {
+            let ends = [l[0], l[1]];
+            let near = egui::emath::Rangef::new(ends[0].y.min(ends[1].y), ends[0].y.max(ends[1].y));
+            let part = (at.y - ends[0].y) / (ends[1].y - ends[0].y);
+            let x = ends[0].x + part * (ends[1].x - ends[0].x);
+            near.contains(at.y) && near.max > map.bottom() && (x - at.x).abs() < 1.0
+        });
+        assert!(through, "{bearing}: {all:?}");
+    }
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_table_is_seen_without_scrolling_and_the_settings_are_below_it() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places", "tables-settings", SIZE, 1.0);
+    click_at(&mut h, "places", 120.0, 150.0);
+    let end = |h: &Harness<'static, App>| {
+        let last = h.get_all_by_label("Area (ft²): 101").last();
+        last.unwrap().rect().bottom()
+    };
+    let layers = h.get_by_label("Features").rect().top();
+    assert!(end(&h) < layers, "the table ends at {}", end(&h));
+    let settings = [
+        "One roughness for the whole cell: Yes",
+        "Roughness changes along a face: No",
+        "Laminar Depth: 0.2",
+        "Min Face Length Ratio: 0.05",
+    ];
+    for setting in settings {
+        assert!(!says(&h, setting), "{setting}");
+    }
+    let title = "Settings of the 2D area";
+    assert!(h.get_by_label(title).rect().top() > end(&h));
+    h.get_by_label(title).scroll_to_me();
+    h.run_steps(5);
+    press(&mut h, title);
+    h.run_steps(10);
+    h.get_by_label(settings[3]).scroll_to_me();
+    h.run_steps(5);
+    picture(&mut h, "tables, settings of the area");
+    for setting in settings {
+        h.get_by_label(setting);
+    }
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_place_the_map_does_not_show_says_so() {
     let _window = one_window();
     let (mut h, dir) = opened("places", "tables-elsewhere", SIZE, 1.0);
@@ -577,6 +762,9 @@ fn a_file_without_tables_says_who_makes_them() {
     h.get_by_label_contains("No table: HEC-RAS or fast-preprocess needs to make the tables");
     assert_eq!(h.state().map.mark.len(), 5);
     picture(&mut h, "tables, no tables");
+    // A cell or face can't be found here by its number.
+    find(&mut h, "cell 2 west");
+    h.get_by_label_contains("This file has no tables: HEC-RAS or fast-preprocess");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
