@@ -42,7 +42,7 @@ pub(super) fn broken(file: &File, name: &str, detail: &str) -> Not {
 }
 
 /// `None` also for a value that is no number.
-pub(super) fn number(attributes: &[TypedAttribute], name: &str) -> Option<f64> {
+pub(crate) fn number(attributes: &[TypedAttribute], name: &str) -> Option<f64> {
     let number = match &attributes.iter().find(|a| a.name == name)?.value {
         MetadataValue::Float(v) => *v.first()?,
         MetadataValue::Signed(v) => *v.first()? as f64,
@@ -51,7 +51,7 @@ pub(super) fn number(attributes: &[TypedAttribute], name: &str) -> Option<f64> {
     number.is_finite().then_some(number)
 }
 
-pub(super) fn texts<'a>(attributes: &'a [TypedAttribute], name: &str) -> &'a [String] {
+pub(crate) fn texts<'a>(attributes: &'a [TypedAttribute], name: &str) -> &'a [String] {
     match attributes.iter().find(|a| a.name == name).map(|a| &a.value) {
         Some(MetadataValue::Strings(v)) => v,
         _ => &[],

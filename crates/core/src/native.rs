@@ -1004,6 +1004,7 @@ impl Work {
         let thread = std::thread::spawn(move || {
             let news = wake.clone();
             let work = || {
+                let _job = crate::solvers::ordinary_job()?;
                 carry_out(&order, &flag, &|s| {
                     let _ = said_tx.send(s);
                     news();
