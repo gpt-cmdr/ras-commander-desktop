@@ -306,7 +306,6 @@ pub fn draw(f: &mut Facts, map: Option<&mut Map>) -> Result<Vec<u8>, String> {
         33.,
         GOLD,
     );
-    let map_page = map.is_some();
     let mut y = if let Some(map) = map {
         let m = &mut map.facts;
         let mut ramps = Ramp::defaults(m.unit.starts_with('m'));
@@ -361,11 +360,7 @@ pub fn draw(f: &mut Facts, map: Option<&mut Map>) -> Result<Vec<u8>, String> {
         }
         y = page.paragraph(y, note, RED, 2);
     }
-    let top = if map_page {
-        bottom - 151
-    } else {
-        (y + 18).min(bottom - 151)
-    };
+    let top = (y + 18).min(bottom - 151);
     page.rect(0., top as f32, 800., 151., GREY);
     for (i, line) in [
         format!("Run {}", f.run),
@@ -377,12 +372,12 @@ pub fn draw(f: &mut Facts, map: Option<&mut Map>) -> Result<Vec<u8>, String> {
     {
         page.line(36, top + 43 + i as i32 * 43, line, 31., NAVY);
     }
-    if !map_page {
+    if top + 151 < bottom {
         let crop = tiny_skia::IntRect::from_xywh(0, 0, 800, (top + 151) as u32).unwrap();
         page.pic = page
             .pic
             .clone_rect(crop)
-            .ok_or("The run card could not be drawn.")?;
+            .ok_or("The picture could not be drawn.")?;
     }
     page.pic
         .encode_png()

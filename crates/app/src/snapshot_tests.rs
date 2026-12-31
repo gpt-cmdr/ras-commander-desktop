@@ -6,12 +6,24 @@ use std::fs;
 fn project(label: &str) -> App {
     let (file, _) = small_project(label);
     let dir = file.parent().unwrap().join("fast-unsteady-runs");
-    for name in ["turned", "metric-grid", "two-areas", "shifted", "failure"] {
+    for name in [
+        "turned",
+        "metric-grid",
+        "two-areas",
+        "shifted",
+        "failure",
+        "sections",
+    ] {
         let folder = dir.join(name);
         fs::create_dir_all(&folder).unwrap();
         let failed = name == "failure";
+        let started = if name == "turned" {
+            1710000000
+        } else {
+            ras_gui_core::snapshots::now()
+        };
         let record = json!({"schema":"test","plan":"p01","input":"M.p01.hdf","engine":"engine",
-            "arguments":["--solver","mkl"],"started_unix":1710000000,
+            "arguments":["--solver","mkl"],"started_unix":started,
             "report":{"version":"9.9.9","engine_report":{"solver":"faer"}},
             "status":if failed{"failed"}else{"written"},
             "message":failed.then_some(r"Flow did not converge in D:\SecretPlace\Copies\example."),
@@ -86,8 +98,13 @@ fn depth_colour_place_and_value_agree_with_the_independent_grid() {
         let bytes = fs::read(data["picture_file"].as_str().unwrap()).unwrap();
         if let Some(dir) = std::env::var_os("RAS_GUI_TEST_PICTURES") {
             fs::write(
-                PathBuf::from(dir).join(format!("snapshot-{name}.png")),
+                PathBuf::from(&dir).join(format!("snapshot-{name}.png")),
                 &bytes,
+            )
+            .unwrap();
+            fs::write(
+                PathBuf::from(dir).join(format!("snapshot-{name}.txt")),
+                data["text"].as_str().unwrap(),
             )
             .unwrap();
         }
@@ -95,6 +112,7 @@ fn depth_colour_place_and_value_agree_with_the_independent_grid() {
         for word in ["Small storm", "p01", "faer", "9.9.9"] {
             assert!(text.contains(word), "{text}");
         }
+        assert_eq!(text.contains("Out of date"), name == "turned", "{text}");
         assert!(!data.to_string().contains("SecretPlace"));
         assert!(!bytes.windows(11).any(|s| s == b"SecretPlace"));
         if name == "failure" {
@@ -155,6 +173,7 @@ fn unavailable_places_times_and_results_are_refused() {
         json!({"kind":"map","run":"turned","quantity":"water_surface"}),
         json!({"kind":"map","run":"turned","quantity":"velocity","place":{"face":5,"area":"West"}}),
         json!({"kind":"map","run":"metric-grid","place":{"position":[25,25]}}),
+        json!({"kind":"map","run":"sections","place":{"river":"River","reach":"Upper","station":"100"}}),
     ] {
         success(request(&app, args).join().unwrap());
     }
