@@ -89,7 +89,7 @@ fn on_gpu(solver: Solver) -> bool {
     matches!(solver, Solver::GpuAmg | Solver::GpuAmgVram)
 }
 
-fn count(n: usize, what: &str) -> String {
+pub(super) fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
@@ -501,7 +501,19 @@ impl App {
             return;
         };
         ui.add_space(4.0);
-        ui.heading(&project.title);
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 110.0).max(40.0);
+            ui.allocate_ui(egui::vec2(width, 22.0), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(&project.title).heading()).truncate())
+                    .on_hover_text(&project.title);
+            });
+            if ui.small_button("Make a copy…").clicked() {
+                self.start_copy(ctx, &project);
+            }
+        });
+        let path = std::path::absolute(&project.path).unwrap_or_else(|_| project.path.clone());
+        ui.add(egui::Label::new(super::folder_name(&path)).truncate())
+            .on_hover_text(path.display().to_string());
         for note in &project.notes {
             ui.colored_label(warn(ui), note);
         }
