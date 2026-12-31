@@ -98,7 +98,8 @@ fn dataset(layer: layers::Layer, crs: Crs) -> Dataset {
                 .and_then(<[_]>::first)
                 .map(|[x, y]| Geometry::Point(Coord { x: *x, y: *y })),
             GeometryType::Polyline => Some(Geometry::Line(parts.map(line).collect())),
-            _ => Some(Geometry::Polygon(vec![parts.map(line).collect()])),
+            // RustGIS would take a second part of the same polygon for a hole.
+            _ => Some(Geometry::Polygon(parts.map(|p| vec![line(p)]).collect())),
         };
         let values = layer.columns.iter().map(|(_, c)| match c {
             Column::Text(v) => value::Value::Text(v[i].clone()),

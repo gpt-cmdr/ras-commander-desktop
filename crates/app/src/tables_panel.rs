@@ -5,10 +5,17 @@ use crate::checks::Look;
 use crate::map::{Click, Near, Outlines, REACH};
 use egui::accesskit::Role;
 use egui::{ComboBox, ScrollArea, Sense, Stroke, UiBuilder, vec2};
-use ras_gui_core::tables::{self, Catalog, Curve, Kind, Number, Place, Refusal, Table};
+use ras_gui_core::tables::{self, Catalog, Curve, Kind, Line, Number, Place, Refusal, Table};
 use ras_gui_core::turns;
 use rustgis_engine::geom::Coord;
 use std::collections::BTreeSet;
+
+/// A place, and its lines in the file when it was chosen. Nobody knows them before it was read, and
+/// then it is chosen by its number or name, or on the map that is still shown.
+type Chosen = (Place, Option<Vec<Line>>);
+
+/// Lines as the map draws them.
+type Drawn = Vec<Vec<Coord>>;
 
 /// What the tables are asked for.
 #[derive(Clone, Default)]
@@ -16,7 +23,7 @@ pub(super) enum Ask {
     /// What places the file has.
     #[default]
     File,
-    Place(Place),
+    Place(Chosen),
     Click(Near),
 }
 
@@ -48,8 +55,10 @@ pub(super) struct Tables {
 
 pub(super) struct Answer {
     catalog: Arc<Catalog>,
+    /// What to ask for to have the same place again.
+    asked: Ask,
     /// Those that were asked for. More than one is to choose from.
-    places: Result<Vec<Place>, String>,
+    places: Result<Vec<Chosen>, String>,
     /// The only place.
     shown: Option<Shown>,
 }
@@ -59,7 +68,7 @@ struct Shown {
     /// Or a sentence that says why there is none.
     table: Result<Table, String>,
     /// Where it is, if the map shows it.
-    mark: Option<Vec<Vec<Coord>>>,
+    mark: Option<Drawn>,
 }
 
 /// What is wrong with the file ends the reading. What is wrong with a place is an answer.
@@ -74,7 +83,7 @@ fn told<T>(read: Result<T, Refusal>) -> Result<Result<T, String>, Refusal> {
 pub(super) fn answer(
     file: &Path,
     known: Option<Arc<Catalog>>,
-    asked: Ask,
+    mut asked: Ask,
     map: &Outlines,
     wanted: &dyn Fn() -> bool,
 ) -> Result<Answer, Refusal> {
@@ -83,17 +92,18 @@ pub(super) fn answer(
     let known = known.filter(|c| c.path == file && c.check().is_ok());
     let catalog = known.map_or_else(|| tables::open(file).map(Arc::new), Ok)?;
     go_on()?;
-    let places = told(match asked {
+    let places = told(match &asked {
         Ask::File => Ok(Vec::new()),
-        Ask::Place(place) => Ok(vec![place]),
-        Ask::Click(near) => clicked(&catalog, &near, map),
+        Ask::Place(chosen) => Ok(vec![chosen.clone()]),
+        Ask::Click(near) => clicked(&catalog, near, map),
     })?;
     let shown = match places.as_deref() {
-        Ok([place]) => {
+        Ok([(place, was)]) => {
             go_on()?;
-            let (table, mark) = match told(on_map(&catalog, place, map, &go_on))? {
-                Ok(mark) => {
+            let (table, mark) = match told(same(&catalog, place, was.as_deref(), map, &go_on))? {
+                Ok((again, mark)) => {
                     go_on()?;
+                    asked = again;
                     let table = told(catalog.read(place.clone()))?;
                     (table.map_err(|why| format!("No table: {why}.")), mark)
                 }
@@ -109,39 +119,56 @@ pub(super) fn answer(
     };
     Ok(Answer {
         catalog,
+        asked,
         places,
         shown,
     })
 }
 
 fn given_up() -> Refusal {
-    ras_gui_core::layers::GIVEN_UP.to_owned().into()
+    Refusal::File(ras_gui_core::layers::GIVEN_UP, String::new())
 }
 
-/// The sides of a shape, whichever way and in whichever order they are drawn.
+/// The sides of a shape, whichever way and in whichever order they are drawn. Those without a length
+/// count only if there are no others.
 pub(super) fn outline(lines: &[Vec<Coord>]) -> BTreeSet<[(u64, u64); 2]> {
-    let sides = lines.iter().flat_map(|line| line.windows(2)).map(|ends| {
-        let mut ends = [ends[0], ends[1]].map(|p| (p.x.to_bits(), p.y.to_bits()));
+    let ends = lines
+        .iter()
+        .flat_map(|line| line.iter().zip(line.iter().skip(1).chain(line.last())));
+    let sides = ends.map(|(a, b)| {
+        let mut ends = [a, b].map(|p| (p.x.to_bits(), p.y.to_bits()));
         ends.sort();
         ends
     });
-    sides.filter(|[a, b]| a != b).collect()
+    let mut sides: BTreeSet<_> = sides.collect();
+    if sides.iter().any(|[a, b]| a != b) {
+        sides.retain(|[a, b]| a != b);
+    }
+    sides
 }
 
-/// The lines of a place that is the same in the file and on the map, or none if the map doesn't show
-/// it. The map draws no face by itself, so the cells beside it have to be the same.
-fn on_map(
+/// What to ask for to have the place again, and its lines on the map if it is drawn there. The place
+/// is refused if it isn't the same in the file and on the map, or if its lines aren't those it had
+/// when it was chosen. The map draws no face by itself, so the cells beside it have to be the same.
+fn same(
     catalog: &Catalog,
     place: &Place,
+    was: Option<&[Line]>,
     map: &Outlines,
     go_on: &dyn Fn() -> Result<(), Refusal>,
-) -> Result<Option<Vec<Vec<Coord>>>, Refusal> {
+) -> Result<(Ask, Option<Drawn>), Refusal> {
     let parts = match place {
-        Place::Face(area, i) => told(catalog.beside(area, *i))?
-            .unwrap_or_default()
-            .into_iter()
-            .map(|cell| Place::Cell(area.clone(), cell))
-            .collect(),
+        Place::Face(area, i) => match told(catalog.beside(area, *i))? {
+            Ok(cells) => {
+                let cells = cells.into_iter();
+                cells.map(|cell| Place::Cell(area.clone(), cell)).collect()
+            }
+            Err(why) => {
+                return Err(Refusal::Place(format!(
+                    "No table: {why}. Choose another file under Tables of, or make this one again."
+                )));
+            }
+        },
         _ => vec![place.clone()],
     };
     let mut shows = false;
@@ -150,21 +177,35 @@ fn on_map(
             continue;
         };
         go_on()?;
-        let own = told(catalog.shape(part.clone()))?.unwrap_or_default();
+        let own = told(catalog.shape(part.clone()))?;
+        let own = own.map_err(|why| format!("No table: {why}."))?;
         if outline(&drawn) != outline(&map.draw(&own)?) {
             return Err(Refusal::Place(format!(
-                "{part} has another shape in this file than on the map, so its table can be that of \
-                 another place. Choose another file under Tables of, or reload the map."
+                "{part} is not the same in this file as on the map, so the table can be that of \
+                 another place. Choose another file under Tables of, or reload the map and choose the \
+                 place again."
             )));
         }
         shows = true;
     }
-    let lines = shows.then(|| map.draw(&catalog.shape(place.clone())?).map_err(Into::into));
-    lines.transpose()
+    go_on()?;
+    let lines = told(catalog.shape(place.clone()))?.unwrap_or_default();
+    let sides = |lines: &[Line]| {
+        let points = |line: &Line| line.iter().map(|&[x, y]| Coord::new(x, y)).collect();
+        outline(&lines.iter().map(points).collect::<Vec<_>>())
+    };
+    if was.is_some_and(|was| sides(was) != sides(&lines)) {
+        return Err(Refusal::Place(format!(
+            "{place} is not the same in this file as when it was chosen, so the table can be that of \
+             another place. Choose it again on the map or with Find."
+        )));
+    }
+    let drawn = shows.then(|| map.draw(&lines)).transpose()?;
+    Ok((Ask::Place((place.clone(), Some(lines))), drawn))
 }
 
 /// The one line that is within reach of the click, or else every place there is at it.
-fn clicked(catalog: &Catalog, near: &Near, map: &Outlines) -> Result<Vec<Place>, Refusal> {
+fn clicked(catalog: &Catalog, near: &Near, map: &Outlines) -> Result<Vec<Chosen>, Refusal> {
     if near.hits.is_empty() {
         return Err(Refusal::Place(match near.closer {
             closer if closer > 1.0 => format!(
@@ -178,27 +219,27 @@ fn clicked(catalog: &Catalog, near: &Near, map: &Outlines) -> Result<Vec<Place>,
     for hit in &near.hits {
         match &hit.place {
             Place::Cell(area, number) => cells.push(((area.as_str(), *number), hit)),
-            Place::Storage(_) => areas.push(hit.place.clone()),
-            _ => lines.push((near.view.distance(&hit.lines), hit.place.clone())),
+            Place::Storage(_) => areas.push((hit.place.clone(), None)),
+            _ => lines.push((near.view.distance(&hit.lines), (hit.place.clone(), None))),
         }
     }
     let numbers: Vec<_> = cells.iter().map(|(number, _)| *number).collect();
     for (((area, _), hit), faces) in cells.into_iter().zip(catalog.faces(&numbers)?) {
         let (faces, own): (Vec<_>, Vec<_>) = faces.into_iter().unzip();
-        let own = map.draw(&own)?;
-        if outline(&hit.lines) != outline(&own) {
+        let drawn = map.draw(&own)?;
+        if outline(&hit.lines) != outline(&drawn) {
             // The faces of this one are not where the map has them.
-            return Ok(vec![hit.place.clone()]);
+            return Ok(vec![(hit.place.clone(), None)]);
         }
-        for (face, line) in faces.into_iter().zip(own) {
+        for ((face, line), drawn) in faces.into_iter().zip(&own).zip(drawn) {
             let face = Place::Face(area.to_owned(), face);
-            let far = near.view.distance(&[line]);
+            let far = near.view.distance(&[drawn]);
             // The cell on its other side has it too.
-            if far <= REACH && !lines.iter().any(|(_, line)| *line == face) {
-                lines.push((far, face));
+            if far <= REACH && !lines.iter().any(|(_, (line, _))| *line == face) {
+                lines.push((far, (face, Some(vec![line.clone()]))));
             }
         }
-        areas.extend(hit.inside.then(|| hit.place.clone()));
+        areas.extend(hit.inside.then(|| (hit.place.clone(), Some(own))));
     }
     if lines.len() == 1 {
         areas.clear();
@@ -303,11 +344,9 @@ impl App {
     /// Asks for the place again after the map was read again.
     pub(super) fn mark_again(&mut self, ctx: &egui::Context) {
         let Some(t) = &self.tables else { return };
-        let shown = t.answer.as_ref().or(t.late.as_ref());
-        let asked = match (shown.and_then(|a| a.shown.as_ref()), &t.asked) {
-            (Some(shown), _) => Ask::Place(shown.place.clone()),
-            (None, Ask::Place(place)) => Ask::Place(place.clone()),
-            // What was near the click is no longer known.
+        let asked = match &t.asked {
+            Ask::Place((_, Some(_))) => t.asked.clone(),
+            // Where it was on the map before is no longer known.
             _ => Ask::File,
         };
         self.ask_tables(asked, ctx);
@@ -347,6 +386,7 @@ impl App {
             match read {
                 Ok(answer) => {
                     t.catalog = Some(answer.catalog.clone());
+                    t.asked = answer.asked.clone();
                     t.late = Some(answer);
                 }
                 Err(why) => t.wrong = Some(why),
@@ -493,7 +533,7 @@ impl Tables {
     pub(super) fn found(&self) -> Vec<String> {
         match (&self.answer, &self.wrong) {
             (Some(a), _) => match &a.places {
-                Ok(places) => places.iter().map(ToString::to_string).collect(),
+                Ok(places) => places.iter().map(|(place, _)| place.to_string()).collect(),
                 Err(why) => vec![why.clone()],
             },
             (None, why) => why.iter().map(ToString::to_string).collect(),
@@ -519,7 +559,8 @@ impl Tables {
     /// The places that fit what was typed.
     fn fitting(&mut self, ui: &mut Ui, entered: bool, ask: &mut Option<Ask>) {
         let Some(a) = &self.answer else { return };
-        let found = a.catalog.find(&self.typed);
+        let found = a.catalog.find(&self.typed).into_iter();
+        let found: Vec<_> = found.map(|place| (place, None)).collect();
         let mut chosen = None;
         match found.as_slice() {
             [] => {
@@ -545,10 +586,10 @@ impl Tables {
     }
 }
 
-fn choose(ui: &mut Ui, places: &[Place], ask: &mut Option<Ask>) {
-    for place in places {
-        if ui.button(place.to_string()).clicked() {
-            *ask = Some(Ask::Place(place.clone()));
+fn choose(ui: &mut Ui, places: &[Chosen], ask: &mut Option<Ask>) {
+    for chosen in places {
+        if ui.button(chosen.0.to_string()).clicked() {
+            *ask = Some(Ask::Place(chosen.clone()));
         }
     }
 }

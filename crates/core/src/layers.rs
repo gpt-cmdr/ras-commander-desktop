@@ -1,6 +1,7 @@
 //! Map layers from a plan or geometry HDF, in the model's own coordinates.
 
 use crate::results::{AREAS, areas, cell_max_wse, floats, open, xs_max_wse};
+use crate::tables::clean;
 use crate::{META_BYTES, VALUE_BYTES};
 use ras_commander_fast_hdf::hdf::lines::GeometryFamily;
 use ras_commander_fast_hdf::hdf::metadata::{CompoundTable, MetadataValue};
@@ -208,7 +209,7 @@ impl Cells {
                 all.push(v.filter(|_| is_wet));
             }
         }
-        self.areas.push((area.to_owned(), packed.cell_ids.len()));
+        self.areas.push((clean(area), packed.cell_ids.len()));
         self.results |= wse.is_some();
         if wse.is_some() && !wet {
             let why = if any {
@@ -326,7 +327,7 @@ fn one_d(s: &ReadOnlyHdfSession, out: &mut Layers) -> Result<(), String> {
         let rows = || d.features.iter().map(|f| f.id.row as usize);
         let wse = rows().map(|r| finite(wse.get(r).map(|w| w.1))).collect();
         let text = |of: fn(&CrossSection) -> &String| {
-            let all = rows().map(|r| sections.sections.get(r).map(of).cloned());
+            let all = rows().map(|r| sections.sections.get(r).map(|x| clean(of(x))));
             Column::Text(all.map(Option::unwrap_or_default).collect())
         };
         out.layers.push(lines(
@@ -433,7 +434,7 @@ fn group_layer(s: &ReadOnlyHdfSession, group: &str, label: &str) -> Result<Optio
         for name in ["Name", "Type", "Connection", "River", "Reach", "RS"] {
             let values = table.as_ref().and_then(|t| strings(t, name));
             if let Some(values) = values.filter(|v| v.len() == rows) {
-                let values = values.iter().map(|v| v.trim().to_owned()).collect();
+                let values = values.iter().map(|v| clean(v)).collect();
                 columns.push(column(&name.to_lowercase(), Column::Text(values)));
             }
         }
@@ -474,11 +475,13 @@ fn group_layer(s: &ReadOnlyHdfSession, group: &str, label: &str) -> Result<Optio
     let mut shapes = Shapes::default();
     let mut rows = Vec::new();
     for (row, parts) in features.iter().enumerate() {
-        for part in parts.iter().filter(|p| p.end - p.start > 2) {
-            let ring = xy
-                .get(part.start as usize..part.end as usize)
-                .ok_or("a polygon's points are outside the table")?;
-            shapes.push([close(ring)]);
+        let parts = parts.iter().filter(|p| p.end - p.start > 2);
+        let rings: Option<Vec<_>> = parts
+            .map(|p| xy.get(p.start as usize..p.end as usize))
+            .collect();
+        let rings = rings.ok_or("a polygon's points are outside the table")?;
+        if !rings.is_empty() {
+            shapes.push(rings.into_iter().map(close));
             rows.push(row);
         }
     }

@@ -447,7 +447,7 @@ impl App {
             .map(|s| (Notice::Settings, s.clone()))
             .collect();
         let mut map = Map::default();
-        map.streets = !settings.no_street_map;
+        map.streets = settings.street_map;
         let log = settings.file.as_ref();
         let agent = agent::Agent::new(log.map(|f| f.with_file_name("agent-log.jsonl")));
         let below = settings.drawer.as_deref().and_then(Tab::named);
@@ -1159,6 +1159,8 @@ impl App {
         }
         if pressed(egui::Key::Num5) {
             self.toggle_tables(ctx);
+        } else if self.map.popup_is_seen() && escape() {
+            self.map.close_popup();
         } else if self.tables.is_some() && escape() {
             self.close_tables();
         }

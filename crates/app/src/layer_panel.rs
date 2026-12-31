@@ -304,18 +304,22 @@ impl App {
         }
         if self.map.placed {
             let mut streets = self.map.streets;
+            let hint = "Downloads tiles from openstreetmap.org, which shows that server the area \
+                        you are looking at.";
             let row = ui.horizontal(|ui| {
                 ui.add_space(FOLD + ui.spacing().item_spacing.x);
-                ui.checkbox(&mut streets, RichText::new("Street map").strong())
+                ui.vertical(|ui| {
+                    let row = ui.checkbox(&mut streets, RichText::new("Street map").strong());
+                    ui.small("from openstreetmap.org").on_hover_text(hint);
+                    row.on_hover_text(hint)
+                })
             });
-            let row = row.inner.on_hover_text(
-                "Downloads tiles from openstreetmap.org, which shows that server the area \
-                     you are looking at.",
-            );
-            if row.changed() {
+            if row.inner.inner.changed() {
                 result = self.map.set_streets(streets);
-                self.settings.no_street_map = !streets;
-                self.save_settings(ui.ctx());
+                if result.is_ok() {
+                    self.settings.street_map = streets;
+                    self.save_settings(ui.ctx());
+                }
             }
         }
         if let Err(e) = result {

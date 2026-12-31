@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(not(test))]
 const STREETS: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
@@ -120,6 +122,8 @@ pub struct Picture {
     pub depths: Option<(String, Vec<DepthClass>)>,
     own: Vec<u32>,
     session: Session,
+    /// [`Map::fetch`].
+    fetch: Arc<AtomicBool>,
 }
 
 impl Picture {
@@ -139,7 +143,12 @@ impl Picture {
         if png(&mut plain)? == with {
             return Err(UNSEEN.into());
         }
-        if streets { png(&mut whole) } else { Ok(with) }
+        // It can have been turned off while the others were drawn.
+        if streets && self.fetch.load(Ordering::Relaxed) {
+            png(&mut whole)
+        } else {
+            Ok(with)
+        }
     }
 }
 
@@ -340,6 +349,8 @@ pub struct Map {
     pub notes: Vec<String>,
     /// Whether the street map is wanted. It is drawn when the layers have a real position.
     pub streets: bool,
+    /// Whether tiles may be asked for, for the pictures that are being drawn elsewhere.
+    fetch: Arc<AtomicBool>,
     /// Whether the layers have a real position.
     pub placed: bool,
     /// The colours of [`layers::MAPS`].
@@ -396,7 +407,8 @@ impl Default for Map {
             shown: None,
             main: None,
             notes: Vec::new(),
-            streets: true,
+            streets: false,
+            fetch: Arc::default(),
             placed: false,
             ramps: Ramp::defaults(false),
             legend: true,
@@ -983,7 +995,7 @@ impl Map {
     }
 
     /// Empties the map for another project, which starts with its own layers turned on. The street
-    /// map stays off once it was turned off: its tiles tell another server where the model is.
+    /// map stays as the user left it: its tiles tell another server where the model is.
     pub fn forget(&mut self, metric: bool) -> Result<(), String> {
         self.kept.clear();
         self.order.clear();
@@ -1028,6 +1040,7 @@ impl Map {
         } else {
             self.run("map.removeTiles", json!({"name": STREETS_NAME}))?;
         }
+        self.fetch.store(on, Ordering::Relaxed);
         self.streets = on;
         Ok(())
     }
@@ -1213,6 +1226,7 @@ impl Map {
             depths,
             own: ids,
             session,
+            fetch: self.fetch.clone(),
         })
     }
 
@@ -1259,10 +1273,11 @@ impl Map {
                 center.y += was.y - is.y;
             }
         }
-        if matches!(&clicked, Some(Click::One(near)) if !near.hits.is_empty()) {
+        if matches!(&clicked, Some(Click::One(near)) if !near.hits.is_empty() || near.closer > 1.0)
+        {
             // With this tool RustGIS doesn't answer a click with a list of the layer's columns.
             self.gis.session.tool = Tool::MoveLabel;
-            self.gis.map.popup = None;
+            self.close_popup();
         }
         let id = ui.next_auto_id();
         self.gis.map_view(ui);
@@ -1287,13 +1302,31 @@ impl Map {
         clicked
     }
 
+    /// Whether RustGIS's own answer to a click is seen. It isn't drawn while the point is outside
+    /// the window.
+    pub fn popup_is_seen(&self) -> bool {
+        let map = self.gis.session.map();
+        let (w, h) = self.gis.session.view_size;
+        let at = self.gis.map.popup.as_ref();
+        let at = at.and_then(|p| map.camera.try_to_screen(map.to_map(p.at)?, w, h));
+        at.is_some_and(|(x, y)| (0.0..=w).contains(&x) && (0.0..=h).contains(&y))
+    }
+
+    pub fn close_popup(&mut self) {
+        self.gis.map.popup = None;
+    }
+
     pub fn zoom_to_mark(&mut self) {
         let mut around = Extent::EMPTY;
         for p in self.mark.iter().flatten() {
             around.expand(*p);
         }
-        // A face can lie along an axis, and what is around it is to be seen too.
-        let more = around.width().max(around.height());
+        // A face can lie along an axis, and what is around it is to be seen too. The ends of a
+        // section can be one point.
+        let more = match around.width().max(around.height()) {
+            size if size > 0.01 => size,
+            _ => 10.0,
+        };
         around.min_x -= more;
         around.min_y -= more;
         around.max_x += more;
@@ -1307,11 +1340,17 @@ impl Map {
             return;
         };
         let painter = ui.painter_at(view.rect);
+        let parts = self.mark.iter().flat_map(|line| view.seen(line));
+        let on_screen = |part: Vec<_>| part.into_iter().map(|p| view.at + p).collect();
+        let parts: Vec<Vec<egui::Pos2>> = parts.map(on_screen).collect();
+        let around = egui::Rect::from_points(&parts.concat());
         // Seen on dark water, on a street map and on white.
         for (width, color) in [(6.0, egui::Color32::WHITE), (3.0, MARK)] {
-            for part in self.mark.iter().flat_map(|line| view.seen(line)) {
-                let points = part.into_iter().map(|p| view.at + p);
-                painter.line(points.collect(), egui::Stroke::new(width, color));
+            for part in &parts {
+                painter.line(part.clone(), egui::Stroke::new(width, color));
+            }
+            if !parts.is_empty() && around.size().max_elem() < 1.0 {
+                painter.circle_filled(around.center(), width, color);
             }
         }
     }
@@ -1364,17 +1403,17 @@ impl Map {
         self.gis.session.map_mut().camera.res *= by;
     }
 
-    /// RustGIS's own answer to a click.
-    #[cfg(test)]
-    pub(crate) fn raw_values(&self) -> Option<()> {
-        self.gis.map.popup.as_ref().map(|_| ())
-    }
-
     #[cfg(test)]
     pub(crate) fn layer_names(&self) -> Vec<String> {
         let maps = self.gis.session.project.maps.iter();
         maps.flat_map(|m| m.layers.iter().map(|l| l.name.clone()))
             .collect()
+    }
+
+    /// How many places the map gets tiles from.
+    #[cfg(test)]
+    pub(crate) fn tile_sources(&self) -> usize {
+        self.gis.session.project.map().tiles.len()
     }
 
     /// The row with this name.
