@@ -28,6 +28,10 @@ fn companion(g: &Path) -> PathBuf {
     g.with_extension(format!("c{}", &super::plan_number(g)[1..]))
 }
 
+fn execution(g: &Path) -> PathBuf {
+    g.with_extension(format!("x{}", &super::plan_number(g)[1..]))
+}
+
 fn in_dir(dir: &Path, path: &Path) -> PathBuf {
     dir.join(path.file_name().unwrap_or_default())
 }
@@ -157,7 +161,7 @@ fn inputs(g: &Path, stop: &AtomicBool) -> Result<Inputs, String> {
     let root = g.parent().ok_or("The geometry has no folder.")?;
     let mut todo = vec![g.to_owned()];
     todo.extend(
-        [hdf(g), g.with_extension("rasmap")]
+        [hdf(g), companion(g), g.with_extension("rasmap")]
             .into_iter()
             .filter(|p| p.exists()),
     );
@@ -209,6 +213,7 @@ pub(super) struct Proof {
     executable_sha256: String,
     output: Option<Fingerprint>,
     companion: Option<Fingerprint>,
+    execution: Option<Fingerprint>,
 }
 
 impl Proof {
@@ -221,6 +226,7 @@ impl Proof {
             executable_sha256: read(exe, stop)?.sha256,
             output: None,
             companion: None,
+            execution: None,
         })
     }
 
@@ -269,8 +275,9 @@ fn table_file(p: &Path) -> Result<tables::Catalog, String> {
 }
 
 impl Proof {
-    pub(super) fn clear_companion(&self, copy: &Path) -> Result<(), String> {
-        let c = companion(&copy.join(&self.geometry));
+    // Unlike .c##, which HEC-RAS can leave alone, .x## must come from this run.
+    pub(super) fn clear_execution(&self, copy: &Path) -> Result<(), String> {
+        let c = execution(&copy.join(&self.geometry));
         match fs::remove_file(&c) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 Err(format!("{}: {e}", c.display()))
@@ -309,6 +316,14 @@ impl Proof {
             read(&dest, stop).map_err(Useless)
         };
         table_file(&source).map_err(Useless)?;
+        let x = execution(&local);
+        if !x.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+            return Err(Useless(format!(
+                "HEC-RAS did not write a new {}.",
+                x.display()
+            )));
+        }
+        self.execution = Some(save(&x)?);
         let c = companion(&local);
         if c.is_file() {
             self.companion = Some(save(&c)?);
@@ -352,6 +367,14 @@ impl GeometryFile {
         };
         let g = text(plan)?;
         if !proof.check(&g, stop)? || read(&self.path, stop)?.sha256 != out.sha256 {
+            return Ok(false);
+        }
+        let Some(x) = &proof.execution else {
+            return Ok(false);
+        };
+        let path = in_dir(self.path.parent().unwrap(), &execution(&g));
+        if x.length == 0 || attempt::inside(&path).is_err() || read(&path, stop)?.sha256 != x.sha256
+        {
             return Ok(false);
         }
         if let Some(f) = &proof.companion {
@@ -413,12 +436,18 @@ impl GeometryFiles {
             };
             let changed = !output.same_date(&path)
                 || proof
+                    .execution
+                    .as_ref()
+                    .is_none_or(|x| !x.same_date(&in_dir(&run.folder, &execution(&g))))
+                || proof
                     .companion
                     .as_ref()
                     .is_some_and(|f| !f.same_date(&in_dir(&run.folder, &companion(&g))))
-                || [hdf(&g), g.with_extension("rasmap")].iter().any(|p| {
-                    p.exists() && !proof.inputs.contains_key(Path::new(p.file_name().unwrap()))
-                })
+                || [hdf(&g), companion(&g), g.with_extension("rasmap")]
+                    .iter()
+                    .any(|p| {
+                        p.exists() && !proof.inputs.contains_key(Path::new(p.file_name().unwrap()))
+                    })
                 || proof.inputs.iter().any(|(name, f)| {
                     !name
                         .components()
@@ -479,6 +508,7 @@ impl GeometryFiles {
         copy: &Path,
         stop: &AtomicBool,
         say: &dyn Fn(super::Said),
+        native: Option<&str>,
     ) -> Result<Option<(PathBuf, serde_json::Value)>, String> {
         if self.made.is_empty() {
             return Ok(None);
@@ -491,16 +521,25 @@ impl GeometryFiles {
         {
             return Ok(None);
         }
-        for file in self.for_plan(plan)? {
+        let Ok(files) = self.for_plan(plan) else {
+            return Ok(None);
+        };
+        for file in files {
             let Some(proof) = &file.proof else { continue };
-            if !file.matches(plan, stop)? {
+            if native.is_some_and(|version| file.version.as_deref() != Some(version))
+                || !file.matches(plan, stop).unwrap_or(false)
+            {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(super::STOPPED.into());
+                }
                 continue;
             }
-            let root = order.project.parent().ok_or("The project has no folder.")?;
-            fs::create_dir(copy).map_err(|e| e.to_string())?;
-            super::copy_project(order, root, copy, &|| stop.load(Ordering::Relaxed), say)?;
+            if native.is_none() {
+                let root = order.project.parent().ok_or("The project has no folder.")?;
+                fs::create_dir(copy).map_err(|e| e.to_string())?;
+                super::copy_project(order, root, copy, &|| stop.load(Ordering::Relaxed), say)?;
+            }
             proof.copied(plan, copy, stop)?;
-            proof.clear_companion(copy)?;
             let dest = in_dir(copy, &file.path);
             let install = |source: &Path, to: &Path, fingerprint: &Fingerprint| {
                 fs::copy(source, to).map_err(|e| e.to_string())?;
@@ -510,8 +549,16 @@ impl GeometryFiles {
                 Ok(())
             };
             install(&file.path, &dest, proof.output.as_ref().unwrap())?;
-            if let Some(c) = &proof.companion {
-                let name = companion(&text(plan)?);
+            for (name, fingerprint) in [
+                (execution(&g), &proof.execution),
+                (companion(&g), &proof.companion),
+            ] {
+                let Some(c) = fingerprint else {
+                    if in_dir(copy, &name).exists() {
+                        fs::remove_file(in_dir(copy, &name)).map_err(|e| e.to_string())?;
+                    }
+                    continue;
+                };
                 install(
                     &in_dir(file.path.parent().unwrap(), &name),
                     &in_dir(copy, &name),
@@ -522,7 +569,7 @@ impl GeometryFiles {
             let used = serde_json::json!({
                 "attempt": file.attempt, "version": file.version, "computed": file.computed,
                 "file": file.path.file_name().unwrap().to_string_lossy(),
-                "output": proof.output, "companion": proof.companion,
+                "output": proof.output, "companion": proof.companion, "execution": proof.execution,
             });
             return Ok(Some((in_dir(copy, plan), used)));
         }

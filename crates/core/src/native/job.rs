@@ -287,7 +287,8 @@ impl Job {
                 // It does not write into the project's folder.
                 let out =
                     self.new_copy(beside, &format!(".pre-compute-of-{stem}"), &format!("-{n}"))?;
-                let staged = tables.stage(order, plan, &out.join("model"), &control.stop, say)?;
+                let staged =
+                    tables.stage(order, plan, &out.join("model"), &control.stop, say, None)?;
                 let plan = if let Some((local, source)) = &staged {
                     let a = &self.left[self.at(&n).unwrap()];
                     self.write(a, |r| {
@@ -353,7 +354,7 @@ impl Job {
         for a in &self.left {
             if let Some(proof) = &a.geometry {
                 proof.copied(&a.plan, &copy, &control.stop)?;
-                proof.clear_companion(&copy)?;
+                proof.clear_execution(&copy)?;
                 self.write(a, |r| {
                     r.extra.insert("geometry".into(), json!(proof));
                 })
@@ -379,7 +380,38 @@ impl Job {
             Task::Prepare => "prepare",
             Task::Compute => "compute",
         });
-        command.args(self.left().iter().map(|p| p[1..].to_owned()));
+        let mut tables = (self.task == Task::Prepare).then(|| GeometryFiles::new(&order.runs_dir));
+        let mut installed = std::collections::HashMap::new();
+        for a in &self.left {
+            let mut number = a.number()[1..].to_owned();
+            if let Some(tables) = &mut tables
+                && let Ok(g) = geometry::text(&a.plan)
+            {
+                // Several plans may share a geometry. Check the untouched copy only once.
+                if let std::collections::hash_map::Entry::Vacant(entry) = installed.entry(g.clone())
+                {
+                    entry.insert(tables.stage(
+                        order,
+                        &a.plan,
+                        &copy,
+                        &control.stop,
+                        say,
+                        Some(&release.name),
+                    )?);
+                }
+                if let Some((_, source)) = &installed[&g] {
+                    self.write(a, |r| {
+                        r.extra.insert("geometry_used".into(), source.clone());
+                    })
+                    .1?;
+                    number.insert(0, '+');
+                }
+            }
+            command.arg(number);
+        }
+        if !installed.is_empty() {
+            order.unchanged()?;
+        }
         command.env("PYTHONUTF8", "1");
         let child = self
             .launch(command, &run_py, None)

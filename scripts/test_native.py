@@ -99,6 +99,48 @@ class Geometry(unittest.TestCase):
             self.assertIn(line, native.told[-1]["messages"])
 
 
+    def test_prepare_keeps_only_proven_geometry_and_never_accepts_a_missing_file(self):
+        native = script([])
+        calls = []
+        ras = types.ModuleType("ras_commander")
+        ras.RasPrj = object
+        ras.init_ras_project = lambda *_, **__: None
+        ras.RasCmdr = None
+        words = "Geometry preprocessor output file was not found. M.X02 Do you wish to run the preprocessor and continue?"
+        native.end_at_solver = lambda *_: None
+
+        def run(plan, clear_existing=True, **_):
+            calls.append((plan, clear_existing, file.read_bytes(), file.stat().st_mtime_ns))
+            return True
+
+        ras.RasPreprocess = types.SimpleNamespace(preprocess_plan=run)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(sys.modules, {"ras_commander": ras}):
+            project = Path(folder) / "M.prj"
+            file = project.with_suffix(".p04")
+            stale = [project.with_suffix(s) for s in (".b04", ".bco04", ".p04.tmp.hdf")]
+            for old in stale:
+                old.write_bytes(b"old")
+            x = project.with_suffix(".x02")
+            x.write_bytes(b"fresh")
+            body = b"Geom File=g02\r\nTitle=\xe9\r\nRun HTab="
+            file.write_bytes(body + b"-1 \r\n")
+            date = file.stat().st_mtime_ns
+            native.work(str(project), "", "prepare", ["+04"], None)
+            self.assertEqual(calls, [("04", False, body + b" 0 \r\n", date)])
+            self.assertEqual(x.read_bytes(), b"fresh")
+            self.assertFalse(any(old.exists() for old in stale))
+            # Taking the first plan's outputs removes .x## from the working copy.
+            project.with_suffix(".p07").write_bytes(file.read_bytes())
+            native.work(str(project), "", "prepare", ["+04", "+07"], lambda _: x.unlink())
+            self.assertEqual(x.read_bytes(), b"fresh")
+            with mock.patch.object(native.Watch, "messages", return_value=[words]):
+                native.work(str(project), "", "prepare", ["04"], None)
+            self.assertEqual(calls[-1][:2], ("04", True))
+            self.assertIn(b"Run HTab=-1", calls[-1][2])
+            self.assertIn(words, native.told[-1]["error"])
+            self.assertEqual(native.answer(words, {"yes": 1, "no": 2}), "no")
+
+
 class Watching(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

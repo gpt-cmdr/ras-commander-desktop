@@ -7,6 +7,10 @@ import ctypes
 import functools
 import inspect
 import json
+import os
+import re
+import shutil
+import tempfile
 import sys
 import threading
 import time
@@ -206,13 +210,16 @@ def click(button, process):
     return bool(pressed)
 
 
+MISSING_GEOMETRY = "geometry preprocessor output file was not found"
+
+
 def answer(words, buttons):
     """The button that lets HEC-RAS go on, by its name. It works on a copy, so a yes can't harm the
     project. Terms of use are for a person to accept."""
     if "terms and conditions" in words.lower():
         return None
     wanted = ["ok", "yes", "close", "continue", "abort", "cancel", "no"]
-    if "install the example projects" in words.lower():
+    if "install the example projects" in words.lower() or MISSING_GEOMETRY in words.lower():
         wanted = ["no", "cancel"]
     return next((b for b in wanted if b in buttons), None)
 
@@ -381,6 +388,23 @@ def now():
     return time.time_ns() // 1_000_000
 
 
+def geometry_choice(project, plan, reuse):
+    """Set the copy's switch explicitly. RAS will use old tables without checking their inputs."""
+    file = project.with_suffix(f".p{plan}")
+    stamp = file.stat()
+    text = file.read_bytes()
+    flag = b" 0 " if reuse else b"-1 "
+    changed, count = re.subn(rb"(?im)^([ \t]*Run HTab[ \t]*=)[^\r\n]*", rb"\g<1>" + flag, text)
+    if reuse and not count:
+        changed += b"\r\nRun HTab= 0 \r\n"
+    if text != changed:
+        file.write_bytes(changed)
+        os.utime(file, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    if reuse:
+        for suffix in (f".b{plan}", f".bco{plan}", f".p{plan}.tmp.hdf"):
+            project.with_suffix(suffix).unlink(missing_ok=True)
+
+
 def work(project, exe, task, plans, taken):
     """Does the plans. `taken` waits until what a plan wrote is out of the way of the next one."""
     from ras_commander import RasCmdr, RasPreprocess, RasPrj, init_ras_project
@@ -392,7 +416,11 @@ def work(project, exe, task, plans, taken):
         own = "dialog_watchdog" in inspect.signature(function).parameters
         return {"dialog_watchdog": False} if own else {}
 
-    for n, plan in enumerate(plans, 1):
+    saved = {}
+    for n, argument in enumerate(plans, 1):
+        # Only the job that checked the record and installed its files adds the plus.
+        reuse = argument.startswith("+")
+        plan = argument.removeprefix("+")
         say(started=plan, at=now())
         error = None
         notes = []
@@ -421,7 +449,19 @@ def work(project, exe, task, plans, taken):
                         notes.append(str(line))
                 elif task == "prepare":
                     done = threading.Event()
+                    geometry_choice(Path(project), plan, reuse)
                     files = solver_files(Path(project), plan)
+                    if reuse and len(plans) > 1:
+                        # HEC-RAS can update the HDF, and taking a plan's outputs removes .x##.
+                        x = files[-1]
+                        if x not in saved:
+                            folder = tempfile.mkdtemp(dir=x.parent)
+                            number = x.suffix[2:]
+                            group = [x, x.with_suffix(f".g{number}.hdf"), x.with_suffix(f".c{number}")]
+                            saved[x] = [shutil.copy2(p, folder) for p in group if p.exists()]
+                        else:
+                            for source in saved[x]:
+                                shutil.copy2(source, x.parent)
                     ender = threading.Thread(target=end_at_solver, args=(done, files), daemon=True)
                     ender.start()
                     try:
@@ -432,6 +472,7 @@ def work(project, exe, task, plans, taken):
                             ras_object=ras,
                             max_wait=7 * 86400,
                             fix_line_endings=False,
+                            clear_existing=not reuse,
                             **alone(prepare),
                         )
                     finally:
@@ -452,7 +493,10 @@ def work(project, exe, task, plans, taken):
         if error and (wrong := watch.errors()):
             about = "HEC-RAS found errors in the model's data and did not go on"
             error = f"{about if watch.stopped else error}:\n{wrong}"
-        say(ended=plan, error=error, messages=watch.messages() + notes, at=now())
+        messages = watch.messages() + notes
+        if task == "prepare":
+            error = next((m for m in messages if MISSING_GEOMETRY in m.lower()), error)
+        say(ended=plan, error=error, messages=messages, at=now())
         if n < len(plans):
             taken(plan)
 
