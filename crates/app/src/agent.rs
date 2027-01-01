@@ -682,7 +682,7 @@ impl App {
                     (_, Some(_)) => "failed",
                     _ => "cancelled",
                 };
-                json!({"plan":a.plan,"status":end,"message":why})
+                json!({"plan":a.plan,"status":end,"message":why,"keep_mesh":null})
             });
             if let Some(p) = p.filter(|p| p.two_d == Some(true)) {
                 result["keep_mesh"] = json!(match (latest, task) {

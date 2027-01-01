@@ -88,7 +88,8 @@ most PCs with HEC-RAS have it.
   result used it. It needs RAS Commander 0.130.0 or newer and Shapely 2 or newer. Only the temporary
   copy is locked. A new breakline will not reshape a locked mesh. Rust Pre-compute does not lock it.
 - Tick plans and open **Steps** to see how many plans or geometries will run with each version.
-  For a 2D plan, a step that can start HEC-RAS asks about the mesh first. Shared geometry runs once, using the first ticked plan in project order.
+  For a 2D plan, a step that can start HEC-RAS asks about the mesh first. Shared geometry runs
+  once, using the first ticked plan in project order.
   With HEC-RAS, **Run ticked plans** leaves out plans with missing files. With the engine it
   leaves out unprepared plans with missing files or an early refusal. The reason appears below
   the button. To try one anyway, use **Run anyway** on its page. Running a step leaves your

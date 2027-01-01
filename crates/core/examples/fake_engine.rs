@@ -440,6 +440,13 @@ fn main() {
         return;
     }
     let has = |a: &str| args.iter().any(|x| x == a);
+    if args[0] == "-c" {
+        if std::env::current_exe().unwrap().file_stem().unwrap() == "python-old" {
+            println!("Keeping the mesh needs RAS Commander 0.130.0 or newer, 0.96.2 is installed.");
+        }
+        println!("RAS_COMMANDER_FOUND");
+        return;
+    }
     if args[0].ends_with("run.py") && args[1] == "check-geometry" {
         if std::env::current_exe().unwrap().file_stem().unwrap() == "old-python" {
             println!(

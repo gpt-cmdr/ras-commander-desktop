@@ -1015,18 +1015,15 @@ fn copy_project(
                 continue;
             }
             // HEC-RAS messages from an earlier run must never describe this job.
+            let messages = ["computemsgs", "comp_msgs", "data_warnings", "data_errors"];
             if dir == from
-                && name.to_str().is_some_and(|s| {
-                    let s = s.to_ascii_lowercase();
-                    [
-                        ".computemsgs.txt",
-                        ".comp_msgs.txt",
-                        ".data_warnings.txt",
-                        ".data_errors.txt",
-                    ]
-                    .iter()
-                    .any(|suffix| s.ends_with(suffix))
-                })
+                && path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("txt"))
+                && path
+                    .file_stem()
+                    .and_then(|s| Path::new(s).extension())
+                    .is_some_and(|e| messages.iter().any(|s| e.eq_ignore_ascii_case(s)))
             {
                 continue;
             }

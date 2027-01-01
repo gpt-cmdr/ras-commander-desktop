@@ -1211,9 +1211,11 @@ fn keep_mesh_old_version() {
         let Some(Job::Ready(tools)) = &mut app.make.tools else {
             panic!()
         };
-        tools.mesh_problem = Some(
-            "Keeping the mesh needs RAS Commander 0.130.0 or newer, 0.96.2 is installed.".into(),
-        );
+        let python = dir.join("python-old.exe");
+        fs::copy(&app.engine.as_ref().unwrap().exe, &python).unwrap();
+        let found = native::Tools::find_with(Some(&python));
+        assert_eq!(found.python.as_ref(), Some(&python));
+        tools.mesh_problem = found.mesh_problem;
         let mut h = sized(app, size, scale);
         select(&mut h, 3);
         press(&mut h, PRE);
@@ -1222,6 +1224,18 @@ fn keep_mesh_old_version() {
         assert!(h.get_by_label(KEEP).accesskit_node().is_disabled());
         assert!(!keeping(&h));
         picture(&mut h, &format!("mesh old {name}"));
+        press(&mut h, "Cancel");
+        let new = dir.join("python-new.exe");
+        fs::copy(python, &new).unwrap();
+        let found = native::Tools::find_with(Some(&new));
+        assert_eq!(found.python.as_ref(), Some(&new));
+        let Some(Job::Ready(tools)) = &mut h.state_mut().make.tools else {
+            panic!()
+        };
+        tools.mesh_problem = found.mesh_problem;
+        press(&mut h, PRE);
+        h.run_steps(4);
+        assert!(!h.get_by_label(KEEP).accesskit_node().is_disabled());
         drop(h);
         remove(dir);
     }
