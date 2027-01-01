@@ -1729,6 +1729,8 @@ mod frame_tests;
 #[cfg(test)]
 mod looks_tests;
 #[cfg(test)]
+mod lost_press_tests;
+#[cfg(test)]
 mod map_tests;
 #[cfg(test)]
 mod progress_tests;
