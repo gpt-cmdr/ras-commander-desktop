@@ -45,6 +45,7 @@ fn counts(a: &App) -> (usize, usize) {
 }
 
 fn ready(h: &mut Window) {
+    h.run_steps(5);
     for _ in 0..150 {
         if !h
             .get_by_label("Run and compare")
@@ -424,7 +425,17 @@ fn missing_changed_source_needs_new_runs_but_a_date_does_not() {
     drop(f);
     read_again(&mut h);
     ready(&mut h);
-    assert_eq!(h.query_all_by_label("M.g01 has changed since").count(), 2);
+    let note = "M.g01 has changed since";
+    assert_eq!(
+        h.state()
+            .validation
+            .entries
+            .iter()
+            .filter(|e| e.note.as_deref() == Some(note))
+            .count(),
+        2
+    );
+    assert!(words(&h).contains(note));
     question(&mut h);
     h.get_by_label_contains("Pre-compute with");
     press(&mut h, "Start runs");
@@ -1730,5 +1741,9 @@ fn missing_medium_window() {
     until(&mut h, "checked", |a| a.validation.missing.checked());
     h.run_steps(5);
     assert_eq!(at, h.get_by_label("Run and compare").rect());
+    if h.query_by_label("Dismiss").is_some() {
+        press(&mut h, "Dismiss");
+    }
+    h.run_steps(5);
     picture(&mut h, "missing-medium");
 }

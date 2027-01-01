@@ -579,7 +579,7 @@ impl Page {
                     run_label(r),
                     date,
                     false,
-                    old(r.input_written_ms.unwrap_or(date)),
+                    r.input_written_ms.is_some_and(old),
                 );
             }
         }

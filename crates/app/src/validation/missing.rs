@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 const H: usize = 0;
 const E: usize = 1;
-const STOPPED: &str = "Stopped. Nothing else was started.";
+pub(super) const STOPPED: &str = "Stopped. Nothing else was started.";
 const ENGINE: &str = "Fast Unsteady Engine";
 const CHANGED: &str = "The files changed. Check the results before comparing.";
 const AUTO: &str = "The comparison opens here when both results are ready.";
@@ -21,6 +21,7 @@ struct ResultOf {
     hash: Option<Hash>,
     date: u64,
     recorded: bool,
+    unknown: bool,
     engine: String,
     version: String,
 }
@@ -46,19 +47,24 @@ impl Line {
         mut r: ResultOf,
         same: Option<Result<(), String>>,
         old: bool,
+        fits: bool,
     ) {
         r.date = e.date;
-        e.old = match &same {
-            Some(s) => s.is_err(),
-            None => old,
-        };
+        r.unknown = same.is_none();
+        e.old = same.as_ref().map_or(old, Result::is_err);
         e.when = date_text(e.date, e.old);
         e.note = match same {
             Some(Ok(())) => None,
             Some(Err(file)) => Some(file),
             None if old => Some("The plan has changed since (by date)".into()),
-            None => Some(format!("{UNKNOWN} {}", e.when)),
+            None => Some(UNKNOWN.into()),
         };
+        if let Some(note) = &e.note {
+            e.when += &format!(" · {note}")
+        }
+        if !fits {
+            return;
+        }
         if e.old {
             self.changed = self.changed.take().or_else(|| e.note.clone())
         } else {
@@ -66,16 +72,25 @@ impl Line {
         }
     }
     fn state(&self, hec: bool) -> String {
-        let mut text = match self.result.first() {
-            Some(r) if !r.recorded => {
-                format!("There is one · {UNKNOWN} {}", date_text(r.date, false))
-            }
-            Some(r) => steps::dated("There is one", Some(r.date).filter(|t| *t != 0), true),
-            None => self.changed.as_deref().unwrap_or("No result yet").into(),
+        let Some(r) = self.result.first() else {
+            return self
+                .changed
+                .clone()
+                .unwrap_or_else(|| "No result yet".into());
         };
-        if hec && !self.result.is_empty() {
-            text += ". One more run shows how far HEC-RAS’s own runs are apart.";
-        } else if let Some(t) = self.time {
+        let who = if hec {
+            format!("There is one of HEC-RAS {}", r.version)
+        } else {
+            "There is one".to_owned()
+        };
+        let mut text = steps::dated(who.trim(), (r.date != 0).then_some(r.date), true);
+        if r.unknown {
+            text += &format!(" · {UNKNOWN}")
+        }
+        if hec {
+            text += ". One more run shows how far HEC-RAS’s own runs are apart."
+        }
+        if let Some(t) = self.time {
             let t = t.max(1.);
             let (value, unit) = if t >= 60. { (t / 60., "min") } else { (t, "s") };
             text += &format!(" · last time {value:.0} {unit}");
@@ -303,23 +318,25 @@ impl App {
             let old = |ms| p.edited_ms.is_some_and(|t| t > ms);
             if Some(&e.path) == self.validation.project_file.as_ref() {
                 let Some(r) = found else { continue };
-                let side = if r.program == Known("HEC-RAS") {
-                    if let Known(v) = &r.version {
-                        file.version = v.clone()
-                    }
-                    H
-                } else if r.program == Known(ENGINE) && r.solver == Known(solver.label()) {
-                    if let Known(v) = r.rules {
-                        file.version = v.into()
-                    }
-                    if let Known(v) = &r.version {
-                        file.engine = v.clone()
-                    }
-                    E
-                } else {
-                    continue;
+                let name = match &r.version {
+                    Known(v) => v.clone(),
+                    _ => String::new(),
                 };
-                rows[side].consider(e, file, None, e.date > 0 && old(e.date));
+                let side = match r.program {
+                    Known("HEC-RAS") => {
+                        file.version = name;
+                        H
+                    }
+                    Known(ENGINE) if r.solver == Known(solver.label()) => {
+                        if let Known(v) = r.rules {
+                            file.version = v.into()
+                        }
+                        file.engine = name;
+                        E
+                    }
+                    _ => continue,
+                };
+                rows[side].consider(e, file, None, e.date > 0 && old(e.date), true);
             } else if e.hec
                 && let Some(r) = project.hec_ras_runs.iter().find(|r| own(&r.output))
             {
@@ -327,29 +344,27 @@ impl App {
                 file.version = r.hec_ras.clone();
                 file.recorded = r.recorded_inputs();
                 rows[H].time = rows[H].time.or(r.seconds);
-                rows[H].consider(e, file, r.same_model(model), old(r.read_ms));
-            } else if let Some(r) = self
-                .runs
-                .iter()
-                .find(|r| own(&r.output) && r.plan == *n && r.asked() == Some(solver.flag()))
-            {
-                if let Some(req) = &request {
-                    let mut choice = req.choice.clone();
-                    if r.input != req.input {
-                        choice.version = r.solved_as()
-                    }
-                    if !r.requested(&choice, req.threads) || r.engine_version() != Some(&version) {
-                        continue;
-                    }
-                }
+                rows[H].consider(e, file, r.same_model(model), old(r.read_ms), true);
+            } else if let Some(r) = self.runs.iter().find(|r| own(&r.output) && r.plan == *n) {
                 let same = r.same_model(model);
                 stale |= matches!(same, Some(Err(_))) && p.input_ms <= r.input_written_ms;
                 file.recorded = same.is_some();
                 file.hash = r.result_sha256;
                 file.version = r.solved_as().map_or("", Version::release).into();
                 file.engine = r.engine_version().unwrap_or("").into();
-                rows[E].time = rows[E].time.or(r.wall_seconds);
-                rows[E].consider(e, file, same, old(r.input_written_ms.unwrap_or(e.date)));
+                let fits = r.asked() == Some(solver.flag())
+                    && request.as_ref().is_none_or(|req| {
+                        let mut choice = req.choice.clone();
+                        if r.input != req.input {
+                            choice.version = r.solved_as()
+                        }
+                        r.requested(&choice, req.threads) && file.engine == version
+                    });
+                let line = &mut rows[E];
+                if fits {
+                    line.time = line.time.or(r.wall_seconds)
+                }
+                line.consider(e, file, same, r.input_written_ms.is_some_and(old), fits);
             }
         }
         rows[E]
@@ -359,7 +374,7 @@ impl App {
         let edited = p.edits();
         let prepare = make::lacks_files(p)
             || checks::of_version(&p.written_by, answer.iter())
-            || (stale || edited.is_some()) && !rows[E].result.first().is_some_and(|r| r.recorded);
+            || (stale || edited.is_some()) && !rows[E].result.first().is_some_and(|r| !r.unknown);
         let default = self.version_for(p);
         let rules = if prepare {
             let runner = self.runner(p, Task::Prepare, None).0.ok();
@@ -421,8 +436,7 @@ impl App {
                 && (self.about.as_ref().and_then(Job::ready).is_none()
                     || engine.is_none() && !prepare && answer.is_none());
         panel.pending = pending;
-        let active = self.active(n);
-        let solver_busy = active.is_some() || self.waiting(n);
+        let solver_busy = self.active(n).is_some() || self.waiting(n);
         let batch = self.batch.as_deref().filter(|b| b.plan == *n);
         let running = self.make.working() || solver_busy;
         let mut problem = plan
@@ -480,16 +494,7 @@ impl App {
             solve += &format!(" as {as_version}")
         }
         let names = [format!("HEC-RAS {with}").trim().into(), solve];
-        let native_side = if self
-            .make
-            .work
-            .as_ref()
-            .is_some_and(|w| w.task == Task::Prepare)
-        {
-            E
-        } else {
-            H
-        };
+        let native_side = usize::from(self.native_step(p, Task::Prepare).is_some());
         let work = self.make.stage(n);
         let now = [
             self.make.standing(n),
@@ -537,12 +542,10 @@ impl App {
                 });
                 if busy {
                     let rust = j == E && solver_busy;
-                    let label = if rust {
-                        "Stop solver"
-                    } else if j == E {
-                        "Stop Pre-compute"
-                    } else {
-                        "Stop HEC-RAS"
+                    let label = match (j, rust) {
+                        (H, _) => "Stop HEC-RAS",
+                        (_, true) => "Stop solver",
+                        _ => "Stop Pre-compute",
                     };
                     if ui
                         .button("Stop")
@@ -579,9 +582,8 @@ impl App {
             ui.add_space(4.);
             ui.small(s);
         }
-        let checking = progress.is_some();
         if let Some((cancel, pct)) = progress {
-            footer.horizontal(|ui| {
+            ui.horizontal(|ui| {
                 if pct > 100 {
                     ui.label("Checking results…");
                 } else {
@@ -602,13 +604,11 @@ impl App {
             panel.intent = Arc::new(())
         }
         let free = self.batch.is_none() && self.before.is_none() && self.validation.work.is_none();
-        let ready = free && !locked && !changed && problem.is_none() && self.being_read().is_none();
+        let ready = free && !locked && !changed;
         let run = ticks.contains(&true);
-        if !checking
-            && look::button(footer, ready && run, "Run and compare", !compare || run).clicked()
-        {
+        if look::button(footer, ready && run, "Run and compare", !compare || run).clicked() {
             let mut text = Vec::new();
-            let mut why: [Option<String>; 2] = Default::default();
+            let mut why = [None, None];
             if prepare && ticks[E] {
                 text.extend(edited);
                 let with = self.with_version(p, Task::Prepare, rules);

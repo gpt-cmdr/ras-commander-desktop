@@ -896,6 +896,9 @@ impl Page {
             }
             return;
         };
+        if self.missing.hint == Some(missing::STOPPED) {
+            ui.label(missing::STOPPED);
+        }
         if let Known(h) = &c.files[0].origin.file.version {
             let other = &c.files[1].origin;
             let rules = other.record.as_ref().map_or(other.file.rules, |r| r.rules);
