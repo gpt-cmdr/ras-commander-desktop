@@ -1,0 +1,228 @@
+{
+  "schema": 1,
+  "pull_request": 149,
+  "reviewed_commit": "c8524540b336096ee72217bcb7738c0ee626b59d",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the 149 core tests of crashes and copies, and the new tests on the state before the repairs: they fail there",
+        "its own sequences with real locks: the note of the job, the record, the warning, the DSS file and a part held, each released again",
+        "jobs that main had begun, opened by this version"
+      ],
+      "tried_to_break": [
+        "a forced end at every step of the moving, and a source that is rewritten after it",
+        "hard links in the place of parts and notes, which led to the owner's geometry",
+        "a restart file of one plan that is written again while the next plan runs, also with the same content as another's",
+        "an output whose name ends like that of a part"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "When the note of the job could not be saved, the DSS file was deleted at the next opening.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "After a forced end, a restart file that had been rewritten since was put beside the results.",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A job of the version before lost a plan's restart file while its record could not be read.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "Two files were written through hard links into the owner's geometry.",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A missing restart file was said to be of another plan.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The decision to leave files could be undone without a word.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A held note alone said that a DSS file was missing.",
+      "at": "crates/core/src/native/runs.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "What to do stood behind long paths.",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "An error while reading what the script said deleted a DSS file that was already named.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A part that was left from an interrupted move was removed before it was looked at.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A restart file that was written late was put beside another plan.",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A source that changed while it was compared counted as arrived.",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A file that is changed without changing its size or time is not noticed.",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "later",
+      "why": "So in main too, and it needs a write through a mapping. It is named in the text of the pull request.",
+      "issue": 152
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The text invited the person to delete a folder that was still needed.",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A note that could not be read did not keep the copy.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A snapshot sent its reader to a folder that it leaves out.",
+      "at": "crates/app/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The instructions for agents assumed a decision and a missing file.",
+      "at": "skills/ras-commander-desktop/SKILL.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "The clean-up after the moving deleted an output whose name ends in .part.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A short reader of a part ended the try, and the next plan did not start.",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Another plan's restart file with the same content counted as proof.",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "When the end of what the script said is missing, the copy is cleared.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "later",
+      "why": "So in main too, and it needs a power failure or somebody who moves the file.",
+      "issue": 152
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A DSS file named like a part can be removed at a second try, or when it has the very name of a part.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "later",
+      "why": "So in main too. Whether HEC-RAS writes such a name is not known.",
+      "issue": 152
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A part that is held through all tries stays in the folder of the run and is listed as written.",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "later",
+      "why": "So in main too. The file itself stays in the copy, and the run says so.",
+      "issue": 152
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The text of the pull request promised too much about when the copy stays.",
+      "at": "changelog.d/149.md",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    "README.md",
+    "changelog.d/149.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/forced_end_tests.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/app/src/snapshots.rs",
+    "crates/core/src/native.rs",
+    "crates/core/src/native/copy_tests.rs",
+    "crates/core/src/native/crash_tests.rs",
+    "crates/core/src/native/crash_tests/late.rs",
+    "crates/core/src/native/extras.rs",
+    "crates/core/src/native/geometry.rs",
+    "crates/core/src/native/job.rs",
+    "crates/core/src/native/runs.rs",
+    "crates/core/src/project.rs",
+    "skills/ras-commander-desktop/SKILL.md"
+  ],
+  "not_checked": "A real run of HEC-RAS with a held DSS file, a network drive, a drive that is really full, and a power failure."
+}
