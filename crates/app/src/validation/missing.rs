@@ -145,18 +145,27 @@ impl Panel {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Expected {
     model: Texts,
+    prepared: Option<(PathBuf, ras_gui_core::project::Companions, Hash)>,
     results: [Option<ResultOf>; 3],
 }
 impl Expected {
+    fn unchanged(&self) -> bool {
+        !self.model.changed()
+            && self
+                .prepared
+                .as_ref()
+                .is_none_or(|(path, files, hash)| Texts::prepared(path, files) == Some(*hash))
+    }
     pub(super) fn check(&self, c: &v::Comparison) -> Result<(), v::Refused> {
         let same = |(i, f): (usize, &v::ResultFile)| {
             self.results[i]
                 .as_ref()
                 .is_some_and(|r| r.path == f.path && r.hash == Some(f.sha256) && hec(f) == (i != E))
         };
-        if self.model.changed() || !c.files.iter().enumerate().all(same) {
+        if !self.unchanged() || !c.files.iter().enumerate().all(same) {
             return Err(v::Refused {
                 reason: CHANGED.into(),
                 detail: None,
@@ -207,6 +216,11 @@ impl Batch {
             r.requested(&req.choice, self.threads)
                 && r.engine_version() == Some(&self.version)
                 && r.prepared_hash().is_some()
+                && self
+                    .expected
+                    .prepared
+                    .as_ref()
+                    .is_none_or(|(_, _, h)| Some(*h) == r.prepared_hash())
                 && r.input == req.input
                 && r.model().is_none_or(|m| m == self.expected.model.digest())
         });
@@ -214,11 +228,14 @@ impl Batch {
             && matches
             && let Some(path) = &r.output
         {
+            if let (Some(req), Some(hash)) = (&self.request, r.prepared_hash()) {
+                self.expected.prepared = Some((req.input.clone(), req.companions.clone(), hash));
+            }
             self.expected.results[E] = Some(ResultOf {
                 path: path.clone(),
                 hash: r.result_sha256,
                 certain: true,
-                date: r.started_unix * 1000,
+                date: r.started_unix.saturating_mul(1000),
             });
         } else {
             self.why[E] = Some(r.message.clone().unwrap_or_else(|| {
@@ -413,7 +430,9 @@ impl App {
             engine = Some(e.clone())
         } else if let Some(why) = rules.and_then(|v| self.not_as(v, [p])) {
             engine = Some(why.into())
-        } else if engine.is_none() && (make::lacks_files(p) || old || rows[E].changed) {
+        } else if engine.is_none()
+            && (make::lacks_files(p) || old || rows[E].changed && rows[E].result.is_none())
+        {
             prepare = self
                 .preprocesses(false, &ctx)
                 .into_iter()
@@ -489,7 +508,7 @@ impl App {
         let reference = rows[H].result.as_ref().is_some_and(|r| r.certain);
         let mut stop = None;
         let mut changed = false;
-        let mut launch = false;
+
         let before_release = self.make.release.clone();
         ui.separator();
         ui.strong("Run what is missing");
@@ -632,10 +651,9 @@ impl App {
             && self.validation.work.is_none()
             && self.being_read().is_none()
             && (!waiting_engine || same_engine);
-        if primary(ui, can, "Run and compare").clicked() {
-            launch = true;
-        }
-        if launch && let Some(Ok(scan)) = panel.scan.as_ref().and_then(Job::ready) {
+        if primary(ui, can, "Run and compare").clicked()
+            && let Some(Ok(scan)) = panel.scan.as_ref().and_then(Job::ready)
+        {
             let mut remaining = ticks;
             let mut waiting = Waiting::None;
             if waiting_engine {
@@ -688,7 +706,7 @@ impl App {
                         } else {
                             FOUND.into()
                         };
-                        text.push(format!("Use the existing result · {details}"));
+                        text.push(format!("Use the existing {label} result · {details}"));
                         results[j] = Some(result);
                     } else {
                         let reason = issues[j].clone().unwrap_or_else(|| "not selected".into());
@@ -715,6 +733,15 @@ impl App {
                 why,
                 expected: Expected {
                     model: scan.model.clone(),
+                    prepared: match (&p.input, scan.prepared) {
+                        (
+                            Input::Ready {
+                                path, companions, ..
+                            },
+                            Some(hash),
+                        ) if prepare.is_none() => Some((path.clone(), companions.clone(), hash)),
+                        _ => None,
+                    },
                     results,
                 },
                 waiting,
@@ -925,8 +952,8 @@ impl App {
                 self.validation.notice = Some("Choose the results and press Compare when ready.");
                 return;
             }
-            let model = b.expected.model.clone();
-            b.waiting = Waiting::Check(Job::start(ctx, move || !model.changed()));
+            let model = b.expected.clone();
+            b.waiting = Waiting::Check(Job::start(ctx, move || model.unchanged()));
         }
         self.batch = Some(b);
         ctx.request_repaint();

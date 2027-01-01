@@ -136,7 +136,7 @@ impl Row {
 
 /// Runs that were asked for and have not started.
 pub(super) struct Before {
-    compare: Option<Box<super::validation::Batch>>,
+    pub(super) compare: Option<Box<super::validation::Batch>>,
     rows: Vec<Row>,
     threads: usize,
     follow_ras: bool,

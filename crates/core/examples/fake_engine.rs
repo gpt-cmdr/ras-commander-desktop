@@ -91,7 +91,12 @@ fn made(folder: &std::path::Path, n: &str, prepared: bool, release: &str) {
         },
     );
     write(format!("M.b{n}"), prepared::boundary(n).as_bytes());
-    write("M.x02".into(), prepared::execution(n).as_bytes());
+    let geometry = if then == Some("compare") && text.contains("Geom File=g01") {
+        "01"
+    } else {
+        "02"
+    };
+    write(format!("M.x{geometry}"), prepared::execution(n).as_bytes());
 }
 
 /// Adds a line to the DSS file the plan names, and writes a restart file, as a plan can.
@@ -517,8 +522,8 @@ fn main() {
             std::fs::write(out, comparison(true, "7.0.2")).unwrap();
             println!(r#"{{"verdict":"written","engine_report":{{"solver":"faer"}}}}"#);
         }
-        "ok" | "no record" | "hold" | "snapshot" => {
-            if matches!(mode, "hold" | "snapshot") {
+        "ok" | "no record" | "hold" | "snapshot" | "hold pair" => {
+            if matches!(mode, "hold" | "snapshot" | "hold pair") {
                 std::fs::write(out, "half").unwrap();
                 for _ in 0..600 {
                     if let Ok(action) =
@@ -533,7 +538,9 @@ fn main() {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
             }
-            if mode == "snapshot" {
+            if mode == "hold pair" {
+                std::fs::write(out, comparison(true, "7.0.2")).unwrap();
+            } else if mode == "snapshot" {
                 std::fs::write(out, include_bytes!("../tests/data/turned.hdf")).unwrap();
             } else {
                 std::fs::write(out, "results").unwrap();

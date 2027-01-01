@@ -244,7 +244,8 @@ fn missing_never_restarts_an_unsettled_attempt() {
     let path = crate::runs_tests::earlier(&prj, "p02", "attempt", "unknown", 1);
     let record = path.with_file_name("run.json");
     let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
-    json["attempt"] = "unsettled".into();
+    json["attempt"] = "a".repeat(32).into();
+    json["computer"] = "elsewhere".into();
     fs::write(record, json.to_string()).unwrap();
     open(&mut app, &prj);
     assert!(app.runs[0].unresolved());
@@ -255,6 +256,129 @@ fn missing_never_restarts_an_unsettled_attempt() {
             .is_disabled()
     );
     assert_eq!(counts(h.state()), (0, 1));
+    drop(h);
+    remove(dir);
+}
+
+fn release_solver(h: &mut Window) {
+    let dir = h.state().project.as_ref().unwrap().runs_dir();
+    let folder = || {
+        fs::read_dir(&dir)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.join("engine.stderr").exists() && !p.join("go").exists())
+    };
+    until(h, "solver started", |_| folder().is_some());
+    fs::write(folder().unwrap().join("go"), "finish").unwrap();
+}
+
+fn settled(h: &mut Window) {
+    until(h, "all runs", |a| {
+        a.batch.is_none() && !a.busy() && !a.make.working() && a.validation.work.is_none()
+    });
+}
+
+#[test]
+fn missing_waits_for_the_same_request_only() {
+    let _window = one_window();
+    let (app, dir) = project("missing-wait", "hold pair");
+    let mut h = page(app);
+    let ctx = h.ctx.clone();
+    h.state_mut().ask_runs(&[1], &[Solver::Faer], &ctx);
+    until(&mut h, "plans run", |a| a.active("p02").is_some());
+    h.state_mut().threads += 1;
+    h.run_steps(4);
+    assert!(
+        h.get_by_label("Run and compare")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.state_mut().threads -= 1;
+    question(&mut h);
+    h.get_by_label_contains("Wait for Fast Unsteady Engine");
+    press(&mut h, "Start runs");
+    assert_eq!(counts(h.state()), (0, 0));
+    assert!(h.state().validation.work.is_none());
+    release_solver(&mut h);
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (1, 1));
+    assert!(
+        h.state().validation.table.is_some(),
+        "{:?}",
+        h.state().validation.error
+    );
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn missing_inputs_and_choices_stay_bound_to_the_question() {
+    let _window = one_window();
+    for change in ["geometry", "plan", "solver"] {
+        let (app, dir) = project(&format!("missing-edited-{change}"), "hold pair");
+        let mut h = page(app);
+        question(&mut h);
+        press(&mut h, "Start runs");
+        until(&mut h, "solver", |a| a.active("p02").is_some());
+        match change {
+            "geometry" => {
+                fs::write(dir.join("M.g01"), "Geom Title=Edited\n").unwrap();
+            }
+            "plan" => press(&mut h, "p01  Small storm"),
+            _ => {
+                h.state_mut().validation.missing.disarm();
+            }
+        }
+        release_solver(&mut h);
+        settled(&mut h);
+        assert!(h.state().validation.table.is_none(), "{change}");
+        assert_eq!(h.state().runs.len(), 1);
+        if change == "geometry" {
+            h.get_by_label_contains("files changed");
+        } else {
+            assert_eq!(counts(h.state()), (1, 1));
+        }
+        drop(h);
+        remove(dir);
+    }
+}
+
+#[test]
+fn missing_changed_source_needs_new_runs_but_a_date_does_not() {
+    let _window = one_window();
+    let (app, dir) = project("missing-source", "compare");
+    let mut h = page(app);
+    question(&mut h);
+    press(&mut h, "Start runs");
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (1, 1));
+    let path = dir.join("M.g01");
+    let f = fs::File::options().write(true).open(&path).unwrap();
+    let was = f.metadata().unwrap().modified().unwrap();
+    f.set_modified(was + Duration::from_secs(60)).unwrap();
+    read_again(&mut h);
+    h.run_steps(12);
+    assert!(
+        h.get_by_label("Run and compare")
+            .accesskit_node()
+            .is_disabled()
+    );
+    fs::write(&path, "Geom Title=Edited\n").unwrap();
+    f.set_modified(was).unwrap();
+    drop(f);
+    read_again(&mut h);
+    h.run_steps(12);
+    assert_eq!(
+        h.query_all_by_label_contains("The plan has changed since")
+            .count(),
+        2
+    );
+    question(&mut h);
+    h.get_by_label_contains("Pre-compute with");
+    press(&mut h, "Start runs");
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (2, 2));
     drop(h);
     remove(dir);
 }

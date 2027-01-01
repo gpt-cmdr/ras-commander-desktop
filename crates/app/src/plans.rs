@@ -300,7 +300,11 @@ impl App {
                         format!("{}: {why}", run_name(&record)),
                     );
                 }
-                if let Some(batch) = &mut self.batch {
+                if let Some(batch) = self
+                    .batch
+                    .as_mut()
+                    .or_else(|| self.before.as_mut()?.compare.as_deref_mut())
+                {
                     batch.ended(&record);
                 }
                 self.compare_with_native(&record);
