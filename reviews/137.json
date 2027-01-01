@@ -1,0 +1,320 @@
+{
+  "schema": 1,
+  "pull_request": 137,
+  "reviewed_commit": "16e88aabc74e02d9c783691bd4b2b21f586c1139",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "anthropic",
+      "model": "claude-opus-5-6",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "every place of 13 rows from real results compared with the files by its own way of reading: all values, signs and places equal",
+        "the outlines of 32 geometry files",
+        "window tests of its own on GitHub, and the tests of this change with safeguards taken out"
+      ],
+      "tried_to_break": [
+        "another row, another time, quick steps and Stop while the map is read",
+        "results that were replaced with the same size and date",
+        "cells without an outline, lines on top of each other, and heights at which neither map nor table had room"
+      ]
+    },
+    {
+      "lane": "map, colours and speed",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "window tests of its own on GitHub",
+        "its own calculation of the colours as colour-blind people see them",
+        "eight repairs taken out one at a time"
+      ],
+      "tried_to_break": [
+        "the slider with mouse and keys in windows of different heights",
+        "clicks on a dense mesh seen from afar",
+        "work in the window's own thread with a large mesh"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "One cell without a valid outline took the map of the whole area away.",
+      "at": "crates/core/src/validate/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Clicks on a dense mesh missed cells or chose the wrong line.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A step in time made the panel smaller and the table jump.",
+      "at": "crates/app/src/validation/difference.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "During a step the slider lost the mouse and the keyboard.",
+      "at": "crates/app/src/validation/difference.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Quick steps and Stop threw the geometry away, so that it was read again.",
+      "at": "crates/app/src/validation/difference.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Two states looked like \"lower\" to people who can't see red.",
+      "at": "crates/app/src/validation/difference.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "At some heights neither the map nor its button was there.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "map, colours and speed",
+      "severity": "blocker",
+      "summary": "A file replaced with the same size and date was drawn under the old table.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "map, colours and speed",
+      "severity": "major",
+      "summary": "The slider couldn't be dragged in windows of ordinary height.",
+      "at": "crates/app/src/validation/difference.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "map, colours and speed",
+      "severity": "major",
+      "summary": "The size of the whole mesh was worked out in the window's own thread at each step.",
+      "at": "crates/app/src/shapes.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "map, colours and speed",
+      "severity": "major",
+      "summary": "A click on a large mesh could find nothing.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "map, colours and speed",
+      "severity": "major",
+      "summary": "On a screen at 150 % the map couldn't be reached.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "After the results had changed, a click on a row in a small window showed neither details nor map.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A count that failed left a map of files that nobody had checked.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A wrapped line could leave a size at which neither map nor table was drawn.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A small window lost the height a person had given the map.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "When the largest difference lies in a cell without an outline, the map didn't say so.",
+      "at": "crates/app/src/validation/difference.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "While the files were checked, the button didn't agree with the page.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "No test noticed when the check by date brought back a map that had been taken away.",
+      "at": "crates/app/src/validation/map_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Differences had more digits than the table.",
+      "at": "crates/app/src/validation/difference.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Nine faults built in on purpose went unnoticed by the tests, among them exchanged words in the legend.",
+      "at": "crates/app/src/validation/map_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "In a small window Tolerances and the Map button contradicted each other.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A clicked place was lost at every step in time.",
+      "at": "crates/app/src/validation/difference.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The jump to the largest difference hardly came closer.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The legend of the flooded cells named a tolerance that has nothing to do with it.",
+      "at": "crates/app/src/validation/difference.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The slider was too short for hundreds of times.",
+      "at": "crates/app/src/validation/difference.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "map, colours and speed",
+      "severity": "minor",
+      "summary": "The values after a click had no unit.",
+      "at": "crates/app/src/validation/difference.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A comparison that fails leaves the map of a file that was replaced with the same size and date.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "later",
+      "why": "It needs the same size, the same date and contents that can't be compared, and the error is on the page.",
+      "issue": 146
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The map loses its height when the window is pulled small by its edge.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "later",
+      "why": "The divider sets it again.",
+      "issue": 146
+    },
+    {
+      "lane": "map, colours and speed",
+      "severity": "minor",
+      "summary": "A time with milliseconds can move the left end of the slider while it is read.",
+      "at": "crates/app/src/validation/difference.rs",
+      "outcome": "later",
+      "why": "Saved times are whole seconds as a rule, and nothing wrong is shown.",
+      "issue": 146
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The words about lines that lie too close stay after zooming in, until the next click.",
+      "at": "crates/app/src/map.rs",
+      "outcome": "later",
+      "why": "The next click sets it right.",
+      "issue": 146
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "One cross section without a cut line takes the map of all sections away.",
+      "at": "crates/core/src/validate/map.rs",
+      "outcome": "later",
+      "why": "None of about 60 real files has one.",
+      "issue": 146
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "When a read fails, the old picture is freed in the window's own thread.",
+      "at": "crates/app/src/validation/difference.rs",
+      "outcome": "later",
+      "why": "Only read in the code, and never seen.",
+      "issue": 146
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Some guards have no test that notices when they are taken out.",
+      "at": "crates/app/src/validation/map_tests.rs",
+      "outcome": "later",
+      "why": "They were tried by hand and are right.",
+      "issue": 146
+    }
+  ],
+  "files_reviewed": [
+    "README.md",
+    "changelog.d/137.md",
+    "crates/app/src/legend.rs",
+    "crates/app/src/map.rs",
+    "crates/app/src/shapes.rs",
+    "crates/app/src/validate_tests.rs",
+    "crates/app/src/validation.rs",
+    "crates/app/src/validation/difference.rs",
+    "crates/app/src/validation/last_tests.rs",
+    "crates/app/src/validation/map_tests.rs",
+    "crates/app/src/validation/repairs.rs",
+    "crates/app/src/validation/table.rs",
+    "crates/core/src/layers.rs",
+    "crates/core/src/validate/area.rs",
+    "crates/core/src/validate/map.rs",
+    "crates/core/tests/data/squares.rs",
+    "crates/core/tests/validate/map.rs"
+  ],
+  "not_checked": "The program by hand with a real project, results of HEC-RAS 5, and a network drive that goes away."
+}

@@ -7,6 +7,7 @@ use super::tally::{Seen, Tally, levels};
 use super::{AREA, Flooded, HIGHEST, Kind, MESH, Numbers, Place, Quantity, TIME, WET, WSE, Why};
 use super::{Frame, Sample, State};
 use crate::results::{AREAS, MAX_WSE};
+use std::sync::Arc;
 
 /// What the rows of a 2D area need of its mesh, which is the same in both files.
 pub(super) struct Mesh<'a> {
@@ -967,7 +968,7 @@ pub(super) struct MapArea {
 impl Job<'_> {
     pub(super) fn area_frame(
         &mut self,
-        cache: &mut Option<MapArea>,
+        cache: &mut Option<Arc<MapArea>>,
         area: &str,
         q: Quantity,
         over: bool,
@@ -986,7 +987,7 @@ impl Job<'_> {
             } else {
                 None
             };
-            *cache = Some(MapArea {
+            *cache = Some(Arc::new(MapArea {
                 area: area.into(),
                 cells: mesh.cells,
                 all: mesh.all,
@@ -994,7 +995,7 @@ impl Job<'_> {
                 single: mesh.ground_single,
                 faces: mesh.faces,
                 by,
-            });
+            }));
         }
         let m = cache.as_ref().unwrap();
         let group = format!("{AREA}/{area}");

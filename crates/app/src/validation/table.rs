@@ -27,7 +27,7 @@ pub(super) fn size(x: f64) -> String {
         .into()
 }
 
-fn when([a, b]: [Option<v::Moment>; 2], [first, second]: [&str; 2]) -> String {
+pub(super) fn when([a, b]: [Option<v::Moment>; 2], [first, second]: [&str; 2]) -> String {
     if a == b {
         return shown(a);
     }
@@ -297,20 +297,19 @@ fn number(x: f64, unit: &str) -> String {
     with_unit(&rounded(x), unit)
 }
 
-fn difference(l: &v::Largest, unit: &str) -> String {
-    let x = l.difference;
-    let side = x.abs().total_cmp(&l.tolerance);
+pub(super) fn delta(x: f64, tolerance: f64, unit: &str) -> String {
+    let side = x.abs().total_cmp(&tolerance);
     for value in [rounded(x), size(x), decimal(x)] {
         if value.len() <= 12
             && value
                 .parse::<f64>()
-                .is_ok_and(|n| n.abs().total_cmp(&l.tolerance) == side)
+                .is_ok_and(|n| n.abs().total_cmp(&tolerance) == side)
         {
             return with_unit(&value, unit);
         }
     }
     // The exact value is in the details. Keep a very close call on the correct side.
-    let edge = l.tolerance.copysign(x);
+    let edge = tolerance.copysign(x);
     let bound = rounded(edge);
     if bound.parse::<f64>() == Ok(edge) {
         let sign = if x > edge { ">" } else { "<" };
@@ -406,7 +405,7 @@ impl Columns {
         match &r.numbers {
             Some(Numbers::Differences(d)) => {
                 if let Some(l) = &d.largest {
-                    cells[2] = difference(l, r.unit);
+                    cells[2] = delta(l.difference, l.tolerance, r.unit);
                     cells[3] = location(r, l);
                 }
                 cells[4] = format!("{} / {}", d.inside, d.outside);
@@ -452,7 +451,13 @@ impl Columns {
     }
 }
 
-fn measures(ui: &mut Ui, c: &v::Comparison, columns: &Columns, selected: &mut Option<usize>) {
+fn measures(
+    ui: &mut Ui,
+    c: &v::Comparison,
+    columns: &Columns,
+    selected: Option<usize>,
+) -> Option<usize> {
+    let mut clicked = None;
     let mut rows: Vec<_> = c.rows.iter().enumerate().collect();
     rows.sort_by_cached_key(|(_, r)| group(r));
     for rows in rows.chunk_by(|(_, a), (_, b)| group(a) == group(b)) {
@@ -472,8 +477,8 @@ fn measures(ui: &mut Ui, c: &v::Comparison, columns: &Columns, selected: &mut Op
                 continue;
             }
             ui.separator();
-            if columns.row(ui, c, r, *selected == Some(i)) {
-                *selected = Some(i);
+            if columns.row(ui, c, r, selected == Some(i)) {
+                clicked = Some(i);
             }
         }
         skipped.sort_by(|a, b| a.1.cmp(&b.1));
@@ -484,18 +489,19 @@ fn measures(ui: &mut Ui, c: &v::Comparison, columns: &Columns, selected: &mut Op
                     let r = &c.rows[i];
                     if ui
                         .add(
-                            egui::Button::selectable(*selected == Some(i), r.quantity.to_string())
+                            egui::Button::selectable(selected == Some(i), r.quantity.to_string())
                                 .small(),
                         )
                         .clicked()
                     {
-                        *selected = Some(i);
+                        clicked = Some(i);
                     }
                 }
                 ui.weak(&same[0].1);
             });
         }
     }
+    clicked
 }
 
 fn fact<T: std::fmt::Display>(value: &Fact<T>) -> String {
@@ -800,6 +806,8 @@ impl Page {
 
     pub(super) fn center(&mut self, ui: &mut Ui) {
         let table = self.table.clone();
+        let small = self.compact;
+        let height = ui.available_height();
         let against = table.as_ref().is_some_and(|c| hec(&c.files[0]));
         ui.horizontal_wrapped(|ui| {
             ui.heading(if against {
@@ -813,6 +821,31 @@ impl Page {
         });
         if let Some(c) = &table {
             ui.horizontal(|ui| {
+                if small || self.different || self.recount_failed {
+                    let enabled = self.can_map();
+                    let button = egui::Button::new(if self.diff.expanded && enabled {
+                        "Table"
+                    } else {
+                        "Map"
+                    });
+                    let why = if self.recount_failed {
+                        "Recount failed. Check files or compare again."
+                    } else if self.different {
+                        "Results changed. Compare again."
+                    } else if self.limits.is_some() {
+                        "Close Tolerances to see the map."
+                    } else {
+                        "Comparison in progress."
+                    };
+                    if ui
+                        .add_enabled(enabled, button)
+                        .on_disabled_hover_text(why)
+                        .clicked()
+                    {
+                        self.diff.expanded = !self.diff.expanded;
+                        ui.ctx().request_discard("map or table");
+                    }
+                }
                 if ui.button("Copy").clicked() {
                     ui.ctx().copy_text(self.copy());
                 }
@@ -855,7 +888,7 @@ impl Page {
                 let inputs = self.compared_inputs.clone();
                 self.next = None;
                 self.automatic = Some(Job::start(ui.ctx(), move || {
-                    check_files(&table, &inputs, None).map(|(stale, _)| stale)
+                    check_files(&table, &inputs, None)
                 }));
             }
         }
@@ -870,6 +903,7 @@ impl Page {
                 });
             }
             if let Some(s) = &mut self.limits {
+                ui.small("Recounting rereads the results.");
                 let valid = self.edit.show(ui, s, c.unit);
                 let set = *s;
                 if ui
@@ -880,16 +914,37 @@ impl Page {
                 }
             }
         });
-        egui::ScrollArea::vertical()
-            .id_salt("origins")
-            .max_height((ui.available_height() * 0.42).max(90.))
-            .show(ui, |ui| {
-                origins(ui, &c);
-                ui.weak("Second minus first · The inputs are compared by date only.");
-                for e in &c.excluded {
-                    self.refusal(ui, e);
+        let show = self.can_map();
+        if !(small && self.diff.expanded && show) {
+            egui::ScrollArea::vertical()
+                .id_salt("origins")
+                .max_height((ui.available_height() * 0.42).max(90.))
+                .show(ui, |ui| {
+                    origins(ui, &c);
+                    ui.weak("Second minus first · The inputs are compared by date only.");
+                    for e in &c.excluded {
+                        self.refusal(ui, e);
+                    }
+                });
+            if show {
+                // Remember the whole header with the table visible. Hiding the details
+                // can unwrap the warning, but must not reverse the layout decision.
+                self.header_height = height - ui.available_height();
+            }
+        }
+        if show {
+            self.compact = height - self.header_height < 410.;
+            if self.compact != small {
+                ui.ctx().request_discard("room for the map");
+                return;
+            }
+            if !small || self.diff.expanded {
+                self.diff.panel(ui, &c, small);
+                if small {
+                    return;
                 }
-            });
+            }
+        }
         ui.spacing_mut().item_spacing = egui::vec2(4., 2.);
         ui.spacing_mut().button_padding = egui::vec2(3., 1.);
         let cols = Columns::new(
@@ -916,7 +971,11 @@ impl Page {
         egui::ScrollArea::vertical()
             .id_salt("measures")
             .show(ui, |ui| {
-                measures(ui, &c, &cols, &mut self.row);
+                if let Some(i) = measures(ui, &c, &cols, self.diff.index.or(self.row)) {
+                    self.row = Some(i);
+                    self.diff.select(&c, i, small);
+                    ui.ctx().request_discard("changed comparison row");
+                }
                 if !c.not_in_model.is_empty() {
                     ui.label(format!("Not in this model: {}", c.not_in_model.join(", ")));
                 }

@@ -33,7 +33,8 @@ most PCs with HEC-RAS have it.
   was left out. **Count again** applies edited tolerances without running a plan. **Compare** keeps those
   settings until you choose **Usual tolerances** or other results. The page checks file sizes and dates
   every minute. **Check files** reads the full results. **Copy** gives a spreadsheet table with file
-  hashes, units, tolerances and the reasons for omissions.
+  hashes, units, tolerances and the reasons for omissions. Select a water surface or velocity row
+  to locate its largest difference, or **Flooded cells** to see where each result is wet.
 - **Comparison in Plans**: when a run ends, its maximum water surfaces are compared with the HEC-RAS results of
   the same plan. **Matches** means no cross section or cell differs by more than 0.01 ft (0.003 m);
   otherwise the list shows the largest difference. Flows and hydrographs are not compared, and neither
