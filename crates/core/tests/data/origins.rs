@@ -533,6 +533,8 @@ fn no_advice_or_automatic_solver_grants_in_permissions() {
     let keys = json!([
         "solver.gpu_dw_vram",
         "solver.gpu_swe",
+        "solver.amg_swe_elm",
+        "solver.faer_fv_stage",
         "physics.ras2025_explicit",
         "geometry.2d_bridges",
         "plan.breach"
@@ -552,6 +554,8 @@ fn no_advice_or_automatic_solver_grants_in_permissions() {
         assert!(!words.contains(word));
     }
     let expected = Known(texts(&[
+        "Multigrid with SWE-ELM",
+        "Pure Rust with a downstream stage on a 1D finite-volume reach",
         "RAS 2025 explicit",
         "2D bridges",
         "A structure that breaches",
@@ -1120,4 +1124,23 @@ fn issue110_a_short_read_is_refused() {
     })
     .unwrap_err();
     assert!(er.reason.contains("cut off while"), "{er:?}");
+}
+
+#[test]
+fn engine_072_reports_the_device_and_threads_that_did_the_work() {
+    let mut v = engine_record();
+    let report = &mut v["report"];
+    report["engine_report"]["solver"] = json!("gpu-amg");
+    report["threads"] = json!(1);
+    report["execution_backend"] = json!("cpu_delegated");
+    report["provenance"]["execution_target"] = json!("host");
+    let c = with_record(&solver(), v);
+    let r = c.files[0].origin.record.as_ref().unwrap();
+    assert_eq!(r.cores, Known(1));
+    assert_eq!(r.device, Known("processor only"));
+
+    let mut old = engine_record();
+    old["report"]["engine_report"] = json!({"solver":"native-skyline","run_s":0.0024531});
+    let c = with_record(&solver(), old);
+    assert_eq!(c.files[0].origin.record.as_ref().unwrap().cores, Missing);
 }

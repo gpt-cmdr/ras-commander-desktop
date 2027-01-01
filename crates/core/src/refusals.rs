@@ -90,6 +90,23 @@ pub fn failed_check(item: &str, detail: &str) -> String {
 }
 
 fn sentence(f: &Feature) -> String {
+    if f.key == "geometry.2d_bridges" && f.detail.contains("A 2D bridge deck cannot share a cell") {
+        return "A bridge deck shares a cell with an internal flow line or connection.".into();
+    }
+    if f.key == "bc.2d_internal_line"
+        && (f.detail.contains("withdrawal")
+            || f.detail.contains("cover ")
+            || f.detail.contains("invalid row"))
+    {
+        return "Check the inflows and cell coverage of the internal flow lines.".into();
+    }
+    if matches!(
+        f.key.as_str(),
+        "geometry.same_mesh_connection" | "route.model_rejected"
+    ) && f.detail.contains("culvert group")
+    {
+        return "The engine cannot use one or more culvert groups.".into();
+    }
     if only_2d(f) {
         return "This is a 2D plan.".into();
     }
@@ -296,6 +313,14 @@ const SENTENCES: &[(&str, &str)] = &[
         "This engine does not have the solver. Choose another one.",
     ),
     (
+        "solver.amg_swe_elm",
+        "Multigrid is experimental for these SWE-ELM equations.",
+    ),
+    (
+        "solver.faer_fv_stage",
+        "Pure Rust is experimental for a downstream stage on a 1D finite-volume reach.",
+    ),
+    (
         "solver.*",
         "The solver is not covered for this kind of plan. Choose another one.",
     ),
@@ -330,6 +355,18 @@ mod tests {
     fn texts(refusals: &[(&str, &str)]) -> Vec<String> {
         let all: Vec<Feature> = refusals.iter().map(|(k, d)| refused(k, d)).collect();
         reasons(&all)
+    }
+
+    #[test]
+    fn deck_conflicts_and_new_permissions_have_their_own_words() {
+        let detail = "A 2D bridge deck cannot share a cell with an internal flow boundary. Conflicting 2DBR Cells (zero-based), bridges and sources:\n- area A, cell 0: B — internal flow line C\n- area A, cell 91: D — SA/2D connection E";
+        let brief = texts(&[("geometry.2d_bridges", detail)]);
+        assert_eq!(
+            brief,
+            ["A bridge deck shares a cell with an internal flow line or connection."]
+        );
+        assert!(in_words(&["solver.amg_swe_elm".into()]).contains("SWE-ELM"));
+        assert!(in_words(&["solver.faer_fv_stage".into()]).contains("downstream stage"));
     }
 
     #[test]

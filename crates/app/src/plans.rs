@@ -991,6 +991,23 @@ impl App {
                 }
             }
         });
+        let selected = self.chosen_for(plans);
+        let mut limits = Vec::new();
+        for plan in &selected {
+            if let Some(key) = self.key_of(plan)
+                && let Some(Ok(a)) = self.answer(&key, self.solver)
+                && let Some(limit) = a.thread_limit()
+            {
+                super::checks::group(&mut limits, limit, plan.number.clone());
+            }
+        }
+        for (limit, numbers) in limits {
+            if selected.len() == 1 {
+                ui.label(limit);
+            } else {
+                ui.label(format!("{} — {limit}", numbers.join(", ")));
+            }
+        }
     }
 
     /// The HEC-RAS version the engine solves as.

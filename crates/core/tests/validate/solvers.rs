@@ -1012,3 +1012,18 @@ fn a_recovered_solver_reserves_the_slot_until_it_ends() {
     assert!(locked);
     file.try_lock().unwrap();
 }
+
+#[test]
+fn engine_072_delegation_is_in_the_comparison_not_a_card_name() {
+    let mut t = setup("delegated");
+    t.1.solvers = vec![GpuAmg];
+    let c = t.go();
+    assert_eq!(c.graphics_card, None);
+    assert_eq!(c.attempts[0].threads, Some(2));
+    assert!(
+        Comparison::read(&c.path)
+            .unwrap()
+            .text()
+            .contains("processor")
+    );
+}

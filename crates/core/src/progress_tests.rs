@@ -601,3 +601,40 @@ fn a_finished_run_says_what_took_how_long() {
     let old = super::took(&json!({"engine_report": {"run_s": 31.25}}));
     assert_eq!(old.unwrap(), "computing 31.2 s");
 }
+
+#[test]
+fn engine_072_coupled_progress_and_legacy_diffusion_wave() {
+    // Recorded stderr, with the first two solve heartbeats separated to test the estimate.
+    let (mut run, t) = course();
+    for (s, raw) in [
+        (
+            0.,
+            r#"{"schema":"fast-unsteady-progress/v1","phase":"read","sim_hours":0,"total_hours":0}"#,
+        ),
+        (
+            1.,
+            r#"{"schema":"fast-unsteady-progress/v1","phase":"setup","warmup":true,"sim_hours":0,"total_hours":24}"#,
+        ),
+        (
+            2.,
+            r#"{"schema":"fast-unsteady-progress/v1","phase":"solve","sim_hours":0,"total_hours":24}"#,
+        ),
+        (
+            3.,
+            r#"{"schema":"fast-unsteady-progress/v1","phase":"solve","sim_hours":2.9611111111111015,"total_hours":24}"#,
+        ),
+        (
+            9.,
+            r#"{"schema":"fast-unsteady-progress/v1","phase":"solve","sim_hours":3.372222222222211,"total_hours":24}"#,
+        ),
+    ] {
+        run.hear(&Progress::parse(raw).unwrap(), at(t, s));
+    }
+    let now = run.standing(at(t, 9.));
+    assert_eq!(now.simulated.as_deref(), Some("02JAN1900 03:22"));
+    assert!(now.left.is_some() && now.share.unwrap() > 0.14);
+    let legacy = r#"{"schema":"fast-unsteady-progress/v1","sim_hours":6,"total_hours":6,"steps":180,"step_seconds":120,"wall_seconds":0.345,"done":true}"#;
+    let (mut old, t) = course();
+    old.hear(&Progress::parse(legacy).unwrap(), t);
+    assert_eq!(old.standing(t).share, Some(1.));
+}

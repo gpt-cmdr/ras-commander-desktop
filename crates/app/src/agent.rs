@@ -1072,8 +1072,15 @@ impl App {
             ui.set_max_width(520.0);
             ui.heading("An agent asks to run a plan");
             ui.strong(plan);
-            let solver = format!("Solver: {}, threads: {}", ask.solver.label(), ask.threads);
+            let threads = seen
+                .as_ref()
+                .and_then(|a| a.max_threads)
+                .map_or(ask.threads as u64, |n| n.min(ask.threads as u64));
+            let solver = format!("Solver: {}, threads: {threads}", ask.solver.label());
             ui.label(solver).on_hover_text(ask.solver.about());
+            if let Some(limit) = seen.as_ref().and_then(|a| a.thread_limit()) {
+                ui.label(limit);
+            }
             if let Some(version) = ask.key.version {
                 ui.label(format!("Solved as HEC-RAS {}", version.release()));
             }

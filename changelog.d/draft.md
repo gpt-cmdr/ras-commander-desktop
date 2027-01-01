@@ -1,0 +1,1 @@
+Fast Unsteady Engine 0.7.2 reports progress for every plan and shows when a solver can use only one or four threads. Runs show when the processor did all the work for a graphics card solver. Bridge conflicts and culvert warnings include the affected cells and structures when the engine names them.

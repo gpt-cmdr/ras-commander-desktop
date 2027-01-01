@@ -16,7 +16,6 @@ fn solver_record(r: &Record) -> Run {
     let args = &r.arguments;
     let (redone, kept) = r.step_counts();
     let follow = engine["converged_steps"].get("follow_ras_exactly");
-    let threads = args.windows(2).find(|a| a[0] == "--threads");
     Run {
         program: Known(FAST),
         version: Fact::read(report.get("producer"), |s| {
@@ -27,12 +26,22 @@ fn solver_record(r: &Record) -> Run {
             solver,
         ),
         requested_solver: Fact::read(r.asked(), solver),
-        device: Fact::read(provenance.get("execution_target"), |s| device(s.as_str()?)),
-        rain_scale: Fact::read(provenance.get("rain_scale"), Value::as_f64),
-        cores: match engine.get("threads") {
-            Some(v) => Fact::read(Some(v), |v| v.as_u64().filter(|&n| n > 0)),
-            None => Fact::read(threads, |a| a[1].parse().ok().filter(|&n| n > 0)),
+        device: match report.get("execution_backend") {
+            Some(v) => Fact::read(Some(v), |s| match s.as_str()? {
+                "cpu" => Some("processor"),
+                "cpu_delegated" => Some("processor only"),
+                "hybrid" => Some("processor and graphics card"),
+                "gpu" => Some("graphics card"),
+                _ => None,
+            }),
+            None => Fact::read(provenance.get("execution_target"), |s| device(s.as_str()?)),
         },
+        rain_scale: Fact::read(provenance.get("rain_scale"), Value::as_f64),
+        // The command line only records the request.
+        cores: Fact::read(
+            report.get("threads").or_else(|| engine.get("threads")),
+            |_| r.threads(),
+        ),
         rules: Fact::read(report.get("ruleset"), |v| match v.as_str()? {
             "hecras_7_0" => Some("7.0"),
             "hecras_6_6" => Some("6.6"),

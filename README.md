@@ -133,6 +133,8 @@ most PCs with HEC-RAS have it.
 
 Multigrid and the GPU solvers are experimental in the engine. 1D finite-difference plans always use the
 engine's own solver, whichever is asked for, and GPU-assisted solves small systems on the CPU.
+When the engine reports a thread limit, Desktop shows it beside the thread setting. Runs and solver
+comparisons say when the processor solved every system despite a request for graphics card assistance.
 The engine, oneMKL and the CUDA plugin are found on their own when they are beside this program.
 When one is missing or does not load, press the button at the top that names what runs the plans, left of
 **Agent access**. It opens **Engine files**, which sets where they are. The engine's release archives
@@ -243,8 +245,9 @@ them.
   offers to have a newer HEC-RAS prepare the plan again. The old files, with their results, stay.
 - Geometry tables are those of the HEC-RAS version that prepared the plan. Solving as another version does
   not compute them again.
-- How far a run is comes from the engine. Versions 0.7.0 and 0.7.1 report it only for 2D diffusion-wave plans
-  without 1D parts, and older ones may not at all; the window then shows the time so far. What HEC-RAS is
+- The bundled Fast Unsteady Engine 0.7.2 reports progress for every plan, including 1D and coupled plans.
+  Versions 0.7.0 and 0.7.1 report it only for standalone 2D diffusion wave. When an older engine gives
+  no progress, the window shows elapsed time. What HEC-RAS is
   doing, which moment it computes and how far it is are read from the window in which it shows that. Tried
   with 6.6 and 7.0.2 in English. What isn't recognized there is left out.
 - Cell faces and computation points are drawn once the map is close enough to tell them apart. The

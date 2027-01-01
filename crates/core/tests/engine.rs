@@ -1432,3 +1432,46 @@ fn what_hec_ras_asks_is_said_at_once_and_with_the_failure() {
     assert!(why.contains("No plan HDF"), "{why}");
     assert!(why.contains("It showed: RAS: Warning in p08"), "{why}");
 }
+
+#[test]
+fn engine_072_delegation_survives_reopening_the_run() {
+    let mut req = request("delegated", "delegated");
+    req.choice.solver = Solver::GpuAmg;
+    let r = run(&req, &AtomicBool::new(false), |_| {});
+    assert_eq!(r.status, Status::Written);
+    let saved = history(&req.runs_dir);
+    let warnings = saved[0].warnings();
+    assert!(warnings[0].0.contains("carries no water"));
+    assert!(warnings[0].1.contains("Drain: barrel 1"));
+    let text = saved[0].solver_text().unwrap();
+    assert!(text.contains("processor") && text.contains("7"), "{text}");
+}
+
+#[test]
+fn engine_072_limits_are_specific_to_the_plan() {
+    let req = request("matrix", "breach");
+    assert_eq!(
+        req.engine
+            .thread_limits(&req.input, None, &|| true)
+            .unwrap(),
+        [(Solver::Faer, 1)]
+    );
+    let a = req
+        .engine
+        .assess(&req.input, &req.choice, &|| true)
+        .unwrap();
+    assert!(!a.supported && a.opt_in.is_some());
+    for (mode, limit) in [
+        ("one thread", Some(1)),
+        ("four threads", Some(4)),
+        ("no limit", None),
+        ("ok", None),
+    ] {
+        let req = request("limits", mode);
+        let a = req
+            .engine
+            .assess(&req.input, &req.choice, &|| true)
+            .unwrap();
+        assert_eq!(a.max_threads, limit);
+    }
+}

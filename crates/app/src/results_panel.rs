@@ -267,6 +267,13 @@ impl App {
                         if let Some(s) = r.solver_text() {
                             ui.label(format!("solver: {s}"));
                         }
+                        if let Some(n) = r.threads() {
+                            ui.label(if n == 1 {
+                                "1 thread".to_owned()
+                            } else {
+                                format!("{n} threads")
+                            });
+                        }
                         if let Some(t) = r.accuracy_tier() {
                             let text = format!("accuracy tier: {t}");
                             let tier = match t {
@@ -308,9 +315,24 @@ impl App {
                         look::says(ui, Tone::Warn, why);
                     }
                     let refused = r.refusals();
-                    if !refused.is_empty() {
+                    let warnings = r.warnings();
+                    let note = r.report["device_note"].as_str();
+                    for (what, _) in &warnings {
+                        look::says(ui, Tone::Warn, *what);
+                    }
+                    if !refused.is_empty() || !warnings.is_empty() || note.is_some() {
                         ui.push_id(&r.folder, |ui| {
-                            checks::details(ui, &refused.iter().collect::<Vec<_>>());
+                            ui.collapsing("Why?", |ui| {
+                                for f in refused {
+                                    ui.label(format!("{}: {}", f.key, f.detail));
+                                }
+                                for (_, detail) in warnings {
+                                    ui.label(detail);
+                                }
+                                if let Some(note) = note {
+                                    ui.label(note);
+                                }
+                            });
                         });
                     }
                     results_buttons(ui, &r.plan, r.output.as_deref(), &mut view, &mut show);

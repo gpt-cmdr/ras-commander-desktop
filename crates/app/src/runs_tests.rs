@@ -783,6 +783,27 @@ fn at_most_one_button_stands_out_on_a_plans_page() {
 }
 
 #[test]
+fn thread_limits_change_with_the_selected_plan() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("limits");
+    does(&dir, "01", "one thread");
+    does(&dir, "02", "four threads");
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    choose(&mut h, 0);
+    wait(&mut h, "assessment", checked);
+    let one = "This plan runs on one thread with this solver.";
+    h.get_by_label(one);
+    picture(&mut h, "one thread for this plan");
+    choose(&mut h, 1);
+    wait(&mut h, "assessment", checked);
+    h.get_by_label("This plan uses at most 4 threads with this solver.");
+    assert!(h.query_by_label(one).is_none());
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
 fn a_refusal_is_said_in_words_with_what_to_do_about_it() {
     let _window = one_window();
     let (mut app, dir) = with_hec_ras("words");
