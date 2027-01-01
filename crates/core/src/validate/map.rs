@@ -107,9 +107,10 @@ pub struct Frame {
 }
 
 /// Keeps the last area's geometry between pictures of the same comparison.
+#[derive(Clone)]
 pub struct MapReader {
     comparison: Arc<Comparison>,
-    area: Option<MapArea>,
+    area: Option<Arc<MapArea>>,
 }
 
 impl MapReader {
@@ -236,22 +237,40 @@ impl MapReader {
                         .topology;
                     job.go_on()?;
                     let cells = matches!(kind, Kind::Cells(_));
+                    let mut skipped = Vec::new();
                     let (ids, ends, xy) = if cells {
                         let p = mesh
                             .assemble(GeometryPolicy::QuarantineInvalid, 2)
                             .map_err(|e| bad(e.to_string()))?;
+                        for d in p.diagnostics {
+                            let i = d.cell_id as usize;
+                            // A ghost with one face never has a result of its own.
+                            if mesh.cell_info[[i, 1]] > 1 {
+                                skipped.push(i);
+                            }
+                        }
                         (p.cell_ids, p.offsets, p.coordinates)
                     } else {
                         let p = mesh.face_lines().map_err(|e| bad(e.to_string()))?;
                         (p.face_ids, p.offsets, p.coordinates)
                     };
-                    for (id, span) in ids.iter().zip(ends.windows(2)) {
+                    if ids.is_empty() || ids.len() + skipped.len() != frame.samples.len() {
+                        return Err(damaged());
+                    }
+                    let mut skipped = skipped.into_iter().peekable();
+                    let mut outlines = ids.iter().zip(ends.windows(2));
+                    for (i, s) in frame.samples.iter().enumerate() {
                         job.go_on()?;
-                        if frame
-                            .samples
-                            .get(shapes.len())
-                            .is_none_or(|s| s.place != Place::Number(*id as usize))
-                        {
+                        if s.place != Place::Number(i) {
+                            return Err(damaged());
+                        }
+                        // An empty feature keeps the frame index, including on subsequent reads.
+                        if skipped.next_if_eq(&i).is_some() {
+                            shapes.push(None::<[[f64; 2]; 0]>);
+                            continue;
+                        }
+                        let (id, span) = outlines.next().ok_or_else(damaged)?;
+                        if *id as usize != i {
                             return Err(damaged());
                         }
                         let line = &xy[span[0] as usize..span[1] as usize];

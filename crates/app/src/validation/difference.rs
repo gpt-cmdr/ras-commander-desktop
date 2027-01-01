@@ -3,6 +3,7 @@
 use super::*;
 use rustgis_engine::{
     data::value::Value,
+    geom::Coord,
     map::{Camera, Layer},
 };
 use v::{Kind, Quantity::*, State::*};
@@ -18,8 +19,8 @@ const COLORS: [Color32; 12] = [
     Color32::from_rgb(18, 139, 137),
     Color32::from_rgb(231, 223, 204),
     Color32::from_rgb(57, 53, 67),
-    Color32::from_rgb(150, 117, 178),
-    Color32::from_rgb(215, 107, 170),
+    Color32::from_rgb(94, 82, 67),
+    Color32::from_rgb(112, 166, 125),
 ];
 
 fn largest(r: &Row) -> Option<&v::Largest> {
@@ -56,9 +57,16 @@ fn shade(s: &v::Sample, edge: f64) -> usize {
     }
 }
 
-struct Picture {
+#[derive(Clone)]
+struct Geometry {
     reader: v::MapReader,
     layer: Layer,
+    omitted: usize,
+}
+
+struct Picture {
+    geometry: Geometry,
+    clicked: Option<Coord>,
     times: Vec<v::Moment>,
     frame: v::Frame,
     time: Option<v::Moment>,
@@ -73,12 +81,12 @@ fn read(
     c: Arc<v::Comparison>,
     index: usize,
     time: Option<v::Moment>,
-    previous: Option<(v::MapReader, Layer)>,
+    previous: Option<Geometry>,
     stop: &AtomicBool,
     say: &dyn Fn(f64),
 ) -> Read {
     let (mut reader, layer) = match previous {
-        Some((reader, layer)) => (reader, Some(layer)),
+        Some(g) => (g.reader, Some((g.layer, g.omitted))),
         None => (v::MapReader::new(c.clone()), None),
     };
     let r = &c.rows[index];
@@ -98,7 +106,7 @@ fn read(
     let Some(frame) = reader.frame(index, time, stop, &|p| say(p * 0.7))? else {
         return Ok(None);
     };
-    let mut layer = if let Some(layer) = layer {
+    let (mut layer, omitted) = if let Some(layer) = layer {
         layer
     } else {
         let Some(shapes) = reader.outlines(index, &frame, stop)? else {
@@ -106,7 +114,14 @@ fn read(
         };
         say(0.8);
         let cells = matches!(r.kind, Kind::Cells(_));
-        shapes::differences(shapes, cells, c.unit == "ft", &COLORS)
+        let omitted = shapes
+            .iter()
+            .map(|mut parts| usize::from(parts.next().is_none()))
+            .sum();
+        (
+            shapes::differences(shapes, cells, c.unit == "ft", &COLORS),
+            omitted,
+        )
     };
     say(0.9);
     let edge = most.map_or(0., |l| l.difference.abs());
@@ -129,16 +144,25 @@ fn read(
             detail: None,
         })?;
     let mut key = if r.quantity == FloodedCells {
-        vec![
+        [
             (3, "First only".into()),
             (7, "Both".into()),
             (6, "Second only".into()),
         ]
+        .into_iter()
+        .filter(|(k, _)| used[*k])
+        .collect()
     } else {
         let mut key = vec![(0, format!("±{} {}", decimal(frame.tolerance), frame.unit))];
-        if used[1..7].contains(&true) || edge > frame.tolerance {
-            key.insert(0, (3, format!("−{}", size(edge))));
-            key.push((6, format!("+{}", size(edge))));
+        if matches!(&r.numbers, Some(Numbers::Differences(d)) if d.outside > 0) {
+            let rounded = size(edge);
+            let edge = if rounded.parse::<f64>().is_ok_and(|n| n > frame.tolerance) {
+                rounded
+            } else {
+                decimal(edge)
+            };
+            key.insert(0, (3, format!("−{edge}")));
+            key.push((6, format!("+{edge}")));
         }
         key
     };
@@ -158,12 +182,20 @@ fn read(
         && r.word != Some(v::Word::Identical)
         && (!over || time == l.times[0])
     {
-        jump = reader.point(index, stop)?;
         at = frame.samples.iter().position(|s| s.place == l.place);
+        if at.is_some_and(|i| omitted == 0 || !layer.projected_extents()[i].is_empty()) {
+            jump = reader.point(index, stop)?;
+        } else {
+            at = None;
+        }
     }
     Ok(Some(Picture {
-        layer,
-        reader,
+        geometry: Geometry {
+            layer,
+            reader,
+            omitted,
+        },
+        clicked: None,
         times,
         frame,
         time,
@@ -176,6 +208,8 @@ fn read(
 #[derive(Default)]
 pub(super) struct Difference {
     pub(super) index: Option<usize>,
+    #[cfg(test)]
+    pub(super) paused: bool,
     job: Option<Job<Read>>,
     stop: Arc<AtomicBool>,
     percent: Arc<AtomicUsize>,
@@ -209,6 +243,18 @@ impl Difference {
         move || tx.send(Ok(Some(*picture))).is_ok()
     }
 
+    #[cfg(test)]
+    pub(super) fn geometry(&self) -> std::sync::Weak<()> {
+        self.picture
+            .as_ref()
+            .unwrap()
+            .geometry
+            .layer
+            .dataset
+            .features
+            .geometry_key()
+    }
+
     pub(super) fn cancel(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
@@ -220,6 +266,10 @@ impl Difference {
     }
 
     pub(super) fn poll(&mut self, ctx: &egui::Context) -> bool {
+        #[cfg(test)]
+        if self.paused {
+            return false;
+        }
         let Some(job) = &mut self.job else {
             return false;
         };
@@ -232,6 +282,9 @@ impl Difference {
         });
         if let Some(Job::Ready(answer)) = self.job.take_if(|j| j.ready().is_some()) {
             if self.stop.load(Ordering::Relaxed) {
+                if let Some(p) = &self.picture {
+                    self.time = p.time;
+                }
                 return false;
             }
             match answer {
@@ -240,11 +293,29 @@ impl Difference {
                         self.times = std::mem::take(&mut p.times);
                     }
                     self.time = p.time;
-                    self.picture = Some(Box::new(p));
+                    if let Some(map) = self.map.take() {
+                        self.camera = Some(map.camera());
+                        if let Some(old) = &self.picture
+                            && old.clicked.is_some()
+                            && let Some(i) = old.at
+                            && p.frame
+                                .samples
+                                .get(i)
+                                .is_some_and(|s| s.place == old.frame.samples[i].place)
+                        {
+                            p.clicked = old.clicked;
+                            p.at = Some(i);
+                        }
+                    }
+                    if let Some(old) = self.picture.replace(Box::new(p)) {
+                        std::thread::spawn(move || drop(old));
+                    }
                 }
                 Err(e) => {
                     let old = e.reason.starts_with("Out of date.");
                     self.error = Some(e);
+                    self.map = None;
+                    self.picture = None;
                     return old;
                 }
                 Ok(None) => (),
@@ -273,14 +344,23 @@ impl Difference {
         self.percent = Arc::default();
         self.error = None;
         let (cancel, percent, c) = (self.stop.clone(), self.percent.clone(), c.clone());
-        if let Some(m) = self.map.take() {
-            self.camera = Some(m.camera());
-        }
-        let cache = self.picture.take().map(|p| (p.reader, p.layer));
+        let cache = self.picture.as_ref().map(|p| p.geometry.clone());
         self.job = Some(Job::start(ctx, move || {
-            read(c, i, time, cache, &cancel, &|p| {
+            let result = read(c.clone(), i, time, cache, &cancel, &|p| {
                 percent.store((100. * p) as usize, Ordering::Relaxed)
-            })
+            });
+            if result
+                .as_ref()
+                .is_err_and(|e| e.reason.starts_with("Out of date."))
+            {
+                for f in &c.files {
+                    check_folder(&f.path).map_err(|e| v::Refused {
+                        reason: "The results folder is unavailable. The map can't be read.".into(),
+                        ..e
+                    })?;
+                }
+            }
+            result
         }));
     }
 
@@ -291,32 +371,42 @@ impl Difference {
         };
         self.index = Some(i);
         let r = &c.rows[i];
-        if !mapped(r) {
-            ui.label(
-                if r.numbers.is_none() || r.word == Some(v::Word::NotCompared) {
-                    format!("{} · Not compared.", r.quantity)
-                } else if r.quantity == VolumeError {
-                    "Volume error has no single place.".into()
-                } else {
-                    format!("{} · No map for this row.", r.quantity)
-                },
-            );
-            return;
-        }
-        let compact = small || self.picture.is_none();
         let mut time = self.time;
-        let mut draw = |ui: &mut Ui| {
+        let h = ui.available_height();
+        let panel = egui::Panel::top("difference").frame(egui::Frame::NONE);
+        let panel = if small {
+            panel.resizable(false).exact_size(h)
+        } else {
+            panel
+                .resizable(true)
+                .min_size(210.)
+                .default_size(h * 0.4)
+                .max_size(h - 155.)
+        };
+        panel.show(ui, |ui| {
+            ui.take_available_height();
             look::dense(ui);
+            if !mapped(r) {
+                ui.label(
+                    if r.numbers.is_none() || r.word == Some(v::Word::NotCompared) {
+                        format!("{} · Not compared.", r.quantity)
+                    } else if r.quantity == VolumeError {
+                        "Volume error has no single place.".into()
+                    } else {
+                        format!("{} · No map for this row.", r.quantity)
+                    },
+                );
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
                 let full = ui
                     .add_enabled(self.picture.is_some(), egui::Button::new("Full extent"))
                     .clicked();
-                if full && let (Some(map), Some(p)) = (&mut self.map, &mut self.picture) {
-                    p.at = None;
-                    map.pin = None;
-                    if let Err(e) = map.zoom_full() {
-                        map.notes.push(e);
-                    }
+                if full
+                    && let Some(map) = &mut self.map
+                    && let Err(e) = map.zoom_full()
+                {
+                    map.notes.push(e);
                 }
                 let what = match r.quantity {
                     HighestWaterSurface | WaterSurface => "Water surface",
@@ -326,12 +416,38 @@ impl Difference {
                 ui.strong(format!("{what} · {}", r.kind));
                 if let Some(t) = time {
                     let mut j = self.times.binary_search(&t).unwrap();
-                    ui.label(t.to_string());
-                    let slider =
-                        egui::Slider::new(&mut j, 0..=self.times.len() - 1).show_value(false);
-                    if ui.add(slider).accessible_name("Output time").changed() {
-                        time = Some(self.times[j]);
-                    }
+                    // Reserve the same space throughout a drag.
+                    let label = if self.job.is_some() {
+                        format!("Reading {t}")
+                    } else {
+                        t.to_string()
+                    };
+                    ui.add_sized(
+                        [155., ui.spacing().interact_size.y],
+                        egui::Label::new(label),
+                    );
+                    let width = (ui.available_size_before_wrap().x - 4.).max(100.);
+                    ui.scope_builder(
+                        egui::UiBuilder::new().scope_id(egui::Id::unique("validation_output_time")),
+                        |ui| {
+                            ui.spacing_mut().slider_width = width;
+                            let slider = egui::Slider::new(&mut j, 0..=self.times.len() - 1)
+                                .show_value(false);
+                            let response = ui.add(slider).accessible_name("Output time");
+                            // egui locks arrows only after a full frame with focus.
+                            if response.has_focus()
+                                && ui.input(|i| {
+                                    i.key_pressed(egui::Key::ArrowLeft)
+                                        || i.key_pressed(egui::Key::ArrowRight)
+                                })
+                            {
+                                ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+                            }
+                            if response.changed() {
+                                time = Some(self.times[j]);
+                            }
+                        },
+                    );
                 } else if !matches!(r.quantity, WaterSurface | Velocity) {
                     ui.label("Highest");
                     if let Some(l) = largest(r)
@@ -342,9 +458,6 @@ impl Difference {
                     }
                 }
             });
-            if time != self.time {
-                return;
-            }
             let Some(p) = self.picture.as_mut() else {
                 if let Some(e) = &self.error {
                     ui.label(&e.reason);
@@ -353,7 +466,7 @@ impl Difference {
                     }
                 }
                 if self.job.is_some() {
-                    ui.spinner();
+                    ui.label("Reading map…");
                 } else if (!self.stop.load(Ordering::Relaxed) && self.error.is_none())
                     || ui.button("Read map").clicked()
                 {
@@ -361,9 +474,11 @@ impl Difference {
                 }
                 return;
             };
-            let layer = &p.layer;
+            let layer = &p.geometry.layer;
             let map = self.map.get_or_insert_with(|| {
-                Box::new(Map::difference(layer.clone(), c.unit, self.camera, p.jump))
+                let mut m = Box::new(Map::difference(layer.clone(), c.unit, self.camera, p.jump));
+                m.pin = p.clicked.or(m.pin);
+                m
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(if r.quantity == HighestVelocity {
@@ -389,60 +504,89 @@ impl Difference {
                     }
                     ui.label(label);
                 }
-                if r.quantity == FloodedCells {
-                    ui.label(format!("±{} {}", decimal(p.frame.tolerance), p.frame.unit));
-                }
+
                 if let Some(d) = p.frame.wet_depth {
                     ui.label(format!("Wet above {} {}", decimal(d), c.unit));
                 }
             });
-            if let Some(at) = p.at {
-                let s = &p.frame.samples[at];
-                let [a, b] = s
-                    .values
-                    .map(|v| v.map_or_else(|| "missing".into(), decimal));
-                let unit = p.frame.unit;
-                let delta = match s.state {
-                    Inside | Higher | Lower => {
-                        format!("Δ {} {unit}", decimal(s.difference.unwrap()))
-                    }
-                    MissingFirst | MissingSecond | MissingBoth => "Missing".into(),
-                    OnlyFirst { .. } => "First only".into(),
-                    OnlySecond { .. } => "Second only".into(),
-                    WetInBoth => "Wet in both".into(),
-                    DryInBoth => "Dry".into(),
-                    TooShallow => "Too shallow".into(),
-                    WetInOne => "Wet in one".into(),
-                };
-                ui.label(format!(
-                    "{} · First {a} · Second {b} · {delta}",
-                    place(r, &s.place)
-                ));
+            match p.geometry.omitted {
+                0 => (),
+                1 => {
+                    ui.label("1 cell has no valid outline in the file and isn't drawn.");
+                }
+                n => {
+                    ui.label(format!(
+                        "{n} cells have no valid outline in the file and aren't drawn."
+                    ));
+                }
             }
+            ui.horizontal_wrapped(|ui| {
+                if let Some(shown) = p.time {
+                    ui.set_min_height(ui.spacing().interact_size.y);
+                    if self.job.is_some() {
+                        ui.label(shown.to_string());
+                    }
+                }
+                if let Some(at) = p.at {
+                    let s = &p.frame.samples[at];
+                    let unit = p.frame.unit;
+                    let value = |x| {
+                        if s.difference.is_some() {
+                            decimal(x)
+                        } else {
+                            format!("{} {unit}", decimal(x))
+                        }
+                    };
+                    let [a, b] = s.values.map(|v| v.map_or_else(|| "missing".into(), value));
+                    let delta = match s.state {
+                        Inside | Higher | Lower => {
+                            format!("Δ {} {unit}", decimal(s.difference.unwrap()))
+                        }
+                        MissingFirst | MissingSecond | MissingBoth => "Missing".into(),
+                        OnlyFirst { .. } => "First only".into(),
+                        OnlySecond { .. } => "Second only".into(),
+                        WetInBoth => "Wet in both".into(),
+                        DryInBoth => "Dry".into(),
+                        TooShallow => "Too shallow".into(),
+                        WetInOne => "Wet in one".into(),
+                    };
+                    ui.label(format!(
+                        "{} · First {a} · Second {b} · {delta}",
+                        place(r, &s.place)
+                    ));
+                }
+            });
             for e in &map.notes {
                 ui.label(e);
             }
             map.logic(ui.ctx(), None);
-            if let Some(at) = map.difference_view(ui, self.zoom) {
+            let jump = p.at.filter(|_| self.zoom).map(|i| (layer, i));
+            if let Some(at) = map.difference_view(ui, jump) {
                 p.at = Some(at);
+                p.clicked = map.pin;
                 ui.ctx().request_repaint();
+            } else if map.pin.is_none() {
+                p.at = None;
+                p.clicked = None;
             }
-        };
-        if compact {
-            draw(ui);
-        } else {
-            let h = ui.available_height();
-            egui::Panel::top("difference")
-                .resizable(true)
-                .min_size(210.)
-                .default_size(h * 0.5)
-                .max_size(h - 155.)
-                .frame(egui::Frame::NONE)
-                .show(ui, draw);
-        }
+        });
         if time != self.time {
             self.zoom = false;
             self.start(ui.ctx(), c, i, time);
+        }
+    }
+}
+
+#[test]
+fn difference_map_auxiliary_states_are_separate() {
+    // Luminance after complete red and green deficiency (Machado, 2009).
+    for weights in [[0.114, 0.783, 0.103], [0.278, 0.667, 0.055]] {
+        let light = |k: usize| {
+            let [r, g, b, _] = egui::Rgba::from(COLORS[k]).to_array();
+            116. * (r * weights[0] + g * weights[1] + b * weights[2]).cbrt() - 16.
+        };
+        for (a, b) in [(10, 11), (2, 10), (2, 11)] {
+            assert!((light(a) - light(b)).abs() >= 10.);
         }
     }
 }

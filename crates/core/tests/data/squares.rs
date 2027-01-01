@@ -96,3 +96,13 @@ pub fn squares(metric: bool, second: bool) -> super::hdf::File {
     }
     f
 }
+
+// A bend in the bottom of cell 1 crosses its top edge.
+pub fn crossing(second: bool) -> super::hdf::File {
+    let mut f = squares(true, second);
+    f.set("Geometry/2D Flow Areas/A/Faces Perimeter Info", [5, 1], 1.);
+    for (j, v) in [15., 12.].into_iter().enumerate() {
+        f.set("Geometry/2D Flow Areas/A/Faces Perimeter Values", [0, j], v);
+    }
+    f
+}

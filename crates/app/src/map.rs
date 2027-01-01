@@ -1286,7 +1286,11 @@ impl Map {
     }
 
     /// A click selects just the shape under it, or the nearest line within reach.
-    pub fn difference_view(&mut self, ui: &mut egui::Ui, jump: bool) -> Option<usize> {
+    pub fn difference_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        jump: Option<(&Layer, usize)>,
+    ) -> Option<usize> {
         let at = ui
             .ctx()
             .read_response(ui.next_auto_id())
@@ -1298,10 +1302,16 @@ impl Map {
         let landing = self.fit == 1;
         self.view(ui);
         if let Some(point) = self.pin {
-            if landing && jump {
-                let camera = &mut self.gis.session.map_mut().camera;
-                camera.center = point;
-                camera.res /= 2.;
+            if landing
+                // Adding a layer to the map clears its projected shapes until the next
+                // draw. The worker's copy still has the outline.
+                && let Some((layer, i)) = jump
+                && let Some(shape) = layer.projected_cache().get(i)
+            {
+                self.mark = lines_of(&shape);
+                self.zoom_to_mark();
+                self.gis.session.map_mut().camera.center = point;
+                self.mark.clear();
                 ui.ctx().request_repaint();
             }
             if let Some(view) = self.view_from(|r| r.min)
@@ -1319,7 +1329,25 @@ impl Map {
         let up = view.on_map(REACH)?;
         let reach = (up.x - here.x).hypot(up.y - here.y);
         let map = self.gis.session.map_mut();
-        let hits = map.hits_at(here, reach, map.scale(), |_| true, false, 1000);
+        const CROWDED: &str = "The lines are too close to tell apart here. Zoom in.";
+        self.notes.retain(|n| n != CROWDED);
+        let cells =
+            map.layers.first()?.geometry_type() == rustgis_engine::data::GeometryType::Polygon;
+        // RustGIS truncates in file order. Never choose a face from a partial list.
+        let hits = map.hits_at(
+            here,
+            if cells { 0. } else { reach },
+            map.scale(),
+            |_| true,
+            false,
+            1001,
+        );
+        if !cells && hits.len() > 1000 {
+            self.notes.push(CROWDED.into());
+            self.pin = None;
+            ui.ctx().request_repaint();
+            return None;
+        }
         let layer = map.layers.first()?;
         let candidates = hits.into_iter().filter_map(|(_, i)| {
             let shape = layer.projected_cache().get(i)?;

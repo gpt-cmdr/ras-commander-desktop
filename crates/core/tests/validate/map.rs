@@ -748,3 +748,17 @@ fn outlines_follow_the_frames_even_when_sections_have_another_order() {
         assert_eq!(xs, expected);
     }
 }
+
+#[test]
+fn difference_map_only_the_invalid_ring_is_absent() {
+    let (_files, c, mut map) = reader(&squares::crossing(false), &squares::crossing(true), None);
+    let i = index(&c, HighestWaterSurface, cells("A"));
+    let mut f = frame(&mut map, i, None);
+    let shapes = map.outlines(i, &f, &GO).unwrap().unwrap();
+    assert_eq!(
+        shapes.iter().map(|p| p.count()).collect::<Vec<_>>(),
+        [1, 0, 1]
+    );
+    f.samples.swap(1, 2);
+    assert!(map.outlines(i, &f, &GO).is_err());
+}

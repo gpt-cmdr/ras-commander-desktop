@@ -100,9 +100,9 @@ fn difference_map_positions_colours_and_values() {
             picture(
                 h,
                 if metric {
-                    "difference-metres"
+                    "repair-normal"
                 } else {
-                    "difference-turned"
+                    "repair-turned"
                 },
             );
             assert!((30.0..300.0).contains(&at(h, cells[0]).distance(at(h, cells[1]))));
@@ -186,14 +186,7 @@ fn difference_map_time_and_small_window() {
                     .contains_rect(h.get_by_label(name).rect())
             );
         }
-        picture(
-            &mut h,
-            if dark {
-                "difference-dark"
-            } else {
-                "difference-light"
-            },
-        );
+        picture(&mut h, if dark { "repair-dark" } else { "repair-light" });
     }
     let previous = h.state_mut().validation.diff.hold();
     h.run_steps(3);
@@ -296,11 +289,11 @@ fn difference_map_flooded_missing_and_dry() {
         ready(h);
         press(h, "Flooded cells");
         ready(h);
-        h.get_by_label("First only");
-        h.get_by_label("Second only");
+        swatch(h, "First only", 12., SHADES[1]);
+        swatch(h, "Second only", 12., SHADES[0]);
         let centers = [[5., 5.], [15., 5.], [25., 5.]];
         pixels(h, centers, [SHADES[0], SHADES[1], [18, 139, 137]]);
-        picture(h, "difference-flood");
+        picture(h, "repair-flood");
         write(f64::NAN, 12.);
         compare_now(h);
         ready(h);
@@ -408,5 +401,405 @@ fn difference_map_click_agrees_with_the_table() {
         h.run_steps(4);
         assert!(h.state().validation.diff.map.is_none());
         h.get_by_label_contains("Volume error · Not compared.");
+    });
+}
+
+fn series(h: &mut Window, m: &Made) {
+    use hdf::Values::*;
+    for (path, second) in [(&m.project, false), (&m.solver, true)] {
+        let mut f = squares::squares(true, second);
+        let dir = "Results/Unsteady/Output/Output Blocks/Base Output/Unsteady Time Series";
+        f.put(
+            &format!("{dir}/Time Date Stamp"),
+            &[5],
+            Text(
+                (0..=4)
+                    .map(|j| format!("01JAN2024 0{}:{:02}:00", j / 4, 15 * (j % 4)))
+                    .collect(),
+            ),
+        );
+        for (name, n) in [("Water Surface", 11), ("Face Velocity", 10)] {
+            let t = f.table(&format!("{dir}/2D Flow Areas/A/{name}"));
+            let F64(v) = &mut t.values else { panic!() };
+            let mut more = v[..n].repeat(3);
+            if second && name == "Water Surface" {
+                more[n * 2 + 1] = 11.25;
+            }
+            more.extend_from_slice(v);
+            *v = more;
+            t.size[0] = 5;
+        }
+        fs::write(path, f.bytes()).unwrap();
+    }
+    compare_now(h);
+    press(h, "Water surface over time");
+    ready(h);
+}
+
+fn arrows(h: &mut Window, n: usize) {
+    h.get_by_label("Output time").focus();
+    h.step();
+    for _ in 0..n {
+        h.key_press(egui::Key::ArrowLeft);
+        h.step();
+    }
+}
+
+#[test]
+fn difference_map_count_again_catches_a_disguised_change() {
+    with_page("same date", |h, m| {
+        squares(&m.project, true, false);
+        squares(&m.solver, true, true);
+        compare_now(h);
+        ready(h);
+        let old = m.solver.metadata().unwrap();
+        let mut f = squares::squares(true, true);
+        f.set("Results/Unsteady/Output/Output Blocks/Base Output/Summary Output/2D Flow Areas/A/Maximum Water Surface",[0,0],99.);
+        fs::write(&m.solver, f.bytes()).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&m.solver)
+            .unwrap()
+            .set_modified(old.modified().unwrap())
+            .unwrap();
+        assert_eq!(old.len(), m.solver.metadata().unwrap().len());
+        press(h, "Tolerances");
+        press(h, "Count again");
+        wait(h, "check hashes", |a| a.validation.work.is_none());
+        h.get_by_label_contains("changed before recounting");
+        press(h, "Tolerances");
+        h.run_steps(8);
+        assert!(h.query_by_label("Full extent").is_none());
+        assert!(h.state().validation.diff.progress().is_none());
+        h.set_size([900., 560.].into());
+        h.run_steps(5);
+        assert!(h.get_by_label("Map").accesskit_node().is_disabled());
+    });
+}
+
+#[test]
+fn difference_map_crossing_in_the_middle() {
+    with_page("crossing", |h, m| {
+        for (path, second) in [(&m.project, false), (&m.solver, true)] {
+            fs::write(path, squares::crossing(second).bytes()).unwrap();
+        }
+        compare_now(h);
+        ready(h);
+        h.get_by_label("1 cell has no valid outline in the file and isn't drawn.");
+        click(h, at(h, [25., 5.]));
+        h.get_by_label_contains("cell 2 · First 13 · Second 13.001");
+        pixels(
+            h,
+            [[5., 5.], [15., 5.], [25., 5.]],
+            [SHADES[0], [222, 229, 235], SHADES[2]],
+        );
+        picture(h, "repair-crossing");
+    });
+}
+
+#[test]
+fn difference_map_extent_is_ready_before_the_window() {
+    let mut shapes = layers::Shapes::default();
+    shapes.push([[[0., 0.], [0., 1.], [1., 1.], [0., 0.]]]);
+    let layer = shapes::differences(shapes, true, false, &[Color32::BLUE]);
+    assert!(layer.clone().ambiguous_areas_measure().is_none());
+}
+
+#[test]
+fn difference_map_dense_hits() {
+    let _window = one_window();
+    for cells in [true, false] {
+        let mut shapes = layers::Shapes::default();
+        // 1,200 strips within one point, and one distant strip to set the scale.
+        for i in (0..1200).chain([1_000_000]) {
+            let x = i as f64;
+            if cells {
+                shapes.push([[[x, 0.], [x, 1000.], [x + 1., 1000.], [x + 1., 0.], [x, 0.]]]);
+            } else {
+                shapes.push([[[x, 0.], [x, 1000.]]]);
+            }
+        }
+        let layer = shapes::differences(shapes, cells, false, &[Color32::BLUE]);
+        let m = Map::difference(layer, "m", None, None);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([900., 480.])
+            .wgpu()
+            .build_ui_state(
+                |ui, s: &mut (Map, Option<usize>)| {
+                    s.0.logic(ui.ctx(), None);
+                    if let Some(i) = s.0.difference_view(ui, None) {
+                        s.1 = Some(i)
+                    }
+                },
+                (m, None),
+            );
+        h.run_steps(12);
+        let p = h.state().0.seen_at([10.5, 500.]);
+        h.hover_at(p);
+        h.step();
+        h.drag_at(p);
+        h.step();
+        h.drop_at(p);
+        h.run_steps(4);
+        let (map, hit) = h.state();
+        if cells {
+            assert_eq!(*hit, Some(10));
+        } else {
+            assert_eq!(*hit, None);
+            assert!(map.notes.iter().any(|n| n.contains("Zoom in")));
+        }
+    }
+}
+
+#[test]
+fn difference_map_fixed_panel_and_four_steps() {
+    with_page("four steps", |h, m| {
+        series(h, m);
+        let pos = |h: &Window| h.get_by_label("Largest difference").rect().top();
+        let edge = h
+            .state()
+            .validation
+            .diff
+            .map
+            .as_ref()
+            .unwrap()
+            .drawn_at()
+            .unwrap()
+            .0
+            .center_bottom();
+        let old = pos(h);
+        h.hover_at(edge);
+        h.step();
+        h.drag_at(edge);
+        h.step();
+        let taller = edge + egui::vec2(0., 55.);
+        h.hover_at(taller);
+        h.step();
+        h.drop_at(taller);
+        h.run_steps(4);
+        let before = pos(h);
+        assert!(before > old + 30., "{old} {before}");
+        h.state_mut().validation.diff.paused = true;
+        arrows(h, 4);
+        h.run_steps(5);
+        assert_eq!(pos(h), before);
+        let pending = h
+            .get_by_label_contains("Reading 2024-01-01 00:00:00")
+            .rect();
+        let shown = h.get_by_label("2024-01-01 01:00:00").rect();
+        assert!(
+            pending
+                .y_range()
+                .contains(h.get_by_label("Output time").rect().center().y)
+        );
+        assert!(
+            shown.y_range().contains(
+                h.get_by_label_contains("cell 0 · First 11")
+                    .rect()
+                    .center()
+                    .y
+            )
+        );
+        assert!(h.state().validation.diff.map.is_some());
+        picture(h, "repair-reading");
+        h.state_mut().validation.diff.paused = false;
+        ready(h);
+        h.get_by_label("2024-01-01 00:00:00");
+        assert_eq!(pos(h), before);
+        let late = h.state_mut().validation.diff.hold();
+        h.run_steps(4);
+        assert_eq!(pos(h), before);
+        assert!(late());
+        ready(h);
+        assert_eq!(pos(h), before);
+    });
+}
+
+#[test]
+fn difference_map_drag_and_stop_keep_the_mesh() {
+    with_page("drag time", |h, m| {
+        series(h, m);
+        let mesh = h.state().validation.diff.geometry();
+        h.state_mut().validation.diff.paused = true;
+        let bar = h.get_by_label("Output time").rect();
+        let at = |k: f32| egui::pos2(bar.left() + k * bar.width(), bar.center().y);
+        h.hover_at(at(0.98));
+        h.step();
+        h.drag_at(at(0.98));
+        h.step();
+        for x in [0.75, 0.5, 0.25, 0.] {
+            h.hover_at(at(x));
+            h.run_steps(2);
+        }
+        h.drop_at(at(0.));
+        h.run_steps(3);
+        assert_eq!(bar, h.get_by_label("Output time").rect());
+        h.get_by_label_contains("Reading 2024-01-01 00:00:00");
+        press(h, "Stop comparison");
+        h.state_mut().validation.diff.paused = false;
+        ready(h);
+        h.get_by_label("2024-01-01 01:00:00");
+        assert!(mesh.ptr_eq(&h.state().validation.diff.geometry()));
+        arrows(h, 4);
+        ready(h);
+        assert!(mesh.ptr_eq(&h.state().validation.diff.geometry()));
+        h.get_by_label("2024-01-01 00:00:00");
+        assert!(bar.width() > 180.);
+    });
+}
+
+#[test]
+fn difference_map_every_height_and_tolerances() {
+    with_page("room", |h, m| {
+        series(h, m);
+        h.get_by_label_contains("First  HEC-RAS").click();
+        h.run_steps(14);
+        for height in [800., 784., 750., 720., 680., 560.] {
+            h.set_size([1100., height].into());
+            h.run_steps(8);
+            let button = h.query_by_label("Map").is_some();
+            let showing = h.query_by_label("Full extent").is_some();
+            assert!(button ^ showing, "{height}");
+            if height == 750. {
+                if button {
+                    press(h, "Map");
+                }
+                h.run_steps(6);
+                h.get_by_label("Full extent");
+                picture(h, "repair-750");
+                if button {
+                    press(h, "Table");
+                }
+            }
+        }
+        press(h, "Map");
+        press(h, "Tolerances");
+        assert!(h.query_by_label("Table").is_none());
+        press(h, "Tolerances");
+        h.run_steps(5);
+        assert_eq!(
+            h.query_by_label("Table").is_some(),
+            h.query_by_label("Full extent").is_some()
+        );
+    });
+}
+
+#[test]
+fn difference_map_keeps_a_click_but_not_an_automatic_peak() {
+    with_page("keep point", |h, m| {
+        series(h, m);
+        press(h, "Full extent");
+        h.run_steps(8);
+        h.get_by_label_contains("cell 0 · First 11");
+        arrows(h, 1);
+        ready(h);
+        assert!(
+            h.state()
+                .validation
+                .diff
+                .map
+                .as_ref()
+                .unwrap()
+                .pin
+                .is_none()
+        );
+        assert!(h.query_by_label_contains("cell 0 · First 11").is_none());
+        click(h, at(h, [15., 5.]));
+        h.get_by_label_contains("cell 1 · First 12 · Second 12");
+        arrows(h, 1);
+        ready(h);
+        h.get_by_label_contains("cell 1 · First 12 · Second 11.25");
+        assert!(
+            h.state()
+                .validation
+                .diff
+                .map
+                .as_ref()
+                .unwrap()
+                .pin
+                .is_some()
+        );
+        press(h, "Full extent");
+        h.get_by_label_contains("cell 1 · First 12 · Second 11.25");
+    });
+}
+
+fn swatch(h: &mut Window, label: &str, offset: f32, expected: [u8; 3]) {
+    let rect = h.get_by_label(label).rect();
+    let x = rect.left() - offset;
+    let image = h.render().unwrap();
+    let rgb = image.get_pixel(x as u32, rect.center().y as u32).0;
+    assert_eq!(&rgb[..3], expected, "{label} {rect:?} x={x}");
+}
+
+#[test]
+fn difference_map_legend_signs() {
+    with_page("map key", |h, m| {
+        squares(&m.project, true, false);
+        squares(&m.solver, true, true);
+        compare_now(h);
+        ready(h);
+        swatch(h, "−2", 24., SHADES[1]);
+        swatch(h, "+2", 10., SHADES[0]);
+    });
+}
+
+#[test]
+fn difference_map_ring() {
+    with_page("marked", |h, m| {
+        squares(&m.project, true, false);
+        squares(&m.solver, true, true);
+        compare_now(h);
+        ready(h);
+        let p = at(h, [5., 5.]);
+        let image = h.render().unwrap();
+        assert!((7..14).any(|j| {
+            let [r, g, b, _] = image.get_pixel(p.x as u32 + j, p.y as u32).0;
+            r > 155 && g < 50 && b > 90
+        }));
+    });
+}
+
+#[test]
+fn difference_map_peak_time_only_at_peak() {
+    with_page("peak only", |h, m| {
+        squares(&m.project, true, false);
+        squares(&m.solver, true, true);
+        compare_now(h);
+        ready(h);
+        h.get_by_label("2024-01-01 01:00:00");
+        click(h, at(h, [15., 5.]));
+        assert!(h.query_by_label("2024-01-01 01:00:00").is_none());
+    });
+}
+
+#[test]
+fn difference_map_flood_legend_and_units() {
+    with_page("wet colours", |h, m| {
+        squares(&m.project, true, false);
+        squares(&m.solver, true, true);
+        compare_now(h);
+        ready(h);
+        press(h, "Flooded cells");
+        ready(h);
+        assert!(h.query_by_label("First only").is_none());
+        assert!(h.query_by_label("Second only").is_none());
+        click(h, at(h, [15., 5.]));
+        assert!(h.query_by_label("±0.003 m").is_none());
+        h.get_by_label_contains("Second 10.5 m · Wet in both");
+    });
+}
+
+#[test]
+fn difference_map_quick_steps_reuse_geometry() {
+    with_page("same mesh", |h, m| {
+        series(h, m);
+        let original = h.state().validation.diff.geometry();
+        h.state_mut().validation.diff.paused = true;
+        arrows(h, 1);
+        arrows(h, 1);
+        h.state_mut().validation.diff.paused = false;
+        ready(h);
+        assert!(original.ptr_eq(&h.state().validation.diff.geometry()));
     });
 }

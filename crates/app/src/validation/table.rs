@@ -807,7 +807,7 @@ impl Page {
 
     pub(super) fn center(&mut self, ui: &mut Ui) {
         let table = self.table.clone();
-        let small = ui.available_height() < 650.;
+        let small = self.compact;
         let against = table.as_ref().is_some_and(|c| hec(&c.files[0]));
         ui.horizontal_wrapped(|ui| {
             ui.heading(if against {
@@ -821,12 +821,28 @@ impl Page {
         });
         if let Some(c) = &table {
             ui.horizontal(|ui| {
-                if small
-                    && ui
-                        .button(if self.diff.expanded { "Table" } else { "Map" })
+                if small || self.different {
+                    let enabled = !self.different && self.limits.is_none() && self.work.is_none();
+                    let button = egui::Button::new(if self.diff.expanded && enabled {
+                        "Table"
+                    } else {
+                        "Map"
+                    });
+                    let why = if self.different {
+                        "Results changed. Compare again."
+                    } else if self.limits.is_some() {
+                        "Close Tolerances to see the map."
+                    } else {
+                        "Comparison in progress."
+                    };
+                    if ui
+                        .add_enabled(enabled, button)
+                        .on_disabled_hover_text(why)
                         .clicked()
-                {
-                    self.diff.expanded = !self.diff.expanded;
+                    {
+                        self.diff.expanded = !self.diff.expanded;
+                        ui.ctx().request_discard("map or table");
+                    }
                 }
                 if ui.button("Copy").clicked() {
                     ui.ctx().copy_text(self.copy());
@@ -870,7 +886,7 @@ impl Page {
                 let inputs = self.compared_inputs.clone();
                 self.next = None;
                 self.automatic = Some(Job::start(ui.ctx(), move || {
-                    check_files(&table, &inputs, None).map(|(stale, _)| stale)
+                    check_files(&table, &inputs, None)
                 }));
             }
         }
@@ -897,23 +913,35 @@ impl Page {
             }
         });
         let show =
-            self.limits.is_none() && (self.work.is_none() || self.checking) && !self.hidden_change;
-        if small && self.diff.expanded && show {
-            self.diff.panel(ui, &c, true);
-            return;
+            self.limits.is_none() && (self.work.is_none() || self.checking) && !self.different;
+        let height = ui.available_height();
+        if !(small && self.diff.expanded && show) {
+            egui::ScrollArea::vertical()
+                .id_salt("origins")
+                .max_height((ui.available_height() * 0.42).max(90.))
+                .show(ui, |ui| {
+                    origins(ui, &c);
+                    ui.weak("Second minus first · The inputs are compared by date only.");
+                    for e in &c.excluded {
+                        self.refusal(ui, e);
+                    }
+                });
+            if show {
+                self.origins_height = height - ui.available_height();
+            }
         }
-        egui::ScrollArea::vertical()
-            .id_salt("origins")
-            .max_height((ui.available_height() * 0.42).max(90.))
-            .show(ui, |ui| {
-                origins(ui, &c);
-                ui.weak("Second minus first · The inputs are compared by date only.");
-                for e in &c.excluded {
-                    self.refusal(ui, e);
+        if show {
+            self.compact = height - self.origins_height < 410.;
+            if self.compact != small {
+                ui.ctx().request_discard("room for the map");
+                return;
+            }
+            if !small || self.diff.expanded {
+                self.diff.panel(ui, &c, small);
+                if small {
+                    return;
                 }
-            });
-        if show && !small && ui.available_height() >= 370. {
-            self.diff.panel(ui, &c, false);
+            }
         }
         ui.spacing_mut().item_spacing = egui::vec2(4., 2.);
         ui.spacing_mut().button_padding = egui::vec2(3., 1.);

@@ -113,7 +113,7 @@ fn dataset(layer: layers::Layer, crs: Crs) -> Dataset {
 }
 
 /// A comparison has one colour per place. Replacing the column for a time
-/// leaves RustGIS's geometry, projection and hit index shared.
+/// shares geometry and projection. Each layer builds its own hit index.
 pub fn differences(shapes: layers::Shapes, cells: bool, feet: bool, colors: &[Color32]) -> Layer {
     let kind = if cells {
         LayerKind::Cells
@@ -138,6 +138,8 @@ pub fn differences(shapes: layers::Shapes, cells: bool, feet: bool, colors: &[Co
         .map(|(i, c)| (i as f64, c.to_array()))
         .collect();
     layer.renderer = legend::classified("shade", 0., &classes, if cells { 1. } else { 4. });
+    // Warm the extent cache here, before the window clones the layer.
+    layer.extent();
     layer
 }
 
