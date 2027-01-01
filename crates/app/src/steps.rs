@@ -32,12 +32,15 @@ impl<'a> LeftOut<'a> {
         false
     }
 
+    pub(super) fn reasons(&self) -> impl Iterator<Item = String> {
+        self.0
+            .iter()
+            .map(|(why, left)| format!("{} left out: {why}", plans::count(left.len(), "plan")))
+    }
+
     pub(super) fn show(self, ui: &mut Ui) {
-        for (why, left) in self.0 {
-            ui.small(format!(
-                "{} left out: {why}",
-                plans::count(left.len(), "plan")
-            ));
+        for reason in self.reasons() {
+            ui.small(reason);
         }
     }
 }

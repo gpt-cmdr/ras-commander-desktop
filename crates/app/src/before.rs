@@ -400,7 +400,7 @@ impl App {
             let here = |v: &Version| tools.is_some_and(|t| t.has(v.release()));
             for row in &mut later.rows {
                 let stopped = self.make.problem_for(&row.plan).cloned();
-                let missing = row.version.filter(|v| !here(v));
+                let missing = later.version.filter(|v| !here(v));
                 row.absent = missing.filter(|_| stopped.is_some());
                 // Another one, also of another window, says nothing about this preparation.
                 let job = self.make.jobs.get(&row.plan).map_or("", String::as_str);
@@ -596,13 +596,7 @@ impl App {
             let mut later = before.of(to_preprocess);
             later.agreed = true;
             let texts = later.texts();
-            for v in Version::ALL {
-                let own = later.rows.iter().filter(|r| r.version == Some(v));
-                let group: Vec<_> = own.filter_map(|r| index(r).map(|i| &plans[i])).collect();
-                if !group.is_empty() {
-                    self.order(&group, Task::Prepare, Some(v), &texts, ctx);
-                }
-            }
+            self.order(&preprocess, Task::Prepare, before.version, &texts, ctx);
             self.later.push(later);
         }
         let later = before.of(to_compute);
@@ -667,13 +661,25 @@ impl App {
         let absent = before.rows.iter().any(|r| r.absent.is_some());
         let old = plans(&before, &|r| !before.several && r.old());
         let mut versions = self.preprocesses(absent, ctx);
+        let mut prepared_with = std::collections::HashMap::new();
         for row in &mut before.rows {
             let plan = old.iter().find(|p| p.number == row.plan);
             row.prepare = plan.and_then(|p| {
-                let fits = |v: &Version| self.not_as(*v, [*p]).is_none();
-                row.version
-                    .filter(|v| versions.contains(v) && fits(v))
-                    .or_else(|| versions.iter().copied().find(fits))
+                let v = self.version_for(p)?;
+                if self.not_as(v, [*p]).is_some()
+                    || (row.absent.is_some() && !versions.contains(&v))
+                {
+                    return None;
+                }
+                // Only an explicit choice requires an exact release. Otherwise use the page's order.
+                match self.runner(p, Task::Prepare, None).0 {
+                    Ok(h) if h.release.name != v.release() => {
+                        prepared_with.insert(row.plan.clone(), self.with_step(p, Task::Prepare));
+                    }
+                    Err(_) if !self.rust_first(p, Task::Prepare, None) => return None,
+                    _ => {}
+                }
+                Some(v)
             });
         }
         versions.retain(|v| self.not_as(*v, old.iter().copied()).is_none());
@@ -720,8 +726,16 @@ impl App {
                     let mut lines = Vec::new();
                     for r in &before.rows {
                         let mut state = r.state(several);
-                        if mixed && let Some(v) = r.prepare {
-                            state.push_str(&format!(", as {}", v.release()));
+                        if before.version.is_none()
+                            && let Some(v) = r.prepare
+                        {
+                            let with = prepared_with.get(&r.plan);
+                            if mixed || with.is_some() {
+                                state.push_str(&format!(", as {}", v.release()));
+                            }
+                            if let Some(with) = with {
+                                state.push_str(&format!(", prepared with {with}"));
+                            }
                         }
                         group(&mut lines, state, name(r));
                     }
@@ -821,7 +835,7 @@ impl App {
                         .width(if mixed { 120.0 } else { 70.0 })
                         .selected_text(shown)
                         .show_ui(ui, |ui| {
-                            if own.len() > 1 {
+                            if !versions.iter().any(|v| v.release() == defaults) {
                                 look::choose(ui, &mut before.version, None, defaults);
                             }
                             for v in versions {

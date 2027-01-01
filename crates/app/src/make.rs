@@ -437,19 +437,7 @@ impl App {
                 return tools.exactly(v.release());
             }
             if let Some(v) = target {
-                let line = match v {
-                    Version::V66 => "6.",
-                    Version::V70 => "7.",
-                };
-                let same = tools
-                    .releases
-                    .iter()
-                    .rev()
-                    .find(|r| r.name.starts_with(line));
-                let wanted = same
-                    .filter(|_| !tools.has(v.release()))
-                    .map_or(v.release(), |r| &r.name);
-                return tools.hec_ras(wanted);
+                return tools.hec_ras(v.release());
             }
             if let Some(why) = self.native_problem() {
                 return Err(why);

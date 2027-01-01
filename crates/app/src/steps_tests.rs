@@ -901,9 +901,19 @@ fn steps_status_after_a_persons_later_run() {
     press(&mut h, PRE);
     done(&mut h);
     let status = call(&mut h, "run_status", json!({})).unwrap();
+    assert_eq!(status["latest"]["step"], "pre-compute", "{status}");
+    let steps = status["steps"].as_array().unwrap();
+    assert!(
+        steps
+            .iter()
+            .any(|s| s["step"] == "geometry" && s["plan"] == "p04" && s["status"] == "completed"),
+        "{status}"
+    );
+    agents_geometry(&mut h);
+    let next = call(&mut h, "run_status", json!({})).unwrap();
     drop(h);
     remove(dir);
-    assert_eq!(status["latest"]["step"], "pre-compute", "{status}");
+    assert_eq!(next["steps"].as_array().unwrap().len(), 1, "{next}");
 }
 
 #[test]
@@ -998,15 +1008,18 @@ fn steps_two_versions() {
     mixed_versions("7.0.2", "6.6", true);
 }
 
-fn only_installed(release: &str, version: Option<Version>) {
-    let (mut app, dir) = with_hec_ras("steps only");
+fn installed(names: &[&str], version: Option<Version>) -> (Window, PathBuf) {
+    let (mut app, dir) = with_hec_ras("steps releases");
     let Some(Job::Ready(t)) = &mut app.make.tools else {
         panic!()
     };
-    t.releases = vec![ras_gui_core::native::Release {
-        name: release.into(),
-        exe: PathBuf::new(),
-    }];
+    t.releases = names
+        .iter()
+        .map(|name| ras_gui_core::native::Release {
+            name: (*name).into(),
+            exe: PathBuf::new(),
+        })
+        .collect();
     if version.is_none() {
         app.engine = None;
         app.about = None;
@@ -1018,6 +1031,11 @@ fn only_installed(release: &str, version: Option<Version>) {
         super::early_tests::looked(&mut h);
     }
     h.run_steps(5);
+    (h, dir)
+}
+
+fn page(names: &[&str], version: Option<Version>, release: &str) {
+    let (mut h, dir) = installed(names, version);
     h.get_by_label_contains(&format!("Steps 1 and 2 run in HEC-RAS {release}"));
     if release == "7.0.1" {
         picture(&mut h, "steps 701");
@@ -1031,17 +1049,17 @@ fn only_installed(release: &str, version: Option<Version>) {
 #[test]
 fn steps_only_701() {
     let _window = one_window();
-    only_installed("7.0.1", Some(Version::V70));
+    page(&["7.0.1"], Some(Version::V70), "7.0.1");
 }
 #[test]
 fn steps_only_65() {
     let _window = one_window();
-    only_installed("6.5", Some(Version::V66));
+    page(&["6.5"], Some(Version::V66), "6.5");
 }
 #[test]
 fn steps_without_engine() {
     let _window = one_window();
-    only_installed("6.4.1", None);
+    page(&["6.4.1"], None, "6.4.1");
 }
 
 #[test]
@@ -1061,4 +1079,85 @@ fn steps_one_file_one_age() {
     remove(dir);
     assert_eq!(now["pre-compute"], "Inputs changed", "{now}");
     assert_eq!(now["compute"], "Inputs changed", "{now}");
+}
+
+#[test]
+fn steps_641_and_702() {
+    let _window = one_window();
+    page(&["6.4.1", "7.0.2"], Some(Version::V66), "7.0.2");
+}
+
+#[test]
+fn steps_65_and_702() {
+    let _window = one_window();
+    page(&["6.5", "7.0.2"], Some(Version::V66), "7.0.2");
+}
+
+fn question_with(release: &str, version: Version) {
+    let (mut h, dir) = installed(&[release], Some(version));
+    h.state_mut().ticked = ["p02", "p04"].map(String::from).into();
+    h.run_steps(4);
+    press(&mut h, "Run 2 ticked plans");
+    wait(&mut h, "question", |a| a.question().is_some());
+    h.run_steps(4);
+    h.get_by_label("Pre-compute and run as");
+    h.get_by_label(&format!(
+        "p04: not prepared yet, as {}, prepared with HEC-RAS {release}",
+        version.release()
+    ));
+    if release == "7.0.1" {
+        picture(&mut h, "steps question 701");
+    }
+    press(&mut h, "Run 2 plans");
+    done(&mut h);
+    assert_eq!(records(&dir), [format!("p04 prepare {release} written")]);
+    for plan in ["p02", "p04"] {
+        let r = h.state().runs.iter().find(|r| r.plan == plan).unwrap();
+        assert_eq!(r.solved_as(), Some(version));
+        assert_eq!(r.status, Status::Written);
+    }
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn steps_question_701() {
+    let _window = one_window();
+    question_with("7.0.1", Version::V70);
+}
+
+#[test]
+fn steps_question_65() {
+    let _window = one_window();
+    question_with("6.5", Version::V66);
+}
+
+#[test]
+fn steps_disabled_reason() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("steps disabled");
+    fs::write(
+        dir.join("M.u01"),
+        "Flow Title=Storm\nUse Restart=-1\nRestart Filename=start.rst\n",
+    )
+    .unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    app.hec_ras = true;
+    app.ticked = ["p04".into()].into();
+    let mut h = harness(app);
+    select(&mut h, 3);
+    let reason = "1 plan left out: Missing: start.rst";
+    h.get_by_label(reason);
+    let button = h.get_by_label("Run ticked plans");
+    assert!(button.accesskit_node().is_disabled());
+    assert_eq!(
+        button.accesskit_node().description().as_deref(),
+        Some(reason)
+    );
+    button.hover();
+    h.run_steps(20);
+    assert_eq!(h.get_all_by_label(reason).count(), 2);
+    picture(&mut h, "steps disabled reason");
+    drop(h);
+    remove(dir);
 }

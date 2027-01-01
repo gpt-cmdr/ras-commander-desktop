@@ -72,10 +72,12 @@ most PCs with HEC-RAS have it.
   selected plan. If a release you chose disappears, choose another before running HEC-RAS.
 - On an unsteady plan, **Geometry preprocessor** makes the tables in a copy. **Show tables** and
   **Messages** open what it made and what HEC-RAS said. **Pre-compute** makes the files the engine
-  reads. **Compute** runs the plan. HEC-RAS as solver handles all three itself. Click a state for details.
-  With the engine, the first two steps use the **as** version or an installed release of its line.
-  Without an engine they use the nearest release for the plan. Geometry preprocessor checks for
-  RAS Commander 0.97.0 or newer before copying the project.
+  reads. **Compute** runs the plan. Click a state for details. With HEC-RAS as solver, the selected
+  release runs Geometry preprocessor and Compute. Pre-compute uses it too, but for 7.0.2 files
+  it first tries the Rust program when available.
+  With the engine, the first two steps use the **as** version, the next later installed release, or
+  the latest if none is later. Without an engine they use the nearest release for the plan.
+  Geometry preprocessor checks for RAS Commander 0.97.0 or newer before copying the project.
 - Tick plans and open **Steps** to see how many plans or geometries will run with each version.
   Choosing a step starts it. Shared geometry runs once, using the first ticked plan in project order.
   With HEC-RAS, **Run ticked plans** leaves out plans with missing files. With the engine it

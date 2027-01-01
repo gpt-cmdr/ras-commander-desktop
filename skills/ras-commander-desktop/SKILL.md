@@ -39,7 +39,8 @@ minimised. The tools act on the open project. There is no tool to open another o
    7.0.2 files. A step leaves the window’s ticks unchanged.
    In `run_status`, `latest` can be a later run started by the person. Match the plan and step in
    `steps` for an approved HEC-RAS step. Check its status and the file in `made`, or the engine’s
-   results file for Compute. Opening another project clears the remembered steps.
+   results file for Compute. Your finished step stays there until your next approved order, the end
+   of agent access or a change of project.
    `start_run` asks the person for approval. It returns at once. Follow `run_status` every few seconds:
    `awaiting_approval`, `declined`, `running`, then `finished`. While plans run, `runs` lists each of
    them, also with `awaiting_approval`; the person may have started others. `doing` is what the window says of a

@@ -1385,7 +1385,7 @@ fn a_release_that_is_named_is_used_exactly_or_not_at_all() {
         let mut h = harness(app);
         on_the_card(&mut h);
         ask(&mut h, &["p03"]);
-        if name == "no-7.0.2" {
+        if first == "7.0.2" {
             pick(&mut h, "6.6", "7.0.2");
         }
         h.get(list_that_shows(first));

@@ -861,7 +861,11 @@ impl App {
             }
         }
         let n = run.len();
-        let unfit = self.why_not_now(&run, ctx);
+        let unfit = if n == 0 && !ticked.is_empty() {
+            Some(left.reasons().collect::<Vec<_>>().join("\n"))
+        } else {
+            self.why_not_now(&run, ctx)
+        };
         look::dense(ui);
         ui.spacing_mut().item_spacing.x = 3.;
         ui.spacing_mut().button_padding.x = 4.;
@@ -872,12 +876,12 @@ impl App {
                 n => format!("Run {}", count(n, "ticked plan")),
             };
             let run = primary(ui, can, &text);
-            let run = match &unfit {
-                Some(why) => run.on_disabled_hover_text(why),
-                None => run,
-            };
             if run.clicked() {
                 self.run_chosen(&indices, ctx);
+            } else if let Some(why) = &unfit {
+                run.ctx
+                    .accesskit_node_builder(run.id, |node| node.set_description(why));
+                run.on_disabled_hover_text(why);
             }
             self.step_menu(ui, &ticked, ctx);
             if ui.button("All").clicked() {

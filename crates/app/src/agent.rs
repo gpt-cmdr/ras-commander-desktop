@@ -78,6 +78,7 @@ pub(super) struct Agent {
 }
 
 struct Approved {
+    by_agent: bool,
     plan: String,
     step: super::steps::Step,
     since: u64,
@@ -95,8 +96,9 @@ impl Agent {
             .unwrap();
         let since = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
         self.native
-            .retain(|a| a.finished.is_none() || a.waiting.is_some());
+            .retain(|a| a.by_agent || a.finished.is_none() || a.waiting.is_some());
         self.native.extend(plans.iter().map(|p| Approved {
+            by_agent: false,
             plan: p.number.clone(),
             step,
             since,
@@ -1038,10 +1040,15 @@ impl App {
             } else if allow && let Some(texts) = read.ready() {
                 self.agent
                     .record(ctx, "step approved in the window".into(), &Ok(()));
+                self.agent.native.retain(|a| a.finished.is_none());
+                let next = self.agent.native.len();
                 if task == Task::Compute {
                     self.enqueue([], &[p], texts, ctx);
                 } else {
                     self.order(&[p], task, None, texts, ctx);
+                }
+                if let Some(order) = self.agent.native.get_mut(next) {
+                    order.by_agent = true;
                 }
             } else {
                 self.agent.step = Some((number, step, read));
