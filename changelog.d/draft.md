@@ -1,0 +1,1 @@
+The program can now compare the geometry tables of two files place by place: cells and faces of 2D areas, cross sections and storage areas. Nothing of it can be seen in the window yet; that comes with the next piece.

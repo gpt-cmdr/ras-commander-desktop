@@ -3,11 +3,12 @@
 
 use crate::results::{length_unit, tolerance};
 use job::{Job, Not, from_each, stopped};
-use ras_commander_fast_hdf::hdf::time::CivilTimestamp;
+use ras_commander_fast_hdf::hdf::{DecodeBudget, time::CivilTimestamp};
 use read::File;
 use std::fmt;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, atomic::AtomicBool};
+use std::time::Duration;
 
 mod area;
 mod identity;
@@ -27,6 +28,7 @@ mod repeats;
 pub mod report;
 mod table;
 mod tally;
+pub(crate) use tally::{Seen, Tally};
 pub mod words;
 
 /// The version of the table of rows in the rules.
@@ -204,7 +206,7 @@ pub enum Tolerance {
 
 impl Tolerance {
     /// At a place where these are the largest flows of the two files.
-    fn at(self, largest: [f64; 2]) -> f64 {
+    pub(crate) fn at(self, largest: [f64; 2]) -> f64 {
         match self {
             Self::Fixed(tolerance) => tolerance,
             Self::OfLargest { share, least } => {
@@ -275,7 +277,15 @@ impl fmt::Display for Lack {
     }
 }
 
-const NAMES: [&str; 3] = ["first result", "second result", "repeat"];
+const NAMES: [&str; 5] = [
+    "first result",
+    "second result",
+    "repeat",
+    "first file",
+    "second file",
+];
+/// The first of two files of which only the meshes are compared.
+const GEOMETRY: usize = 3;
 
 /// What only one of the files has, or what may not be compared.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -336,7 +346,7 @@ pub struct Differences {
 
 impl Differences {
     /// Rule 2.7.
-    fn word(&self, left_out: &LeftOut) -> Word {
+    pub(crate) fn word(&self, left_out: &LeftOut) -> Word {
         if self.outside > 0 || self.missing != [0; 2] {
             Word::Differs
         } else if self.values == 0 {
@@ -501,6 +511,26 @@ pub fn compare_with_repeats(
         Err(_) if stopped(cancel).is_err() => Ok(None),
         Err(not) => Err(not.into()),
     }
+}
+
+/// For each 2D area how many real cells and faces it has, or why its mesh isn't the same in two
+/// geometries (rule 2.2a). Each area comes with the names of its groups in the two files.
+pub(crate) fn same_mesh(
+    paths: [&Path; 2],
+    areas: &[(&str, [&str; 2])],
+    cancel: &AtomicBool,
+) -> Result<Vec<Result<[usize; 2], Refused>>, Refused> {
+    let budget = DecodeBudget::new(ROOM as u64 / 2, Duration::from_secs(10));
+    let budget = Arc::new(budget.map_err(|e| Not::from(e.to_string()))?);
+    let open = |i| File::open(paths[i], GEOMETRY + i, budget.clone(), 0, cancel, &|_| {});
+    let files = from_each(open)?;
+    // It needs no tolerance and no unit.
+    let job = Job::new(files.each_ref(), "ft", Settings::of("ft"), cancel, &|_| {});
+    let areas = areas.iter().map(|(area, groups)| {
+        let mesh = job.mesh_of(area, *groups);
+        mesh.map(|mesh| mesh.size()).map_err(Into::into)
+    });
+    Ok(areas.collect())
 }
 
 fn side_by_side(

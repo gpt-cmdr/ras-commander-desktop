@@ -1,7 +1,7 @@
 //! The two files: what they say about their times, and words for what can't be read.
 
 use super::job::{Got, Not, from_each, stopped};
-use super::{HIGHEST, Moment, NAMES, RESULTS, ROOM, TIME, Window};
+use super::{GEOMETRY, HIGHEST, Moment, NAMES, RESULTS, ROOM, TIME, Window};
 use crate::META_BYTES;
 use crate::tables::{Stamp, stamp};
 use hdf5_reader::Hdf5File;
@@ -131,7 +131,7 @@ impl Times {
 /// One of the two results.
 pub(super) struct File {
     pub s: ReadOnlyHdfSession,
-    /// For messages only. The first result is 0, the second 1, a repeat 2.
+    /// The first result is 0, the second 1, a repeat 2. From [`GEOMETRY`] on, for the mesh only.
     pub which: usize,
     pub times: Got<Times>,
     pub window: Got<Window>,
@@ -148,7 +148,7 @@ pub(super) struct File {
 
 impl File {
     pub fn short_name(&self) -> &'static str {
-        ["first", "second", "repeat"][self.which]
+        ["first", "second", "repeat", "first", "second"][self.which]
     }
 
     /// Opens both, or says what is against either.
@@ -217,11 +217,12 @@ impl File {
         };
         let results = attrs(RESULTS)?;
         let summary = attrs("Results/Unsteady/Summary")?;
-        if super::origin::placeholder(&results, &summary) {
+        let for_results = which < GEOMETRY;
+        if for_results && super::origin::placeholder(&results, &summary) {
             return Err(super::origin::no_result(path));
         }
         let has = |path: &str| there(s.group_members(path)).map_err(unread);
-        if has(TIME)?.is_none() && has(HIGHEST)?.is_none() {
+        if for_results && has(TIME)?.is_none() && has(HIGHEST)?.is_none() {
             return Err(refused("holds no unsteady results", None));
         }
         if has("Geometry")?.is_none() {

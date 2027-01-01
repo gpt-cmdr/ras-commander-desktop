@@ -4,7 +4,9 @@ use super::job::{Found, Got, Job, Not, from_each, lack};
 use super::repeats::{Extra, Ranges};
 use super::table::{Held, Holds, Side, Table};
 use super::tally::{Seen, Tally, levels};
-use super::{AREA, Flooded, HIGHEST, Kind, MESH, Numbers, Place, Quantity, TIME, WET, WSE, Why};
+use super::{
+    AREA, Flooded, HIGHEST, Kind, MESH, NAMES, Numbers, Place, Quantity, TIME, WET, WSE, Why,
+};
 use super::{Frame, Sample, State};
 use crate::results::{AREAS, MAX_WSE};
 use std::sync::Arc;
@@ -25,6 +27,13 @@ pub(super) struct Mesh<'a> {
     ground: Got<Held>,
     ground_single: [bool; 2],
     surface: Got<Held>,
+}
+
+impl Mesh<'_> {
+    /// How many real cells and faces it has.
+    pub(super) fn size(&self) -> [usize; 2] {
+        [self.cells, self.faces]
+    }
 }
 
 /// What decides where velocities count.
@@ -167,11 +176,17 @@ impl<'a> Job<'a> {
 
     /// The mesh of an area, or why the two aren't the same, or why one doesn't agree with itself.
     pub(super) fn mesh(&self, area: &str) -> Got<Mesh<'a>> {
+        self.mesh_of(area, [area; 2])
+    }
+
+    /// The same if its groups in the two files have these names.
+    pub(super) fn mesh_of(&self, area: &str, groups: [&str; 2]) -> Got<Mesh<'a>> {
+        let left = NAMES[self.files[0].which];
         let right = self.files[1].short_name();
         let other = |what: String| Not::from(format!("2D area {area} has another mesh: {what}."));
         let open = |name: &str, holds: Holds, columns: usize| -> Got<Pair<'a>> {
             from_each(|file| {
-                let table = self.table(file, &format!("{AREAS}/{area}/{name}"), holds)?;
+                let table = self.table(file, &format!("{AREAS}/{}/{name}", groups[file]), holds)?;
                 table.fits(table.columns, &[columns], "columns")?;
                 Ok(table)
             })
@@ -199,7 +214,7 @@ impl<'a> Job<'a> {
         let same = |tables: &Pair, what: &str, differs: &str, others: Option<usize>| {
             let [n, m] = tables.each_ref().map(|t| t.rows);
             if n != m {
-                let what = format!("{n} {what}s in the first result and {m} in the {right}");
+                let what = format!("{n} {what}s in the {left} and {m} in the {right}");
                 return Err(other(what));
             }
             let name = tables[0].name();
@@ -236,7 +251,7 @@ impl<'a> Job<'a> {
             Ok(named)
         };
         // The real cells of each file, and how many faces it lists for each cell.
-        let [first, second] = from_each(|file| self.cells(&list[file], area))?;
+        let [first, second] = from_each(|file| self.cells(&list[file], groups[file]))?;
         let (cells, faces) = (first.0, beside[0].rows);
         let there = Some(all[0].min(all[1]));
         let named = same(&beside, "face", "lies between other cells", there);
@@ -249,7 +264,7 @@ impl<'a> Job<'a> {
         }
         if cells != second.0 {
             let what = format!(
-                "{cells} cells in the first result and {} in the {right}",
+                "{cells} cells in the {left} and {} in the {right}",
                 second.0
             );
             return Err(other(what));

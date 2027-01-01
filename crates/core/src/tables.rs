@@ -16,8 +16,8 @@ use std::{
 
 type Answer<T> = Result<T, String>;
 const XS: &str = "Geometry/Cross Sections";
-const SA: &str = "Geometry/Storage Areas";
-const MAKE: &str = "HEC-RAS or fast-preprocess needs to make the tables";
+pub(crate) const SA: &str = "Geometry/Storage Areas";
+pub(crate) const MAKE: &str = "HEC-RAS or fast-preprocess needs to make the tables";
 
 /// Why there is no answer.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,7 +41,7 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-fn unreadable(path: &Path, reason: String) -> Refusal {
+pub(crate) fn unreadable(path: &Path, reason: String) -> Refusal {
     let why = match std::fs::File::open(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => "The file isn't there any more",
         Err(_) => "Another program is using the file, or it can't be opened",
@@ -80,7 +80,7 @@ pub struct Catalog {
 
 #[derive(Debug)]
 pub struct Area {
-    group: String,
+    pub(crate) group: String,
     pub name: String,
     pub computed: Option<String>,
     pub settings: Vec<(String, String)>,
@@ -89,7 +89,7 @@ pub struct Area {
     pub faces: Option<usize>,
 }
 impl Area {
-    fn path(&self) -> String {
+    pub(crate) fn path(&self) -> String {
         format!("{AREAS}/{}", self.group)
     }
 }
@@ -106,7 +106,7 @@ pub struct StorageArea {
     pub name: String,
     pub mode: Option<String>,
     pub has_curve: bool,
-    simple: Vec<Single>,
+    pub(crate) simple: Vec<Single>,
     missing: Vec<&'static str>,
 }
 
@@ -221,7 +221,7 @@ fn lower(a: Number, b: Number) -> bool {
     }
 }
 
-fn numbers(row: NumericValues) -> Answer<Vec<Number>> {
+pub(crate) fn numbers(row: NumericValues) -> Answer<Vec<Number>> {
     use NumericValues::*;
     Ok(match row {
         F32(v) => v.into_iter().map(Number::Float).collect(),
@@ -372,7 +372,7 @@ fn item(c: &CompoundColumn, i: usize) -> Option<String> {
     setting(&c.name, &c.value, &c.attribute_type, i)
 }
 const CONFLICT: &str = "units differ in this file";
-const US: &str = "US Customary";
+pub(crate) const US: &str = "US Customary";
 fn system(header: &[TypedAttribute], geom: &[TypedAttribute]) -> Option<String> {
     let root = attr(header, "Units System").map(|s| match s.to_ascii_lowercase().as_str() {
         "us customary" => US.into(),
@@ -754,7 +754,7 @@ fn same_sections(s: &File, left: &str, right: &str) -> Answer<bool> {
     Ok(true)
 }
 
-fn column(key: &str, unit: &str, system: Option<&str>, source: &str) -> Column {
+pub(crate) fn column(key: &str, unit: &str, system: Option<&str>, source: &str) -> Column {
     // The same word means different things in different tables.
     let (name, fallback) = match (source, key) {
         ("Cells Volume Elevation" | "Storage" | "XSEC", "Elevation")
@@ -823,15 +823,16 @@ fn column(key: &str, unit: &str, system: Option<&str>, source: &str) -> Column {
     }
 }
 
-struct Dataset<'a> {
+#[derive(Clone)]
+pub(crate) struct Dataset<'a> {
     file: &'a File,
     path: String,
-    rows: usize,
-    columns: Vec<Column>,
+    pub rows: usize,
+    pub columns: Vec<Column>,
     rank: usize,
 }
 impl<'a> Dataset<'a> {
-    fn new(file: &'a File, path: String, system: Option<&str>, source: &str) -> Answer<Self> {
+    pub fn new(file: &'a File, path: String, system: Option<&str>, source: &str) -> Answer<Self> {
         let dims = shape(file, &path)?;
         let (rows, width) = match dims.as_slice() {
             [n] => (*n as usize, 1),
@@ -899,7 +900,7 @@ impl<'a> Dataset<'a> {
             rank: dims.len(),
         })
     }
-    fn read(&self, start: usize, count: usize) -> Answer<NumericValues> {
+    pub fn read(&self, start: usize, count: usize) -> Answer<NumericValues> {
         if start > self.rows || count > self.rows - start {
             return Err(format!("The index points outside the {} rows", self.rows));
         }
@@ -915,12 +916,30 @@ impl<'a> Dataset<'a> {
             .map(|a| a.values)
             .map_err(|_| format!("Cannot read the selected rows in {}", self.path))
     }
-    fn position(&self, key: &str) -> Answer<usize> {
+    pub fn position(&self, key: &str) -> Answer<usize> {
         self.columns
             .iter()
             .position(|c| c.stored == key)
             .ok_or_else(|| format!("Missing {key} in {}", self.path))
     }
+}
+
+/// An error unless every row of a table has an elevation that isn't below the one before.
+pub(crate) fn orderly(values: &[Number], columns: usize, elevation: usize) -> Answer<()> {
+    let mut last = None;
+    for row in values.chunks_exact(columns) {
+        let z = row[elevation];
+        if matches!(z,Number::Float(x) if !x.is_finite())
+            || matches!(z,Number::Double(x) if !x.is_finite())
+        {
+            return Err("An elevation is missing".into());
+        }
+        if last.is_some_and(|v| lower(z, v)) {
+            return Err("An elevation is lower than the one before".into());
+        }
+        last = Some(z);
+    }
+    Ok(())
 }
 
 fn curve(
@@ -958,19 +977,7 @@ fn curve(
         "Elevation"
     })?;
     let values = numbers(data.read(start, count)?)?;
-    let mut last = None;
-    for row in values.chunks_exact(data.columns.len()) {
-        let z = row[elevation];
-        if matches!(z,Number::Float(x) if !x.is_finite())
-            || matches!(z,Number::Double(x) if !x.is_finite())
-        {
-            return Err("An elevation is missing".into());
-        }
-        if last.is_some_and(|v| lower(z, v)) {
-            return Err("An elevation is lower than the one before".into());
-        }
-        last = Some(z);
-    }
+    orderly(&values, data.columns.len(), elevation)?;
     Ok(Curve {
         columns: data.columns,
         elevation,
