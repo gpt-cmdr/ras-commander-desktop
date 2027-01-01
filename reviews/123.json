@@ -1,0 +1,350 @@
+{
+  "schema": 1,
+  "pull_request": 123,
+  "reviewed_commit": "57b2de5ee3d69cb8e2f17bfbf0f17ebbd4bc5457",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra"
+  },
+  "reviewers": [
+    {
+      "lane": "work with files and runs",
+      "family": "anthropic",
+      "model": "claude-opus-5-6",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "25 tests of its own on GitHub in the last round, and the 46 of the page 27 times",
+        "880 orders of reading, comparing, running and editing: none hides a result that is out of date",
+        "after round 3 a short look at the four last repairs, by reading the code, the logs and the pictures"
+      ],
+      "tried_to_break": [
+        "files changed, exchanged, deleted or held by another program before, during and after a comparison",
+        "runs that end while a comparison is made, and a project that is read again meanwhile",
+        "60 safeguards taken out one at a time in two rounds",
+        "the keyboard in a list of 43 results"
+      ]
+    },
+    {
+      "lane": "numbers and words",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "each number, unit and word of the table and of the copied text, against the result files",
+        "pictures in the sizes, colours and states the page has",
+        "a last look at the join with the kept choices (#120), where one conflict was solved by hand"
+      ],
+      "tried_to_break": [
+        "tolerances with commas, NaN, infinity and 1e99",
+        "names with quotation marks, tabs and formulas in the copied text",
+        "runs without a version, without a record, cut off, and called unstable"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "work with files and runs",
+      "severity": "major",
+      "summary": "A finished run did not appear until the project was read again.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "work with files and runs",
+      "severity": "major",
+      "summary": "Reading the project again removed the comparison and changed the plan.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "work with files and runs",
+      "severity": "major",
+      "summary": "After a new comparison the left side kept its old date.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "work with files and runs",
+      "severity": "major",
+      "summary": "A file that could not be read was called out of date for good.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "work with files and runs",
+      "severity": "major",
+      "summary": "The check every minute read whole files and held up typing.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "work with files and runs",
+      "severity": "major",
+      "summary": "The Tab key stayed at the first row.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "work with files and runs",
+      "severity": "major",
+      "summary": "Most safeguards had no test.",
+      "at": "crates/app/src/validation/repairs.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "blocker",
+      "summary": "The volume error of the first result had the unit of the second.",
+      "at": "crates/app/src/validation/copy.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "blocker",
+      "summary": "Tolerances had the wrong unit, and the numbers of flooded cells were missing in the copied text.",
+      "at": "crates/app/src/validation/copy.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "blocker",
+      "summary": "A name with a quotation mark could break the columns of the copied text or become a formula.",
+      "at": "crates/app/src/validation/copy.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "A rounded difference could contradict the word beside it.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "The copied text did not say where the results came from.",
+      "at": "crates/app/src/validation/copy.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "The table did not say how many places were left out.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "Reasons lost their end.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "An unstable run was only named in a closed part of the page.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "The details left out the volume error and garbled some times.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "A tolerance typed in was cut at the comma.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "Runs that were not finished had lines without a name.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "work with files and runs",
+      "severity": "major",
+      "summary": "Compare could take \"Out of date\" away from a result that was.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "work with files and runs",
+      "severity": "major",
+      "summary": "A drive that is away for a moment was called out of date for good.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "work with files and runs",
+      "severity": "major",
+      "summary": "When an input changed, the comparison went away without a word.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "work with files and runs",
+      "severity": "major",
+      "summary": "Two different files were both called Repeat 1.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "work with files and runs",
+      "severity": "major",
+      "summary": "The tolerance fields could show another number than the one counted.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "A time tolerance switched off and on again counted with 0 s.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "Units of volume were written in a way that could be misread.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "Rows that were not compared could not be chosen.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "major",
+      "summary": "A run whose inputs were edited before it ended lost its \"Out of date\".",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "work with files and runs",
+      "severity": "major",
+      "summary": "After an edit and a run in HEC-RAS outside of the window two current results were only called out of date.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "Results beyond the visible part of a long list could not be reached with the keyboard.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "The reason of a failed run stood in the list twice.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "Two sentences of the README were not true.",
+      "at": "README.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "work with files and runs",
+      "severity": "minor",
+      "summary": "\"Out of date\" comes back a minute after Check files when only the date of a file is new.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "later",
+      "why": "The numbers are right, and comparing again clears it.",
+      "issue": 127
+    },
+    {
+      "lane": "work with files and runs",
+      "severity": "minor",
+      "summary": "A failed comparison over a changed file shows the old table without a warning for up to a minute.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "later",
+      "why": "The page says that the comparison failed.",
+      "issue": 127
+    },
+    {
+      "lane": "work with files and runs",
+      "severity": "minor",
+      "summary": "The finished table can go when the two results are swapped because one is from a solver without a mark.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "later",
+      "why": "Comparing again brings it back.",
+      "issue": 127
+    },
+    {
+      "lane": "work with files and runs",
+      "severity": "minor",
+      "summary": "Count again after an edit and F5 asks for F5 once more.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "later",
+      "why": "The advice still clears it, and it costs one key.",
+      "issue": 127
+    },
+    {
+      "lane": "work with files and runs",
+      "severity": "minor",
+      "summary": "The details do not say when the errors of the water surface are missing.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "later",
+      "why": "Nothing wrong is shown.",
+      "issue": 127
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "A repeat without a unit leaves the unit empty in the copied text.",
+      "at": "crates/app/src/validation/copy.rs",
+      "outcome": "later",
+      "why": "The number itself is right.",
+      "issue": 127
+    },
+    {
+      "lane": "numbers and words",
+      "severity": "minor",
+      "summary": "Small faults in words and plurals.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "later",
+      "why": "They do not change a meaning.",
+      "issue": 127
+    }
+  ],
+  "files_reviewed": [
+    "Cargo.lock",
+    "README.md",
+    "changelog.d/123.md",
+    "crates/app/Cargo.toml",
+    "crates/app/src/frame.rs",
+    "crates/app/src/frame_tests.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/app/src/validate_tests.rs",
+    "crates/app/src/validation.rs",
+    "crates/app/src/validation/copy.rs",
+    "crates/app/src/validation/last_tests.rs",
+    "crates/app/src/validation/repairs.rs",
+    "crates/app/src/validation/table.rs",
+    "crates/core/src/project.rs",
+    "skills/ras-commander-desktop/SKILL.md"
+  ],
+  "not_checked": "The real HEC-RAS and engine behind the page, a real network drive, a screen reader, and very large results in the window."
+}

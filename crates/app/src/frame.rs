@@ -27,9 +27,10 @@ const DRAWER: f32 = 138.0;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     Plans,
+    Validate,
 }
 
-const MODES: [(Mode, &str); 1] = [(Mode::Plans, "Plans")];
+const MODES: [(Mode, &str); 2] = [(Mode::Plans, "Plans"), (Mode::Validate, "Validate")];
 
 /// What the drawer shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +111,10 @@ impl App {
     /// switches of the panels.
     pub(super) fn top_bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
+            if ui.available_width() < 1240. {
+                ui.spacing_mut().item_spacing.x = 4.;
+                ui.spacing_mut().button_padding.x = 4.;
+            }
             let named = ui.available_width() >= NAMED;
             if named {
                 look::decoration(ui, MARK);
@@ -145,6 +150,7 @@ impl App {
             }
             return;
         };
+        ui.spacing_mut().button_padding.x = 9.;
         let title = look::header(ui, &project.title).atom_shrink(true);
         let button = egui::Button::new((title, "⏷")).truncate();
         let (button, _) = MenuButton::from_button(button).ui(ui, |ui| {
@@ -181,18 +187,22 @@ impl App {
             return (Tone::Bad, "Engine not found".into(), hint.into());
         };
         let path = engine.exe.display().to_string();
-        let (solver, about) = (self.solver.label(), self.solver.about());
+        let [unknown, _] = self.settings.choices.unknown();
+        let solver = unknown.unwrap_or(self.solver.label());
+        let about = self.solver.about();
         let name = if width >= ENGINE_NAMED {
             format!("Fast Unsteady Engine, {solver} solver")
         } else {
             format!("Fast Unsteady, {solver}")
         };
+        let gone = self.choose_again().or_else(|| self.unfit(self.solver, []));
         match self.about.as_ref().and_then(Job::ready) {
             Some(Err(e)) => (
                 Tone::Bad,
                 "Engine does not start".into(),
                 format!("{e}\n{path}"),
             ),
+            Some(Ok(_)) if let Some(why) = &gone => (Tone::Bad, name, format!("{why}\n{path}")),
             Some(Ok(d)) if !d.version.is_empty() => {
                 let hint = format!("Version {}\n{about}\n{path}", d.version);
                 (Tone::Good, name, hint)
@@ -219,7 +229,7 @@ impl App {
         if agent.accessible_name(word).clicked() {
             self.agent.shown = !self.agent.shown;
         }
-        if self.project.is_some() {
+        if self.project.is_some() && self.mode == Mode::Plans {
             ui.separator();
             self.panel_switches(ui, ctx);
         }
@@ -239,7 +249,7 @@ impl App {
             switch.on_hover_text(hint).clicked()
         };
         if switch(ui, self.plan_shown(), "Plan", "Ctrl+1") {
-            self.toggle_plan();
+            self.toggle_plan(ctx);
         }
         let hint = "Ctrl+2 for the runs, Ctrl+3 for the results";
         if switch(ui, self.below.is_some(), "Runs and results", hint) {
@@ -249,7 +259,7 @@ impl App {
             };
         }
         if switch(ui, self.layer_panel, "Layers", "Ctrl+4") {
-            self.layer_panel = !self.layer_panel;
+            self.choose(Chosen::LayerPanel(!self.layer_panel), ctx);
         }
         if switch(ui, self.tables.is_some(), "Tables", "Ctrl+5") {
             self.toggle_tables(ctx);
@@ -381,7 +391,7 @@ impl App {
     }
 
     /// Saves without a word where nothing can be saved: nobody asked for it.
-    fn keep_layout(&mut self, ctx: &egui::Context) {
+    pub(super) fn keep_layout(&mut self, ctx: &egui::Context) {
         if !self.settings.save_blocked {
             self.save_settings(ctx);
         }
@@ -434,7 +444,7 @@ impl App {
         if parts > 0 {
             ui.separator();
         }
-        if !self.map.empty() {
+        if self.mode == Mode::Plans && !self.map.empty() {
             let place = self.map.place();
             let system = match place.placed {
                 true => layer_properties::plain_system(&place.crs),
@@ -459,6 +469,9 @@ impl App {
     /// What goes on that can be stopped.
     fn going(&self) -> Vec<Going> {
         let mut going: Vec<Going> = Vec::new();
+        if let Some(text) = self.validation.progress() {
+            going.push((text, "Stop comparison", |a| a.validation.stop()));
+        }
         if self.busy() {
             let mut text = format!("{} running", plans::count(self.running.len(), "plan"));
             if !self.queue.is_empty() {
@@ -494,6 +507,7 @@ impl App {
             format!("Opening {}…", name.to_string_lossy())
         });
         let when = |is: bool, text: &str| is.then(|| text.to_owned());
+        let plans = self.mode == Mode::Plans;
         let work = [
             opening,
             when(self.make.refresh.is_some(), "Reading the project again…"),
@@ -501,10 +515,16 @@ impl App {
                 matches!(self.offer, Some(Job::Working(_))),
                 "Searching the folder…",
             ),
-            when(checking, "Checking the selected plan…"),
-            when(self.map_job.is_some() || self.map.busy(), READING),
+            when(plans && checking, "Checking the selected plan…"),
+            when(
+                plans && (self.map_job.is_some() || self.map.busy()),
+                READING,
+            ),
             // Behind the drawer nothing is drawn.
-            when(self.map.drawing() && !self.enlarged, "Drawing the map…"),
+            when(
+                plans && self.map.drawing() && !self.enlarged,
+                "Drawing the map…",
+            ),
         ];
         let now = ui.input(|i| i.time);
         let mut visible = Vec::new();

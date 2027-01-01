@@ -5,6 +5,7 @@ mod about;
 mod agent;
 mod before;
 mod checks;
+mod choices;
 mod copy;
 mod early;
 mod frame;
@@ -27,8 +28,11 @@ mod snapshot_tests;
 mod snapshots;
 mod tables_panel;
 mod tree;
+mod validation;
 
 use checks::{Answers, Key, Look};
+use choices::Chosen;
+pub use choices::viewport;
 use eframe::egui::{self, Color32, RichText, Ui};
 use eframe::egui_wgpu::RenderState;
 use frame::{Mode, Tab};
@@ -52,7 +56,7 @@ use std::time::{Duration, Instant};
 
 /// How long the end of the program waits for a slow drive, or for another window that saves. Its own
 /// window is not on the screen any more then.
-const SAVED_WITHIN: Duration = Duration::from_secs(10);
+const SAVED_WITHIN: Duration = Duration::from_secs(8);
 const COPYING: &str = "Wait for the copy to finish or stop it before opening another project.";
 const OPENING: &str = "A project is already opening.";
 const NOT_UPDATED: &str = "The run could not be updated. Press F5 and try again.";
@@ -281,6 +285,7 @@ impl<T: Send + 'static> Writes<T> {
 /// What was chosen last is still saved when the program ends, unless the drive takes too long.
 impl Drop for App {
     fn drop(&mut self) {
+        self.validation.stop();
         let end = Instant::now() + SAVED_WITHIN;
         self.agent.snapshots.flush(end);
         let waits = [
@@ -329,6 +334,8 @@ pub struct App {
     typing: Option<egui::Id>,
     selected: usize,
     mode: Mode,
+    validation: validation::Page,
+    plans_pending: bool,
     /// The panels around the map. `below` is what the drawer under it shows.
     plan_panel: bool,
     layer_panel: bool,
@@ -411,6 +418,7 @@ pub struct App {
     unfinished_copy: Option<String>,
     /// The window closes as soon as nothing is left in `stopping`.
     closing: bool,
+    seen: choices::Seen,
 }
 
 /// Something that was told to stop. It is kept until it has ended, so that no frame waits for that and
@@ -458,7 +466,20 @@ impl App {
         let log = settings.file.as_ref();
         let agent = agent::Agent::new(log.map(|f| f.with_file_name("agent-log.jsonl")));
         let below = settings.drawer.as_deref().and_then(Tab::named);
+        let mut make = make::Make::default();
+        let chosen = &settings.choices;
+        let (solver, version) = (chosen.solver().unwrap_or_default(), chosen.solve_as());
+        let (at_once, threads) = choices::cores(chosen);
+        make.release = chosen.hec_ras_version.clone();
         Self {
+            plan_panel: !chosen.no_plan,
+            layer_panel: !chosen.no_layers,
+            solver,
+            version,
+            hec_ras: chosen.hec_ras,
+            follow_ras: chosen.follow_hec_ras,
+            threads,
+            at_once,
             engine: find_engine(&settings),
             settings,
             saving: None,
@@ -471,8 +492,8 @@ impl App {
             typing: None,
             selected: 0,
             mode: Mode::Plans,
-            plan_panel: true,
-            layer_panel: true,
+            validation: Default::default(),
+            plans_pending: false,
             tables: None,
             below,
             tab: below.unwrap_or(Tab::Runs),
@@ -481,14 +502,8 @@ impl App {
             looks: HashMap::new(),
             read: 0,
             early: early::EarlyLooks::default(),
-            solver: Solver::default(),
-            hec_ras: false,
             before: None,
             later: Vec::new(),
-            version: None,
-            follow_ras: false,
-            threads: 1,
-            at_once: plans::default_at_once(),
             ticked: HashSet::new(),
             running: Vec::new(),
             queue: VecDeque::new(),
@@ -496,7 +511,7 @@ impl App {
             compared: HashMap::new(),
             to_compare: VecDeque::new(),
             agent,
-            make: make::Make::default(),
+            make,
             copy: None,
             runs: Vec::new(),
             settling: None,
@@ -524,6 +539,7 @@ impl App {
             stopping: Vec::new(),
             unfinished_copy: None,
             closing: false,
+            seen: choices::Seen::default(),
         }
     }
 
@@ -590,6 +606,11 @@ impl App {
                         .map(|r| r.number.clone())
                         .collect()
                 };
+                if same {
+                    self.validation.refresh(&p, &runs);
+                } else {
+                    self.validation.clear();
+                }
                 self.compared.clear();
                 self.to_compare.clear();
                 self.agent
@@ -602,7 +623,6 @@ impl App {
                     self.make.failed.clear();
                     self.make.stopped.clear();
                     self.make.changed.clear();
-                    self.make.release = None;
                     self.make.all_the_same = false;
                 }
                 self.look_after(&mut p, left, ctx);
@@ -631,15 +651,23 @@ impl App {
                     }
                 }
                 self.save_settings(ctx);
-                self.compare_latest();
-                self.check_selected(ctx);
-                self.map_selected(ctx);
+                self.plans_pending = self.mode == Mode::Validate;
+                if !self.plans_pending {
+                    self.plans_ready(ctx);
+                }
             }
             Err(e) => self.report(
                 Notice::Opening,
                 format!("Could not open {}: {e}", path.display()),
             ),
         }
+    }
+
+    fn plans_ready(&mut self, ctx: &egui::Context) {
+        self.plans_pending = false;
+        self.compare_latest();
+        self.check_selected(ctx);
+        self.map_selected(ctx);
     }
 
     fn watch_runs(&mut self, _ctx: &egui::Context) {
@@ -794,6 +822,7 @@ impl App {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        self.validation.poll(ctx);
         self.poll_stopping(ctx);
         while let Some(e) = Writes::error(&mut self.saving) {
             self.report(Notice::General, e);
@@ -820,22 +849,8 @@ impl App {
             let waited = job.ready().is_none();
             job.poll_doing("Asking the engine what it can do");
             if waited && job.ready().is_some() {
-                if let Some(solver) = self.description().and_then(Description::default_solver) {
-                    self.solver = solver;
-                }
                 self.fit_solver();
                 self.check_selected(ctx);
-                // The versions the engine knows were not known when the run was asked for.
-                let plans = self.project.as_ref().map(|p| &p.plans);
-                let row = self.agent.ask.as_ref().zip(plans);
-                let row = row.and_then(|(a, plans)| plans.iter().find(|p| p.number == a.plan));
-                let version = row.and_then(|p| self.version_for(p));
-                if let Some(ask) = &mut self.agent.ask {
-                    ask.key.version = version;
-                }
-                if let Some(key) = self.agent.ask.as_ref().map(|a| a.key.clone()) {
-                    self.check(key, ctx);
-                }
             }
         }
         self.poll_checks();
@@ -896,6 +911,7 @@ impl App {
                         self.runs[i] = record;
                     }
                     self.watch_runs(ctx);
+                    self.refresh_validation();
                 }
                 _ => self.report(Notice::Project, NOT_UPDATED.into()),
             }
@@ -929,6 +945,7 @@ impl App {
         if self.closing {
             return self.close_when_stopped(ctx);
         }
+        self.keep_window(ctx);
         self.dropped(ctx);
         self.map.logic(ctx, render);
         look::apply(ctx, self.settings.dark);
@@ -975,39 +992,14 @@ impl App {
             self.typing = typing(&ctx);
             return;
         }
-        // Every panel can be resized. The limits leave some of the map in view.
-        let (width, height) = (ui.available_width(), ui.available_height());
-        egui::Panel::left("project")
-            .resizable(true)
-            .default_size((width * 0.26).clamp(240.0, 350.0))
-            .min_size(200.0)
-            .max_size((width * 0.5).min(width - 200.0 - BETWEEN).max(200.0))
-            .frame(look::panel(ui))
-            .show(ui, |ui| match self.mode {
-                Mode::Plans => self.plan_list(ui, &ctx),
-            });
-        if self.plan_panel || self.layer_panel || self.tables.is_some() {
-            egui::Panel::right("plan")
-                .resizable(true)
-                .default_size((width * 0.23).clamp(230.0, 320.0))
-                .min_size(200.0)
-                .max_size(
-                    (width * 0.45)
-                        .min(ui.available_width() - BETWEEN)
-                        .max(200.0),
-                )
-                .frame(egui::Frame::new())
-                .show(ui, |ui| self.right_side(ui, height, &ctx));
-        }
-        match self.below {
-            Some(tab) if self.enlarged => {
-                egui::CentralPanel::default()
-                    .frame(look::panel(ui))
-                    .show(ui, |ui| self.drawer_content(ui, tab, &ctx));
+        if self.mode == Mode::Validate {
+            self.validate_page(ui);
+        } else {
+            if self.plans_pending {
+                self.plans_ready(&ctx);
             }
-            below => self.map_and_drawer(ui, below, height, &ctx),
+            self.plans_page(ui, &ctx);
         }
-        self.keep_drawer(&ctx);
         if self.closing {
             self.stopping_notice(&ctx);
         } else if self.confirm_close {
@@ -1023,6 +1015,40 @@ impl App {
         }
         offer::hint(&ctx);
         self.typing = typing(&ctx);
+    }
+
+    fn plans_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        // Every panel can be resized. The limits leave some of the map in view.
+        let (width, height) = (ui.available_width(), ui.available_height());
+        egui::Panel::left("project")
+            .resizable(true)
+            .default_size((width * 0.26).clamp(240.0, 350.0))
+            .min_size(200.0)
+            .max_size((width * 0.5).min(width - 200.0 - BETWEEN).max(200.0))
+            .frame(look::panel(ui))
+            .show(ui, |ui| self.plan_list(ui, ctx));
+        if self.plan_panel || self.layer_panel || self.tables.is_some() {
+            egui::Panel::right("plan")
+                .resizable(true)
+                .default_size((width * 0.23).clamp(230.0, 320.0))
+                .min_size(200.0)
+                .max_size(
+                    (width * 0.45)
+                        .min(ui.available_width() - BETWEEN)
+                        .max(200.0),
+                )
+                .frame(egui::Frame::new())
+                .show(ui, |ui| self.right_side(ui, height, ctx));
+        }
+        match self.below {
+            Some(tab) if self.enlarged => {
+                egui::CentralPanel::default()
+                    .frame(look::panel(ui))
+                    .show(ui, |ui| self.drawer_content(ui, tab, ctx));
+            }
+            below => self.map_and_drawer(ui, below, height, ctx),
+        }
+        self.keep_drawer(ctx);
     }
 
     fn map_and_drawer(
@@ -1092,8 +1118,8 @@ impl App {
     }
 
     /// Shows the plan, also where the tables are now, or closes it.
-    fn toggle_plan(&mut self) {
-        self.plan_panel = !self.plan_shown();
+    fn toggle_plan(&mut self, ctx: &egui::Context) {
+        self.choose(Chosen::PlanPanel(!self.plan_shown()), ctx);
         self.close_tables();
     }
 
@@ -1180,11 +1206,11 @@ impl App {
                 self.open_project(&path, ctx);
             }
         }
-        if self.project.is_none() {
+        if self.project.is_none() || self.mode == Mode::Validate {
             return;
         }
         if pressed(egui::Key::Num1) {
-            self.toggle_plan();
+            self.toggle_plan(ctx);
         }
         if pressed(egui::Key::Num5) {
             self.toggle_tables(ctx);
@@ -1202,7 +1228,7 @@ impl App {
             }
         }
         if pressed(egui::Key::Num4) {
-            self.layer_panel = !self.layer_panel;
+            self.choose(Chosen::LayerPanel(!self.layer_panel), ctx);
         }
     }
 
@@ -1674,6 +1700,8 @@ fn path_label(ui: &mut Ui, path: &Path) {
 #[cfg(test)]
 mod before_tests;
 #[cfg(test)]
+mod choices_tests;
+#[cfg(test)]
 mod early_tests;
 #[cfg(all(test, windows))]
 mod forced_end_tests;
@@ -1693,3 +1721,6 @@ mod tables_tests;
 mod tests;
 #[cfg(test)]
 mod waits_tests;
+
+#[cfg(test)]
+mod validate_tests;
