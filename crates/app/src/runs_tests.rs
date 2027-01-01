@@ -1605,4 +1605,6 @@ fn a_waiting_run_starts_although_another_plan_was_opened_in_hec_ras() {
     wait(&mut h, "both over", |a| a.runs.len() == 2 && !a.busy());
     let second = h.state().runs.iter().find(|r| r.plan == "p02").unwrap();
     assert_eq!(second.status, Status::Written, "{:?}", second.message);
+    drop(h);
+    remove(dir);
 }

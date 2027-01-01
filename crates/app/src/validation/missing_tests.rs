@@ -31,6 +31,22 @@ fn page(app: App) -> Window {
     h
 }
 
+fn close_test(h: Window) {
+    let dir = h
+        .state()
+        .project
+        .as_ref()
+        .unwrap()
+        .path
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let name = dir.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with("ras-gui-") && name.ends_with(&format!("-{}", std::process::id())));
+    drop(h);
+    remove(dir);
+}
+
 fn counts(a: &App) -> (usize, usize) {
     (
         a.project
@@ -571,6 +587,7 @@ fn missing_a1_old_prepared_files_are_not_compared_with_a_new_hec_ras_run() {
         said.contains("Pre-compute with") && said.contains("Edited since"),
         "results of different inputs were compared by themselves, and nothing said so"
     );
+    close_test(h);
 }
 
 /// Stop on the page Plans: "Stops the runs that are going and those that wait".
@@ -595,6 +612,7 @@ fn missing_a3_stop_on_plans_starts_nothing_afterwards() {
     press(&mut h, "Stop");
     settled(&mut h);
     assert!(starts(&log).is_empty(), "HEC-RAS was started after Stop");
+    close_test(h);
 }
 
 fn asked(name: &str, authored: &str, prepared: bool, installed: &[&str]) -> (String, String) {
@@ -638,6 +656,7 @@ fn asked(name: &str, authored: &str, prepared: bool, installed: &[&str]) -> (Str
         })
         .collect::<Vec<_>>()
         .join(" | ");
+    close_test(h);
     (said, plans)
 }
 
@@ -718,6 +737,7 @@ fn waits_for_plans(name: &str, layers: bool) {
         "says that HEC-RAS wrote no result, although it did"
     );
     assert!(h.state().validation.table.is_some(), "not compared");
+    close_test(h);
 }
 
 #[test]
@@ -767,6 +787,7 @@ fn missing_a6_a_look_into_hec_ras_does_not_change_the_plan() {
         if n > 0 {
             wrong.push((what, n));
         }
+        close_test(h);
     }
     assert!(wrong.is_empty(), "{wrong:?}");
 }
@@ -794,6 +815,7 @@ fn missing_a7_a_missing_layer_does_not_stop_what_can_run() {
             .is_disabled(),
         "nothing can be run"
     );
+    close_test(h);
 }
 
 /// Two plans of different versions were sent to HEC-RAS with one yes.
@@ -817,6 +839,7 @@ fn missing_a9_records_of_two_plans_do_not_mix() {
         let same = r.same_model(&native::Texts::comparison(&p.path, &plan.path).unwrap());
         assert_eq!(same, Some(Ok(())), "{}: nothing was changed", r.plan);
     }
+    close_test(h);
 }
 
 /// HEC-RAS 6.6 computes the plan, and 7.0.2 is chosen.
@@ -839,6 +862,7 @@ fn missing_b1_does_not_wait_for_another_version() {
             .is_disabled()
     );
     settled(&mut h);
+    close_test(h);
 }
 
 /// The plan was edited, and prepared again on the page Plans.
@@ -863,6 +887,7 @@ fn missing_b2_does_not_prepare_what_was_just_prepared() {
     wait(&mut h, "prepared", |a| !a.make.working());
     let said = run(&mut h);
     assert!(!said.contains("Pre-compute with"), "prepared twice");
+    close_test(h);
 }
 
 /// Rule 2.7a: the first of HEC-RAS's runs is the one that is compared.
@@ -896,6 +921,7 @@ fn missing_b3_the_repeat_does_not_become_the_first() {
             .count(),
         1
     );
+    close_test(h);
 }
 
 /// Use the release written in the result file.
@@ -910,6 +936,7 @@ fn missing_b4_says_the_version_of_a_found_result() {
     settled(&mut h);
     assert!(h.state().validation.table.is_some());
     assert!(said.contains("Use the existing HEC-RAS 7.0.2"));
+    close_test(h);
 }
 
 fn logged(name: &str, lines: &str) -> (App, PathBuf) {
@@ -955,6 +982,7 @@ fn missing_d1_stop_hec_ras() {
     h.get_by_label(STOPPED);
     let after = starts(&log);
     assert_eq!(before, after, "HEC-RAS was started again after Stop");
+    close_test(h);
 }
 
 #[test]
@@ -969,6 +997,7 @@ fn missing_d2_hec_ras_fails() {
     let all = starts(&log);
     assert_eq!(all.len(), 1, "a run that failed was repeated");
     h.get_by_label("Choose the results and press Compare when ready.");
+    close_test(h);
 }
 
 fn again(name: &str, lines: &str) {
@@ -991,6 +1020,7 @@ fn again(name: &str, lines: &str) {
         settled(&mut h);
     }
     assert!(!can && !missing, "{}", page);
+    close_test(h);
 }
 
 /// The result of HEC-RAS is whole, as a real one is, so the engine can start from it.
@@ -1020,6 +1050,7 @@ fn missing_d5_the_run_just_compared_is_there_in_one_version() {
     let page = words(&h);
     assert!(!page.contains("The plan has changed since"), "changed");
     assert!(!page.contains("No result yet"), "missing");
+    close_test(h);
 }
 
 fn held_pair(name: &str) -> (Window, PathBuf) {
@@ -1053,6 +1084,7 @@ fn missing_guard_01_replaced_reference() {
         "compared a different reference"
     );
     assert!(words(&h).contains("files changed"), "{}", words(&h));
+    close_test(h);
 }
 #[test]
 fn missing_guard_02_replaced_preparation() {
@@ -1067,6 +1099,7 @@ fn missing_guard_02_replaced_preparation() {
         "compared despite changed prepared inputs"
     );
     assert!(words(&h).contains("files changed"), "{}", words(&h));
+    close_test(h);
 }
 #[test]
 fn missing_guard_03_unexpected_solver_version() {
@@ -1080,6 +1113,7 @@ fn missing_guard_03_unexpected_solver_version() {
         h.state().validation.table.is_none(),
         "accepted a solver version that was not requested"
     );
+    close_test(h);
 }
 #[test]
 fn missing_guard_04_unexpected_hec_ras_version() {
@@ -1095,6 +1129,7 @@ fn missing_guard_04_unexpected_hec_ras_version() {
         h.state().validation.table.is_none(),
         "accepted a release that was not requested"
     );
+    close_test(h);
 }
 #[test]
 fn missing_guard_05_picking_another_release() {
@@ -1113,6 +1148,7 @@ fn missing_guard_05_picking_another_release() {
             .is_disabled(),
         "used the old release"
     );
+    close_test(h);
 }
 #[test]
 fn missing_guard_09_no_repeat_without_first() {
@@ -1128,6 +1164,7 @@ fn missing_guard_09_no_repeat_without_first() {
     settled(&mut h);
     assert_eq!(counts(h.state()), (0, 1));
     assert!(!words(&h).contains("not selected"));
+    close_test(h);
 }
 #[test]
 fn missing_guard_10_left_and_returned() {
@@ -1143,6 +1180,7 @@ fn missing_guard_10_left_and_returned() {
         h.state().validation.table.is_none(),
         "started after leaving Validate"
     );
+    close_test(h);
 }
 #[test]
 fn missing_guard_11_refused_after_preparation() {
@@ -1173,6 +1211,7 @@ fn missing_guard_11_refused_after_preparation() {
         words(&h)
     );
     assert!(key.input.is_file());
+    close_test(h);
 }
 #[test]
 fn missing_guard_12_failed_repeat() {
@@ -1193,6 +1232,7 @@ fn missing_guard_12_failed_repeat() {
         h.state().validation.table.is_none(),
         "compared even though a requested repeat failed"
     );
+    close_test(h);
 }
 #[test]
 fn missing_large_window_with_notice() {
@@ -1216,6 +1256,7 @@ fn missing_large_window_with_notice() {
     release_solver(&mut h);
     settled(&mut h);
     assert_eq!(at, h.get_by_label("Run and compare").rect());
+    close_test(h);
 }
 
 #[test]
@@ -1234,6 +1275,7 @@ fn missing_older_run_without_result_hash() {
     settled(&mut h);
     assert_eq!(counts(h.state()), (1, 1));
     assert!(h.state().validation.table.is_some(), "{}", words(&h));
+    close_test(h);
 }
 
 #[test]
@@ -1259,6 +1301,7 @@ fn missing_found_file_older_than_geometry() {
     );
     question(&mut h);
     h.get_by_label_contains("Run HEC-RAS 7.0.2");
+    close_test(h);
 }
 
 /// The geometry names a terrain of this size, as RAS Mapper notes it.
@@ -1373,6 +1416,7 @@ fn missing_round2_slow_check_for_another_plan() {
     question(&mut h);
     h.get_by_label("Run and compare p03?");
     assert!(words(&h).contains("Pure Rust as 6.6"), "{}", words(&h));
+    close_test(h);
 }
 
 #[test]
@@ -1384,6 +1428,7 @@ fn missing_round2_slow_check_for_the_prepared_version() {
     let mut h = page(app);
     question(&mut h);
     assert!(words(&h).contains("Pure Rust as 6.6"), "{}", words(&h));
+    close_test(h);
 }
 
 #[test]
@@ -1407,6 +1452,7 @@ fn missing_round2_foreign_job_is_never_adopted() {
     assert!(said.contains("Use the existing"));
     settled(&mut h);
     assert_eq!(counts(h.state()), (1, 1));
+    close_test(h);
 }
 
 #[test]
@@ -1428,6 +1474,7 @@ fn missing_round2_stale_preparation_from_plans() {
     question(&mut h);
     h.get_by_label_contains("Pre-compute with");
     assert!(!words(&h).contains("Use the existing Fast"));
+    close_test(h);
 }
 
 #[test]
@@ -1438,6 +1485,7 @@ fn missing_round2_stop_solver_in_validate() {
     settled(&mut h);
     assert_eq!(counts(h.state()), (0, 1));
     h.get_by_label("Stopped. Nothing else was started.");
+    close_test(h);
 }
 
 #[test]
@@ -1452,6 +1500,7 @@ fn missing_round2_stop_in_steps() {
     h.run_steps(4);
     settled(&mut h);
     assert!(starts(&log).is_empty());
+    close_test(h);
 }
 
 #[test]
@@ -1464,6 +1513,7 @@ fn missing_round2_stop_in_runs() {
     h.run_steps(4);
     settled(&mut h);
     assert!(starts(&log).is_empty());
+    close_test(h);
 }
 
 fn found_case(name: &str, by: &str, installed: &[&str]) {
@@ -1476,6 +1526,7 @@ fn found_case(name: &str, by: &str, installed: &[&str]) {
     settled(&mut h);
     assert!(starts(&log).is_empty());
     assert!(h.state().validation.table.is_some());
+    close_test(h);
 }
 #[test]
 fn missing_round2_only_newer_installed() {
@@ -1505,6 +1556,7 @@ fn missing_round2_solver_alone_reads_no_terrain_at_approval() {
     settled(&mut h);
     assert!(!read);
     assert!(h.state().validation.table.is_some());
+    close_test(h);
 }
 
 #[test]
@@ -1520,6 +1572,7 @@ fn missing_round2_guard13_edit_during_solver_question() {
     settled(&mut h);
     assert_eq!(counts(h.state()), (0, 0));
     assert!(h.state().notices.iter().any(|n| n.1.contains("changed")));
+    close_test(h);
 }
 #[test]
 fn missing_round2_guard14_swap_terrain() {
@@ -1537,6 +1590,7 @@ fn missing_round2_guard14_swap_terrain() {
     settled(&mut h);
     assert!(h.state().validation.table.is_none());
     h.get_by_label_contains("files changed");
+    close_test(h);
 }
 #[test]
 fn missing_round2_guard15_prior_reference() {
@@ -1556,6 +1610,7 @@ fn missing_round2_guard15_prior_reference() {
     settled(&mut h);
     assert!(h.state().validation.table.is_none());
     h.get_by_label_contains("files changed");
+    close_test(h);
 }
 #[test]
 fn missing_round2_guard16_settings_changed() {
@@ -1567,6 +1622,7 @@ fn missing_round2_guard16_settings_changed() {
     press(&mut h, "Start runs");
     settled(&mut h);
     assert_eq!(counts(h.state()), (1, 0));
+    close_test(h);
 }
 
 #[test]
@@ -1584,6 +1640,7 @@ fn missing_round2_old_solver_keeps_its_own_inputs() {
     settled(&mut h);
     assert_eq!(counts(h.state()), (1, 1));
     assert!(h.state().validation.table.is_some());
+    close_test(h);
 }
 
 #[test]
@@ -1603,6 +1660,7 @@ fn missing_round2_reference_precedes_repeat() {
     let table = h.state().validation.table.as_ref().unwrap();
     assert_eq!(table.files[0].path, first);
     assert_eq!(table.files.len(), 3);
+    close_test(h);
 }
 
 #[test]
@@ -1621,6 +1679,7 @@ fn missing_round2_stop_keeping_results() {
     assert_eq!(starts(&log).len(), 1);
     h.get_by_label("Stopped. Nothing else was started.");
     assert!(h.state().validation.table.is_none());
+    close_test(h);
 }
 
 #[test]
@@ -1641,6 +1700,7 @@ fn missing_round2_engine_version_in_the_record() {
         said.contains("Use the existing Fast Unsteady Engine 0.0.1"),
         "{said}"
     );
+    close_test(h);
 }
 #[test]
 fn missing_round2_terrain_date_only() {
@@ -1661,6 +1721,7 @@ fn missing_round2_terrain_date_only() {
         page.contains("may have changed (by date)") && !page.contains("t.tif has changed since"),
         "{page}"
     );
+    close_test(h);
 }
 
 #[test]
@@ -1694,6 +1755,7 @@ fn missing_round2_tools_are_looked_for_meanwhile() {
         1,
         "HEC-RAS was asked for and never started"
     );
+    close_test(h);
 }
 #[test]
 fn missing_round2_absent_land_cover() {
@@ -1727,6 +1789,7 @@ fn missing_round2_absent_land_cover() {
             first
         );
     }
+    close_test(h);
 }
 #[test]
 fn missing_medium_window() {
@@ -1746,6 +1809,7 @@ fn missing_medium_window() {
     }
     h.run_steps(5);
     picture(&mut h, "missing-medium");
+    close_test(h);
 }
 
 #[test]
@@ -1787,6 +1851,7 @@ fn missing_round2_stop_the_check_and_lock_both_lists() {
     settled(&mut h);
     assert_eq!(counts(h.state()), (0, 0));
     h.get_by_label(STOPPED);
+    close_test(h);
 }
 
 #[test]
@@ -1822,6 +1887,7 @@ fn missing_round2_edit_during_an_independent_run() {
         page.contains("changed") && !page.contains("did not write the requested result"),
         "{page}"
     );
+    close_test(h);
 }
 
 #[test]
@@ -1839,4 +1905,5 @@ fn missing_round2_single_release_does_not_open_a_list() {
             .is_disabled()
     );
     assert!(!h.get_by_label("HEC-RAS").accesskit_node().is_disabled());
+    close_test(h);
 }
