@@ -563,7 +563,15 @@ fn a_solver_has_one_name_in_the_whole_window() {
     h.state_mut().below = Some(Tab::Runs);
     h.run_steps(5);
     // The stand-in always reports the same solver.
-    h.get_by_label("solver: Pure Rust, asked for Full GPU");
+    let mut names = h.state().runs.iter().map(results_panel::run_name);
+    let title = names
+        .find(|s| s.contains("(Pure Rust, asked for Full GPU"))
+        .unwrap();
+    h.get_by_label(&title);
+    assert!(
+        h.query_by_label("solver: Pure Rust, asked for Full GPU")
+            .is_none()
+    );
     picture(&mut h, "names in the runs");
 
     h.state_mut()

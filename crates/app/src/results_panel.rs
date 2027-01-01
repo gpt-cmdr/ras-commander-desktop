@@ -264,9 +264,6 @@ impl App {
                         if let Some(took) = r.took() {
                             ui.label(took);
                         }
-                        if let Some(s) = r.solver_text() {
-                            ui.label(format!("solver: {s}"));
-                        }
                         if let Some(what) = r.execution() {
                             let label = ui.label(what);
                             if let Some(note) = r.report["device_note"].as_str() {
