@@ -14,6 +14,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant, SystemTime},
@@ -347,13 +348,14 @@ const UNAVAILABLE: &str = "Cannot reach the window. Nothing was sent. Open it an
 
 const CLOSED: &str = "The window was closed. Nothing was sent. Open it to continue.";
 const CHANGED: &str = "The previous window closed or access was switched off. Nothing was sent. \
-                       The next call goes to another window. Ask for the project first.";
+                       Call project_state and wait for its answer before using the other window.";
 
 // One per helper. Serialize discovery, not calls waiting for an answer.
 #[derive(Default)]
 struct Route {
     seen: bool,
     used: Option<u32>,
+    changes: usize,
 }
 const OTHER: &str = "Only another copy of the program is open. Nothing was sent. \
                      Open the copy in your MCP entry.";
@@ -448,6 +450,7 @@ fn choose(
             if let Some((pid, mut pipe)) = best {
                 if rank[0] == 1 {
                     if route.used.replace(pid).is_some() {
+                        route.changes += 1;
                         return Err(CHANGED);
                     }
                     return Ok(pipe);
@@ -507,7 +510,10 @@ pub fn stdio() {
 fn stdio_for(key: &str, launch: impl Fn(&str) -> io::Result<()> + Send + Sync + 'static) {
     let scope = Arc::new(Scope::new(key));
     let launch = Arc::new(launch);
-    let route = Arc::new(Mutex::new(Route::default()));
+    let (first, mut turn) = mpsc::channel();
+    first.send(Route::default()).unwrap();
+    let checked = Arc::new(Mutex::new(0));
+    let (mut buffered, mut known) = (0, 0);
     let busy = Arc::new(AtomicUsize::new(0));
     let mut input = io::stdin().lock();
     let output = |value: Value| {
@@ -515,6 +521,12 @@ fn stdio_for(key: &str, launch: impl Fn(&str) -> io::Result<()> + Send + Sync + 
         let _ = writeln!(out, "{value}").and_then(|_| out.flush());
     };
     loop {
+        // Calls read together precede any reply to one of them.
+        if buffered == 0 {
+            let Ok(bytes) = input.fill_buf() else { break };
+            buffered = bytes.len();
+            known = *checked.lock().unwrap();
+        }
         let mut line = Vec::new();
         let Ok(n) = (&mut input).take(MAX_BODY + 2).read_until(b'\n', &mut line) else {
             break;
@@ -522,6 +534,7 @@ fn stdio_for(key: &str, launch: impl Fn(&str) -> io::Result<()> + Send + Sync + 
         if n == 0 {
             break;
         }
+        buffered = buffered.saturating_sub(n);
         if line.last() == Some(&b'\n') {
             line.pop();
         } else if n as u64 > MAX_BODY && input.skip_until(b'\n').is_err() {
@@ -536,44 +549,68 @@ fn stdio_for(key: &str, launch: impl Fn(&str) -> io::Result<()> + Send + Sync + 
             );
             continue;
         }
-        let call = serde_json::from_slice::<Value>(&line).is_ok_and(|v| {
-            v["method"] == "tools/call"
-                && v.get("id").is_some()
-                && super::COMMANDS
-                    .iter()
-                    .any(|c| v["params"]["name"] == c.name)
+        let tool = serde_json::from_slice::<Value>(&line).ok().and_then(|v| {
+            if v["method"] != "tools/call" || v.get("id").is_none() {
+                return None;
+            }
+            super::COMMANDS
+                .iter()
+                .find(|c| v["params"]["name"] == c.name)
         });
-        if !call || busy.load(Ordering::Relaxed) >= MAX_AT_ONCE {
+        if tool.is_none() || busy.load(Ordering::Relaxed) >= MAX_AT_ONCE {
             if let Some(value) = respond(&line, |_, _| {
                 Err("The helper is busy. Nothing was sent. Try again shortly.".into())
             }) {
-                output(value)
+                output(value);
             }
             continue;
         }
         let (scope, launch, busy) = (scope.clone(), launch.clone(), busy.clone());
-        let route = route.clone();
+        // Pass the route in input order. Only discovery waits for the preceding call.
+        let (pass, next) = mpsc::channel();
+        let before = std::mem::replace(&mut turn, next);
+        let checked = checked.clone();
+        let project = tool.is_some_and(|c| c.name == "project_state");
         busy.fetch_add(1, Ordering::Relaxed);
         thread::spawn(move || {
             let now = Instant::now();
-            let answer = scope
-                .as_ref()
-                .as_ref()
-                .map_err(|_| UNAVAILABLE)
-                .and_then(|s| choose(s, now + QUICK, &mut route.lock().unwrap(), &*launch))
-                .and_then(|pipe| {
-                    // No discovery, restart or retry after this point.
-                    send(&pipe, &line, Instant::now() + QUICK).map_err(|_| LOST)?;
-                    let data = receive(&pipe, MAX_REPLY, now + Duration::from_secs(44))
-                        .map_err(|_| LOST)?;
-                    serde_json::from_slice(&data).map_err(|_| LOST)
-                });
+            let mut route = before.recv().unwrap();
+            let pipe = if !project && known != route.changes {
+                Err(CHANGED)
+            } else {
+                scope
+                    .as_ref()
+                    .as_ref()
+                    .map_err(|_| UNAVAILABLE)
+                    .and_then(|s| choose(s, now + QUICK, &mut route, &*launch))
+            };
+            let changes = route.changes;
+            let _ = pass.send(route);
+            let answer = pipe.and_then(|pipe| {
+                // No discovery, restart or retry after this point.
+                send(&pipe, &line, Instant::now() + QUICK).map_err(|_| LOST)?;
+                let data =
+                    receive(&pipe, MAX_REPLY, now + Duration::from_secs(44)).map_err(|_| LOST)?;
+                serde_json::from_slice(&data).map_err(|_| LOST)
+            });
             let reply = match answer {
                 Ok(value) => Some(value),
                 Err(why) => respond(&line, |_, _| Err(why.into())),
             };
             if let Some(value) = reply {
-                output(value)
+                if project && known != changes && value["result"]["isError"] == false {
+                    // Keep reading calls while a large reply drains. Only the newline
+                    // and the change it confirms must be seen together by the reader.
+                    let mut out = io::stdout().lock();
+                    if write!(out, "{value}").and_then(|_| out.flush()).is_ok() {
+                        let mut done = checked.lock().unwrap();
+                        if writeln!(out).and_then(|_| out.flush()).is_ok() {
+                            *done = changes.max(*done);
+                        }
+                    }
+                } else {
+                    output(value);
+                }
             }
             busy.fetch_sub(1, Ordering::Relaxed);
         });

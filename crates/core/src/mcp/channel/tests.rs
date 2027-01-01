@@ -117,6 +117,9 @@ fn child() {
                     .unwrap()
                     .write_all(b"x")
                     .unwrap();
+                if tool == "project_state" && dir.join("hold").exists() {
+                    until(|| dir.join("resume").exists());
+                }
                 if tool == "start_run" {
                     while !dir.join("resume").is_file()
                         && dir.exists()
@@ -221,6 +224,8 @@ impl Drop for Trial {
     }
 }
 const STATE: &str = r#"{"id":7,"method":"tools/call","params":{"name":"project_state"}}"#;
+const SELECT: &str =
+    r#"{"id":9,"method":"tools/call","params":{"name":"select_plan","arguments":{"plan":"p02"}}}"#;
 const ASK: &str = r#"{"id":8,"method":"tools/call","params":{"name":"start_run"}}"#;
 
 #[test]
@@ -253,6 +258,64 @@ fn last_focus_then_stay_until_closed_and_warn_before_changing() {
     assert!(h.call().to_string().contains("Nothing was sent"));
     assert_eq!(fs::read(file).unwrap(), b"x");
     assert!(h.call().to_string().contains("second"));
+    b.kill().unwrap();
+    b.wait().unwrap();
+}
+
+#[test]
+fn together_after_a_change_only_the_project_question_reaches_the_window() {
+    let t = Trial::new();
+    let (mut a, _) = t.window("first");
+    let mut h = t.helper();
+    assert!(h.call().to_string().contains("first"));
+    let (mut b, file) = t.window("second");
+    a.kill().unwrap();
+    a.wait().unwrap();
+
+    let last = SELECT.replace("\"id\":9", "\"id\":10");
+    h.send(&format!("{SELECT}\n{STATE}\n{last}"));
+    let mut replies = [h.read(), h.read(), h.read()];
+    replies.sort_by_key(|r| r["id"].as_u64().unwrap());
+    assert_eq!(fs::read(&file).unwrap(), b"x");
+    assert_eq!(replies[0]["id"], 7);
+    assert!(replies[0].to_string().contains("second"));
+    for reply in &replies[1..] {
+        assert_eq!(reply["result"]["content"][0]["text"], CHANGED);
+    }
+    h.send(SELECT);
+    let selected = h.read();
+    assert!(selected.to_string().contains("second"), "{selected}");
+    assert_eq!(fs::read(file).unwrap(), b"xx");
+    b.kill().unwrap();
+    b.wait().unwrap();
+}
+
+#[test]
+fn one_at_a_time_after_closed_wait_for_the_new_project() {
+    let t = Trial::new();
+    let (mut a, _) = t.window("first");
+    let mut h = t.helper();
+    h.send(SELECT);
+    assert!(h.read().to_string().contains("first"));
+    a.kill().unwrap();
+    a.wait().unwrap();
+    assert_eq!(h.call()["result"]["content"][0]["text"], CLOSED);
+    let (mut b, file) = t.window("second");
+    assert_eq!(h.call()["result"]["content"][0]["text"], CHANGED);
+    h.send(SELECT);
+    assert_eq!(h.read()["result"]["content"][0]["text"], CHANGED);
+    assert!(fs::read(&file).unwrap().is_empty());
+    fs::write(t.0.join("hold"), []).unwrap();
+    h.send(STATE);
+    until(|| fs::read(&file).unwrap() == b"x");
+    h.send(SELECT);
+    assert_eq!(h.read()["result"]["content"][0]["text"], CHANGED);
+    fs::write(t.0.join("resume"), []).unwrap();
+    assert!(h.read().to_string().contains("second"));
+    h.send(SELECT);
+    let selected = h.read();
+    assert!(selected.to_string().contains("second"), "{selected}");
+    assert_eq!(fs::read(file).unwrap(), b"xx");
     b.kill().unwrap();
     b.wait().unwrap();
 }

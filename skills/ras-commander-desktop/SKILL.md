@@ -8,8 +8,8 @@ description: Drive an open RAS Commander Desktop window through its MCP tools - 
 Only the person turns access on or off, and only the person allows a run.
 On Windows the person can use **Copy MCP entry** in **Agent access** to connect your program.
 The first tool call finds or opens a window. The helper stays with the window it used.
-If it reports a change of window, nothing was sent and your next call should be
-`project_state` to check the project in the other window.
+After a window change warning, call `project_state` on its own and wait for the answer
+before sending any other call, or the helper will refuse it.
 If a call loses its connection, check what happened before asking again. The helper never repeats it.
 
 The person may be away. The computer must be awake and the person signed in. The window can be
