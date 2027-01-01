@@ -22,8 +22,9 @@ const ABOUT: &str = "CLB Engineering, about this program";
 const SIGNS: &str = "✔▲✖●◆○⏷🗖🗗🗙🌙";
 
 /// The bar at the top after the project, from left to right.
-const BAR: [&str; 8] = [
+const BAR: [&str; 9] = [
     "Plans",
+    "Validate",
     "Engine not found",
     "Agent access: off",
     "Plan",
@@ -130,7 +131,10 @@ fn the_top_bar_and_the_bottom_line_are_one_line_each() {
         // Only a mode that does something is there.
         let plans = h.get_by_label("Plans");
         assert_eq!(plans.accesskit_node().toggled(), Some(Toggled::True));
-        assert!(h.query_by_label("Validate").is_none());
+        assert_eq!(
+            h.get_by_label("Validate").accesskit_node().toggled(),
+            Some(Toggled::False)
+        );
     }
     end(h, &prj);
 }
@@ -530,7 +534,7 @@ fn the_top_bar_names_what_runs_the_plans() {
             h.set_size(egui::vec2(*width, 0.56 * *width + 56.0));
             h.run_steps(4);
             let mut names = BAR;
-            names[1] = word;
+            names[2] = word;
             in_one_line(h, &names);
             let project = h.get_by_label("Project: Small").rect();
             assert!(project.width() > 60.0, "{word}: {project}");
@@ -1048,7 +1052,7 @@ fn a_snapshot_that_cannot_be_saved_is_said_where_it_can_be_read() {
 }
 
 /// What the button copies.
-fn copied(h: &mut Harness<'static, App>) -> String {
+pub(super) fn copied(h: &mut Harness<'static, App>) -> String {
     // The window can have more lines than before.
     h.run_steps(3);
     h.get_by_label("Copy").click();
