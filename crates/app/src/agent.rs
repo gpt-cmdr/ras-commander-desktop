@@ -66,10 +66,10 @@ pub(super) struct PendingVerify {
     pub job: Job<bool>,
 }
 
-/// Keeps **Allow this run** bound to the exact ready answer that was already shown enabled when a
+/// Keeps an approval button bound to the exact ready answer that was already shown enabled when a
 /// press began, across mouse, touch, Enter, Space and screen-reader actions.
 #[derive(Default)]
-struct AllowButton {
+pub(crate) struct AllowButton {
     /// Answer token shown enabled on the immediately preceding frame.
     shown_last_frame: Option<u64>,
     /// Cumulative frame number of `shown_this_frame`.
@@ -82,13 +82,22 @@ struct AllowButton {
 }
 
 impl AllowButton {
-    fn fingerprint(value: impl std::hash::Hash) -> u64 {
+    pub(crate) fn fingerprint(value: impl std::hash::Hash) -> u64 {
         let mut h = DefaultHasher::new();
         value.hash(&mut h);
         h.finish()
     }
 
-    fn show(&mut self, ui: &mut Ui, token: Option<u64>) -> bool {
+    pub(crate) fn show(&mut self, ui: &mut Ui, token: Option<u64>) -> bool {
+        self.show_labeled(ui, "Allow this run", token).1
+    }
+
+    pub(crate) fn show_labeled(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        token: Option<u64>,
+    ) -> (egui::Response, bool) {
         let ctx = ui.ctx().clone();
         let now = ctx.cumulative_frame_nr();
         if self.frame != Some(now) {
@@ -111,12 +120,12 @@ impl AllowButton {
         }
 
         let id_salt = match token {
-            Some(fp) => ("allow-this-run", true, fp),
-            None => ("allow-this-run", false, 0u64),
+            Some(fp) => ("allow-button", label, true, fp),
+            None => ("allow-button", label, false, 0u64),
         };
         let response = ui
             .push_id(id_salt, |ui| {
-                ui.add_enabled(token.is_some(), egui::Button::new("Allow this run"))
+                ui.add_enabled(token.is_some(), egui::Button::new(label))
             })
             .inner;
 
@@ -141,11 +150,11 @@ impl AllowButton {
         }
 
         if !response.clicked() {
-            return false;
+            return (response, false);
         }
         // Reject presses or screen-reader actions from a frame when this answer was not shown on.
         if token.is_none() || self.shown_last_frame != token {
-            return false;
+            return (response, false);
         }
         // Reject OS key-repeat events from Enter/Space held down before the button turned on.
         let key_repeat_only = ui.input(|i| {
@@ -176,7 +185,7 @@ impl AllowButton {
                 i.has_accesskit_action_request(response.id, egui::accesskit::Action::Click);
             has_repeat && !has_fresh_key && !has_pointer && !has_a11y
         });
-        !key_repeat_only
+        (response, !key_repeat_only)
     }
 }
 

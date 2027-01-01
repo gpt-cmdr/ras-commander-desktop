@@ -122,7 +122,12 @@ struct Process {
 
 impl Job {
     /// Notes the job and makes the record of each plan.
-    pub(super) fn begin(order: &Order, number: &str) -> Result<Self, String> {
+    pub(super) fn begin(
+        order: &Order,
+        number: &str,
+        control: &Control,
+        say: &dyn Fn(Said),
+    ) -> Result<Self, String> {
         let place = attempt::note_path(number, &order.notes).ok_or(attempt::NO_NOTES)?;
         // The script works in another folder.
         let place = std::path::absolute(place).map_err(attempt::not_noted)?;
@@ -153,7 +158,7 @@ impl Job {
             stuck: None,
             last: Doing::default(),
         };
-        match job.note(order) {
+        match job.note(order, control, say) {
             Ok(()) => Ok(job),
             Err(e) => {
                 job.close(1);
@@ -162,7 +167,7 @@ impl Job {
         }
     }
 
-    fn note(&mut self, order: &Order) -> Result<(), String> {
+    fn note(&mut self, order: &Order, control: &Control, say: &dyn Fn(Said)) -> Result<(), String> {
         let failed = |p: &Path, e| format!("could not create {}: {e}", p.display());
         for dir in [&order.runs_dir, &made_dir(&order.runs_dir)] {
             fs::create_dir_all(dir).map_err(|e| failed(dir, e))?;
@@ -179,6 +184,7 @@ impl Job {
         fs::create_dir(&self.place).map_err(attempt::not_noted)?;
         self.save()?;
         self.pause("noted");
+        let mut cache = Default::default();
         for n in 0..self.left.len() {
             let a = &self.left[n];
             if let Err(e) = fs::create_dir(&a.folder) {
@@ -187,7 +193,27 @@ impl Job {
                 self.left.truncate(n);
                 return Err(why);
             }
-            if let Err(e) = self.write(a, |_| ()).1 {
+            let note = |r: &mut NativeRun| {
+                if order.task != Task::Compute {
+                    return;
+                }
+                if order.texts.for_plan(&a.plan) {
+                    order.texts.note(&mut r.extra)
+                } else if let Ok(mut model) = super::Texts::comparison(&order.project, &a.plan)
+                    && model.check_once(
+                        &control.stop,
+                        &|n| {
+                            say(Said::Doing(super::Doing::plain(format!(
+                                "Checking terrain, {n} %"
+                            ))))
+                        },
+                        &mut cache,
+                    )
+                {
+                    model.note(&mut r.extra);
+                }
+            };
+            if let Err(e) = self.write(a, note).1 {
                 // Nor are the folders of the plans after it.
                 self.left.truncate(n + 1);
                 return Err(e);

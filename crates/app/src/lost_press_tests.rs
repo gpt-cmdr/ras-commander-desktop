@@ -1330,3 +1330,86 @@ fn map_floating_notices_pictures_light_and_dark() {
         }
     }
 }
+
+#[test]
+fn validate_missing_permission_binds_answer_and_survives_late_notice() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("validate-missing-press");
+    let plan = dir.join("M.p02");
+    let text = std::fs::read_to_string(&plan).unwrap();
+    std::fs::write(
+        &plan,
+        format!("{text}Then=breach, compare\nFake=whole\nFake=slow\n"),
+    )
+    .unwrap();
+    std::fs::remove_file(dir.join("M.p02.tmp.hdf")).unwrap();
+    app.hold_maps = true;
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = sized(app, [1280.0, 720.0], 1.0);
+    allow_slow_clicks(&mut h);
+    press(&mut h, "Validate");
+    let start = std::time::Instant::now();
+    while !h
+        .query_by_label("Run and compare")
+        .is_some_and(|n| !n.accesskit_node().is_disabled())
+    {
+        assert!(start.elapsed() < Duration::from_secs(20), "validate scan");
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Start a batch that prepares p02 first and then asks permission inline ("Allow and run" / "Leave it out").
+    press(&mut h, "Run and compare");
+    wait(&mut h, "start question", |a| {
+        a.before.is_some() && a.question().is_some()
+    });
+    press(&mut h, "Start runs");
+    wait(&mut h, "permission shown", |a| {
+        a.batch.as_ref().is_some_and(|b| b.asks("p02"))
+    });
+    h.run_steps(3);
+
+    // 1. Late notice during press on "Leave it out" must not move it or lose the click, and a
+    //    press held across a changed assessment must not approve the new answer.
+    let allow_before = h.get_by_label("Allow and run").rect();
+    let leave_before = h.get_by_label("Leave it out").rect();
+    let at = allow_before.center();
+    h.event(egui::Event::PointerMoved(at));
+    h.event(pointer(at, true));
+    h.step();
+    // Simulate a different assessment arriving while holding Allow and run.
+    if let Some(b) = h.state_mut().batch.as_mut()
+        && let Some(Ok(a)) = b.permission_mut()
+    {
+        a.looked_at = Some(a.looked_at.unwrap_or(0).wrapping_add(1));
+    }
+    h.step();
+    h.event(pointer(at, false));
+    h.run_steps(3);
+    assert!(
+        h.state().batch.as_ref().is_some_and(|b| b.asks("p02")),
+        "releasing a press started on an older assessment approved a different Validate permission"
+    );
+
+    // 2. Late notice appearing while pressing "Leave it out" must neither move nor drop the click.
+    let at = leave_before.center();
+    h.event(egui::Event::PointerMoved(at));
+    h.event(pointer(at, true));
+    h.step();
+    h.state_mut()
+        .report(Notice::Project, "Late notice in Validate.".into());
+    h.step();
+    let leave_after = h.get_by_label("Leave it out").rect();
+    assert!(
+        same_rect(leave_before, leave_after),
+        "Leave it out moved from {leave_before:?} to {leave_after:?}"
+    );
+    h.event(pointer(at, false));
+    h.run_steps(3);
+    assert!(
+        h.state().batch.is_none(),
+        "Leave it out click was lost when a notice arrived in Validate"
+    );
+    drop(h);
+    remove(dir);
+}

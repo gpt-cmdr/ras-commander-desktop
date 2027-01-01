@@ -341,7 +341,8 @@ pub struct App {
     typing: Option<egui::Id>,
     selected: usize,
     mode: Mode,
-    validation: validation::Page,
+    validation: Box<validation::Page>,
+    batch: Option<Box<validation::Batch>>,
     plans_pending: bool,
     /// The panels around the map. `below` is what the drawer under it shows.
     plan_panel: bool,
@@ -502,6 +503,7 @@ impl App {
             selected: 0,
             mode: Mode::Plans,
             validation: Default::default(),
+            batch: None,
             plans_pending: false,
             tables: None,
             below,
@@ -694,6 +696,7 @@ impl App {
                     .group([snapshots::record_key(&record)].into());
             }
             self.running.push(plans::Active {
+                approved: None,
                 run: (self.agent.snapshots).found(record, _ctx, self.settings.attempts()),
                 log: VecDeque::new(),
             });
@@ -947,6 +950,7 @@ impl App {
         }
         self.poll_runs(ctx);
         self.poll_make(ctx);
+        self.poll_batch(ctx);
         self.poll_copy(ctx);
     }
 
@@ -989,7 +993,7 @@ impl App {
         egui::Panel::bottom("line")
             .frame(look::line(ui, 1))
             .show(ui, |ui| self.bottom_line(ui, &ctx));
-        if !self.notices_on_map(ui) {
+        if (self.mode != Mode::Validate || self.project.is_none()) && !self.notices_on_map(ui) {
             // A notice must not push Run down, Stop up, or the Runs drawer up.
             self.notices_panel(ui);
         }

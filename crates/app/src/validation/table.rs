@@ -570,6 +570,13 @@ fn errors(run: &v::Run) -> Vec<String> {
     .collect()
 }
 
+fn release(s: &str) -> &str {
+    if s == "7.0" { "7.0.2" } else { s }
+}
+pub(super) fn versions(h: &str, s: &str) -> Option<String> {
+    (!h.is_empty() && !s.is_empty() && h != release(s))
+        .then(|| format!("Different versions: HEC-RAS {h}, solver as {}", release(s)))
+}
 pub(super) fn summary(c: &v::Comparison, i: usize) -> String {
     use v::RecordIssue::*;
     let origin = &c.files[i].origin;
@@ -597,6 +604,9 @@ pub(super) fn summary(c: &v::Comparison, i: usize) -> String {
             Fact::Missing => "Solver not recorded".into(),
             s => fact(s),
         });
+    }
+    if let Known(v) = field!(rules) {
+        parts.push(format!("as {}", release(v)))
     }
     let early = c
         .windows
@@ -854,6 +864,7 @@ impl Page {
                         self.start(ui.ctx(), None, true);
                     }
                     if ui.button("Tolerances").clicked() {
+                        self.missing.disarm();
                         self.edit = Editor::default();
                         self.limits = if self.limits.is_some() {
                             None
@@ -871,6 +882,13 @@ impl Page {
             self.refusal(ui, e);
         }
         let Some(c) = table else {
+            if self.notice.is_none() && self.error.is_none() && self.work.is_none() {
+                if let Some(hint) = self.missing.hint {
+                    ui.label(hint);
+                } else if self.entries.len() < 2 {
+                    ui.label("Choose a plan and run what is missing to compare two results.");
+                }
+            }
             for (i, &index) in self.pair.iter().enumerate() {
                 if let Some(e) = self.entries.get(index) {
                     short(ui, format!("{}   {} · {}", CHOICES[i].0, e.name, e.when));
@@ -878,6 +896,20 @@ impl Page {
             }
             return;
         };
+        if let Some(hint @ (missing::STOPPED | missing::OMITTED)) = self.missing.hint {
+            ui.label(hint);
+        }
+        if let Known(h) = &c.files[0].origin.file.version {
+            let other = &c.files[1].origin;
+            let rules = other.record.as_ref().map_or(other.file.rules, |r| r.rules);
+            if hec(&c.files[0])
+                && let Known(s) = rules
+                && let Some(line) = versions(h, s)
+            {
+                ui.add_space(4.);
+                ui.small(line);
+            }
+        }
         if let Some(next) = self.next
             && self.work.is_none()
         {
@@ -898,6 +930,7 @@ impl Page {
                 ui.horizontal(|ui| {
                     ui.strong("Tolerances changed");
                     if ui.button("Usual tolerances").clicked() {
+                        self.missing.disarm();
                         self.start(ui.ctx(), Some(Limits::of(c.unit)), false);
                     }
                 });
@@ -921,7 +954,16 @@ impl Page {
                 .max_height((ui.available_height() * 0.42).max(90.))
                 .show(ui, |ui| {
                     origins(ui, &c);
-                    ui.weak("Second minus first · The inputs are compared by date only.");
+                    ui.weak("Second minus first");
+                    for e in self
+                        .entries
+                        .iter()
+                        .filter(|e| c.files.iter().any(|f| f.path == e.path))
+                    {
+                        if let Some(note) = &e.note {
+                            ui.small(format!("{} · {note}", e.name));
+                        }
+                    }
                     for e in &c.excluded {
                         self.refusal(ui, e);
                     }
@@ -975,6 +1017,14 @@ impl Page {
                     self.row = Some(i);
                     self.diff.select(&c, i, small);
                     ui.ctx().request_discard("changed comparison row");
+                }
+                if c.files
+                    .iter()
+                    .any(|f| !hec(f) && self.missing.prepared.as_ref() != Some(&f.path))
+                {
+                    ui.small(
+                "Whether the solver's prepared files belong to these inputs is known by date only.",
+            );
                 }
                 if !c.not_in_model.is_empty() {
                     ui.label(format!("Not in this model: {}", c.not_in_model.join(", ")));

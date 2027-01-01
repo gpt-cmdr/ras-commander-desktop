@@ -46,6 +46,13 @@ impl ResultFile {
     }
 }
 
+/// Read just the provenance in the file, without hashing the result or trusting a sidecar.
+pub fn writer(path: &Path) -> Result<super::Run, Refused> {
+    let budget = DecodeBudget::new(ROOM as u64 / 2, Duration::from_secs(10))
+        .map_err(|e| Not::from(e.to_string()))?;
+    Ok(File::open(path, 0, budget.into(), 0, &AtomicBool::new(false), &|_| {})?.run)
+}
+
 /// Inspect one result without starting a comparison. None if cancelled.
 pub fn inspect(path: &Path, cancel: &AtomicBool) -> Result<Option<ResultFile>, Refused> {
     let read = || -> Got<ResultFile> {

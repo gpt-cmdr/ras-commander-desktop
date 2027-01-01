@@ -683,7 +683,7 @@ fn carry_out(
     say: &dyn Fn(Said),
 ) -> Result<(), String> {
     order.unchanged()?;
-    let mut job = Job::begin(order, number)?;
+    let mut job = Job::begin(order, number, control, say)?;
     let result = job.work(order, control, say);
     // What nobody knows the end of stays as it is until the project is opened again.
     if !matches!(&result, Err(e) if e == crate::attempt::LOST) {
