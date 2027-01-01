@@ -67,12 +67,35 @@ impl Texts {
         Ok(texts)
     }
 
-    pub fn digest(&self) -> [u8; 32] {
+    fn digest(&self, data: bool) -> [u8; 32] {
         let mut digest = Sha256::new();
-        for (_, value) in self.0.iter().chain(&self.1) {
+        for (_, value) in self.0.iter().chain(self.1.iter().filter(|_| data)) {
             digest.update(value.unwrap_or_default());
         }
         digest.finalize().into()
+    }
+
+    pub(crate) fn note(&self, extra: &mut serde_json::Map<String, serde_json::Value>) {
+        if !self.is_empty() {
+            let key = if self.1.is_empty() {
+                "sources"
+            } else {
+                "approved_inputs"
+            };
+            extra.insert(key.into(), serde_json::json!(self.digest(true)));
+        }
+    }
+
+    /// A record of just the texts proves a change to them, not that other files stayed the same.
+    pub(crate) fn matches(
+        &self,
+        extra: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<bool> {
+        let full = extra.get("approved_inputs");
+        let value = full.or_else(|| extra.get("sources"))?;
+        let recorded: [u8; 32] = serde_json::from_value(value.clone()).ok()?;
+        let same = recorded == self.digest(full.is_some());
+        (!same || full.is_some() || self.1.is_empty()).then_some(same)
     }
 
     pub fn prepared(input: &Path, files: &crate::project::Companions) -> Option<[u8; 32]> {

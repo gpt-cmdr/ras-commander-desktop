@@ -591,7 +591,10 @@ impl App {
                         key.allowed.add(need);
                     }
                     let (threads, follow) = (before.threads, before.follow_ras);
-                    requests.extend(self.request(i, solver, threads, follow, &key, Some(a)));
+                    if let Some(mut req) = self.request(i, solver, threads, follow, &key, Some(a)) {
+                        req.approved = Some(row.texts.clone());
+                        requests.push(req);
+                    }
                 }
                 Some(Way::Preprocess) => preprocess.push(&plans[i]),
                 Some(Way::HecRas) => natives.push(&plans[i]),

@@ -935,8 +935,8 @@ impl Record {
         }
         self
     }
-    pub fn model(&self) -> Option<[u8; 32]> {
-        serde_json::from_value(self.extra.get("approved_inputs")?.clone()).ok()
+    pub fn same_model(&self, model: &crate::native::Texts) -> Option<bool> {
+        model.matches(&self.extra)
     }
 
     pub fn prepared_hash(&self) -> Option<[u8; 32]> {
@@ -1461,9 +1461,7 @@ fn solve(
         if model.changed() {
             return Err(crate::native::CHANGED.into());
         }
-        record
-            .extra
-            .insert("approved_inputs".into(), json!(model.digest()));
+        model.note(&mut record.extra);
     }
     if let Some(hash) = crate::native::Texts::prepared(&req.input, &req.companions) {
         record.extra.insert("prepared_inputs".into(), json!(hash));

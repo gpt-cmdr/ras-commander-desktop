@@ -189,11 +189,10 @@ impl Job {
             }
             let note = |r: &mut NativeRun| {
                 if order.task != Task::Geometry {
-                    let model = super::Texts::of(&order.project, &a.plan);
-                    r.extra.insert("sources".into(), json!(model.digest()));
                     if order.plans.len() == 1 && !order.texts.is_empty() {
-                        r.extra
-                            .insert("approved_inputs".into(), json!(order.texts.digest()));
+                        order.texts.note(&mut r.extra);
+                    } else {
+                        super::Texts::of(&order.project, &a.plan).note(&mut r.extra);
                     }
                 }
             };

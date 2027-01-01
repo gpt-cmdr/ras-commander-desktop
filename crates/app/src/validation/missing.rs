@@ -95,6 +95,12 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    #[cfg(test)]
+    pub(super) fn checked(&self) -> bool {
+        self.scan.as_ref().and_then(Job::ready).is_some()
+            && self.look.as_ref().is_some_and(|l| l.job.ready().is_some())
+    }
+
     pub(super) fn disarm(&mut self) {
         self.intent = Arc::new(());
     }
@@ -222,7 +228,7 @@ impl Batch {
                     .as_ref()
                     .is_none_or(|(_, _, h)| Some(*h) == r.prepared_hash())
                 && r.input == req.input
-                && r.model().is_none_or(|m| m == self.expected.model.digest())
+                && r.same_model(&self.expected.model) != Some(false)
         });
         if r.status == Status::Written
             && matches
@@ -262,7 +268,7 @@ impl Batch {
                 .release
                 .as_ref()
                 .is_some_and(|h| h.release.name == r.hec_ras)
-            && r.model() == Some(self.expected.model.digest())
+            && r.same_model(&self.expected.model) == Some(true)
         {
             self.expected.results[side] = Some(ResultOf {
                 path: path.clone(),
@@ -308,7 +314,7 @@ impl App {
         request: Option<&Request>,
     ) -> [Line; 3] {
         let mut rows = [Line::default(), Line::default(), Line::default()];
-        let model = scan.model.digest();
+        let model = &scan.model;
         let project = self.project.as_ref().unwrap();
         for r in project.hec_ras_runs.iter().filter(|r| {
             r.plan == p.number && r.task == Task::Compute && r.status() == Status::Written
@@ -323,9 +329,9 @@ impl App {
                         path: path.clone(),
                         date: r.started_ms,
                         hash: r.result_sha256,
-                        certain: r.model().is_some() && r.result_sha256.is_some(),
+                        certain: r.same_model(model) == Some(true) && r.result_sha256.is_some(),
                     },
-                    r.model().is_some_and(|m| m != model),
+                    r.same_model(model) == Some(false),
                 );
             }
         }
@@ -349,14 +355,14 @@ impl App {
             {
                 continue;
             }
-            let old = r.model().is_some_and(|m| m != model)
+            let old = r.same_model(model) == Some(false)
                 || r.prepared_hash().is_some_and(|h| Some(h) != scan.prepared);
             row.consider(
                 ResultOf {
                     path: path.clone(),
                     date: r.started_unix.saturating_mul(1000),
                     hash: r.result_sha256,
-                    certain: r.model().is_some() && r.result_sha256.is_some(),
+                    certain: r.same_model(model) == Some(true) && r.result_sha256.is_some(),
                 },
                 old,
             );
@@ -495,6 +501,7 @@ impl App {
         } else {
             H
         };
+        let failures = batch.map_or(&panel.failed, |b| &b.why).clone();
         let batch = batch.map(|b| b.remaining);
         let work = self.make.stage(n);
         let native_row = if computing.is_some() { native_side } else { E };
@@ -517,6 +524,11 @@ impl App {
         let mut stop = None;
         let mut changed = false;
 
+        let only_this = self
+            .make
+            .work
+            .as_ref()
+            .is_some_and(|w| w.left.len() == 1 && w.left.contains(n));
         let before_release = self.make.release.clone();
         ui.separator();
         ui.heading("Run what is missing");
@@ -584,7 +596,7 @@ impl App {
                             }
                         });
                         ticks[j] = tick;
-                        row.why = panel.failed[j].clone().or_else(|| issues[j].clone());
+                        row.why = failures[j].clone().or_else(|| issues[j].clone());
                         let status = if pending && row.running.is_none() {
                             "Checking files…".into()
                         } else if j == AGAIN && row.running.is_none() && row.why.is_none() {
@@ -596,9 +608,15 @@ impl App {
                             ui.horizontal_wrapped(|ui| {
                                 let is_engine = j == E && waiting_engine;
                                 if ui
-                                    .button("Stop")
+                                    .button(if is_engine || only_this {
+                                        "Stop"
+                                    } else {
+                                        "Stop all HEC-RAS runs"
+                                    })
                                     .accessible_name(if is_engine {
                                         "Stop solver"
+                                    } else if !only_this {
+                                        "Stop all HEC-RAS runs"
                                     } else {
                                         "Stop HEC-RAS"
                                     })
@@ -611,7 +629,7 @@ impl App {
                         } else {
                             ui.add(egui::Label::new(RichText::new(&status).small()).truncate())
                                 .on_hover_text(&status);
-                            if j != AGAIN
+                            if (j != AGAIN || failures[j].is_some())
                                 && let Some(why) = &row.why
                             {
                                 ui.collapsing("Why?", |ui| {
@@ -645,11 +663,10 @@ impl App {
                 } else {
                     self.queue.retain(|r| r.plan != *n);
                 }
-            } else if let Some(w) = &self.make.work
-                && w.left.len() == 1
-                && w.left.contains(n)
-            {
-                w.cancel();
+            } else if only_this {
+                self.make.work.as_ref().unwrap().cancel();
+            } else {
+                self.stop_hec_ras();
             }
         }
         let can = !pending
@@ -730,6 +747,13 @@ impl App {
                     }
                 } else if j != AGAIN {
                     if let Some(result) = rows[j].result.take() {
+                        let label = if result.certain {
+                            label
+                        } else if j == H {
+                            "HEC-RAS".to_owned()
+                        } else {
+                            format!("{ENGINE} · {}", solver.label())
+                        };
                         let details = if result.certain {
                             date_text(result.date, false)
                         } else {
@@ -800,7 +824,7 @@ impl App {
         ctx: &egui::Context,
     ) -> Option<Box<Batch>> {
         let mut yes = false;
-        let mut cancel = false;
+        let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let screen = ctx.content_rect();
         look::question(ctx, "before").show(ctx, |ui| {
             ui.set_width((screen.width() - 60.).min(520.));
@@ -817,7 +841,7 @@ impl App {
                 });
             ui.horizontal(|ui| {
                 yes = primary(ui, self.being_read().is_none(), "Start runs").clicked();
-                cancel = ui.button("Cancel").on_hover_text("Esc").clicked();
+                cancel |= ui.button("Cancel").on_hover_text("Esc").clicked();
             });
         });
         if yes {

@@ -204,14 +204,8 @@ impl NativeRun {
             && !self.extra.contains_key("ended")
     }
 
-    pub fn model(&self) -> Option<[u8; 32]> {
-        serde_json::from_value(
-            self.extra
-                .get("approved_inputs")
-                .or_else(|| self.extra.get("sources"))?
-                .clone(),
-        )
-        .ok()
+    pub fn same_model(&self, model: &crate::native::Texts) -> Option<bool> {
+        model.matches(&self.extra)
     }
 
     pub fn same_attempt(&self, other: &Self) -> bool {

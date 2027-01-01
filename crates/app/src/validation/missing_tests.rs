@@ -129,6 +129,7 @@ fn missing_first_run_repeat_and_restart() {
     app.engine = None;
     app.hold_maps = true;
     open(&mut app, &dir.join("M.prj"));
+    app.make.tools = Some(Job::Ready(native::Tools::default()));
     let mut h = page(app);
     assert!(h.state().validation.table.is_none());
     press(&mut h, "Compare");
@@ -224,6 +225,31 @@ fn missing_uses_the_found_file_and_only_the_new_attempt() {
     press(&mut h, "Start runs");
     until(&mut h, "pair", |a| a.validation.table.is_some());
     assert_eq!(counts(h.state()), (0, 1));
+    until(&mut h, "record checked", |a| a.validation.missing.checked());
+    assert!(
+        h.get_by_label("Run and compare")
+            .accesskit_node()
+            .is_disabled()
+    );
+    let original = h.state().runs[0].clone();
+    for field in ["plan", "version", "solver", "threads"] {
+        let r = &mut h.state_mut().runs[0];
+        match field {
+            "plan" => r.plan = "p01".into(),
+            "version" => r.report["engine_report"]["version"] = "different".into(),
+            "solver" => r.report["engine_report"]["solver"] = Solver::Amg.flag().into(),
+            _ => r.arguments[5] = "99".into(),
+        }
+        h.run_steps(3);
+        assert!(
+            !h.get_by_label("Run and compare")
+                .accesskit_node()
+                .is_disabled(),
+            "{field}"
+        );
+        h.state_mut().runs[0] = original.clone();
+    }
+    h.run_steps(3);
     assert_eq!(
         h.state().validation.table.as_ref().unwrap().files[0].path,
         found
@@ -261,7 +287,9 @@ fn missing_never_restarts_an_unsettled_attempt() {
     fs::write(record, json.to_string()).unwrap();
     open(&mut app, &prj);
     assert!(app.runs[0].unresolved());
-    let h = page(app);
+    let mut h = page(app);
+    until(&mut h, "unknown", |a| a.validation.missing.checked());
+    h.get_by_label_contains("It isn't known whether");
     assert!(
         h.get_by_label("Run and compare")
             .accesskit_node()
@@ -272,7 +300,7 @@ fn missing_never_restarts_an_unsettled_attempt() {
     remove(dir);
 }
 
-fn release_solver(h: &mut Window) {
+fn solver_folder(h: &mut Window) -> PathBuf {
     let dir = h.state().project.as_ref().unwrap().runs_dir();
     let folder = || {
         fs::read_dir(&dir)
@@ -282,7 +310,11 @@ fn release_solver(h: &mut Window) {
             .find(|p| p.join("engine.stderr").exists() && !p.join("go").exists())
     };
     until(h, "solver started", |_| folder().is_some());
-    fs::write(folder().unwrap().join("go"), "finish").unwrap();
+    folder().unwrap()
+}
+
+fn release_solver(h: &mut Window) {
+    fs::write(solver_folder(h).join("go"), "finish").unwrap();
 }
 
 fn settled(h: &mut Window) {
@@ -334,7 +366,7 @@ fn missing_inputs_and_choices_stay_bound_to_the_question() {
         let mut h = page(app);
         question(&mut h);
         press(&mut h, "Start runs");
-        until(&mut h, "solver", |a| a.active("p02").is_some());
+        let _ = solver_folder(&mut h);
         match change {
             "geometry" => {
                 fs::write(dir.join("M.g01"), "Geom Title=Edited\n").unwrap();
@@ -374,13 +406,13 @@ fn missing_changed_source_needs_new_runs_but_a_date_does_not() {
     let was = f.metadata().unwrap().modified().unwrap();
     f.set_modified(was + Duration::from_secs(60)).unwrap();
     read_again(&mut h);
-    h.run_steps(12);
+    until(&mut h, "same inputs", |a| a.validation.missing.checked());
     assert!(
         h.get_by_label("Run and compare")
             .accesskit_node()
             .is_disabled()
     );
-    fs::write(&path, "Geom Title=Edited\n").unwrap();
+    fs::write(&path, "Geom Title=Edited\nMann=0.045\n").unwrap();
     f.set_modified(was).unwrap();
     drop(f);
     read_again(&mut h);
@@ -394,7 +426,50 @@ fn missing_changed_source_needs_new_runs_but_a_date_does_not() {
     h.get_by_label_contains("Pre-compute with");
     press(&mut h, "Start runs");
     settled(&mut h);
-    assert_eq!(counts(h.state()), (2, 2));
+    assert_eq!(
+        counts(h.state()),
+        (2, 2),
+        "{:?}",
+        h.state().validation.notice
+    );
+    assert!(
+        h.state().validation.table.is_some(),
+        "{:?}",
+        h.state().validation.error
+    );
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn missing_leaves_an_open_table_to_the_person() {
+    let _window = one_window();
+    let (app, dir) = project("missing-settings", "hold pair");
+    let mut h = page(app);
+    question(&mut h);
+    press(&mut h, "Start runs");
+    release_solver(&mut h);
+    settled(&mut h);
+    let before = h
+        .state()
+        .validation
+        .table
+        .clone()
+        .expect("first comparison");
+    until(&mut h, "checked", |a| a.validation.missing.checked());
+    press(&mut h, "Fast Unsteady Engine");
+    question(&mut h);
+    press(&mut h, "Start runs");
+    let _ = solver_folder(&mut h);
+    press(&mut h, "Tolerances");
+    assert!(h.state().validation.limits.is_some());
+    release_solver(&mut h);
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (1, 2));
+    assert!(Arc::ptr_eq(
+        &before,
+        h.state().validation.table.as_ref().unwrap()
+    ));
     drop(h);
     remove(dir);
 }
