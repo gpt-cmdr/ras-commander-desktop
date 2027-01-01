@@ -512,15 +512,21 @@ fn a_command_of_the_project_menu_closes_it_for_the_keyboard_too() {
         }
     }
     assert!(there(&h), "Tab does not reach Reload");
+    let text = std::fs::read_to_string(&prj).unwrap();
+    std::fs::write(
+        &prj,
+        text.replace("Proj Title=Small", "Proj Title=Read again"),
+    )
+    .unwrap();
     h.key_press(egui::Key::Enter);
     h.run_steps(2);
-    assert!(h.state().opening.is_some(), "nothing is read again");
     assert!(h.query_by_label("Reload").is_none(), "the menu stays open");
     // The other keys work at once.
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num2);
     h.run_steps(2);
     h.get_by_label("Enlarge over the map");
     wait(&mut h, "reading", |a| a.opening.is_none());
+    h.get_by_label("Project: Read again");
     end(h, &prj);
 }
 
