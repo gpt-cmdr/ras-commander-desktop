@@ -36,12 +36,7 @@ impl Page {
             let label = side(i);
             note(&label, summary(c, i));
             note("File date (local)", date_text(millis(f.modified), false));
-            let mut hash = String::new();
-            use std::fmt::Write as _;
-            for byte in f.sha256 {
-                write!(&mut hash, "{byte:02x}").unwrap();
-            }
-            note("SHA-256", hash);
+            note("SHA-256", hex(&f.sha256));
             if let Some(Some(w)) = c.windows.get(i) {
                 note("Model time", format!("{} to {}", w.start, w.end));
             }
@@ -179,7 +174,7 @@ impl Page {
                 }
                 Some(Numbers::Flooded(f)) => {
                     cells[14] = f.within.to_string();
-                    cells[15] = (f.in_one[0].number + f.in_one[1].number - f.within).to_string();
+                    cells[15] = f.outside().to_string();
                     for (i, n) in [f.in_both, f.in_one[0], f.in_one[1]].iter().enumerate() {
                         cells[28 + i * 2] = n.number.to_string();
                         cells[29 + i * 2] = decimal(n.area);
@@ -212,13 +207,7 @@ impl Page {
                 cells[37] = text(&s.unit);
                 cells[38] = cell(s.place.as_ref().map(|p| place(r, p)));
                 cells[39..41].clone_from_slice(&s.times.map(cell));
-                cells[41..43].clone_from_slice(&s.runs.map(|i| {
-                    text(if i == 0 {
-                        "First".into()
-                    } else {
-                        format!("Repeat {i}")
-                    })
-                }));
+                cells[41..43].clone_from_slice(&s.runs.map(|i| text(run(i))));
             }
             cells[43] = text(missing(r));
             cells[44] = text(reason(r));

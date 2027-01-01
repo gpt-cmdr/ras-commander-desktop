@@ -1,26 +1,55 @@
 use super::{Control, EndState, Identity};
 use std::ffi::{OsStr, OsString};
+use std::io::{Error, ErrorKind::InvalidInput};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-use winsafe::{HPROCESS, co};
+use winsafe::{HFILE, HPROCESS, co};
 
 pub(crate) fn host() -> Option<String> {
     winsafe::GetComputerName().ok()
 }
 
+/// The user and the computer, as far as the system says it.
+pub(crate) fn names() -> [Option<String>; 2] {
+    [winsafe::GetUserName().ok(), host()]
+}
+
+/// With the real folder in this form, a path can be longer than 260 characters.
+fn real(p: &Path) -> std::io::Result<String> {
+    let folder = p.parent().ok_or(InvalidInput)?.canonicalize()?;
+    let p = folder.join(p.file_name().ok_or(InvalidInput)?);
+    let p = p.into_os_string().into_string();
+    p.map_err(|_| Error::from(InvalidInput))
+}
+
+fn said(e: co::ERROR) -> Error {
+    Error::from_raw_os_error(e.raw() as i32)
+}
+
 /// Moves a file to a name that nothing has yet.
 pub(crate) fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    use std::io::{Error, ErrorKind::InvalidInput};
-    // With the real folder in this form, a path can be longer than 260 characters.
-    let real = |p: &Path| {
-        let folder = p.parent().ok_or(InvalidInput)?.canonicalize()?;
-        let p = folder.join(p.file_name().ok_or(InvalidInput)?);
-        let p = p.into_os_string().into_string();
-        p.map_err(|_| Error::from(InvalidInput))
-    };
-    winsafe::MoveFile(&real(from)?, &real(to)?)
-        .map_err(|e| Error::from_raw_os_error(e.raw() as i32))
+    winsafe::MoveFile(&real(from)?, &real(to)?).map_err(said)
+}
+
+pub(crate) fn mark(path: &Path) -> std::io::Result<super::Mark> {
+    let share = co::FILE_SHARE::READ | co::FILE_SHARE::WRITE | co::FILE_SHARE::DELETE;
+    // Nothing of it is read, so this works while another program has the file for itself.
+    let (file, _) = HFILE::CreateFile(
+        &real(path)?,
+        Default::default(),
+        Some(share),
+        None,
+        co::DISPOSITION::OPEN_EXISTING,
+        co::FILE_ATTRIBUTE::NORMAL,
+        None,
+        None,
+        None,
+    )
+    .map_err(said)?;
+    let f = file.GetFileInformationByHandle().map_err(said)?;
+    let (drive, time) = (f.dwVolumeSerialNumber.into(), f.ftLastWriteTime.into());
+    Ok([drive, f.nFileIndex(), f.nFileSize(), time])
 }
 
 fn open(pid: u32) -> Result<winsafe::guard::CloseHandleGuard<HPROCESS>, co::ERROR> {

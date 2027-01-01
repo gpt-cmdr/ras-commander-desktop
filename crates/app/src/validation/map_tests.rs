@@ -15,9 +15,9 @@ fn difference_map_requires_a_comparison_and_names_a_row_without_a_place() {
 
 use crate::validate_tests::hdf;
 #[path = "../../../core/tests/data/squares.rs"]
-mod squares;
+pub(super) mod squares;
 
-fn squares(path: &Path, metric: bool, second: bool) {
+pub(super) fn squares(path: &Path, metric: bool, second: bool) {
     fs::write(path, squares::squares(metric, second).bytes()).unwrap();
 }
 
@@ -493,7 +493,7 @@ fn difference_map_crossing_in_the_middle() {
 fn difference_map_extent_is_ready_before_the_window() {
     let mut shapes = layers::Shapes::default();
     shapes.push([[[0., 0.], [0., 1.], [1., 1.], [0., 0.]]]);
-    let layer = shapes::differences(shapes, true, false, &[Color32::BLUE]);
+    let layer = shapes::differences(shapes, true, &Default::default(), &[Color32::BLUE]).unwrap();
     assert!(layer.clone().ambiguous_areas_measure().is_none());
 }
 
@@ -511,7 +511,8 @@ fn difference_map_dense_hits() {
                 shapes.push([[[x, 0.], [x, 1000.]]]);
             }
         }
-        let layer = shapes::differences(shapes, cells, false, &[Color32::BLUE]);
+        let layer =
+            shapes::differences(shapes, cells, &Default::default(), &[Color32::BLUE]).unwrap();
         let m = Map::difference(layer, "m", None, None);
         let mut h = egui_kittest::Harness::builder()
             .with_size([900., 480.])

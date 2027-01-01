@@ -194,7 +194,7 @@ fn validate_without_either_program() {
     h.get_by_label_contains("The second result has no");
     assert!(h.query_all_by_label_contains("unknown").next().is_some());
     for word in [
-        "Within HEC-RAS's own repeats",
+        "Same as HEC-RAS repeats itself",
         "Identical",
         "Within the tolerance",
         "Differs",
@@ -207,7 +207,7 @@ fn validate_without_either_program() {
     h.get_by_label("Mean  1 ft");
     picture(&mut h, "validate-row");
     let copy = super::frame_tests::copied(&mut h);
-    assert!(copy.contains("Within HEC-RAS's own repeats") && copy.contains("unknown"));
+    assert!(copy.contains("Same as HEC-RAS repeats itself") && copy.contains("unknown"));
     assert!(copy.contains("\t1\tft\t") && copy.contains("\t10\t11\t"));
     for dark in [false, true] {
         h.state_mut().settings.dark = dark;
@@ -244,7 +244,7 @@ fn validate_without_either_program() {
     press(&mut h, "Count again");
     wait(&mut h, "recount", |a| a.validation.work.is_none());
     h.get_by_label("Usual tolerances");
-    assert!(!h.state().validation.copy().contains("Within HEC-RAS's"));
+    assert!(!h.state().validation.copy().contains("Same as HEC-RAS"));
     picture(&mut h, "validate-changed");
     let date = solver.metadata().unwrap().modified().unwrap();
     result(&solver, 3., true);

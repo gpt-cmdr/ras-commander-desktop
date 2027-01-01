@@ -405,8 +405,8 @@ fn origin_names_missing_fields_and_says_yes_or_no() {
     with_page("origin words", |h, _| {
         compare_now(h);
         let o = &mut table(h).files[0].origin;
-        o.file.program = Fact::Missing;
-        o.file.version = Fact::Missing;
+        o.file.program = v::Fact::Missing;
+        o.file.version = v::Fact::Missing;
         o.file.slim = Known(false);
         o.file.finished = Known(true);
         o.record = Err(v::RecordIssue::Absent);

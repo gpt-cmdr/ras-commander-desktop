@@ -2188,3 +2188,57 @@ fn missing_round3_stop_just_one() {
     assert_eq!(counts(h.state()).1, 2);
     close_test(h);
 }
+
+/// What the page says in several places of inputs that are only known by their dates is in a report that is
+/// saved then, and nothing of it if the records say more.
+fn report_says_as_much(h: &mut Window, dir: &Path, by_date: bool) {
+    settled(h);
+    until(h, "checked", |a| a.validation.missing.checked());
+    assert!(h.state().validation.table.is_some(), "{}", words(h));
+    let page = words(h);
+    let (answer, chosen) = channel();
+    h.state_mut().pick_answer = Some(chosen);
+    press(h, "Save report…");
+    let html = dir.join("report.html");
+    answer.send(Some(html.clone())).unwrap();
+    until(h, "report", |a| {
+        a.pick.is_none() && a.validation.saving.progress().is_none()
+    });
+    let report = fs::read_to_string(html).unwrap_or_else(|e| panic!("{e} {}", words(h)));
+    for line in [
+        "Inputs compared by date only.",
+        "Whether the solver's prepared files belong to these inputs is known by date only.",
+    ] {
+        assert_eq!(page.contains(line), by_date, "{page}");
+        // In the part for programs, and in the page.
+        for line in [
+            format!("\"{line}\""),
+            line.replace('\'', "&#39;") + "</bdi>",
+        ] {
+            assert_eq!(report.contains(&line), by_date, "{line}");
+        }
+    }
+}
+
+#[test]
+fn a_report_after_run_and_compare_says_what_is_known_by_date_only() {
+    let _window = one_window();
+    roomy(|| {
+        let (mut h, _, dir) = main_case("report-date", "6.6", "6.60", &["6.6"], 0);
+        run(&mut h);
+        report_says_as_much(&mut h, &dir, true);
+        close_test(h);
+    })
+}
+
+#[test]
+fn a_report_after_run_and_compare_says_nothing_of_dates_if_records_do() {
+    let _window = one_window();
+    let (mut app, dir) = project("report-records", "compare");
+    fs::remove_file(dir.join("M.p02.tmp.hdf")).unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    run(&mut h);
+    report_says_as_much(&mut h, &dir, false);
+    close_test(h);
+}

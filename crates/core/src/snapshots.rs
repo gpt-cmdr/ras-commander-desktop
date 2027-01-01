@@ -213,6 +213,24 @@ pub fn clean(project: &Path, message: &str) -> String {
 
 /// Keep separate log lines so that a failure can lead with the last error.
 pub fn clean_lines(project: &Path, folders: &[&Path], message: &str) -> Vec<String> {
+    let lines = private_lines(project, folders, message);
+    lines.iter().map(|s| visible(s)).collect()
+}
+
+/// The user and this computer. A program can be started without the variables that hold them, so the system is
+/// asked too.
+fn names() -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let held = ["USERNAME", "COMPUTERNAME", "USER", "HOSTNAME"].map(|v| std::env::var(v).ok());
+        let all = held.into_iter().chain(crate::attempt::names()).flatten();
+        let all = all.map(|name| name.trim().to_owned());
+        all.filter(|name| !name.is_empty()).collect()
+    })
+}
+
+/// The lines of a text without folders, the computer's name and the user's, as long as they are.
+pub(crate) fn private_lines(project: &Path, folders: &[&Path], message: &str) -> Vec<String> {
     let mut roots = vec![(project.to_path_buf(), "the project's folder")];
     roots.extend(folders.iter().map(|p| (p.to_path_buf(), OMIT)));
     roots.push((std::env::temp_dir(), OMIT));
@@ -220,6 +238,7 @@ pub fn clean_lines(project: &Path, folders: &[&Path], message: &str) -> Vec<Stri
         roots.push((home.into(), OMIT));
     }
     roots.sort_by_key(|(p, _)| std::cmp::Reverse(p.as_os_str().len()));
+    let names = names();
     let joined = message
         .replace("\\\r\n", "\\")
         .replace("\\\n", "\\")
@@ -252,24 +271,106 @@ pub fn clean_lines(project: &Path, folders: &[&Path], message: &str) -> Vec<Stri
                     result.push_str(word);
                 }
             }
-            for var in ["USERNAME", "COMPUTERNAME", "USER", "HOSTNAME"] {
-                if let Ok(name) = std::env::var(var)
-                    && !name.is_empty()
-                {
-                    result = without_name(&result, &name);
-                }
+            for name in names {
+                result = without_name(&result, name);
             }
-            visible(result.trim())
+            result.trim().to_owned()
         })
         .collect()
+}
+
+/// A name that an engineer typed, up to the first folder in it. Everything else stays as it is, because a
+/// changed name would be wrong: "C: channel 1/2", "Mill\Race" and a web address are no folders, and a river
+/// can have somebody's name.
+pub(crate) fn without_folder(name: &str) -> String {
+    let (mut before, mut web) = (' ', false);
+    for (at, c) in name.char_indices() {
+        let rest = &name[at..];
+        let start = |s: &str| (rest.get(..s.len())).is_some_and(|r| r.eq_ignore_ascii_case(s));
+        web = !c.is_whitespace() && (web || WEB.into_iter().any(start));
+        if !before.is_alphanumeric() && begins_path(rest, before, web) {
+            return format!("{}{OMIT}", &name[..at]);
+        }
+        before = c;
+    }
+    name.to_owned()
+}
+
+const WEB: [&str; 2] = ["http://", "https://"];
+
+/// In small letters, and with the signs of a path that an address writes as numbers.
+fn first_word(text: &str) -> String {
+    let word = text.split(char::is_whitespace).next().unwrap_or_default();
+    let word = word.to_ascii_lowercase().replace("%2f", "/");
+    word.replace("%5c", "\\").replace("%3a", ":")
+}
+
+/// Whether a text begins with a variable that a path follows, such as %USERPROFILE%/ or $HOME/.
+fn begins_variable(text: &str) -> bool {
+    if !text.starts_with(['$', '%']) {
+        return false;
+    }
+    let end = text.find(['/', '\\']);
+    let name = end.map_or("", |end| &text[..end]);
+    // "$5/ft" and "50%/50%" are none.
+    name.chars().filter(|c| c.is_alphabetic()).count() > 1
+        && (name.starts_with('$') || name.matches('%').count() > 1)
+}
+
+/// `web` is whether this is within the address of a page, where only what can be nothing else is a folder.
+fn begins_path(rest: &str, before: char, web: bool) -> bool {
+    let word = first_word(rest);
+    let end = WEB.into_iter().filter_map(|start| word.find(start)).min();
+    let word = &word[..end.unwrap_or(word.len())];
+    let slash = ['/', '\\'];
+    let mut letters = word.chars();
+    let first = letters.next().unwrap_or_default();
+    let tail = letters.as_str();
+    let more = |start: &str| word.len() > start.len() && word.starts_with(start);
+    // A drive, a server, or an address of a file.
+    if first.is_alphabetic()
+        && (tail.strip_prefix(':')).is_some_and(|t| t.starts_with('/') || t.contains('\\'))
+        || more(r"\\")
+        || more("//") && before != ':'
+        || more("file:")
+        || word.contains("://")
+    {
+        return true;
+    }
+    if web || !before.is_whitespace() && !"\"'“”‘’([{=,;:|>".contains(before) {
+        return false;
+    }
+    // From the root, from here, from home or from a variable.
+    if tail.starts_with(char::is_alphanumeric) && first != '%' && slash.contains(&first) {
+        return tail.contains(slash);
+    }
+    if [r".\", "./", r"..\", "../", r"~\", "~/"]
+        .into_iter()
+        .any(more)
+        || "%$".contains(first) && tail.contains('\\')
+        || begins_variable(word)
+    {
+        return true;
+    }
+    // A file of a model in a folder.
+    let Some((_, file)) = word
+        .rsplit_once(slash)
+        .filter(|_| !word.starts_with("www."))
+    else {
+        return false;
+    };
+    let end = file.trim_end_matches(|c: char| !c.is_alphanumeric());
+    let end = end.rsplit_once('.').map_or("", |(_, end)| end).as_bytes();
+    matches!(end, b"prj" | b"hdf" | b"dss" | b"rasmap")
+        || matches!(end, [a, b, c] if a.is_ascii_alphabetic() && b.is_ascii_digit() && c.is_ascii_digit())
 }
 
 const OMIT: &str = "[path omitted]";
 
 fn contains_path(word: &str) -> bool {
     let lower = word.to_ascii_lowercase();
-    if word.contains('\\') || word.contains("//") || lower.contains("%5c") || lower.contains("%2f")
-    {
+    let signs = ["\\", "//", "%5c", "%2f", "%3a"];
+    if signs.into_iter().any(|sign| lower.contains(sign)) {
         return true;
     }
     let filename = |name: &str| {
@@ -289,7 +390,9 @@ fn contains_path(word: &str) -> bool {
         let here = chars.as_str();
         let Some(c) = chars.next() else { return false };
         let followed = |prefix: &str| here.strip_prefix(prefix).is_some_and(|s| !s.is_empty());
-        if !previous.is_some_and(|p: char| p.is_alphanumeric() || p == '_') && followed("file:") {
+        if begins_variable(here)
+            || !previous.is_some_and(|p: char| p.is_alphanumeric() || p == '_') && followed("file:")
+        {
             return true;
         }
         if previous.is_none_or(|p| "=:([{<|,;\"'“”‘’~".contains(p)) {
@@ -312,7 +415,8 @@ fn replace_matches(s: &str, name: &str, replacement: &str, folder: bool) -> Stri
     let fold = |s: &str| s.replace('\\', "/").to_uppercase();
     let needle = fold(name);
     let first = needle.chars().next();
-    let word = |c: char| c.is_alphanumeric() || c == '_';
+    // A program joins the names of the user and the computer to others with a line.
+    let word = |c: char| c.is_alphanumeric() || folder && c == '_';
     let mut out = String::new();
     let mut from = 0;
     for (i, c) in s.char_indices() {
