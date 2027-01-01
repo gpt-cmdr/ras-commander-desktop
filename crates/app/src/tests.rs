@@ -1896,7 +1896,7 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
         a.make.now().unwrap().contains("nothing")
     });
     h.run_steps(3);
-    let quiet = "preparing p06, but nothing has moved since 14:32";
+    let quiet = "working on p06, but nothing has moved since 14:32";
     // Above the list, on the plan's page and in the line at the bottom.
     assert_eq!(h.query_all_by_label_contains(quiet).count(), 3);
     let whole = h.query_all_by_label_contains("If you stop it, your project stays as it is.");
@@ -1904,7 +1904,7 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     // A message can have several sentences, and all of them are HEC-RAS's.
     let asks =
         "it shows a message that this program can't answer: RAS: M.p06 was changed. Save it?";
-    let mut doing = ras_gui_core::native::Doing::plain("HEC-RAS 6.6 is preparing p06");
+    let mut doing = ras_gui_core::native::Doing::plain("HEC-RAS 6.6 is working on p06");
     doing.plan = Some("p06".into());
     doing.stuck = Some((asks.into(), "Answer it in its window, or stop it."));
     h.state_mut().make.doing = doing;

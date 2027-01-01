@@ -27,9 +27,15 @@ NO_TEXT = "a message without a text"
 COMPUTING = "HEC-RAS Computations"
 # The box around the numbers of the run.
 SIMULATION = "Unsteady Flow Simulation"
-# Of the messages in it, so many characters are read, and for all of it there are so many seconds.
+# What these are, in their order, with an example: 2, Unsteady Flow Computations, 0, 03:20:50,
+# 02JAN1900, 3.3472, .1309028. The sixth are the hours so far, and the last is the share of all.
+NUMBER = r"\d*\.?\d+(E[+-]\d+)?"
+BOXES = [NUMBER, ".*[A-Za-z].*", NUMBER, r"\d\d:\d\d:\d\d", r"\d\d[A-Z]{3}\d{4}", NUMBER, NUMBER]
+# Of the messages in it, so many characters are read, and the last ones are looked at.
 MESSAGES = 1 << 20
-BUDGET = 1
+LAST = 32_000
+# For reading all of it there are so many seconds. With what is done with it, a look takes one.
+BUDGET = 0.9
 # While only other numbers in it change, that is said this often, in seconds.
 AGAIN = 60
 # How the lines in it begin that come with a new part of the work.
@@ -242,21 +248,23 @@ def fields(window, done):
 
 
 def stage(fields, before):
-    """Which part of the work HEC-RAS says it is at. That is the one from `before` while there are more
-    messages than were read."""
+    """Which part of the work HEC-RAS says it is at. That is the one from `before` while its last messages
+    name none, or are not among those that were read."""
     now = ""
     for sort, words in fields:
         if sort == "RichTextWndClass":
-            if len(words) >= MESSAGES - 1:
-                return before
-            for line in map(str.strip, words.splitlines()):
+            more = len(words) > LAST
+            # Of the first of them there can be only a part.
+            for line in map(str.strip, words[-LAST:].splitlines()[more:]):
                 now = next((name for begin, name in STAGES if line.startswith(begin)), now)
+            if len(words) >= MESSAGES - 1 or more and not now:
+                return before
     return now
 
 
 def simulation(fields):
-    """The moment that HEC-RAS computes, and how much of all it has computed, from 0 to 1. What doesn't
-    look as versions 6.6 and 7.0.2 show it is left out."""
+    """The moment that HEC-RAS computes, and how much of all it has computed, from 0 to 1. Nothing when
+    they don't look as versions 6.6 and 7.0.2 show them."""
     inside, boxes = False, []
     for sort, words in fields:
         # Each is followed by what is in it.
@@ -264,20 +272,11 @@ def simulation(fields):
             inside = words.strip() == SIMULATION
         elif inside and sort.endswith("TextBox"):
             boxes.append(words.strip())
-    if len(boxes) != 7:
-        # Some beside them can be empty.
-        boxes = [box for box in boxes if box]
-    if len(boxes) != 7:
+    # Some beside them can be empty.
+    boxes = [box for box in boxes if box]
+    if len(boxes) != len(BOXES) or not all(map(re.fullmatch, BOXES, boxes)) or float(boxes[6]) > 1:
         return "", None
-    # 2, Unsteady Flow Computations, 0, 03:20:50, 02JAN1900, 3.3472, .1309028
-    moment, share = f"{boxes[4]} {boxes[3]}", None
-    if not re.fullmatch(r"\d\d[A-Z]{3}\d{4} \d\d:\d\d:\d\d", moment):
-        moment = ""
-    try:
-        share = float(boxes[6])
-    except ValueError:
-        pass
-    return moment, share if share is not None and 0 <= share <= 1 else None
+    return f"{boxes[4]} {boxes[3]}", float(boxes[6])
 
 
 def belongs(window, process):
@@ -442,6 +441,8 @@ class Watch:
             return
         name = stage(shown, self.found[0])
         moment, share = simulation(shown) if name == "computing" else ("", None)
+        if self.done.is_set():
+            return
         # It never goes back.
         if share is not None and share < self.furthest:
             share = None

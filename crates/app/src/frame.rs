@@ -560,7 +560,7 @@ impl App {
                 let what = match work.task {
                     Task::Geometry => "Geometry tables are being made",
                     Task::Prepare => "Plans are being prepared",
-                    Task::Compute => "HEC-RAS is computing",
+                    Task::Compute => "HEC-RAS is being started",
                 };
                 [what, what].map(String::from)
             });

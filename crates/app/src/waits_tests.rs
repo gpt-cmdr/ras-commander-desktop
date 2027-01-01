@@ -202,7 +202,8 @@ fn escape_declines_the_agents_run() {
         .state_mut()
         .perform(Command::RunStatus { run: None }, &ctx)
         .unwrap();
-    assert_eq!(status.value["state"], "declined");
+    let declined = serde_json::json!({"state": "declined", "comparing": 0});
+    assert_eq!(status.value, declined);
     assert!(!h.state().busy() && h.state().runs.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }

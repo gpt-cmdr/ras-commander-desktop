@@ -433,8 +433,11 @@ class Watching(unittest.TestCase):
         self.assertEqual(look(""), [])
         self.assertEqual(look(BEGIN), said("pre-compute"))
         self.assertEqual(look(BEGIN + MIDDLE), said("geometry"))
-        text = (BEGIN + MIDDLE + COMPUTE).replace("\n", "\r\n")
-        self.assertEqual(look(text), said("computing"))
+        # So many messages come while it computes that the one it began with is long past.
+        began, _, goes_on = COMPUTE.partition("Cell")
+        self.assertEqual(look(BEGIN + MIDDLE + began), said("computing"))
+        text = (BEGIN + MIDDLE + began + "Cell" + goes_on).replace("\n", "\r\n")
+        self.assertEqual(look(text), [])
         self.assertEqual(look(text, *MUNCIE), said("computing", "02JAN1900 03:20:50", 0.1309028))
         self.assertEqual(look(text, *MUNCIE), [], "said twice")
         # More messages than are read, and nobody knows what the last ones are.
@@ -456,19 +459,28 @@ class Watching(unittest.TestCase):
         self.assertEqual(at((3, "24:00:00")), ("02JAN1900 24:00:00", share))
         self.assertEqual(at((6, "9.722223E-03")), (moment, 0.009722223))
         self.assertEqual(at((6, " 1")), (moment, 1))
-        # Empty, as they are named in the program, or of another kind.
-        for box in ["", "txtSnetPF", "nan", "inf", "-.1", "1.01", ",1309028", "13 %"]:
-            self.assertEqual(at((6, box)), (moment, None), box)
-        for box in ["", "txtDate", "1/2/1900", "2JAN1900"]:
-            self.assertEqual(at((4, box)), ("", share), box)
-        self.assertEqual(at((3, "0320")), ("", share))
+        # Empty, as they are named in the program, or of another kind: then nobody knows what the others
+        # are either.
+        nothing = ("", None)
+        for i, boxes in {
+            0: ["", "txtRun", "-2"],
+            1: ["", "2"],
+            2: ["", "txtIteration", "1 of 2"],
+            3: ["", "0320", "3:20", "02JAN1900"],
+            4: ["", "txtDate", "1/2/1900", "2JAN1900", "03:20:50"],
+            5: ["", "txtHours", "nan", "-3.3472", "3,3472"],
+            6: ["", "txtSnetPF", "nan", "inf", "-.1", "1.01", ",1309028", "13 %"],
+        }.items():
+            for box in boxes:
+                self.assertEqual(at((i, box)), nothing, (i, box))
         # Empty ones can be among them, but must not stand for one of them.
         for boxes in [["", *MUNCIE], [*MUNCIE[:3], "", " ", *MUNCIE[3:]], [*MUNCIE, ""]]:
             self.assertEqual(native.simulation(window("", boxes)), (moment, share), boxes)
-        for boxes in [["", *MUNCIE[:6], ""], [*MUNCIE[:4], "", "", *MUNCIE[5:]]]:
-            self.assertEqual(native.simulation(window("", boxes)), ("", None), boxes)
+        # The hours are no share.
+        shifted = ["", "2", "Unsteady Flow Computations", "0", "00:30:00", "02JAN1900", "0.5"]
+        for boxes in [["", *MUNCIE[:6], ""], [*MUNCIE[:4], "", "", *MUNCIE[5:]], shifted]:
+            self.assertEqual(native.simulation(window("", boxes)), nothing, boxes)
         # Not that frame, and not those boxes.
-        nothing = ("", None)
         self.assertEqual(at(frame="Unsteady Flow"), nothing)
         for boxes in [[], MUNCIE[1:], [*MUNCIE, "1"]]:
             self.assertEqual(native.simulation(window("", boxes)), nothing)
@@ -477,7 +489,7 @@ class Watching(unittest.TestCase):
         look = self.shows(script([self.ras]))
         shares = []
         for share in [".1309028", ".1410", ".1309028", "0", ".1410", ".1510417"]:
-            told = look(COMPUTE, *MUNCIE[:6], share)
+            told = look(COMPUTE[:80], *MUNCIE[:6], share)
             shares += [t["share"] for t in told]
         self.assertEqual(shares, [0.1309028, 0.141, None, 0.141, 0.1510417])
 
@@ -545,12 +557,13 @@ class Watching(unittest.TestCase):
             (lambda child: None, 1),
             (lambda child: 99, 1),
             (lambda child: 99 if child == 7 else 0.01, 8),
-            (lambda child: 0.125, 8),
+            (lambda child: 0.12, 8),
         ]:
             clock[0], times = 0.0, slow
             asked.clear()
             self.assertIsNone(look())
-            self.assertLessEqual(clock[0], 1.001)
+            # The rest of the second is for what is done with the texts.
+            self.assertLessEqual(clock[0], 0.901)
             self.assertEqual(len(asked), answers)
         # Nor does the end of a plan wait for it.
         asked.clear()
@@ -560,9 +573,39 @@ class Watching(unittest.TestCase):
         # What was known before stays.
         native = script([self.ras])
         look = self.shows(native)
-        look(COMPUTE, *MUNCIE)
+        look(COMPUTE[:80], *MUNCIE)
         native.fields = lambda *_: None
         self.assertEqual(look(""), [])
+
+    def test_of_many_messages_only_the_last_are_looked_at(self):
+        native = script([self.ras])
+
+        class Many(str):
+            def splitlines(self, keepends=False):
+                raise AssertionError("all of it")
+
+        line = "02JAN1900 00:10:00\tCell 12\t0.01\r\n"
+        many = Many(line * (native.MESSAGES // len(line) - 1))
+        stage = lambda words: native.stage([("RichTextWndClass", words)], "computing")
+        self.assertEqual(stage(many), "computing")
+        done = "\r\nFinished Unsteady Flow Simulation\r\n" + line * 500
+        self.assertEqual(stage(Many(many[20_000:] + done)), "writing")
+        # Where it is cut, a line can look like the beginning of another one.
+        for name, _ in native.STAGES:
+            cut = "Not " + name + "\n"
+            words = cut + "x" * (native.LAST - len(name) - 1)
+            self.assertEqual(stage(words), "computing", name)
+
+    def test_nothing_is_said_of_a_plan_that_ended_meanwhile(self):
+        for part in ["fields", "stage", "simulation"]:
+            native = script([self.ras])
+            native.fields = lambda *_: window(COMPUTE[:80], MUNCIE)
+            watch = native.Watch(self.project, "02")
+            really = getattr(native, part)
+            setattr(native, part, lambda *what: watch.done.set() or really(*what))
+            watch.observe()
+            self.assertTrue(watch.done.is_set())
+            self.assertEqual(native.told, [], part)
 
     def test_no_window_of_another_program_is_read(self):
         # The program ended while the windows were listed, and another one has its number now.

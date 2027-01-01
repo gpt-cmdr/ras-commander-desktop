@@ -143,8 +143,9 @@ pub(super) fn taken_over(h: &mut Harness<'static, App>) {
     });
 }
 
-/// HEC-RAS began with the plan then, and said something new for the last time 12 minutes ago.
-fn an_hour_ago(prj: &Path) {
+/// HEC-RAS began with the plan then, and said something new for the last time 12 minutes ago. Returns
+/// when it began, as a snapshot says it.
+fn an_hour_ago(prj: &Path) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let now = now.unwrap().as_millis() as u64;
     let made = prj.with_file_name("fast-unsteady-runs").join("hec-ras");
@@ -173,6 +174,7 @@ fn an_hour_ago(prj: &Path) {
     // The script still has it open and goes on behind this.
     let mut file = std::fs::File::options().write(true).open(said).unwrap();
     std::io::Write::write_all(&mut file, old.as_bytes()).unwrap();
+    ras_gui_core::snapshots::started((now - 3_600_000) / 1000)
 }
 
 /// Before the job has said anything in this window.
@@ -205,7 +207,7 @@ fn hec_ras_goes_on_in_a_new_window_and_its_results_are_kept() {
     let (mut child, app, prj) = elsewhere("hec-ras-reopened");
     child.kill().unwrap();
     child.wait().unwrap();
-    an_hour_ago(&prj);
+    let began = an_hour_ago(&prj);
     let mut h = look_at(app, &prj);
     taken_over(&mut h);
     h.get_by_label("HEC-RAS is working");
@@ -230,6 +232,10 @@ fn hec_ras_goes_on_in_a_new_window_and_its_results_are_kept() {
     // A snapshot has it although nothing new was said in this window.
     let snapshot = h.state().agent.snapshots.of_plan("p07");
     assert!(snapshot.contains(&whole), "{snapshot}");
+    assert!(
+        snapshot.contains(&format!("Started {began} · ")),
+        "{snapshot}"
+    );
     assert!(h.query_by_label(SETTLE).is_none());
     assert_eq!(h.state().make.stage("p07"), Some(true));
     let now = state(&mut h)["hec_ras_now"].clone();

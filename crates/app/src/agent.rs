@@ -515,6 +515,7 @@ impl App {
     }
 
     fn status_json(&self) -> Value {
+        let comparing = self.comparing();
         if !self.running.is_empty() {
             let runs = self.running.iter().map(|a| {
                 let tail = a.log.len().saturating_sub(LOG_TAIL);
@@ -540,22 +541,23 @@ impl App {
                 "declined": self.agent.declined,
                 "runs": runs.collect::<Vec<_>>(),
                 "finished": all.done,
-                "comparing": self.comparing(),
+                "comparing": comparing,
                 "waiting": self.queue.len(),
                 "overall": all.text(),
             });
         }
         if self.agent.asking() {
-            return json!({"state": "awaiting_approval"});
+            return json!({"state": "awaiting_approval", "comparing": comparing});
         }
         if self.agent.declined {
-            return json!({"state": "declined"});
+            return json!({"state": "declined", "comparing": comparing});
         }
         match self.runs.first() {
             Some(r) => {
-                json!({"state": if r.status==Status::Unknown{"unknown"}else{"finished"}, "latest": run_json(r)})
+                json!({"state": if r.status==Status::Unknown{"unknown"}else{"finished"},
+                       "comparing": comparing, "latest": run_json(r)})
             }
-            None => json!({"state": "idle"}),
+            None => json!({"state": "idle", "comparing": comparing}),
         }
     }
 

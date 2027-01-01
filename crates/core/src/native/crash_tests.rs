@@ -494,26 +494,68 @@ fn old_words_of_a_job_that_is_taken_over() {
     model.go();
     assert_eq!(model.finish(job).0, Ok(()));
 
-    let model = Model::new("stuck");
-    model.ended_at("compute 06", "working");
-    model.said("quiet");
-    let job = model.open().0.unwrap();
-    let quiet = "HEC-RAS 6.6 is computing p06, but nothing has moved since 14:32";
-    assert_eq!(job.doing().what(), quiet);
-    assert!(
-        job.doing()
-            .stuck
-            .as_ref()
-            .unwrap()
-            .1
-            .contains("If you stop it")
-    );
-    assert!(!job.doing().asks());
-    let work = Work::resume(job, || ());
-    work.cancel();
-    let (_, news) = ended(work);
-    let told = doing(&news).concat();
-    assert!(told.iter().all(|d| d.starts_with(quiet)), "{told:?}");
+    // What it was asked for is no stage that anybody has seen.
+    for what in ["compute 06", "prepare 06"] {
+        let model = Model::new(&format!("stuck {what}"));
+        model.ended_at(what, "working");
+        model.said("quiet");
+        let job = model.open().0.unwrap();
+        let quiet = "HEC-RAS 6.6 is working on p06, but nothing has moved since 14:32";
+        assert_eq!(job.doing().what(), quiet);
+        assert!(
+            job.doing()
+                .stuck
+                .as_ref()
+                .unwrap()
+                .1
+                .contains("If you stop it")
+        );
+        assert!(!job.doing().asks());
+        let work = Work::resume(job, || ());
+        work.cancel();
+        let (_, news) = ended(work);
+        let told = doing(&news).concat();
+        assert!(told.iter().all(|d| d.starts_with(quiet)), "{told:?}");
+    }
+}
+
+/// There is nothing to keep of such a plan.
+#[test]
+fn an_error_is_told_as_one() {
+    let words = "HEC-RAS 6.6 has ended with an error in p05";
+    for (what, next) in [
+        ("compute 05 04", "HEC-RAS 6.6, p04: Keeping the results"),
+        (
+            "prepare 05 04",
+            "Keeping the files that HEC-RAS 6.6 made for p04",
+        ),
+        (
+            "geometry 05 04",
+            "Keeping the geometry tables that HEC-RAS 6.6 made for p04",
+        ),
+    ] {
+        let model = |name: &str| match what.starts_with("geometry") {
+            true => terrain_model(&format!("{name} {what}")),
+            false => Model::new(&format!("{name} {what}")),
+        };
+        let (end, news) = ended(Work::start(model("error of").order(what), || ()));
+        assert_eq!(end, Ok(()));
+        let [mut before, after] = doing(&news);
+        assert_eq!(before.pop().unwrap(), words);
+        assert!(!before.concat().contains("Keeping"), "{before:?}");
+        assert!(after.iter().all(|d| !d.contains("p05")), "{after:?}");
+
+        let model = model("old error of");
+        model.ended_at(what, "ended");
+        let job = model.open().0.unwrap();
+        assert_eq!(job.doing().text(), words);
+        let (end, news) = model.finish(job);
+        assert_eq!(end, Ok(()));
+        let [before, after] = doing(&news);
+        assert!(before.iter().all(|d| d == words), "{before:?}");
+        assert_eq!(after.last().unwrap(), next);
+        assert_eq!(model.records(), ["p05 failed", "p04 written"]);
+    }
 }
 
 /// The Rust program refused the first plan, which waits for HEC-RAS then, and works on the next one.

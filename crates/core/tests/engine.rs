@@ -84,11 +84,8 @@ fn a_finished_run_has_a_named_output_and_a_record() {
     assert_eq!(std::fs::read_to_string(&req.input).unwrap(), "ok");
 }
 
-/// HEC-RAS keeps one `.x##` per geometry, for the plan it computed last. The engine refuses it for
-/// another plan, so that run reads a copy which names its own plan.
-#[test]
-fn a_plan_that_shares_its_geometry_gets_its_own_execution_file() {
-    let mut req = request("shared", "ok");
+/// Another plan was computed after this one. Returns what its file says.
+fn shares_its_geometry(req: &mut Request) -> &'static str {
     let dir = req.input.parent().unwrap().to_owned();
     let boundary =
         "HEC-RAS 6.6\r\nProject Title, Plan Title and Plan ShortID\r\nA\r\nB\r\nMine  \r\n";
@@ -99,6 +96,15 @@ fn a_plan_that_shares_its_geometry_gets_its_own_execution_file() {
     };
     std::fs::write(&req.companions.boundary, boundary).unwrap();
     std::fs::write(&req.companions.execution, execution).unwrap();
+    execution
+}
+
+/// HEC-RAS keeps one `.x##` per geometry, for the plan it computed last. The engine refuses it for
+/// another plan, so that run reads a copy which names its own plan.
+#[test]
+fn a_plan_that_shares_its_geometry_gets_its_own_execution_file() {
+    let mut req = request("shared", "ok");
+    let execution = shares_its_geometry(&mut req);
     let r = run(&req, &AtomicBool::new(false), |_| {});
     assert_eq!(r.status, Status::Written);
     assert_eq!(r.input, req.input);
@@ -314,8 +320,9 @@ fn a_run_that_omits_an_output_keeps_its_results() {
     assert!(r.folder.join("M.p03.hdf.omitted_outputs.json").is_file());
     assert_eq!(history(&req.runs_dir)[0].omitted, ["no DSS file"]);
     let events: Vec<Event> = rx.try_iter().collect();
-    assert_eq!(events[0], Event::Line("engine says hello".into()));
-    assert!(matches!(&events[1..], [Event::Progress(_)]));
+    assert!(matches!(&events[0], Event::Reads(file, Some(_)) if *file == req.input));
+    assert_eq!(events[1], Event::Line("engine says hello".into()));
+    assert!(matches!(&events[2..], [Event::Progress(_)]));
     let log = std::fs::read_to_string(r.folder.join("engine.log")).unwrap();
     assert_eq!(log, "engine says hello\n");
 }
@@ -326,16 +333,24 @@ struct Told {
     runs: PathBuf,
 }
 
+/// A plan that begins at `starts`, which is as long as what is there.
+fn write_start(input: &Path, starts: &str) {
+    let mut hdf = std::fs::read("tests/data/prepared.hdf").unwrap();
+    let there = b"01Jan2024 00:00:00";
+    let mut places = hdf.windows(there.len());
+    let at = places.position(|w| w == there).unwrap();
+    hdf[at..][..there.len()].copy_from_slice(starts.as_bytes());
+    std::fs::write(input, [&hdf[..], b"\ntold"].concat()).unwrap();
+}
+
 impl Told {
-    /// The input says that the plan begins at `starts`, which is as long as what is there.
     fn new(test: &str, reports: Option<bool>, starts: &str) -> Self {
-        let mut req = request(test, "told");
-        let mut hdf = std::fs::read("tests/data/prepared.hdf").unwrap();
-        let there = b"01Jan2024 00:00:00";
-        let mut places = hdf.windows(there.len());
-        let at = places.position(|w| w == there).unwrap();
-        hdf[at..][..there.len()].copy_from_slice(starts.as_bytes());
-        std::fs::write(&req.input, [&hdf[..], b"\ntold"].concat()).unwrap();
+        let req = request(test, "told");
+        write_start(&req.input, starts);
+        Self::start(req, reports)
+    }
+
+    fn start(mut req: Request, reports: Option<bool>) -> Self {
         (req.progress, req.reports) = (true, reports);
         let runs = req.runs_dir.clone();
         let run = Running::start(req, || {});
@@ -472,6 +487,40 @@ fn a_start_that_is_no_date_leaves_only_the_moment_out() {
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(told.run.standing().moment(), "", "{starts}");
         assert_eq!(told.ends().status, Status::Written, "{starts}");
+    }
+}
+
+/// It has read its input when it first says how far it is. What has that name then can be another file.
+#[test]
+fn a_moment_is_that_of_the_file_the_engine_was_given() {
+    for (way, moment) in [
+        ("changed", ""),
+        ("gone", ""),
+        // The engine reads a second name of the file then.
+        ("replaced", "01JAN2024 12:00"),
+    ] {
+        let mut req = request(&format!("told-{way}"), "told");
+        let input = req.input.clone();
+        write_start(&input, "01Jan2024 00:00:00");
+        if way == "replaced" {
+            shares_its_geometry(&mut req);
+        }
+        let mut told = Told::start(req, Some(true));
+        told.says("an ordinary line");
+        if way != "changed" {
+            std::fs::remove_file(&input).unwrap();
+        }
+        if way != "gone" {
+            write_start(&input, "01Jan2026 00:00:00");
+        }
+        told.says(
+            r#"{"schema":"fast-unsteady-progress/v1","phase":"solve","sim_hours":12,"total_hours":36}"#,
+        );
+        told.is("Computing 30 %");
+        // Time enough to read the file.
+        std::thread::sleep(Duration::from_millis(300));
+        told.at(moment);
+        assert_eq!(told.ends().status, Status::Written, "{way}");
     }
 }
 
@@ -1289,7 +1338,7 @@ fn computed(name: &str, plans: &[&str], stop: bool) -> Computed {
             break end;
         }
         news.extend(work.news());
-        let at_it = |n: &Said| matches!(n, Said::Doing(d) if d.text().contains("computing"));
+        let at_it = |n: &Said| matches!(n, Said::Doing(d) if d.text().contains("is working on"));
         if stop && news.iter().any(at_it) {
             work.cancel();
         }
@@ -1353,12 +1402,12 @@ fn hec_ras_says_which_stage_a_plan_is_in() {
         Said::Doing(d) if d.plan.is_some() => Some(d.text()),
         _ => None,
     });
-    let asks = "HEC-RAS 6.6 is computing p11, but it shows a message that this program can't answer: \
+    let asks = "HEC-RAS 6.6 is working on p11, but it shows a message that this program can't answer: \
                 RAS: Which one? Answer it in its window, or stop it. Your project stays as it is.";
     assert_eq!(
         at.collect::<Vec<_>>(),
         [
-            "HEC-RAS 6.6 is computing p11",
+            "HEC-RAS 6.6 is working on p11",
             "HEC-RAS 6.6, p11: Pre-compute",
             "HEC-RAS 6.6, p11: Geometry preprocessor",
             "HEC-RAS 6.6, p11: Computing 13 %, 01JAN2000 00:00",

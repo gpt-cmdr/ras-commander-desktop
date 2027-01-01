@@ -515,12 +515,13 @@ impl Job {
             self.at(&plan)?;
             let doing = match self.task {
                 Task::Geometry => "preprocessing the geometry of",
-                Task::Prepare => "preparing",
-                Task::Compute => "computing",
+                // Nobody has seen yet what it does.
+                Task::Prepare | Task::Compute => "working on",
             };
             *now = Doing {
                 what: format!("{who} is {doing} {plan}"),
                 began: Some(at),
+                since: said["at"].as_u64(),
                 course: Some(Course::watched(at, Stage::Running).into()),
                 plan: Some(plan),
                 who,
@@ -532,6 +533,11 @@ impl Job {
         if said["ended"].is_string() {
             now.stuck = None;
             match self.task {
+                _ if said["error"].is_string() => {
+                    let plan = now.plan.as_deref().unwrap_or_default();
+                    now.what = format!("{} has ended with an error in {plan}", now.who);
+                    now.course = None;
+                }
                 Task::Compute => course.see(Stage::Keeping, None, None, at),
                 // These are no results.
                 Task::Geometry | Task::Prepare => {

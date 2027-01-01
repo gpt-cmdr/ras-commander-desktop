@@ -821,8 +821,15 @@ impl Solver {
 /// Something a running engine said.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// The file that the engine is about to read, with its size and when it was written.
+    Reads(PathBuf, Option<(u64, SystemTime)>),
     Line(String),
     Progress(Progress),
+}
+
+fn size_and_time(file: &Path) -> Option<(u64, SystemTime)> {
+    let about = std::fs::metadata(file).ok()?;
+    Some((about.len(), about.modified().ok()?))
 }
 
 #[derive(Debug, Clone)]
@@ -1430,6 +1437,7 @@ fn solve(
     inside(folder).map_err(|e| e.to_string())?;
     let partial = folder.join(PARTIAL);
     let stage = Stage::new(&req.input, &req.companions, &folder.join("input"))?;
+    let reads = Event::Reads(stage.input().to_owned(), size_and_time(stage.input()));
     // Size and time can be the same for other contents.
     let now = || contents(&req.input, &req.companions);
     if req.looked_at.is_some_and(|seen| seen != now()) {
@@ -1492,7 +1500,10 @@ fn solve(
     let file = std::fs::File::create_new(folder.join("engine.log"));
     let done = Arc::new(AtomicBool::new(false));
     let ended = done.clone();
-    let log = std::thread::spawn(move || listen(Tail(reader, ended), file, event));
+    let log = std::thread::spawn(move || {
+        event(reads);
+        listen(Tail(reader, ended), file, event)
+    });
     #[cfg(all(test, windows))]
     crash_tests::pause("working", req);
     let mut cancelled = false;
@@ -1724,22 +1735,28 @@ impl Running {
         let follows = course.clone();
         let thread = std::thread::spawn(move || {
             let on_line = wake.clone();
-            let input = Mutex::new(Some(req.input.clone()));
+            let input = Mutex::new(None);
             let work = || {
                 let record = run_versioned(
                     &req,
                     &flag.stop,
                     move |e| {
+                        if let Event::Reads(file, about) = &e {
+                            *input.lock().unwrap() = Some((file.clone(), *about));
+                        }
                         if let Event::Progress(p) = &e {
                             follows.lock().unwrap().hear(p, Instant::now());
                             // Only once the engine runs, and beside it: this is for a label, and
                             // nothing that is wrong with it may hold up or end the run.
-                            if let Some(input) = input.lock().unwrap().take() {
+                            if let Some((file, about)) = input.lock().unwrap().take() {
                                 let (course, show) = (follows.clone(), on_line.clone());
                                 std::thread::spawn(move || {
-                                    let starts = crate::prepared::starts(&input);
-                                    course.lock().unwrap().starts = starts;
-                                    show();
+                                    let starts = crate::prepared::starts(&file);
+                                    // Otherwise the engine may have read something else.
+                                    if about.is_some() && size_and_time(&file) == about {
+                                        course.lock().unwrap().starts = starts;
+                                        show();
+                                    }
                                 });
                             }
                         }
@@ -2028,6 +2045,7 @@ mod tests {
             match event {
                 Event::Line(line) => lines.push(line),
                 Event::Progress(_) => progress += 1,
+                Event::Reads(..) => panic!("the engine did not say that"),
             }
         }
         (disk.0, lines, progress, end, unsaved)

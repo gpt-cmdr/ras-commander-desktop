@@ -395,6 +395,10 @@ impl Service {
                             if !w.active.contains_key(&key) {
                                 w.start(&key, &plan, "HEC-RAS", &v, now());
                             }
+                            // Its record can be older than that.
+                            if let (Some(ms), Some(f)) = (doing.since, w.active.get_mut(&key)) {
+                                f.started = started(ms / 1000);
+                            }
                             let asks = doing.asks();
                             w.progress(&key, move || doing.text(), asks);
                         }
