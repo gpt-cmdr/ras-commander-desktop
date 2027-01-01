@@ -76,6 +76,13 @@ pub(super) fn group(groups: &mut Vec<(String, Vec<String>)>, text: String, plan:
     }
 }
 
+/// After a full stop, rather than after a plan number or “With it,”.
+pub(super) fn sentence(a: &Assessment) -> String {
+    let mut text = consequence(a);
+    text[..1].make_ascii_uppercase();
+    text
+}
+
 /// What the permission that a plan needs means for its results.
 pub(super) fn consequence(a: &Assessment) -> String {
     let (mut known, mut unknown): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());

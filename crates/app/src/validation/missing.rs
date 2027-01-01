@@ -9,9 +9,10 @@ const E: usize = 1;
 pub(super) const STOPPED: &str = "Stopped. Nothing else was started.";
 const ENGINE: &str = "Fast Unsteady Engine";
 const CHANGED: &str = "The files changed. Check the results before comparing.";
+const WAITING: &str = "The solver is waiting for your permission.";
 const AUTO: &str = "The comparison opens here when both results are ready.";
 const MANUAL: &str = "Choose the results and press Compare when ready.";
-const UNKNOWN: &str = "Which inputs were used isn’t known.";
+pub(super) const OMITTED: &str = "The solver was not run.";
 type Hash = [u8; 32];
 type InputsUsed = std::collections::BTreeMap<PathBuf, Hash>;
 
@@ -19,6 +20,7 @@ type InputsUsed = std::collections::BTreeMap<PathBuf, Hash>;
 struct ResultOf {
     path: PathBuf,
     hash: Option<Hash>,
+    first: Option<(u64, std::time::SystemTime, Arc<[u8]>)>,
     date: u64,
     recorded: bool,
     unknown: bool,
@@ -57,7 +59,7 @@ impl Line {
         } else if e.old {
             Some("The plan has changed since (by date)".into())
         } else {
-            Some(UNKNOWN.into())
+            None
         };
         e.when = date_text(e.date, e.old);
         if fits && !e.old {
@@ -66,7 +68,7 @@ impl Line {
             self.changed = e.note.clone()
         }
     }
-    fn state(&self, hec: bool) -> String {
+    fn state(&self, hec: bool, release: &str) -> String {
         let Some(r) = self.result.first() else {
             return self.changed.as_deref().unwrap_or("No result yet").into();
         };
@@ -76,11 +78,14 @@ impl Line {
             format!("There is one of the engine {}", r.engine)
         };
         let mut text = steps::dated(who.trim(), (r.date != 0).then_some(r.date), true);
-        if r.unknown {
-            text += &format!(" · {UNKNOWN}")
-        }
-        if hec {
+        if hec && release == r.version {
             text += ". One more run shows how far HEC-RAS’s own runs are apart."
+        }
+        if r.unknown {
+            if !text.ends_with('.') {
+                text.push('.')
+            }
+            text += " Inputs compared by date only."
         }
         if let Some(t) = self.time {
             let t = t.max(1.);
@@ -102,6 +107,7 @@ pub(super) struct Panel {
     failed: [Option<String>; 2],
     intent: Arc<()>,
     pub(super) expected: Option<Expected>,
+    pub(super) prepared: Option<PathBuf>,
 }
 impl Panel {
     #[cfg(test)]
@@ -163,6 +169,7 @@ pub(crate) struct Batch {
     request: Option<Request>,
     prepare: bool,
     keep_mesh: Option<bool>,
+    prepared_here: bool,
     todo: [bool; 2],
     why: [Option<String>; 2],
     expected: Expected,
@@ -181,6 +188,23 @@ impl Batch {
     pub(crate) fn model(&self) -> &Texts {
         &self.expected.model
     }
+    pub(super) fn asks(&self, plan: &str) -> bool {
+        self.plan == plan && self.permission.is_some()
+    }
+    fn permission(&self, ui: &mut Ui, buttons: impl FnOnce(&mut Ui)) {
+        if let Some(said @ Ok(a)) = &self.permission
+            && let Some(need) = checks::needs(a)
+        {
+            let feature = refusals::in_words(&need.keys);
+            look::says(
+                ui,
+                Tone::Warn,
+                format!("Needs your permission. {feature} {}", checks::sentence(a)),
+            );
+            buttons(ui);
+            checks::why(ui, &[], &[(String::new(), String::new(), said)]);
+        }
+    }
     pub(crate) fn explain(&mut self, ui: &mut Ui, app: &App) {
         ui.heading(format!("Run and compare {}?", self.plan));
         egui::ScrollArea::vertical()
@@ -196,18 +220,11 @@ impl Batch {
                 for line in &self.text {
                     ui.label(line);
                 }
-                if let Some(said @ Ok(a)) = &self.permission
-                    && let Some(need) = checks::needs(a)
-                {
-                    let feature = refusals::in_words(&need.keys);
-                    let why = checks::consequence(a);
-                    let message = format!("Needs your permission. {feature} {why}");
-                    look::says(ui, Tone::Warn, message);
-                    checks::why(ui, &[], &[(String::new(), String::new(), said)]);
-                }
+                self.permission(ui, |_| {});
             });
     }
     pub(crate) fn verify(&mut self, ctx: &egui::Context, final_check: bool) {
+        self.permission = None;
         let mut files = self.expected.clone();
         let terrain = self.todo[H] || final_check && files.results[H].iter().any(|r| r.recorded);
         let stop = Arc::new(AtomicBool::new(false));
@@ -225,9 +242,27 @@ impl Batch {
                     return None;
                 }
             }
-            for r in files.results.iter_mut().flatten() {
-                if r.hash.is_none() {
+            for r in files
+                .results
+                .iter_mut()
+                .flatten()
+                .filter(|r| r.hash.is_none())
+            {
+                // A found result has no recorded hash. Notice a replacement even with the
+                // same date, without reading a large result in full before the runs.
+                use std::io::Read;
+                let file = std::fs::File::open(&r.path).ok()?;
+                let meta = file.metadata().ok()?;
+                let mut first = Vec::new();
+                file.take(64 * 1024).read_to_end(&mut first).ok()?;
+                let stamp = (meta.len(), meta.modified().ok()?, Arc::from(first));
+                if final_check {
+                    if r.first.as_ref().is_some_and(|old| old != &stamp) {
+                        return None;
+                    }
                     r.hash = Some(Texts::hash(&r.path, &cancel, &|_| {})?);
+                } else {
+                    r.first = Some(stamp);
                 }
             }
             Some(files)
@@ -263,7 +298,7 @@ fn reason(s: &checks::Said) -> String {
     match s {
         Err(e) => e.clone(),
         Ok(a) if checks::needs(a).is_some() => {
-            format!("Needs your permission. {}", checks::consequence(a))
+            format!("Needs your permission. {}", checks::sentence(a))
         }
         Ok(a) => refusals::reasons(&a.blocking).join("\n"),
     }
@@ -376,7 +411,8 @@ impl App {
         let edited = p.edits();
         let prepare = make::lacks_files(p)
             || checks::of_version(&p.written_by, answer.iter())
-            || (stale || edited.is_some()) && !rows[E].result.first().is_some_and(|r| !r.unknown);
+            || edited.is_some()
+            || stale && !rows[E].result.first().is_some_and(|r| !r.unknown);
         let default = self.version_for(p);
         let rules = if prepare {
             let runner = self.runner(p, Task::Prepare, None).0.ok();
@@ -411,10 +447,23 @@ impl App {
             .iter()
             .max_by_key(|r| (r.version == as_version, r.date))
         {
-            let want = chosen.as_ref().unwrap_or(&best.version).clone();
+            let run = panel.ticks[H] == Some(true) && !release.is_empty();
+            let want = if run {
+                release
+            } else {
+                chosen.as_ref().unwrap_or(&best.version)
+            };
             if best.version != want {
-                refs.changed = Some(format!("There is one of HEC-RAS {}", best.version))
+                let mut line = format!("There is one of HEC-RAS {}", best.version);
+                if panel.ticks[H] != Some(false)
+                    && want == release
+                    && !refs.result.iter().any(|r| r.version == want)
+                {
+                    line += &format!(". HEC-RAS {release} makes a new first result.");
+                }
+                refs.changed = Some(line);
             }
+            let want = want.to_owned();
             refs.result.retain(|r| r.version == want);
             refs.result.sort_by_key(|r| r.date);
         }
@@ -457,7 +506,7 @@ impl App {
         panel.pending = pending;
         let solver_busy = self.active(n).is_some() || self.waiting(n);
         let batch = self.batch.as_deref().filter(|b| b.plan == *n);
-        let running = self.make.working() || solver_busy;
+        let running = self.make.working() || solver_busy || self.batch.is_some();
         let mut problem = plan.clone().or_else(|| read?.as_ref().err().cloned());
         let issues = [native, engine];
         if batch.is_none() && self.before.is_none() {
@@ -465,9 +514,23 @@ impl App {
                 let who = self
                     .make
                     .stage_of(None, |_| true)
-                    .map_or(n.as_str(), |s| s.0);
-                problem = Some(format!(
-                    "{who} is running. This is possible when it has ended."
+                    .map(|s| s.0)
+                    .or_else(|| {
+                        self.batch
+                            .as_ref()
+                            .filter(|b| self.active(&b.plan).is_some())
+                            .map(|b| b.plan.as_str())
+                    })
+                    .or_else(|| solver_busy.then_some(n.as_str()));
+                problem = Some(who.map_or_else(
+                    || match &self.batch {
+                        Some(b) if b.permission.is_some() => {
+                            format!("{} needs your permission.", b.plan)
+                        }
+                        Some(b) if !self.make.working() => format!("Waiting for {}.", b.plan),
+                        _ => "Reading the project…".into(),
+                    },
+                    |who| format!("{who} is running. This is possible when it has ended."),
                 ));
             } else if let Some(why) = self.not_now(&[p]) {
                 problem = Some(why)
@@ -475,9 +538,11 @@ impl App {
         }
         let locked = running || batch.is_some() || pending || problem.is_some();
         let mut ticks: [bool; 2] = std::array::from_fn(|j| match batch {
-            Some(b) => b.todo[j] || b.running == Some(j),
+            Some(b) => b.todo[j] || b.running == Some(j) || j == E && b.permission.is_some(),
             None => issues[j].is_none() && panel.ticks[j].unwrap_or(rows[j].result.is_empty()),
         });
+        let waiting = batch.is_some_and(|b| b.permission.is_some());
+        let reveal = waiting && panel.hint != Some(WAITING);
         let failures = batch.map_or(&panel.failed, |b| &b.why).clone();
         let progress = batch
             .and_then(|b| b.checking.as_ref())
@@ -485,14 +550,25 @@ impl App {
         if let Some(b) = batch {
             self.validation.notice = None;
             let auto = b.automatic(&panel.intent, ticks);
-            panel.hint = Some(if auto { AUTO } else { MANUAL });
-        } else if panel.hint == Some(AUTO) {
+            panel.hint = Some(if waiting {
+                WAITING
+            } else if auto {
+                AUTO
+            } else {
+                MANUAL
+            });
+        } else if matches!(panel.hint, Some(AUTO | WAITING)) {
             panel.hint = Some(MANUAL)
         }
         let page = &self.validation;
         let valid = page.limits.is_none() || page.edit.valid();
         let compare = page.entries.len() >= 2 && page.work.is_none() && valid;
-        if look::button(ui, compare, "Compare", !ticks.contains(&true)).clicked() {
+        let button = look::button(ui, compare, "Compare", !ticks.contains(&true));
+        if button.gained_focus() {
+            button.scroll_to_me(None)
+        }
+        if button.clicked() {
+            panel.hint = None;
             panel.intent = Arc::new(());
             self.validation.start(&ctx, None, false)
         }
@@ -500,7 +576,8 @@ impl App {
         ui.heading("Run what is missing");
         let mut changed = false;
         let mut stop = None;
-        let states = [rows[H].state(true), rows[E].state(false)];
+        let mut allow = None;
+        let states = [rows[H].state(true, release), rows[E].state(false, release)];
         let difference = difference.filter(|_| plan.is_none());
         let native_side = usize::from(self.native_step(p, Task::Prepare).is_some());
         let work = self.make.stage(n);
@@ -524,14 +601,17 @@ impl App {
                     changed = true
                 }
                 ui.add_space((left + 140. - ui.cursor().left()).max(0.));
-                ui.add_enabled_ui(enabled, |ui| {
+                ui.add_enabled_ui(!locked, |ui| {
                     if j == H
                         && let Some(t) = &tools
                         && !t.releases.is_empty()
                     {
-                        ui.add_enabled_ui(t.releases.len() > 1, |ui| {
-                            self.release_list(ui, &ctx, &[p], t, Some(release.into()))
-                        });
+                        ui.add_enabled_ui(
+                            t.python.is_some()
+                                && (t.releases.len() > 1
+                                    || chosen.as_ref().is_some_and(|v| !t.has(v))),
+                            |ui| self.release_list(ui, &ctx, &[p], t, Some(release.into())),
+                        );
                     }
                     if j == E && self.description().is_some() {
                         egui::ComboBox::from_id_salt("solver")
@@ -566,7 +646,41 @@ impl App {
                 }
             });
             ui.indent(j, |ui| {
-                if let Some(s) = &now[j] {
+                if j == E
+                    && let Some(b) = self.batch.as_ref().filter(|b| b.asks(n))
+                {
+                    b.permission(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for (label, yes) in [("Allow and run", true), ("Leave it out", false)] {
+                                let button = ui.button(label);
+                                if button.clicked() {
+                                    allow = Some(yes)
+                                }
+                                if button.gained_focus()
+                                    || reveal && yes && !ui.clip_rect().contains_rect(button.rect)
+                                {
+                                    button.scroll_to_me(None)
+                                }
+                            }
+                        });
+                    });
+                } else if waiting && j == H {
+                    let status = if let Some(s) = &now[j] {
+                        s.text()
+                    } else if busy {
+                        self.make.doing.text()
+                    } else if let Some(why) = &failures[j] {
+                        why.clone()
+                    } else if let Some(b) = &self.batch
+                        && b.job.is_some()
+                    {
+                        format!("HEC-RAS {} finished.", b.release)
+                    } else {
+                        states[j].clone()
+                    };
+                    ui.add(egui::Label::new(RichText::new(&status).small()).truncate())
+                        .on_hover_text(status);
+                } else if let Some(s) = &now[j] {
                     let label = ui.label(Tone::Going.text(ui, &s.text()).small());
                     look::read_as(&label, &s.read())
                 } else if busy {
@@ -624,16 +738,24 @@ impl App {
                 text.extend(edited);
                 let with = self.with_version(p, Task::Prepare, rules);
                 text.push(format!("Pre-compute with {with} first"));
+                text.push("The engine can ask for a permission after Pre-compute.".into());
             }
             for j in [E, H] {
                 let label = &names[j];
                 if ticks[j] {
                     text.push(format!("Run {label}"));
-                    if j == H && !rows[H].result.is_empty() {
-                        text.push(states[H].clone())
-                    }
-                } else if !rows[j].result.is_empty() {
-                    text.push(format!("Use the existing {label} result · {}", states[j]));
+                } else if let Some(r) = rows[j].result.first() {
+                    let date = i64::try_from(r.date)
+                        .ok()
+                        .filter(|&ms| ms > 0)
+                        .and_then(chrono::DateTime::from_timestamp_millis)
+                        .map(|t| {
+                            t.with_timezone(&chrono::Local)
+                                .format(" of %d %b %Y %H:%M")
+                                .to_string()
+                        })
+                        .unwrap_or_default();
+                    text.push(format!("Use the {label} result{date}."));
                 } else if let Some(s) = &issues[j] {
                     text.push(format!("{label} left out · {s}"));
                 }
@@ -663,6 +785,7 @@ impl App {
                 request,
                 prepare,
                 keep_mesh: None,
+                prepared_here: prepare && ticks[E],
                 todo: ticks,
                 why: Default::default(),
                 expected: Expected {
@@ -680,6 +803,16 @@ impl App {
             self.ask_before(&[], &[], Some(Box::new(b)), None, &ctx)
         }
         self.validation.missing = panel;
+        if let Some(yes) = allow
+            && let Some(b) = &mut self.batch
+        {
+            if yes {
+                b.permission = None;
+                b.todo[E] = true;
+            } else {
+                self.stop_batch();
+            }
+        }
         match stop {
             Some(true) => self.stop_solver(n),
             Some(false) => self.stop_hec_ras(),
@@ -689,8 +822,12 @@ impl App {
 
     pub(crate) fn stop_batch(&mut self) {
         let page = &mut self.validation;
-        if self.batch.take().is_some_and(|b| b.plan == page.number) {
-            page.missing.hint = Some(STOPPED)
+        if let Some(b) = self.batch.take().filter(|b| b.plan == page.number) {
+            page.missing.hint = Some(if b.permission.is_some() {
+                OMITTED
+            } else {
+                STOPPED
+            })
         }
     }
     pub(crate) fn poll_batch(&mut self, ctx: &egui::Context) {
@@ -776,7 +913,7 @@ impl App {
                 }
             } else if let Some(s) = self.make.problem_for(&b.plan) {
                 b.why[E] = Some(s.clone())
-            } else if let Some(key) = self.check_key(p, true)
+            } else if let Some(mut key) = self.check_key(p, true)
                 && key.version == b.rules
                 && b.rules.is_some_and(|v| v.release() == p.written_by)
             {
@@ -784,11 +921,14 @@ impl App {
                 let Some(said) = self.answer(&key, b.solver) else {
                     return Some(b);
                 };
-                if let Ok(a) = said
-                    && a.supported
-                {
+                if let Some(a) = checks::runs(said) {
+                    if let Some(need) = checks::needs(a) {
+                        key.allowed.add(need);
+                        b.permission = Some(said.clone());
+                    } else {
+                        b.todo[E] = true;
+                    }
                     b.request = self.request(i, b.solver, b.threads, b.follow, &key, Some(a));
-                    b.todo[E] = true;
                 } else {
                     b.why[E] = Some(reason(said));
                 }
@@ -825,7 +965,7 @@ impl App {
             self.make.release = old;
             b.job = self.make.jobs.get(&b.plan).cloned();
             b.running = Some(H);
-        } else {
+        } else if b.permission.is_none() {
             if self.validation.number != b.plan {
                 return None;
             }
@@ -862,6 +1002,7 @@ impl App {
             page.notice = Some(CHANGED);
             return;
         }
+        page.missing.prepared = b.prepared_here.then(|| results[E][0].path.clone());
         page.missing.expected = Some(b.expected);
         page.start(ctx, None, false);
     }

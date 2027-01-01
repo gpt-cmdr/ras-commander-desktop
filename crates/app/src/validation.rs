@@ -12,6 +12,7 @@ use table::*;
 
 const CHOICES: [(&str, f32); 3] = [("First", 30.), ("Second", 42.), ("Repeat", 40.)];
 
+#[cfg_attr(test, derive(Clone))]
 struct Entry {
     path: PathBuf,
     name: String,
@@ -344,6 +345,7 @@ impl Page {
                         .iter()
                         .position(|new| new.kind == r.kind && new.quantity == r.quantity)
                 });
+                self.missing.hint = None;
                 self.table = Some(c);
                 self.limits = None;
             }
@@ -749,6 +751,11 @@ impl App {
     fn validation_column(&mut self, ui: &mut Ui, project: Arc<Project>, version: String) {
         let mut area = ui.available_rect_before_wrap();
         area.min.y = area.max.y - ui.spacing().interact_size.y - 4.;
+        ui.painter().hline(
+            area.x_range(),
+            area.top() - 3.,
+            ui.visuals().widgets.noninteractive.bg_stroke,
+        );
         let mut footer = ui.new_child(egui::UiBuilder::new().id_salt("run").max_rect(area));
         egui::ScrollArea::vertical()
             .id_salt("column")
@@ -757,13 +764,22 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let page = &mut self.validation;
+                let asking = self.batch.as_ref().is_some_and(|b| b.asks(&page.number));
                 ui.heading("Choose a plan");
                 look::dense(ui);
                 egui::ScrollArea::vertical()
                     .id_salt("plans")
+                    .min_scrolled_height(0.)
                     .max_height(
-                        (ui.available_height() / 120.).floor().clamp(4., 6.)
-                            * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y),
+                        (if asking {
+                            if ui.ctx().content_rect().height() < 600. {
+                                2.
+                            } else {
+                                4.
+                            }
+                        } else {
+                            (ui.available_height() / 120.).floor().clamp(4., 6.)
+                        }) * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y),
                     )
                     .show(ui, |ui| {
                         for (i, p) in project.plans.iter().enumerate() {
@@ -803,11 +819,17 @@ impl App {
                         ui.add_sized([130., 16.], egui::Label::new("No results for this plan"))
                     });
                 }
+                // Leave room for the result so it cannot move the permission buttons under a click.
                 egui::ScrollArea::vertical()
                     .id_salt("files")
                     .animated(false)
-                    .auto_shrink([false, true])
-                    .max_height(6. * result_stride(ui))
+                    .auto_shrink([false, !asking])
+                    .min_scrolled_height(0.)
+                    .max_height(if asking {
+                        1.5 * result_stride(ui)
+                    } else {
+                        6. * result_stride(ui)
+                    })
                     .show_viewport(ui, |ui, viewport| {
                         if std::mem::take(&mut page.show_first) {
                             ui.scroll_to_cursor(Some(egui::Align::TOP));

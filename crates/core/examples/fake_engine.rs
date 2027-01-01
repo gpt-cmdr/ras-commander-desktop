@@ -111,7 +111,7 @@ fn made(folder: &std::path::Path, n: &str, prepared: bool, release: &str) {
     let pre_solve = if prepared { ".tmp" } else { "" };
     write(
         format!("M.p{n}{pre_solve}.hdf"),
-        &if !prepared && then == Some("compare") {
+        &if !prepared && matches!(then, Some("compare" | "breach, compare")) {
             let mut bytes = comparison(false, release);
             if text.contains("Fake=whole") {
                 bytes.extend(b"\ncompare");
@@ -475,6 +475,8 @@ fn main() {
     let and_more = ", and so on".repeat(if mode == "breach at length" { 80 } else { 0 });
     // Needs a permission, and says then what a test has it say.
     let (told, mode) = match mode {
+        "breach, compare" if has("plan.breach") => ("compare", "compare"),
+        "breach, compare" => ("compare", "breach"),
         "breach, told" if has("plan.breach") => ("told", "told"),
         "breach, told" => ("told", "breach"),
         _ => (mode, mode),
