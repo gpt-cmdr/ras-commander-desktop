@@ -215,8 +215,25 @@ fn script(args: &[String]) {
                 continue;
             }
         }
+        if text.contains("Fake=refusal") {
+            println!(
+                r#"RAS-GUI {{"ended":"{n}","error":"The mesh can't be kept: no stored mesh was found. HEC-RAS was not started. Open the geometry in RAS Mapper and save it, or run without keeping the mesh.\nWhy?\nMissing geometry HDF"}}"#
+            );
+            continue;
+        }
+        if text.contains("Fake=different") || text.contains("Fake=face") {
+            ended(
+                n,
+                if text.contains("Fake=face") {
+                    r#""FacePoint(s) with more than 8 sides.""#
+                } else {
+                    r#""No flow""#
+                },
+            );
+            continue;
+        }
         if text.contains("Fake=mesh") {
-            ended(n, r#""Cell has more than 8 sides""#);
+            ended(n, r#""cell(s) with more than 8 sides.""#);
             continue;
         }
         if text.contains("Fake=fails") && task == "compute" {

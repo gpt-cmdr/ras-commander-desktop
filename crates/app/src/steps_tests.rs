@@ -1293,12 +1293,8 @@ fn keep_mesh_shared_geometry_and_old_record() {
         fs::write(file, row.to_string()).unwrap();
     }
     read_again(&mut h);
-    assert!(
-        at(&mut h, 3)["pre-compute_details"]
-            .as_str()
-            .unwrap()
-            .contains("2D mesh kept: not known")
-    );
+    let detail = at(&mut h, 3)["pre-compute_details"].to_string();
+    assert!(!detail.contains("2D mesh"), "{detail}");
     assert!(!at(&mut h, 1).to_string().contains("2D mesh"));
     prepare_ticked(&mut h, &["p03", "p04"], 2);
     assert!(!keeping(&h));
@@ -1358,15 +1354,15 @@ fn keep_mesh_each_step_and_agent() {
             s[format!("{step}_details")]
                 .as_str()
                 .unwrap()
-                .contains("2D mesh kept: yes"),
+                .contains("Keep the 2D mesh: on"),
             "{s}"
         );
         assert_eq!(original, files());
     }
     for (choice, expected) in [
-        (Value::Null, "yes"),
-        (json!(false), "no"),
-        (json!(true), "yes"),
+        (Value::Null, "on"),
+        (json!(false), "off"),
+        (json!(true), "on"),
     ] {
         call(
             &mut h,
@@ -1384,11 +1380,269 @@ fn keep_mesh_each_step_and_agent() {
         press(&mut h, "Allow this run");
         done(&mut h);
         assert_eq!(
-            call(&mut h, "run_status", json!({})).unwrap()["latest"]["mesh_kept"],
-            expected == "yes"
+            call(&mut h, "run_status", json!({})).unwrap()["latest"]["keep_mesh"],
+            expected == "on"
         );
         assert_eq!(original, files());
     }
     drop(h);
     remove(dir);
+}
+
+fn copy_names(dir: &Path, start: &str) -> Vec<String> {
+    let own = format!("{start}{}-", std::process::id());
+    let all = fs::read_dir(dir.parent().unwrap()).unwrap().flatten();
+    let all = all.map(|e| e.file_name().to_string_lossy().into_owned());
+    all.filter(|n| n.starts_with(&own)).collect()
+}
+
+/// Whether a whole copy of the project is made although only the Rust program works.
+#[test]
+fn keep_mesh_rust_without_copy() {
+    let _window = one_window();
+    let mut copied = Vec::new();
+    for two_d in [false, true] {
+        let (mut app, dir) = mesh_project(
+            if two_d {
+                "trial rust 2d"
+            } else {
+                "trial rust 1d"
+            },
+            false,
+        );
+        if !two_d {
+            fs::write(dir.join("M.g02"), "Geom Title=After\n").unwrap();
+            open(&mut app, &dir.join("M.prj"));
+        }
+        let rust = dir.join("fast-precompute.exe");
+        fs::copy(&app.engine.as_ref().unwrap().exe, &rust).unwrap();
+        let Some(Job::Ready(tools)) = &mut app.make.tools else {
+            panic!()
+        };
+        tools.precompute = Some(rust);
+        app.make.release = Some("7.0.2".into());
+        let mut h = harness(app);
+        select(&mut h, 5);
+        press(&mut h, PRE);
+        h.run_steps(5);
+        if two_d {
+            h.get_by_label_contains("Rust Pre-compute does not lock");
+            start_mesh_job(&mut h);
+        }
+        let start = Instant::now();
+        while copy_names(&dir, ".pre-compute-of-M-").is_empty() {
+            assert!(start.elapsed().as_secs() < 30);
+            h.step();
+        }
+        copied.push(!copy_names(&dir, ".hec-ras-copy-of-M-").is_empty());
+        h.state_mut().stop_hec_ras();
+        done(&mut h);
+        drop(h);
+        remove(dir);
+    }
+    assert_eq!(copied, [false, false], "1D, 2D");
+}
+
+/// Kept before, and RAS Commander is too old now: what a person gets and what an agent gets.
+#[test]
+fn keep_mesh_prior_with_old_python() {
+    let _window = one_window();
+    let (app, dir) = mesh_project("trial old", false);
+    let mut h = harness(app);
+    select(&mut h, 3);
+    press(&mut h, PRE);
+    h.run_steps(4);
+    press(&mut h, KEEP);
+    start_mesh_job(&mut h);
+    done(&mut h);
+    let Some(Job::Ready(tools)) = &mut h.state_mut().make.tools else {
+        panic!()
+    };
+    tools.mesh_problem = Some("Keeping the mesh needs RAS Commander 0.130.0.".into());
+    press(&mut h, PRE);
+    h.run_steps(4);
+    assert!(!keeping(&h));
+    press(&mut h, "Cancel");
+    h.run_steps(4);
+    let said = call(
+        &mut h,
+        "start_run",
+        json!({"step":"pre-compute","plan":"p04"}),
+    );
+    let reply = said.unwrap();
+    assert_eq!(reply["keep_mesh"], false);
+    assert!(reply["reason"].as_str().unwrap().contains("0.130.0"));
+    wait(&mut h, "approval", |a| {
+        a.agent.step.as_ref().unwrap().2.ready().is_some()
+    });
+    h.get_by_label("Keep the 2D mesh: off");
+    press(&mut h, "Allow this run");
+    done(&mut h);
+    assert_eq!(
+        call(&mut h, "run_status", json!({})).unwrap()["latest"]["keep_mesh"],
+        false
+    );
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn keep_mesh_agent_refusals() {
+    let _window = one_window();
+    let (app, dir) = mesh_project("agent refusals", false);
+    let mut h = harness(app);
+    let mut reject = |request, reason: &str| {
+        let err = call(&mut h, "start_run", request).unwrap_err();
+        assert!(err.contains(reason), "{err}");
+    };
+    reject(
+        json!({"step":"pre-compute","plan":"p02","keep_mesh":true}),
+        "2D area",
+    );
+    reject(json!({"plan":"p04","keep_mesh":true}), "HEC-RAS steps only");
+    let Some(Job::Ready(tools)) = &mut h.state_mut().make.tools else {
+        panic!()
+    };
+    tools.mesh_problem = Some("needs Shapely 2".into());
+    assert_eq!(
+        call(
+            &mut h,
+            "start_run",
+            json!({"step":"geometry","plan":"p04","keep_mesh":true})
+        )
+        .unwrap_err(),
+        "needs Shapely 2"
+    );
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn keep_mesh_agent_rust_card() {
+    let _window = one_window();
+    let (mut app, dir) = mesh_project("rust card", false);
+    let Some(Job::Ready(tools)) = &mut app.make.tools else {
+        panic!()
+    };
+    tools.precompute = Some(app.engine.as_ref().unwrap().exe.clone());
+    app.make.release = Some("7.0.2".into());
+    let mut h = harness(app);
+    let reply = call(
+        &mut h,
+        "start_run",
+        json!({"step":"pre-compute","plan":"p04","keep_mesh":true}),
+    )
+    .unwrap();
+    wait(&mut h, "approval", |a| {
+        a.agent.step.as_ref().unwrap().2.ready().is_some()
+    });
+    h.get_by_label_contains("Rust Pre-compute does not lock");
+    h.get_by_label("Keep the 2D mesh: on");
+    assert_eq!(reply["keep_mesh"], true);
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn keep_mesh_question_checks_texts() {
+    let _window = one_window();
+    let (app, dir) = mesh_project("mesh consent", false);
+    let mut h = harness(app);
+    select(&mut h, 3);
+    press(&mut h, PRE);
+    wait(&mut h, "reading", |a| a.before.is_some());
+    for _ in 0..100 {
+        h.step();
+        if !h.get_by_label("Start job").accesskit_node().is_disabled() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(!h.get_by_label("Start job").accesskit_node().is_disabled());
+    fs::write(
+        dir.join("M.g02"),
+        "Geom Title=Edited\nStorage Area Is2D=-1\n",
+    )
+    .unwrap();
+    start_mesh_job(&mut h);
+    done(&mut h);
+    assert!(!records(&dir).iter().any(|s| s.contains("written")));
+    assert!(steps(&mut h).to_string().to_lowercase().contains("changed"));
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn keep_mesh_edits_and_run_card() {
+    let _window = one_window();
+    let (mut app, dir) = mesh_project("mesh edit", false);
+    fs::write(dir.join("M.g02.hdf"), b"old").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(dir.join("M.g02.hdf"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    select(&mut h, 3);
+    press(&mut h, PRE);
+    h.run_steps(4);
+    let warning = "Edits since then that reshape the mesh are not used.";
+    assert!(h.query_by_label(warning).is_none());
+    press(&mut h, KEEP);
+    h.get_by_label(warning);
+    picture(&mut h, "mesh edits");
+    press(&mut h, KEEP);
+    assert!(h.query_by_label(warning).is_none());
+    start_mesh_job(&mut h);
+    done(&mut h);
+    press(&mut h, "Runs and results");
+    h.run_steps(6);
+    h.get_by_label("Keep the 2D mesh: off");
+    picture(&mut h, "mesh run card");
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn keep_mesh_refusal_on_plan_and_no_old_messages() {
+    let _window = one_window();
+    for mode in ["refusal", "different", "face"] {
+        let (mut app, dir) = mesh_project(mode, false);
+        let plan = dir.join("M.p04");
+        fs::write(
+            &plan,
+            fs::read_to_string(&plan).unwrap() + &format!("Fake={mode}\n"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("M.p04.computeMsgs.txt"),
+            "Old cell(s) with more than 8 sides.",
+        )
+        .unwrap();
+        open(&mut app, &dir.join("M.prj"));
+        let mut h = harness(app);
+        select(&mut h, 3);
+        press(&mut h, PRE);
+        h.run_steps(4);
+        if mode == "refusal" {
+            press(&mut h, KEEP);
+        }
+        start_mesh_job(&mut h);
+        done(&mut h);
+        let why = steps(&mut h)["pre-compute_details"].to_string();
+        assert!(!why.contains("Old cell"), "{why}");
+        assert_eq!(h.query_by_label(RETRY).is_some(), mode == "face");
+        if mode == "refusal" {
+            assert!(!why.contains("2D mesh"), "{why}");
+            h.get_by_label_contains("HEC-RAS was not started.");
+            h.get_by_label_contains("Open the geometry in RAS Mapper");
+            picture(&mut h, "mesh refused");
+        } else if mode == "face" {
+            assert!(h.query_by_label_contains("found a cell").is_none());
+        }
+        drop(h);
+        remove(dir);
+    }
 }

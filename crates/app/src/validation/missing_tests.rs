@@ -524,6 +524,13 @@ fn keep_mesh_for_both_jobs_in_validate() {
     let project = h.state().project.as_ref().unwrap();
     let runs = native::runs(&project.runs_dir(), &project.path);
     assert_eq!(runs.len(), 2);
+    let table = h.state().validation.table.as_ref().unwrap();
+    let i = table.files.iter().position(hec).unwrap();
+    let header = format!("{}  {}", table::side(i), table::summary(table, i));
+    h.get_by_label(&header).click();
+    h.run_steps(8);
+    h.get_by_label("Keep the 2D mesh: on");
+    picture(&mut h, "mesh validate");
     for run in runs {
         let data = fs::read(run.folder.join("run.json")).unwrap();
         assert_eq!(

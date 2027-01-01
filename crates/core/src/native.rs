@@ -1587,6 +1587,11 @@ mod tests {
             ask(c, Duration::from_secs(20))
         };
         assert_eq!(say(PYTHON_HAS), PythonCheck::Has);
+        let why = "Keeping the mesh needs Shapely 2 or newer, 1.8 is installed.";
+        assert_eq!(
+            say(&format!("{why}\r\n{PYTHON_HAS}")),
+            PythonCheck::Limited(why.into())
+        );
         assert_eq!(say(PYTHON_LACKS), PythonCheck::NoRas);
         assert_eq!(say("nothing of it"), PythonCheck::NoAnswer);
         // The word is the whole line, however long that is.

@@ -1649,3 +1649,21 @@ fn a_list_closes_after_a_choice_however_it_was_made() {
     choose(&mut h, "6.4.1", "7.0.2", "7.0.2");
     end(h, &dir);
 }
+
+/// The question that prepares a plan and then runs it with the engine.
+#[test]
+fn keep_mesh_in_pre_compute_and_run() {
+    let _window = one_window();
+    let (app, dir) = project("trial-keep-pre", &[]);
+    let mut h = harness(app);
+    on_the_card(&mut h);
+    ask(&mut h, &["p04"]);
+    press(&mut h, "Keep the 2D mesh");
+    picture(&mut h, "mesh pre-compute and run");
+    run(&mut h, "Run 1 plan");
+    let project = h.state().project.as_ref().unwrap();
+    let runs = ras_gui_core::native::runs(&project.runs_dir(), &project.path);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].mesh_kept, Some(true));
+    end(h, &dir);
+}
