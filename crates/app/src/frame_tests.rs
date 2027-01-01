@@ -993,6 +993,9 @@ fn a_click_on_the_line_at_the_bottom_counts_when_a_text_comes_at_that_moment() {
     press(&mut h, "Create them");
     wait(&mut h, "work", |a| a.make.stage("p06") == Some(true));
     const TEXT: &str = "Searching the folder…";
+    // The clock of the tests goes by drawings, and this is not about how long a click takes.
+    h.ctx
+        .options_mut(|o| o.input_options.max_click_duration = 60.0);
     let mut slow_click = |name: &str| {
         let at = h.get_by_label(name).rect().center();
         let button = |pressed| egui::Event::PointerButton {

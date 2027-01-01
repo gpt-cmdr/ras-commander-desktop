@@ -58,6 +58,15 @@ impl Tab {
 /// Something that goes on, the name of the button that stops it, and what that does.
 type Going = (String, &'static str, Act);
 
+/// What the line at the bottom says in this frame.
+#[derive(Clone, Default)]
+pub(super) struct Line {
+    going: Vec<Going>,
+    waits: Vec<String>,
+    /// The plans whose files HEC-RAS left in its copy.
+    kept_back: Vec<String>,
+}
+
 /// Draws what stands at the right end of a line. How wide it is, is known once it was drawn, so
 /// [`width_of`] tells it to the frame after.
 fn measured(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
@@ -425,56 +434,45 @@ impl App {
     /// What to know about the engine, what goes on, where the map is, and who made this.
     pub(super) fn bottom_line(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         look::dense(ui);
-        let going = self.going();
-        let waits = self.waits_now(ui);
-        let mut kept_back: Vec<&str> = self.kept_back().map(|r| &*r.plan).collect();
-        kept_back.sort_unstable();
-        kept_back.dedup();
-        let kept_back = kept_back.join(", ");
+        ui.horizontal(|ui| {
+            let width = ui.available_width();
+            let room = width - width_of(ui, "line") - ui.spacing().item_spacing.x;
+            within(ui, room, experimental);
+            push_right(ui, "line");
+            measured(ui, "line", |ui| self.right_of_line(ui, width, ctx));
+        });
+    }
+
+    fn right_of_line(&mut self, ui: &mut Ui, width: f32, ctx: &egui::Context) {
+        // A frame can be drawn twice, the second time with the widths of the first. So both say the same.
+        if ctx.current_pass_index() == 0 {
+            self.line = self.line_now(ui);
+        }
+        let Line {
+            going,
+            waits,
+            kept_back,
+        } = self.line.clone();
         let parts = [waits.is_empty(), kept_back.is_empty()];
         let parts = going.len() + parts.iter().filter(|none| !**none).count();
         // Together they leave room for the rest of the line, however much goes on.
         let share = if self.map.streets { 0.26 } else { 0.42 };
-        let each = share * ui.available_width() / parts.max(1) as f32;
-        ui.horizontal(|ui| {
-            // What can be pressed has its place from the right edge, whatever comes and goes before it.
-            let mut right = ui.max_rect();
-            right.min.x = right.max.x - width_of(ui, "line");
-            let gap = ui.spacing().item_spacing.x;
-            let middle = right.min.x - gap - width_of(ui, "waits");
-            within(ui, middle - gap - ui.cursor().min.x, experimental);
-            ui.add_space((middle - ui.cursor().min.x).max(0.0));
-            measured(ui, "waits", |ui| {
-                if !kept_back.is_empty() {
-                    Self::kept_back_label(ui, each, &kept_back);
-                }
-                if !waits.is_empty() {
-                    within(ui, each, |ui| self.wait_label(ui, &waits));
-                }
-                if going.is_empty() && parts > 0 {
-                    ui.separator();
-                }
+        let each = share * width / parts.max(1) as f32;
+        if !kept_back.is_empty() {
+            let text = format!("Not kept: {}", kept_back.join(", "));
+            let hint =
+                "HEC-RAS has finished, but something is in the way of its files. Runs says what.";
+            within(ui, each, |ui| {
+                let label = egui::Label::new(Tone::Warn.text(ui, &text)).truncate();
+                let label = ui.add(label.show_tooltip_when_elided(false));
+                look::read_as(&label, &text);
+                label.on_hover_text(format!("{text}\n{hint}"));
             });
-            ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
-                measured(ui, "line", |ui| self.right_of_line(ui, each, going, ctx));
-            });
-        });
-    }
-
-    fn kept_back_label(ui: &mut Ui, width: f32, plans: &str) {
-        let text = format!("Not kept: {plans}");
-        let hint =
-            "HEC-RAS has finished, but something is in the way of its files. Runs says what.";
-        within(ui, width, |ui| {
-            let label = egui::Label::new(Tone::Warn.text(ui, &text)).truncate();
-            let label = ui.add(label.show_tooltip_when_elided(false));
-            look::read_as(&label, &text);
-            label.on_hover_text(format!("{text}\n{hint}"));
-        });
-    }
-
-    fn right_of_line(&mut self, ui: &mut Ui, each: f32, going: Vec<Going>, ctx: &egui::Context) {
-        let some = !going.is_empty();
+        }
+        // These come and go by themselves. They stand before the buttons, which stay where they are.
+        if !waits.is_empty() {
+            within(ui, each, |ui| self.wait_label(ui, &waits));
+        }
         for (text, name, stop) in going {
             within(ui, each - 50.0, |ui| {
                 let label = ui.add(egui::Label::new(Tone::Going.text(ui, &text)).truncate());
@@ -485,7 +483,7 @@ impl App {
                 stop(self);
             }
         }
-        if some {
+        if parts > 0 {
             ui.separator();
         }
         if self.map.streets {
@@ -500,7 +498,7 @@ impl App {
             };
             let comma = if place.unit.is_empty() { "" } else { ", " };
             let text = format!("{system}{comma}{}", place.unit);
-            within(ui, 0.18 * ctx.content_rect().width(), |ui| {
+            within(ui, 0.18 * width, |ui| {
                 ui.add(egui::Label::new(text).truncate());
             });
             ui.separator();
@@ -512,6 +510,18 @@ impl App {
         let name = "CLB Engineering, about this program";
         if clb.accessible_name(name).clicked() {
             self.about_window.shown = !self.about_window.shown;
+        }
+    }
+
+    fn line_now(&mut self, ui: &Ui) -> Line {
+        let waits = self.waits_now(ui);
+        let mut kept_back: Vec<String> = self.kept_back().map(|r| r.plan.clone()).collect();
+        kept_back.sort_unstable();
+        kept_back.dedup();
+        Line {
+            going: self.going(),
+            waits,
+            kept_back,
         }
     }
 
