@@ -14,12 +14,12 @@ use std::sync::atomic::AtomicBool;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::{alone, find, host, identify, mark, move_new, watch};
+pub(crate) use windows::{alone, find, host, identify, mark, move_new, names, watch};
 
 #[cfg(not(windows))]
 mod other;
 #[cfg(not(windows))]
-pub(crate) use other::{alone, find, host, identify, mark, move_new, watch};
+pub(crate) use other::{alone, find, host, identify, mark, move_new, names, watch};
 
 /// Shown for something that was going on and isn't in the hands of this window.
 pub(crate) const UNKNOWN: &str =

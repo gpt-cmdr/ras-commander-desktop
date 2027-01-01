@@ -217,6 +217,18 @@ pub fn clean_lines(project: &Path, folders: &[&Path], message: &str) -> Vec<Stri
     lines.iter().map(|s| visible(s)).collect()
 }
 
+/// The user and this computer. A program can be started without the variables that hold them, so the system is
+/// asked too.
+fn names() -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let held = ["USERNAME", "COMPUTERNAME", "USER", "HOSTNAME"].map(|v| std::env::var(v).ok());
+        let all = held.into_iter().chain(crate::attempt::names()).flatten();
+        let all = all.map(|name| name.trim().to_owned());
+        all.filter(|name| !name.is_empty()).collect()
+    })
+}
+
 /// The lines of a text without folders, the computer's name and the user's, as long as they are.
 pub(crate) fn private_lines(project: &Path, folders: &[&Path], message: &str) -> Vec<String> {
     let mut roots = vec![(project.to_path_buf(), "the project's folder")];
@@ -226,6 +238,7 @@ pub(crate) fn private_lines(project: &Path, folders: &[&Path], message: &str) ->
         roots.push((home.into(), OMIT));
     }
     roots.sort_by_key(|(p, _)| std::cmp::Reverse(p.as_os_str().len()));
+    let names = names();
     let joined = message
         .replace("\\\r\n", "\\")
         .replace("\\\n", "\\")
@@ -258,12 +271,8 @@ pub(crate) fn private_lines(project: &Path, folders: &[&Path], message: &str) ->
                     result.push_str(word);
                 }
             }
-            for var in ["USERNAME", "COMPUTERNAME", "USER", "HOSTNAME"] {
-                if let Ok(name) = std::env::var(var)
-                    && !name.is_empty()
-                {
-                    result = without_name(&result, &name);
-                }
+            for name in names {
+                result = without_name(&result, name);
             }
             result.trim().to_owned()
         })

@@ -10,6 +10,11 @@ pub(crate) fn host() -> Option<String> {
     winsafe::GetComputerName().ok()
 }
 
+/// The user and the computer, as far as the system says it.
+pub(crate) fn names() -> [Option<String>; 2] {
+    [winsafe::GetUserName().ok(), host()]
+}
+
 /// With the real folder in this form, a path can be longer than 260 characters.
 fn real(p: &Path) -> std::io::Result<String> {
     let folder = p.parent().ok_or(InvalidInput)?.canonicalize()?;

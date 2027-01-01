@@ -8,6 +8,14 @@ pub(crate) fn host() -> Option<String> {
     Some(std::env::var("HOSTNAME").unwrap_or_default())
 }
 
+/// The user and the computer, as far as the system says it.
+pub(crate) fn names() -> [Option<String>; 2] {
+    [
+        None,
+        std::fs::read_to_string("/proc/sys/kernel/hostname").ok(),
+    ]
+}
+
 pub(crate) fn identify(_: u32) -> Option<Identity> {
     None
 }

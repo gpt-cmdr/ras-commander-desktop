@@ -368,8 +368,10 @@ fn folders_come_with_the_tick_and_nothing_else_changes() {
 /// The user and the computer, as a program can write them.
 fn who() -> [String; 2] {
     let of = |names: [&str; 2]| names.iter().find_map(|n| std::env::var(n).ok());
-    [["USERNAME", "USER"], ["COMPUTERNAME", "HOSTNAME"]]
-        .map(|names| of(names).unwrap_or_else(|| "nobody".into()))
+    let kept = || std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
+    let computer = of(["COMPUTERNAME", "HOSTNAME"]).or_else(kept);
+    let both = [of(["USERNAME", "USER"]), computer];
+    both.map(|name| name.expect("the system says it").trim().to_owned())
 }
 
 #[test]
@@ -453,6 +455,20 @@ fn permissions_that_are_not_known_are_counted_and_not_named() {
     let record = "1 permission this version doesn't know";
     assert_eq!(said("from_the_run_record"), record);
     assert!(plain(&page).contains(file) && plain(&page).contains(record));
+}
+
+#[test]
+fn what_ran_is_said_in_the_words_of_the_window() {
+    let mut r = origins::engine_record();
+    r["report"]["execution_backend"] = "cpu_delegated".into();
+    let (page, json) = of(&origins::with_record(&origins::solver(), r), &about());
+    let record = between(&page, "Said by the run record", "</table>");
+    assert!(plain(record).contains("Deviceprocessor only"), "{record}");
+    let all = json["results"][0]["from_the_run_record"]
+        .as_array()
+        .unwrap();
+    let device = all.iter().find(|f| f["name"] == "Device").unwrap();
+    assert_eq!(device["value"], "processor only");
 }
 
 #[test]
