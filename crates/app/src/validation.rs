@@ -4,6 +4,7 @@ use ras_gui_core::validate::{self as v, Fact, Fact::Known, Numbers, Row, Setting
 use std::sync::atomic::AtomicBool;
 
 mod copy;
+mod difference;
 mod table;
 use table::*;
 
@@ -25,7 +26,11 @@ type Inputs = Vec<(PathBuf, Option<u64>)>;
 #[derive(Debug)]
 pub(super) enum Answer {
     Compared(Arc<v::Comparison>, Inputs, bool),
-    Checked { stale: bool, hidden_change: bool },
+    Checked {
+        stale: bool,
+        different: bool,
+        recount: bool,
+    },
 }
 
 #[derive(Default)]
@@ -35,7 +40,7 @@ pub(super) struct Page {
     project: String,
     title: String,
     project_file: Option<PathBuf>,
-    automatic: Option<Job<Result<bool, v::Refused>>>,
+    automatic: Option<Job<Result<(bool, bool), v::Refused>>>,
     edit: table::Editor,
     entries: Vec<Entry>,
     pair: [usize; 2],
@@ -43,7 +48,10 @@ pub(super) struct Page {
     compared_inputs: Inputs,
     runs_old: bool,
     edited_since_read: bool,
-    hidden_change: bool,
+    hash_changed: bool,
+    different: bool,
+    compact: bool,
+    header_height: f32,
     notice: Option<&'static str>,
     pub(super) work: Option<Job<Result<Option<Answer>, v::Refused>>>,
     pub(super) cancel: Arc<AtomicBool>,
@@ -51,10 +59,13 @@ pub(super) struct Page {
     pub(super) table: Option<Arc<v::Comparison>>,
     error: Option<v::Refused>,
     row: Option<usize>,
+    diff: difference::Difference,
     old: bool,
     limits: Option<Limits>,
     next: Option<Instant>,
     checking: bool,
+    recounting: bool,
+    recount_failed: bool,
 }
 
 fn hec(file: &v::ResultFile) -> bool {
@@ -145,7 +156,7 @@ fn check_files(
     contents: Option<(&AtomicBool, &AtomicUsize)>,
 ) -> Result<(bool, bool), v::Refused> {
     let mut stale = changed(inputs)?;
-    let mut hidden_change = false;
+    let mut different = false;
     let all: u64 = c.files.iter().map(|f| f.length).sum();
     let mut before = 0;
     for f in &c.files {
@@ -165,16 +176,11 @@ fn check_files(
         if !f.matches(&f.path, check).map_err(unavailable)? {
             check_folder(&f.path)?;
             stale = true;
-            // A size/date check cannot clear a mismatch it could never have seen.
-            if contents.is_some() {
-                hidden_change |= f
-                    .matches(&f.path, v::Check::SizeAndDate)
-                    .map_err(unavailable)?;
-            }
+            different = true;
         }
         before += f.length;
     }
-    Ok((stale, hidden_change))
+    Ok((stale, different))
 }
 
 impl Page {
@@ -187,6 +193,7 @@ impl Page {
     }
 
     pub(super) fn stop(&self) {
+        self.diff.cancel();
         self.cancel.store(true, Ordering::Relaxed);
     }
 
@@ -200,7 +207,9 @@ impl Page {
     }
 
     pub(super) fn progress(&self) -> Option<String> {
-        self.work.as_ref()?;
+        if self.work.is_none() {
+            return self.diff.progress();
+        }
         let what = if self.checking {
             "Checking files"
         } else {
@@ -210,14 +219,37 @@ impl Page {
         Some(format!("{what}  {percent}%"))
     }
 
+    fn can_map(&self) -> bool {
+        !self.different
+            && !self.recount_failed
+            && self.limits.is_none()
+            && (self.work.is_none() || self.checking)
+    }
+
+    fn checked(&mut self, stale: bool, different: bool, hashed: bool) {
+        // A date check cannot undo a mismatch it could never have seen.
+        if hashed {
+            self.recount_failed = false;
+            self.hash_changed = different;
+        }
+        self.different = different || self.hash_changed;
+        self.old = stale || self.runs_old || self.different;
+        if self.different {
+            self.diff = Default::default();
+        }
+    }
+
     pub(super) fn poll(&mut self, ctx: &egui::Context) {
+        if self.diff.poll(ctx) {
+            self.checked(true, true, false);
+        }
         if let Some(job) = &mut self.automatic {
             job.poll_or(|| Err(unavailable(std::io::Error::other("Check interrupted"))));
             if let Some(Job::Ready(result)) = self.automatic.take_if(|j| j.ready().is_some()) {
                 self.next = Some(Instant::now() + Duration::from_secs(60));
                 match result {
-                    Ok(old) => {
-                        self.old = old || self.runs_old || self.hidden_change;
+                    Ok((old, different)) => {
+                        self.checked(old, different, false);
                         if self
                             .error
                             .as_ref()
@@ -249,20 +281,29 @@ impl Page {
         self.error = None;
         match answer {
             Err(e) => {
+                self.recount_failed |= self.recounting;
                 self.old |= self.table.is_some() && e.reason.starts_with("Out of date.");
                 self.error = Some(e);
             }
             Ok(Some(Answer::Checked {
                 stale,
-                hidden_change,
+                different,
+                recount,
             })) => {
-                self.hidden_change = hidden_change;
-                self.old = stale || self.runs_old;
+                self.checked(stale, different, true);
+                if recount {
+                    self.error = Some(v::Refused {
+                        reason: "Out of date. The results changed before recounting.".into(),
+                        detail: None,
+                    });
+                }
             }
             Ok(Some(Answer::Compared(c, inputs, old))) => {
                 self.compared_inputs = inputs;
                 self.edited_since_read = old;
-                self.hidden_change = false;
+                self.recount_failed = false;
+                self.hash_changed = false;
+                self.different = false;
                 self.runs_old = false;
                 for (i, f) in c.files.iter().enumerate() {
                     let Some(index) = self.entries.iter().position(|e| e.path == f.path) else {
@@ -284,8 +325,18 @@ impl Page {
                     self.runs_old |= e.old;
                 }
                 self.old = old || self.runs_old;
-                self.table = Some(c);
+                let row = self
+                    .table
+                    .as_ref()
+                    .and_then(|before| before.rows.get(self.diff.index?));
                 self.row = None;
+                self.diff = Default::default();
+                self.diff.index = row.and_then(|r| {
+                    c.rows
+                        .iter()
+                        .position(|new| new.kind == r.kind && new.quantity == r.quantity)
+                });
+                self.table = Some(c);
                 self.limits = None;
             }
             Ok(None) => (),
@@ -300,9 +351,15 @@ impl Page {
         self.cancel = Arc::default();
         self.percent = Arc::default();
         self.checking = check;
+        if !check {
+            let index = self.diff.index;
+            self.diff = Default::default();
+            self.diff.index = index;
+        }
         let cancel = self.cancel.clone();
         let percent = self.percent.clone();
         let recount = limits.is_some();
+        self.recounting = recount;
         let inputs = if check || recount {
             &self.compared_inputs
         } else {
@@ -328,10 +385,11 @@ impl Page {
         self.work = Some(Job::start(ctx, move || {
             if check {
                 let c = previous.unwrap();
-                let (stale, hidden_change) = check_files(&c, &inputs, Some((&cancel, &percent)))?;
+                let (stale, different) = check_files(&c, &inputs, Some((&cancel, &percent)))?;
                 return Ok(Some(Answer::Checked {
                     stale,
-                    hidden_change,
+                    different,
+                    recount: false,
                 }));
             }
             let paths: Vec<_> = repeats.iter().map(PathBuf::as_path).collect();
@@ -357,10 +415,11 @@ impl Page {
                             .map(|f| f.sha256)
                             .ne(before.files.iter().map(|f| f.sha256)))
                 {
-                    return Err(v::Refused {
-                        reason: "Out of date. The results changed before recounting.".into(),
-                        detail: None,
-                    });
+                    return Ok(Some(Answer::Checked {
+                        stale: true,
+                        different: true,
+                        recount: true,
+                    }));
                 }
                 if c.unit != before.unit && limits.is_some() {
                     answer = compare(&pair, None)?;
@@ -626,6 +685,7 @@ impl Page {
                 self.notice = Some("Comparison cleared because the selection changed.");
             }
             self.error = None;
+            self.diff = Default::default();
             self.row = None;
             self.limits = None;
         }
@@ -786,6 +846,7 @@ impl App {
             });
         if let Some(c) = page.table.clone()
             && let Some(i) = page.row
+            && !(page.diff.expanded && page.compact && page.can_map())
         {
             egui::Panel::right("row")
                 .default_size(238.)

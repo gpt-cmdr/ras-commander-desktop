@@ -12,7 +12,7 @@ use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::consents::Consent;
 use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
-use ras_gui_core::native::{NativeRun, Task, Texts};
+use ras_gui_core::native::{NativeRun, Outcome, Task, Texts};
 use ras_gui_core::project::Input;
 use ras_gui_core::refusals;
 use serde_json::{Value, json};
@@ -80,6 +80,8 @@ struct Approved {
     step: super::steps::Step,
     since: u64,
     finished: Option<Value>,
+    /// Keep following this same run if its files could not yet be kept.
+    waiting: Option<PathBuf>,
 }
 
 impl Agent {
@@ -192,10 +194,19 @@ fn hec_ras_name(r: &NativeRun) -> String {
     format!("hec-ras-{}", r.name())
 }
 
+/// HEC-RAS did not fail where only its files could not be kept.
+fn hec_ras_status(r: &NativeRun) -> &'static str {
+    match r.outcome() {
+        Outcome::NotKeptYet => "not_kept_yet",
+        Outcome::NotKept => "not_kept",
+        Outcome::Ended(ended) => status(ended),
+    }
+}
+
 fn hec_ras_json(r: &NativeRun) -> Value {
     json!({
         "run": hec_ras_name(r),
-        "status": status(r.status()),
+        "status": hec_ras_status(r),
         "plan": r.plan,
         "task": r.task,
         "computed_by_hec_ras": r.hec_ras,
@@ -346,9 +357,18 @@ impl App {
         }
     }
 
+    /// Why an agent can't be told anything about a project now.
+    fn without_project(&self) -> Option<String> {
+        let none = "no project is open in the window".to_owned();
+        match &self.opening {
+            Some(_) => self.being_read().map(|why| format!("not now: {why}")),
+            None => self.project.is_none().then_some(none),
+        }
+    }
+
     pub(super) fn perform(&mut self, command: Command, ctx: &egui::Context) -> Answer {
-        if self.project.is_none() || self.opening.is_some() {
-            return Err("no project is open in the window".into());
+        if let Some(why) = self.without_project() {
+            return Err(why);
         }
         match command {
             Command::ProjectState => {
@@ -566,16 +586,29 @@ impl App {
     pub(super) fn finish_steps(&mut self) {
         let Some(project) = &self.project else { return };
         for a in &mut self.agent.native {
-            if a.finished.is_some() || !self.make.over(&a.plan) {
+            if a.finished.is_some() && a.waiting.is_none() || !self.make.over(&a.plan) {
                 continue;
             }
             let p = project.plans.iter().find(|p| p.number == a.plan);
             let (task, key, _) = a.step;
-            let latest = project
-                .hec_ras_runs
-                .iter()
-                .find(|r| r.plan == a.plan && r.task == task && r.started_ms >= a.since);
+            let job = self.make.jobs.get(&a.plan).map_or("", String::as_str);
+            let latest = project.hec_ras_runs.iter().find(|r| {
+                r.plan == a.plan
+                    && r.task == task
+                    && match &a.waiting {
+                        Some(folder) => r.folder == *folder,
+                        None => r.is_of(job),
+                    }
+            });
+            if a.waiting.is_some() && latest.is_some_and(|r| r.waits) {
+                continue;
+            }
             let file = match (task, p) {
+                _ if latest
+                    .is_some_and(|r| !matches!(r.outcome(), Outcome::Ended(Status::Written))) =>
+                {
+                    None
+                }
                 (Task::Compute, _) => latest.and_then(|r| r.output.as_ref()),
                 (Task::Geometry, Some(p)) => p
                     .tables
@@ -593,6 +626,12 @@ impl App {
                 }
                 _ => None,
             };
+            let file = file.filter(|f| {
+                a.waiting
+                    .as_deref()
+                    .is_none_or(|dir| f.parent() == Some(dir))
+            });
+            a.waiting = latest.filter(|r| r.waits).map(|r| r.folder.clone());
             let mut result = latest.map(hec_ras_json).unwrap_or_else(|| {
                 let why = self.make.problem_for(&a.plan);
                 let end = match (file, why) {
@@ -814,7 +853,7 @@ impl App {
                 "solver": r.solver(), "solver_name": r.solver_text(), "has_results": r.output.is_some(),
             })).collect::<Vec<_>>(),
             "hec_ras_runs": hec_ras_runs.iter().take(20).map(|r| json!({
-                "run": hec_ras_name(r), "status": status(r.status()), "plan": r.plan,
+                "run": hec_ras_name(r), "status": hec_ras_status(r), "plan": r.plan,
                 "task": r.task, "hec_ras": r.hec_ras,
                 "has_results": r.output.is_some(), "message": r.why(),
             })).collect::<Vec<_>>(),
@@ -823,8 +862,8 @@ impl App {
 
     /// Puts what an agent wants to see on the map, and returns the file.
     fn agent_map(&mut self, run: Option<&str>, ctx: &egui::Context) -> Result<PathBuf, String> {
-        if self.project.is_none() || self.opening.is_some() {
-            return Err("no project is open in the window".into());
+        if let Some(why) = self.without_project() {
+            return Err(why);
         }
         let Some(name) = run else {
             let file = self.map_source().ok_or("this plan has no HDF to draw")?;
@@ -951,6 +990,7 @@ impl App {
                     step,
                     since: UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64,
                     finished: None,
+                    waiting: None,
                 });
                 if task == Task::Compute {
                     self.enqueue([], &[p], texts, ctx);

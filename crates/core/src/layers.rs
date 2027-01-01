@@ -98,6 +98,12 @@ impl Shapes {
         self.features.push(self.parts.len());
     }
 
+    pub fn scale(&mut self, factor: f64) {
+        for p in &mut self.points {
+            *p = p.map(|v| v * factor);
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.features.len()
     }
@@ -146,9 +152,7 @@ impl Layers {
     /// Multiplies every coordinate by `factor`.
     pub fn scale(&mut self, factor: f64) {
         for layer in &mut self.layers {
-            for p in &mut layer.shapes.points {
-                *p = p.map(|v| v * factor);
-            }
+            layer.shapes.scale(factor);
         }
     }
 }
@@ -275,7 +279,7 @@ pub(crate) fn close(ring: &[[f64; 2]]) -> impl Iterator<Item = [f64; 2]> {
 }
 
 /// Rows of lines from a shared point array. A row without a line is left out.
-fn lines<'a>(
+pub(crate) fn lines<'a>(
     name: &str,
     columns: Vec<(String, Column)>,
     points: &NumericArray,

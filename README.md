@@ -33,7 +33,8 @@ most PCs with HEC-RAS have it.
   was left out. **Count again** applies edited tolerances without running a plan. **Compare** keeps those
   settings until you choose **Usual tolerances** or other results. The page checks file sizes and dates
   every minute. **Check files** reads the full results. **Copy** gives a spreadsheet table with file
-  hashes, units, tolerances and the reasons for omissions.
+  hashes, units, tolerances and the reasons for omissions. Select a water surface or velocity row
+  to locate its largest difference, or **Flooded cells** to see where each result is wet.
 - **Comparison in Plans**: when a run ends, its maximum water surfaces are compared with the HEC-RAS results of
   the same plan. **Matches** means no cross section or cell differs by more than 0.01 ft (0.003 m);
   otherwise the list shows the largest difference. Flows and hydrographs are not compared, and neither
@@ -202,7 +203,10 @@ that before the next plan. Then it ends, and **Runs** says of the plans that are
 begin with them.
 
 Results that can't be kept yet, because another program has them open or the drive is full, stay in the
-copy, and **Runs** says where that is and what is in the way. F5 tries again.
+copy, and **Runs** says where that is and what is in the way. F5 tries again. **Leave them there**
+ends the waiting: the run then says **Not kept**, and the copy stays until you delete it. A results file that
+has reached the project by then is checked once more instead, and the run is finished if the file is whole and
+is the one that HEC-RAS made.
 
 A plan is worked on in one place at a time: while the engine or HEC-RAS has it, or it waits for one of
 them, the buttons that would start it again say so.

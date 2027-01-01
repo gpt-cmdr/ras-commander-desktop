@@ -5,7 +5,7 @@ use ras_gui_core::{
     commands::Command,
     engine::{self, Event, Record, Status},
     mcp::{Message, Reply},
-    native::{self, NativeRun, Order, Said, Task},
+    native::{self, NativeRun, Order, Outcome, Said, Task},
     project::{Age, Project},
     snapshots::{
         Facts, Jobs, List, Map, Request, Store, clean, clean_lines, now, started, unchanged,
@@ -23,7 +23,8 @@ use std::{
     },
 };
 
-type Report = (String, Result<(), String>);
+type HowItEnded = Result<(), String>;
+type Report = (String, HowItEnded);
 type Work = Box<dyn FnOnce(&mut Worker) + Send>;
 /// Says what a run is doing when it is asked.
 type Says = Box<dyn Fn() -> String + Send>;
@@ -171,7 +172,11 @@ impl Service {
                 return true;
             }
             let Some(tx) = s.queue.as_ref().filter(|_| !s.opening) else {
-                let _ = reply.send(Err("No project is open in the window.".into()));
+                let why = match s.opening {
+                    true => "not now: a project is being opened or read again",
+                    false => "No project is open in the window.",
+                };
+                let _ = reply.send(Err(why.into()));
                 return true;
             };
             let (request, reply, what, shared, generation) = (
@@ -307,14 +312,10 @@ impl Service {
             .as_ref()
             .map(|h| h.release.name.clone())
             .unwrap_or_default();
-        let start = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
         let (report, ended) = self.watch(
             plans,
             version,
-            start,
+            now(),
             order.runs_dir.clone(),
             order.project.clone(),
             order.notes.clone(),
@@ -340,7 +341,8 @@ impl Service {
             self.group([native_key(plan)].into());
         }
         let (runs_dir, project) = (project.runs_dir(), project.path.clone());
-        let (report, ended) = self.watch(plans, version, job.since(), runs_dir, project, notes);
+        let start = job.since() / 1000;
+        let (report, ended) = self.watch(plans, version, start, runs_dir, project, notes);
         native::Work::resume_observed(job, wake, report, ended)
     }
     /// What to do with the news of a job of HEC-RAS that began at `start` and has these plans left, and
@@ -354,25 +356,25 @@ impl Service {
         project: PathBuf,
         notes: PathBuf,
     ) -> (
-        impl Fn(&Said) + Send + 'static + use<>,
-        impl FnOnce(&Result<(), String>) + Send + 'static + use<>,
+        impl Fn(&str, &Said) + Send + use<>,
+        impl FnOnce(&str, &HowItEnded) + Send + use<>,
     ) {
         let progress = self.clone();
         let done = self.clone();
         if let Some(plan) = plans.first().cloned() {
             let v = version.clone();
-            self.send(move |w| w.start(&native_key(&plan), &plan, "HEC-RAS", &v, start / 1000));
+            self.send(move |w| w.start(&native_key(&plan), &plan, "HEC-RAS", &v, start));
         }
         // The plans that have not ended.
         let left = Arc::new(Mutex::new(plans));
         let waiting = left.clone();
         (
-            move |said: &Said| {
+            move |job: &str, said: &Said| {
                 let mut left = waiting.lock().unwrap();
                 let Some(plan) = left.first().cloned() else {
                     return;
                 };
-                let said = said.clone();
+                let (job, said) = (job.to_owned(), said.clone());
                 if let Said::Ended(n, _) = &said {
                     left.retain(|p| p != n);
                 }
@@ -383,7 +385,7 @@ impl Service {
                     match said {
                         Said::Ended(n, why) => {
                             let runs = listed(&w.project.runs_dir(), &w.project.path, &w.notes);
-                            w.native_end(&n, start, why.as_deref(), runs);
+                            w.native_end(&n, &job, why.as_deref(), runs);
                             if let Some(n) = next {
                                 w.start(&native_key(&n), &n, "HEC-RAS", &v, now());
                             }
@@ -405,14 +407,15 @@ impl Service {
                     }
                 });
             },
-            move |result: &Result<(), String>| {
+            move |job: &str, result: &HowItEnded| {
+                let job = job.to_owned();
                 let left = std::mem::take(&mut *left.lock().unwrap());
                 let why = result.clone().err();
                 // Before the window hears of the end, reads the project again and looks at the same notes.
                 let runs = listed(&runs_dir, &project, &notes);
                 done.send(move |w| {
                     for plan in left {
-                        w.native_end(&plan, start, why.as_deref(), runs.clone());
+                        w.native_end(&plan, &job, why.as_deref(), runs.clone());
                     }
                 });
             },
@@ -604,6 +607,12 @@ impl Worker {
             r.started_ms / 1000,
             r.status(),
         );
+        // HEC-RAS did not fail where only its files could not be kept.
+        match r.outcome() {
+            Outcome::NotKeptYet => f.outcome = "The files of the run could not be kept yet.".into(),
+            Outcome::NotKept => f.outcome = "The files of the run were not kept.".into(),
+            Outcome::Ended(_) => {}
+        }
         let clean = |s: &str| clean(self.project.dir(), s);
         f.reason = r.why().map(clean).unwrap_or_default();
         f.notes
@@ -785,17 +794,18 @@ impl Worker {
     fn finish(
         &mut self,
         key: &str,
-        status: Status,
+        outcome: impl Into<Outcome>,
         mut f: Facts,
         path: Option<PathBuf>,
         folder: Option<&Path>,
     ) {
+        let outcome = outcome.into();
         let previous = self.active.remove(key);
         if let Some(active) = previous {
             if f.version == "not recorded" {
                 f.version = active.version;
             }
-            if f.lines.is_empty() && status != Status::Written {
+            if f.lines.is_empty() && outcome != Status::Written.into() {
                 f.lines = active
                     .lines
                     .into_iter()
@@ -803,7 +813,7 @@ impl Worker {
                     .collect();
             }
         }
-        let (one, summary) = self.jobs.finish(key, status, &f.reason);
+        let (one, summary) = self.jobs.finish(key, outcome, &f.reason);
         if one {
             self.auto(f.clone(), path, folder);
         }
@@ -847,7 +857,8 @@ impl Worker {
         f.outcome = outcome(status).into();
         self.finish(key, status, f, None, None);
     }
-    fn native_end(&mut self, plan: &str, since: u64, why: Option<&str>, mut runs: Vec<NativeRun>) {
+    /// `job` is the number of the one that the run was of. Another window can have run the plan too.
+    fn native_end(&mut self, plan: &str, job: &str, why: Option<&str>, mut runs: Vec<NativeRun>) {
         let key = native_key(plan);
         if why == Some(native::CHANGED) {
             // It was not begun, and the person is asked about it again. A run that is there by now is
@@ -860,14 +871,11 @@ impl Worker {
             return;
         }
         // The plans that wait for their turn have a record too, and one that was not begun still has it.
-        runs.retain(|r| r.started_ms < since || !r.unresolved());
-        if let Some(r) = runs
-            .iter()
-            .find(|r| r.plan == plan && r.started_ms >= since)
-        {
+        runs.retain(|r| !r.is_of(job) || !r.unresolved());
+        if let Some(r) = runs.iter().find(|r| r.plan == plan && r.is_of(job)) {
             self.finish(
                 &key,
-                r.status(),
+                r.outcome(),
                 self.hec(r),
                 r.output.clone(),
                 Some(&r.folder),

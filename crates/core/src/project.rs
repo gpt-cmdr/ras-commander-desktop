@@ -135,6 +135,11 @@ pub struct Project {
 
 impl Project {
     pub fn open(path: &Path) -> Result<Self, String> {
+        Self::open_with_notes(path, Path::new(""))
+    }
+
+    /// Use this computer's record of files that could not yet be kept.
+    pub fn open_with_notes(path: &Path, notes: &Path) -> Result<Self, String> {
         let catalog = ProjectCatalog::open(path).map_err(|e| e.to_string())?;
         let current = catalog.current_plan.as_ref().map(|p| p.path.clone());
         let mut reader = Reader::default();
@@ -153,7 +158,10 @@ impl Project {
             })
             .collect();
         let folder = catalog.source.path.parent().unwrap_or(Path::new("."));
-        let hec_ras_runs = crate::native::runs(&runs_dir(folder), &catalog.source.path);
+        let mut hec_ras_runs = crate::native::runs(&runs_dir(folder), &catalog.source.path);
+        if !notes.as_os_str().is_empty() {
+            crate::native::look(&mut hec_ras_runs, notes);
+        }
         // A completed run in this program also made the prepared input and geometry.
         let mut computed = Vec::new();
         for p in &mut plans {
@@ -189,7 +197,7 @@ impl Project {
                 },
             ));
         }
-        let mut files = crate::native::GeometryFiles::new(&runs_dir(folder));
+        let mut files = crate::native::GeometryFiles::new(&runs_dir(folder), notes);
         for p in plans.iter_mut().filter(|p| p.error.is_none()) {
             p.tables = files.for_plan(&p.path).map(|mut tables| {
                 let same = computed

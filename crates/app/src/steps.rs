@@ -213,14 +213,14 @@ impl App {
             made.max(ran)
         };
         if let Some(r) = last
-            && r.status() != Status::Written
-            && (r.unresolved() || Some(r.started_ms) > newest)
+            && !matches!(r.outcome(), native::Outcome::Ended(Status::Written))
+            && (r.waits || r.unresolved() || Some(r.started_ms) > newest)
         {
-            let mut s = ended(r.status(), r.why());
-            if r.waits {
-                s.word = plans::NOT_KEPT.into();
+            if let native::Outcome::Ended(status) = r.outcome() {
+                return ended(status, r.why());
             }
-            return s;
+            let (tone, word) = results_panel::hec_ras_status(r);
+            return detailed(word.into(), tone, r.why().unwrap_or_default().into());
         }
         if self.make.failed_step.get(n) == Some(&task)
             && (last.is_none() || task != Task::Geometry)
@@ -576,8 +576,7 @@ impl App {
                                 a.run.cancel();
                             }
                         } else if stopping {
-                            self.make.stop();
-                            self.later.clear();
+                            self.stop_hec_ras();
                         } else if task == Task::Compute {
                             self.run_chosen(&[self.selected], ctx);
                         } else {

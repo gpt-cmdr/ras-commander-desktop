@@ -5,13 +5,13 @@
 //! The script reports through files in the folder of the note, so it needs no window: it writes what it
 //! says into `said`, and `04.taken` tells it that the results of plan 04 are out of its way.
 
-use super::extras::{Extras, patient};
+use super::extras::{Extras, State, has_files, patient, state};
 use super::geometry;
 use super::runs::{NativeRun, now_ms, record};
 use super::{
-    ANSWER_BOX, DEEP, Doing, HecRas, NotKept, Order, SCRIPT, STOPPED, Said, Task, copy_project,
-    declined, keep, made_dir, new_name, of_another_release, outside, plan_number, quiet,
-    with_messages,
+    ANSWER_BOX, DEEP, DELETE, Doing, HecRas, NotKept, Order, SCRIPT, STOPPED, Said, Task,
+    copy_project, declined, hdf_name, keep, made_dir, make_folder, new_name, of_another_release,
+    outside, plan_number, quiet, with_messages,
 };
 use crate::attempt::{self, Control, EndState, Identity, inside, lock, way};
 use crate::engine::Status;
@@ -86,11 +86,24 @@ struct Attempt {
     geometry: Option<geometry::Source>,
     /// Where its record is, and later its results.
     folder: PathBuf,
+    /// The file with its results, as it was before it was moved there.
+    #[serde(default)]
+    made: Option<State>,
+    /// The files of a geometry step as they are in the folder, from when all of them have arrived.
+    #[serde(default)]
+    arrived: Vec<(String, State)>,
 }
 
 impl Attempt {
     fn number(&self) -> String {
         plan_number(&self.plan)
+    }
+
+    /// Whether all files of a geometry step are in the folder as they arrived. Then nobody needs the copy.
+    fn arrived(&self) -> bool {
+        let there =
+            |(name, was): &(String, State)| known(&self.folder.join(name)).as_ref() == Some(was);
+        !self.arrived.is_empty() && self.arrived.iter().all(there)
     }
 }
 
@@ -155,6 +168,8 @@ impl Job {
             plan: plan.clone(),
             geometry: None,
             folder: new_name(&order.runs_dir, plan),
+            made: None,
+            arrived: Vec::new(),
         });
         self.left = attempts.collect();
         fs::create_dir(&self.place).map_err(attempt::not_noted)?;
@@ -215,7 +230,7 @@ impl Job {
 
     /// Whether a folder is the one of a plan that has not ended.
     fn has(&self, folder: &Path) -> bool {
-        let same = |a: &Attempt| same_place(&a.folder, folder);
+        let same = |a: &Attempt| same_run(&a.folder, folder);
         self.left.iter().any(same)
     }
 
@@ -243,6 +258,9 @@ impl Job {
             let attempt = format!("{}-{}", self.number(), a.number());
             NativeRun::starting(&a.plan, &self.hec_ras, self.task, &attempt, &self.computer)
         });
+        if let Some(g) = &a.geometry {
+            run.extra.insert("geometry".into(), json!(g));
+        }
         how(&mut run);
         let saved = attempt::save(&a.folder, DEEP, &run);
         (run, saved)
@@ -292,10 +310,7 @@ impl Job {
                     a.geometry = Some(geometry::Source::begin(&a.plan, &copy, &inputs)?);
                 }
                 for a in &job.left {
-                    let save = |r: &mut NativeRun| {
-                        r.extra.insert("geometry".into(), json!(a.geometry));
-                    };
-                    job.write(a, save).1?;
+                    job.write(a, |_| ()).1?;
                 }
             }
             // It has the texts that a person was asked about. What was copied after them can be newer.
@@ -638,6 +653,33 @@ impl Job {
         }
     }
 
+    /// Notes what the file with the results of a plan is like, before it is moved. Once it is gone, this tells
+    /// whether the one in its place is the one that was moved there.
+    fn moved(&mut self, at: usize, made: &Path) -> bool {
+        let a = &mut self.left[at];
+        if let Some(made) = known(made) {
+            a.made = Some(made);
+            let _ = self.save();
+            return false;
+        }
+        a.made.is_some() && a.made == known(&a.folder.join(made.file_name().unwrap_or_default()))
+    }
+
+    /// Keeps what HEC-RAS made in a geometry step, and notes the files when all of them have arrived. Without
+    /// that note nothing shows that they have.
+    fn publish(&mut self, at: usize) -> Result<(), NotKept> {
+        let a = &self.left[at];
+        if a.arrived() {
+            return Ok(());
+        }
+        let missing = || NotKept::Useless("The geometry record is missing.".into());
+        let source = a.geometry.as_ref().ok_or_else(missing)?;
+        self.left[at].arrived = source.publish(&a.plan, &a.folder, &self.extras)?;
+        self.save().map_err(NotKept::NotYet)?;
+        self.pause("arrived");
+        Ok(())
+    }
+
     /// Keeps what HEC-RAS made for a plan.
     fn take(
         &mut self,
@@ -647,8 +689,7 @@ impl Job {
         stop: Option<&AtomicBool>,
         say: &dyn Fn(Said),
     ) {
-        let a = &self.left[at];
-        let (plan, folder) = (a.plan.clone(), a.folder.clone());
+        let Attempt { plan, folder, .. } = self.left[at].clone();
         let messages = said["messages"].as_array().into_iter().flatten();
         let messages = messages.filter_map(Value::as_str).map(str::to_owned);
         self.extras.messages = messages.collect();
@@ -659,21 +700,32 @@ impl Job {
         let kept = match said["error"].as_str() {
             Some(e) => Err(with_messages(&format!("{e}{shown}"), &copy, &plan)),
             None => {
-                let saved = if self.task == Task::Geometry {
-                    a.geometry
-                        .as_ref()
-                        .ok_or_else(|| NotKept::Useless("The geometry record is missing.".into()))
-                        .and_then(|g| g.publish(&plan, &folder, &self.extras))
+                let hdf = copy.join(hdf_name(&plan, self.task));
+                let geometry = self.task == Task::Geometry;
+                let kept = if geometry {
+                    self.publish(at).map(|()| None)
                 } else {
+                    let moved = self.moved(at, &hdf);
                     let extras = Some((&mut self.extras, self.left.len() == 1));
-                    keep(&copy, &plan, &folder, self.task, extras)
+                    keep(&copy, &plan, &folder, self.task, moved, extras)
                 };
-                match saved {
+                match kept {
                     Err(NotKept::NotYet(why)) => {
+                        let what = match hdf.is_file() {
+                            _ if geometry && copy.is_dir() => {
+                                format!("kept yet. {why} They are in {}.", outside::shown(&copy))
+                            }
+                            _ if geometry => format!("kept yet. {why}"),
+                            true => {
+                                let (made, others) = self.places();
+                                format!("kept yet. {why} {made}{others}")
+                            }
+                            // They are with the project already.
+                            false => format!("checked yet. {why}"),
+                        };
                         self.waits = Some(format!(
-                            "HEC-RAS has finished this plan, but the files it made could not be kept \
-                             yet. {why} The files are in {}. Press F5 to try again.",
-                            outside::shown(&copy)
+                            "HEC-RAS has finished this plan, but the files it made could not be {what} \
+                             Press F5 to try again."
                         ));
                         return;
                     }
@@ -723,7 +775,7 @@ impl Job {
 
     /// Keeps what the Rust pre-compute program made for a plan, or says why there is nothing.
     fn precomputed(&mut self, plan: &str, end: &EndState) -> Option<String> {
-        let (at, out) = (self.at(plan)?, &self.process.as_ref()?.path);
+        let (at, out) = (self.at(plan)?, self.process.as_ref()?.path.clone());
         if let EndState::Exited(code, _) = end
             && *code != 0
         {
@@ -731,18 +783,19 @@ impl Job {
             let why = why.or(self.text("log").lines().next().map(str::to_owned));
             return Some(why.unwrap_or_else(|| format!("exit code {code}")));
         }
-        let a = &self.left[at];
-        let read = self.read_by_rust(&a.plan);
+        let read = self.read_by_rust(&self.left[at].plan);
         // The copy that `out` is in can have become a link as well.
         if let Err(e) = inside(out.parent()?) {
             return Some(e.to_string());
         }
         let wanted = self.named.as_ref();
-        if let Some(why) = wanted.and_then(|w| of_another_release(out, &read, w)) {
+        if let Some(why) = wanted.and_then(|w| of_another_release(&out, &read, w)) {
             return Some(why);
         }
+        let moved = self.moved(at, &out.join(hdf_name(&read, Task::Prepare)));
+        let to = &self.left[at].folder;
         if let Err(NotKept::Useless(why) | NotKept::NotYet(why)) =
-            keep(out, &read, &a.folder, Task::Prepare, None)
+            keep(&out, &read, to, Task::Prepare, moved, None)
         {
             return Some(why);
         }
@@ -855,6 +908,53 @@ impl Job {
         }
     }
 
+    /// Where the files of the first plan are: the results, and what was moved before something was in the
+    /// way.
+    fn places(&self) -> (String, String) {
+        let a = &self.left[0];
+        let copy = outside::shown(&self.extras.copy);
+        let others = has_files(&a.folder).then(|| outside::shown(&a.folder));
+        let others = others.map(|folder| format!(" Other files of this run are in {folder}."));
+        (
+            format!("{} stayed in {copy}.", hdf_name(&a.plan, self.task)),
+            others.unwrap_or_default(),
+        )
+    }
+
+    /// Ends a plan whose files wait, because a person doesn't want to wait for that. They stay where they
+    /// are.
+    fn leave(mut self) -> Result<(), NotKept> {
+        let a = &self.left[0];
+        // For its record.
+        make_folder(&a.folder)?;
+        let copy = &self.extras.copy;
+        let hdf = hdf_name(&a.plan, self.task);
+        let places = match &a.geometry {
+            Some(g) => g.places(copy, &a.folder),
+            None if copy.join(&hdf).is_file() && !a.folder.join(&hdf).is_file() => {
+                let (made, others) = self.places();
+                format!("{made} {DELETE}{others}")
+            }
+            // What is with the project already is only looked at once more.
+            None => {
+                self.conclude(false);
+                return Ok(());
+            }
+        };
+        let why = format!(
+            "HEC-RAS has finished this plan, but the files it made were not kept. {places}"
+        );
+        let copy = std::mem::take(&mut self.extras.copy);
+        self.copies.retain(|c| *c != copy);
+        self.waits = None;
+        self.end_as(0, |r| {
+            r.end(Status::Failed, Some(&why), None);
+            r.left = true;
+        });
+        self.close(1);
+        Ok(())
+    }
+
     fn read(place: &Path) -> Option<Self> {
         let mut job: Self = serde_json::from_slice(&fs::read(place.join(NOTE)).ok()?).ok()?;
         job.place = place.to_owned();
@@ -953,6 +1053,11 @@ impl Words {
     }
 }
 
+/// What a file is like, when that is enough to know it again.
+fn known(p: &Path) -> Option<State> {
+    state(p).filter(|(_, time)| time.is_some())
+}
+
 fn needs_hec_ras(missing: &str, why: &str) -> String {
     format!(
         "The Rust pre-compute program cannot prepare this plan, so it needs HEC-RAS. {missing}.\n\
@@ -1033,10 +1138,12 @@ pub fn recover(project: &Path, notes: &Path, again: bool) -> Option<Job> {
 
 /// Says of the runs without an end, and of those whose files wait, what the user's settings on this
 /// computer know about them.
-pub fn look(runs: &mut [NativeRun], notes: &Path) {
-    for run in runs {
+pub fn look(runs: &mut Vec<NativeRun>, notes: &Path) {
+    for run in runs.iter_mut() {
         look_at(run, notes);
     }
+    // Prepared files and geometry tables are no run.
+    runs.retain(|r| r.waits || r.task == Task::Compute || r.status() != Status::Written);
 }
 
 /// The folder of the note about a run's job.
@@ -1044,9 +1151,11 @@ fn place(run: &NativeRun, notes: &Path) -> Option<PathBuf> {
     attempt::note_path(run.attempt()?.get(..32)?, notes)
 }
 
-fn same_place(a: &Path, b: &Path) -> bool {
-    a.canonicalize()
-        .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
+/// Whether two folders are that of one run, which can be gone. A copy of the project has one with the same
+/// name.
+fn same_run(a: &Path, b: &Path) -> bool {
+    let project = |p: &Path| p.ancestors().nth(DEEP)?.canonicalize().ok();
+    a.file_name() == b.file_name() && project(a).is_some_and(|a| project(b) == Some(a))
 }
 
 /// Whether this is the computer with that name.
@@ -1054,7 +1163,7 @@ fn here(computer: &str) -> bool {
     attempt::host().is_some_and(|h| h.eq_ignore_ascii_case(computer))
 }
 
-fn look_at(run: &mut NativeRun, notes: &Path) {
+pub(super) fn look_at(run: &mut NativeRun, notes: &Path) {
     run.waits = false;
     if run.unresolved() {
         ask(run, notes);
@@ -1065,7 +1174,8 @@ fn look_at(run: &mut NativeRun, notes: &Path) {
         && let Some(job) = place(run, notes).and_then(|p| Job::read(&p)).filter(ours)
         && job.waits.is_some()
     {
-        (run.error, run.waits) = (job.waits, true);
+        // Whole results may be there by now, but nobody has finished the run with them.
+        (run.error, run.waits, run.output) = (job.waits, true, None);
     }
 }
 
@@ -1084,7 +1194,7 @@ fn ask(run: &mut NativeRun, notes: &Path) {
     let Some(mut job) = Job::read(&place).filter(|j| here(&j.computer)) else {
         return;
     };
-    let late = |(folder, ..): &&(PathBuf, NativeRun, String)| same_place(folder, &run.folder);
+    let late = |(folder, ..): &&(PathBuf, NativeRun, String)| same_run(folder, &run.folder);
     if let Some((_, known, why)) = job.unsaved.iter().find(late) {
         let folder = std::mem::take(&mut run.folder);
         *run = known.clone();
@@ -1114,6 +1224,32 @@ impl NativeRun {
     /// says more about it.
     pub fn free(&self, notes: &Path) -> bool {
         place(self, notes).is_some_and(|p| !p.exists() || lock(&p).is_ok())
+    }
+
+    /// Has the files that wait stay where they are, and doesn't wait for them any more.
+    pub fn leave(mut self, notes: &Path) -> Self {
+        // Nothing is made on a drive that is away.
+        if let Some(project) = self.folder.ancestors().nth(DEEP)
+            && !project.is_dir()
+        {
+            self.unsaved = Some(format!(
+                "Nothing was decided, because the project can't be reached: {}",
+                outside::shown(project)
+            ));
+            return self;
+        }
+        let ours = |j: &Job| here(&j.computer) && j.has(&self.folder) && j.waits.is_some();
+        if let Some(job) = place(&self, notes).and_then(|p| Job::hold(&p, ours)) {
+            let left = job.leave();
+            let mut run = self.now(notes);
+            if let Err(NotKept::NotYet(why) | NotKept::Useless(why)) = left {
+                run.unsaved = Some(format!(
+                    "Nothing was decided, because the folder of this run can't be used. {why}"
+                ));
+            }
+            return run;
+        }
+        self.now(notes)
     }
 
     /// The same as it is by now.

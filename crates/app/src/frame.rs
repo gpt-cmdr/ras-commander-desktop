@@ -469,7 +469,7 @@ impl App {
         // So the buttons stay where they are, also those with something after them.
         let note = if going_on == 0 { share } else { 0.5 * share } / notes.max(1) as f32;
         if !kept_back.is_empty() {
-            let text = format!("Not kept: {}", kept_back.join(", "));
+            let text = format!("Not kept yet: {}", kept_back.join(", "));
             let hint =
                 "HEC-RAS has finished, but something is in the way of its files. Runs says what.";
             within(ui, note, |ui| {
@@ -559,8 +559,7 @@ impl App {
         if let Some(now) = self.make.now() {
             let line = self.make.doing.line();
             let [text, read] = line.unwrap_or_else(|| [now.clone(), now]);
-            let stop: Act = |app| app.make.stop();
-            going.push((text, read, "Stop the work of HEC-RAS", stop));
+            going.push((text, read, "Stop the work of HEC-RAS", Self::stop_hec_ras));
         }
         if self.copying() && self.copy.as_ref().is_some_and(|d| d.hidden) {
             let stop: Act = |app| app.stop_copy();
