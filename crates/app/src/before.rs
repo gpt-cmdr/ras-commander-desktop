@@ -143,7 +143,7 @@ pub(super) struct Direct {
 /// Runs that were asked for and have not started.
 pub(super) struct Before {
     direct: Option<Direct>,
-    keep_mesh: Option<bool>,
+    pub(super) keep_mesh: Option<bool>,
     pub(super) compare: Option<Box<super::validation::Batch>>,
     rows: Vec<Row>,
     threads: usize,
@@ -824,13 +824,14 @@ impl App {
                 let rust = plans.iter().any(|p| self.rust_first(p, d.task, None));
                 self.mesh_box(ui, &plans, rust, &mut before.keep_mesh);
                 let blocked = self.not_now(&plans);
+                let stands_for = blocked
+                    .is_none()
+                    .then(|| d.read.ready())
+                    .flatten()
+                    .map(|texts| (&d.plans, d.task, before.keep_mesh, texts));
                 ui.horizontal(|ui| {
-                    start = primary(
-                        ui,
-                        d.read.ready().is_some() && blocked.is_none(),
-                        "Start job",
-                    )
-                    .clicked();
+                    start =
+                        super::frame::approve_button(ui, "Start job", true, stands_for).clicked();
                     cancel = ui.button("Cancel").clicked();
                     if d.read.ready().is_none() {
                         ui.small("Reading inputs…");
@@ -904,8 +905,10 @@ impl App {
             ui.set_width((screen.width() - 60.0).min(560.0));
             if let Some(b) = &mut before.compare {
                 b.explain(ui, self);
+                let stands_for = reading.is_none().then(|| b.start_identity());
                 ui.horizontal(|ui| {
-                    run = primary(ui, reading.is_none(), "Start runs").clicked();
+                    run =
+                        super::frame::approve_button(ui, "Start runs", true, stands_for).clicked();
                     cancel = ui.button("Cancel").on_hover_text("Esc").clicked();
                 });
                 return;

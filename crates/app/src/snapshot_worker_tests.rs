@@ -496,3 +496,38 @@ fn a_run_found_again_gets_its_own_snapshot() {
     assert_eq!(items.as_array().unwrap().len(), 1);
     assert_eq!(items[0]["run"], "failure");
 }
+
+#[test]
+fn automatic_snapshot_ignores_project_move_after_save() {
+    let _window = one_window();
+    let app = project("snapshot-moved-after-save");
+    let dir = app.project.as_ref().unwrap().dir().to_owned();
+    let moved = dir.with_file_name(format!(
+        "{}-moved",
+        dir.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = std::fs::remove_dir_all(&moved);
+    let (tx, rx) = channel();
+    let (from, to) = (dir.clone(), moved.clone());
+    app.agent.snapshots.send(move |w| {
+        w.after_save = Some(Box::new(move || {
+            std::fs::rename(&from, &to).unwrap();
+        }));
+        let f = w.base("p01", "p01-faer".into(), "faer", "0.7", 1, Status::Failed);
+        w.auto(f, None, None);
+        tx.send(w.notice.clone()).unwrap();
+    });
+    let notice = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(
+        notice, None,
+        "moving the project after saving an automatic snapshot must not raise a notice"
+    );
+    let saved = Store::open(&moved.join("M.prj")).get(1);
+    assert!(
+        saved.is_ok(),
+        "saved snapshot should exist in the moved folder: {saved:?}"
+    );
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&moved);
+}

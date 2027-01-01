@@ -1163,13 +1163,21 @@ fn a_snapshot_that_cannot_be_saved_is_said_where_it_can_be_read() {
         wait(&mut h, "reload", |a| a.opening.is_none());
         press(&mut h, DRAWER);
         h.run_steps(3);
-        // The notice is drawn first. The second copy is in the drawer and may need scrolling.
-        let with_run = |h: &Harness<'static, App>| h.get_all_by_label(said).last().unwrap().rect();
+        // One copy is in the floating notice bar and the other is in the drawer (which may need scrolling).
+        let start = h.get_by_label("Close runs and results").rect().bottom();
+        let with_run = |h: &Harness<'static, App>| {
+            h.get_all_by_label(said)
+                .find(|n| n.rect().top() >= start)
+                .unwrap()
+                .rect()
+        };
         assert_eq!(h.query_all_by_label(said).count(), 2);
-        h.get_all_by_label(said).last().unwrap().scroll_to_me();
+        h.get_all_by_label(said)
+            .find(|n| n.rect().top() >= start)
+            .unwrap()
+            .scroll_to_me();
         h.run_steps(5);
         let (line, end) = (with_run(&h), h.get_by_label(ABOUT).rect().top());
-        let start = h.get_by_label("Close runs and results").rect().bottom();
         assert!(
             start <= line.top() && line.bottom() <= end && line.right() <= window.right(),
             "{line:?} between {start} and {end}"

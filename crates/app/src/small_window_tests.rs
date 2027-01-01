@@ -93,12 +93,27 @@ pub(super) fn map_in_view(h: &Harness<'static, App>, what: &str) -> egui::Rect {
     assert!(map.height() >= MAP, "{what}: the map is at {map:?}");
     assert!(map.width() >= MAP, "{what}: the map is at {map:?}");
     assert!(window(h).contains_rect(map), "{what}: {map:?}");
+    let notices_layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("map notices"));
+    let notices_bar = (!h.state().notices.is_empty()).then(|| {
+        let rows = h.state().notices.len().min(3) as f32;
+        let style = h.ctx.global_style();
+        let height = 8.0
+            + rows * style.spacing.interact_size.y
+            + (rows - 1.0) * style.spacing.item_spacing.y
+            + 2.0;
+        egui::Rect::from_min_size(map.min, egui::vec2(map.width(), height))
+    });
     for at in [0.02, 0.25, 0.5, 0.75, 0.98] {
         for down in [0.02, 0.25, 0.5, 0.75, 0.98] {
             let p = map.min + egui::vec2(at, down) * map.size();
             let on_top = h.ctx.layer_id_at(p);
             let base = egui::LayerId::background();
-            assert_eq!(on_top, Some(base), "{what}: covered at {p:?}");
+            let expected = if notices_bar.is_some_and(|r| r.contains(p)) {
+                notices_layer
+            } else {
+                base
+            };
+            assert_eq!(on_top, Some(expected), "{what}: covered at {p:?}");
         }
     }
     let apply = h.get_by_label("Apply").rect();
@@ -112,7 +127,8 @@ pub(super) fn map_in_view(h: &Harness<'static, App>, what: &str) -> egui::Rect {
         "{what}: the button for a file is at {choose:?}, the map at {map:?}"
     );
     // Panels are on the same layer as the map: none of their words may be on it. A row that is
-    // scrolled out above the map is not painted there.
+    // scrolled out above the map is not painted there, and floating map notices intentionally sit
+    // over the top edge of the map.
     for node in h.get_all(By::new().predicate(|n| n.label().is_some())) {
         let role = node.accesskit_node().role();
         let words = matches!(
@@ -120,9 +136,10 @@ pub(super) fn map_in_view(h: &Harness<'static, App>, what: &str) -> egui::Rect {
             egui::accesskit::Role::Label | egui::accesskit::Role::Button
         );
         let scrolled = node.rect().top() < map.top() && node.rect().left() > map.left() - 1.0;
+        let in_notices = notices_bar.is_some_and(|bar| bar.expand(2.0).contains_rect(node.rect()));
         let over = node.rect().intersect(map.shrink(1.0));
         assert!(
-            !(words && !scrolled && over.is_positive()),
+            !(words && !scrolled && !in_notices && over.is_positive()),
             "{what}: {node:?} at {:?} is on the map at {map:?}",
             node.rect()
         );
