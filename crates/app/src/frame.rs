@@ -181,18 +181,22 @@ impl App {
             return (Tone::Bad, "Engine not found".into(), hint.into());
         };
         let path = engine.exe.display().to_string();
-        let (solver, about) = (self.solver.label(), self.solver.about());
+        let [unknown, _] = self.settings.choices.unknown();
+        let solver = unknown.unwrap_or(self.solver.label());
+        let about = self.solver.about();
         let name = if width >= ENGINE_NAMED {
             format!("Fast Unsteady Engine, {solver} solver")
         } else {
             format!("Fast Unsteady, {solver}")
         };
+        let gone = self.choose_again().or_else(|| self.unfit(self.solver, []));
         match self.about.as_ref().and_then(Job::ready) {
             Some(Err(e)) => (
                 Tone::Bad,
                 "Engine does not start".into(),
                 format!("{e}\n{path}"),
             ),
+            Some(Ok(_)) if let Some(why) = &gone => (Tone::Bad, name, format!("{why}\n{path}")),
             Some(Ok(d)) if !d.version.is_empty() => {
                 let hint = format!("Version {}\n{about}\n{path}", d.version);
                 (Tone::Good, name, hint)
@@ -239,7 +243,7 @@ impl App {
             switch.on_hover_text(hint).clicked()
         };
         if switch(ui, self.plan_shown(), "Plan", "Ctrl+1") {
-            self.toggle_plan();
+            self.toggle_plan(ctx);
         }
         let hint = "Ctrl+2 for the runs, Ctrl+3 for the results";
         if switch(ui, self.below.is_some(), "Runs and results", hint) {
@@ -249,7 +253,7 @@ impl App {
             };
         }
         if switch(ui, self.layer_panel, "Layers", "Ctrl+4") {
-            self.layer_panel = !self.layer_panel;
+            self.choose(Chosen::LayerPanel(!self.layer_panel), ctx);
         }
         if switch(ui, self.tables.is_some(), "Tables", "Ctrl+5") {
             self.toggle_tables(ctx);
@@ -381,7 +385,7 @@ impl App {
     }
 
     /// Saves without a word where nothing can be saved: nobody asked for it.
-    fn keep_layout(&mut self, ctx: &egui::Context) {
+    pub(super) fn keep_layout(&mut self, ctx: &egui::Context) {
         if !self.settings.save_blocked {
             self.save_settings(ctx);
         }

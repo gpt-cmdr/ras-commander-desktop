@@ -187,6 +187,8 @@ fn a_plan_another_version_may_run_is_offered_that_version() {
     press(&mut h, "Run as 7.0.2");
     looked(&mut h);
     assert_eq!(h.state().version, Some(Version::V70));
+    let kept = h.state().settings.choices.solve_as();
+    assert_eq!(kept, Some(Version::V70), "it is no choice");
     shows(&h, "Create them");
     assert!(
         h.query_by_label_contains("No solver of the engine")

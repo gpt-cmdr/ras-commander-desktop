@@ -2,6 +2,7 @@
 //! no solver of the engine runs is better known before.
 
 use super::checks::{Look, STOPPED, details};
+use super::choices::Chosen;
 use super::look::{self, Tone, button};
 use super::make::lacks_files;
 use super::plans::Lead;
@@ -187,8 +188,7 @@ impl App {
                 let button = button(ui, true, &format!("Run as {name}"), leads);
                 let hint = "The engine then solves every plan by the rules of that HEC-RAS version";
                 if button.on_hover_text(hint).clicked() {
-                    self.version = Some(other);
-                    self.check_selected(ctx);
+                    self.choose(Chosen::SolveAs(Some(other)), ctx);
                 }
             });
         } else {

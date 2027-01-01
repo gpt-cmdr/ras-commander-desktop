@@ -1,6 +1,7 @@
 //! The plan list beside the map, the details of the selected plan, and the runs that are going.
 
 use super::checks::{OFFERED, consequence, needs, solver_text};
+use super::choices::Chosen;
 use super::look::{self, Tone, button, primary};
 use super::make::lacks_files;
 use super::results_panel::{MADE_AGAIN, OLD_RESULTS, run_name};
@@ -98,17 +99,27 @@ struct State {
     hint: String,
 }
 
-fn cores() -> usize {
+pub(super) fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, usize::from)
 }
 
 /// Half the processors, so the computer stays usable and memory is not the limit.
+/// The threads that a run may have here.
+pub(super) fn most_threads() -> usize {
+    cores().min(MAX_THREADS)
+}
+
 pub(super) fn default_at_once() -> usize {
     (cores() / 2).clamp(1, 8)
 }
 
 fn on_gpu(solver: Solver) -> bool {
     matches!(solver, Solver::GpuAmg | Solver::GpuAmgVram)
+}
+
+/// Whether a number that is typed or dragged has come to rest.
+fn settled(field: &egui::Response) -> bool {
+    field.drag_stopped() || field.changed() && !field.dragged()
 }
 
 pub(super) fn count(n: usize, what: &str) -> String {
@@ -562,6 +573,9 @@ impl App {
             return Can::Yes;
         }
         let solver = self.solver;
+        if let Some(why) = self.choose_again() {
+            return Can::No("Choose again".into(), format!("{why}."));
+        }
         let not_with = || format!("Not with {}", solver.label());
         if let Some(why) = self.unfit(solver, [p]) {
             return Can::No(not_with(), format!("{why}."));
@@ -852,10 +866,11 @@ impl App {
                 None => Some("Looking for HEC-RAS".into()),
                 Some(tools) => tools.problem(Task::Compute),
             };
+            let unknown = self.settings.choices.unknown()[0].map(str::to_owned);
             let shown = if self.hec_ras {
                 HEC_RAS
             } else {
-                self.solver.label()
+                unknown.as_deref().unwrap_or(self.solver.label())
             };
             egui::ComboBox::from_id_salt("solver")
                 .width(80.0)
@@ -863,21 +878,23 @@ impl App {
                 .show_ui(ui, |ui| {
                     for (s, why) in choices {
                         ui.add_enabled_ui(why.is_none(), |ui| {
-                            let on = !self.hec_ras && self.solver == s;
+                            let on = shown == s.label();
                             let item = look::choice(ui, on, solver_text(s.label().into(), s))
                                 .on_hover_text(s.about())
                                 .on_disabled_hover_text(why.unwrap_or_default());
                             if item.clicked() {
-                                self.solver = s;
-                                self.hec_ras = false;
+                                self.choose(Chosen::Solver(s), ctx);
                             }
                         });
                     }
                     ui.separator();
                     ui.add_enabled_ui(native.is_none(), |ui| {
-                        look::choose(ui, &mut self.hec_ras, true, HEC_RAS)
+                        let item = look::choice(ui, self.hec_ras, HEC_RAS)
                             .on_hover_text(ITSELF)
                             .on_disabled_hover_text(native.unwrap_or_default());
+                        if item.clicked() {
+                            self.choose(Chosen::HecRas, ctx);
+                        }
                     });
                 })
                 .response
@@ -892,6 +909,9 @@ impl App {
         let Some(can_follow) = row.inner else {
             return;
         };
+        for why in self.not_used() {
+            look::says(ui, Tone::Warn, why);
+        }
         // Or a word could stand at the end of a line, and its number at the start of the next.
         ui.horizontal_wrapped(|ui| {
             if fixed {
@@ -900,16 +920,22 @@ impl App {
             let label = ui
                 .label("At once")
                 .on_hover_text("Plans that run at the same time. Large 2D plans need much memory.");
-            ui.add(egui::DragValue::new(&mut self.at_once).range(1..=cores()))
-                .labelled_by(label.id);
+            let field = egui::DragValue::new(&mut self.at_once).range(1..=cores());
+            if settled(&ui.add(field).labelled_by(label.id)) {
+                self.choose(Chosen::AtOnce(self.at_once), ctx);
+            }
             let label = ui
                 .add(egui::Label::new("Threads each").extend())
                 .on_hover_text("One is the engine's recommended setting.");
-            ui.add(egui::DragValue::new(&mut self.threads).range(1..=MAX_THREADS))
-                .labelled_by(label.id);
+            let field = egui::DragValue::new(&mut self.threads).range(1..=most_threads());
+            if settled(&ui.add(field).labelled_by(label.id)) {
+                self.choose(Chosen::Threads(self.threads), ctx);
+            }
             if can_follow {
-                ui.checkbox(&mut self.follow_ras, FOLLOW)
-                    .on_hover_text(FOLLOW_HINT);
+                let follow = ui.checkbox(&mut self.follow_ras, FOLLOW);
+                if follow.on_hover_text(FOLLOW_HINT).changed() {
+                    self.choose(Chosen::Follow(self.follow_ras), ctx);
+                }
             }
         });
     }
@@ -919,7 +945,7 @@ impl App {
         let Some(known) = self.description().map(|d| d.versions.clone()) else {
             return;
         };
-        if known.is_empty() {
+        if known.is_empty() && self.gone()[1].is_none() {
             return;
         }
         // What the runs are asked for, when that is one version for all.
@@ -928,23 +954,29 @@ impl App {
         let shown = first.filter(|v| used.all(|n| n == Some(*v)));
         let shown = shown.or(self.version);
         let name = |v: Version| format!("as {}", v.release());
-        let before = self.version;
+        let [_, unknown] = self.settings.choices.unknown();
+        let on = |v| unknown.is_none() && self.version == v;
+        let saved = unknown.map(|saved| format!("as {saved}"));
+        let shown = saved.or(shown.map(name));
+        let shown = shown.unwrap_or_else(|| "as authored".into());
+        let mut picked = None;
         egui::ComboBox::from_id_salt("solve as")
             .width(70.0)
-            .selected_text(shown.map_or_else(|| "as authored".into(), name))
+            .selected_text(shown)
             .show_ui(ui, |ui| {
-                look::choose(
-                    ui,
-                    &mut self.version,
-                    None,
-                    "Nearest to each plan's version",
-                );
+                let nearest = "Nearest to each plan's version";
+                if look::choice(ui, on(None), nearest).clicked() {
+                    picked = Some(Chosen::SolveAs(None));
+                }
                 for v in known {
                     let why = self.not_as(v, plans.iter().copied());
                     ui.add_enabled_ui(why.is_none(), |ui| {
                         let text = format!("HEC-RAS {}", v.release());
-                        look::choose(ui, &mut self.version, Some(v), text)
+                        let item = look::choice(ui, on(Some(v)), text)
                             .on_disabled_hover_text(why.unwrap_or_default());
+                        if item.clicked() {
+                            picked = Some(Chosen::SolveAs(Some(v)));
+                        }
                     });
                 }
             })
@@ -952,8 +984,8 @@ impl App {
             .on_hover_text(
                 "The HEC-RAS version the engine solves as, whatever version wrote the plan",
             );
-        if self.version != before {
-            self.check_selected(ctx);
+        if let Some(choice) = picked {
+            self.choose(choice, ctx);
         }
     }
 
@@ -1218,6 +1250,9 @@ impl App {
         }
         if self.description().is_none() {
             return Some("The engine is not ready".into());
+        }
+        if let Some(why) = self.choose_again() {
+            return Some(why);
         }
         let not_as = self
             .version
