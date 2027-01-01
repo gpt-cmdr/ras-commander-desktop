@@ -139,7 +139,7 @@ switch it on again. There are six tools:
 On Windows, choose **Agent access** and **Copy MCP entry**. Add that entry to your agent program
 as a local MCP server. The command is the full path to `ras-commander-desktop.exe` and the arguments
 are `["mcp"]`. For Claude Code, replace the example path with the full path to your program and run
-`claude mcp add ras-commander-desktop -- "C:\full path\ras-commander-desktop.exe" mcp`.
+`claude mcp add --scope user ras-commander-desktop -- "C:\full path\ras-commander-desktop.exe" mcp`.
 
 The first tool call uses the window you last used among those with access on. If no window is open,
 the helper opens one. It stays with that window and warns the agent before switching to another.
@@ -157,7 +157,7 @@ loses its connection, check what happened before asking again. The helper never 
 
 **If you used it as RAS Commander Fast GUI:** the program is now `ras-commander-desktop.exe`, so change
 shortcuts and scripts that start it. In Claude Code, remove the old connection with
-`claude mcp remove ras-commander-fast-gui` and use **Copy MCP entry** for the new one on Windows. An agent
+`claude mcp remove ras-commander-fast-gui` and, on Windows, add the new one with the command above. An agent
 that has a copy of the skill needs the one from `skills/ras-commander-desktop`. The tools are the same.
 
 HEC-RAS files are never changed. Each run gets a new folder,
