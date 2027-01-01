@@ -60,9 +60,6 @@ impl Line {
             Some(UNKNOWN.into())
         };
         e.when = date_text(e.date, e.old);
-        if let Some(note) = &e.note {
-            e.when += &format!(" · {note}")
-        }
         if fits && !e.old {
             self.result.push(r)
         } else if fits && self.changed.is_none() {
@@ -354,9 +351,7 @@ impl App {
                 let fits = r.asked() == Some(solver.flag())
                     && request.as_ref().is_none_or(|req| {
                         let mut choice = req.choice.clone();
-                        if r.input != req.input {
-                            choice.version = r.solved_as()
-                        }
+                        choice.version = r.solved_as();
                         r.requested(&choice, req.threads) && file.engine == version
                     });
                 let line = &mut rows[E];
@@ -571,6 +566,9 @@ impl App {
                 } else if pending {
                     ui.small("Checking files…");
                 } else if plan.is_none() {
+                    if issues[j].is_some() && !rows[j].result.is_empty() {
+                        ui.small(&states[j]);
+                    }
                     let why = failures[j]
                         .as_ref()
                         .or(issues[j].as_ref())

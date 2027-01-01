@@ -1792,12 +1792,20 @@ fn missing_round2_stop_the_check_and_lock_both_lists() {
 #[test]
 fn missing_round2_edit_during_an_independent_run() {
     let _window = one_window();
-    let (app, dir) = with_lines("edit-plans", "compare", "Fake=slow\n");
+    let (app, log) = logged("edit-plans", "Fake=slow\n");
+    let dir = app
+        .project
+        .as_ref()
+        .unwrap()
+        .path
+        .parent()
+        .unwrap()
+        .to_owned();
     let mut h = page(app);
     ready(&mut h);
     let ctx = h.ctx.clone();
     h.state_mut().run_in_hec_ras(&[1], &ctx);
-    until(&mut h, "HEC-RAS is running", |a| a.make.work.is_some());
+    until(&mut h, "HEC-RAS has the copy", |_| !starts(&log).is_empty());
     h.run_steps(5);
     assert!(
         h.get_by_label("Run and compare")

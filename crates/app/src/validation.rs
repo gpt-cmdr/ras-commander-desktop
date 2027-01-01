@@ -672,8 +672,12 @@ impl Page {
                         let name = egui::Label::new(&e.name);
                         ui.add(if long { name.truncate() } else { name.wrap() })
                             .on_hover_text(&e.name);
-                        ui.add(egui::Label::new(egui::RichText::new(&e.when).weak()).truncate())
-                            .on_hover_text(&e.when);
+                        let when = e
+                            .note
+                            .as_ref()
+                            .map_or_else(|| e.when.clone(), |note| format!("{} · {note}", e.when));
+                        ui.add(egui::Label::new(egui::RichText::new(&when).weak()).truncate())
+                            .on_hover_text(when);
                     });
                 })
             });
@@ -758,7 +762,7 @@ impl App {
                 egui::ScrollArea::vertical()
                     .id_salt("plans")
                     .max_height(
-                        (ui.available_height() / 125.).floor().clamp(3., 6.)
+                        (ui.available_height() / 120.).floor().clamp(4., 6.)
                             * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y),
                     )
                     .show(ui, |ui| {
