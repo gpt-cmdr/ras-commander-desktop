@@ -213,7 +213,7 @@ fn run_and_fetch(app: &mut App, ctx: &egui::Context, engine: Engine) {
     };
     super::tests::does(&dir, "02", "snapshot");
     let before = (app.selected, app.map.camera(), app.map.layer_names());
-    app.enqueue([req], &[], &native::Texts::default(), ctx);
+    app.enqueue([req], &[], &native::Texts::default(), false, ctx);
     let map = request(app, json!({"kind":"map","run":"turned"}));
     let run = request(app, json!({"kind":"run","plan":"p02"}));
     assert_eq!(success(map.join().unwrap())["facts"]["run"], "turned");

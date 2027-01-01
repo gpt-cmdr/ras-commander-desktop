@@ -95,6 +95,7 @@ pub(in crate::validate) fn read(path: &Path, digest: [u8; 32]) -> Got<Result<Run
             version: Fact::read((!r.hec_ras.is_empty()).then_some(&r.hec_ras), |v| {
                 release_number(v, true)
             }),
+            mesh_kept: r.mesh_kept,
             started_utc: started(Some(r.started_ms)),
             wall_seconds: Fact::read(r.seconds, |s| (s >= 0.).then_some(s)),
             slim: Known(false),

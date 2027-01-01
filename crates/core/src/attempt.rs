@@ -14,12 +14,12 @@ use std::sync::atomic::AtomicBool;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::{find, host, identify, move_new, watch};
+pub(crate) use windows::{find, host, identify, mark, move_new, names, watch};
 
 #[cfg(not(windows))]
 mod other;
 #[cfg(not(windows))]
-pub(crate) use other::{find, host, identify, move_new, watch};
+pub(crate) use other::{find, host, identify, mark, move_new, names, watch};
 
 /// Shown for something that was going on and isn't in the hands of this window.
 pub(crate) const UNKNOWN: &str =
@@ -139,6 +139,9 @@ pub(crate) fn reason(e: std::io::Error) -> String {
             .to_owned(),
     }
 }
+
+/// What tells a file from any other that could have its name: drive, number, size and last change.
+pub type Mark = [u64; 4];
 
 /// Writes a file under another name first, so that there is never half of it.
 pub(crate) fn replace(path: &Path, data: &impl Serialize) -> std::io::Result<()> {

@@ -10,6 +10,7 @@ pub(super) const STOPPED: &str = "Stopped. Nothing else was started.";
 const ENGINE: &str = "Fast Unsteady Engine";
 const CHANGED: &str = "The files changed. Check the results before comparing.";
 const WAITING: &str = "The solver is waiting for your permission.";
+pub(super) const BY_DATE: &str = "Inputs compared by date only.";
 const AUTO: &str = "The comparison opens here when both results are ready.";
 const MANUAL: &str = "Choose the results and press Compare when ready.";
 pub(super) const OMITTED: &str = "The solver was not run.";
@@ -53,6 +54,7 @@ impl Line {
         // With no input record, keep the date assessment made by Page::choose.
         r.date = e.date;
         r.unknown = same.is_none();
+        e.by_date = r.unknown;
         e.note = if let Some(check) = same {
             e.old = check.is_err();
             check.err()
@@ -85,7 +87,7 @@ impl Line {
             if !text.ends_with('.') {
                 text.push('.')
             }
-            text += " Inputs compared by date only."
+            text += &format!(" {BY_DATE}")
         }
         if let Some(t) = self.time {
             let t = t.max(1.);
@@ -169,6 +171,7 @@ pub(crate) struct Batch {
     follow: bool,
     request: Option<Request>,
     prepare: bool,
+    keep_mesh: Option<bool>,
     prepared_here: bool,
     todo: [bool; 2],
     why: [Option<String>; 2],
@@ -235,11 +238,18 @@ impl Batch {
             checks::why(ui, &[], &[(String::new(), String::new(), said)]);
         }
     }
-    pub(crate) fn explain(&self, ui: &mut Ui) {
+    pub(crate) fn explain(&mut self, ui: &mut Ui, app: &App) {
         ui.heading(format!("Run and compare {}?", self.plan));
         egui::ScrollArea::vertical()
             .max_height((ui.ctx().content_rect().height() - 130.).max(60.))
             .show(ui, |ui| {
+                let preparing = self.prepare && self.todo[E];
+                if let Some(p) = app.plan_named(&self.plan)
+                    && (self.todo[H] || preparing && app.mesh_applies(p, Task::Prepare, self.rules))
+                {
+                    let rust = preparing && app.rust_first(p, Task::Prepare, self.rules);
+                    app.mesh_box(ui, &[p], rust, &mut self.keep_mesh);
+                }
                 for line in &self.text {
                     ui.label(line);
                 }
@@ -813,6 +823,7 @@ impl App {
                 follow: self.follow_ras,
                 request,
                 prepare,
+                keep_mesh: None,
                 prepared_here: prepare && ticks[E],
                 todo: ticks,
                 why: Default::default(),
@@ -828,7 +839,7 @@ impl App {
                 text,
             };
             panel.failed = Default::default();
-            self.ask_before(&[], &[], Some(Box::new(b)), &ctx)
+            self.ask_before(&[], &[], Some(Box::new(b)), None, &ctx)
         }
         self.validation.missing = panel;
         if let Some(yes) = allow
@@ -977,18 +988,19 @@ impl App {
             {
                 b.why[E] = Some("The solver settings changed.".into())
             } else if std::mem::take(&mut b.prepare) {
-                self.order(&[p], Task::Prepare, b.rules, b.model(), ctx);
+                let keep = b.keep_mesh == Some(true);
+                self.order(&[p], Task::Prepare, b.rules, b.model(), keep, ctx);
                 b.running = Some(E)
             } else if let Some(mut req) = b.request.take() {
                 req.approved = Some(b.expected.model.clone());
-                self.enqueue([req], &[], b.model(), ctx);
+                self.enqueue([req], &[], b.model(), false, ctx);
                 b.running = Some(E);
             } else {
                 b.why[E] = Some("The engine is not ready".into())
             }
         } else if std::mem::take(&mut b.todo[H]) {
             let old = self.make.release.replace(b.release.clone());
-            self.enqueue([], &[p], b.model(), ctx);
+            self.enqueue([], &[p], b.model(), b.keep_mesh.unwrap_or(false), ctx);
             self.make.release = old;
             b.job = self.make.jobs.get(&b.plan).cloned();
             b.running = Some(H);

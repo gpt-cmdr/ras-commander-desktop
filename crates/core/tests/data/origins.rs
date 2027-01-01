@@ -11,11 +11,11 @@ fn feet(value: f64) -> ras_gui_core::validate::Fact<Distance> {
 const RESULTS: &str = "Results/Unsteady";
 const SUMMARY: &str = "Results/Unsteady/Summary";
 
-fn say(f: &mut File, path: &str, name: &str, value: &str) {
+pub(super) fn say(f: &mut File, path: &str, name: &str, value: &str) {
     f.say(path, name, &[], Values::Text(texts(&[value])));
 }
 
-fn solver() -> File {
+pub(super) fn solver() -> File {
     let mut f = mixed();
     say(&mut f, "", "File Version", "HEC-RAS 7.0.2 October 2026");
     say(
@@ -181,7 +181,7 @@ fn recorded<T>(
     result
 }
 
-fn with_record(f: &File, record: Value) -> Comparison {
+pub(super) fn with_record(f: &File, record: Value) -> Comparison {
     recorded(f, record, |path, pair| {
         let c = compare(path, &pair.0[1], None, &AtomicBool::new(false), &|_| {})
             .unwrap()
@@ -198,7 +198,7 @@ fn native_record() -> Value {
       "started_ms":1700000000000u64,"read_ms":12,"seconds":27.5})
 }
 
-fn engine_record() -> Value {
+pub(super) fn engine_record() -> Value {
     json!({"schema":"ras-fast-gui-run/v1","plan":"p01","status":"written",
       "engine":"private-folder","computer":"private-computer","input":"private-input",
       "output":"M.p01.hdf","arguments":["solve","private-input","--threads","3",
@@ -207,6 +207,19 @@ fn engine_record() -> Value {
       "exit_code":0,"report":{"producer":"ras-commander-fast-unsteady 0.7.0","placeholder":false,
       "provenance":{"granted":["plan.breach"]},"output_profile":"full","ruleset":"hecras_7_0","solution":"computed",
       "engine_report":{"solver":"mkl","threads":3,"converged_steps":{"steps_not_converged":2,"steps_redone":0}}}})
+}
+
+#[test]
+fn keep_mesh_is_known_only_from_the_matching_record() {
+    for choice in [None, Some(true), Some(false)] {
+        let mut record = native_record();
+        if let Some(kept) = choice {
+            record["mesh_kept"] = json!(kept);
+        }
+        let c = with_record(&mixed(), record);
+        assert_eq!(c.files[0].origin.record.as_ref().unwrap().mesh_kept, choice);
+        assert_eq!(c.files[0].origin.file.mesh_kept, None);
+    }
 }
 
 #[test]

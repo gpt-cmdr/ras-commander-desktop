@@ -37,6 +37,10 @@ minimised. The tools act on the open project. There is no tool to open another o
    solver selected in the window. Omit `step` to ask specifically for the engine.
    Geometry requires RAS Commander 0.97.0 or newer. Pre-compute tries fast-precompute only for
    7.0.2 files. A step leaves the window’s ticks unchanged.
+   Propose `keep_mesh: true` for a HEC-RAS step after a failure such as “more than 8 sides” when a
+   different version built the stored mesh. Ask first if edits should reshape it. Omit the option to
+   follow the current prepared files or HEC-RAS result. Only HEC-RAS locks the copy. Check
+   `keep_mesh` in the answer. An older record returns null.
    In `run_status`, `latest` can be a later run started by the person. Match the plan and step in
    `steps` for an approved HEC-RAS step. Check its status and the file in `made`, or the engine’s
    results file for Compute. Your finished step stays there until your next approved order, the end
@@ -107,8 +111,11 @@ In **Validate** the person can compare two existing results without either progr
 Pre-compute, choose **Allow and run** or **Leave it out**. Wait for this plan and any HEC-RAS job in
 this window to finish. Tick **HEC-RAS** again for a repeat against the first run. Each
 difference is second minus first, with HEC-RAS first when present. **Check files** checks the full results.
-**Copy** includes the run details, hashes, tolerances, units and anything left out. There is no overall rating
-or agent command.
+**Copy** includes the run details, hashes, tolerances, units and anything left out. **Save report…** writes one
+HTML page. The same numbers are inside it as JSON, in the element with the id `comparison`. If the person
+names a report, take them out with one line of Python:
+`json.loads(open(path, encoding="utf-8").read().split('id="comparison">')[1].split("</script>")[0])`.
+There is no overall rating or agent command.
 
 The window names the solvers in its own words. Pass `solver`, and say `solver_name` to the person:
 

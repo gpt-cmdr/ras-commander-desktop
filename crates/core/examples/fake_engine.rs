@@ -171,9 +171,13 @@ fn script(args: &[String]) {
         panic!("{args:?}")
     };
     let folder = std::path::Path::new(project).parent().unwrap();
+    let mesh: serde_json::Value =
+        serde_json::from_str(&std::env::var("RCD_MESH").unwrap_or_default()).unwrap_or_default();
     let ended = |n: &str, error: &str| {
+        let kept = (!mesh[n].is_null()).then(|| mesh[n].is_string());
+        let kept = serde_json::json!(kept);
         println!(
-            r#"RAS-GUI {{"ended": "{n}", "error": {error}, "messages": ["RAS: Warning in p{n}"]}}"#
+            r#"RAS-GUI {{"ended": "{n}", "mesh_kept": {kept}, "error": {error}, "messages": ["RAS: Warning in p{n}"]}}"#
         );
         let taken = std::path::Path::new(run_py).with_file_name(format!("{n}.taken"));
         for _ in 0..1200 {
@@ -211,6 +215,27 @@ fn script(args: &[String]) {
                 ended(n, r#""no files""#);
                 continue;
             }
+        }
+        if text.contains("Fake=refusal") {
+            println!(
+                r#"RAS-GUI {{"ended":"{n}","error":"The mesh can't be kept: no stored mesh was found. HEC-RAS was not started. Open the geometry in RAS Mapper and save it, or run without keeping the mesh.\nWhy?\nMissing geometry HDF"}}"#
+            );
+            continue;
+        }
+        if text.contains("Fake=different") || text.contains("Fake=face") {
+            ended(
+                n,
+                if text.contains("Fake=face") {
+                    r#""FacePoint(s) with more than 8 sides.""#
+                } else {
+                    r#""No flow""#
+                },
+            );
+            continue;
+        }
+        if text.contains("Fake=mesh") {
+            ended(n, r#""cell(s) with more than 8 sides.""#);
+            continue;
         }
         if text.contains("Fake=fails") && task == "compute" {
             ended(n, r#""no files""#);
@@ -415,6 +440,13 @@ fn main() {
         return;
     }
     let has = |a: &str| args.iter().any(|x| x == a);
+    if args[0] == "-c" {
+        if std::env::current_exe().unwrap().file_stem().unwrap() == "python-old" {
+            println!("Keeping the mesh needs RAS Commander 0.130.0 or newer, 0.96.2 is installed.");
+        }
+        println!("RAS_COMMANDER_FOUND");
+        return;
+    }
     if args[0].ends_with("run.py") && args[1] == "check-geometry" {
         if std::env::current_exe().unwrap().file_stem().unwrap() == "old-python" {
             println!(

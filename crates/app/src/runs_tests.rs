@@ -1366,7 +1366,7 @@ fn closing_lets_go_of_agents_and_maps() {
         (native::Task::Compute, "HEC-RAS"),
     ] {
         let app = h.state_mut();
-        app.order(&[&plan], task, None, &Texts::default(), &ctx);
+        app.order(&[&plan], task, None, &Texts::default(), false, &ctx);
         let work = Stopping::Work(app.make.work.take().unwrap());
         let copy = ", and clearing away the copy of the project";
         assert_eq!(work.what(), format!("{what}{copy}"));

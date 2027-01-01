@@ -728,6 +728,7 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
     std::fs::write(&plan, "Plan Title=Storm\nGeom File=g01\n").unwrap();
     let mut work = Work::start(
         Order {
+            mesh: Default::default(),
             project: folder.join("M.prj"),
             runs_dir: req.runs_dir.clone(),
             notes: beside.join("notes"),
@@ -775,6 +776,7 @@ fn to_prepare(test: &str, more: &str) -> Order {
     write("M.u01", "Flow Title=F\n");
     let (project, plan) = (folder.join("M.prj"), folder.join("M.p04"));
     Order {
+        mesh: Default::default(),
         texts: Texts::of(&project, &plan),
         project,
         runs_dir: folder.join("fast-unsteady-runs"),
@@ -974,7 +976,8 @@ fn a_plan_can_mention_other_geometries() {
 /// before it is whole. The project then looks as if nothing had been, but the copy has the other one.
 #[test]
 fn a_model_that_was_another_one_only_while_it_was_copied_is_not_used() {
-    for (task, precompute) in routes() {
+    // Only HEC-RAS gets a copy.
+    for (task, precompute) in routes().into_iter().filter(|(_, rust)| rust.is_none()) {
         let mut order = to_prepare("changed-and-back", "");
         (order.task, order.hec_ras, order.precompute) = (task, Ok(hec_ras("6.6")), precompute);
         let (project, plan) = (order.project.clone(), order.plans[0].clone());
@@ -1016,7 +1019,7 @@ fn a_model_that_was_another_one_only_while_it_was_copied_is_not_used() {
     }
 }
 
-/// What works has a copy by then, and what it makes belongs to that.
+/// HEC-RAS has a copy by then. Rust reads the project, so an edit invalidates its output.
 #[test]
 fn a_model_that_changes_after_the_start_is_used_as_it_was() {
     for (task, precompute) in routes() {
@@ -1029,8 +1032,13 @@ fn a_model_that_changes_after_the_start_is_used_as_it_was() {
                 std::fs::write(plan, old.replace("g02", "g01")).unwrap();
             }
         });
-        assert_eq!(end, (Ok(()), String::new()), "{task:?}");
         assert_ne!(std::fs::read_to_string(plan).unwrap(), old);
+        if order.precompute.is_some() {
+            assert_eq!(end.0, Err(CHANGED.into()));
+            nothing_is_kept(&order);
+            continue;
+        }
+        assert_eq!(end, (Ok(()), String::new()), "{task:?}");
         let made = made(&order.runs_dir, plan);
         assert!(made[0].with_file_name("M.x02").is_file());
     }
@@ -1185,6 +1193,7 @@ fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
     let runs_dir = folder.join("fast-unsteady-runs");
     let mut work = Work::start(
         Order {
+            mesh: Default::default(),
             project: folder.join("M.prj"),
             runs_dir: runs_dir.clone(),
             notes: beside.join("notes"),
@@ -1318,6 +1327,7 @@ fn computed(name: &str, plans: &[&str], stop: bool) -> Computed {
         exe: fake(),
     };
     let order = Order {
+        mesh: Default::default(),
         project: project.clone(),
         runs_dir: folder.join("fast-unsteady-runs"),
         notes: folder.with_file_name("notes"),
@@ -1488,4 +1498,72 @@ fn engine_072_limits_are_specific_to_the_plan() {
         assert_eq!(a.thread_limit(4).is_some(), limit == Some(1));
         assert_eq!(a.thread_limit(8).is_some(), limit.is_some());
     }
+}
+
+#[test]
+fn native_rust_checks_the_plan_being_prepared_and_its_shared_files() {
+    for changed in ["prj", "g02", "u01", "p07", "p04"] {
+        let mut order = to_prepare(&format!("edit-{changed}"), "");
+        let project = &order.project;
+        let second = project.with_extension("p07");
+        std::fs::write(project, "Proj Title=M\nPlan File=p04\nPlan File=p07\n").unwrap();
+        std::fs::copy(&order.plans[0], &second).unwrap();
+        order.plans.push(second);
+        let texts = order
+            .plans
+            .iter()
+            .map(|p| Texts::of(project, p))
+            .collect::<Vec<_>>();
+        order.texts = Texts::all(&texts);
+        let go = project.parent().unwrap().with_file_name("go");
+        let edited = std::cell::Cell::new(false);
+        let end = worked(order.clone(), |step| {
+            if step.contains("p07") && !edited.replace(true) {
+                let path = project.with_extension(changed);
+                let old = std::fs::read_to_string(&path).unwrap();
+                std::fs::write(path, old.replace("Title=", "Title=Edited ")).unwrap();
+                std::fs::write(&go, "").unwrap();
+            }
+        });
+        assert!(edited.get());
+        let ok = changed == "p04";
+        assert_eq!(
+            end.0,
+            if ok { Ok(()) } else { Err(CHANGED.into()) },
+            "{changed}"
+        );
+        assert_eq!(made(&order.runs_dir, &order.plans[0]).len(), 1);
+        assert_eq!(
+            made(&order.runs_dir, &order.plans[1]).len(),
+            usize::from(ok)
+        );
+    }
+}
+
+#[test]
+fn native_refused_lock_names_the_plan_that_failed() {
+    let mut order = to_prepare("refused-second", "");
+    let second = order.project.with_extension("p03");
+    let text = std::fs::read_to_string(&order.plans[0]).unwrap();
+    std::fs::write(&second, text + "Fake=refusal\n").unwrap();
+    std::fs::write(
+        &order.project,
+        "Proj Title=M\nPlan File=p03\nPlan File=p04\n",
+    )
+    .unwrap();
+    order.plans.push(second);
+    (order.task, order.hec_ras, order.precompute) = (Task::Compute, Ok(hec_ras("6.6")), None);
+    order.texts = Texts::default();
+    let errors = std::cell::RefCell::new(Vec::new());
+    let end = worked(order, |s| {
+        if s.contains("ended with an error") {
+            errors.borrow_mut().push(s.to_owned());
+        }
+    });
+    assert!(end.1.contains("can't be kept"), "{end:?}");
+    let errors = errors.into_inner();
+    assert!(
+        !errors.is_empty() && errors.iter().all(|s| s.contains("p03")),
+        "{errors:?}"
+    );
 }

@@ -56,6 +56,16 @@ impl<T> Fact<T> {
     fn optional(value: Option<T>) -> Self {
         value.map_or(Missing, Known)
     }
+    pub fn map<V>(self, to: impl FnOnce(T) -> V) -> Fact<V> {
+        match self {
+            Known(v) => Known(to(v)),
+            Missing => Missing,
+            Unknown => Unknown,
+            Unreadable => Unreadable,
+            NotApplicable => NotApplicable,
+            NotListed => NotListed,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,6 +82,7 @@ pub struct Run {
     pub solver: Fact<&'static str>,
     pub requested_solver: Fact<&'static str>,
     pub follow_ras: Fact<bool>,
+    pub mesh_kept: Option<bool>,
     pub rules: Fact<&'static str>,
     pub rules_allowed: Fact<bool>,
     pub permissions: Fact<Vec<String>>,
@@ -276,6 +287,20 @@ fn matrix_solver(plan: &[TypedAttribute]) -> Fact<&'static str> {
 }
 
 impl Run {
+    /// For a report: the key of a permission that isn't known here can hold a name, so it is only counted.
+    pub(super) fn counted(mut self) -> Self {
+        if let Known(names) = &mut self.permissions {
+            let all = names.len();
+            names.retain(|n| !n.split('.').all(identifier));
+            match all - names.len() {
+                0 => (),
+                1 => names.push("1 permission this version doesn't know".into()),
+                n => names.push(format!("{n} permissions this version doesn't know")),
+            }
+        }
+        self
+    }
+
     fn hec() -> Self {
         Self {
             program: Known(HEC),

@@ -215,6 +215,7 @@ impl App {
         requests: impl IntoIterator<Item = Request>,
         native: &[&PlanRow],
         texts: &Texts,
+        keep: bool,
         ctx: &egui::Context,
     ) {
         if !self.busy() {
@@ -230,7 +231,7 @@ impl App {
         );
         self.agent.snapshots.group(keys.collect());
         if !native.is_empty() {
-            self.order(&native, Task::Compute, None, texts, ctx);
+            self.order(&native, Task::Compute, None, texts, keep, ctx);
         }
         self.queue.extend(requests);
         self.start_waiting(ctx);

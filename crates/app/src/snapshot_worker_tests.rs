@@ -53,6 +53,7 @@ fn order(app: &crate::App, dir: &Path, plans: &[&str]) -> Order {
     let plans: Vec<_> = plans.iter().map(|n| dir.join(format!("M.{n}"))).collect();
     let project = dir.join("M.prj");
     Order {
+        mesh: Default::default(),
         texts: Texts::of(&project, &plans[0]),
         project,
         runs_dir: dir.join("fast-unsteady-runs"),

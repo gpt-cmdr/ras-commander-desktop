@@ -669,6 +669,11 @@ impl App {
                 a.validation.stop()
             }));
         }
+        if let Some(text) = self.validation.saving.progress() {
+            going.push((text.clone(), text, "Stop saving", |a| {
+                a.validation.saving.stop()
+            }));
+        }
         if self.busy() {
             let all = self.overall();
             let (text, read) = match &self.running[..] {

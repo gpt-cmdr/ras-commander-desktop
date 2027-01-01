@@ -22,6 +22,7 @@ fn main() -> Result<(), String> {
             let tools = Tools::find();
             let chosen = project.plans.iter().filter(|p| plans.contains(&p.number));
             let order = Order {
+                mesh: Default::default(),
                 project: project.path.clone(),
                 runs_dir: project.runs_dir(),
                 notes: notes.clone(),

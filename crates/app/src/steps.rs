@@ -1,6 +1,6 @@
 //! One action per step. The window and project_state use the same reading of the records.
 use super::*;
-use native::{GeometryFile, Task, Texts};
+use native::{GeometryFile, Task};
 use plans::Lead;
 use ras_gui_core::{project::Age, solvers::local_date};
 use serde_json::{Value, json};
@@ -46,6 +46,7 @@ impl<'a> LeftOut<'a> {
 }
 
 struct State {
+    retry: bool,
     word: String,
     detail: String,
     tone: Tone,
@@ -62,6 +63,7 @@ fn detailed(word: String, tone: Tone, detail: String) -> State {
         tone,
         detail,
         made: None,
+        retry: false,
     }
 }
 
@@ -190,6 +192,14 @@ fn under_title(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
+pub(super) fn mesh_line(on: bool) -> &'static str {
+    if on {
+        "Keep the 2D mesh: on"
+    } else {
+        "Keep the 2D mesh: off"
+    }
+}
+
 impl App {
     pub(super) fn native_step(&self, p: &PlanRow, task: Task) -> Option<(&str, bool)> {
         self.make
@@ -208,6 +218,12 @@ impl App {
     }
 
     fn step_state(&self, p: &PlanRow, task: Task) -> State {
+        let mesh = |mut s: State, kept: Option<bool>| {
+            if let Some(on) = kept.filter(|_| p.two_d == Some(true)) {
+                s.detail.push_str(&format!("\n{}", mesh_line(on)));
+            }
+            s
+        };
         use Tone::*;
         if p.flow_kind != "unsteady" || p.error.is_some() {
             return state("Unsteady plans only", Idle);
@@ -254,7 +270,12 @@ impl App {
             && (r.waits || r.unresolved() || Some(r.started_ms) > newest)
         {
             if let native::Outcome::Ended(status) = r.outcome() {
-                return ended(status, r.why());
+                let mut s = ended(status, r.why());
+                s.retry = status == Status::Failed
+                    && p.two_d == Some(true)
+                    && r.mesh_kept == Some(false)
+                    && s.detail.to_ascii_lowercase().contains("more than 8 sides");
+                return mesh(s, r.mesh_kept);
             }
             let (tone, word) = results_panel::hec_ras_status(r);
             return detailed(word.into(), tone, r.why().unwrap_or_default().into());
@@ -279,13 +300,16 @@ impl App {
                     (None, false) => ("In the project".into(), Idle),
                     (Some(_), false) => {
                         let version = f.version.as_deref().unwrap_or("version not recorded");
-                        return State {
-                            made,
-                            ..detailed(format!("HEC-RAS {version}"), Good, provenance(f))
-                        };
+                        return mesh(
+                            State {
+                                made,
+                                ..detailed(format!("HEC-RAS {version}"), Good, provenance(f))
+                            },
+                            f.mesh_kept,
+                        );
                     }
                 };
-                detailed(word, tone, provenance(f))
+                mesh(detailed(word, tone, provenance(f)), f.mesh_kept)
             }
             Task::Prepare => {
                 let Input::Ready { newer_sources, .. } = &p.input else {
@@ -293,7 +317,12 @@ impl App {
                 };
                 let change = newer(newer_sources);
                 if let Some(who) = &p.prepared_by {
-                    return product(who, made, change);
+                    let s = product(who, made, change);
+                    return if who.starts_with("HEC-RAS") {
+                        mesh(s, p.input_mesh)
+                    } else {
+                        s
+                    };
                 }
                 let version = dated(&format!("Version {}", p.written_by), made, false);
                 let mut detail = format!(
@@ -328,7 +357,7 @@ impl App {
                         _ if p.age_of_results() == Age::Edited => changed(p, Age::Edited),
                         _ => None,
                     };
-                    return product(&who, known.and(made), change);
+                    return mesh(product(&who, known.and(made), change), p.result_mesh);
                 }
                 state("Not run", Idle)
             }
@@ -425,10 +454,11 @@ impl App {
                         if omissions.skips(self, p, task) {
                             continue;
                         }
+                        // Ask about every selected plan, even those sharing the same geometry.
+                        group.push(p);
                         if task == Task::Geometry && !seen.insert(p.geometry.to_lowercase()) {
                             continue;
                         }
-                        group.push(p);
                         *versions.entry(self.with_step(p, task)).or_insert(0) += 1;
                     }
                     let several = versions.len() > 1;
@@ -442,7 +472,11 @@ impl App {
                             }
                         })
                         .collect::<Vec<_>>();
-                    let n = group.len();
+                    let n = if task == Task::Geometry {
+                        seen.len()
+                    } else {
+                        group.len()
+                    };
                     let count = match task {
                         Task::Geometry if n != 1 => format!("{n} geometries"),
                         Task::Geometry => "1 geometry".into(),
@@ -453,7 +487,7 @@ impl App {
                         text.push_str(&format!(", {}", versions.join(", ")));
                     }
                     if ui.add_enabled(n > 0, egui::Button::new(text)).clicked() {
-                        self.order(&group, task, None, &Texts::default(), ctx);
+                        self.ask_step(&group, task, false, ctx);
                         ui.close();
                     }
                 }
@@ -620,7 +654,22 @@ impl App {
                             }
                         })
                         .inner;
+                    let retry = state.retry;
+                    if state.detail.starts_with("The mesh can't be kept:") {
+                        ui.small(state.detail.lines().next().unwrap_or_default());
+                    }
                     self.show_state(ui, p, step, state, warning.as_deref());
+                    if retry {
+                        ui.small("HEC-RAS stopped at the mesh (more than 8 sides).");
+                    }
+                    let retry_button = egui::Button::new("Try again, keeping the mesh");
+                    if retry
+                        && ui
+                            .add_enabled(self.step_block(p, task).is_none(), retry_button)
+                            .clicked()
+                    {
+                        self.ask_step(&[p], task, true, ctx);
+                    }
                     if run.clicked() {
                         if stopping && engine {
                             self.stop_solver(&p.number);
@@ -629,7 +678,7 @@ impl App {
                         } else if task == Task::Compute {
                             self.run_chosen(&[self.selected], ctx);
                         } else {
-                            self.order(&[p], task, None, &Texts::default(), ctx);
+                            self.ask_step(&[p], task, false, ctx);
                         }
                     }
                 });

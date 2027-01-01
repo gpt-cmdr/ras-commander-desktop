@@ -479,8 +479,14 @@ fn the_stage_is_that_of_the_plan_that_is_worked_on() {
     let project = h.state().project.clone().unwrap();
     let plans: Vec<_> = project.plans[4..].iter().collect();
     let none = Texts::default();
-    h.state_mut()
-        .order(&plans, Task::Prepare, Some(Version::V70), &none, &ctx);
+    h.state_mut().order(
+        &plans,
+        Task::Prepare,
+        Some(Version::V70),
+        &none,
+        false,
+        &ctx,
+    );
     wait(&mut h, "the second", |a| a.make.stage("p06") == Some(true));
     assert_eq!(h.state().make.stage("p05"), Some(false));
     assert!(h.state().make.standing("p05").is_none());

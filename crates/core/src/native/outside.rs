@@ -116,19 +116,7 @@ pub(super) fn include(
         let plan = ext.starts_with('p') && ext != "prj";
         let mut named = Vec::new();
         if plan {
-            let keys = keys(path, bytes.clone())?;
-            named = beside(&keys);
-            // The list of plans finds a file of another name too, which nobody compares.
-            let mut files = ["Geom File", "Flow File"]
-                .iter()
-                .flat_map(|k| keys.values(k));
-            let unseen = |v: &str| {
-                let compared = named.contains(&v.to_ascii_lowercase());
-                !compared && from.join(v.replace('\\', "/")).is_file()
-            };
-            if !order.texts.is_empty() && files.any(unseen) {
-                return Err(CHANGED.into());
-            }
+            named = checked_names(order, path, bytes.clone())?;
         }
         for name in named {
             match name.as_bytes()[0] {
@@ -204,6 +192,29 @@ pub(super) fn include(
 pub(super) fn keys(plan: &Path, text: Vec<u8>) -> Result<SourceDocument, String> {
     SourceDocument::from_bytes(plan, whole_lines(text))
         .map_err(|e| unreadable(plan, &Error::other(e.message)))
+}
+
+/// Both programs must refuse a plan that points to inputs nobody checked.
+pub(super) fn checked_names(
+    order: &Order,
+    path: &Path,
+    bytes: Vec<u8>,
+) -> Result<Vec<String>, String> {
+    let from = path.parent().unwrap_or(path);
+    let keys = keys(path, bytes)?;
+    let named = beside(&keys);
+    // The list of plans finds a file of another name too, which nobody compares.
+    let mut files = ["Geom File", "Flow File"]
+        .iter()
+        .flat_map(|k| keys.values(k));
+    let unseen = |v: &str| {
+        let compared = named.contains(&v.to_ascii_lowercase());
+        !compared && from.join(v.replace('\\', "/")).is_file()
+    };
+    if !order.texts.is_empty() && files.any(unseen) {
+        return Err(CHANGED.into());
+    }
+    Ok(named)
 }
 
 /// The files beside it that a plan names, such as `g04` for `Geom File=g04`.

@@ -13,7 +13,7 @@ use rustgis_engine::data::value::ValueRef;
 use rustgis_engine::data::{Dataset, Geometry, raster::Crs};
 use rustgis_engine::geom::{Coord, Extent};
 use rustgis_engine::map::{Camera, Layer};
-use rustgis_engine::render::clip_near;
+use rustgis_engine::render::{clip_near, tile_fetch_error};
 use rustgis_engine::{Project, Session, Tool};
 use rustgis_ui_egui::RustGisApp;
 use serde_json::{Value, json};
@@ -32,6 +32,7 @@ const STREETS: &str = "http://127.0.0.1:9/{z}/{x}/{y}.png";
 const LOCAL: &str = "ENGINEERING";
 pub(crate) const METRES_PER_FOOT: f64 = 0.3048;
 const STREETS_NAME: &str = "OpenStreetMap";
+pub(crate) const STREETS_CREDIT: &str = "© OpenStreetMap contributors";
 const SWITCHED_OFF: &str = "all its layers are switched off in the window, so a picture would not \
                             show it. Ask the person at the window to switch one on";
 const UNSEEN: &str = "nothing of it can be seen in a picture of the whole model: the layers that are \
@@ -150,6 +151,81 @@ impl Picture {
             Ok(with)
         }
     }
+}
+
+/// Where a street map would lie in a picture that is drawn elsewhere, while it is on in the window.
+#[derive(Clone)]
+pub struct Streets {
+    pub place: Place,
+    /// [`Map::fetch`].
+    fetch: Arc<AtomicBool>,
+}
+
+/// A picture of the differences between two results as PNG, with a ring around a point, and whether the
+/// street map is in it. This can take seconds, so it is not for the window's thread.
+pub fn difference_png(
+    layer: Layer,
+    ring: Option<Coord>,
+    streets: Option<&Streets>,
+) -> Result<(Vec<u8>, bool), String> {
+    const SIZE: egui::Vec2 = egui::vec2(1000., 620.);
+    // Twice as fine as a window, for paper.
+    const FINE: f32 = 2.;
+    let mut session = Session::new(Project::default());
+    session.view_size = (SIZE.x.into(), SIZE.y.into());
+    // As in the window.
+    let extent = layer.extent().padded(0., 1e-10);
+    session.map_mut().add_layer(layer);
+    zoom(&mut session, extent)?;
+    let draw = |of: &mut Session| map_png(of, None, None, Some(f64::from(96. * FINE)));
+    let mut with = streets.is_some_and(|s| s.fetch.load(Ordering::Relaxed));
+    if with {
+        add_streets(&mut session)?;
+    }
+    let mut png = draw(&mut session)?;
+    if with
+        && session
+            .map()
+            .tiles
+            .iter()
+            .any(|t| tile_fetch_error(t).is_some())
+    {
+        session.map_mut().tiles.clear();
+        with = false;
+        png = draw(&mut session)?;
+    }
+    let view = View {
+        camera: session.map().camera,
+        rect: egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE),
+        at: egui::Pos2::ZERO,
+    };
+    let Some(at) = ring.and_then(|p| Some(view.seen(&[p, p]).first()?[0] * FINE)) else {
+        return Ok((png, with));
+    };
+    let failed = "The map's picture could not be changed.";
+    let mut image = tiny_skia::Pixmap::decode_png(&png).map_err(|_| failed)?;
+    let circle = tiny_skia::PathBuilder::from_circle(at.x, at.y, RING * FINE).ok_or(failed)?;
+    for (width, color) in RINGS {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color_rgba8(color.r(), color.g(), color.b(), 255);
+        let stroke = tiny_skia::Stroke {
+            width: width * FINE,
+            ..Default::default()
+        };
+        let here = tiny_skia::Transform::identity();
+        image.stroke_path(&circle, &paint, &stroke, here, None);
+    }
+    Ok((image.encode_png().map_err(|_| failed)?, with))
+}
+
+/// The ring around the largest difference: its size, and what it is drawn with.
+const RING: f32 = 10.;
+const RINGS: [(f32, egui::Color32); 2] = [(5., egui::Color32::WHITE), (2.5, MARK)];
+
+fn add_streets(session: &mut Session) -> Result<(), String> {
+    let tiles = json!({"url": STREETS, "kind": "raster", "name": STREETS_NAME, "maxZoom": 19,
+                       "attribution": STREETS_CREDIT});
+    session.run("map.addTiles", &tiles).map(|_| ())
 }
 
 fn hide(session: &mut Session, layers: &[u32]) {
@@ -725,6 +801,14 @@ impl Map {
         &self.place
     }
 
+    /// What a picture needs for the street map, if that is on and the model has a place on it.
+    pub fn streets_elsewhere(&self) -> Option<Streets> {
+        (self.streets && self.place.placed).then(|| Streets {
+            place: self.place.clone(),
+            fetch: self.fetch.clone(),
+        })
+    }
+
     /// The name of the layer that is being read.
     pub fn reading(&self) -> Option<&str> {
         let row = self.rows.iter().find(|r| self.is_reading(r))?;
@@ -1037,11 +1121,7 @@ impl Map {
         // There are none while the layers have no real position.
         let there = self.tile_sources() > 0;
         if on && !there {
-            self.run(
-                "map.addTiles",
-                json!({"url": STREETS, "kind": "raster", "name": STREETS_NAME, "maxZoom": 19,
-                       "attribution": "© OpenStreetMap contributors"}),
-            )?;
+            add_streets(&mut self.gis.session)?;
         } else if !on && there {
             self.run("map.removeTiles", json!({"name": STREETS_NAME}))?;
         }
@@ -1318,8 +1398,8 @@ impl Map {
                 && let Some(p) = view.seen(&[point, point]).first()
             {
                 let painter = ui.painter_at(view.rect);
-                for (width, color) in [(5., egui::Color32::WHITE), (2.5, MARK)] {
-                    painter.circle_stroke(view.at + p[0], 10., (width, color));
+                for (width, color) in RINGS {
+                    painter.circle_stroke(view.at + p[0], RING, (width, color));
                 }
             }
         }

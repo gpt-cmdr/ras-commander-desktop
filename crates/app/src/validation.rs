@@ -1,11 +1,12 @@
 //! Choose existing results or ask for the missing runs before comparing.
 use super::*;
-use ras_gui_core::validate::{self as v, Fact, Fact::Known, Numbers, Row, Settings as Limits};
+use ras_gui_core::validate::{self as v, Fact::Known, Numbers, Row, Settings as Limits};
 use std::sync::atomic::AtomicBool;
 
 mod copy;
 mod difference;
 mod missing;
+mod report;
 mod table;
 pub(super) use missing::Batch;
 use table::*;
@@ -23,6 +24,8 @@ struct Entry {
     old: bool,
     repeat: bool,
     note: Option<String>,
+    /// Whether no record says which inputs it was made from.
+    by_date: bool,
 }
 
 type Inputs = Vec<(PathBuf, Option<u64>)>;
@@ -72,6 +75,9 @@ pub(super) struct Page {
     checking: bool,
     recounting: bool,
     recount_failed: bool,
+    /// Whether the last comparison ended without an answer. The one before it is still shown.
+    failed: bool,
+    pub(super) saving: report::Saving,
 }
 
 fn hec(file: &v::ResultFile) -> bool {
@@ -167,15 +173,15 @@ fn check_files(
     let mut stale = changed(inputs)?;
     let mut different = false;
     let all: u64 = c.files.iter().map(|f| f.length).sum();
+    // A report has done something else before.
+    let done_before = contents.map_or(0, |(_, percent)| percent.load(Ordering::Relaxed));
     let mut before = 0;
     for f in &c.files {
         let say = |p: f64| {
             let done = before as f64 + p * f.length as f64;
             if let Some((_, percent)) = contents {
-                percent.store(
-                    (100. * done / all.max(1) as f64) as usize,
-                    Ordering::Relaxed,
-                );
+                let now = (100. * done / all.max(1) as f64) as usize;
+                percent.store(done_before + now, Ordering::Relaxed);
             }
         };
         let check = match contents {
@@ -211,6 +217,8 @@ impl Page {
         *self = Self {
             work: self.work.take(),
             cancel: self.cancel.clone(),
+            // A report holds the comparison of the click, whatever is chosen after it.
+            saving: std::mem::take(&mut self.saving),
             ..Default::default()
         };
     }
@@ -249,6 +257,7 @@ impl Page {
     }
 
     pub(super) fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_saving(ctx);
         if self.diff.poll(ctx) {
             self.checked(true, true, false);
         }
@@ -282,7 +291,7 @@ impl Page {
         let Some(Job::Ready(answer)) = self.work.take_if(|j| j.ready().is_some()) else {
             return;
         };
-        self.checking = false;
+        let compared = !std::mem::take(&mut self.checking);
         self.next = Some(Instant::now() + Duration::from_secs(60));
         if self.cancel.load(Ordering::Relaxed) {
             return;
@@ -291,6 +300,7 @@ impl Page {
         match answer {
             Err(e) => {
                 self.recount_failed |= self.recounting;
+                self.failed |= compared;
                 self.old |= self.table.is_some() && e.reason.starts_with("Out of date.");
                 self.error = Some(e);
             }
@@ -300,6 +310,7 @@ impl Page {
                 recount,
             })) => {
                 self.checked(stale, different, true);
+                self.failed |= recount;
                 if recount {
                     self.error = Some(v::Refused {
                         reason: "Out of date. The results changed before recounting.".into(),
@@ -308,6 +319,7 @@ impl Page {
                 }
             }
             Ok(Some(Answer::Compared(c, inputs, old))) => {
+                self.failed = false;
                 self.compared_inputs = inputs;
                 self.edited_since_read = old;
                 self.recount_failed = false;
@@ -541,6 +553,7 @@ impl Page {
                 old,
                 repeat: false,
                 note: None,
+                by_date: true,
             });
         };
         if let Some((path, date)) = &p.project_result {
@@ -917,6 +930,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(look::panel(ui))
             .show(ui, |ui| page.center(ui));
+        self.report_wishes(ui.ctx());
     }
 }
 

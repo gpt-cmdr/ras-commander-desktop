@@ -8,6 +8,14 @@ pub(crate) fn host() -> Option<String> {
     Some(std::env::var("HOSTNAME").unwrap_or_default())
 }
 
+/// The user and the computer, as far as the system says it.
+pub(crate) fn names() -> [Option<String>; 2] {
+    [
+        None,
+        std::fs::read_to_string("/proc/sys/kernel/hostname").ok(),
+    ]
+}
+
 pub(crate) fn identify(_: u32) -> Option<Identity> {
     None
 }
@@ -15,6 +23,13 @@ pub(crate) fn identify(_: u32) -> Option<Identity> {
 pub(crate) fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::hard_link(from, to)?;
     std::fs::remove_file(from)
+}
+
+pub(crate) fn mark(path: &Path) -> std::io::Result<super::Mark> {
+    use std::os::unix::fs::MetadataExt as _;
+    let f = path.metadata()?;
+    let time = f.mtime() as u64 * 1_000_000_000 + f.mtime_nsec() as u64;
+    Ok([f.dev(), f.ino(), f.len(), time])
 }
 
 pub(crate) fn find(_: &[&OsStr], _: Option<&Path>) -> Result<Option<Identity>, ()> {

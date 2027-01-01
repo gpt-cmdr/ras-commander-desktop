@@ -455,11 +455,13 @@ fn what_no_solver_runs_is_offered_to_hec_ras() {
     h.get_by_label("p03: can't run with any solver");
     h.get(list_that_shows("HEC-RAS 6.4.1"));
     none(&h, "results may differ");
+    press(&mut h, "Keep the 2D mesh");
     picture(&mut h, "question 4 only HEC-RAS");
     let one = [ran("p02", "gpu-amg", false)];
     assert_eq!(run(&mut h, "Run 2 plans"), one);
     let plans = &h.state().project.as_ref().unwrap().plans;
     assert!(plans[2].native_results.is_some());
+    assert_eq!(plans[2].result_mesh, Some(true));
 
     // Where HEC-RAS is not there either, the others can still be run.
     h.state_mut().make.tools = Some(Job::Ready(Tools::default()));
@@ -1050,7 +1052,14 @@ fn stop_leaves_the_runs_that_follow_an_earlier_order() {
         h.step();
     }
     let go = reading(&mut h, &dir.join("M.prj"));
-    h.state_mut().run_in_hec_ras(&[5], &ctx);
+    let project = h.state().project.clone().unwrap();
+    h.state_mut().enqueue(
+        [],
+        &[&project.plans[5]],
+        &native::Texts::default(),
+        false,
+        &ctx,
+    );
     wait(&mut h, "the next order", |a| {
         a.make.stage("p06") == Some(true)
     });
@@ -1371,6 +1380,8 @@ fn what_waits_for_hec_ras_is_asked_about_again_when_the_model_changes() {
         // The one that never ends.
         let ctx = h.ctx.clone();
         h.state_mut().run_in_hec_ras(&[5], &ctx);
+        h.run_steps(5);
+        super::steps_tests::start_mesh_job(&mut h);
         ask(&mut h, &["p03"]);
         press(&mut h, "Run 1 plan");
         wait(&mut h, "p03 to wait", |a| {
@@ -1455,6 +1466,7 @@ fn rust_alone_prepares_a_6x_plan_as_702() {
     ask(&mut h, &["p04"]);
     h.get_by_label("Pre-compute and run as");
     h.get(list_that_shows("7.0.2"));
+    none(&h, "Keep the 2D mesh");
     picture(&mut h, "question with Rust alone");
     run(&mut h, "Run 1 plan");
     assert_eq!(versions(&h, 3), ("7.0.2".into(), Some(Version::V70)));
@@ -1635,5 +1647,23 @@ fn a_list_closes_after_a_choice_however_it_was_made() {
     press(&mut h, "Cancel");
     pick(&mut h, "GPU-assisted", "HEC-RAS");
     choose(&mut h, "6.4.1", "7.0.2", "7.0.2");
+    end(h, &dir);
+}
+
+/// The question that prepares a plan and then runs it with the engine.
+#[test]
+fn keep_mesh_in_pre_compute_and_run() {
+    let _window = one_window();
+    let (app, dir) = project("trial-keep-pre", &[]);
+    let mut h = harness(app);
+    on_the_card(&mut h);
+    ask(&mut h, &["p04"]);
+    press(&mut h, "Keep the 2D mesh");
+    picture(&mut h, "mesh pre-compute and run");
+    run(&mut h, "Run 1 plan");
+    let project = h.state().project.as_ref().unwrap();
+    let runs = ras_gui_core::native::runs(&project.runs_dir(), &project.path);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].mesh_kept, Some(true));
     end(h, &dir);
 }

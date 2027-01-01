@@ -731,6 +731,7 @@ fn native_and_copy_workers_respect_the_comparison() {
         }
         let mut job = native::Work::start(
             native::Order {
+                mesh: Default::default(),
                 project: t.0.input.clone(),
                 runs_dir: t.0.runs_dir.clone(),
                 notes: t.0.notes.clone(),

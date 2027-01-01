@@ -45,6 +45,7 @@ pub const COMMANDS: [Spec; 6] = [
                 "solver": {"type": "string", "enum": crate::engine::Solver::ALL.map(|s| s.flag()),
                            "description": "Omit for the one selected in the window."},
                 "threads": {"type": "integer", "minimum": 1, "maximum": MAX_THREADS},
+                "keep_mesh": {"type":"boolean","description":"Keep the stored 2D mesh in HEC-RAS. Omit to follow the current prepared files and result."},
                 "follow_hec_ras_exactly": {
                     "type": "boolean",
                     "description": "true to compare with HEC-RAS results: a 2D time step that does \
@@ -112,6 +113,7 @@ pub struct StartRun {
     pub step: Option<String>,
     pub solver: Option<String>,
     pub threads: Option<usize>,
+    pub keep_mesh: Option<bool>,
     pub follow_hec_ras_exactly: Option<bool>,
     pub allow_unqualified: Vec<String>,
 }

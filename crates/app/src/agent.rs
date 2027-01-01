@@ -89,13 +89,27 @@ impl AllowButton {
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui, token: Option<u64>) -> bool {
-        self.show_labeled(ui, "Allow this run", token).1
+        self.show_with(ui, "Allow this run", false, token).1
+    }
+
+    pub(crate) fn show_primary(&mut self, ui: &mut Ui, label: &str, token: Option<u64>) -> bool {
+        self.show_with(ui, label, true, token).1
     }
 
     pub(crate) fn show_labeled(
         &mut self,
         ui: &mut Ui,
         label: &str,
+        token: Option<u64>,
+    ) -> (egui::Response, bool) {
+        self.show_with(ui, label, false, token)
+    }
+
+    fn show_with(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        as_primary: bool,
         token: Option<u64>,
     ) -> (egui::Response, bool) {
         let ctx = ui.ctx().clone();
@@ -125,7 +139,11 @@ impl AllowButton {
         };
         let response = ui
             .push_id(id_salt, |ui| {
-                ui.add_enabled(token.is_some(), egui::Button::new(label))
+                if as_primary {
+                    look::primary(ui, token.is_some(), label)
+                } else {
+                    ui.add_enabled(token.is_some(), egui::Button::new(label))
+                }
             })
             .inner;
 
@@ -201,6 +219,7 @@ pub(super) struct Agent {
     pub ask_verify: Option<PendingVerify>,
     /// Remembered across a recheck so the approval card keeps its height.
     ask_thread_limit: Option<u64>,
+    keep_mesh: bool,
     pub step: Option<(String, super::steps::Step, Job<Texts>)>,
     allow_button: AllowButton,
     // Native steps from either the window or an agent, including those still queued.
@@ -388,6 +407,7 @@ fn hec_ras_status(r: &NativeRun) -> &'static str {
 
 fn hec_ras_json(r: &NativeRun) -> Value {
     json!({
+        "keep_mesh": r.mesh_kept,
         "run": hec_ras_name(r),
         "status": hec_ras_status(r),
         "plan": r.plan,
@@ -786,11 +806,28 @@ impl App {
                 return Err(format!("not now: {why}"));
             }
             let (prj, path) = (project.path.clone(), p.path.clone());
+            let applies = self.mesh_applies(p, task, None);
+            if run.keep_mesh == Some(true) && !applies {
+                return Err("Keeping a mesh needs a HEC-RAS step with a 2D area.".into());
+            }
+            let problem = self.mesh_problem().filter(|_| applies).map(str::to_owned);
+            if run.keep_mesh == Some(true)
+                && let Some(why) = &problem
+            {
+                return Err(why.clone());
+            }
+            self.agent.keep_mesh =
+                applies && problem.is_none() && run.keep_mesh.unwrap_or_else(|| p.kept_mesh());
             self.agent.declined = false;
             self.agent.allow_button = AllowButton::default();
             let read = Job::start(ctx, move || Texts::of(&prj, &path));
             self.agent.step = Some((p.number.clone(), step, read));
-            return Ok(json!({"state":"awaiting_approval","step":run.step}).into());
+            return Ok(json!({"state":"awaiting_approval","step":run.step,
+                "keep_mesh":applies.then_some(self.agent.keep_mesh), "reason":problem})
+            .into());
+        }
+        if run.keep_mesh.is_some() {
+            return Err("keep_mesh is for HEC-RAS steps only.".into());
         }
         let looked = self.tools(ctx).is_some();
         let hec_ras = looked.then(|| self.native_problem());
@@ -962,8 +999,17 @@ impl App {
                     (_, Some(_)) => "failed",
                     _ => "cancelled",
                 };
-                json!({"plan":a.plan,"status":end,"message":why})
+                json!({"plan":a.plan,"status":end,"message":why,"keep_mesh":null})
             });
+            if let Some(p) = p.filter(|p| p.two_d == Some(true)) {
+                result["keep_mesh"] = json!(match (latest, task) {
+                    (Some(r), _) => r.mesh_kept,
+                    (None, Task::Geometry) if file.is_some() =>
+                        super::steps::tables(p).and_then(|f| f.mesh_kept),
+                    (None, Task::Prepare) if file.is_some() => p.input_mesh,
+                    _ => None,
+                });
+            }
             result["step"] = json!(key);
             result["made"] = json!(file);
             a.finished = Some(result);
@@ -1310,8 +1356,21 @@ impl App {
             let why = self.step_block(p, task);
             let with_step = self.with_step(p, task);
             let warning = self.step_warning(p, task);
+            let mesh_applies = self.mesh_applies(p, task, None);
+            let mesh_problem = self.mesh_problem();
+            let rust_first = self.rust_first(p, task, None);
             let step_token = why.is_none().then(|| read.ready()).flatten().map(|texts| {
-                AllowButton::fingerprint((1u8, &p.number, task, &with_step, &warning, texts))
+                AllowButton::fingerprint((
+                    1u8,
+                    (&p.number, task, &with_step, &warning),
+                    (
+                        mesh_applies,
+                        self.agent.keep_mesh,
+                        &mesh_problem,
+                        rust_first,
+                    ),
+                    texts,
+                ))
             });
             let (mut allow, mut decline) = (false, false);
             look::question(ctx, "agent step").show(ctx, |ui| {
@@ -1320,6 +1379,16 @@ impl App {
                 ui.label(format!("{}  {}", p.number, p.title));
                 ui.strong(format!("{title} · {with_step}"));
                 ui.small("The run gets a new folder. HEC-RAS files are not changed.");
+                if self.mesh_applies(p, task, None) {
+                    ui.label(super::steps::mesh_line(self.agent.keep_mesh));
+                    Self::mesh_edits(ui, &[p], self.agent.keep_mesh);
+                    if let Some(why) = self.mesh_problem() {
+                        ui.small(why);
+                    }
+                    if self.rust_first(p, task, None) {
+                        ui.small("Only HEC-RAS locks the mesh. Rust Pre-compute does not.");
+                    }
+                }
                 if let Some(why) = &why {
                     ui.label(why);
                 }
@@ -1342,11 +1411,7 @@ impl App {
                     .record(ctx, "step approved in the window".into(), &Ok(()));
                 self.agent.native.retain(|a| a.finished.is_none());
                 let next = self.agent.native.len();
-                if task == Task::Compute {
-                    self.enqueue([], &[p], texts, ctx);
-                } else {
-                    self.order(&[p], task, None, texts, ctx);
-                }
+                self.start_step(&[p], task, texts, self.agent.keep_mesh, ctx);
                 if let Some(order) = self.agent.native.get_mut(next) {
                     order.by_agent = true;
                 }
@@ -1477,7 +1542,7 @@ impl App {
             let started = match request {
                 Some(request) => {
                     self.agent.native.retain(|a| a.finished.is_none());
-                    self.enqueue([request], &[], &Texts::default(), ctx);
+                    self.enqueue([request], &[], &Texts::default(), false, ctx);
                     Ok(())
                 }
                 None => {

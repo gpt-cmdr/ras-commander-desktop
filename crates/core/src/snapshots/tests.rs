@@ -201,6 +201,32 @@ fn messages_leave_out_folders_computer_and_user() {
     }
 }
 
+/// A program can be started without the variables that name the user and the computer.
+#[cfg(windows)]
+#[test]
+fn names_stay_out_also_if_no_variable_holds_them() {
+    const TEXT: &str = "RAS_GUI_TEST_NAMES";
+    const VARIABLES: [&str; 4] = ["USERNAME", "COMPUTERNAME", "USER", "HOSTNAME"];
+    if let Ok(text) = std::env::var(TEXT) {
+        assert!(VARIABLES.iter().all(|v| std::env::var_os(v).is_none()));
+        println!("<{}>", clean(Path::new("none"), &text));
+        return;
+    }
+    let names = ["USERNAME", "COMPUTERNAME"].map(|v| std::env::var(v).unwrap());
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.args([
+        "names_stay_out_also_if_no_variable_holds_them",
+        "--nocapture",
+    ]);
+    child.env(TEXT, format!("It was {} on {}", names[0], names[1]));
+    for v in VARIABLES {
+        child.env_remove(v);
+    }
+    let said = child.output().unwrap();
+    let said = String::from_utf8_lossy(&said.stdout);
+    assert!(said.contains("<It was … on …>"), "{said}");
+}
+
 #[test]
 fn known_areas_cells_and_faces() {
     for name in ["turned", "metric-grid", "two-areas", "shifted"] {
