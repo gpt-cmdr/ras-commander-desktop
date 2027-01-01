@@ -46,6 +46,10 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 3
+          # **Re-run** is the same run to GitHub, and it has the file of the time before.
+          overwrite: true
+      # The examples in the comments of the code. nextest doesn't know them.
+      - run: cargo test --locked --workspace --doc
 
   run:
     name: run ${{ matrix.share }} of ${{ strategy.job-total }}
@@ -84,3 +88,4 @@ jobs:
           path: pictures
           if-no-files-found: ignore
           retention-days: 30
+          overwrite: true

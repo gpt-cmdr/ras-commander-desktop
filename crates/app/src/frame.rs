@@ -453,25 +453,28 @@ impl App {
             waits,
             kept_back,
         } = self.line.clone();
-        let parts = [waits.is_empty(), kept_back.is_empty()];
-        let parts = going.len() + parts.iter().filter(|none| !**none).count();
+        let notes = [waits.is_empty(), kept_back.is_empty()];
+        let notes = notes.iter().filter(|none| !**none).count();
         // Together they leave room for the rest of the line, however much goes on.
-        let share = if self.map.streets { 0.26 } else { 0.42 };
-        let each = share * width / parts.max(1) as f32;
+        let share = width * if self.map.streets { 0.26 } else { 0.42 };
+        let going_on = going.len();
+        let each = share / going_on.max(1) as f32;
+        // What comes and goes by itself takes its room from the warning at the left, not from these.
+        // So the buttons stay where they are, also those with something after them.
+        let note = if going_on == 0 { share } else { 0.5 * share } / notes.max(1) as f32;
         if !kept_back.is_empty() {
             let text = format!("Not kept: {}", kept_back.join(", "));
             let hint =
                 "HEC-RAS has finished, but something is in the way of its files. Runs says what.";
-            within(ui, each, |ui| {
+            within(ui, note, |ui| {
                 let label = egui::Label::new(Tone::Warn.text(ui, &text)).truncate();
                 let label = ui.add(label.show_tooltip_when_elided(false));
                 look::read_as(&label, &text);
                 label.on_hover_text(format!("{text}\n{hint}"));
             });
         }
-        // These come and go by themselves. They stand before the buttons, which stay where they are.
         if !waits.is_empty() {
-            within(ui, each, |ui| self.wait_label(ui, &waits));
+            within(ui, note, |ui| self.wait_label(ui, &waits));
         }
         for (text, name, stop) in going {
             within(ui, each - 50.0, |ui| {
@@ -483,7 +486,7 @@ impl App {
                 stop(self);
             }
         }
-        if parts > 0 {
+        if notes + going_on > 0 {
             ui.separator();
         }
         if self.map.streets {

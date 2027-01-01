@@ -2,14 +2,15 @@
 # change with one repair taken back. Push a branch `trial/<anything>` and look at its run. Delete the
 # branch afterwards. Nothing here counts for "ready to merge". What is pushed is public.
 #
-# A line in the message of the last commit says what to run, in the words of nextest. It saves a
-# computer that somebody else waits for:
+# Lines in the message of the last commit say what to run, in the words of nextest. That saves
+# computers that somebody else waits for:
 #
 #   only: test(tables_tests) + test(=before_tests::the_question_names_the_hec_ras_that_runs)
 #   only: package(ras-gui-core)
 #   clippy
 #
-# Without such a line all tests run, and clippy does too.
+# Several of them add up.
+# Without such lines all tests run, and clippy does too.
 name: trial
 
 on:
@@ -41,11 +42,11 @@ jobs:
         env:
           MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          only=$(tr -d '\r' <<< "$MESSAGE" | sed -n 's/^only: *//p' | head -1)
+          only=$(tr -d '\r' <<< "$MESSAGE" | sed -n 's/^only: *\(..*\)/(\1)/p' | paste -sd '|')
           clippy=$(tr -d '\r' <<< "$MESSAGE" | grep -cx 'clippy' || true)
           if [ -z "$only" ] && [ "$clippy" = 0 ]; then only='all()'; clippy=1; fi
           shares='[1]'
-          if [ "$only" = 'all()' ]; then shares='[1, 2, 3]'; fi
+          if [[ "$only" == *'all()'* ]]; then shares='[1, 2, 3]'; fi
           { echo "only=$only"; echo "shares=$shares"; echo "clippy=$clippy"; } | tee -a "$GITHUB_OUTPUT"
 
   tests:

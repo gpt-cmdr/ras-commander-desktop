@@ -978,6 +978,46 @@ fn the_line_at_the_bottom_says_what_goes_on_and_stops_it() {
     end(h, &prj);
 }
 
+/// Nothing in the line at the bottom says that the window waits for something.
+fn quiet(app: &App) -> bool {
+    app.waits.iter().all(Option::is_none)
+}
+
+/// Presses a button, and a text comes in the line at the bottom before it is released.
+fn slow_click(h: &mut Harness<'static, App>, name: &str) {
+    const TEXT: &str = "Searching the folder…";
+    // The clock of the tests goes by drawings, and this is not about how long a click takes.
+    h.ctx
+        .options_mut(|o| o.input_options.max_click_duration = 60.0);
+    let place = |h: &Harness<'static, App>| h.get_by_label(name).rect();
+    let was = place(h);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: was.center(),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    let (_held, never) = std::sync::mpsc::channel();
+    h.event(egui::Event::PointerMoved(was.center()));
+    h.event(button(true));
+    h.step();
+    // Another text in that place would hide that one comes.
+    assert!(quiet(h.state()) && h.query_by_label(TEXT).is_none());
+    // As if it had gone on for a while. So it is said at once.
+    h.state_mut().waits = [Some(0.0); 6];
+    h.state_mut().offer = Some(Job::Working(never));
+    h.step();
+    assert!(h.query_by_label(TEXT).is_some());
+    // Under the pointer a button grows a little to the left.
+    let is = place(h);
+    assert_eq!(is.right_bottom(), was.right_bottom(), "{name} moved");
+    picture(h, &format!("bottom line, {name}"));
+    h.event(button(false));
+    h.step();
+    h.state_mut().offer = None;
+    h.run_steps(2);
+}
+
 /// What the window waits for comes and goes by itself, also between the press and the release of a button
 /// beside it.
 #[test]
@@ -994,42 +1034,44 @@ fn a_click_on_the_line_at_the_bottom_counts_when_a_text_comes_at_that_moment() {
     h.run_steps(3);
     press(&mut h, "Create them");
     wait(&mut h, "work", |a| a.make.stage("p06") == Some(true));
-    const TEXT: &str = "Searching the folder…";
-    // Another text in that place would hide that one comes.
-    let quiet = |a: &App| a.waits.iter().all(Option::is_none);
     wait(&mut h, "rest", quiet);
-    // The clock of the tests goes by drawings, and this is not about how long a click takes.
-    h.ctx
-        .options_mut(|o| o.input_options.max_click_duration = 60.0);
-    let mut slow_click = |name: &str| {
-        let at = h.get_by_label(name).rect().center();
-        let button = |pressed| egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
-        let (_held, never) = std::sync::mpsc::channel();
-        h.event(egui::Event::PointerMoved(at));
-        h.event(button(true));
-        h.step();
-        assert!(quiet(h.state()) && h.query_by_label(TEXT).is_none());
-        // As if it had gone on for a while. So it is said at once.
-        h.state_mut().waits = [Some(0.0); 6];
-        h.state_mut().offer = Some(Job::Working(never));
-        h.step();
-        assert!(h.query_by_label(TEXT).is_some());
-        h.event(button(false));
-        h.step();
-        h.state_mut().offer = None;
-        h.run_steps(2);
-    };
-    slow_click(ABOUT);
-    slow_click("Stop the work of HEC-RAS");
+    slow_click(&mut h, ABOUT);
+    slow_click(&mut h, "Stop the work of HEC-RAS");
     wait(&mut h, "stop", |a| !a.make.working());
     assert!(h.state().about_window.shown);
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// In the smallest window the texts of two things that go on are cut, and the first button stands left of the
+/// second text.
+#[test]
+fn the_first_of_two_buttons_counts_too_when_a_text_comes_at_that_moment() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("bottom line, two");
+    app.hold_maps = true;
+    does(&dir, "01", "hang");
+    let mut h = harness(app);
+    let ctx = h.ctx.clone();
+    super::early_tests::looked(&mut h);
+    // The stand-in never ends with this plan.
+    h.state_mut().select(5, &ctx);
+    h.state_mut().map_job = None;
+    h.run_steps(3);
+    press(&mut h, "Create them");
+    wait(&mut h, "work", |a| a.make.stage("p06") == Some(true));
+    h.state_mut().ask_runs(&[0], &[Solver::Faer], &ctx);
+    wait(&mut h, "run", |a| a.running.len() == 1);
+    h.set_size([900.0, 560.0].into());
+    h.state_mut().map.streets = true;
+    h.run_steps(3);
+    wait(&mut h, "rest", quiet);
+    slow_click(&mut h, "Stop the runs");
+    wait(&mut h, "stop", |a| !a.busy());
+    press(&mut h, "Stop the work of HEC-RAS");
+    wait(&mut h, "stop", |a| !a.make.working());
+    drop(h);
+    super::tests::remove(&dir);
 }
 
 #[test]
