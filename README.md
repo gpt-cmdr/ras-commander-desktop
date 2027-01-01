@@ -87,6 +87,9 @@ most PCs with HEC-RAS have it.
   close **Plan**, **Runs and results**, **Layers** and **Tables**, and dragging an edge resizes them. The
   project's name at the top holds **Open project…** and **Reload**, and the moon at the end of that line
   switches to dark colours. The line at the bottom says what is going on, with its **Stop**.
+- **Kept for the next start**: the solver or HEC-RAS and its version, **Follow HEC-RAS exactly**, how many
+  plans run at once, the threads, whether **Plan**, **Layers** and **Runs and results** are open, and the
+  size of the window. **Agent access**, the street map and the permission for a run are not kept.
 - **Map**: opens on the project's current plan. It is drawn by an embedded
   [RustGIS](https://github.com/opengeos/RustGIS). The scale bar is in feet for US customary models.
 - **Layers**: the project's layers as RAS Mapper lists them, with its names, order and colours:

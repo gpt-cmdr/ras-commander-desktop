@@ -1,0 +1,211 @@
+{
+  "schema": 1,
+  "pull_request": 120,
+  "reviewed_commit": "beadfe09939421447abbb3ce8b988161f601849c",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "556 core tests, and the window tests on GitHub with its own cases added",
+        "restarts with kept, unknown and missing choices, with pictures in two sizes and at 200 %",
+        "the earlier code put back for two repairs: their tests fail without them",
+        "after round 3 a short look at the repairs of its three last findings"
+      ],
+      "tried_to_break": [
+        "two windows that save in turns and at the same time, and a settings file held by another program",
+        "settings of a later version, damaged ones, and ones with unknown solvers and versions",
+        "an agent that asks before the engine has answered, or while another plan is selected",
+        "jobs taken over after a crash while other choices are kept"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A forced stop while a permission was switched off brought it back.",
+      "at": "crates/app/src/settings.rs",
+      "outcome": "withdrawn",
+      "why": "The kept consents were taken out of this change and come in one of their own (#126)."
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A late switch-on in one window could win over a switch-off in another.",
+      "at": "crates/app/src/settings.rs",
+      "outcome": "withdrawn",
+      "why": "The kept consents were taken out of this change and come in one of their own (#126)."
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "Saving something else could bring back an old permission.",
+      "at": "crates/app/src/settings.rs",
+      "outcome": "withdrawn",
+      "why": "The kept consents were taken out of this change and come in one of their own (#126)."
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A file that can be read but not replaced could switch on both permissions.",
+      "at": "crates/app/src/settings.rs",
+      "outcome": "withdrawn",
+      "why": "The kept consents were taken out of this change and come in one of their own (#126)."
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "An unknown solver or version became another one without a word.",
+      "at": "crates/app/src/settings.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A kept version could keep a person from leaving HEC-RAS.",
+      "at": "crates/app/src/checks.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A picture of the tests showed the address of the server.",
+      "at": "crates/app/src/choices_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Closing could wait longer than the promised eight seconds.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "After an unknown choice was corrected, a plan could stay without an answer.",
+      "at": "crates/app/src/checks.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A save wiped out the newer form of a field.",
+      "at": "crates/app/src/settings.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "An agent could be told another solver than the window uses.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A kept window could be larger than the screen at 200 %.",
+      "at": "crates/app/src/choices.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A request before the engine answered named one solver and ran another.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Follow HEC-RAS exactly could be lost in a request before the engine answered.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Two windows could leave the solver of one and the mode of the other.",
+      "at": "crates/app/src/settings.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Going back to the size at the start could restore an older one.",
+      "at": "crates/app/src/choices.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A test needed at least three processors.",
+      "at": "crates/app/src/choices_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The texts promised more than the program does.",
+      "at": "README.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A known field in a form this version cannot read makes the whole file count as damaged.",
+      "at": "crates/app/src/settings.rs",
+      "outcome": "later",
+      "why": "The file is kept as a backup, and only a later version could write one.",
+      "issue": 132
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The space for the taskbar is estimated.",
+      "at": "crates/app/src/choices.rs",
+      "outcome": "later",
+      "why": "The window stays on the screen in every size that was tried.",
+      "issue": 132
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A save that took too long on closing can still finish, and nothing says so.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "later",
+      "why": "It needs another program that holds the file for eight seconds.",
+      "issue": 132
+    }
+  ],
+  "files_reviewed": [
+    "README.md",
+    "changelog.d/120.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/before_tests.rs",
+    "crates/app/src/checks.rs",
+    "crates/app/src/choices.rs",
+    "crates/app/src/choices_tests.rs",
+    "crates/app/src/early.rs",
+    "crates/app/src/early_tests.rs",
+    "crates/app/src/frame.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/main.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/settings.rs",
+    "crates/app/src/tests.rs",
+    "crates/core/src/commands.rs",
+    "skills/ras-commander-desktop/SKILL.md"
+  ],
+  "not_checked": "A real second monitor, a run in the real HEC-RAS or engine, and how fast a very large model opens."
+}

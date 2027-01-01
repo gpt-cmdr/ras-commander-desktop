@@ -63,6 +63,12 @@ pub(super) fn read_again(h: &mut Harness<'static, App>) {
     h.state_mut().refreshed(project, None, &ctx);
 }
 
+/// What a list in the window does with the item that is picked.
+pub(super) fn chosen(h: &mut Harness<'static, App>, what: Chosen) {
+    let ctx = h.ctx.clone();
+    h.state_mut().choose(what, &ctx);
+}
+
 /// Whether the engine still looks at plans that were asked to be run.
 fn looking(app: &App) -> bool {
     app.before.is_some() && app.question().is_none()
@@ -935,7 +941,6 @@ fn switching_projects_discards_the_previous_map_override_and_ticks() {
     app.crs = "EPSG:2965".into();
     app.ticked.insert("p09".into());
     app.make.failed.insert("p01".into(), "no files".into());
-    app.make.release = Some("6.6".into());
     let path = Path::new("other.prj");
     let project = Project {
         path: path.into(),
@@ -949,7 +954,6 @@ fn switching_projects_discards_the_previous_map_override_and_ticks() {
     assert!(app.crs.is_empty());
     assert!(app.ticked.is_empty());
     assert!(app.make.failed.is_empty());
-    assert_eq!(app.make.release, None);
 }
 
 #[test]
@@ -1464,11 +1468,13 @@ fn solvers_that_cannot_apply_are_off_and_missing_inputs_are_listed() {
     // A 2D solver chosen for a 2D plan is not kept for a 1D one.
     let ctx = egui::Context::default();
     h.state_mut().select(2, &ctx);
-    h.state_mut().solver = Solver::Amg;
-    h.state_mut().fit_solver();
-    assert_eq!(h.state().solver, Solver::Amg);
-    h.state_mut().select(0, &ctx);
-    assert_eq!(h.state().solver, Solver::Faer);
+    chosen(&mut h, Chosen::Solver(Solver::Amg));
+    h.run_steps(2);
+    for (plan, solver) in [(0, Solver::Faer), (2, Solver::Amg), (0, Solver::Faer)] {
+        h.state_mut().select(plan, &ctx);
+        h.run_steps(2);
+        assert_eq!(h.state().solver, solver);
+    }
     // The version to solve as follows the plan until one is picked.
     let release = |h: &Harness<'static, App>| h.state().key().unwrap().version.unwrap().release();
     assert_eq!(release(&h), "6.6");
