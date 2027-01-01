@@ -30,8 +30,8 @@ mod texts;
 use extras::Extras;
 pub(crate) use extras::{beside, messages, not_kept};
 pub use job::{Job, look, recover};
-pub use runs::NativeRun;
 pub use runs::runs;
+pub use runs::{NativeRun, Outcome, now_ms};
 pub use texts::Texts;
 
 const SCRIPT: &str = include_str!("native.py");
@@ -638,6 +638,15 @@ enum NotKept {
     NotYet(String),
 }
 
+/// The file with the results of a plan, or with what was prepared for it.
+fn hdf_name(plan: &Path, task: Task) -> String {
+    let name = plan.file_name().unwrap_or_default().to_string_lossy();
+    match task {
+        Task::Prepare => format!("{name}.tmp.hdf"),
+        Task::Compute => format!("{name}.hdf"),
+    }
+}
+
 /// Checks what was made for a plan and moves it out of the copy into the folder of its record, with what
 /// else HEC-RAS wrote and whether this was the last plan. Returns what went wrong although the results
 /// are kept. After a window was ended by force on the way, the next one does the rest.
@@ -674,12 +683,8 @@ fn keep(
             _ => Ok(()),
         }
     };
-    let name = plan.file_name().unwrap_or_default().to_string_lossy();
-    read(&copy.join(&*name))?;
-    let hdf = match task {
-        Task::Prepare => format!("{name}.tmp.hdf"),
-        Task::Compute => format!("{name}.hdf"),
-    };
+    read(&copy.join(plan.file_name().unwrap_or_default()))?;
+    let hdf = hdf_name(plan, task);
     let companions = companions(copy, plan).map_err(NotKept::Useless)?;
     let companions = [companions.boundary, companions.execution];
     let companions = companions.map(|p| p.file_name().unwrap_or_default().to_owned());

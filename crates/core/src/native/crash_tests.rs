@@ -1142,6 +1142,11 @@ fn results_that_cannot_be_kept_yet() {
             why.contains("HEC-RAS has finished") && why.contains(file) || what == "words",
             "{why}"
         );
+        let copy = model.copies()[0].file_name().unwrap().to_owned();
+        assert!(
+            why.contains(copy.to_str().unwrap()) || what == "words",
+            "{why}"
+        );
         // Nor does a person's word cost them.
         runs[0].clone().settle(&model.notes());
         assert!(source.symlink_metadata().is_ok());
@@ -1309,6 +1314,90 @@ fn files_that_wait_are_left_where_they_are() {
     assert_eq!(kept.status(), Status::Written);
     model.assert_results(&[kept], "p07", "plan 07\n");
     model.assert_clean("left too late");
+}
+
+/// The results were moved before the window was ended by force, and another program has them open since.
+/// Nothing lies any more where they were made.
+#[test]
+fn results_that_were_moved_are_not_left() {
+    for what in ["held", "free", "broken"] {
+        let model = Model::new(&format!("moved and {what}"));
+        model.go();
+        model.ended_at("compute 07", "results");
+        wait("the script", || !runs_on(&model.script()));
+        let results = model.folder("p07").join("M.p07.hdf");
+        let record = results.with_file_name("run.json");
+        let held = alone(&results);
+        let run = model.open().1.remove(0);
+        let still = |run: &NativeRun| {
+            assert!(run.waits && run.output.is_none(), "{run:?}");
+            let why = run.why().unwrap();
+            assert!(why.contains("could not be checked yet"), "{why}");
+            let named = |folder: &Path| why.contains(folder.file_name().unwrap().to_str().unwrap());
+            assert!(
+                named(results.parent().unwrap()) && why.contains("M.p07.hdf"),
+                "{why}"
+            );
+            assert!(!named(&model.copies()[0]), "{why}");
+        };
+        still(&run);
+        if what == "held" {
+            let noted = read(&record);
+            still(&run.leave(&model.notes()));
+            assert_eq!(read(&record), noted);
+            drop(held);
+            model.assert_results(&model.open().1, "p07", "plan 07\n");
+        } else {
+            drop(held);
+            // They are not finished before somebody has looked at them.
+            still(&model.list()[0]);
+            if what == "broken" {
+                fs::write(&results, "broken").unwrap();
+                let run = run.leave(&model.notes());
+                assert!(run.status() == Status::Failed && !run.left);
+                let why = run.why().unwrap();
+                assert!(why.contains("What was made cannot be used"), "{why}");
+            } else {
+                model.assert_results(&[run.leave(&model.notes())], "p07", "plan 07\n");
+            }
+        }
+        model.assert_clean(what);
+    }
+}
+
+/// An earlier version of this program finishes such a run too, and keeps what it doesn't know in the
+/// record.
+#[test]
+fn a_run_that_ended_well_was_not_left() {
+    let model = finished_alone("left and finished");
+    let held = alone(&model.copies()[0].join("M.p07.hdf"));
+    model.open();
+    model.ended_at("leave", "written");
+    drop(held);
+    model.open();
+    let record = model.folder("p07").join("run.json");
+    change(&record, |r| r["left"] = true.into());
+    let runs = model.list();
+    model.assert_results(&runs, "p07", "plan 07\n");
+    assert!(!runs[0].left);
+}
+
+/// The files are free again at the very moment in which another window looks after them.
+#[test]
+fn what_another_window_looks_after_is_not_left() {
+    let model = finished_alone("left beside another window");
+    let held = alone(&model.copies()[0].join("M.p07.hdf"));
+    let run = model.open().1.remove(0);
+    let record = model.folder("p07").join("run.json");
+    let (note, noted) = (read(&model.note()), read(&record));
+    let window = attempt::lock(model.note().parent().unwrap()).unwrap();
+    drop(held);
+    let run = run.leave(&model.notes());
+    assert!(run.other_window && !run.left, "{run:?}");
+    assert_eq!((read(&model.note()), read(&record)), (note, noted));
+    drop(window);
+    model.assert_results(&model.open().1, "p07", "plan 07\n");
+    model.assert_clean("left beside another window");
 }
 
 /// A person's word that it is over, while something is in the way of results that nobody tried to keep.

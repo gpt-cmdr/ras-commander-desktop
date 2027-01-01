@@ -57,6 +57,26 @@ fn counts_for_a_long_list_and_when_only_the_last_fails() {
     }
 }
 
+/// Snapshots from before these had a number of their own called them unknown, and still do.
+#[test]
+fn runs_whose_files_wait_are_counted_as_such() {
+    let mut list = List::default();
+    list.finish(Status::Unknown, "");
+    let before = "1 runs ended. 0 completed, 0 failed, 0 refused, 0 stopped, 1 unknown. HEC-RAS \
+                  showed 0 message boxes.";
+    assert_eq!(list.summary(), before);
+    let mut old = json!(list.counts);
+    old.as_object_mut().unwrap().remove("not_kept_yet").unwrap();
+    let old: Counts = serde_json::from_value(old).unwrap();
+    assert_eq!((old.done, old.unknown, old.not_kept_yet), (1, 1, 0));
+    assert!(!list.finish(Outcome::NotKeptYet, "It is in use."));
+    assert_eq!(
+        list.summary(),
+        "2 runs ended. 0 completed, 0 failed, 0 refused, 0 stopped, 1 unknown, 1 not kept yet. HEC-RAS \
+         showed 0 message boxes. Files that are not kept yet need attention: see Runs."
+    );
+}
+
 #[test]
 fn a_box_for_an_hour_and_eight_boxes_with_one_failure() {
     let mut list = List::default();

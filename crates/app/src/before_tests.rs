@@ -2,6 +2,7 @@
 
 use super::before::{With, first_reason};
 use super::checks::OFFERED;
+use super::forced_end_tests::reading;
 use super::frame_tests::{computed, pair};
 use super::runs_tests::{choose, leading};
 use super::small_window_tests::sized;
@@ -868,6 +869,92 @@ fn a_permission_that_comes_up_after_preprocessing_is_asked_for() {
     end(h, &dir);
 }
 
+/// The project is being read again. The question can only be cancelled then, and an answer that was given
+/// before waits, and holds for the model as it is afterwards.
+#[test]
+fn nothing_that_was_asked_for_starts_while_the_project_is_read() {
+    let _window = one_window();
+    let old = [("03", "6.4.1 lacks a table")];
+    let (mut h, dir) = window("asked-while-reading", &old);
+    let prj = dir.join("M.prj");
+    let yes = "Run 1 plan";
+    let nothing = |a: &App| a.make.work.is_none() && a.later.is_empty() && a.runs.is_empty();
+    let read = |h: &mut Harness<'static, App>, go: std::sync::mpsc::Sender<()>| {
+        h.run_steps(20);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        h.run_steps(20);
+        assert!(nothing(h.state()), "it started meanwhile");
+        go.send(()).unwrap();
+        wait(h, "the project", |a| a.being_read().is_none());
+    };
+    ask(&mut h, &["p03"]);
+    let go = reading(&mut h, &prj);
+    h.run_steps(3);
+    let off = |h: &Harness<'static, App>, label: &str| {
+        h.get_by_label(label).accesskit_node().is_disabled()
+    };
+    assert!(off(&h, yes) && !off(&h, "Cancel"));
+    picture(&mut h, "question while the project is read");
+    h.get_by_label(yes).click();
+    read(&mut h, go);
+    question(&mut h);
+    assert!(nothing(h.state()) && !off(&h, yes));
+
+    // It is pressed, and the reading begins before anything else is done.
+    let pressed = |h: &mut Harness<'static, App>| {
+        h.get_by_label(yes).click();
+        h.step();
+        assert!(h.state().question().is_none() && nothing(h.state()));
+        reading(h, &prj)
+    };
+    let go = pressed(&mut h);
+    h.run_steps(3);
+    press(&mut h, "Cancel");
+    read(&mut h, go);
+    assert!(h.state().before.is_none() && nothing(h.state()));
+
+    ask(&mut h, &["p03"]);
+    let go = pressed(&mut h);
+    let geometry = std::fs::read_to_string(dir.join("M.g02")).unwrap();
+    std::fs::write(dir.join("M.g02"), geometry + "Changed=1\n").unwrap();
+    read(&mut h, go);
+    question(&mut h);
+    assert!(nothing(h.state()));
+
+    let go = pressed(&mut h);
+    read(&mut h, go);
+    wait(&mut h, "the run", |a| a.runs.len() == 1 && !a.busy());
+    assert_eq!(ran_since(&mut h, 0), [ran("p03", "gpu-amg", false)]);
+    end(h, &dir);
+}
+
+/// Stop ends what goes on and what was to follow that. A run that follows an earlier order goes on.
+#[test]
+fn stop_leaves_the_runs_that_follow_an_earlier_order() {
+    let _window = one_window();
+    let old = [("03", "6.4.1 lacks a table")];
+    let (mut h, dir) = window("stop-another-order", &old);
+    let ctx = h.ctx.clone();
+    ask(&mut h, &["p03"]);
+    press(&mut h, "Run 1 plan");
+    wait(&mut h, "preprocessing", |a| a.make.stage("p03").is_some());
+    // This one never ends.
+    h.state_mut().run_in_hec_ras(&[5], &ctx);
+    let start = std::time::Instant::now();
+    while h.state().make.stage("p06") != Some(true) {
+        assert!(start.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    // The project has not been read since the first order was done.
+    assert!(!h.state().later.is_empty());
+    h.state_mut().stop_hec_ras();
+    wait(&mut h, "stop", |a| !a.make.working());
+    wait(&mut h, "the run", |a| a.runs.len() == 1 && !a.busy());
+    assert_eq!(ran_since(&mut h, 0), [ran("p03", "gpu-amg", false)]);
+    end(h, &dir);
+}
+
 #[test]
 fn preprocessing_that_stops_says_why_and_offers_the_rest() {
     let _window = one_window();
@@ -955,6 +1042,15 @@ fn preprocessed_files_that_wait_are_named_in_the_question() {
     h.run_steps(3);
     h.get_by_label("Never computed Preprocessed with 6.4.1");
     h.get_by_label("Files of p07 not kept yet");
+    // They say nothing about a later preparation, after which the solver needs a permission.
+    let text = std::fs::read_to_string(dir.join("M.p07")).unwrap();
+    std::fs::write(dir.join("M.p07"), text + "Then=breach\n").unwrap();
+    ask(&mut h, &["p07"]);
+    press(&mut h, "Run 1 plan");
+    question(&mut h);
+    none(&h, "preprocessing stopped");
+    h.get_by_label("p07: needs your permission with the GPU-assisted solver");
+    press(&mut h, "Cancel");
     super::early_tests::looked(&mut h);
     drop(h);
     std::fs::remove_dir_all(&beside).unwrap();

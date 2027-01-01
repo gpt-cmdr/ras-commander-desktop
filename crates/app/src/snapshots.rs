@@ -5,7 +5,7 @@ use ras_gui_core::{
     commands::Command,
     engine::{self, Event, Record, Status},
     mcp::{Message, Reply},
-    native::{self, NativeRun, Order, Said, Task},
+    native::{self, NativeRun, Order, Outcome, Said, Task},
     project::{Age, Project},
     snapshots::{
         Facts, Jobs, List, Map, Request, Store, clean, clean_lines, now, started, unchanged,
@@ -168,7 +168,11 @@ impl Service {
                 return true;
             }
             let Some(tx) = s.queue.as_ref().filter(|_| !s.opening) else {
-                let _ = reply.send(Err("No project is open in the window.".into()));
+                let why = match s.opening {
+                    true => "not now: a project is being opened or read again",
+                    false => "No project is open in the window.",
+                };
+                let _ = reply.send(Err(why.into()));
                 return true;
             };
             let (request, reply, what, shared, generation) = (
@@ -288,10 +292,7 @@ impl Service {
             order.project.clone(),
             order.notes.clone(),
         );
-        let start = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
+        let start = native::now_ms();
         let progress = self.clone();
         let done = self.clone();
         if let Some(plan) = plans.first().cloned() {
@@ -531,10 +532,10 @@ impl Worker {
             r.status(),
         );
         // HEC-RAS did not fail where only its files could not be kept.
-        match r.status() {
-            _ if r.waits => f.outcome = "The files of the run could not be kept yet.".into(),
-            _ if r.left => f.outcome = "The files of the run were not kept.".into(),
-            _ => {}
+        match r.outcome() {
+            Outcome::NotKeptYet => f.outcome = "The files of the run could not be kept yet.".into(),
+            Outcome::NotKept => f.outcome = "The files of the run were not kept.".into(),
+            Outcome::Ended(_) => {}
         }
         let clean = |s: &str| clean(self.project.dir(), s);
         f.reason = r.why().map(clean).unwrap_or_default();
@@ -709,17 +710,18 @@ impl Worker {
     fn finish(
         &mut self,
         key: &str,
-        status: Status,
+        outcome: impl Into<Outcome>,
         mut f: Facts,
         path: Option<PathBuf>,
         folder: Option<&Path>,
     ) {
+        let outcome = outcome.into();
         let previous = self.active.remove(key);
         if let Some(active) = previous {
             if f.version == "not recorded" {
                 f.version = active.version;
             }
-            if f.lines.is_empty() && status != Status::Written {
+            if f.lines.is_empty() && outcome != Status::Written.into() {
                 f.lines = active
                     .lines
                     .into_iter()
@@ -727,7 +729,7 @@ impl Worker {
                     .collect();
             }
         }
-        let (one, summary) = self.jobs.finish(key, status, &f.reason);
+        let (one, summary) = self.jobs.finish(key, outcome, &f.reason);
         if one {
             self.auto(f.clone(), path, folder);
         }
@@ -791,7 +793,7 @@ impl Worker {
         {
             self.finish(
                 &key,
-                r.status(),
+                r.outcome(),
                 self.hec(r),
                 r.output.clone(),
                 Some(&r.folder),

@@ -11,7 +11,7 @@ use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
-use ras_gui_core::native::{NativeRun, Texts};
+use ras_gui_core::native::{NativeRun, Outcome, Texts};
 use ras_gui_core::project::Input;
 use ras_gui_core::refusals;
 use serde_json::{Value, json};
@@ -174,10 +174,10 @@ fn hec_ras_name(r: &NativeRun) -> String {
 
 /// HEC-RAS did not fail where only its files could not be kept.
 fn hec_ras_status(r: &NativeRun) -> &'static str {
-    match r.status() {
-        _ if r.waits => "not_kept_yet",
-        _ if r.left => "not_kept",
-        ended => status(ended),
+    match r.outcome() {
+        Outcome::NotKeptYet => "not_kept_yet",
+        Outcome::NotKept => "not_kept",
+        Outcome::Ended(ended) => status(ended),
     }
 }
 
@@ -294,9 +294,18 @@ impl App {
         }
     }
 
+    /// Why an agent can't be told anything about a project now.
+    fn without_project(&self) -> Option<String> {
+        let none = "no project is open in the window".to_owned();
+        match &self.opening {
+            Some(_) => self.being_read().map(|why| format!("not now: {why}")),
+            None => self.project.is_none().then_some(none),
+        }
+    }
+
     pub(super) fn perform(&mut self, command: Command, ctx: &egui::Context) -> Answer {
-        if self.project.is_none() || self.opening.is_some() {
-            return Err("no project is open in the window".into());
+        if let Some(why) = self.without_project() {
+            return Err(why);
         }
         match command {
             Command::ProjectState => {
@@ -621,8 +630,8 @@ impl App {
 
     /// Puts what an agent wants to see on the map, and returns the file.
     fn agent_map(&mut self, run: Option<&str>, ctx: &egui::Context) -> Result<PathBuf, String> {
-        if self.project.is_none() || self.opening.is_some() {
-            return Err("no project is open in the window".into());
+        if let Some(why) = self.without_project() {
+            return Err(why);
         }
         let Some(name) = run else {
             let file = self.map_source().ok_or("this plan has no HDF to draw")?;

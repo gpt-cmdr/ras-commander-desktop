@@ -1,5 +1,6 @@
 //! Jobs of HEC-RAS whose window was ended by force, or that go on in another window.
 
+use super::small_window_tests::sized;
 use super::tests::*;
 use super::*;
 use egui_kittest::Harness;
@@ -183,25 +184,35 @@ fn results_wait(name: &str) -> (Harness<'static, App>, PathBuf, PathBuf) {
     (h, prj, in_the_way)
 }
 
-/// In a small window, in a larger one, and on a screen that shows everything at twice its size.
+/// In a small window, in a larger one, and in the small one on a screen that shows everything at twice
+/// its size.
 const SIZES: [([f32; 2], f32); 3] = [
     ([900.0, 560.0], 1.0),
     ([1100.0, 700.0], 1.0),
-    ([1100.0, 700.0], 2.0),
+    ([900.0, 560.0], 2.0),
 ];
 
-fn resize(h: &mut Harness<'static, App>, size: [f32; 2], pixels: f32) {
-    h.set_pixels_per_point(pixels);
-    h.set_size(size.into());
+/// Shows the same in a window of its own, of this size in points and with so many pixels in a point.
+fn in_size(h: &mut Harness<'static, App>, size: [f32; 2], pixels: f32) {
+    move_to(h, size, pixels);
     h.run_steps(5);
+    let is = (h.ctx.content_rect().size(), h.ctx.pixels_per_point());
+    assert_eq!(is, (size.into(), pixels));
+}
+
+/// By itself, because what is moved here takes much of the stack.
+fn move_to(h: &mut Harness<'static, App>, size: [f32; 2], pixels: f32) {
+    let app = std::mem::replace(h.state_mut(), App::new(Settings::default()));
+    *h = sized(app, size, pixels);
 }
 
 /// In windows of these sizes, light and dark.
 fn pictures(h: &mut Harness<'static, App>, name: &str) {
     for (size, pixels) in SIZES {
+        in_size(h, size, pixels);
         for (dark, colours) in [(false, "light"), (true, "dark")] {
             h.state_mut().settings.dark = dark;
-            resize(h, size, pixels);
+            h.run_steps(5);
             let percent = 100.0 * pixels;
             picture(
                 h,
@@ -210,14 +221,28 @@ fn pictures(h: &mut Harness<'static, App>, name: &str) {
         }
     }
     h.state_mut().settings.dark = false;
-    resize(h, SIZE, 1.0);
+    in_size(h, SIZE, 1.0);
 }
 
-/// Whether all of it is in the drawer, between its tabs and the line at the bottom.
+/// Whether all of it is in the drawer, between its tabs and the line at the bottom, and in the window.
 fn in_sight(h: &Harness<'static, App>, rect: egui::Rect) -> bool {
     let tabs = h.get_by_label("Runs").rect().bottom();
     let line = h.get_by_label("CLB Engineering, about this program");
-    rect.top() > tabs && rect.bottom() < line.rect().top()
+    let window = h.ctx.content_rect();
+    let across = rect.left() > window.left() && rect.right() < window.right();
+    across && rect.top() > tabs && rect.bottom() < line.rect().top()
+}
+
+/// A reading of the project that lasts until it is told to go on.
+pub(super) fn reading(h: &mut Harness<'static, App>, prj: &Path) -> std::sync::mpsc::Sender<()> {
+    let (go, stay) = std::sync::mpsc::channel();
+    let (path, notes) = (prj.to_owned(), h.state().settings.attempts());
+    let ctx = egui::Context::default();
+    h.state_mut().make.refresh = Some(Job::start(&ctx, move || {
+        let _ = stay.recv();
+        make::read(&path, &notes, false, false)
+    }));
+    go
 }
 
 fn hec_ras_run(a: &App) -> &ras_gui_core::native::NativeRun {
@@ -250,11 +275,11 @@ fn results_that_cannot_be_kept_yet_wait_for_a_reload() {
     let app = h.state();
     assert_eq!(app.not_now(&[app.plan().unwrap()]), None);
     for (size, pixels) in SIZES {
-        resize(&mut h, size, pixels);
+        in_size(&mut h, size, pixels);
         let button = h.get_by_label(LEAVE).rect();
         assert!(in_sight(&h, button), "{size:?} {pixels} {button:?}");
     }
-    resize(&mut h, SIZE, 1.0);
+    in_size(&mut h, SIZE, 1.0);
     let told = state(&mut h)["hec_ras_runs"][0].clone();
     assert!(told["message"] == why && told["status"] == "not_kept_yet");
     h.get_by_label("Files of p07 not kept yet");
@@ -324,18 +349,22 @@ fn buttons_are_off_while_the_project_is_read_again() {
     assert_eq!(on(&h), [true; 3]);
     let ctx = egui::Context::default();
     for reload in [true, false] {
-        let (go, stay) = std::sync::mpsc::channel::<()>();
-        let (path, notes) = (prj.clone(), h.state().settings.attempts());
-        let read = move || {
-            let _ = stay.recv();
-            make::read(&path, &notes, false, false)
-        };
-        if reload {
-            let read = move || read().map(|(project, left)| (project, Vec::new(), left));
+        let go = if reload {
+            let (go, stay) = std::sync::mpsc::channel();
+            let (path, notes) = (prj.clone(), h.state().settings.attempts());
+            let read = move || {
+                let _ = stay.recv();
+                let (project, left) = make::read(&path, &notes, false, false)?;
+                Ok((project, Vec::new(), left))
+            };
             h.state_mut().opening = Some((prj.clone(), Job::start(&ctx, read)));
+            let told = h.state_mut().perform(Command::ProjectState, &ctx);
+            let told = told.err().unwrap();
+            assert_eq!(told, "not now: Reading the project again");
+            go
         } else {
-            h.state_mut().make.refresh = Some(Job::start(&ctx, read));
-        }
+            reading(&mut h, &prj)
+        };
         h.run_steps(3);
         assert_eq!(on(&h), [false; 3], "{reload}");
         let app = h.state();
@@ -349,6 +378,54 @@ fn buttons_are_off_while_the_project_is_read_again() {
     }
     drop(h);
     std::fs::remove_dir_all(beside(&prj)).unwrap();
+}
+
+/// The other window is gone, and the project can't be read, or that takes long. It is not read again and
+/// again then, which would keep everything from being started.
+#[test]
+fn a_reading_that_fails_or_takes_long_is_not_repeated() {
+    let _window = one_window();
+    for slow in [false, true] {
+        let (mut child, app, prj) = elsewhere(&format!("hec-ras-reading-{slow}"));
+        let mut h = look_at(app, &prj);
+        let (go, away) = (reading(&mut h, &prj), prj.with_extension("away"));
+        if !slow {
+            go.send(()).unwrap();
+            wait(&mut h, "the project", |a| a.being_read().is_none());
+            std::fs::rename(&prj, &away).unwrap();
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        if !slow {
+            wait(&mut h, "the error", |a| a.error().is_some());
+            assert!(h.state().error().unwrap().contains("Press F5"));
+        }
+        // It is looked for every second.
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(2500) {
+            h.step();
+            let a = h.state();
+            let quiet = if slow {
+                !a.make.more
+            } else {
+                a.being_read().is_none()
+            };
+            assert!(quiet, "{slow}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if slow {
+            go.send(()).unwrap();
+        } else {
+            std::fs::rename(&away, &prj).unwrap();
+            press_reload(&mut h);
+        }
+        taken_over(&mut h);
+        std::fs::write(beside(&prj).join("go"), "").unwrap();
+        wait(&mut h, "its end", |a| !a.make.working());
+        assert_finished(&h, &prj);
+        drop(h);
+        std::fs::remove_dir_all(beside(&prj)).unwrap();
+    }
 }
 
 /// Under Runs stands all that the list of plans says of the work, and whose work it is.
@@ -566,37 +643,51 @@ fn record(dir: &Path, plan: &str, more: serde_json::Value) {
 fn a_button_that_the_keyboard_reaches_comes_into_sight() {
     let _window = one_window();
     let (mut app, dir) = with_hec_ras("hec-ras-keyboard");
+    // What is said of each is higher than the list in the small window.
+    let computer = "elsewhere ".repeat(40);
     for (i, plan) in ["p03", "p04", "p05", "p06"].iter().enumerate() {
-        record(
-            &dir,
-            plan,
-            json!({"status": "running", "started_ms": 1 + i}),
-        );
+        let run = json!({"status": "running", "started_ms": 1 + i, "computer": computer});
+        record(&dir, plan, run);
     }
     open(&mut app, &dir.join("M.prj"));
     app.below = Some(Tab::Runs);
     let mut h = harness(app);
+    let why = hec_ras_run(h.state()).why().unwrap().to_owned();
+    // Whether it has the focus and is in sight, and whether the beginning of what it is about is too.
     let button = |h: &Harness<'static, App>, i: usize| {
         let button = h.get_all_by_label(SETTLE).nth(i).unwrap();
-        (button.is_focused(), in_sight(h, button.rect()))
+        let below = |r: &egui::Rect| (0.0..40.0).contains(&(r.top() - button.rect().bottom()));
+        let about = h.get_all_by_label(&why).map(|l| l.rect()).find(below);
+        let mut about = about.unwrap();
+        about.set_height(14.0);
+        let [seen, about] = [button.rect(), about].map(|r| in_sight(h, r));
+        (button.is_focused(), seen, about)
     };
     for (size, pixels) in SIZES {
-        resize(&mut h, size, pixels);
-        assert!(button(&h, 0).1, "{size:?} {pixels}");
-    }
-    resize(&mut h, SIZES[0].0, 1.0);
-    assert!(!button(&h, 3).1);
-    for (i, keys) in [(3, egui::Modifiers::NONE), (0, egui::Modifiers::SHIFT)] {
-        for _ in 0..100 {
-            if button(&h, i).0 {
-                break;
-            }
-            h.key_press_modifiers(keys, egui::Key::Tab);
-            h.run_steps(2);
+        in_size(&mut h, size, pixels);
+        assert_eq!(button(&h, 0), (false, true, true), "{size:?} {pixels}");
+        if button(&h, 3).1 {
+            continue;
         }
-        h.run_steps(30);
-        assert_eq!(button(&h, i), (true, true), "{i}");
-        picture(&mut h, &format!("keyboard in the list of runs, {i}"));
+        for (i, keys) in [(3, egui::Modifiers::NONE), (0, egui::Modifiers::SHIFT)] {
+            for _ in 0..100 {
+                if button(&h, i).0 {
+                    break;
+                }
+                h.key_press_modifiers(keys, egui::Key::Tab);
+                h.run_steps(2);
+            }
+            h.run_steps(30);
+            assert_eq!(button(&h, i), (true, true, true), "{i} {size:?} {pixels}");
+            let percent = 100.0 * pixels;
+            picture(
+                &mut h,
+                &format!(
+                    "keyboard in the list of runs, {i}, {} wide, {percent} %",
+                    size[0]
+                ),
+            );
+        }
     }
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();

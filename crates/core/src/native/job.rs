@@ -9,7 +9,8 @@ use super::extras::{Extras, patient};
 use super::runs::{NativeRun, now_ms, record};
 use super::{
     ANSWER_BOX, DEEP, HecRas, NotKept, Order, SCRIPT, STOPPED, Said, Task, copy_project, declined,
-    keep, made_dir, new_name, of_another_release, outside, plan_number, quiet, with_messages,
+    hdf_name, keep, made_dir, new_name, of_another_release, outside, plan_number, quiet,
+    with_messages,
 };
 use crate::attempt::{self, Control, EndState, Identity, inside, lock, way};
 use crate::engine::Status;
@@ -546,10 +547,17 @@ impl Job {
                 let extras = Some((&mut self.extras, self.left.len() == 1));
                 match keep(&copy, &plan, &folder, self.task, extras) {
                     Err(NotKept::NotYet(why)) => {
+                        let what = match copy.join(hdf_name(&plan, self.task)).is_file() {
+                            true => format!(
+                                "kept yet. {why} The files are in {}.",
+                                outside::shown(&copy)
+                            ),
+                            // They are with the project already.
+                            false => format!("checked yet. {why}"),
+                        };
                         self.waits = Some(format!(
-                            "HEC-RAS has finished this plan, but the files it made could not be kept \
-                             yet. {why} The files are in {}. Press F5 to try again.",
-                            outside::shown(&copy)
+                            "HEC-RAS has finished this plan, but the files it made could not be {what} \
+                             Press F5 to try again."
                         ));
                         return;
                     }
@@ -724,6 +732,12 @@ impl Job {
     /// Ends a plan whose files wait, because a person doesn't want to wait for that. They stay where they
     /// are.
     fn leave(mut self) {
+        let Attempt { plan, folder } = &self.left[0];
+        let hdf = hdf_name(plan, self.task);
+        // What is with the project already is only looked at once more.
+        if folder.join(&hdf).is_file() || !self.extras.copy.join(&hdf).is_file() {
+            return self.conclude(false);
+        }
         let copy = std::mem::take(&mut self.extras.copy);
         self.copies.retain(|c| *c != copy);
         self.waits = None;
@@ -932,7 +946,8 @@ fn look_at(run: &mut NativeRun, notes: &Path) {
         && let Some(job) = place(run, notes).and_then(|p| Job::read(&p)).filter(ours)
         && job.waits.is_some()
     {
-        (run.error, run.waits) = (job.waits, true);
+        // Whole results may be there by now, but nobody has finished the run with them.
+        (run.error, run.waits, run.output) = (job.waits, true, None);
     }
 }
 

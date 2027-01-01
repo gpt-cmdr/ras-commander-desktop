@@ -1,7 +1,7 @@
 //! The runs, their results and how those compare.
 
 use super::*;
-use ras_gui_core::native::{NativeRun, Task};
+use ras_gui_core::native::{NativeRun, Outcome, Task};
 use ras_gui_core::project::Age;
 use ras_gui_core::refusals;
 
@@ -236,13 +236,17 @@ impl App {
                     self.hec_ras_run(ui, h, &mut view, &mut show, &mut settle_hec_ras);
                 }
                 look::card(ui, |ui| {
+                    let mut reached = false;
                     ui.horizontal_wrapped(|ui| {
                         let (tone, word) = status(r.status);
                         look::state(ui, tone, word);
                         ui.strong(run_name(r));
-                        if r.unresolved() && !r.other_window && self.settle_button(ui, "the solver")
-                        {
-                            settle = Some(r.clone());
+                        if r.unresolved() && !r.other_window {
+                            let button = self.settle_button(ui, "the solver");
+                            reached = button.gained_focus();
+                            if button.clicked() {
+                                settle = Some(r.clone());
+                            }
                         }
                         if let Some(seconds) = r.wall_seconds {
                             ui.label(format!("{seconds:.1} s in total"));
@@ -286,6 +290,9 @@ impl App {
                     }
                     if let Some(m) = &r.message {
                         ui.label(m);
+                    }
+                    if reached {
+                        show_so_far(ui);
                     }
                     if let Some(why) = &r.unsaved {
                         look::says(ui, Tone::Warn, why);
@@ -339,14 +346,23 @@ impl App {
         settle: &mut Option<NativeRun>,
     ) {
         look::card(ui, |ui| {
+            let mut reached = false;
             ui.horizontal_wrapped(|ui| {
                 let (tone, word) = hec_ras_status(r);
                 look::state(ui, tone, word);
                 ui.strong(hec_ras_run_name(r));
-                if r.unresolved() && !r.other_window && self.settle_button(ui, "it")
-                    || r.waits && self.leave_button(ui)
-                {
-                    *settle = Some(r.clone());
+                let button = match r.waits {
+                    true => Some(self.leave_button(ui)),
+                    false if r.unresolved() && !r.other_window => {
+                        Some(self.settle_button(ui, "it"))
+                    }
+                    false => None,
+                };
+                if let Some(button) = button {
+                    reached = button.gained_focus();
+                    if button.clicked() {
+                        *settle = Some(r.clone());
+                    }
                 }
                 if let Some(s) = r.seconds {
                     ui.label(format!("{s:.1} s in total"));
@@ -359,6 +375,9 @@ impl App {
                 && let Some(why) = r.why()
             {
                 ui.label(why);
+            }
+            if reached {
+                show_so_far(ui);
             }
             if let Some(messages) = &r.messages {
                 look::says(ui, Tone::Warn, format!("HEC-RAS showed this:\n{messages}"));
@@ -377,7 +396,7 @@ impl App {
     }
 
     /// The click with which a person settles a run that nobody else can say anything about.
-    fn settle_button(&self, ui: &mut Ui, what: &str) -> bool {
+    fn settle_button(&self, ui: &mut Ui, what: &str) -> egui::Response {
         let hint = format!(
             "Confirm only if you know {what} has stopped. The outcome stays unknown, and you can run \
              this plan again."
@@ -386,21 +405,20 @@ impl App {
     }
 
     /// The click with which a person gives up files that can't be kept.
-    fn leave_button(&self, ui: &mut Ui) -> bool {
+    fn leave_button(&self, ui: &mut Ui) -> egui::Response {
         let hint = "The files stay in the folder named below until you delete it, and the program \
                     doesn't try again to keep them with the project.";
         self.end_button(ui, "Leave them there", hint)
     }
 
-    fn end_button(&self, ui: &mut Ui, what: &str, hint: &str) -> bool {
+    fn end_button(&self, ui: &mut Ui, what: &str, hint: &str) -> egui::Response {
         let reading = self.being_read();
         let free = reading.is_none() && self.settling.is_none() && self.make.settling.is_none();
         let button = ui.add_enabled(free, egui::Button::new(what));
-        let button = match reading {
+        match reading {
             Some(why) => button.on_disabled_hover_text(why),
             None => button.on_hover_text(hint),
-        };
-        pressed(button)
+        }
     }
 
     pub(super) fn results(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -559,11 +577,20 @@ fn status(status: Status) -> (Tone, &'static str) {
 
 /// How HEC-RAS ended with a plan. It did not fail where only its files could not be kept.
 pub(super) fn hec_ras_status(r: &NativeRun) -> (Tone, &'static str) {
-    match r.status() {
-        _ if r.waits => (Tone::Warn, "Not kept yet"),
-        _ if r.left => (Tone::Warn, "Not kept"),
-        ended => status(ended),
+    match r.outcome() {
+        Outcome::NotKeptYet => (Tone::Warn, "Not kept yet"),
+        Outcome::NotKept => (Tone::Warn, "Not kept"),
+        Outcome::Ended(ended) => status(ended),
     }
+}
+
+/// Scrolls to a run as far as it is drawn by now, so that what its button is about comes into sight with
+/// the button. Of a run that is higher than the list, that is the beginning.
+fn show_so_far(ui: &Ui) {
+    let mut run = ui.min_rect();
+    let list = ui.clip_rect().height() - 12.0;
+    run.set_height(run.height().min(list));
+    ui.scroll_to_rect(run, None);
 }
 
 /// Whether a button in the list was pressed. The keyboard also reaches those out of sight.

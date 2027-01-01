@@ -7,7 +7,7 @@ use super::look::{self, Tone, primary};
 use super::{App, Job, Key, Look, Notice};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Assessment, Request, Solver, Version};
-use ras_gui_core::native::{Task, Texts};
+use ras_gui_core::native::{NativeRun, Task, Texts, now_ms};
 use ras_gui_core::project::{Companions, Input, PlanRow};
 use ras_gui_core::stage::contents;
 use ras_gui_core::turns;
@@ -142,6 +142,8 @@ pub(super) struct Before {
     agreed: bool,
     /// Whether the model still is what the question was about, once its button was pressed.
     pressed: Option<Job<bool>>,
+    /// What the question said when its button was pressed, if the project was read again since.
+    approved: Vec<(Answer, Texts)>,
     /// Whether the project is to be read again first, because it is not.
     reread: bool,
     /// What runs the plans that the chosen solver does not take.
@@ -150,6 +152,8 @@ pub(super) struct Before {
     native: bool,
     /// The version that preprocesses the plans which need that, if one is there.
     version: Option<Version>,
+    /// When that was ordered: milliseconds since 1970.
+    since: u64,
     /// The height of what is below the part that is scrolled.
     below: f32,
 }
@@ -206,6 +210,11 @@ impl Before {
         self.agreed && self.rows.iter().any(|r| r.plan == plan)
     }
 
+    /// Whether one of these plans is among it.
+    pub(super) fn is_about(&self, plans: &[String]) -> bool {
+        self.rows.iter().any(|r| plans.contains(&r.plan))
+    }
+
     /// Whether nothing is known of it before the project is read again.
     pub(super) fn waits_for_project(&self) -> bool {
         self.reread
@@ -216,8 +225,14 @@ impl Before {
         Self {
             rows,
             pressed: None,
+            approved: Vec::new(),
             ..*self
         }
+    }
+
+    fn said(&self) -> Vec<(Answer, Texts)> {
+        let said = |r: &Row| Some((r.answer.clone()?, r.texts.clone()));
+        self.rows.iter().filter_map(said).collect()
     }
 
     fn texts(&self) -> Texts {
@@ -266,10 +281,12 @@ impl App {
                 ask: false,
                 agreed: false,
                 pressed: None,
+                approved: Vec::new(),
                 reread: false,
                 with: With::HecRas,
                 native: false,
                 version: None,
+                since: 0,
                 below: 160.0,
             });
             self.poll_before(ctx);
@@ -318,11 +335,14 @@ impl App {
     }
 
     /// Looks at the plans again when one of them has other files by now. Nothing starts by itself then
-    /// if the question was open.
+    /// if the question was open. An answer to it still holds if the same is found again.
     pub(super) fn look_again_before(&mut self, ctx: &egui::Context) {
         let Some(mut before) = self.before.take() else {
             return;
         };
+        if before.pressed.is_some() {
+            before.approved = before.said();
+        }
         if self.take_new_files(&mut before.rows) {
             before.ask |= before.open || before.pressed.is_some();
             (before.open, before.pressed) = (false, None);
@@ -356,11 +376,17 @@ impl App {
                 let stopped = self.make.stopped.get(&row.plan).cloned();
                 let missing = later.version.filter(|v| !here(v));
                 row.absent = missing.filter(|_| stopped.is_some());
-                let mut waits = self.kept_back().filter(|r| r.plan == row.plan);
+                // One from before that says nothing about this preparation.
+                let own = |r: &&NativeRun| r.plan == row.plan && r.started_ms >= later.since;
+                let mut waits = self.kept_back().filter(own);
                 let waits = || Some(waits.next()?.why()?.to_owned());
                 row.stopped = stopped.or_else(waits);
             }
             self.before = Some(later).filter(|b| !b.rows.is_empty());
+        }
+        // What was asked for goes on by itself afterwards.
+        if self.being_read().is_some() {
+            return;
         }
         let Some(mut before) = self.before.take_if(|b| !b.open && !b.reread) else {
             return;
@@ -409,6 +435,11 @@ impl App {
         if before.rows.iter().any(|r| r.answer.is_none()) {
             self.before = Some(before);
             return;
+        }
+        let approved = std::mem::take(&mut before.approved);
+        if !approved.is_empty() && approved == before.said() {
+            before.open = true;
+            return self.start_asked(before, ctx);
         }
         let goes_on = |r: &Row| r.ready() && !r.changed;
         let all_ready = !before.ask && before.rows.iter().all(goes_on);
@@ -514,7 +545,7 @@ impl App {
                 row.look_again();
             }
             let mut later = before.of(to_preprocess);
-            later.agreed = true;
+            (later.agreed, later.since) = (true, now_ms());
             let texts = later.texts();
             self.order(&preprocess, Task::Prepare, Some(version), &texts, ctx);
             self.later.push(later);
@@ -587,6 +618,7 @@ impl App {
         let others = plans(&|r| !r.ready() && !before.preprocessed(r));
         let (native, problem) = self.native_name(&others, ctx);
         before.native = problem.is_none();
+        let reading = self.being_read();
 
         let (mut run, mut cancel) = (false, false);
         let screen = ctx.content_rect();
@@ -744,7 +776,11 @@ impl App {
                     _ if several => format!("Start {n} runs"),
                     _ => format!("Run {n} plans"),
                 };
-                run = primary(ui, n > 0, &text).clicked();
+                let button = primary(ui, n > 0 && reading.is_none(), &text);
+                run = match reading {
+                    Some(why) => button.on_disabled_hover_text(why).clicked(),
+                    None => button.clicked(),
+                };
                 cancel = ui.button("Cancel").on_hover_text("Esc").clicked();
             });
             before.below = ui.min_rect().bottom() - scrolled.inner_rect.bottom();

@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 pub(super) struct Make {
     pub tools: Option<Job<Tools>>,
     pub work: Option<Work>,
+    /// The plans that `work` began with, also those that have ended since.
+    plans: Vec<String>,
     pub doing: String,
     /// What can be done when that does not go on by itself, or nothing.
     pub help: &'static str,
@@ -164,18 +166,30 @@ impl Make {
         }
     }
 
-    /// Ends the work, and HEC-RAS with it.
-    pub fn stop(&mut self) {
-        for order in self.orders.drain(..).filter(|o| o.task == Task::Compute) {
+    fn begin(&mut self, work: Work) {
+        (self.doing, self.help) = ("Starting".into(), "");
+        self.plans.clone_from(&work.left);
+        self.work = Some(work);
+    }
+
+    /// Ends the work, and HEC-RAS with it. Returns the plans that it was ordered for.
+    pub fn stop(&mut self) -> Vec<String> {
+        let mut stopped = Vec::new();
+        for order in self.orders.drain(..) {
             for n in order.plans.iter().filter_map(|p| p.extension()) {
-                self.snapshots.stopped(super::snapshots::native_key(
-                    &n.to_string_lossy().to_lowercase(),
-                ));
+                let n = n.to_string_lossy().to_lowercase();
+                if order.task == Task::Compute {
+                    let key = super::snapshots::native_key(&n);
+                    self.snapshots.stopped(key);
+                }
+                stopped.push(n);
             }
         }
         if let Some(w) = &self.work {
             w.cancel();
+            stopped.extend(self.plans.iter().cloned());
         }
+        stopped
     }
 }
 
@@ -373,10 +387,10 @@ impl App {
         });
     }
 
-    /// Ends the work of HEC-RAS, and what was to follow it.
+    /// Ends the work of HEC-RAS, and what was to follow it. What follows an earlier order stays.
     pub(super) fn stop_hec_ras(&mut self) {
-        self.make.stop();
-        self.later.clear();
+        let stopped = self.make.stop();
+        self.later.retain(|b| !b.is_about(&stopped));
     }
 
     /// Has HEC-RAS prepare or compute plans, as `version` and no other, or else as the one that goes
@@ -440,8 +454,8 @@ impl App {
         if self.make.work.is_none()
             && let Some(order) = self.make.orders.pop_front()
         {
-            (self.make.doing, self.make.help) = ("Starting".into(), "");
-            self.make.work = Some(self.agent.snapshots.native(order, ctx));
+            let work = self.agent.snapshots.native(order, ctx);
+            self.make.begin(work);
         }
     }
 
@@ -512,6 +526,8 @@ impl App {
             let path = p.path.clone();
             let notes = self.settings.attempts();
             let busy = self.make.work.is_some();
+            // Whoever has a run is looked for again once the project could be read.
+            self.make.others = None;
             self.make.refresh = Some(Job::start(ctx, move || read(&path, &notes, busy, false)));
         }
         if let Some(job) = &mut self.make.refresh {
@@ -543,8 +559,8 @@ impl App {
             && let Some(job) = left
         {
             let wake = ctx.clone();
-            (self.make.doing, self.make.help) = ("Starting".into(), "");
-            self.make.work = Some(Work::resume(job, move || wake.request_repaint()));
+            let work = Work::resume(job, move || wake.request_repaint());
+            self.make.begin(work);
         }
         let runs = &mut project.hec_ras_runs;
         // Those that go on in this window are above the list of plans.
@@ -562,7 +578,8 @@ impl App {
 
     /// Reads the project again when the window is gone that has one of its runs.
     fn look_at_others(&mut self, ctx: &egui::Context) {
-        let Some(at) = self.make.others else { return };
+        let at = self.make.others.filter(|_| self.being_read().is_none());
+        let Some(at) = at else { return };
         let left = at.saturating_duration_since(Instant::now());
         if !left.is_zero() {
             return ctx.request_repaint_after(left);

@@ -76,7 +76,8 @@ fn a_plan_whose_files_wait_is_told_once_and_with_the_reason() {
             &["p07", "p04", "p05"],
             &[
                 "did not begin",
-                "3 runs ended. 0 completed, 2 failed, 0 refused, 0 stopped, 1 unknown.",
+                "3 runs ended. 0 completed, 2 failed, 0 refused, 0 stopped, 0 unknown, 1 not kept yet. \
+                 HEC-RAS showed 0 message boxes. Files that are not kept yet need attention: see Runs.",
             ],
         ),
     ] {
@@ -105,6 +106,24 @@ fn a_plan_whose_files_wait_is_told_once_and_with_the_reason() {
         for (text, words) in texts.iter().zip(told) {
             assert!(text.contains(words), "{text}");
         }
+        // The way is free at the very end, but nobody has finished the run.
+        let place = folder.join("M.p07.hdf");
+        std::fs::remove_dir(&place).unwrap();
+        let copies = std::fs::read_dir(&beside).unwrap().flatten();
+        let mut made = copies.map(|e| e.path().join("M.p07.hdf"));
+        let made = made.find(|p| p.is_file()).unwrap();
+        std::fs::copy(made, &place).unwrap();
+        let runs = listed(&runs_dir, &project, &notes);
+        service.group([native_key("p07")].into());
+        service.send(move |w| w.native_end("p07", 0, None, runs));
+        let texts = service.texts();
+        assert_eq!(texts.len(), told.len() + 1);
+        let last = texts.last().unwrap();
+        assert!(
+            last.contains("The files of the run could not be kept yet."),
+            "{last}"
+        );
+        std::fs::remove_file(place).unwrap();
         // A person doesn't want to wait for them.
         let mut runs = listed(&runs_dir, &project, &notes);
         let left = runs.remove(runs.iter().position(|r| r.waits).unwrap());

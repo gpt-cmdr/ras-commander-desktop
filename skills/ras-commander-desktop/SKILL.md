@@ -27,9 +27,9 @@ another one.
    them, also with `awaiting_approval`; the person may have started others. You can ask while others run;
    `declined` is true then when the answer was no. Do not ask again after a no. An answer that starts with
    "not now" is no refusal: the plan is being run, HEC-RAS is working on it, or the project is being read
-   again. Ask again when that has ended. After an unexpected close, `unknown` means the outcome could not
-   be established. Tell the person what the message says. There are no results to map or compare while it
-   is unknown.
+   again. Ask again when that has ended. The other tools say "not now" too while a project is being opened.
+   After an unexpected close, `unknown` means the outcome could not be established. Tell the
+   person what the message says. There are no results to map or compare while it is unknown.
    A run in another window updates automatically. Only the person can choose **It isn't running
    any more** under **Runs** after checking that the solver or HEC-RAS has stopped. Ask for status again
    afterwards because complete results may have been recovered.
