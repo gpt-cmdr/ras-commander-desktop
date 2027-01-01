@@ -990,17 +990,15 @@ fn a_click_on_the_line_at_the_bottom_counts_when_a_text_comes_at_that_moment() {
             pressed,
             modifiers: Default::default(),
         };
+        // It is said after 0.3 s. Each of these steps takes 0.25 s, and a click less than 0.8 s.
         let (_held, never) = std::sync::mpsc::channel();
+        h.state_mut().offer = Some(Job::Working(never));
         h.event(egui::Event::PointerMoved(at));
         h.event(button(true));
         h.step();
         assert!(h.query_by_label(TEXT).is_none());
-        h.state_mut().offer = Some(Job::Working(never));
-        let start = Instant::now();
-        while h.query_by_label(TEXT).is_none() {
-            assert!(start.elapsed() < Duration::from_secs(30), "{TEXT}");
-            h.step();
-        }
+        h.step();
+        assert!(h.query_by_label(TEXT).is_some());
         h.event(button(false));
         h.step();
         h.state_mut().offer = None;
@@ -1008,8 +1006,8 @@ fn a_click_on_the_line_at_the_bottom_counts_when_a_text_comes_at_that_moment() {
     };
     slow_click(ABOUT);
     slow_click("Stop the work of HEC-RAS");
-    assert!(h.state().about_window.shown);
     wait(&mut h, "stop", |a| !a.make.working());
+    assert!(h.state().about_window.shown);
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
