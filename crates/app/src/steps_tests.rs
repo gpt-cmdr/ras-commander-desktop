@@ -1182,6 +1182,23 @@ fn mesh_project(name: &str, fails: bool) -> (App, PathBuf) {
     (app, dir)
 }
 
+pub(super) fn start_mesh_job(h: &mut Window) {
+    for _ in 0..100 {
+        h.step();
+        if !h.get_by_label("Start job").accesskit_node().is_disabled() {
+            h.run_steps(3);
+            press(h, "Start job");
+            assert!(
+                h.state().before.is_none(),
+                "the click did not start the job"
+            );
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    panic!("Start job stayed disabled");
+}
+
 fn keeping(h: &Window) -> bool {
     h.get_by_label(KEEP).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
@@ -1200,6 +1217,7 @@ fn keep_mesh_old_version() {
         let mut h = sized(app, size, scale);
         select(&mut h, 3);
         press(&mut h, PRE);
+        h.run_steps(5);
         h.get_by_label_contains("0.96.2");
         assert!(h.get_by_label(KEEP).accesskit_node().is_disabled());
         assert!(!keeping(&h));
@@ -1217,20 +1235,84 @@ fn keep_mesh_retry_asks_first() {
         let mut h = sized(app, size, scale);
         select(&mut h, 3);
         press(&mut h, PRE);
+        h.run_steps(5);
         assert!(!keeping(&h) && !h.state().busy());
         picture(&mut h, &format!("mesh question {name}"));
-        press(&mut h, "Start job");
+        start_mesh_job(&mut h);
         done(&mut h);
         h.get_by_label(RETRY);
+        assert!(!h.state().make.working());
         picture(&mut h, &format!("mesh retry {name}"));
         press(&mut h, RETRY);
+        h.run_steps(5);
         assert!(keeping(&h) && !h.state().busy());
-        press(&mut h, "Start job");
+        start_mesh_job(&mut h);
         done(&mut h);
         assert!(h.query_by_label(RETRY).is_none());
         drop(h);
         remove(dir);
     }
+}
+
+#[test]
+fn keep_mesh_shared_geometry_and_old_record() {
+    let _window = one_window();
+    let (app, dir) = mesh_project("mesh shared", false);
+    let mut h = harness(app);
+    select(&mut h, 3);
+    press(&mut h, PRE);
+    h.run_steps(4);
+    press(&mut h, KEEP);
+    start_mesh_job(&mut h);
+    done(&mut h);
+    let first = records(&dir);
+    assert_eq!(first, ["p04 prepare 6.6 written"]);
+    prepare_ticked(&mut h, &["p02", "p03", "p04"], 3);
+    assert!(keeping(&h));
+    h.get_by_label("Already kept for p04.");
+    press(&mut h, "Cancel");
+    assert_eq!(records(&dir), first);
+    prepare_ticked(&mut h, &["p02", "p03", "p04"], 3);
+    start_mesh_job(&mut h);
+    done(&mut h);
+    let project = h.state().project.as_ref().unwrap();
+    let runs = native::runs(&project.runs_dir(), &project.path);
+    assert_eq!(runs.len(), 4);
+    for r in runs {
+        assert_eq!(r.mesh_kept, (r.plan != "p02").then_some(true));
+        let file = r.folder.join("run.json");
+        let mut row: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        row.as_object_mut().unwrap().remove("mesh_kept");
+        fs::write(file, row.to_string()).unwrap();
+    }
+    read_again(&mut h);
+    assert!(
+        at(&mut h, 3)["pre-compute_details"]
+            .as_str()
+            .unwrap()
+            .contains("2D mesh kept: not known")
+    );
+    assert!(!at(&mut h, 1).to_string().contains("2D mesh"));
+    prepare_ticked(&mut h, &["p03", "p04"], 2);
+    assert!(!keeping(&h));
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn keep_mesh_unrelated_failure() {
+    let _window = one_window();
+    let (app, dir) = mesh_project("mesh other", false);
+    let mut h = harness(app);
+    select(&mut h, 4);
+    press(&mut h, PRE);
+    h.run_steps(5);
+    start_mesh_job(&mut h);
+    done(&mut h);
+    assert_eq!(steps(&mut h)["pre-compute"], "Failed");
+    assert!(h.query_by_label(RETRY).is_none());
+    drop(h);
+    remove(dir);
 }
 
 #[test]
@@ -1257,11 +1339,12 @@ fn keep_mesh_each_step_and_agent() {
         ("compute", "Run, Compute"),
     ] {
         press(&mut h, button);
+        h.run_steps(5);
         assert_eq!(keeping(&h), step == "compute");
         if !keeping(&h) {
             press(&mut h, KEEP);
         }
-        press(&mut h, "Start job");
+        start_mesh_job(&mut h);
         done(&mut h);
         let s = steps(&mut h);
         assert!(

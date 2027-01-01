@@ -651,6 +651,9 @@ impl App {
                         .inner;
                     let retry = state.retry;
                     self.show_state(ui, p, step, state, warning.as_deref());
+                    if retry {
+                        ui.small("HEC-RAS found a cell with more than 8 sides.");
+                    }
                     let retry_button = egui::Button::new("Try again, keeping the mesh");
                     if retry
                         && ui

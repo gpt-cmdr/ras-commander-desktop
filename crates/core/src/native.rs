@@ -131,6 +131,7 @@ impl Tools {
         let (mut slow, mut lacks, mut broken) = (false, false, None);
         let mut mesh_problem = None;
         let mut look = |(path, answer): &(PathBuf, PythonCheck)| match answer {
+            PythonCheck::Has => mesh_problem = None,
             PythonCheck::Limited(why) => mesh_problem = Some(why.clone()),
             PythonCheck::TooSlow => slow = true,
             PythonCheck::NoRas => lacks = true,
@@ -1443,6 +1444,20 @@ mod tests {
         assert!(!found.python_too_slow && found.hec_ras("6.6").is_ok());
         let chosen = answers(Some(TooSlow), &[Has]).chosen_python_problem;
         assert!(chosen.unwrap().contains("did not answer in time"));
+    }
+
+    #[test]
+    fn keep_mesh_checks_only_the_selected_python() {
+        use PythonCheck::{Has, Limited, NoRas};
+        let limited = (PathBuf::from("python-a"), Limited("Shapely 2".into()));
+        let usual = (PathBuf::from("python-b"), Has);
+        let good = Tools::with_python(Some(usual.clone()), [limited.clone()].into_iter());
+        assert_eq!(good.mesh_problem, None);
+        let other = Tools::with_python(
+            Some(("python-c".into(), NoRas)),
+            [limited, usual].into_iter(),
+        );
+        assert_eq!(other.mesh_problem.as_deref(), Some("Shapely 2"));
     }
 
     #[test]

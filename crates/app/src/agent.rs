@@ -232,7 +232,7 @@ fn hec_ras_status(r: &NativeRun) -> &'static str {
 }
 
 fn hec_ras_json(r: &NativeRun) -> Value {
-    json!({
+    let mut answer = json!({
         "run": hec_ras_name(r),
         "status": hec_ras_status(r),
         "plan": r.plan,
@@ -245,7 +245,11 @@ fn hec_ras_json(r: &NativeRun) -> Value {
         "hec_ras_wrote_but_not_kept": r.not_kept,
         "wall_seconds": r.seconds,
         "folder": r.folder,
-    })
+    });
+    if let Some(kept) = r.mesh_kept {
+        answer["mesh_kept"] = json!(kept);
+    }
+    answer
 }
 
 impl App {

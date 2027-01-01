@@ -811,6 +811,9 @@ impl App {
                     )
                     .clicked();
                     cancel = ui.button("Cancel").clicked();
+                    if d.read.ready().is_none() {
+                        ui.small("Reading inputs…");
+                    }
                 });
             });
             if start {
