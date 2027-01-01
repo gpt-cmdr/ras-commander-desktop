@@ -131,14 +131,18 @@ pub fn overview(html: &str) -> Vec<Vec<(String, String)>> {
     let rows = table.split_once("<tbody>").unwrap().1.split("</tr>");
     let rows = rows.filter_map(|row| between(row, "<th scope=\"row\">", "</th>"));
     let texts = |(i, (what, rest)): (usize, (&str, &str))| {
-        let link = format!("<a href=\"#row-{}\">", i + 1);
-        assert!(what.starts_with(&link), "{what}");
         let cells = rest.split("<td").skip(1).map(|cell| {
             let (head, text) = between(cell, "data-l=\"", "\">").unwrap();
             (plain(head), plain(text.strip_suffix("</td>").unwrap()))
         });
         let first = ("What".to_owned(), plain(what));
-        std::iter::once(first).chain(cells).collect()
+        let texts: Vec<_> = std::iter::once(first).chain(cells).collect();
+        // The link is told from the others by its place.
+        let link = format!("<a href=\"#row-{}\" aria-label=\"", i + 1);
+        let label = what.strip_prefix(&link).unwrap().split_once("\">").unwrap();
+        let wanted = format!("{}, {}", texts[0].1, texts[1].1);
+        assert_eq!(plain(label.0).to_lowercase(), wanted.to_lowercase());
+        texts
     };
     rows.enumerate().map(texts).collect()
 }

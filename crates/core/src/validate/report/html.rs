@@ -50,6 +50,11 @@ fn turns(c: char) -> bool {
     matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
+/// Text where no element can stand around it, for a title or for who listens to the page.
+fn plain(text: &str) -> String {
+    esc(&text.replace(turns, ""))
+}
+
 /// A name or a sentence with one in it. It can't change the order of what stands beside it.
 fn name(text: &str) -> String {
     format!("<bdi>{}</bdi>", esc(text))
@@ -75,7 +80,6 @@ pub(super) fn page(
     // A browser takes the two characters that Windows ends a line with for one.
     let style = STYLE.replace('\r', "");
     let hash = STANDARD.encode(Sha256::digest(style.as_bytes()));
-    let plain = |s: &str| esc(&s.replace(turns, ""));
     let mut h = format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; \
@@ -227,8 +231,10 @@ fn overview(c: &Comparison) -> String {
             texts.push(r.repeats.as_ref().map(|s| number(s.distance, &s.unit)));
         }
         h += &format!(
-            "<tr><th scope=\"row\"><a href=\"#row-{}\">{}</a></th>",
+            "<tr><th scope=\"row\"><a href=\"#row-{}\" aria-label=\"{}\">{}</a></th>",
             spot(c, r),
+            // Who goes from link to link doesn't hear the next cell.
+            plain(&format!("{}, {}", r.quantity, r.kind)),
             r.quantity
         );
         for ((head, number), text) in heads[1..].iter().zip(texts) {
@@ -611,7 +617,7 @@ fn differences(c: &Comparison, rows: &[Row]) -> String {
             ("word", word(r)),
             (
                 "most",
-                largest.map_or_else(String::new, |l| esc(&change(l.difference, l.tolerance))),
+                largest.map_or_else(|| "–".into(), |l| esc(&change(l.difference, l.tolerance))),
             ),
             ("", d.inside.to_string()),
             ("", d.outside.to_string()),
@@ -620,7 +626,7 @@ fn differences(c: &Comparison, rows: &[Row]) -> String {
                 "",
                 r.repeats
                     .as_ref()
-                    .map_or_else(String::new, |s| rounded(s.distance)),
+                    .map_or_else(|| "–".into(), |s| rounded(s.distance)),
             ),
         ];
         h += &cells(c, r, &heads, &texts, more.rest(c, r, false));

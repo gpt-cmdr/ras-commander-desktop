@@ -39,7 +39,7 @@ a:hover { text-decoration: underline; }
 /* What the two results are. */
 .about :nth-last-of-type(2) { margin-top: 8px; }
 .old { margin: 20px 0 0; padding: 10px 14px; border: 1px solid var(--edge); border-left: 4px solid var(--text); border-radius: 4px; max-width: none; }
-.weak, small { color: var(--second); font-size: 12.5px; }
+.weak { color: var(--second); font-size: 12.5px; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th, td { padding: 6px 10px; text-align: left; vertical-align: baseline; }
 th:first-child, td:first-child { padding-left: 0; }
@@ -61,19 +61,20 @@ tbody th { font-weight: 400; }
 .apart col:nth-child(2) { width: 22%; }
 .apart col:nth-child(5) { width: 11%; }
 .apart col:nth-child(6) { width: 16%; }
+.over td:nth-child(5) { white-space: normal; }
 .over tbody tr { border-bottom: 1px solid var(--line); }
 .over th, .over td { padding-top: 4px; padding-bottom: 4px; }
 .six col, .seven col { width: 17%; }
 .six col:first-child { width: 27%; }
 .six col:nth-child(4) { width: 12%; }
 .six col:nth-child(5) { width: 10%; }
-.seven col:first-child { width: 19%; }
+.seven col:first-child { width: 18%; }
 .seven col:nth-child(2) { width: 16%; }
 .seven col:nth-child(3) { width: 14%; }
 .seven col:nth-child(4) { width: 12%; }
 .seven col:nth-child(5) { width: 11%; }
 .seven col:nth-child(7) { width: 13%; }
-.seven col:nth-child(6) { width: 15%; }
+.seven col:nth-child(6) { width: 16%; }
 .eight col { width: 10.5%; }
 .eight col:first-child { width: 22%; }
 .eight col:nth-child(2) { width: 15%; }
@@ -162,7 +163,7 @@ figcaption { margin-top: 8px; }
   thead th { font-size: 8pt; }
   th, td { padding: 3pt 6pt; }
   .most { font-size: 10pt; }
-  .rows .more td, .weak, small { font-size: 8pt; }
+  .rows .more td, .weak { font-size: 8pt; }
   .hash { font-size: 7pt; }
   .terms, .key { font-size: 8.5pt; }
   h1, h2, h3, thead { break-after: avoid; }

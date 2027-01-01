@@ -440,6 +440,26 @@ fn a_text_of_a_program_names_no_folder_user_or_computer_in_any_form() {
     }
 }
 
+/// An empty place would leave open whether something is missing.
+#[test]
+fn a_dash_stands_where_no_largest_difference_is_known() {
+    let (_, mut c) = kinds().remove(5);
+    let row = c
+        .rows
+        .iter()
+        .position(|r| matches!(r.numbers, Some(Numbers::Differences(_))));
+    let row = row.unwrap();
+    c.rows[row].repeats = None;
+    if let Some(Numbers::Differences(d)) = &mut c.rows[row].numbers {
+        d.largest = None;
+    }
+    let (page, json) = of(&c, &about());
+    agree(&page, &json);
+    let line = &lines(&page)[row];
+    assert_eq!(line.get("Largest difference"), "–");
+    assert_eq!(line.get("HEC-RAS runs apart"), "–");
+}
+
 /// What a result names as the unit of its volumes is one of a few, or it isn't told.
 #[test]
 fn a_unit_that_no_program_writes_is_not_known() {
