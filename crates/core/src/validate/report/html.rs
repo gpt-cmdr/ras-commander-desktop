@@ -1,7 +1,7 @@
 //! The page of a report. It is complete in itself and may load nothing.
 use super::super::words::*;
 use super::super::{Comparison, Fact, Kind, Numbers, Quantity, RecordIssue, Row, Word};
-use super::{About, Picture, no_map, shown, words_used};
+use super::{About, Picture, no_map, shown};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha256};
@@ -31,6 +31,19 @@ fn esc(text: &str) -> String {
     safe
 }
 
+/// JSON that no text of a model can end, and that shows what orders its letters. It can't hold these
+/// characters outside of a text.
+fn inert(json: &str) -> String {
+    let mut safe = String::with_capacity(json.len());
+    for c in json.chars() {
+        match "<>&".contains(c) || turns(c) {
+            true => safe += &format!("\\u{:04x}", u32::from(c)),
+            false => safe.push(c),
+        }
+    }
+    safe
+}
+
 fn turns(c: char) -> bool {
     matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
@@ -55,6 +68,7 @@ pub(super) fn page(
     about: &About,
     map: Result<&Picture, &str>,
     marks: [&[u8]; 2],
+    json: &str,
 ) -> String {
     // A browser takes the two characters that Windows ends a line with for one.
     let style = STYLE.replace('\r', "");
@@ -110,8 +124,7 @@ pub(super) fn page(
     }
     h += "<p class=\"lead\">This report puts the numbers of two results of the same plan side by side and \
           shows where they differ. Every difference is the second result minus the first. It does not say \
-          which program is right, and not whether the model fits the river. The same numbers for other \
-          programs are in the file of the same name that ends in .json.</p>\n";
+          which program is right, and not whether the model fits the river.</p>\n";
 
     h += "<h2>The two results</h2>\n";
     h += &sides(c, about, &[0, 1]);
@@ -161,7 +174,11 @@ pub(super) fn page(
         Err(why) => format!("<p>{}</p>\n", name(&no_map(why))),
     };
     h += &terms(c);
-    h + "</main>\n</div>\n</body>\n</html>\n"
+    // A browser takes this for data and runs nothing of it.
+    let json = inert(json);
+    h + &format!(
+        "</main>\n</div>\n<script type=\"application/json\" id=\"comparison\">\n{json}\n</script>\n</body>\n</html>\n"
+    )
 }
 
 /// What the results say of themselves, beside each other.
@@ -544,10 +561,7 @@ fn flooded(c: &Comparison, rows: &[Row]) -> String {
         let [first, second] = f.in_one;
         more.fact("Neither", &f.in_neither.to_string());
         more.fact("Inside", &f.within.to_string());
-        more.fact(
-            "Outside",
-            &(first.number + second.number - f.within).to_string(),
-        );
+        more.fact("Outside", &f.outside().to_string());
         more.fact("Tolerance of the water surface", &limit(r, c.unit));
         let mut texts = vec![("word", word(r))];
         for n in [f.in_both, first, second] {
@@ -616,8 +630,7 @@ fn terms(c: &Comparison) -> String {
     let notes: Vec<_> = c.rows.iter().map(missing).collect();
     let noted = |what: &str| notes.iter().any(|n| n.contains(what));
     let any = |of: &[Quantity]| differences().any(|(r, _)| of.contains(&r.quantity));
-    let words = words_used(c);
-    let has = |w| words.contains(&w);
+    let has = |w| c.rows.iter().any(|r| r.word == Some(w));
     use Quantity::*;
     let highest = [
         HighestWaterSurface,

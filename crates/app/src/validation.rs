@@ -162,15 +162,15 @@ fn check_files(
     let mut stale = changed(inputs)?;
     let mut different = false;
     let all: u64 = c.files.iter().map(|f| f.length).sum();
+    // A report has done something else before.
+    let done_before = contents.map_or(0, |(_, percent)| percent.load(Ordering::Relaxed));
     let mut before = 0;
     for f in &c.files {
         let say = |p: f64| {
             let done = before as f64 + p * f.length as f64;
             if let Some((_, percent)) = contents {
-                percent.store(
-                    (100. * done / all.max(1) as f64) as usize,
-                    Ordering::Relaxed,
-                );
+                let now = (100. * done / all.max(1) as f64) as usize;
+                percent.store(done_before + now, Ordering::Relaxed);
             }
         };
         let check = match contents {

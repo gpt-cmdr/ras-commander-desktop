@@ -376,6 +376,11 @@ pub struct Flooded {
 }
 
 impl Flooded {
+    /// Those wet in one only that aren't within the tolerance.
+    pub fn outside(&self) -> u64 {
+        self.in_one[0].number + self.in_one[1].number - self.within
+    }
+
     /// Rule 2.7. Without a cell to compare, missing numbers alone don't say *Differs*.
     fn word(&self) -> Word {
         let in_one = self.in_one[0].number + self.in_one[1].number;

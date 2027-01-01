@@ -1351,7 +1351,7 @@ impl App {
             .last_project
             .as_ref()
             .and_then(|p| p.parent().map(Path::to_owned));
-        let report = self.validation.saving.name();
+        let report = self.validation.saving.start();
         let job = Job::start(ctx, move || {
             let mut dialog = rfd::FileDialog::new();
             match what {
@@ -1366,14 +1366,14 @@ impl App {
                     dialog = dialog.add_filter("Programs", &["exe"]);
                 }
                 Pick::Report => {
-                    let (folder, name) = report?;
+                    let (folder, name, chosen) = report?;
                     dialog = dialog.add_filter("Report", &["html"]);
                     dialog = dialog.set_directory(folder).set_file_name(name);
+                    return dialog.save_file().inspect(|path| chosen.take(path));
                 }
                 _ => {}
             }
             match what {
-                Pick::Report => dialog.save_file(),
                 Pick::MklDir => dialog.pick_folder(),
                 _ => dialog.pick_file(),
             }

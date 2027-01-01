@@ -1,20 +1,21 @@
-//! A comparison as two files: a page that any browser shows without internet, and the same numbers for
-//! programs (rule 2.11). Both are made from one copy of the comparison, without what is private.
+//! A comparison as one file (rule 2.11): a page that any browser shows without internet, with the same
+//! numbers inside it for programs. Both are made from one copy of the comparison, without what is private.
 use super::words::{self, Said, side};
 use super::{
     Comparison, Differences, Fact, Flooded, Kind, Lack, Largest, LeftOut, Moment, Numbers, Place,
     Quantity, Refused, ResultFile, Row, Spread, TABLE, Tolerance, Volume, Word,
 };
-use crate::attempt;
-use crate::snapshots::private_lines;
+use crate::snapshots::{private_lines, without_folder};
 use serde::Serialize;
 use serde_json::Value;
-use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 mod html;
+mod save;
+pub use crate::attempt::Mark;
+pub use save::{Target, there};
 
-/// The name of the JSON file's structure, by which a report of this program is known again.
+/// The name of the structure of the JSON, by which a report of this program is known.
 pub const FORMAT: &str = "RAS Commander Desktop comparison";
 /// Its version. It grows when something in it gets another meaning or goes away.
 pub const VERSION: u32 = 1;
@@ -56,29 +57,21 @@ pub struct Picture {
     pub credit: Option<String>,
 }
 
-/// Both files, ready to be written.
-pub struct Report {
-    pub html: String,
-    pub json: String,
-}
-
-/// `marks` are the pictures of the program and of its maker.
+/// The page. `marks` are the pictures of the program and of its maker.
 pub fn make(
     c: &Comparison,
     about: &About,
     picture: Result<&Picture, &str>,
     marks: [&[u8]; 2],
-) -> Report {
+) -> String {
     let (c, about, picture) = private(c, about, picture);
     let picture = picture.as_ref().map_err(String::as_str);
-    let mut json = serde_json::to_string_pretty(&structure(&c, &about, picture))
+    let json = serde_json::to_string_pretty(&structure(&c, &about, picture))
         .expect("the structure has only texts and numbers");
-    json.push('\n');
-    let html = html::page(&c, &about, picture, marks);
-    Report { html, json }
+    html::page(&c, &about, picture, marks, &json)
 }
 
-// What is private. Everything that either file says comes through here once. The structures are taken apart
+// What is private. Everything that the report says comes through here once. The structures are taken apart
 // field by field, so that a new text in one of them can't be forgotten.
 
 fn private(
@@ -88,6 +81,7 @@ fn private(
 ) -> (Comparison, About, Result<Picture, String>) {
     let folder = about.file.parent().unwrap_or(Path::new(""));
     let roots: Vec<_> = c.files.iter().filter_map(|f| f.path.parent()).collect();
+    // What a program wrote holds no folder, and not the name of the user or the computer.
     let clean = |text: &str| {
         let mut text = text.to_owned();
         for (path, name) in &about.names {
@@ -95,11 +89,8 @@ fn private(
         }
         private_lines(folder, &roots, &text).join("\n")
     };
-    // A name in a model stays as it is unless it holds a path. Somebody's river can have their name.
-    let name = |text: &str| match crate::snapshots::holds_path(text) {
-        true => clean(text),
-        false => text.to_owned(),
-    };
+    // What the engineer typed stays as it is, except for folders.
+    let name = without_folder;
     let place = |p: &Place| match p {
         Place::Number(n) => Place::Number(*n),
         Place::Name(parts) => Place::Name(parts.iter().map(|p| name(p)).collect()),
@@ -131,7 +122,7 @@ fn private(
         }),
         Numbers::Flooded(f) => Numbers::Flooded(f.clone()),
         Numbers::Volume(pair) => Numbers::Volume(pair.each_ref().map(|v| Volume {
-            unit: name(&v.unit),
+            unit: clean(&v.unit),
             ..*v
         })),
     };
@@ -152,7 +143,7 @@ fn private(
         } = r;
         Row {
             repeats: repeats.as_ref().map(|s| Spread {
-                unit: name(&s.unit),
+                unit: clean(&s.unit),
                 place: s.place.as_ref().map(place),
                 ..*s
             }),
@@ -169,7 +160,7 @@ fn private(
             lacks: lacks
                 .iter()
                 .map(|l| Lack {
-                    what: name(&l.what),
+                    what: clean(&l.what),
                     ..*l
                 })
                 .collect(),
@@ -190,13 +181,17 @@ fn private(
         not_built,
     } = c;
     let c = Comparison {
-        // What a result says of its run has no free text: see `origin`.
+        // What a result says of its run has no other free text than these: see `origin`.
         files: files
             .iter()
             .map(|f| ResultFile {
                 path: match about.folders {
                     true => f.path.clone(),
                     false => f.path.file_name().unwrap_or_default().into(),
+                },
+                origin: super::Origin {
+                    file: f.origin.file.clone().counted(),
+                    record: f.origin.record.clone().map(super::Run::counted),
                 },
                 ..f.clone()
             })
@@ -247,7 +242,7 @@ fn private(
     (c, about, picture)
 }
 
-// The structure of the JSON file. An agent's answer can be the same one.
+// The structure of the JSON. An agent's answer can be the same one.
 
 #[derive(Serialize)]
 pub struct Structure {
@@ -672,7 +667,7 @@ fn row(c: &Comparison, r: &Row) -> RowOf {
                 second_only: cells(in_one[1]),
                 in_neither,
                 inside: within,
-                outside: in_one[0].number + in_one[1].number - within,
+                outside: f.outside(),
                 missing_in_first: missing[0],
                 missing_in_second: missing[1],
                 missing_in_both,
@@ -734,166 +729,4 @@ fn shown(c: &Comparison, p: &Picture) -> String {
 
 fn no_map(why: &str) -> String {
     format!("There is no picture of the map. {why}")
-}
-
-// Writing.
-
-/// Where the numbers go that belong to this page.
-pub fn beside(html: &Path) -> PathBuf {
-    html.with_extension("json")
-}
-
-/// What is against writing a report there. `asked` if the person agreed that the page is replaced.
-pub fn place(html: &Path, asked: bool) -> Result<(), String> {
-    let name = |p: &Path| {
-        p.file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
-    };
-    // Nothing else is ever written, whatever is asked for.
-    if html
-        .extension()
-        .is_none_or(|e| !e.eq_ignore_ascii_case("html"))
-    {
-        return Err("The name of a report ends in .html. Choose another name.".into());
-    }
-    let json = beside(html);
-    let there = |p: &Path| p.symlink_metadata().is_ok();
-    if there(html) && !(asked && html.is_file()) {
-        return Err(format!(
-            "{} is there already. Choose another name.",
-            name(html)
-        ));
-    }
-    // Only the page was asked about. Its numbers are replaced with it, and nobody else's file.
-    if there(&json) && !(there(html) && ours(&json)) {
-        return Err(format!(
-            "{} is there already and would be replaced. Choose another name.",
-            name(&json)
-        ));
-    }
-    Ok(())
-}
-
-fn ours(json: &Path) -> bool {
-    #[derive(serde::Deserialize)]
-    struct Head {
-        format: String,
-    }
-    let file = std::fs::File::open(json).map(io::BufReader::new);
-    file.is_ok_and(|f| serde_json::from_reader::<_, Head>(f).is_ok_and(|h| h.format == FORMAT))
-}
-
-/// Why a report wasn't saved, in one sentence.
-fn said(path: &Path, e: io::Error) -> String {
-    if held(path) {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        return format!(
-            "The report wasn't saved: another program has {name} open. Close it there, or choose another name."
-        );
-    }
-    format!("The report wasn't saved. {}", attempt::reason(e))
-}
-
-/// Whether another program keeps a file from being replaced. Windows itself says only that access is denied.
-#[cfg(windows)]
-fn held(path: &Path) -> bool {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    // DELETE, which a new file in its place needs, and ERROR_SHARING_VIOLATION.
-    let file = std::fs::OpenOptions::new().access_mode(0x1_0000).open(path);
-    file.is_err_and(|e| e.raw_os_error() == Some(32))
-}
-
-#[cfg(not(windows))]
-fn held(_: &Path) -> bool {
-    false
-}
-
-/// Writes both files, or neither. What was there before stays if one of them can't be written.
-pub fn save(report: &Report, html: &Path, asked: bool) -> Result<(), String> {
-    place(html, asked)?;
-    let json = beside(html);
-    let mut parts = Parts::default();
-    let page = parts
-        .write(html, report.html.as_bytes())
-        .map_err(|e| said(html, e))?;
-    let numbers = parts
-        .write(&json, report.json.as_bytes())
-        .map_err(|e| said(&json, e))?;
-    // It could have come there meanwhile.
-    place(html, asked)?;
-    let old = match json.symlink_metadata() {
-        Ok(_) => {
-            let old = attempt::part(&json).map_err(|e| said(&json, e))?;
-            std::fs::rename(&json, &old).map_err(|e| said(&json, e))?;
-            Some(old)
-        }
-        Err(_) => None,
-    };
-    let result = std::fs::rename(&numbers, &json)
-        .map_err(|e| said(&json, e))
-        .and_then(|()| {
-            std::fs::rename(&page, html).map_err(|e| {
-                let why = said(html, e);
-                let _ = std::fs::remove_file(&json);
-                why
-            })
-        });
-    if let Some(old) = old {
-        let _ = match result {
-            Ok(()) => std::fs::remove_file(old),
-            Err(_) => std::fs::rename(old, &json),
-        };
-    }
-    result
-}
-
-/// Files under another name. Those that are still there at the end are removed.
-#[derive(Default)]
-struct Parts(Vec<PathBuf>);
-
-impl Parts {
-    fn write(&mut self, path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
-        let part = attempt::part(path)?;
-        self.0.push(part.clone());
-        let mut file = std::fs::File::create_new(&part)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(part)
-    }
-}
-
-impl Drop for Parts {
-    fn drop(&mut self) {
-        for part in &self.0 {
-            let _ = std::fs::remove_file(part);
-        }
-    }
-}
-
-/// The word of each row, without repeats, in the order of the rules.
-fn words_used(c: &Comparison) -> Vec<Word> {
-    [
-        Word::Identical,
-        Word::WithinTolerance,
-        Word::SameAsRepeats,
-        Word::Differs,
-        Word::NotCompared,
-    ]
-    .into_iter()
-    .filter(|w| c.rows.iter().any(|r| r.word == Some(*w)))
-    .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_full_drive_is_said_in_one_sentence() {
-        let full = io::ErrorKind::StorageFull.into();
-        let why = said(Path::new("gone.html"), full);
-        assert_eq!(why, "The report wasn't saved. The drive is full.");
-    }
 }

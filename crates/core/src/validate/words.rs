@@ -1,8 +1,7 @@
-//! The words and numbers of a comparison, written once: the page, its report and the file for programs
-//! show the same.
+//! The words and numbers of a comparison, written once: the page and its report show the same.
 use super::{
     Comparison, Distance, Fact, Fact::Known, Kind, Largest, Moment, Numbers, Place, Quantity,
-    RecordIssue, Row, Run, Settings, Tolerance, Volume, Why,
+    RecordIssue, Row, Run, Settings, Tolerance, Volume, Why, Word,
 };
 use serde_json::Value;
 
@@ -138,6 +137,21 @@ pub fn missing(r: &Row) -> String {
         .join(" · ")
 }
 
+/// How many values are outside, if any were compared. With none of them, only a number that one of the
+/// results doesn't have can make a row differ.
+pub fn outside(r: &Row) -> Option<String> {
+    let (outside, missing) = match &r.numbers {
+        _ if r.word == Some(Word::NotCompared) => return None,
+        Some(Numbers::Differences(d)) => (d.outside, d.missing),
+        Some(Numbers::Flooded(f)) => (f.outside(), f.missing),
+        _ => return None,
+    };
+    Some(match missing[0] + missing[1] {
+        n if n > 0 && outside == 0 => format!("0, {n} missing"),
+        _ => outside.to_string(),
+    })
+}
+
 pub fn left_out(r: &Row, unit: &str) -> String {
     let mut note = missing(r);
     if let Some(n) = r.wet_depth {
@@ -263,6 +277,25 @@ pub fn errors(run: &Run) -> Vec<String> {
 }
 
 pub fn summary(c: &Comparison, i: usize) -> String {
+    told(c, i).concat().join(" · ")
+}
+
+/// What made a result, and what has to be known of its run before any number is read.
+pub fn brief(c: &Comparison, i: usize) -> String {
+    let [mut parts, run] = told(c, i);
+    let origin = &c.files[i].origin;
+    let mut said = std::iter::once(&origin.file).chain(&origin.record);
+    parts.extend(said.find_map(|r| match r.rules {
+        Known(rules) => Some(format!("as {rules}")),
+        _ => None,
+    }));
+    let bad = |s: &String| s.starts_with("Unstable at") || s == "Ended early";
+    parts.extend(run.into_iter().filter(bad));
+    parts.join(" · ")
+}
+
+/// What made a result, and how its run went.
+fn told(c: &Comparison, i: usize) -> [Vec<String>; 2] {
     use RecordIssue::*;
     let origin = &c.files[i].origin;
     let file = &origin.file;
@@ -290,6 +323,7 @@ pub fn summary(c: &Comparison, i: usize) -> String {
             s => fact(s),
         });
     }
+    let made = std::mem::take(&mut parts);
     let early = c
         .windows
         .get(i)
@@ -346,7 +380,7 @@ pub fn summary(c: &Comparison, i: usize) -> String {
             .into(),
         );
     }
-    parts.join(" · ")
+    [made, parts]
 }
 
 pub fn side(i: usize) -> String {

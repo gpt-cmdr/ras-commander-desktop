@@ -21,13 +21,15 @@ fn asked(h: &mut Window) -> std::sync::mpsc::Sender<Option<PathBuf>> {
 }
 
 fn answered(h: &mut Window, answer: &std::sync::mpsc::Sender<Option<PathBuf>>, html: &Path) {
+    let order = h.state().validation.saving.order.as_ref().unwrap();
+    order.replaced.take(html);
     answer.send(Some(html.to_owned())).unwrap();
     wait(h, "report", |a| {
         a.pick.is_none() && a.validation.saving.progress().is_none()
     });
 }
 
-/// Both files of a report that was saved there.
+/// A report that was saved there, and its numbers for programs.
 fn save(h: &mut Window, html: &Path) -> (String, Value) {
     let answer = asked(h);
     answered(h, &answer, html);
@@ -36,28 +38,31 @@ fn save(h: &mut Window, html: &Path) -> (String, Value) {
 }
 
 fn read(html: &Path) -> (String, Value) {
-    let json = fs::read_to_string(html.with_extension("json")).unwrap();
-    (
-        fs::read_to_string(html).unwrap(),
-        serde_json::from_str(&json).unwrap(),
-    )
+    let page = fs::read_to_string(html).unwrap();
+    let json = saved::json(&page);
+    (page, json)
 }
 
 /// What the person sees of a file in a browser is looked at with the other pictures of the tests.
 fn keep(html: &Path, name: &str) {
     if let Some(dir) = std::env::var_os("RAS_GUI_TEST_PICTURES") {
-        for end in ["html", "json"] {
-            let to = PathBuf::from(&dir).join(name).with_extension(end);
-            fs::copy(html.with_extension(end), to).unwrap();
-        }
+        let to = PathBuf::from(dir).join(name).with_extension("html");
+        fs::copy(html, to).unwrap();
     }
 }
 
 #[test]
-fn report_is_a_page_and_its_numbers() {
+fn report_is_one_file() {
     with_page("save report", |h, m| {
         compare_now(h);
         let html = m.prj.with_file_name("report.html");
+        let names = || {
+            let all = fs::read_dir(m.prj.parent().unwrap()).unwrap().flatten();
+            let mut all: Vec<_> = all.map(|e| e.file_name()).collect();
+            all.sort();
+            all
+        };
+        let mut there = names();
         let before: Vec<_> = [&m.prj, &m.project, &m.solver]
             .map(|f| fs::read(f).unwrap())
             .into();
@@ -72,7 +77,7 @@ fn report_is_a_page_and_its_numbers() {
             "{}",
             json["picture"]
         );
-        h.get_by_label("Saved report.html and report.json");
+        h.get_by_label("Saved report.html");
         h.get_by_label("Show in Explorer");
         picture(h, "validate-saved");
         press(h, "Open");
@@ -81,15 +86,9 @@ fn report_is_a_page_and_its_numbers() {
             .map(|f| fs::read(f).unwrap())
             .into();
         assert!(before == after);
-        let folder = m.prj.parent().unwrap();
-        let all = fs::read_dir(folder)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name());
-        assert!(
-            all.into_iter()
-                .all(|n| !n.to_string_lossy().ends_with(".part"))
-        );
+        there.push("report.html".into());
+        there.sort();
+        assert_eq!(names(), there);
     });
 }
 
@@ -111,14 +110,17 @@ fn report_opens_in_the_browser() {
 fn report_dialog_begins_in_the_project_and_can_be_left() {
     with_page("leave dialog", |h, m| {
         compare_now(h);
+        // Midnight can come between two looks at the clock.
+        let now = || chrono::Local::now().format("%Y-%m-%d ").to_string();
+        let before = now();
         let answer = asked(h);
-        let (folder, name) = h.state().validation.saving.name().unwrap();
+        let (folder, name, _) = h.state().validation.saving.start().unwrap();
         assert_eq!(folder, m.prj.parent().unwrap());
-        let now = chrono::Local::now().format("%Y-%m-%d ").to_string();
-        let time = name.strip_prefix(&format!("M p01 comparison {now}"));
-        let time = time
-            .and_then(|t| t.strip_suffix(".html"))
-            .unwrap_or_else(|| panic!("{name}"));
+        let time = [before, now()].iter().find_map(|day| {
+            let time = name.strip_prefix(&format!("M p01 comparison {day}"))?;
+            time.strip_suffix(".html").map(str::to_owned)
+        });
+        let time = time.unwrap_or_else(|| panic!("{name}"));
         assert!(
             time.len() == 4 && time.chars().all(|c| c.is_ascii_digit()),
             "{name}"
@@ -161,7 +163,7 @@ fn report_needs_a_finished_comparison() {
     });
 }
 
-/// The page, its report and the file for programs show the same numbers in the same rows.
+/// The window, the report and its numbers for programs are the same in the same rows.
 fn same(h: &mut Window, m: &Made, name: &str) -> (String, Value) {
     let html = m.prj.with_file_name("report.html");
     let (page, json) = save(h, &html);
@@ -574,7 +576,8 @@ fn window_goes_on_and_can_stop_a_report_while_its_map_is_drawn() {
         let folder = m.prj.with_file_name("reports");
         fs::create_dir(&folder).unwrap();
         let answer = asked(h);
-        answer.send(Some(folder.join("report.html"))).unwrap();
+        let chosen = folder.join("report.html");
+        answer.send(Some(chosen)).unwrap();
         let first = std::cell::RefCell::new(Vec::new());
         wait(h, "tiles of the report", |a| {
             first.borrow_mut().extend(asks.try_iter());
@@ -608,11 +611,14 @@ fn report_is_whole_or_gone_when_the_program_ends() {
         let html = folder.join("report.html");
         app.validation.save(Some(html), &ctx);
         drop(std::mem::replace(app, App::new(Settings::default())));
-        let count = || fs::read_dir(&folder).unwrap().count();
-        let now = count();
-        assert!([0, 2].contains(&now), "{now}");
+        let files = || {
+            let all = fs::read_dir(&folder).unwrap().flatten();
+            all.map(|e| e.file_name()).collect::<Vec<_>>()
+        };
+        let now = files();
+        assert!(now.is_empty() || now == ["report.html"], "{now:?}");
         std::thread::sleep(Duration::from_secs(2));
-        assert_eq!(count(), now);
+        assert_eq!(files(), now);
     });
 }
 
@@ -684,8 +690,10 @@ fn report_holds_the_comparison_of_the_click() {
         press(h, "p02  Large storm");
         h.run_steps(3);
         assert!(h.state().validation.table.is_none());
+        // What the check finds is about the comparison of the click.
+        date(&m.prj.with_extension("p01"), 100);
         answered(h, &answer, &html);
-        h.get_by_label("Saved report.html and report.json");
+        h.get_by_label("Saved report.html");
         let (page, json) = read(&html);
         assert_eq!(
             (&json["plan"]["number"], &json["plan"]["title"]),
@@ -693,7 +701,9 @@ fn report_holds_the_comparison_of_the_click() {
         );
         assert!(page.contains("1.000") && !page.contains("Changed meanwhile."));
         assert!(saved::agree(&page, &json) > 0);
+        assert!(page.contains("▲ Out of date</strong>"));
         assert!(h.state().validation.table.is_none() && !h.state().validation.old);
+        h.state_mut().validation.saving.result = None;
     });
 }
 
@@ -707,7 +717,8 @@ fn report_that_is_stopped_leaves_nothing() {
         let order = h.state_mut().validation.saving.order.take().unwrap();
         answer.send(None).unwrap();
         let (stop, percent) = (AtomicBool::new(true), AtomicUsize::new(0));
-        let saved = order.save(folder.join("report.html"), &stop, &percent);
+        let target = ras_gui_core::validate::report::Target::new(folder.join("report.html"), None);
+        let saved = order.save(target, &stop, &percent);
         assert!(matches!(saved, Ok(None)));
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
     });
@@ -725,27 +736,16 @@ fn folders_are_in_a_report_only_with_the_tick() {
         c.rows[1].detail = Some(format!("{folder} is on the computer"));
         let html = m.prj.with_file_name("report.html");
         save(h, &html);
-        let both = || {
-            let texts =
-                ["html", "json"].map(|e| fs::read_to_string(html.with_extension(e)).unwrap());
-            texts.map(|t| t.replace(r"\\", r"\"))
-        };
-        for text in both() {
-            assert!(
-                !text.contains(&folder) && text.contains("M.p01.hdf") && text.contains("M.prj")
-            );
-            assert!(text.contains("Second result: access is denied."));
-        }
+        let text = || fs::read_to_string(&html).unwrap().replace(r"\\", r"\");
+        let page = text();
+        assert!(!page.contains(&folder) && page.contains("M.p01.hdf") && page.contains("M.prj"));
+        assert!(page.contains("Second result: access is denied."));
         press(h, "Include folder names");
         let a = asked(h);
         answered(h, &a, &html);
-        for text in both() {
-            assert!(
-                text.contains(&folder)
-                    && text.contains(m.solver.parent().unwrap().to_str().unwrap())
-            );
-            assert!(!text.contains("M.p09"));
-        }
+        let page = text();
+        let solver = m.solver.parent().unwrap().to_str().unwrap();
+        assert!(page.contains(&folder) && page.contains(solver) && !page.contains("M.p09"));
     });
 }
 
@@ -754,24 +754,155 @@ fn report_that_cannot_be_written_says_why_in_one_line() {
     with_page("report refused", |h, m| {
         compare_now(h);
         let html = m.prj.with_file_name("notes.html");
-        fs::write(html.with_extension("json"), "mine").unwrap();
+        // Somebody else's page came after the dialog had looked.
         let answer = asked(h);
-        answered(h, &answer, &html);
-        h.get_by_label("notes.json is there already and would be replaced. Choose another name.");
+        fs::write(&html, "mine").unwrap();
+        answer.send(Some(html.clone())).unwrap();
+        wait(h, "report", |a| {
+            a.pick.is_none() && a.validation.saving.progress().is_none()
+        });
+        h.get_by_label("notes.html is there already. Choose another name.");
         picture(h, "validate-not-saved");
-        assert_eq!(
-            fs::read_to_string(html.with_extension("json")).unwrap(),
-            "mine"
-        );
-        assert!(!html.exists());
+        assert_eq!(fs::read_to_string(&html).unwrap(), "mine");
         // A name without the ending gets it. It can't take the place of a result.
         let answer = asked(h);
         answered(h, &answer, &m.project);
-        h.get_by_label("Saved M.p01.hdf.html and M.p01.hdf.json");
+        h.get_by_label("Saved M.p01.hdf.html");
         assert!(m.project.with_file_name("M.p01.hdf.html").exists());
         // The dialog didn't ask about that one.
         let answer = asked(h);
         answered(h, &answer, &m.project);
         h.get_by_label("M.p01.hdf.html is there already. Choose another name.");
+    });
+}
+
+/// Gives a result other contents that no look at its size and date can tell.
+fn changed_behind_the_date(of: &Path, like: &Path) {
+    let before = fs::metadata(of).unwrap();
+    fs::write(of, fs::read(like).unwrap()).unwrap();
+    let file = fs::File::options().write(true).open(of).unwrap();
+    file.set_modified(before.modified().unwrap()).unwrap();
+    let after = file.metadata().unwrap();
+    assert_eq!(
+        (after.len(), after.modified().unwrap()),
+        (before.len(), before.modified().unwrap())
+    );
+}
+
+const CHANGED: &str = "There is no picture of the map. A result has changed since it was compared.";
+
+#[test]
+fn map_of_a_result_that_changed_is_never_beside_the_old_numbers() {
+    with_page("changed map", |h, m| {
+        map_tests::squares(&m.project, false, false);
+        map_tests::squares(&m.solver, false, true);
+        compare_now(h);
+        changed_behind_the_date(&m.solver, &m.project);
+        let html = m.prj.with_file_name("report.html");
+        let (page, json) = save(h, &html);
+        assert!(!page.contains("<figure>") && page.contains(CHANGED));
+        assert!(page.contains("▲ Out of date</strong>") && page.contains("2.000"));
+        assert_eq!(json["out_of_date"], true);
+        // The page in the window knows it now too.
+        h.get_by_label("Out of date");
+    });
+}
+
+#[test]
+fn map_of_a_result_that_changes_while_it_is_drawn_is_left_out() {
+    let _asked = Asked::new();
+    with_page("changing map", |h, m| {
+        map_tests::squares(&m.project, false, false);
+        map_tests::squares(&m.solver, false, true);
+        compare_now(h);
+        let layers = Some(results([1.0, 2.0, 3.0]));
+        let (mapper, place) = (Mapper::default(), wish("EPSG:2965", "ft"));
+        let made = map::make(&m.project, layers, mapper, place).unwrap();
+        let map = &mut h.state_mut().map;
+        map.show(m.project.clone(), made).unwrap();
+        map.set_streets(true).unwrap();
+        // The drawing waits for its tiles, and a tile for the change.
+        let (ask, asks) = channel();
+        cache::set_fetcher(move |_, done| {
+            let _ = ask.send(done);
+        });
+        cache::clear();
+        let html = m.prj.with_file_name("report.html");
+        let answer = asked(h);
+        let (solver, project) = (m.solver.clone(), m.project.clone());
+        let tiles = std::thread::spawn(move || {
+            let mut changed = false;
+            for done in asks {
+                if !std::mem::replace(&mut changed, true) {
+                    changed_behind_the_date(&solver, &project);
+                }
+                done(Err("no tiles in tests".into()));
+            }
+            changed
+        });
+        answered(h, &answer, &html);
+        cache::set_fetcher(|_, done| done(Err("no tiles in tests".into())));
+        h.state_mut().map.set_streets(false).unwrap();
+        assert!(tiles.join().unwrap());
+        let (page, json) = read(&html);
+        assert!(!page.contains("<figure>") && page.contains(CHANGED));
+        assert_eq!(json["out_of_date"], true);
+    });
+}
+
+#[test]
+fn map_of_a_report_is_the_first_row_that_has_one_without_a_highest_water_surface() {
+    with_page("other map", |h, m| {
+        map_tests::squares(&m.project, false, false);
+        map_tests::squares(&m.solver, false, true);
+        compare_now(h);
+        for r in &mut table(h).rows {
+            if r.quantity == v::Quantity::HighestWaterSurface {
+                (r.numbers, r.word) = (None, Some(v::Word::NotCompared));
+                r.reason = Some("The second result has no Maximum Water Surface.".into());
+            }
+        }
+        h.state_mut().validation.diff = Default::default();
+        let (page, json) = save(h, &m.prj.with_file_name("report.html"));
+        let row = json["picture"]["row"].as_u64().unwrap() as usize;
+        assert_eq!(json["rows"][row]["quantity"], "Highest velocity");
+        assert!(page.contains("<figure>"));
+    });
+}
+
+#[test]
+fn what_became_of_a_report_moves_nothing_on_the_page() {
+    with_page("steady page", |h, m| {
+        compare_now(h);
+        let places = |h: &Window| {
+            ["Copy", "What", "Highest water surface"]
+                .map(|l| h.get_all_by_label(l).next().unwrap().rect())
+        };
+        let before = places(h);
+        let html = m.prj.with_file_name("report.html");
+        save(h, &html);
+        assert_eq!(places(h), before);
+        // One that can't be saved, which takes a longer sentence.
+        let answer = asked(h);
+        answered(
+            h,
+            &answer,
+            &m.prj.with_file_name("gone").join("report.html"),
+        );
+        h.get_by_label_contains("The report wasn't saved. ");
+        assert_eq!(places(h), before);
+    });
+}
+
+#[test]
+fn report_is_not_asked_for_while_another_file_is_chosen() {
+    with_page("two dialogs", |h, _| {
+        compare_now(h);
+        let (_open, chosen) = channel();
+        h.state_mut().projection = Some(Job::Working(chosen));
+        press(h, "Save report…");
+        let app = h.state();
+        assert!(app.pick.is_none() && app.validation.saving.order.is_none());
+        h.state_mut().projection = None;
     });
 }

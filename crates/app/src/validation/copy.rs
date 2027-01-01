@@ -174,7 +174,7 @@ impl Page {
                 }
                 Some(Numbers::Flooded(f)) => {
                     cells[14] = f.within.to_string();
-                    cells[15] = (f.in_one[0].number + f.in_one[1].number - f.within).to_string();
+                    cells[15] = f.outside().to_string();
                     for (i, n) in [f.in_both, f.in_one[0], f.in_one[1]].iter().enumerate() {
                         cells[28 + i * 2] = n.number.to_string();
                         cells[29 + i * 2] = decimal(n.area);

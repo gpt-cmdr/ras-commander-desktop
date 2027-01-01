@@ -198,7 +198,7 @@ impl Columns {
             }
             Some(Numbers::Flooded(f)) => {
                 let only = f.in_one[0].number + f.in_one[1].number;
-                cells[4] = format!("{} / {}", f.within, only - f.within);
+                cells[4] = format!("{} / {}", f.within, f.outside());
                 cells[3] = format!("{} wet in both · {only} wet in one", f.in_both.number);
             }
             Some(Numbers::Volume(pair)) => {
@@ -447,6 +447,9 @@ impl Page {
     pub(super) fn center(&mut self, ui: &mut Ui) {
         let table = self.table.clone();
         let small = self.compact;
+        // What is decided by the height stays as it was when this line comes.
+        let whole = ui.available_height();
+        self.saved_line(ui);
         let height = ui.available_height();
         let against = table.as_ref().is_some_and(|c| hec(&c.files[0]));
         ui.horizontal_wrapped(|ui| {
@@ -510,7 +513,6 @@ impl Page {
                 }
             });
         }
-        self.saved_line(ui);
         if let Some(notice) = self.notice {
             ui.label(notice);
         }
@@ -565,7 +567,7 @@ impl Page {
         if !(small && self.diff.expanded && show) {
             egui::ScrollArea::vertical()
                 .id_salt("origins")
-                .max_height((ui.available_height() * 0.42).max(90.))
+                .max_height(((ui.available_height() + whole - height) * 0.42).max(90.))
                 .show(ui, |ui| {
                     origins(ui, &c);
                     ui.weak("Second minus first · The inputs are compared by date only.");
@@ -580,7 +582,7 @@ impl Page {
             }
         }
         if show {
-            self.compact = height - self.header_height < 410.;
+            self.compact = whole - self.header_height < 410.;
             if self.compact != small {
                 ui.ctx().request_discard("room for the map");
                 return;

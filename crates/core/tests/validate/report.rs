@@ -1,12 +1,12 @@
-//! A comparison as two files (2.11): what is in them, what isn't, and how they are written.
+//! A comparison as one file (2.11): what is in it and what isn't.
 use super::*;
-use ras_gui_core::validate::report::{About, Picture, Report, beside, make, save};
+use ras_gui_core::validate::report::{About, Picture, make};
 use serde_json::Value;
 use std::path::Path;
 
 #[path = "../data/saved.rs"]
 mod saved;
-use saved::{agree, lines, plain};
+use saved::{agree, data, json, lines, plain};
 
 const MARKS: [&[u8]; 2] = [b"one", b"two"];
 
@@ -39,12 +39,12 @@ fn picture(c: &Comparison) -> Option<Picture> {
     })
 }
 
-fn of(c: &Comparison, about: &About) -> (Report, Value) {
+fn of(c: &Comparison, about: &About) -> (String, Value) {
     let picture = picture(c);
     let picture = picture.as_ref().ok_or("No row of it has a map.");
-    let report = make(c, about, picture, MARKS);
-    let json = serde_json::from_str(&report.json).unwrap();
-    (report, json)
+    let page = make(c, about, picture, MARKS);
+    let json = json(&page);
+    (page, json)
 }
 
 fn metric(mut f: File) -> File {
@@ -101,7 +101,7 @@ fn kinds() -> Vec<(&'static str, Comparison)> {
 fn page_and_numbers_agree_with_the_comparison_for_every_kind_of_model() {
     for (name, c) in kinds() {
         let (report, json) = of(&c, &about());
-        let count = agree(&report.html, &json);
+        let count = agree(&report, &json);
         println!("{name}: {} rows, {count} numbers", c.rows.len());
         assert_eq!(count == 0, name == "nothing compared", "{name}");
         // Every row of the comparison is there in its order, and its exact numbers.
@@ -159,7 +159,7 @@ fn numbers_keep_every_digit_in_one_file_and_those_of_the_window_in_the_other() {
         let value = number["value"].as_f64().unwrap();
         assert!((value - exact).abs() < 1e-15, "{value}, not {exact}");
     }
-    let line = lines(&report.html).remove(0);
+    let line = lines(&report).remove(0);
     assert_eq!(line.get("Largest difference"), "0.667");
     assert_eq!(line.get("Exact difference"), "0.6666666666666666");
     assert_eq!(line.get("First"), "0.3333333333333333");
@@ -178,19 +178,18 @@ fn results_and_repeats_keep_their_places() {
         let hash: String = f.sha256.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(json["results"][i]["sha256"], hash);
         let head = report
-            .html
             .find("HEC-RAS&#39;s own repeats</h2>")
-            .or_else(|| report.html.find("HEC-RAS's own repeats</h2>"));
-        assert_eq!(report.html.find(&hash).unwrap() > head.unwrap(), i > 1);
+            .or_else(|| report.find("HEC-RAS's own repeats</h2>"));
+        assert_eq!(report.find(&hash).unwrap() > head.unwrap(), i > 1);
     }
-    assert!(plain(&report.html).contains("lowest "));
+    assert!(plain(&report).contains("lowest "));
 }
 
 #[test]
 fn changed_tolerances_say_so_and_keep_the_usual_ones_beside_them() {
     let usual = both(&mixed(), &mixed());
     let (report, json) = of(&usual, &about());
-    assert!(report.html.contains("<h2>Usual tolerances</h2>"));
+    assert!(report.contains("<h2>Usual tolerances</h2>"));
     assert!(
         json["tolerances"]
             .as_array()
@@ -205,10 +204,7 @@ fn changed_tolerances_say_so_and_keep_the_usual_ones_beside_them() {
     };
     let c = tried(&mixed(), &mixed(), Some(set)).unwrap();
     let (report, json) = of(&c, &about());
-    assert!(
-        report.html.contains("<h2>Tolerances changed</h2>")
-            && !report.html.contains("Usual tolerances")
-    );
+    assert!(report.contains("<h2>Tolerances changed</h2>") && !report.contains("Usual tolerances"));
     for t in json["tolerances"].as_array().unwrap() {
         let changed = ["Water surface", "Peak time"].contains(&t["name"].as_str().unwrap());
         assert_eq!(t["changed"], changed, "{t}");
@@ -236,7 +232,7 @@ fn what_is_no_number_has_a_reason() {
     }
     let report = of(&c, &about()).0;
     for word in ["NaN", "nan", "inf\"", "Infinity", "-0.0", "-0,"] {
-        assert!(!report.json.contains(word), "{word}");
+        assert!(!data(&report).contains(word), "{word}");
     }
     let json = of(&c, &about()).1;
     let d = &json["rows"][0]["differences"];
@@ -328,21 +324,20 @@ fn telling() -> (Comparison, About, Picture) {
 }
 
 #[test]
-fn folders_computer_and_user_stay_out_of_both_files() {
+fn folders_computer_and_user_stay_out() {
     let (c, about, picture) = telling();
     let why = picture.notes[0].clone();
     for picture in [Ok(&picture), Err(why.as_str())] {
-        let report = make(&c, &about, picture, MARKS);
-        for text in [&report.html, &report.json] {
-            for what in private() {
-                assert!(!holds(text, &what), "{what}");
-            }
-            // The names of the files are always there.
-            for f in &c.files {
-                assert!(text.contains(f.path.file_name().unwrap().to_str().unwrap()));
-            }
-            assert!(text.contains("Small.prj"));
+        let page = make(&c, &about, picture, MARKS);
+        for what in private() {
+            assert!(!holds(&page, &what), "{what}");
         }
+        // The names of the files are always there.
+        for f in &c.files {
+            let name = f.path.file_name().unwrap().to_str().unwrap();
+            assert!(page.contains(name));
+        }
+        assert!(page.contains("Small.prj"));
     }
 }
 
@@ -352,20 +347,176 @@ fn folders_come_with_the_tick_and_nothing_else_changes() {
     let without = make(&c, &about, Ok(&picture), MARKS);
     about.folders = true;
     let with = make(&c, &about, Ok(&picture), MARKS);
-    let json: Value = serde_json::from_str(&with.json).unwrap();
+    let json = json(&with);
     let place = folder().to_str().unwrap().to_owned();
     assert_eq!(json["project"]["folder"], place);
     assert_eq!(json["results"][3]["folder"], place);
-    for (with, without) in [(&with.html, &without.html), (&with.json, &without.json)] {
-        let old: Vec<_> = without.lines().collect();
-        let more = with.lines().filter(|l| !old.contains(l));
-        let more: Vec<_> = more.map(|l| l.replace("\\\\", "\\")).collect();
-        assert!(
-            !more.is_empty() && more.iter().all(|l| l.contains(&place)),
-            "{more:?}"
-        );
-        // What a text says of other folders stays away.
-        assert!(!holds(with, "secret client"));
+    let old: Vec<_> = without.lines().collect();
+    let more = with.lines().filter(|l| !old.contains(l));
+    let more: Vec<_> = more.map(|l| l.replace("\\\\", "\\")).collect();
+    assert!(
+        more.len() > 1 && more.iter().all(|l| l.contains(&place)),
+        "{more:?}"
+    );
+    // What a text says of other folders stays away.
+    assert!(!holds(&with, "secret client"));
+}
+
+/// The user and the computer, as a program can write them.
+fn who() -> [String; 2] {
+    let of = |names: [&str; 2]| names.iter().find_map(|n| std::env::var(n).ok());
+    [["USERNAME", "USER"], ["COMPUTERNAME", "HOSTNAME"]]
+        .map(|names| of(names).unwrap_or_else(|| "nobody".into()))
+}
+
+#[test]
+fn a_text_of_a_program_names_no_folder_user_or_computer_in_any_form() {
+    let [user, computer] = who();
+    let forms = [
+        format!("{} did it", user.to_uppercase()),
+        format!(
+            "{}@{}: refused",
+            user.to_lowercase(),
+            computer.to_lowercase()
+        ),
+        format!(r"\\{computer}\jobs\M.p01.hdf is gone"),
+        format!("open c:/Users/{user}/jobs/a b"),
+        format!("see file:///C:/Users/{user}/jobs%20b"),
+        format!("C%3A%5CUsers%5C{user}%5Cjobs"),
+        r"C:\PROGRA~1\jobs\x is gone".into(),
+        r"..\jobs\x is gone".into(),
+        format!("'C:\\Users\\{user}\\jobs b\\M.prj'"),
+    ];
+    for form in forms {
+        let (_, mut c) = kinds().remove(5);
+        let units = [form.clone(), form.clone()];
+        for r in &mut c.rows {
+            (r.reason, r.detail) = (Some(form.clone()), Some(form.clone()));
+            if let Some(Numbers::Volume(pair)) = &mut r.numbers {
+                [pair[0].unit, pair[1].unit] = units.clone();
+            }
+            if let Some(s) = &mut r.repeats {
+                s.unit = form.clone();
+            }
+        }
+        c.excluded = vec![ras_gui_core::validate::Refused {
+            reason: form.clone(),
+            detail: Some(form.clone()),
+        }];
+        let about = About {
+            status: vec![form.clone()],
+            ..about()
+        };
+        let drawn = Picture {
+            notes: vec![form.clone()],
+            ..picture(&c).unwrap()
+        };
+        for picture in [Ok(&drawn), Err(form.as_str())] {
+            let page = make(&c, &about, picture, MARKS);
+            for what in [user.as_str(), &computer, "jobs", "Users", "PROGRA~1"] {
+                assert!(!holds(&page, what), "{what} of {form}");
+            }
+        }
+    }
+}
+
+#[test]
+fn permissions_that_are_not_known_are_counted_and_not_named() {
+    let names = who().map(|n| {
+        n.to_lowercase()
+            .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+    });
+    let mut f = origins::solver();
+    let used = serde_json::json!({"unqualified_features_used": ["event.wind", names[0], names[1]]});
+    origins::say(
+        &mut f,
+        "Results/Unsteady",
+        "Fast Unsteady Provenance",
+        &used.to_string(),
+    );
+    let mut r = origins::engine_record();
+    r["report"]["provenance"]["granted"] = serde_json::json!([format!("plan.{}", names[0])]);
+    let (page, json) = of(&origins::with_record(&f, r), &about());
+    for name in &names {
+        assert!(!holds(&page, name), "{name}");
+    }
+    let said = |part: &str| {
+        let all = json["results"][0][part].as_array().unwrap();
+        let one = all.iter().find(|f| f["name"] == "Permissions").unwrap();
+        one["value"].as_str().unwrap().to_owned()
+    };
+    let file = "Wind, 2 permissions this version doesn't know";
+    assert_eq!(said("from_the_file"), file);
+    let record = "1 permission this version doesn't know";
+    assert_eq!(said("from_the_run_record"), record);
+    assert!(plain(&page).contains(file) && plain(&page).contains(record));
+}
+
+#[test]
+fn what_the_engineer_typed_stays_but_for_folders() {
+    let typed = |text: &str| {
+        let mut c = both(&mixed(), &mixed());
+        c.rows[0].kind = cells(text);
+        if let Some(Numbers::Differences(d)) = &mut c.rows[0].numbers {
+            d.largest.as_mut().unwrap().place = Place::Name(vec![text.into()]);
+        }
+        let about = About {
+            project: text.into(),
+            title: text.into(),
+            ..about()
+        };
+        let (page, json) = of(&c, &about);
+        let all = [
+            &json["project"]["title"],
+            &json["plan"]["title"],
+            &json["rows"][0]["area"],
+            &json["rows"][0]["differences"]["largest"]["place"],
+        ];
+        let all = all.map(|t| t.as_str().unwrap().to_owned());
+        assert!(plain(&page).contains(&all[0]));
+        all
+    };
+    let [user, computer] = who();
+    for text in [
+        user.as_str(),
+        &computer,
+        "C: channel 1/2",
+        r"Mill\Race",
+        r"Mill\St. Clair",
+        "Left / right bank, 1D/2D",
+        "Design for https://example.com/a/b.prj?c=d",
+        "www.example.com/x.html",
+        "a </b> & <i>",
+    ] {
+        assert_eq!(typed(text), [text; 4]);
+    }
+    for path in [
+        r"C:\jobs\x",
+        "c:/jobs/x",
+        r"c:jobs\x",
+        r"\\server\jobs",
+        "//server/jobs",
+        "file:///c:/jobs",
+        "smb://server/jobs",
+        r"%USERPROFILE%\jobs",
+        r"$env:TEMP\jobs",
+        r"..\jobs\x",
+        "~/jobs",
+        "/home/me/jobs",
+        r"\Users\me\jobs",
+        r"old\jobs\M.prj",
+        "jobs/M.p01",
+        "C%3A%5Cjobs",
+        "\"C:\\jobs\"",
+        "(C:/jobs b/c d)",
+    ] {
+        for now in typed(&format!("From {path} again")) {
+            assert!(
+                now.starts_with("From ") && now.ends_with("[path omitted]"),
+                "{now}"
+            );
+            assert!(!now.contains("jobs"), "{now}");
+        }
     }
 }
 
@@ -383,7 +534,14 @@ fn page_is_complete_and_loads_nothing() {
     c.rows[0].reason = Some("www.example.com/x.html says so".into());
     for (_, c) in kinds().into_iter().chain([("", c)]) {
         let report = make(&c, &about, Ok(&picture), MARKS);
-        let html = without_pictures(&report.html).to_lowercase();
+        let html = without_pictures(&report).to_lowercase();
+        // The title stays as it was typed, and is no link.
+        assert!(html.contains("see https://example.com/a and [path omitted]</bdi>"));
+        let html = html.replace("https://example.com/a", "");
+        assert_eq!(
+            html.matches("<a ").count(),
+            html.matches("<a href=\"#").count()
+        );
         for word in [
             "http:",
             "https:",
@@ -392,32 +550,28 @@ fn page_is_complete_and_loads_nothing() {
             "example.com",
             "url(",
             "@import",
-            "<script",
             "<link",
             "<iframe",
             "<object",
-            "<a ",
             "javascript:",
             " onload",
             " onclick",
             "src=\"h",
         ] {
             assert!(!html.contains(word), "{word}");
-            assert!(!report.json.contains(word) || word == "//", "{word}");
         }
         assert_eq!(html.matches("src=").count(), 3);
         // The only style that the page lets in is its own.
         use base64::Engine as _;
         use sha2::Digest as _;
         let (style, _) = report
-            .html
             .split_once("<style>")
             .unwrap()
             .1
             .split_once("</style>")
             .unwrap();
         let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(style));
-        assert!(report.html.contains(&format!("content=\"default-src 'none'; img-src data:; style-src 'sha256-{hash}'; base-uri 'none'; form-action 'none'\"")));
+        assert!(report.contains(&format!("content=\"default-src 'none'; img-src data:; style-src 'sha256-{hash}'; base-uri 'none'; form-action 'none'\"")));
         assert!(!html.contains("style=\""));
     }
 }
@@ -442,13 +596,13 @@ fn names_of_a_model_cannot_change_the_page() {
         ..about()
     };
     let (report, json) = of(&c, &about);
-    let html = &report.html;
+    let html = &report;
     assert_eq!(
         (
             html.matches("</style>").count(),
-            html.matches("<script").count()
+            html.matches("</script>").count()
         ),
-        (1, 0)
+        (1, 1)
     );
     assert!(html.contains("A &lt; B &amp; &quot;C&quot; &#39;D&#39; &lt;/style&gt;"));
     assert!(html.contains("Ποταμός 河流 &#x200f;&#x202e;end</bdi>"));
@@ -472,14 +626,14 @@ fn between_tags<'a>(html: &'a str, tag: &str) -> &'a str {
 #[test]
 fn out_of_date_is_said_at_the_top() {
     let c = both(&mixed(), &mixed());
-    assert!(!of(&c, &about()).0.html.contains("Out of date"));
+    assert!(!of(&c, &about()).0.contains("Out of date"));
     let old = About {
         status: vec!["Out of date".into()],
         out_of_date: Some(true),
         ..about()
     };
     let (report, json) = of(&c, &old);
-    let at = |text: &str| report.html.find(text).unwrap();
+    let at = |text: &str| report.find(text).unwrap();
     assert!(at("▲ Out of date") < at("This report puts"));
     assert_eq!(
         (&json["out_of_date"], &json["status"][0]),
@@ -490,7 +644,7 @@ fn out_of_date_is_said_at_the_top() {
 #[test]
 fn only_words_that_occur_are_explained_and_none_is_a_verdict() {
     let terms = |c: &Comparison| {
-        let html = of(c, &about()).0.html;
+        let html = of(c, &about()).0;
         let all = html
             .split_once("<dl class=\"terms\">")
             .unwrap()
@@ -544,7 +698,7 @@ fn picture_says_what_was_drawn_or_why_there_is_none() {
     };
     let l = d.largest.as_ref().unwrap();
     let text = json["picture"]["text"].as_str().unwrap();
-    assert!(plain(&report.html).contains(text));
+    assert!(plain(&report).contains(text));
     for part in [
         format!("cell {}", l.place),
         format!("first {} ft, second {} ft", l.values[0], l.values[1]),
@@ -562,23 +716,15 @@ fn picture_says_what_was_drawn_or_why_there_is_none() {
     picture.marked = false;
     let report = make(&c, &about(), Ok(&picture), MARKS);
     assert!(
-        report
-            .html
-            .contains("Water surface over time, cells of 2D area Area, at 2024-01-01 22:00:00."),
+        report.contains("Water surface over time, cells of 2D area Area, at 2024-01-01 22:00:00."),
         "{}",
-        {
-            let json: Value = serde_json::from_str(&report.json).unwrap();
-            json["picture"].clone()
-        }
+        { saved::json(&report)["picture"].clone() }
     );
-    assert!(!report.html.contains("The ring marks"));
+    assert!(!report.contains("The ring marks"));
     let none = make(&c, &about(), Err("The map could not be drawn."), MARKS);
-    assert!(
-        none.html
-            .contains("There is no picture of the map. The map could not be drawn.")
-    );
-    assert!(!none.html.contains("<figure>"));
-    agree(&none.html, &serde_json::from_str(&none.json).unwrap());
+    assert!(none.contains("There is no picture of the map. The map could not be drawn."));
+    assert!(!none.contains("<figure>"));
+    agree(&none, &saved::json(&none));
 }
 
 #[test]
@@ -588,7 +734,6 @@ fn structure_of_the_numbers_stays_as_it_is() {
         f.path = format!("result-{i}.hdf").into();
         f.sha256 = [i as u8; 32];
     }
-    c.files.truncate(3);
     c.rows.retain(|r| match r.quantity {
         HighestWaterSurface | HighestVelocity => {
             r.kind == cells("North") || r.kind == faces("North")
@@ -601,9 +746,19 @@ fn structure_of_the_numbers_stays_as_it_is() {
     c.rows[1].numbers = None;
     c.rows[1].word = Some(NotCompared);
     c.rows[1].reason = Some("The second result has no Maximum Face Velocity.".into());
-    let report = of(&c, &about()).0;
-    let fixed: Vec<_> = report
-        .json
+    let (report, json) = of(&c, &about());
+    // Every run that a row names is one of the results.
+    let results = json["results"].as_array().unwrap();
+    for row in json["rows"].as_array().unwrap() {
+        for run in ["low_run", "high_run"].map(|n| &row["hec_ras_runs_apart"][n]) {
+            assert!(
+                run.is_null() || results.iter().any(|r| &r["which"] == run),
+                "{run}"
+            );
+        }
+    }
+    let fixed: Vec<_> = data(&report)
+        .trim()
         .lines()
         .map(|l| match l.trim_start().starts_with("\"modified\"") {
             // The time zone is that of the computer.
@@ -619,188 +774,4 @@ fn structure_of_the_numbers_stays_as_it_is() {
         assert_eq!(a, b, "line {}", i + 1);
     }
     assert_eq!(now.len(), kept.len());
-}
-
-// Writing.
-
-struct Spot(PathBuf);
-
-impl Spot {
-    fn new() -> Self {
-        static COUNT: AtomicUsize = AtomicUsize::new(0);
-        let n = COUNT.fetch_add(1, Ordering::Relaxed);
-        let dir = folder().join(format!("report-{}-{n}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
-        Self(dir)
-    }
-
-    /// Everything in the folder with what is in it.
-    fn all(&self) -> Vec<(String, String)> {
-        let entries = std::fs::read_dir(&self.0).unwrap().map(|e| e.unwrap());
-        let mut all: Vec<_> = entries
-            .map(|e| {
-                (
-                    e.file_name().into_string().unwrap(),
-                    std::fs::read_to_string(e.path()).unwrap_or_default(),
-                )
-            })
-            .collect();
-        all.sort();
-        all
-    }
-}
-
-impl Drop for Spot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn report(mark: &str) -> Report {
-    Report {
-        html: format!("page {mark}"),
-        json: format!("{{\"format\": \"RAS Commander Desktop comparison\", \"n\": \"{mark}\"}}"),
-    }
-}
-
-#[test]
-fn both_files_are_written_and_replaced_together() {
-    let dir = Spot::new();
-    let html = dir.0.join("M p01 comparison 2027-01-01 0715.html");
-    save(&report("one"), &html, false).unwrap();
-    let all = dir.all();
-    assert_eq!(all.len(), 2, "{all:?}");
-    assert_eq!(all[0].1, "page one");
-    assert_eq!(all[1].0, "M p01 comparison 2027-01-01 0715.json");
-    // Nobody was asked.
-    let why = save(&report("two"), &html, false).unwrap_err();
-    assert_eq!(
-        why,
-        "M p01 comparison 2027-01-01 0715.html is there already. Choose another name."
-    );
-    assert_eq!(dir.all(), all);
-    save(&report("two"), &html, true).unwrap();
-    let new = dir.all();
-    assert_eq!(new.len(), 2);
-    assert!(new[0].1 == "page two" && new[1].1.contains("two"));
-}
-
-#[test]
-fn numbers_of_somebody_else_are_never_replaced() {
-    let dir = Spot::new();
-    let html = dir.0.join("notes.html");
-    let say = "notes.json is there already and would be replaced. Choose another name.";
-    // Alone, even if it is a report's: only the page was asked about.
-    for text in ["{\"mine\": 1}", "no JSON", &report("old").json] {
-        std::fs::write(beside(&html), text).unwrap();
-        for asked in [false, true] {
-            assert_eq!(save(&report("new"), &html, asked).unwrap_err(), say);
-            assert_eq!(dir.all(), [("notes.json".to_owned(), text.to_owned())]);
-        }
-    }
-    // Beside a page that isn't its own.
-    std::fs::write(&html, "my page").unwrap();
-    std::fs::write(beside(&html), "{\"mine\": 1}").unwrap();
-    let before = dir.all();
-    assert_eq!(save(&report("new"), &html, true).unwrap_err(), say);
-    assert_eq!(dir.all(), before);
-    // A folder can have such a name.
-    std::fs::remove_file(beside(&html)).unwrap();
-    std::fs::create_dir(beside(&html)).unwrap();
-    assert_eq!(save(&report("new"), &html, true).unwrap_err(), say);
-}
-
-#[test]
-fn model_files_are_never_written() {
-    let dir = Spot::new();
-    for name in ["M.prj", "M.p01.hdf", "M.g01", "M"] {
-        let file = dir.0.join(name);
-        std::fs::write(&file, "model").unwrap();
-        save(&report("new"), &file, true).unwrap_err();
-    }
-    assert!(dir.all().iter().all(|f| f.1 == "model"));
-    assert_eq!(dir.all().len(), 4);
-}
-
-#[test]
-fn without_a_folder_nothing_is_written_and_one_sentence_says_why() {
-    let dir = Spot::new();
-    let why = save(&report("new"), &dir.0.join("gone/report.html"), false).unwrap_err();
-    assert!(
-        why.starts_with("The report wasn't saved. ") && !why.contains("os error"),
-        "{why}"
-    );
-    assert!(
-        !why.contains("gone") && !why.contains(dir.0.to_str().unwrap()),
-        "{why}"
-    );
-    assert!(dir.all().is_empty());
-}
-
-/// As a browser, Excel or a check for viruses hold a file.
-#[cfg(windows)]
-#[test]
-fn a_file_held_by_another_program_keeps_both_as_they_were() {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    let dir = Spot::new();
-    let html = dir.0.join("report.html");
-    save(&report("old"), &html, false).unwrap();
-    let before = dir.all();
-    for (file, name) in [
-        (html.clone(), "report.html"),
-        (beside(&html), "report.json"),
-    ] {
-        // Nobody else may read it; may write it; may take it away.
-        for share in [0, 1, 3] {
-            let held = std::fs::File::options()
-                .read(true)
-                .share_mode(share)
-                .open(&file)
-                .unwrap();
-            let why = save(&report("new"), &html, true).unwrap_err();
-            drop(held);
-            if (share, name) != (0, "report.json") {
-                assert_eq!(
-                    why,
-                    format!(
-                        "The report wasn't saved: another program has {name} open. Close it there, or choose another name."
-                    )
-                );
-            }
-            assert_eq!(dir.all(), before, "{name} {share}");
-        }
-    }
-    // A page without its numbers doesn't get them if it stays itself.
-    std::fs::remove_file(beside(&html)).unwrap();
-    let before = dir.all();
-    let held = std::fs::File::options()
-        .read(true)
-        .share_mode(1)
-        .open(&html)
-        .unwrap();
-    save(&report("new"), &html, true).unwrap_err();
-    drop(held);
-    assert_eq!(dir.all(), before);
-}
-
-#[cfg(windows)]
-#[test]
-fn a_page_that_may_not_be_written_stays() {
-    let dir = Spot::new();
-    let html = dir.0.join("report.html");
-    save(&report("old"), &html, false).unwrap();
-    let before = dir.all();
-    let set = |on: bool| {
-        let mut may = html.metadata().unwrap().permissions();
-        may.set_readonly(on);
-        std::fs::set_permissions(&html, may).unwrap();
-    };
-    set(true);
-    let why = save(&report("new"), &html, true).unwrap_err();
-    set(false);
-    assert!(
-        why.starts_with("The report wasn't saved. Access was denied."),
-        "{why}"
-    );
-    assert_eq!(dir.all(), before);
 }

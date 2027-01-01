@@ -97,7 +97,8 @@ fn shades(k: usize, q: v::Quantity) -> [usize; 3] {
     }
 }
 
-/// The picture of a report: the chosen row if it has a map, otherwise the highest water surface.
+/// The picture of a report: the chosen row if it has a map, otherwise the highest water surface, and
+/// without one the first row that has a map.
 pub(super) fn drawn(
     c: &Arc<v::Comparison>,
     chosen: Option<usize>,
@@ -116,6 +117,7 @@ pub(super) fn drawn(
         .filter(|&i| mapped(&c.rows[i]))
         .or_else(|| first(true))
         .or_else(|| first(false))
+        .or_else(|| c.rows.iter().position(mapped))
         .ok_or("No row with a map was compared.")?;
     let mut streets = streets.cloned();
     let mut unplaced = None;

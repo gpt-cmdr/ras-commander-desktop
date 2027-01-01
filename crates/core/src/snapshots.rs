@@ -270,11 +270,65 @@ pub(crate) fn private_lines(project: &Path, folders: &[&Path], message: &str) ->
         .collect()
 }
 
-/// Whether a name holds a folder. `</b>` in it is none.
-pub(crate) fn holds_path(name: &str) -> bool {
-    name.replace("</", "<")
-        .split_whitespace()
-        .any(contains_path)
+/// A name that an engineer typed, up to the first folder in it. Everything else stays as it is, because a
+/// changed name would be wrong: "C: channel 1/2", "Mill\Race" and a web address are no folders, and a river
+/// can have somebody's name.
+pub(crate) fn without_folder(name: &str) -> String {
+    let mut before = ' ';
+    for (at, c) in name.char_indices() {
+        if !before.is_alphanumeric() && begins_path(&name[at..], before) {
+            return format!("{}{OMIT}", &name[..at]);
+        }
+        before = c;
+    }
+    name.to_owned()
+}
+
+fn begins_path(rest: &str, before: char) -> bool {
+    let word = rest.split(char::is_whitespace).next().unwrap_or_default();
+    let word = word.to_ascii_lowercase();
+    let slash = ['/', '\\'];
+    let mut letters = word.chars();
+    let first = letters.next().unwrap_or_default();
+    let tail = letters.as_str();
+    let more = |start: &str| word.len() > start.len() && word.starts_with(start);
+    // A drive, a server, or an address of a file.
+    if first.is_alphabetic()
+        && (tail.starts_with("%3a")
+            || (tail.strip_prefix(':')).is_some_and(|t| t.starts_with('/') || t.contains('\\')))
+        || more(r"\\")
+        || more("//") && before != ':'
+        || more("file:")
+        || word.contains("://") && !word.starts_with("http")
+    {
+        return true;
+    }
+    if !before.is_whitespace() && !"\"'“”‘’([{=,;:|>".contains(before) {
+        return false;
+    }
+    // From the root, from here, from home or from a variable.
+    if tail.starts_with(char::is_alphanumeric) && first != '%' && slash.contains(&first) {
+        return tail.contains(slash);
+    }
+    if [r".\", "./", r"..\", "../", r"~\", "~/"]
+        .into_iter()
+        .any(more)
+        || "%$".contains(first) && (tail.contains('\\') || tail.contains("%/"))
+        || word.contains("%5c")
+    {
+        return true;
+    }
+    // A file of a model in a folder.
+    let Some((_, file)) = word
+        .rsplit_once(slash)
+        .filter(|_| !word.starts_with("www."))
+    else {
+        return false;
+    };
+    let end = file.trim_end_matches(|c: char| !c.is_alphanumeric());
+    let end = end.rsplit_once('.').map_or("", |(_, end)| end).as_bytes();
+    matches!(end, b"prj" | b"hdf" | b"dss" | b"rasmap")
+        || matches!(end, [a, b, c] if a.is_ascii_alphabetic() && b.is_ascii_digit() && c.is_ascii_digit())
 }
 
 const OMIT: &str = "[path omitted]";

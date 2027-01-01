@@ -14,12 +14,12 @@ use std::sync::atomic::AtomicBool;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::{find, host, identify, move_new, watch};
+pub(crate) use windows::{alone, find, host, identify, mark, move_new, watch};
 
 #[cfg(not(windows))]
 mod other;
 #[cfg(not(windows))]
-pub(crate) use other::{find, host, identify, move_new, watch};
+pub(crate) use other::{alone, find, host, identify, mark, move_new, watch};
 
 /// Shown for something that was going on and isn't in the hands of this window.
 pub(crate) const UNKNOWN: &str =
@@ -140,13 +140,19 @@ pub(crate) fn reason(e: std::io::Error) -> String {
     }
 }
 
+/// What tells a file from any other that could have its name: drive, number, size and last change.
+pub type Mark = [u64; 4];
+
 /// Writes a file under another name first, so that there is never half of it.
 pub(crate) fn replace(path: &Path, data: &impl Serialize) -> std::io::Result<()> {
     replace_bytes(path, &serde_json::to_vec_pretty(data)?)
 }
 
 pub(crate) fn replace_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let part = part(path)?;
+    let part = path.with_extension(format!(
+        "{:032x}.part",
+        random().map_err(|e| std::io::Error::other(e.to_string()))?
+    ));
     let mut file = fs::File::create_new(&part)?;
     #[cfg(test)]
     crate::consents::tests::pause("begun", path);
@@ -162,12 +168,6 @@ pub(crate) fn replace_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(test)]
     crate::consents::tests::pause("renamed", path);
     result
-}
-
-/// Another name beside a file, for what is not finished.
-pub(crate) fn part(path: &Path) -> std::io::Result<PathBuf> {
-    let random = random().map_err(|e| std::io::Error::other(e.to_string()))?;
-    Ok(path.with_extension(format!("{random:032x}.part")))
 }
 
 /// Saves the record in an attempt's folder, which is `deep` folders below the project's.

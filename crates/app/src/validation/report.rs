@@ -1,7 +1,8 @@
-//! Saves a comparison as a page and its numbers. Both hold what was on the page at the click.
+//! Saves a comparison as a report. It holds what was on the page at the click.
 use super::*;
 use crate::{about, layer_properties::open_in_folder, map::Streets};
-use ras_gui_core::validate::report::{self, About};
+use ras_gui_core::validate::report::{self, About, Mark, Target};
+use std::sync::OnceLock;
 
 /// A report that was asked for. The file dialog is open, or it is being written.
 pub(super) struct Order {
@@ -16,10 +17,24 @@ pub(super) struct Order {
     streets: Option<Streets>,
     folder: PathBuf,
     name: String,
+    pub(super) replaced: Replaced,
+}
+
+/// The file that had the chosen name when the dialog closed. The dialog has just asked whether it may be
+/// replaced, and it asked about no later one.
+#[derive(Clone, Default)]
+pub(crate) struct Replaced(Arc<OnceLock<Mark>>);
+
+impl Replaced {
+    pub(crate) fn take(&self, path: &Path) {
+        if let Some(mark) = report::there(path) {
+            let _ = self.0.set(mark);
+        }
+    }
 }
 
 pub(super) struct Saved {
-    html: PathBuf,
+    page: PathBuf,
     comparison: Arc<v::Comparison>,
     /// Whether the files have changed, and the results among them. `None` if that isn't known.
     check: Option<(bool, bool)>,
@@ -37,21 +52,25 @@ pub(crate) struct Saving {
     wish: Option<Wish>,
     pub(super) order: Option<Order>,
     job: Option<Job<Result<Option<Saved>, String>>>,
-    result: Option<Result<PathBuf, String>>,
+    pub(super) result: Option<Result<PathBuf, String>>,
     stop: Arc<AtomicBool>,
     percent: Arc<AtomicUsize>,
 }
 
 impl Saving {
-    /// The folder and the name that the file dialog begins with.
-    pub(crate) fn name(&self) -> Option<(PathBuf, String)> {
+    /// The folder and the name that the file dialog begins with, and who takes note of what it replaces.
+    pub(crate) fn start(&self) -> Option<(PathBuf, String, Replaced)> {
         let order = self.order.as_ref()?;
-        Some((order.folder.clone(), order.name.clone()))
+        Some((
+            order.folder.clone(),
+            order.name.clone(),
+            order.replaced.clone(),
+        ))
     }
 
     pub(crate) fn progress(&self) -> Option<String> {
         self.job.as_ref()?;
-        // First the files are checked, then the map is drawn.
+        // First the map is drawn, then the files are checked.
         let percent = self.percent.load(Ordering::Relaxed) / 2;
         Some(format!("Saving report  {percent}%"))
     }
@@ -72,28 +91,32 @@ impl Saving {
 impl Order {
     pub(super) fn save(
         mut self,
-        path: PathBuf,
+        target: Target,
         stop: &AtomicBool,
         percent: &AtomicUsize,
     ) -> Result<Option<Saved>, String> {
-        // The dialog asked before it gave the name of a page that is there, but not about this one.
-        let html = path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("html"));
-        let (path, asked) = match html {
-            true => (path, true),
-            false => {
-                let mut name = path.into_os_string();
-                name.push(".html");
-                (name.into(), false)
-            }
-        };
-        report::place(&path, asked)?;
+        target.free()?;
         let c = self.comparison;
+        // The reader opens a file by its name. So the map belongs to the numbers only if each name has the
+        // same file before and after it, and that file still has the contents that were compared.
+        let marks = || [0, 1].map(|i| report::there(&c.files[i].path));
+        let before = marks();
+        let say = |p: f64| percent.store((100. * p) as usize, Ordering::Relaxed);
+        let map = difference::drawn(&c, self.row, self.streets.as_ref(), stop, &say);
+        say(1.);
         let check = check_files(&c, &self.inputs, Some((stop, percent)));
         if stop.load(Ordering::Relaxed) {
             return Ok(None);
         }
+        let map = match (&check, &map) {
+            (Err(_), _) => Err("The results could not be checked."),
+            (Ok((_, different)), _) if *different || before != marks() => {
+                Err("A result has changed since it was compared.")
+            }
+            (_, Ok(None)) => return Ok(None),
+            (_, Ok(Some(map))) => Ok(map),
+            (_, Err(why)) => Err(why.as_str()),
+        };
         let old = match &check {
             Ok((stale, _)) => *stale || self.runs_old,
             Err(_) => self.old,
@@ -112,20 +135,13 @@ impl Order {
         if let Some(version) = about::package() {
             self.about.version = version;
         }
-        let say = |p: f64| percent.store(100 + (100. * p) as usize, Ordering::Relaxed);
-        let map = difference::drawn(&c, self.row, self.streets.as_ref(), stop, &say);
-        let map = match &map {
-            Ok(None) => return Ok(None),
-            Ok(Some(map)) => Ok(map),
-            Err(why) => Err(why.as_str()),
-        };
-        let report = report::make(&c, &self.about, map, [about::MARK, about::CLB]);
+        let page = report::make(&c, &self.about, map, [about::MARK, about::CLB]);
         if stop.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        report::save(&report, &path, asked)?;
+        target.save(&page)?;
         Ok(Some(Saved {
-            html: path,
+            page: target.path().to_owned(),
             comparison: c,
             check: check.ok(),
         }))
@@ -154,27 +170,30 @@ impl Page {
         ui.checkbox(&mut self.saving.folders, "Include folder names");
     }
 
-    /// What became of the last report.
+    /// What became of the last report. It stands below the page, where it moves nothing.
     pub(super) fn saved_line(&mut self, ui: &mut Ui) {
-        match &self.saving.result {
-            None => (),
-            Some(Err(why)) => {
+        let Some(result) = &self.saving.result else {
+            return;
+        };
+        let panel = egui::Panel::bottom("saved report").frame(egui::Frame::NONE);
+        panel.show(ui, |ui| match result {
+            Err(why) => {
                 look::says(ui, Tone::Warn, why);
             }
-            Some(Ok(html)) => {
-                let name = html.file_stem().unwrap_or_default().to_string_lossy();
+            Ok(file) => {
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("Saved {name}.html and {name}.json"));
+                    ui.label(format!("Saved {name}"));
                     if ui.button("Open").clicked() {
-                        let page = egui::OpenUrl::new_tab(html.display());
+                        let page = egui::OpenUrl::new_tab(file.display());
                         ui.ctx().open_url(page);
                     }
                     if ui.button("Show in Explorer").clicked() {
-                        self.saving.wish = Some(Wish::Show(html.clone()));
+                        self.saving.wish = Some(Wish::Show(file.clone()));
                     }
                 });
             }
-        }
+        });
     }
 
     fn asked(&self, project: &Project, streets: Option<Streets>) -> Option<Order> {
@@ -206,6 +225,7 @@ impl Page {
                 file.file_stem()?.to_string_lossy(),
                 self.number
             ),
+            replaced: Replaced::default(),
         })
     }
 
@@ -214,11 +234,12 @@ impl Page {
         let Some((order, path)) = self.saving.order.take().zip(path) else {
             return;
         };
+        let target = Target::new(path, order.replaced.0.get().copied());
         let (stop, percent) = (Arc::<AtomicBool>::default(), Arc::<AtomicUsize>::default());
         self.saving.stop = stop.clone();
         self.saving.percent = percent.clone();
         self.saving.result = None;
-        self.saving.job = Some(Job::start(ctx, move || order.save(path, &stop, &percent)));
+        self.saving.job = Some(Job::start(ctx, move || order.save(target, &stop, &percent)));
     }
 
     pub(super) fn poll_saving(&mut self, ctx: &egui::Context) {
@@ -243,7 +264,7 @@ impl Page {
                 {
                     self.checked(stale, different, true);
                 }
-                Some(Ok(saved.html))
+                Some(Ok(saved.page))
             }
         };
     }
@@ -258,7 +279,7 @@ impl App {
                 self.folder_job = Some(Job::start(ctx, move || open_in_folder(&file)));
             }
             Some(Wish::Save) => {
-                if self.pick.is_some() {
+                if self.pick.is_some() || self.projection.is_some() {
                     return;
                 }
                 let project = self.project.as_ref().unwrap();

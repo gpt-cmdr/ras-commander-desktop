@@ -1,4 +1,5 @@
-//! Reads a saved report again, so that its two files can be held against each other and against the page.
+//! Reads a saved report again, so that its page and its numbers for programs can be held against each other
+//! and against the window.
 use serde_json::Value;
 
 /// A row of the page with its texts, each below its heading or behind its name.
@@ -35,6 +36,18 @@ impl Line {
 
 fn between<'a>(text: &'a str, from: &str, to: &str) -> Option<(&'a str, &'a str)> {
     text.split_once(from)?.1.split_once(to)
+}
+
+/// The numbers for programs, as SKILL.md says to take them out.
+pub fn data(html: &str) -> &str {
+    assert_eq!(html.matches("<script").count(), 1);
+    let block = between(html, "id=\"comparison\">", "</script>");
+    block.unwrap().0
+}
+
+#[allow(dead_code)]
+pub fn json(html: &str) -> Value {
+    serde_json::from_str(data(html)).unwrap()
 }
 
 /// What a browser shows of it.
@@ -141,7 +154,7 @@ fn same(shown: &str, exact: &Value, what: &str) {
     );
 }
 
-/// Holds every number of one file against the other, and returns how many there were.
+/// Holds every number of the page against those for programs, and returns how many there were.
 pub fn agree(html: &str, json: &Value) -> usize {
     let lines = lines(html);
     let rows = json["rows"].as_array().unwrap();

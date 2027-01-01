@@ -1,26 +1,60 @@
 use super::{Control, EndState, Identity};
 use std::ffi::{OsStr, OsString};
+use std::io::{Error, ErrorKind::InvalidInput};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-use winsafe::{HPROCESS, co};
+use winsafe::{HFILE, HPROCESS, co};
 
 pub(crate) fn host() -> Option<String> {
     winsafe::GetComputerName().ok()
 }
 
+/// With the real folder in this form, a path can be longer than 260 characters.
+fn real(p: &Path) -> std::io::Result<String> {
+    let folder = p.parent().ok_or(InvalidInput)?.canonicalize()?;
+    let p = folder.join(p.file_name().ok_or(InvalidInput)?);
+    let p = p.into_os_string().into_string();
+    p.map_err(|_| Error::from(InvalidInput))
+}
+
+fn said(e: co::ERROR) -> Error {
+    Error::from_raw_os_error(e.raw() as i32)
+}
+
 /// Moves a file to a name that nothing has yet.
 pub(crate) fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    use std::io::{Error, ErrorKind::InvalidInput};
-    // With the real folder in this form, a path can be longer than 260 characters.
-    let real = |p: &Path| {
-        let folder = p.parent().ok_or(InvalidInput)?.canonicalize()?;
-        let p = folder.join(p.file_name().ok_or(InvalidInput)?);
-        let p = p.into_os_string().into_string();
-        p.map_err(|_| Error::from(InvalidInput))
-    };
-    winsafe::MoveFile(&real(from)?, &real(to)?)
-        .map_err(|e| Error::from_raw_os_error(e.raw() as i32))
+    winsafe::MoveFile(&real(from)?, &real(to)?).map_err(said)
+}
+
+pub(crate) fn mark(path: &Path) -> std::io::Result<super::Mark> {
+    let share = co::FILE_SHARE::READ | co::FILE_SHARE::WRITE | co::FILE_SHARE::DELETE;
+    // Nothing of it is read, so this works while another program has the file for itself.
+    let (file, _) = HFILE::CreateFile(
+        &real(path)?,
+        Default::default(),
+        Some(share),
+        None,
+        co::DISPOSITION::OPEN_EXISTING,
+        co::FILE_ATTRIBUTE::NORMAL,
+        None,
+        None,
+        None,
+    )
+    .map_err(said)?;
+    let f = file.GetFileInformationByHandle().map_err(said)?;
+    let (drive, time) = (f.dwVolumeSerialNumber.into(), f.ftLastWriteTime.into());
+    Ok([drive, f.nFileIndex(), f.nFileSize(), time])
+}
+
+/// A turn in a folder. One window has it at a time, on any computer, until it lets go or ends.
+pub(crate) fn alone(folder: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let name = folder.join("RAS Commander Desktop is saving here.tmp");
+    let mut file = std::fs::File::options();
+    let file = file.write(true).create(true).share_mode(0);
+    file.custom_flags(co::FILE_FLAG::DELETE_ON_CLOSE.raw())
+        .open(name)
 }
 
 fn open(pid: u32) -> Result<winsafe::guard::CloseHandleGuard<HPROCESS>, co::ERROR> {
