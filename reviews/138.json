@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "pull_request": 138,
+  "reviewed_commit": "aefac2f3d34b41ee310669f01ee5bb79414f2d75",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the new test on the code from before: it never succeeds",
+        "six tests of its own in the window: Enter before the first read has begun, while a file is read, with several places that fit, with none, in a file that cannot be read, and with another file chosen after that",
+        "all 249 places where tests now wait before they delete their folder, by script"
+      ],
+      "tried_to_break": [
+        "an Enter that is remembered too long: after typing on, clearing the field, a click and a double-click on the map, another file, another plan, closing the panel",
+        "an Enter that counts twice",
+        "tests that meant to notice that something still holds their folder"
+      ]
+    }
+  ],
+  "rounds": 2,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "An Enter pressed while a file could not be read was remembered and counted at the next reading.",
+      "at": "crates/app/src/tables_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Going back into the field did not take back an Enter that was still waiting.",
+      "at": "crates/app/src/tables_panel.rs",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/138.md",
+    "crates/app/src/before_tests.rs",
+    "crates/app/src/choices_tests.rs",
+    "crates/app/src/consent_tests.rs",
+    "crates/app/src/copy_tests.rs",
+    "crates/app/src/early_tests.rs",
+    "crates/app/src/forced_end_tests.rs",
+    "crates/app/src/frame_tests.rs",
+    "crates/app/src/looks_tests.rs",
+    "crates/app/src/map_tests.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/app/src/settings.rs",
+    "crates/app/src/shapes.rs",
+    "crates/app/src/small_window_tests.rs",
+    "crates/app/src/snapshot_tests.rs",
+    "crates/app/src/snapshot_worker_tests.rs",
+    "crates/app/src/tables_panel.rs",
+    "crates/app/src/tables_tests.rs",
+    "crates/app/src/tests.rs",
+    "crates/app/src/validate_tests.rs",
+    "crates/app/src/validation/last_tests.rs",
+    "crates/app/src/validation/repairs.rs",
+    "crates/app/src/waits_tests.rs"
+  ],
+  "not_checked": "The program by hand, and real HEC-RAS files."
+}
