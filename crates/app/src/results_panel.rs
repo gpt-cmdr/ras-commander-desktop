@@ -267,6 +267,12 @@ impl App {
                         if let Some(s) = r.solver_text() {
                             ui.label(format!("solver: {s}"));
                         }
+                        if let Some(what) = r.execution() {
+                            let label = ui.label(what);
+                            if let Some(note) = r.report["device_note"].as_str() {
+                                label.on_hover_text(note);
+                            }
+                        }
                         if let Some(n) = r.threads() {
                             ui.label(if n == 1 {
                                 "1 thread".to_owned()
@@ -316,21 +322,17 @@ impl App {
                     }
                     let refused = r.refusals();
                     let warnings = r.warnings();
-                    let note = r.report["device_note"].as_str();
-                    for (what, _) in &warnings {
-                        look::says(ui, Tone::Warn, *what);
+                    for (what, lines) in &warnings {
+                        look::says(ui, Tone::Warn, format!("{what} ({})", lines.len()));
                     }
-                    if !refused.is_empty() || !warnings.is_empty() || note.is_some() {
+                    if !refused.is_empty() || !warnings.is_empty() {
                         ui.push_id(&r.folder, |ui| {
                             ui.collapsing("Why?", |ui| {
                                 for f in refused {
                                     ui.label(format!("{}: {}", f.key, f.detail));
                                 }
-                                for (_, detail) in warnings {
+                                for detail in warnings.into_iter().flat_map(|(_, lines)| lines) {
                                     ui.label(detail);
-                                }
-                                if let Some(note) = note {
-                                    ui.label(note);
                                 }
                             });
                         });

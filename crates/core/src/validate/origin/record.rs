@@ -30,8 +30,10 @@ fn solver_record(r: &Record) -> Run {
             Some(v) => Fact::read(Some(v), |s| match s.as_str()? {
                 "cpu" => Some("processor"),
                 "cpu_delegated" => Some("processor only"),
-                "hybrid" => Some("processor and graphics card"),
-                "gpu" => Some("graphics card"),
+                "hybrid" if r.solves("cpu_delegated_solves").is_some_and(|n| n > 0) => {
+                    Some("processor and graphics card")
+                }
+                "gpu" | "hybrid" => Some("graphics card"),
                 _ => None,
             }),
             None => Fact::read(provenance.get("execution_target"), |s| device(s.as_str()?)),

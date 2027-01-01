@@ -184,7 +184,7 @@ impl App {
         }
     }
 
-    /// The plans that can be run now: the ticked ones and the selected one.
+    /// The plans HEC-RAS can be asked to compute now: the ticked ones and the selected one.
     pub(super) fn startable(&self) -> Vec<&PlanRow> {
         let plans = self.project.iter().flat_map(|p| p.plans.iter().enumerate());
         let ticked = |p: &PlanRow| self.can_tick(p) && self.ticked.contains(&p.number);
@@ -979,9 +979,13 @@ impl App {
             }
             let label = ui
                 .add(egui::Label::new("Threads each").extend())
-                .on_hover_text("One is the engine's recommended setting.");
+                .on_hover_ui(|ui| self.thread_hint(ui));
             let field = egui::DragValue::new(&mut self.threads).range(1..=most_threads());
-            if settled(&ui.add(field).labelled_by(label.id)) {
+            let response = ui
+                .add(field)
+                .labelled_by(label.id)
+                .on_hover_ui(|ui| self.thread_hint(ui));
+            if settled(&response) {
                 self.choose(Chosen::Threads(self.threads), ctx);
             }
             if can_follow {
@@ -991,22 +995,21 @@ impl App {
                 }
             }
         });
-        // The selected plan can be run separately from the ticked plans.
-        let selected = self.startable();
-        let mut limits = Vec::new();
-        for plan in &selected {
-            if let Some(key) = self.key_of(plan)
-                && let Some(Ok(a)) = self.answer(&key, self.solver)
-                && let Some(limit) = a.thread_limit()
-            {
-                super::checks::group(&mut limits, limit, plan.number.clone());
-            }
-        }
-        for (limit, numbers) in limits {
-            if selected.len() == 1 {
-                ui.label(limit);
-            } else {
-                ui.label(format!("{} — {limit}", numbers.join(", ")));
+    }
+
+    fn thread_limit(&self, plan: &PlanRow) -> Option<String> {
+        let a = self
+            .answer(&self.key_of(plan)?, self.solver)?
+            .as_ref()
+            .ok()?;
+        a.thread_limit(self.threads)
+    }
+
+    fn thread_hint(&self, ui: &mut Ui) {
+        ui.label("One is the engine's recommended setting.");
+        for plan in self.startable() {
+            if let Some(limit) = self.thread_limit(plan) {
+                ui.label(format!("{} — {limit}", plan.number));
             }
         }
     }
@@ -1124,6 +1127,11 @@ impl App {
                 }
                 what_hec_ras_said(ui, &p);
                 ui.collapsing("Files and intervals", |ui| plan_files(ui, &p));
+                if !self.hec_ras
+                    && let Some(limit) = self.thread_limit(&p)
+                {
+                    ui.label(limit);
+                }
             });
     }
 

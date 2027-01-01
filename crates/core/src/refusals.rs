@@ -358,6 +358,26 @@ mod tests {
     }
 
     #[test]
+    fn engine_072_internal_lines() {
+        for detail in ["withdrawal", "cover 3 cells", "invalid row"] {
+            assert_eq!(
+                texts(&[("bc.2d_internal_line", detail)]),
+                ["Check the inflows and cell coverage of the internal flow lines."]
+            );
+        }
+    }
+
+    #[test]
+    fn engine_072_culvert_groups() {
+        for key in ["geometry.same_mesh_connection", "route.model_rejected"] {
+            assert_eq!(
+                texts(&[(key, "culvert group A")]),
+                ["The engine cannot use one or more culvert groups."]
+            );
+        }
+    }
+
+    #[test]
     fn deck_conflicts_and_new_permissions_have_their_own_words() {
         let detail = "A 2D bridge deck cannot share a cell with an internal flow boundary. Conflicting 2DBR Cells (zero-based), bridges and sources:\n- area A, cell 0: B — internal flow line C\n- area A, cell 91: D — SA/2D connection E";
         let brief = texts(&[("geometry.2d_bridges", detail)]);

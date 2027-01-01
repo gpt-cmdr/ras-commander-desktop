@@ -250,41 +250,6 @@ impl Engine {
         })
     }
 
-    /// A single-solver check omits the limit until permission is given. The matrix
-    /// can tell us beforehand, without granting anything or changing the verdict.
-    pub fn thread_limits(
-        &self,
-        input: &Path,
-        version: Option<Version>,
-        wanted: &dyn Fn() -> bool,
-    ) -> Result<Vec<(Solver, u64)>, String> {
-        let mut args = vec![
-            "capabilities".into(),
-            input.display().to_string(),
-            "--all-solvers".into(),
-        ];
-        if let Some(v) = version {
-            args.extend([
-                "--ruleset".into(),
-                v.flag().into(),
-                "--allow-unqualified-ruleset".into(),
-            ]);
-        }
-        let (code, report, stderr) = self.ask(&args, Duration::MAX, wanted)?;
-        if !matches!(code, Some(0 | 3)) || report["schema"] != "fast-unsteady-solver-matrix/v1" {
-            return Err(failure_text(&report, &stderr, code));
-        }
-        Ok(report["solvers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|row| {
-                let solver = Solver::from_flag(row["solver"].as_str()?)?;
-                Some((solver, thread_limit(row)?))
-            })
-            .collect())
-    }
-
     /// The answer for one solver, with the user's permissions and the keys that go with it.
     pub fn assess_solver(
         &self,
@@ -433,7 +398,6 @@ pub struct Description {
     /// The kinds of model with which it then says something. Versions before 0.7.2 don't name them.
     routes: Option<Vec<String>>,
     all_routes: bool,
-    pub matrix_threading: bool,
     /// The HEC-RAS versions any plan can be run as. Empty for an engine without `--ruleset`.
     pub versions: Vec<Version>,
     /// Whether a plan can be looked at before it is prepared ([`Engine::early_check`]).
@@ -495,7 +459,6 @@ impl Description {
                 detail.unwrap_or("the CUDA plugin does not load").into()
             }),
             progress: report["progress_schema"] == progress::SCHEMA,
-            matrix_threading: report["benchmark_primitives"]["solver_matrix_threading"] == true,
             all_routes: report["benchmark_primitives"]["progress_all_routes"] == true,
             routes: report["progress_routes"]
                 .is_array()
@@ -718,8 +681,8 @@ pub struct Assessment {
 }
 
 impl Assessment {
-    pub fn thread_limit(&self) -> Option<String> {
-        Some(match self.max_threads? {
+    pub fn thread_limit(&self, requested: usize) -> Option<String> {
+        Some(match self.max_threads.filter(|&n| n < requested as u64)? {
             1 => "This plan runs on one thread with this solver.".into(),
             n => format!("This plan uses at most {n} threads with this solver."),
         })
@@ -1032,30 +995,35 @@ impl Record {
             .filter(|&n| n > 0)
     }
 
-    /// A solver choice alone does not tell us whether any system reached the card.
-    pub(crate) fn execution(&self) -> Option<String> {
-        let d = &self.report["gpu_delegation"];
-        let cpu = d["cpu_delegated_solves"].as_u64();
-        let gpu = d["gpu_solves"].as_u64();
-        match self.report["execution_backend"].as_str()? {
-            "cpu_delegated" => Some(match cpu {
-                Some(0) => "No systems were solved on the graphics card.".into(),
+    pub(crate) fn solves(&self, key: &str) -> Option<u64> {
+        self.report["gpu_delegation"][key]
+            .as_u64()
+            .or_else(|| self.report["engine_report"]["gpu_amg"][key].as_u64())
+    }
+
+    /// Hybrid means at least one solve reached the card. It can mean all of them.
+    pub fn execution(&self) -> Option<String> {
+        let cpu = self.solves("cpu_delegated_solves");
+        let gpu = self.solves("gpu_solves");
+        Some(match self.report["execution_backend"].as_str()? {
+            "cpu_delegated" => match cpu {
+                Some(0) => "No linear systems were solved.".into(),
                 Some(1) => "The processor solved the only system.".into(),
                 Some(n) => format!("The processor solved all {n} systems."),
                 None => "The processor solved every system.".into(),
-            }),
-            "cpu" if self.solver().is_some_and(|s| s.starts_with("gpu-")) => {
-                Some("The processor solved every system.".into())
-            }
-            "hybrid" => Some(match (cpu, gpu) {
+            },
+            "hybrid" => match (cpu, gpu) {
+                (Some(0), Some(1)) => "The graphics card solved the only system.".into(),
+                (Some(0), Some(n)) => format!("The graphics card solved all {n} systems."),
                 (Some(c), Some(g)) => {
                     format!("The processor solved {c} systems and the graphics card solved {g}.")
                 }
-                _ => "Both the processor and graphics card solved systems.".into(),
-            }),
-            "gpu" => Some("The graphics card solved the systems.".into()),
-            _ => None,
-        }
+                _ => "The graphics card solved systems.".into(),
+            },
+            "cpu" => "The processor solved the systems.".into(),
+            "gpu" => "The graphics card solved the systems.".into(),
+            _ => return None,
+        })
     }
 
     /// The name of the solver that ran, and of the one asked for when that is another. The
@@ -1068,13 +1036,9 @@ impl Record {
             None => word,
         };
         let ran = self.solver()?;
-        let solver = match self.asked() {
+        Some(match self.asked() {
             Some(asked) if asked != ran => format!("{}, asked for {}", name(ran), name(asked)),
             _ => name(ran).to_owned(),
-        };
-        Some(match self.execution() {
-            Some(what) => format!("{solver}. {what}"),
-            None => solver,
         })
     }
 
@@ -1132,14 +1096,19 @@ impl Record {
     }
 
     /// Short warning and the engine's exact description, including every cell number.
-    pub fn warnings(&self) -> Vec<(&'static str, &str)> {
-        let mut warnings = Vec::new();
+    pub fn warnings(&self) -> Vec<(&'static str, Vec<&str>)> {
+        let mut warnings: Vec<(&str, Vec<&str>)> = Vec::new();
         for detail in self.report["warnings"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
         {
+            if self.steps_redone() > 0
+                && detail.contains("computation step(s) did not converge and were taken again")
+            {
+                continue;
+            }
             let what = if detail.contains("same cell") && detail.contains("barrel") {
                 "A culvert barrel carries no water because both ends lie in one cell."
             } else if detail.contains("bridge") && detail.contains("cell") {
@@ -1147,7 +1116,11 @@ impl Record {
             } else {
                 "The engine reported a warning."
             };
-            warnings.push((what, detail));
+            match warnings.iter_mut().find(|(s, _)| *s == what) {
+                Some((_, lines)) if !lines.contains(&detail) => lines.push(detail),
+                None => warnings.push((what, vec![detail])),
+                _ => {}
+            }
         }
         warnings
     }

@@ -353,7 +353,6 @@ impl App {
             // what the first one left.
             let dir = dirs.find(|d| !d.exists()).unwrap();
             let stage = OnceLock::new();
-            let limits = OnceLock::new();
             let answer = answer(&|solver| {
                 let _turn = turns::LOOKS
                     .turn(first, wanted)
@@ -365,15 +364,11 @@ impl App {
                 });
                 let input = stage.as_ref().map_err(Clone::clone)?.input();
                 let wanted = || wanted.strong_count() > 0;
-                let mut a =
-                    engine.assess_solver(input, &about, solver, version, &allowed, &wanted)?;
-                if about.matrix_threading && needs(&a).is_some() && a.max_threads.is_none() {
-                    let rows = limits.get_or_init(|| engine.thread_limits(input, version, &wanted));
-                    let rows = rows.as_ref().map_err(Clone::clone)?;
-                    a.max_threads = rows.iter().find(|(s, _)| *s == solver).map(|(_, n)| *n);
-                }
-                a.looked_at = Some(*seen);
-                Ok(a)
+                let said = engine.assess_solver(input, &about, solver, version, &allowed, &wanted);
+                said.map(|a| Assessment {
+                    looked_at: Some(*seen),
+                    ..a
+                })
             });
             drop(stage);
             answer

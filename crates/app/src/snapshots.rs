@@ -562,6 +562,7 @@ impl Worker {
                 quoted(&what)
             ));
         }
+        f.notes.extend(r.execution());
         f.notes.extend(plans::steps_note(r));
         for what in &r.omitted {
             f.notes.push(format!("Left out: {}", quoted(what)));

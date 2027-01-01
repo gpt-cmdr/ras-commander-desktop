@@ -1138,6 +1138,21 @@ fn engine_072_reports_the_device_and_threads_that_did_the_work() {
     let r = c.files[0].origin.record.as_ref().unwrap();
     assert_eq!(r.cores, Known(1));
     assert_eq!(r.device, Known("processor only"));
+    for (cpu, device) in [
+        (None, "graphics card"),
+        (Some(0), "graphics card"),
+        (Some(2), "processor and graphics card"),
+    ] {
+        let mut v = engine_record();
+        v["report"]["execution_backend"] = json!("hybrid");
+        v["report"]["engine_report"]["gpu_amg"] =
+            json!({"cpu_delegated_solves":cpu,"gpu_solves":120});
+        let c = with_record(&solver(), v);
+        assert_eq!(
+            c.files[0].origin.record.as_ref().unwrap().device,
+            Known(device)
+        );
+    }
 
     let mut old = engine_record();
     old["report"]["engine_report"] = json!({"solver":"native-skyline","run_s":0.0024531});

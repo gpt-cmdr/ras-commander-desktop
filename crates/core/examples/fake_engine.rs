@@ -407,16 +407,6 @@ fn main() {
         std::process::exit(2);
     }
     if args[0] == "capabilities" {
-        if has("--all-solvers") {
-            println!(
-                "{}",
-                serde_json::json!({"schema":"fast-unsteady-solver-matrix/v1","solvers":[
-                    {"solver":"faer","status":"supported_with_opt_in","threading":"single","max_threads":1},
-                    {"solver":"amg","status":"refused","threading":null,"max_threads":null}
-                ]})
-            );
-            return;
-        }
         note(&args[3]);
         if mode == "error" {
             eprintln!("out of memory");
@@ -449,9 +439,13 @@ fn main() {
             );
             std::process::exit(3);
         }
-        if mode == "one thread" || mode == "four threads" || mode == "no limit" {
+        if matches!(
+            mode,
+            "one thread" | "four threads" | "no limit" | "unknown threads"
+        ) {
             // Capability excerpts from 0.7.2, with no model data.
             let (route, threading, limit) = match mode {
+                "unknown threads" => ("fd1d", "unknown", Some(3)),
                 "one thread" => ("fd1d", "single", Some(1)),
                 "four threads" => ("2d_diffusion_wave", "multi", Some(4)),
                 _ => ("2d_diffusion_wave", "multi", None),
@@ -501,10 +495,10 @@ fn main() {
                 "warnings":["Bank: culvert group Drain: barrel 1 begins and ends in the same cell, so it carries no water"],
                 "device":null,"device_note":"All systems below threshold.",
                 "gpu_delegation":{"gpu_solves":0,"cpu_delegated_solves":7,"min_n":4096,"max_delegated_n":120},
-                "engine_report":{"solver":"gpu-amg"}})
+                "engine_report":{"solver":"amg"}})
             );
         }
-        "ok" | "no record" | "hold" | "snapshot" => {
+        "ok" | "no record" | "hold" | "snapshot" | "one thread" => {
             if matches!(mode, "hold" | "snapshot") {
                 std::fs::write(out, "half").unwrap();
                 for _ in 0..600 {
