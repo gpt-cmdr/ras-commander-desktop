@@ -9,6 +9,8 @@ const E: usize = 1;
 const AGAIN: usize = 2;
 const ENGINE: &str = "Fast Unsteady Engine";
 const CHANGED: &str = "The files changed. Check the results before comparing.";
+const AUTO: &str = "The comparison opens here when both results are ready.";
+const MANUAL: &str = "Choose the results and press Compare when ready.";
 const UNKNOWN: &str = "Which inputs were used isn’t known.";
 type Hash = [u8; 32];
 type InputsUsed = std::collections::BTreeMap<PathBuf, Hash>;
@@ -58,11 +60,8 @@ impl Line {
             None => self.changed.as_deref().unwrap_or("No result yet").into(),
         };
         if let Some(t) = self.time {
-            let (value, unit) = if t >= 60. {
-                (t / 60., "min")
-            } else {
-                (t.max(1.), "s")
-            };
+            let t = t.max(1.);
+            let (value, unit) = if t >= 60. { (t / 60., "min") } else { (t, "s") };
             text += &format!(" · last time {value:.0} {unit}");
         }
         text
@@ -74,6 +73,7 @@ type Scan = Result<(Texts, Option<v::Run>), String>;
 pub(super) struct Panel {
     scan: Option<Job<Scan>>,
     pending: bool,
+    pub(super) hint: Option<&'static str>,
     solver: Option<Solver>,
     ticks: [Option<bool>; 3],
     failed: [Option<String>; 3],
@@ -103,18 +103,15 @@ pub(super) struct Expected {
 impl Expected {
     pub(super) fn check(&self, c: &v::Comparison) -> Result<(), v::Refused> {
         let same = c.files.iter().all(|f| {
-            self.results
-                .iter()
-                .flatten()
-                .any(|r| r.path == f.path && r.hash == Some(f.sha256))
+            let matches = |r: &ResultOf| r.path == f.path && r.hash == Some(f.sha256);
+            self.results.iter().flatten().any(matches)
         });
-        if !same || self.model.changed() {
-            return Err(v::Refused {
+        (same && !self.model.changed())
+            .then_some(())
+            .ok_or_else(|| v::Refused {
                 reason: CHANGED.into(),
                 detail: None,
-            });
-        }
-        Ok(())
+            })
     }
 }
 
@@ -154,6 +151,11 @@ pub(crate) struct Batch {
     text: Vec<String>,
 }
 impl Batch {
+    fn automatic(&self, intent: &Arc<()>, pending: [bool; 3]) -> bool {
+        let ready = |j: usize| pending[j] || !self.expected.results[j].is_empty();
+        let same = Arc::ptr_eq(intent, &self.intent);
+        same && self.why.iter().all(Option::is_none) && ready(H) && ready(E)
+    }
     pub(crate) fn model(&self) -> &Texts {
         &self.expected.model
     }
@@ -243,17 +245,11 @@ impl Batch {
         {
             self.expected.results[H].push(ResultOf::written(path, r.result_sha256));
         } else {
-            let why = app
-                .make
-                .problem_for(n)
-                .map(String::as_str)
-                .or_else(|| run?.why());
-            self.why[side] = Some(
-                why.unwrap_or("HEC-RAS did not write the requested result.")
-                    .into(),
-            );
-            if self.todo[AGAIN] {
-                self.todo[AGAIN] = false;
+            let problem = app.make.problem_for(n).map(String::as_str);
+            let why = problem.or_else(|| run?.why());
+            let missing = "HEC-RAS did not write the requested result.";
+            self.why[side] = Some(why.unwrap_or(missing).into());
+            if std::mem::take(&mut self.todo[AGAIN]) {
                 self.why[AGAIN] =
                     Some("Left out because the first HEC-RAS run did not finish.".into());
             }
@@ -286,10 +282,8 @@ impl App {
             let project = project.clone();
             Job::start(&ctx, move || {
                 let plan = &project.plans[i];
-                let file = plan
-                    .project_result
-                    .as_ref()
-                    .and_then(|(p, _)| v::writer(p).ok());
+                let result = plan.project_result.as_ref();
+                let file = result.and_then(|(p, _)| v::writer(p).ok());
                 Ok((Texts::comparison(&project.path, &plan.path)?, file))
             })
         });
@@ -413,10 +407,8 @@ impl App {
             Some(p.error.as_deref().unwrap_or("Unsteady plans only").into())
         };
         let native = plan.clone().or_else(|| hec.as_ref().err().cloned());
-        let mut engine = plan
-            .clone()
-            .or_else(|| self.unfit(solver, [p]))
-            .or_else(|| self.gone()[1].clone());
+        let unfit = || self.unfit(solver, [p]).or_else(|| self.gone()[1].clone());
+        let mut engine = plan.clone().or_else(unfit);
         if engine.is_none() {
             engine = if self.engine.is_none() {
                 Some("The Fast Unsteady Engine was not found.".into())
@@ -485,15 +477,20 @@ impl App {
         ticks[AGAIN] &= repeat || batch.is_some();
         let mut now = [None, active.map(|a| a.run.standing()), None];
         let failures = batch.map_or(&panel.failed, |b| &b.why).clone();
-        let progress = batch
-            .and_then(|b| b.checking.as_ref())
-            .map(|c| (c.stop.clone(), c.percent.load(Relaxed)));
+        let checking = batch.and_then(|b| b.checking.as_ref());
+        let progress = checking.map(|c| (c.stop.clone(), c.percent.load(Relaxed)));
         let locked = batch.is_some();
+        if let Some(b) = batch {
+            self.validation.notice = None;
+            let auto = b.automatic(&panel.intent, ticks);
+            panel.hint = Some(if auto { AUTO } else { MANUAL });
+        } else if panel.hint.is_some() {
+            panel.hint = Some(MANUAL);
+        }
         ui.spacing_mut().interact_size.y = 24.;
         let page = &self.validation;
-        let compare = page.entries.len() >= 2
-            && page.work.is_none()
-            && (page.limits.is_none() || page.edit.valid());
+        let valid = page.limits.is_none() || page.edit.valid();
+        let compare = page.entries.len() >= 2 && page.work.is_none() && valid;
         if look::button(ui, compare, "Compare", !ticks.contains(&true)).clicked() {
             panel.intent = Arc::new(());
             self.validation.start(&ctx, None, false)
@@ -610,10 +607,8 @@ impl App {
                         }
                     });
                 }
-                for s in [problem.as_ref(), difference.as_ref()]
-                    .into_iter()
-                    .flatten()
-                {
+                for s in problem.iter().chain(&difference) {
+                    ui.add_space(4.);
                     ui.small(s);
                 }
             });
@@ -831,12 +826,8 @@ impl App {
                     return None;
                 }
                 self.validation.missing.failed = b.why.clone();
-                if b.why.iter().any(Option::is_some)
-                    || !Arc::ptr_eq(&self.validation.missing.intent, &b.intent)
-                    || b.expected.results.iter().any(Vec::is_empty)
-                {
-                    self.validation.notice =
-                        Some("Choose the results and press Compare when ready.");
+                if !b.automatic(&self.validation.missing.intent, [false; 3]) {
+                    self.validation.notice = Some(MANUAL);
                     return None;
                 }
                 b.verify(ctx, true)
@@ -849,20 +840,22 @@ impl App {
         if !Arc::ptr_eq(&page.missing.intent, &b.intent) || page.work.is_some() {
             return;
         }
-        let [first, second] = b
-            .expected
-            .results
-            .each_ref()
-            .map(|files| page.entries.iter().position(|e| e.path == files[0].path));
-        let (Some(i), Some(j)) = (first, second) else {
+        let results = &b.expected.results;
+        let entries = &mut page.entries;
+        let at = |j: usize| entries.iter().position(|e| e.path == results[j][0].path);
+        let [Some(i), Some(j)] = [H, E].map(at) else {
             page.notice = Some(CHANGED);
             return;
         };
-        page.pair = [i, j];
-        for e in &mut page.entries {
-            e.repeat = b.expected.results[H][1..].iter().any(|r| r.path == e.path)
+        // Put the actual pair ahead of newer repeats.
+        entries.swap(0, i);
+        entries.swap(1, if j == 0 { i } else { j });
+        page.pair = [0, 1];
+        page.show_first = true;
+        for e in entries.iter_mut() {
+            e.repeat = results[H][1..].iter().any(|r| r.path == e.path)
         }
-        if page.entries.iter().filter(|e| e.repeat).count() + 1 != b.expected.results[H].len() {
+        if entries.iter().filter(|e| e.repeat).count() + 1 != results[H].len() {
             page.notice = Some(CHANGED);
             return;
         }

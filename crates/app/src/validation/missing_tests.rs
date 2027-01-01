@@ -396,6 +396,9 @@ fn missing_inputs_and_choices_stay_bound_to_the_question() {
         settled(&mut h);
         assert!(h.state().validation.table.is_none(), "{change}");
         assert_eq!(h.state().runs.len(), 1);
+        if change == "solver" {
+            h.get_by_label("Choose the results and press Compare when ready.");
+        }
         if change == "geometry" {
             h.get_by_label_contains("files changed");
         } else {
@@ -932,7 +935,6 @@ fn missing_d1_stop_hec_ras_with_once_more() {
     wait(&mut h, "HEC-RAS computes", |a| {
         a.make.computes() && a.make.work.is_some() && !starts(&log).is_empty()
     });
-    h.run_steps(10);
     let lock = log.with_extension("child");
     wait(&mut h, "HEC-RAS child", |_| {
         fs::File::open(&lock)
@@ -945,6 +947,7 @@ fn missing_d1_stop_hec_ras_with_once_more() {
         .unwrap()
         .try_lock()
         .expect("HEC-RAS child still running after Stop");
+    h.get_by_label("Choose the results and press Compare when ready.");
     let after = starts(&log);
     assert_eq!(before, after, "HEC-RAS was started again after Stop");
 }

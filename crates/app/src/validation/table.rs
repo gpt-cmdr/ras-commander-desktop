@@ -882,8 +882,12 @@ impl Page {
             self.refusal(ui, e);
         }
         let Some(c) = table else {
-            if self.entries.len() < 2 && self.notice.is_none() && self.error.is_none() {
-                ui.label("Choose a plan and run what is missing to compare two results.");
+            if self.notice.is_none() && self.error.is_none() && self.work.is_none() {
+                if let Some(hint) = self.missing.hint {
+                    ui.label(hint);
+                } else if self.entries.len() < 2 {
+                    ui.label("Choose a plan and run what is missing to compare two results.");
+                }
             }
             for (i, &index) in self.pair.iter().enumerate() {
                 if let Some(e) = self.entries.get(index) {
@@ -899,6 +903,7 @@ impl Page {
                 && let Known(s) = rules
                 && let Some(line) = versions(h, s)
             {
+                ui.add_space(4.);
                 ui.small(line);
             }
         }

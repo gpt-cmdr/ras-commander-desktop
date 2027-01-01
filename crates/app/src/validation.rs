@@ -47,6 +47,7 @@ pub(super) struct Page {
     edit: table::Editor,
     entries: Vec<Entry>,
     pair: [usize; 2],
+    show_first: bool,
     inputs: Inputs,
     compared_inputs: Inputs,
     runs_old: bool,
@@ -784,6 +785,9 @@ impl App {
                     .max_height((ui.available_height() * 0.13).min(84.))
                     .min_scrolled_height(40.)
                     .show_viewport(ui, |ui, viewport| {
+                        if std::mem::take(&mut page.show_first) {
+                            ui.scroll_to_cursor(Some(egui::Align::TOP));
+                        }
                         ui.add_enabled_ui(page.work.is_none(), |ui| page.pick(ui, viewport));
                         let plan = &project.plans[page.plan.unwrap()];
                         if page.entries.len() == 1 {

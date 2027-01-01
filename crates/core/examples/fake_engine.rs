@@ -282,11 +282,15 @@ fn script(args: &[String]) {
 /// project. Windows ends the real one with the script. This one watches its input for that.
 fn hec_ras(project: &str, exe: &str, task: &str, n: &str) {
     let folder = std::path::Path::new(project).parent().unwrap();
-    if n == "07" || n == "12" {
+    let text = std::fs::read_to_string(folder.join(format!("M.p{n}"))).unwrap_or_default();
+    let slow = task == "compute" && text.contains("Fake=slow");
+    if n == "07" || n == "12" || slow {
         std::thread::spawn(|| {
             let _ = std::io::stdin().read_line(&mut String::new());
             std::process::exit(1);
         });
+    }
+    if n == "07" || n == "12" {
         let beside = folder.parent().unwrap();
         let mut half = std::fs::File::create(folder.join("half.hdf")).unwrap();
         writeln!(half, "half").unwrap();
@@ -316,8 +320,7 @@ fn hec_ras(project: &str, exe: &str, task: &str, n: &str) {
         }
         return;
     }
-    let text = std::fs::read_to_string(folder.join(format!("M.p{n}"))).unwrap_or_default();
-    if text.contains("Fake=slow") && task == "compute" {
+    if slow {
         // A Stop test can see exactly when the child has gone, even if its parent is gone first.
         let _child = text
             .lines()
