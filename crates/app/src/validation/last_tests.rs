@@ -68,10 +68,15 @@ fn automatic_check_finds_changes_and_their_reversal() {
         file.set_modified(original).unwrap();
         minute(h);
         assert!(!h.state().validation.old);
+        // Restoring the date starts a map read. Do not let it see a half-written file.
+        wait(h, "map after date reversal", |a| {
+            a.validation.diff.progress().is_none()
+        });
         result(&m.solver, 3., true);
         file.set_modified(original).unwrap();
         press(h, "Check files");
         wait(h, "hash check", |a| a.validation.work.is_none());
+        assert!(h.state().validation.hash_changed);
         minute(h);
         h.get_by_label("Out of date");
     });
