@@ -2585,9 +2585,9 @@ fn tables_that_cannot_be_kept_yet() {
             (model.records(), listed(&model)),
             (vec!["p07 written".into()], 1)
         );
-        drop(held);
-        model.open();
+        // So nothing waits behind a record that says it is done.
         model.assert_clean(what);
+        drop(held);
     }
     // Nobody waits for what is gone. The folder of the run is made again with all that is known of it.
     let model = started("gone", "ended");
