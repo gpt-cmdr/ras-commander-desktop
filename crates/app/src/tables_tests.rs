@@ -818,6 +818,9 @@ fn several_parts_and_a_space_after_a_name_hide_no_place_and_no_difference() {
     // In this file there are no such parts and spaces, and other places.
     prepared(&mut h, &dir, "places-moved");
     pick(&mut h, GEOMETRY, INPUT);
+    // The new file first answers for the previous face, before the next search.
+    answered(&mut h);
+    h.get_by_value(INPUT);
     for (typed, place) in [
         ("lake", lake),
         ("upper 900", section),

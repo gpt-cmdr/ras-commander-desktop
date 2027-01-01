@@ -643,21 +643,6 @@ impl Answer {
                 }
             }
         }
-        if as_found {
-            self.as_found(ui);
-        }
-        if c.unassigned > 0 {
-            let n = c.unassigned;
-            ui.small(format!("Tables that belong to no cross section: {n}"));
-        }
-        if !c.not_shown.is_empty() {
-            let names = c.not_shown.join(", ");
-            ui.small(format!("{names} aren't available in this version."));
-        }
-    }
-
-    fn as_found(&self, ui: &mut Ui) {
-        let c = &self.catalog;
         let kind = match c.kind {
             Kind::Geometry => "a geometry file",
             Kind::Prepared => "a prepared plan",
@@ -672,9 +657,19 @@ impl Answer {
         let version = c.version.as_ref().map_or(unknown.into(), |version| {
             format!("{version}, which is no proof of what made them")
         });
-        ui.small(format!(
-            "As found: {kind}. Tables made: {made}. Version in the file: {version}."
-        ));
+        if as_found {
+            ui.small(format!(
+                "As found: {kind}. Tables made: {made}. Version in the file: {version}."
+            ));
+        }
+        if c.unassigned > 0 {
+            let n = c.unassigned;
+            ui.small(format!("Tables that belong to no cross section: {n}"));
+        }
+        if !c.not_shown.is_empty() {
+            let names = c.not_shown.join(", ");
+            ui.small(format!("{names} aren't available in this version."));
+        }
     }
 }
 

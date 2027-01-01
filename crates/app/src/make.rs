@@ -402,13 +402,8 @@ impl App {
         let named: Vec<_> = plans
             .iter()
             .map(|p| {
-                let given = version.map(|v| v.release().to_owned());
-                (
-                    given
-                        .or_else(|| self.make.release.clone())
-                        .unwrap_or_else(|| p.authored_in.clone()),
-                    p,
-                )
+                let chosen = self.make.release.as_deref().unwrap_or(&p.authored_in);
+                (version.map_or(chosen, |v| v.release()).to_owned(), p)
             })
             .collect();
         let Some(tools) = self.tools(ctx).cloned() else {
@@ -648,20 +643,15 @@ impl App {
         self.fit_solver();
         self.compare_again(&computed);
         self.look_at_new_files(ctx);
+        let after = self.make.after.as_ref();
+        let mut plans = self.project.iter().flat_map(|p| &p.plans);
         if self.before.is_none()
-            && self
-                .make
-                .after
-                .as_ref()
-                .is_some_and(|(n, _)| self.make.over(n))
+            && after.is_some_and(|(n, _)| self.make.over(n))
             && let Some((n, solver)) = self.make.after.take()
             && !self.make.failed_step.contains_key(&n)
             && !self.make.changed.contains(&n)
-            && let Some(i) = self
-                .project
-                .iter()
-                .flat_map(|p| &p.plans)
-                .position(|p| p.number == n && ready(p) && self.not_now(&[p]).is_none())
+            && let Some(i) =
+                plans.position(|p| p.number == n && ready(p) && self.not_now(&[p]).is_none())
         {
             self.ask_runs(&[i], &[solver], ctx);
         }

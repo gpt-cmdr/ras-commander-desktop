@@ -392,11 +392,8 @@ impl App {
             }
             let (prj, path) = (project.path.clone(), p.path.clone());
             self.agent.declined = false;
-            self.agent.step = Some((
-                p.number.clone(),
-                step,
-                Job::start(ctx, move || Texts::of(&prj, &path)),
-            ));
+            let read = Job::start(ctx, move || Texts::of(&prj, &path));
+            self.agent.step = Some((p.number.clone(), step, read));
             return Ok(json!({"state":"awaiting_approval","step":run.step}).into());
         }
         let looked = self.tools(ctx).is_some();

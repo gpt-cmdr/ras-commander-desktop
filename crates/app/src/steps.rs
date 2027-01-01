@@ -266,10 +266,8 @@ impl App {
                     let problem = plans.iter().find_map(|p| self.step_block(p, task));
                     let button = egui::Button::new(format!("{title} only"));
                     let action = ui.add_enabled(problem.is_none(), button);
-                    if action
-                        .on_disabled_hover_text(problem.unwrap_or_default())
-                        .clicked()
-                    {
+                    let hint = problem.unwrap_or_default();
+                    if action.on_disabled_hover_text(hint).clicked() {
                         self.order(group, task, None, &Texts::default(), ctx);
                         ui.close();
                     }
