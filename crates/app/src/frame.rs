@@ -237,6 +237,8 @@ impl App {
         }
         let (tone, word) = match self.agent.server {
             Some(_) => (Tone::Agent, "Agent access: on"),
+            #[cfg(windows)]
+            None if self.agent_asked() => (Tone::Agent, "An agent asks for access"),
             None => (Tone::Idle, "Agent access: off"),
         };
         let agent = ui

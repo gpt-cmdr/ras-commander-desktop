@@ -561,8 +561,17 @@ fn page(made: &Made) -> Window {
 
 fn compare_now(h: &mut Window) {
     press(h, "Compare");
+    let started = h.state().validation.work.is_some();
     wait(h, "comparison", |a| a.validation.work.is_none());
     h.run_steps(4);
+    let page = &h.state().validation;
+    assert!(
+        page.table.is_some() || page.error.is_some(),
+        "no answer from Compare: seen at work {started}, {} results, {:?}, asked to stop {}",
+        page.entries.len(),
+        page.notice,
+        page.cancel.load(std::sync::atomic::Ordering::Relaxed),
+    );
 }
 
 fn left(h: &Window) -> Vec<String> {

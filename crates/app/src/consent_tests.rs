@@ -388,3 +388,112 @@ fn a_file_that_cannot_be_read_at_the_start_is_off_and_says_so_once() {
     assert!(said(&h).is_empty() && next(&dir) == BOTH);
     remove(&dir);
 }
+
+#[cfg(windows)]
+mod pipe {
+    use super::*;
+    use ras_gui_core::mcp::{Message, channel};
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    const OFF: &str = "The person hasn't allowed agents yet";
+
+    // Each window owns a pipe named for its process. Run the helper on another thread
+    // in that same process so both ends use this test program's file.
+    #[test]
+    fn window() {
+        let Some(dir) = std::env::var_os("PIPE_TEST_FOLDER") else {
+            return;
+        };
+        let (pipe, helper) = channel::test_pair().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new(settings_in(Path::new(&dir)));
+        if std::env::var_os("PIPE_TEST_FAIL").is_some() {
+            app.start(|_, on| {
+                assert!(on);
+                Err("no port".into())
+            });
+            assert!(app.notices.iter().any(|(_, s)| s
+                == "Agent access could not be turned on: no port. The next start tries again."));
+        } else {
+            app.as_left(&ctx);
+        }
+        app.agent_channel(Ok(pipe), &ctx);
+        let helper = std::thread::spawn(helper);
+        while !helper.is_finished() {
+            if let Some(server) = &app.agent.server
+                && let Some(Message::Call { reply, .. }) = server.messages().pop()
+            {
+                app.switch(Consent::AgentAccess, false, &ctx);
+                reply
+                    .send(Ok(serde_json::json!({"project":"private"}).into()))
+                    .unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        helper.join().unwrap();
+    }
+
+    fn replies(fail: bool, expected: &[&str]) {
+        let _window = one_window();
+        let dir = folder("pipe consent");
+        settings_in(&dir)
+            .consents
+            .unwrap()
+            .set(Consent::AgentAccess, true)
+            .unwrap();
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "consent_tests::pipe::window", "--nocapture"])
+            .env("PIPE_TEST_FOLDER", &dir);
+        if fail {
+            cmd.env("PIPE_TEST_FAIL", "1");
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut replies = Vec::new();
+        for _ in expected {
+            writeln!(
+                input,
+                r#"{{"id":1,"method":"tools/call","params":{{"name":"project_state"}}}}"#
+            )
+            .unwrap();
+            let line = lines
+                .find_map(|l| {
+                    let s = l.unwrap();
+                    Some(s[s.find('{')?..].to_owned())
+                })
+                .unwrap();
+            let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+            replies.push(v["result"].clone());
+        }
+        drop(input);
+        assert!(child.wait().unwrap().success());
+        let saved = next(&dir).1;
+        remove(&dir);
+        for (reply, text) in replies.iter().zip(expected) {
+            assert_eq!(
+                *reply,
+                serde_json::json!({"isError":true,"content":[{"type":"text","text":text}]})
+            );
+        }
+        assert_eq!(saved, fail);
+    }
+
+    #[test]
+    fn saved_access_then_switched_off_during_a_call() {
+        replies(
+            false,
+            &["Agent access was switched off during this call.", OFF],
+        );
+    }
+
+    #[test]
+    fn failed_start_keeps_the_pipe_closed_and_the_choice_for_next_time() {
+        replies(true, &[OFF]);
+    }
+}
