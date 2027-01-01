@@ -254,7 +254,37 @@ fn hec_ras_goes_on_in_a_new_window_and_its_results_are_kept() {
     assert!(error.starts_with("Snapshot: The results"), "{error}");
     picture(&mut h, "HEC-RAS finished in a reopened window");
     drop(h);
-    std::fs::remove_dir_all(beside(&prj)).unwrap();
+    remove(beside(&prj));
+}
+
+/// The last result is kept, and another program still reads a file in the copy.
+#[test]
+fn the_line_at_the_bottom_says_that_it_clears_up() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let _window = one_window();
+    let (mut child, app, prj) = elsewhere("hec-ras-clears-up");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let mut h = look_at(app, &prj);
+    taken_over(&mut h);
+    let copies = std::fs::read_dir(beside(&prj)).unwrap().flatten();
+    let mut copies = copies.filter(|e| e.file_name().to_string_lossy().starts_with('.'));
+    let copy = copies.next().unwrap().path().join("M.prj");
+    // It lets others read and write the file, but not remove it.
+    let mut held = std::fs::File::options();
+    let held = held.read(true).share_mode(3).open(copy).unwrap();
+    std::fs::write(beside(&prj).join("go"), "").unwrap();
+    wait(&mut h, "the end of the plan", |a| {
+        let now = a.make.now();
+        now.expect("it still clears up") == "Clearing up"
+    });
+    // Above the list, under Runs and at the bottom.
+    assert_eq!(h.query_all_by_label("Clearing up").count(), 3);
+    drop(held);
+    wait(&mut h, "its end", |a| !a.make.working());
+    assert_finished(&h, &prj);
+    drop(h);
+    remove(beside(&prj));
 }
 
 /// A window that shows a run of p07 whose results wait, and what is in the way of them.
@@ -333,7 +363,7 @@ fn results_that_cannot_be_kept_yet_wait_for_a_reload() {
     });
     assert_finished(&h, &prj);
     drop(h);
-    std::fs::remove_dir_all(beside(&prj)).unwrap();
+    remove(beside(&prj));
 }
 
 #[test]
@@ -359,7 +389,7 @@ fn hec_ras_in_another_window_is_taken_over_when_that_is_gone_and_can_be_stopped(
     assert!(app.not_now(&[app.plan().unwrap()]).is_none());
     assert_nothing_beside(&prj);
     drop(h);
-    std::fs::remove_dir_all(beside(&prj)).unwrap();
+    remove(beside(&prj));
 }
 
 /// The version it runs as was removed since. New runs are refused, but this one is looked after.
@@ -396,7 +426,7 @@ fn a_leftover_job_of_a_version_that_is_gone_is_followed_stopped_and_kept() {
         assert_eq!((run.status(), run.output.is_some()), (end, !stop));
         assert_nothing_beside(&prj);
         drop(h);
-        std::fs::remove_dir_all(beside(&prj)).unwrap();
+        remove(beside(&prj));
     }
 }
 
@@ -416,7 +446,7 @@ fn results_of_hec_ras_in_another_window_appear_by_themselves() {
     assert!(h.state().make.work.is_none());
     assert_finished(&h, &prj);
     drop(h);
-    std::fs::remove_dir_all(beside(&prj)).unwrap();
+    remove(beside(&prj));
 }
 
 #[test]
@@ -478,7 +508,7 @@ fn only_a_person_can_say_that_an_unknown_run_of_hec_ras_is_over() {
     let app = h.state();
     assert!(app.not_now(&[app.plan().unwrap()]).is_none());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// Writes the record of a run of HEC-RAS that began now, or at another time.
@@ -559,7 +589,7 @@ fn a_run_of_hec_ras_without_results_is_not_hidden_by_older_results() {
     h.run_steps(3);
     h.get_by_label_contains("(preparing)");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -589,7 +619,7 @@ fn a_plan_that_hec_ras_did_not_begin_does_not_have_the_error_of_another() {
     h.get_by_label_contains("HEC-RAS did not begin");
     picture(&mut h, "plan that HEC-RAS did not begin");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// A run without a window waits for this one, which has other work with HEC-RAS.
@@ -631,7 +661,7 @@ fn a_window_with_work_of_its_own_takes_over_afterwards() {
     assert_eq!(run(h.state()).unwrap().status(), Status::Written);
     assert_nothing_beside(&prj);
     drop(h);
-    std::fs::remove_dir_all(beside(&prj)).unwrap();
+    remove(beside(&prj));
 }
 
 #[test]
@@ -648,5 +678,5 @@ fn a_run_that_could_not_be_settled_says_so() {
     wait(&mut h, "the end", |a| a.make.settling.is_none());
     assert!(h.state().error().unwrap().contains("could not be updated"));
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }

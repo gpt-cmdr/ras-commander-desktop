@@ -111,7 +111,7 @@ fn check_comparison_note(in_results: bool) {
         h.get_by_label_contains(note);
     }
     drop(h);
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    remove(prj.parent().unwrap());
 }
 
 /// The project's text says feet. What its result files say counts: 0.005 ft is a match, 0.005 m not.
@@ -142,7 +142,7 @@ fn a_difference_is_judged_in_the_unit_of_the_files() {
         assert_eq!(matches!(verdict, plans::Verdict::Matches(..)), matches);
         assert_eq!(matches!(verdict, plans::Verdict::Differs(..)), !matches);
     }
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    remove(prj.parent().unwrap());
 }
 
 #[test]
@@ -208,7 +208,7 @@ fn the_map_and_the_results_say_whose_they_are() {
     h.run_steps(3);
     assert_eq!(h.state().error(), None);
     h.get_by_label("There is no map for this plan yet.");
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    remove(prj.parent().unwrap());
 }
 
 #[test]
@@ -288,7 +288,7 @@ fn an_agent_gets_the_map_it_asked_for_or_none() {
     let (text, error) = said(&answer);
     assert!(error && text.contains("something else"), "{text}");
     drop(h);
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    remove(prj.parent().unwrap());
 }
 
 #[test]
@@ -420,7 +420,7 @@ fn an_agent_is_told_why_it_gets_no_picture() {
     assert_eq!(shown["layer_notes"], json!([]));
     assert_eq!(shown["max_depth_classes"][0]["layer"], "Depth (Max)");
     drop(h);
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    remove(prj.parent().unwrap());
 }
 
 #[test]
@@ -444,7 +444,7 @@ fn an_agent_is_told_why_a_solver_does_not_fit_a_plan() {
     assert_eq!(of("amg")["can_run"], false);
     assert_eq!(of("amg")["refuses"], json!(["Only for 2D flow areas"]));
     drop(h);
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    remove(prj.parent().unwrap());
 }
 
 #[test]
@@ -493,7 +493,7 @@ fn a_run_of_an_earlier_input_is_not_the_answer_for_the_present_one() {
     h.run_steps(3);
     row(&h, "Large storm", "Done, not compared");
     assert!(h.query_by_label_contains(why).is_some());
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    remove(prj.parent().unwrap());
 }
 
 #[test]
@@ -517,7 +517,7 @@ fn a_run_reads_the_input_that_was_looked_at() {
             .is_none()
     );
     drop(h);
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    remove(prj.parent().unwrap());
 }
 
 #[test]
@@ -563,7 +563,7 @@ fn a_few_looks_go_at_once_and_none_for_plans_gone_past() {
     // Windows does not remove a program that still looks at a plan.
     super::early_tests::looked(&mut h);
     drop(h);
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    remove(prj.parent().unwrap());
 }
 
 #[test]
@@ -608,7 +608,7 @@ fn the_list_says_what_the_engine_said_and_nothing_before_that() {
     h.run_steps(3);
     h.get_by_label("Small storm Can't run");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// The small project with more prepared plans than may be looked at at once, and how many more.
@@ -654,7 +654,7 @@ fn of_many_ticked_plans_a_few_are_looked_at_at_once() {
     let known = |a: &App| a.looks.values().filter(|l| l.job.ready().is_some()).count();
     wait(&mut h, "all looks", |a| known(a) == 2 + more);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -680,7 +680,7 @@ fn a_map_nobody_waits_for_any_more_is_not_read() {
     drop(held);
     wait(&mut h, "map", |a| a.map_job.is_none());
     drop(h);
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    remove(prj.parent().unwrap());
 }
 
 /// The buttons on the plan's page that stand out and can be pressed.
@@ -776,7 +776,7 @@ fn at_most_one_button_stands_out_on_a_plans_page() {
     h.get_by_label("Large storm Needs permission");
     assert_eq!(leading(&mut h), ["Run plan"]);
     drop(h);
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -831,7 +831,7 @@ fn a_refusal_is_said_in_words_with_what_to_do_about_it() {
         "the old file is gone"
     );
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -880,7 +880,7 @@ fn plans_are_prepared_without_hec_ras_or_it_says_what_is_needed() {
         tools.is_some_and(|t| t.precompute.is_none())
     });
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -909,7 +909,7 @@ fn files_a_plan_names_and_lacks_are_said_before_anything_is_copied() {
     h.state_mut().make.stop();
     wait(&mut h, "stop", |a| !a.make.working());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -939,7 +939,7 @@ fn hec_ras_does_not_compute_a_plan_that_lacks_files_unless_asked_to() {
         !a.make.working() && a.plan().unwrap().native_results.is_some()
     });
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1014,7 +1014,7 @@ fn a_plan_is_worked_on_in_one_place_at_a_time() {
     h.state().running[0].run.cancel();
     wait(&mut h, "cancel", |a| a.running.is_empty());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1130,7 +1130,7 @@ fn a_plan_with_half_its_files_is_not_offered_as_ready() {
     }
     picture(&mut h, "older results instead");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1162,7 +1162,7 @@ fn a_run_without_a_record_does_not_stop_the_others() {
     assert_eq!(said.count(), 2);
     picture(&mut h, "a run without a record");
     drop(h);
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    remove(prj.parent().unwrap());
 }
 
 #[test]
@@ -1217,7 +1217,7 @@ fn what_was_about_the_old_files_is_refreshed_and_nothing_starts_by_itself() {
     assert_eq!((&*ran.plan, ran.status), ("p03", Status::Written));
     assert_ne!(ran.input, dir.join("M.p03.tmp.hdf"));
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1243,7 +1243,7 @@ fn an_older_whole_input_is_used_and_said_to_be_older() {
     h.run_steps(5);
     h.get_by_label(&format!("{why}. M.p01.hdf is used instead."));
     drop(h);
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    remove(prj.parent().unwrap());
 }
 
 #[test]
@@ -1278,7 +1278,7 @@ fn closing_lets_go_of_agents_and_maps() {
     h.state_mut().stop_and_close(&ctx);
     assert!(h.state().agent.ask.is_none() && map.strong_count() == 0);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1354,13 +1354,13 @@ fn reopen_a_running_plan() {
 fn another_window_finished() {
     takeover(true);
 }
+/// A window that runs plan p02 until a file `go` is in the run's folder, the project and the engine.
 #[cfg(windows)]
-fn takeover(finish: bool) {
-    let _window = one_window();
-    let (prj, engine) = small_project(if finish { "elsewhere" } else { "return" });
+pub(super) fn elsewhere(name: &str) -> (std::process::Child, PathBuf, Engine) {
+    let (prj, engine) = small_project(name);
     let dir = prj.parent().unwrap();
     does(dir, "02", "hold");
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "runs_tests::start_in_another_process"])
         .env("DESKTOP_RUN_TEST", dir)
         .spawn()
@@ -1378,6 +1378,13 @@ fn takeover(finish: bool) {
         assert!(start.elapsed().as_secs() < 20);
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    (child, prj, engine)
+}
+#[cfg(windows)]
+fn takeover(finish: bool) {
+    let _window = one_window();
+    let (mut child, prj, engine) = elsewhere(if finish { "elsewhere" } else { "return" });
+    let dir = prj.parent().unwrap();
     let mut second = App::new(Settings {
         file: Some(dir.join("settings/settings.json")),
         ..Settings::default()

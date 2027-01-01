@@ -217,7 +217,7 @@ fn map_stays(name: &str, size: [f32; 2], pixels: f32) {
     in_panel(&h, "Compared with", map);
     reach_apply(&mut h, "wide sides");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// Enters a coordinate system.
@@ -306,7 +306,7 @@ fn every_note_can_be_brought_into_view() {
     h.run_steps(5);
     assert!(h.query_by_label("Show all").is_none());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// The height of the panel below the map, from its edge to the line at the bottom of the window.
@@ -388,7 +388,7 @@ fn a_height_the_user_chose_comes_back_when_the_window_grows() {
     let large = small(&mut h, [1360.0, 860.0]);
     assert!((large - after).abs() < 2.0, "{after}, then {large}");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// The buttons that have a plan's files made, whatever they say.
@@ -455,7 +455,7 @@ fn a_plan_that_is_not_prepared_has_one_button_for_that() {
     h.state_mut().make.stop();
     wait(&mut h, "stop", |a| !a.make.working());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// The colour and size of the text on the screen that holds these words.
@@ -504,5 +504,5 @@ fn only_an_output_this_plan_asks_for_is_a_warning() {
     assert_eq!(looks(&h, "Left out: no restart file").0, amber);
     picture(&mut h, "left out of a run");
     drop(h);
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    remove(prj.parent().unwrap());
 }

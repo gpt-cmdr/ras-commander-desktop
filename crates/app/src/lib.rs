@@ -682,6 +682,10 @@ impl App {
     }
 
     fn watch_runs(&mut self, _ctx: &egui::Context) {
+        // Those that go on were not asked for together with what ended here before.
+        if !self.busy() {
+            self.finished = 0;
+        }
         #[cfg(windows)]
         for record in self.runs.extract_if(.., |r| r.status == Status::Running) {
             if !record.other_window {

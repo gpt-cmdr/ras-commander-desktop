@@ -931,6 +931,10 @@ fn copy_project(
             }
             let path = entry.map_err(|e| failed(&dir, e))?.path();
             let name = path.file_name().unwrap_or_default();
+            // It can be gone already.
+            if name.to_string_lossy().starts_with(crate::stage::LOOK) {
+                continue;
+            }
             let about = std::fs::metadata(&path).map_err(|e| failed(&path, e))?;
             let new = new.join(name);
             if about.is_dir() {
@@ -1571,6 +1575,8 @@ mod tests {
             write(name, "x");
         }
         write("fast-unsteady-runs/run.json", "x");
+        let look = format!("{}1-0", crate::stage::LOOK);
+        write(&format!("{look}/M.p09.hdf"), "x");
         let to = dir.0.join("copy");
         std::fs::create_dir(&to).unwrap();
         let order = Order {
@@ -1593,6 +1599,7 @@ mod tests {
             ("M.p02.hdf", false),
             ("M.p04.tmp.hdf", false),
             ("fast-unsteady-runs", false),
+            (&look, false),
         ] {
             assert_eq!(to.join(name).exists(), there, "{name}");
         }

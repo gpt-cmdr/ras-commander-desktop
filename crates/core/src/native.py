@@ -331,6 +331,8 @@ class Watch:
         self.told = {"moving": True}
         # The window of the computations, what it showed, what was found there, and when that was said.
         self.window, self.shown, self.found, self.said = None, None, ("", "", None), 0
+        # When what it shows last changed, and whether that is still to be said.
+        self.changed, self.unsaid = 0, False
         # The largest share so far.
         self.furthest = 0
         self.done = threading.Event()
@@ -440,6 +442,9 @@ class Watch:
         if shown is None or self.done.is_set():
             return
         name = stage(shown, self.found[0])
+        if not name:
+            # As in a window that goes away while it is read.
+            return
         moment, share = simulation(shown) if name == "computing" else ("", None)
         if self.done.is_set():
             return
@@ -447,14 +452,22 @@ class Watch:
         if share is not None and share < self.furthest:
             share = None
         self.furthest = share or self.furthest
-        found = name, moment, share
-        news = found != self.found or shown != self.shown and time.monotonic() - self.said >= AGAIN
-        self.found, self.shown = found, shown
-        if name and news:
-            self.said = time.monotonic()
-            say(stage=name, moment=moment, share=share, at=now())
+        if shown != self.shown:
+            self.shown, self.changed, self.unsaid = shown, now(), True
+        news, self.found = self.found != (name, moment, share), (name, moment, share)
+        if news:
+            self.pass_on()
+
+    def pass_on(self):
+        """Says what was found in the window, and when that last changed."""
+        self.said, self.unsaid = time.monotonic(), False
+        name, moment, share = self.found
+        say(stage=name, moment=moment, share=share, at=self.changed)
 
     def look(self):
+        # Before anything else, because nobody knows whether the window can be read again.
+        if self.unsaid and time.monotonic() - self.said >= AGAIN:
+            self.pass_on()
         running = started()
         asks, idle = self.answer_boxes(running)
         if self.done.is_set():

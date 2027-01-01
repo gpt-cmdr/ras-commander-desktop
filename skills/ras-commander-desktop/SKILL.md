@@ -5,8 +5,15 @@ description: Drive an open RAS Commander Desktop window through its MCP tools - 
 
 # Working in an open RAS Commander Desktop window
 
-The person may be away. The computer must be awake and the person signed in. Keep the window open. It can be minimised. The tools act on the project they have open; there is no tool to open
-another one.
+Only the person turns access on or off, and only the person allows a run.
+On Windows the person can use **Copy MCP entry** in **Agent access** to connect your program.
+The first tool call finds or opens a window. The helper stays with the window it used.
+After a window change warning, call `project_state` on its own and wait for the answer
+before sending any other call, or the helper will refuse it.
+If a call loses its connection, check what happened before asking again. The helper never repeats it.
+
+The person may be away. The computer must be awake and the person signed in. The window can be
+minimised. The tools act on the open project. There is no tool to open another one.
 
 1. `project_state` first. It lists the plans and, for the selected plan, each solver's answer:
    `can_run`, or `refuses` with what blocks the plan and, when a permission would admit it, `needs`.
@@ -35,11 +42,12 @@ another one.
    then the share of those, if known. `overall` is about the plans that the engine runs, not those of HEC-RAS:
    look at `hec_ras_now` in `project_state` for these. It gives no percent once a plan was refused, failed or
    was stopped. A plan that is still being compared with HEC-RAS counts under `comparing`, not yet under
-   `finished`. That can go on when no plan runs any more and the state is `finished`: ask again until
-   `comparing` is 0. Give no time of your own when there is none. You can ask while others run;
-   `declined` is true then when the answer was no. Do not ask again after a no. An answer that starts with
-   "not now" is no refusal: the plan is being run, HEC-RAS is working on it, or just after the start the
-   solver is still being looked at. Ask again when that has ended. After an unexpected close, `unknown`
+   `finished`. `comparing` also has those from an earlier start and from opening the project, so it can go
+   on when no plan runs any more and the state is `finished`: ask again until `comparing` is 0. Give no time
+   of your own when there is none. You can ask while others run; `declined` is true then when the answer
+   was no. Do not ask again after a no. An answer that starts with "not now" is no refusal: the plan is
+   being run, HEC-RAS is working on it, or just after the start the solver is still being looked at. Ask
+   again when that has ended. After an unexpected close, `unknown`
    means the outcome could not be established. Tell the person what the message says. There are no
    results to map or compare while it is unknown.
    A run in another window updates automatically. Only the person can choose **It isn't running

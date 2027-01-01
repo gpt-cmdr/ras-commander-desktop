@@ -458,7 +458,7 @@ fn hec_ras_keeps_the_question_and_the_failure_without_an_agent() {
     assert_eq!(end["facts"]["outcome"], "The run failed.", "{end}");
     assert_eq!(end["facts"]["plan"], "p08");
     drop(app);
-    fs::remove_dir_all(dir).unwrap();
+    crate::tests::remove(dir);
 }
 
 #[test]

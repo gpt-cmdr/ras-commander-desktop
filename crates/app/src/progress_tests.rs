@@ -316,6 +316,71 @@ fn an_agent_hears_of_the_last_comparison() {
     told.end();
 }
 
+/// Also of one from before the last start, and of those that are due when a project is opened.
+#[test]
+fn an_agent_hears_of_every_comparison() {
+    let _window = one_window();
+    let mut told = going("every comparison", &[("02", "told")], SIZE, 1.0);
+    told.say("02", "end");
+    wait(&mut told.h, "end", |a| !a.busy());
+    let go = compares_the_last(&mut told.h);
+    press(&mut told.h, "Run 1 ticked plan");
+    wait(&mut told.h, "start", |a| a.before.is_none() && a.busy());
+    let now = run_status(&mut told.h);
+    assert_eq!(
+        (&now["state"], &now["comparing"]),
+        (&json!("running"), &json!(1))
+    );
+    // Of this start none is.
+    assert_eq!(now["overall"], "Engine: 0 of 1 plan");
+    told.say("02", "end");
+    wait(&mut told.h, "end", |a| !a.busy());
+    assert_eq!(run_status(&mut told.h)["comparing"], 1);
+    go.send(()).unwrap();
+    wait(&mut told.h, "the comparison", |a| a.all_comparing() == 0);
+
+    let app = told.h.state_mut();
+    let project = app.project.clone().unwrap();
+    open(app, &project.path);
+    let project = Arc::make_mut(app.project.as_mut().unwrap());
+    project.plans[1].native_results = Some(told.dir.join("M.p02.hdf"));
+    app.compare_latest();
+    let now = run_status(&mut told.h);
+    assert_eq!(
+        (&now["state"], &now["comparing"]),
+        (&json!("finished"), &json!(1))
+    );
+    told.end();
+}
+
+/// What ended in the project before was not asked for together with it.
+#[cfg(windows)]
+#[test]
+fn a_run_that_goes_on_is_counted_without_those_of_the_project_before() {
+    let _window = one_window();
+    let (mut child, prj, _) = super::runs_tests::elsewhere("the next project");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let mut told = going("the project before", &[("02", "told")], SIZE, 1.0);
+    told.say("02", "end");
+    wait(&mut told.h, "end", |a| a.finished == 1 && !a.busy());
+    let app = told.h.state_mut();
+    let dir = prj.parent().unwrap();
+    app.settings.file = Some(dir.join("settings/settings.json"));
+    open(app, &prj);
+    assert_eq!(app.running.len(), 1);
+    told.h.run_steps(3);
+    told.h.get_by_label("Engine: 0 of 1 plan");
+    let now = run_status(&mut told.h);
+    assert_eq!(
+        (&now["state"], &now["finished"]),
+        (&json!("running"), &json!(0))
+    );
+    assert_eq!(now["overall"], "Engine: 0 of 1 plan");
+    told.end();
+    remove(dir);
+}
+
 #[test]
 fn several_plans_say_how_far_they_are_together() {
     let _window = one_window();

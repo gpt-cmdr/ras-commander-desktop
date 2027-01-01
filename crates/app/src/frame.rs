@@ -4,7 +4,6 @@
 use super::*;
 use egui::AtomExt as _;
 use egui::containers::menu::MenuButton;
-use ras_gui_core::native::Task;
 
 const MARK: &[u8] = include_bytes!("../assets/mark-small.png");
 const CLB: &[u8] = include_bytes!("../assets/clb-small.png");
@@ -242,6 +241,8 @@ impl App {
         }
         let (tone, word) = match self.agent.server {
             Some(_) => (Tone::Agent, "Agent access: on"),
+            #[cfg(windows)]
+            None if self.agent_asked() => (Tone::Agent, "An agent asks for access"),
             None => (Tone::Idle, "Agent access: off"),
         };
         let agent = ui
@@ -555,15 +556,9 @@ impl App {
             };
             going.push((text, read, "Stop the runs", Self::stop_all));
         }
-        if let Some(work) = &self.make.work {
-            let [text, read] = self.make.doing.line().unwrap_or_else(|| {
-                let what = match work.task {
-                    Task::Geometry => "Geometry tables are being made",
-                    Task::Prepare => "Plans are being prepared",
-                    Task::Compute => "HEC-RAS is being started",
-                };
-                [what, what].map(String::from)
-            });
+        if let Some(now) = self.make.now() {
+            let line = self.make.doing.line();
+            let [text, read] = line.unwrap_or_else(|| [now.clone(), now]);
             let stop: Act = |app| app.make.stop();
             going.push((text, read, "Stop the work of HEC-RAS", stop));
         }

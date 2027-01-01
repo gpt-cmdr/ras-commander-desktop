@@ -54,6 +54,8 @@ struct Entry {
 pub(super) struct Agent {
     pub snapshots: super::snapshots::Service,
     pub server: Option<Server>,
+    #[cfg(windows)]
+    channel: Option<ras_gui_core::mcp::channel::Channel>,
     pub ask: Option<Ask>,
     pub step: Option<(String, super::steps::Step, Job<Texts>)>,
     pub shown: bool,
@@ -198,6 +200,28 @@ fn hec_ras_json(r: &NativeRun) -> Value {
 }
 
 impl App {
+    #[cfg(windows)]
+    pub fn agent_channel(
+        &mut self,
+        channel: std::io::Result<ras_gui_core::mcp::channel::Channel>,
+        ctx: &egui::Context,
+    ) {
+        match channel {
+            Ok(channel) => {
+                if let Some(server) = &self.agent.server {
+                    channel.allow(server);
+                }
+                let ctx = ctx.clone();
+                channel.ready(move || ctx.request_repaint());
+                self.agent.channel = Some(channel);
+            }
+            Err(e) => self.report(
+                super::Notice::General,
+                format!("The local agent connection could not start. {e}"),
+            ),
+        }
+    }
+
     pub(super) fn set_agent_access(&mut self, on: bool, ctx: &egui::Context) -> Result<(), String> {
         if on == self.agent.server.is_some() {
             return Ok(());
@@ -206,7 +230,13 @@ impl App {
         if on {
             let ctx = ctx.clone();
             match Server::routed(move || ctx.request_repaint(), self.agent.snapshots.route()) {
-                Ok(server) => self.agent.server = Some(server),
+                Ok(server) => {
+                    #[cfg(windows)]
+                    if let Some(channel) = &self.agent.channel {
+                        channel.allow(&server);
+                    }
+                    self.agent.server = Some(server);
+                }
                 Err(e) => done = Err(e),
             }
         } else if let Some(server) = self.agent.server.take() {
@@ -224,6 +254,10 @@ impl App {
 
     /// Lets go of the calls that still wait for an answer.
     pub(super) fn forget_calls(&mut self) {
+        #[cfg(windows)]
+        if let Some(channel) = &self.agent.channel {
+            channel.deny();
+        }
         self.agent.snapshots.disconnect();
         self.agent.ask = None;
         self.agent.step = None;
@@ -232,6 +266,12 @@ impl App {
     }
 
     pub(super) fn answer_agent(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if let Some(channel) = &self.agent.channel
+            && ctx.input(|i| i.focused)
+        {
+            channel.focused();
+        }
         if self.agent.server.as_ref().is_some_and(Server::is_done) {
             // It ended without being switched off.
             self.agent.server = None;
@@ -512,7 +552,7 @@ impl App {
     }
 
     fn status_json(&self) -> Value {
-        let comparing = self.comparing();
+        let comparing = self.all_comparing();
         if !self.running.is_empty() {
             let runs = self.running.iter().map(|a| {
                 let tail = a.log.len().saturating_sub(LOG_TAIL);
@@ -910,6 +950,11 @@ impl App {
         self.agent.record(ctx, "run".into(), &no);
     }
 
+    #[cfg(windows)]
+    pub(super) fn agent_asked(&self) -> bool {
+        self.agent.channel.as_ref().is_some_and(|c| c.asked())
+    }
+
     pub(super) fn agent_window(&mut self, ctx: &egui::Context) {
         let mut shown = self.agent.shown;
         let mut on = self.agent.server.is_some();
@@ -926,36 +971,57 @@ impl App {
     }
 
     fn agent_panel(&self, ui: &mut Ui, on: &mut bool) {
-        ui.label(
-            "Lets an AI agent on this computer see the open project, select plans, ask for runs and \
-             look at the map in this window. You approve each run here. What the agent reads goes to \
-             whichever AI service it uses.",
-        );
+        #[cfg(windows)]
+        if self.agent_asked() {
+            ui.strong("An agent asks for access to this window.");
+        }
         ui.checkbox(on, "Allow an agent to use this window");
-        ui.small(
-            "Stays on until you turn it off, normally also after a restart. The token is new at each \
-             start.",
-        );
-        if let Some(server) = &self.agent.server {
+        #[cfg(windows)]
+        ui.label("While this is on, any agent program you use on this computer can see the open project, select plans, ask for runs and look at the map in this window.");
+        #[cfg(not(windows))]
+        ui.label("While this is on, an agent with the token can see the open project, select plans, ask for runs and look at the map in this window.");
+        ui.label("You approve each run here.");
+        ui.small("Stays on until you turn it off, normally also after a restart.");
+        ui.small("What an agent reads can go to the AI service it uses.");
+        #[cfg(windows)]
+        {
             ui.separator();
-            ui.horizontal(|ui| {
-                ui.strong("Address");
-                ui.label(RichText::new(server.url()).monospace());
-            });
-            ui.horizontal(|ui| {
-                if ui.button("Copy Claude Code command").clicked() {
-                    ui.ctx().copy_text(format!(
-                        "claude mcp add --transport http ras-commander-desktop {} --header \
+            ui.strong("Set up once");
+            ui.label("Add ras-commander-desktop.exe with the argument mcp to your agent program.");
+            if let Some(exe) = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.into_os_string().into_string().ok())
+            {
+                if ui.button("Copy MCP entry").clicked() {
+                    ui.ctx()
+                        .copy_text(json!({"command":exe,"args":["mcp"]}).to_string());
+                }
+            } else {
+                ui.label("Could not read the program path.");
+            }
+        }
+        if let Some(server) = &self.agent.server {
+            ui.collapsing("HTTP address and token", |ui| {
+                ui.small("Anyone with the token can use this window until you switch access off.");
+                ui.horizontal(|ui| {
+                    ui.strong("Address");
+                    ui.label(RichText::new(server.url()).monospace());
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Copy Claude Code command").clicked() {
+                        ui.ctx().copy_text(format!(
+                            "claude mcp add --transport http ras-commander-desktop {} --header \
                          \"Authorization: Bearer {}\"",
-                        server.url(),
-                        server.token()
-                    ));
-                }
-                if ui.button("Copy token").clicked() {
-                    ui.ctx().copy_text(server.token().to_owned());
-                }
+                            server.url(),
+                            server.token()
+                        ));
+                    }
+                    if ui.button("Copy token").clicked() {
+                        ui.ctx().copy_text(server.token().to_owned());
+                    }
+                });
+                ui.small("The address and token change at each start and each time you switch access on.");
             });
-            ui.small("Anyone with the token can use this window until you switch access off.");
         }
         ui.separator();
         ui.strong("Calls");
