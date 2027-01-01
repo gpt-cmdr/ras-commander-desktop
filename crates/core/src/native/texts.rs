@@ -142,7 +142,7 @@ impl Texts {
             };
             match (h, hash) {
                 (Some(a), Some(b)) if a == b => (),
-                (None, Some(_)) if when.is_some() && when == old => (),
+                _ if when.is_some() && when == old && (h.is_none() || hash.is_none()) => (),
                 (Some(_), Some(_)) => return Some(Err(format!("{file} has changed since"))),
                 _ if old != when => return Some(Err(format!("{file} may have changed (by date)"))),
                 _ => known = false,

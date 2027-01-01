@@ -936,18 +936,17 @@ fn missing_b4_says_the_version_of_a_found_result() {
     let said = run(&mut h);
     settled(&mut h);
     assert!(h.state().validation.table.is_some());
-    assert!(said.contains("Use the existing HEC-RAS 7.0.2"));
+    assert!(said.contains("Use the HEC-RAS 7.0.2"));
     close_test(h);
 }
 
 fn logged(name: &str, lines: &str) -> (App, PathBuf) {
+    logged_solver(name, lines, "compare")
+}
+fn logged_solver(name: &str, lines: &str, mode: &str) -> (App, PathBuf) {
     let log = std::env::temp_dir().join(format!("{name}-{}.starts", std::process::id()));
     let _ = fs::remove_file(&log);
-    let (app, _) = with_lines(
-        name,
-        "compare",
-        &format!("{lines}Fake log={}\n", log.display()),
-    );
+    let (app, _) = with_lines(name, mode, &format!("{lines}Fake log={}\n", log.display()));
     (app, log)
 }
 
@@ -1454,7 +1453,7 @@ fn missing_round2_foreign_job_is_never_adopted() {
     release_solver(&mut h);
     settled(&mut h);
     let said = run(&mut h);
-    assert!(said.contains("Use the existing"));
+    assert!(said.contains("Use the"));
     settled(&mut h);
     assert_eq!(counts(h.state()), (1, 1));
     close_test(h);
@@ -1478,7 +1477,7 @@ fn missing_round2_stale_preparation_from_plans() {
     press(&mut h, "Validate");
     question(&mut h);
     h.get_by_label_contains("Pre-compute with");
-    assert!(!words(&h).contains("Use the existing Fast"));
+    assert!(!words(&h).contains("Use the Fast"));
     close_test(h);
 }
 
@@ -1522,10 +1521,7 @@ fn missing_round2_stop_in_runs() {
 fn found_case(name: &str, by: &str, installed: &[&str]) {
     let (mut h, log, _) = main_case(name, by, "6.60", installed, 0);
     let said = run(&mut h);
-    assert!(
-        said.contains(&format!("Use the existing HEC-RAS {by}")),
-        "{said}"
-    );
+    assert!(said.contains(&format!("Use the HEC-RAS {by}")), "{said}");
     settled(&mut h);
     assert!(starts(&log).is_empty());
     assert!(h.state().validation.table.is_some());
@@ -1551,7 +1547,7 @@ fn missing_round2_solver_alone_reads_no_terrain_at_approval() {
     open(&mut app, &dir.join("M.prj"));
     let mut h = page(app);
     let said = run(&mut h);
-    assert!(said.contains("Use the existing HEC-RAS"));
+    assert!(said.contains("Use the HEC-RAS"));
     solver_folder(&mut h);
     let untouched = Texts::comparison(&dir.join("M.prj"), &dir.join("M.p02")).unwrap();
     let read = h.state().batch.as_ref().unwrap().model() != &untouched;
@@ -1609,7 +1605,7 @@ fn missing_round2_guard15_prior_reference() {
     let path = dir.join("t.tif");
     replace_but_keep_date(&path, || fs::write(&path, vec![1u8; 1 << 20]).unwrap());
     let said = run(&mut h);
-    assert!(said.contains("Use the existing HEC-RAS"));
+    assert!(said.contains("Use the HEC-RAS"));
     settled(&mut h);
     assert!(h.state().validation.table.is_none());
     h.get_by_label_contains("files changed");
@@ -1700,7 +1696,7 @@ fn missing_round2_engine_version_in_the_record() {
     let said = run(&mut h);
     settled(&mut h);
     assert!(
-        said.contains("Use the existing Fast Unsteady Engine 0.0.1"),
+        said.contains("Use the Fast Unsteady Engine 0.0.1"),
         "{said}"
     );
     close_test(h);
@@ -1730,18 +1726,8 @@ fn missing_round2_terrain_date_only() {
 #[test]
 fn missing_round2_tools_are_looked_for_meanwhile() {
     let _window = one_window();
-    let (app, log) = logged("rev2-f1", "");
-    let dir = app
-        .project
-        .as_ref()
-        .unwrap()
-        .path
-        .parent()
-        .unwrap()
-        .to_owned();
+    let (app, log) = logged_solver("rev2-f1", "", "hold pair");
     let mut h = page(app);
-    ready(&mut h);
-    does(&dir, "02", "hold pair");
     run(&mut h);
     let folder = solver_folder(&mut h);
     let ctx = h.ctx.clone();

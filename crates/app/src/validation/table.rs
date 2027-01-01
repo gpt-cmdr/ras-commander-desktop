@@ -896,8 +896,8 @@ impl Page {
             }
             return;
         };
-        if self.missing.hint == Some(missing::STOPPED) {
-            ui.label(missing::STOPPED);
+        if let Some(hint @ (missing::STOPPED | missing::OMITTED)) = self.missing.hint {
+            ui.label(hint);
         }
         if let Known(h) = &c.files[0].origin.file.version {
             let other = &c.files[1].origin;
@@ -910,8 +910,13 @@ impl Page {
                 ui.small(line);
             }
         }
-        if c.files.iter().any(|f| f.origin.record.is_err()) {
-            ui.small("For results without a matching record, the inputs aren’t known.");
+        if c.files
+            .iter()
+            .any(|f| !hec(f) && self.missing.prepared.as_ref() != Some(&f.path))
+        {
+            ui.small(
+                "Whether the solver's prepared files belong to these inputs is known by date only.",
+            );
         }
         if let Some(next) = self.next
             && self.work.is_none()

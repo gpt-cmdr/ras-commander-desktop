@@ -345,6 +345,7 @@ impl Page {
                         .iter()
                         .position(|new| new.kind == r.kind && new.quantity == r.quantity)
                 });
+                self.missing.hint = None;
                 self.table = Some(c);
                 self.limits = None;
             }
@@ -750,6 +751,11 @@ impl App {
     fn validation_column(&mut self, ui: &mut Ui, project: Arc<Project>, version: String) {
         let mut area = ui.available_rect_before_wrap();
         area.min.y = area.max.y - ui.spacing().interact_size.y - 4.;
+        ui.painter().hline(
+            area.x_range(),
+            area.top() - 3.,
+            ui.visuals().widgets.noninteractive.bg_stroke,
+        );
         let mut footer = ui.new_child(egui::UiBuilder::new().id_salt("run").max_rect(area));
         egui::ScrollArea::vertical()
             .id_salt("column")

@@ -342,7 +342,11 @@ impl App {
             }
         });
         if let Some(n) = stopped {
-            self.stop_solver(&n);
+            if self.batch.as_ref().is_some_and(|b| b.plan == n) {
+                self.stop_solver(&n);
+            } else if let Some(a) = self.active(&n) {
+                a.run.cancel();
+            }
         }
         if stop {
             self.stop_hec_ras();
