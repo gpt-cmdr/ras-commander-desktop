@@ -87,11 +87,11 @@ fn push_right(ui: &mut Ui, name: &str) {
     ui.add_space(free.max(0.0));
 }
 
-/// A button that stays the same one when something before it comes or goes. Otherwise a click that is
-/// under way at that moment would be lost.
-fn steady(ui: &mut Ui, name: &str, button: egui::Button) -> egui::Response {
-    let button = ui.push_id(name, |ui| ui.add(button)).inner;
-    button.accessible_name(name)
+/// Keeps what is drawn here the same when something before it comes or goes. Otherwise a button becomes
+/// another one between press and release, and the click is lost.
+fn steady<R>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let same = egui::UiBuilder::new().scope_id(egui::Id::unique(name));
+    ui.scope_builder(same, add).inner
 }
 
 fn within(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
@@ -425,55 +425,71 @@ impl App {
     /// What to know about the engine, what goes on, where the map is, and who made this.
     pub(super) fn bottom_line(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         look::dense(ui);
-        ui.horizontal(|ui| {
-            let width = ui.available_width();
-            let room = width - width_of(ui, "line") - ui.spacing().item_spacing.x;
-            within(ui, room, experimental);
-            push_right(ui, "line");
-            measured(ui, "line", |ui| self.right_of_line(ui, width, ctx));
-        });
-    }
-
-    fn right_of_line(&mut self, ui: &mut Ui, width: f32, ctx: &egui::Context) {
         let going = self.going();
         let waits = self.waits_now(ui);
         let mut kept_back: Vec<&str> = self.kept_back().map(|r| &*r.plan).collect();
         kept_back.sort_unstable();
         kept_back.dedup();
+        let kept_back = kept_back.join(", ");
         let parts = [waits.is_empty(), kept_back.is_empty()];
         let parts = going.len() + parts.iter().filter(|none| !**none).count();
         // Together they leave room for the rest of the line, however much goes on.
         let share = if self.map.streets { 0.26 } else { 0.42 };
-        let each = share * width / parts.max(1) as f32;
-        if !kept_back.is_empty() {
-            let text = format!("Not kept: {}", kept_back.join(", "));
-            let hint =
-                "HEC-RAS has finished, but something is in the way of its files. Runs says what.";
-            within(ui, each, |ui| {
-                let label = egui::Label::new(Tone::Warn.text(ui, &text)).truncate();
-                let label = ui.add(label.show_tooltip_when_elided(false));
-                look::read_as(&label, &text);
-                label.on_hover_text(format!("{text}\n{hint}"));
+        let each = share * ui.available_width() / parts.max(1) as f32;
+        ui.horizontal(|ui| {
+            // What can be pressed has its place from the right edge, whatever comes and goes before it.
+            let mut right = ui.max_rect();
+            right.min.x = right.max.x - width_of(ui, "line");
+            let gap = ui.spacing().item_spacing.x;
+            let middle = right.min.x - gap - width_of(ui, "waits");
+            within(ui, middle - gap - ui.cursor().min.x, experimental);
+            ui.add_space((middle - ui.cursor().min.x).max(0.0));
+            measured(ui, "waits", |ui| {
+                if !kept_back.is_empty() {
+                    Self::kept_back_label(ui, each, &kept_back);
+                }
+                if !waits.is_empty() {
+                    within(ui, each, |ui| self.wait_label(ui, &waits));
+                }
+                if going.is_empty() && parts > 0 {
+                    ui.separator();
+                }
             });
-        }
-        // These come and go by themselves. They stand before the buttons, which stay where they are.
-        if !waits.is_empty() {
-            within(ui, each, |ui| self.wait_label(ui, &waits));
-        }
+            ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+                measured(ui, "line", |ui| self.right_of_line(ui, each, going, ctx));
+            });
+        });
+    }
+
+    fn kept_back_label(ui: &mut Ui, width: f32, plans: &str) {
+        let text = format!("Not kept: {plans}");
+        let hint =
+            "HEC-RAS has finished, but something is in the way of its files. Runs says what.";
+        within(ui, width, |ui| {
+            let label = egui::Label::new(Tone::Warn.text(ui, &text)).truncate();
+            let label = ui.add(label.show_tooltip_when_elided(false));
+            look::read_as(&label, &text);
+            label.on_hover_text(format!("{text}\n{hint}"));
+        });
+    }
+
+    fn right_of_line(&mut self, ui: &mut Ui, each: f32, going: Vec<Going>, ctx: &egui::Context) {
+        let some = !going.is_empty();
         for (text, name, stop) in going {
             within(ui, each - 50.0, |ui| {
                 let label = ui.add(egui::Label::new(Tone::Going.text(ui, &text)).truncate());
                 look::read_as(&label, &text);
             });
-            if steady(ui, name, egui::Button::new("Stop")).clicked() {
+            let button = steady(ui, name, |ui| ui.button("Stop"));
+            if button.accessible_name(name).clicked() {
                 stop(self);
             }
         }
-        if parts > 0 {
+        if some {
             ui.separator();
         }
         if self.map.streets {
-            self.street_sign(ui);
+            steady(ui, "street sign", |ui| self.street_sign(ui));
             ui.separator();
         }
         if self.mode == Mode::Plans && !self.map.empty() {
@@ -484,15 +500,17 @@ impl App {
             };
             let comma = if place.unit.is_empty() { "" } else { ", " };
             let text = format!("{system}{comma}{}", place.unit);
-            within(ui, 0.18 * width, |ui| {
+            within(ui, 0.18 * ctx.content_rect().width(), |ui| {
                 ui.add(egui::Label::new(text).truncate());
             });
             ui.separator();
         }
         let clb = look::picture(ctx, CLB).atom_size(egui::vec2(16.0, 16.0));
         let clb = egui::Button::new((clb, "CLB Engineering")).frame_when_inactive(false);
-        let clb = steady(ui, "CLB Engineering, about this program", clb);
-        if clb.on_hover_text("About this program").clicked() {
+        let clb = steady(ui, "CLB Engineering", |ui| ui.add(clb));
+        let clb = clb.on_hover_text("About this program");
+        let name = "CLB Engineering, about this program";
+        if clb.accessible_name(name).clicked() {
             self.about_window.shown = !self.about_window.shown;
         }
     }
