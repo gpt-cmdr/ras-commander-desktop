@@ -573,17 +573,15 @@ fn catalog(path: &Path) -> Answer<Catalog> {
                         f.not_shown.push(label);
                     }
                 }
-                let count = |stem: &str| -> Answer<Option<usize>> {
-                    let key = format!("{stem} Info");
-                    if !has(&ds, &key) || !has(&ds, &format!("{stem} Values")) {
-                        return Ok(None);
-                    }
+                let [cells, faces] = prepared::area_tables(&ds);
+                let count = |key: Option<&str>| -> Answer<Option<usize>> {
+                    let Some(key) = key else { return Ok(None) };
                     Ok(shape(&s, &format!("{path}/{key}"))?
                         .first()
                         .map(|n| *n as usize))
                 };
-                a.cells = count("Cells Volume Elevation")?;
-                a.faces = count("Faces Area Elevation")?;
+                a.cells = count(cells)?;
+                a.faces = count(faces)?;
                 if ds
                     .iter()
                     .any(|n| n.starts_with("Faces Profile") || n == "Faces Perimeter Info")
@@ -1046,6 +1044,23 @@ impl Catalog {
     /// Zero-based table rows to list as `belongs to no cross section`.
     pub fn unassigned_rows(&self) -> std::ops::Range<usize> {
         self.sections.len()..self.sections.len() + self.unassigned
+    }
+
+    /// Saved output must be complete even though the viewer can show partial tables.
+    pub(crate) fn incomplete(&self) -> Option<String> {
+        if let Some(a) = self
+            .areas
+            .iter()
+            .find(|a| a.cells.is_none() || a.faces.is_none())
+        {
+            return Some(format!("{} needs both cell and face tables", a.name));
+        }
+        if let Err(why) = &self.section_tables
+            && (why != MAKE || !self.sections.is_empty())
+        {
+            return Some(why.clone());
+        }
+        self.no_tables().map(str::to_owned)
     }
 
     pub fn no_tables(&self) -> Option<&'static str> {

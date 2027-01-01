@@ -93,6 +93,7 @@ impl Model {
             plans,
             task: match task {
                 "compute" => Task::Compute,
+                "geometry" => Task::Geometry,
                 _ => Task::Prepare,
             },
             hec_ras: Ok(HecRas {
@@ -1654,4 +1655,785 @@ fn a_person_settles_a_job_of_this_computer() {
     assert!(settled.why().unwrap().starts_with("You confirmed"));
     let record = read(&model.folder("p07").join("run.json"));
     assert!(record["settled_by_person_unix"].is_u64());
+}
+
+fn originals(model: &Model) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    let mut before = std::collections::BTreeMap::new();
+    let mut dirs = vec![model.0.join("model")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.ends_with("fast-unsteady-runs") {
+                continue;
+            }
+            if path.is_dir() {
+                dirs.push(path.clone());
+                before.insert(path, vec![]);
+            } else {
+                let hash = Sha256::digest(fs::read(&path).unwrap());
+                before.insert(path, hash.to_vec());
+            }
+        }
+    }
+    before
+}
+
+fn terrain_model(name: &str) -> Model {
+    let m = Model::new(name);
+    let root = m.0.join("model");
+    fs::create_dir(root.join("Terrain")).unwrap();
+    fs::write(root.join("Terrain/t.tif"), "ground").unwrap();
+    fs::write(root.join("cover.tif"), "cover").unwrap();
+    fs::write(root.join("M.rasmap"),r#"<RASMapper><Layer Type="TerrainLayer" Filename="Terrain/t.tif"/><Layer Type="LandCover" Filename="cover.tif"/></RASMapper>"#).unwrap();
+    fs::write(
+        root.join("M.g02.hdf"),
+        include_bytes!("../../tests/data/places-no-tables.hdf"),
+    )
+    .unwrap();
+    fs::write(root.join("M.x02"), "HEC-RAS 6.6\nSection\n").unwrap();
+    fs::write(root.join("M.c02"), "old").unwrap();
+    m
+}
+
+#[test]
+fn geometry_once_for_two_plans() {
+    let m = terrain_model("shared geometry");
+    let before = originals(&m);
+    let order = m.order("geometry 04 07");
+    let plan = order.plans[1].clone();
+    let dir = order.runs_dir.clone();
+    assert!(GeometryFiles::new(&dir).for_plan(&plan).unwrap().is_empty());
+    let work = Work::start(order, || ());
+    let left = work.left.clone();
+    let (end, _) = ended(work);
+    assert_eq!(left, ["p04"]);
+    end.unwrap();
+    assert_eq!(m.records(), ["p04 written"]);
+    let folder = m.folder("p04");
+    let record = read(&folder.join("run.json"));
+    assert_eq!(record["task"], "geometry");
+    assert_eq!(record["hec_ras"], "6.6");
+    assert_eq!(fs::read(folder.join("M.c02")).unwrap(), b"new");
+    assert!(folder.join("M.x02").is_file());
+    let files = GeometryFiles::new(&dir).for_plan(&plan).unwrap();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].description.contains("6.6"));
+    assert!(!files[0].changed);
+    assert_eq!(files[0].path, folder.join("M.g02.hdf"));
+    assert!(
+        crate::tables::open(&files[0].path)
+            .unwrap()
+            .no_tables()
+            .is_none()
+    );
+    assert!(
+        files[0]
+            .messages
+            .as_deref()
+            .unwrap()
+            .contains("Warning in p04")
+    );
+    assert_eq!(before, originals(&m));
+}
+
+#[test]
+fn geometry_refusal_and_box_keep_the_words() {
+    for n in ["05", "08"] {
+        let m = terrain_model(&format!("geometry {n}"));
+        if n == "08" {
+            fs::copy(
+                m.project().with_extension("p04"),
+                m.project().with_extension("p08"),
+            )
+            .unwrap();
+        }
+        let before = originals(&m);
+        let (end, news) = ended(Work::start(m.order(&format!("geometry {n}")), || ()));
+        end.unwrap();
+        if n == "05" {
+            assert!(m.list()[0].why().unwrap().contains("No boundary at A"));
+        } else {
+            assert!(news.iter().any(
+                |s| matches!(s, Said::Doing(d) if d.asks() && d.what().contains("Which one?"))
+            ));
+            assert_eq!(m.records(), ["p08 written"]);
+        }
+        assert_eq!(before, originals(&m));
+    }
+}
+
+#[test]
+fn geometry_taken_over_stopped_or_changed() {
+    for case in ["resume", "stop", "edit"] {
+        let m = terrain_model(&format!("geometry {case}"));
+        let before = originals(&m);
+        m.ended_at("geometry 07", "working");
+        wait("geometry", || m.0.join("hec-ras.pid").exists());
+        let work = Work::resume(m.open().0.unwrap(), || ());
+        let g = m.project().with_extension("g02");
+        if case == "edit" {
+            fs::write(&g, "Geom Title=Other\n").unwrap();
+        }
+        if case == "stop" {
+            work.cancel()
+        } else {
+            m.go()
+        }
+        ended(work).0.unwrap();
+        if case == "edit" {
+            fs::write(g, "Geom Title=G\n").unwrap();
+        }
+        let expected = match case {
+            "resume" => "p07 written",
+            "stop" => "p07 cancelled",
+            _ => "p07 failed",
+        };
+        assert_eq!(m.records(), [expected]);
+        assert_eq!(before, originals(&m));
+        m.assert_clean(case);
+    }
+}
+
+/// It says its stage and what is in the way like the other tasks, computes nothing, and has no results.
+#[test]
+fn the_stage_of_the_geometry_step() {
+    let m = terrain_model("stage of geometry");
+    m.ended_at("geometry 07", "working");
+    // The stand-in says that too.
+    m.said("computing");
+    let job = m.open().0.unwrap();
+    let stage = "HEC-RAS 6.6, p07: Geometry preprocessor";
+    assert_eq!(job.doing().text(), stage);
+    m.go();
+    let (end, news) = m.finish(job);
+    assert_eq!(end, Ok(()));
+    let mut told = doing(&news).concat();
+    let kept = "Keeping the geometry tables that HEC-RAS 6.6 made for p07";
+    assert_eq!(told.pop().unwrap(), kept);
+    assert!(told.iter().all(|d| d == stage), "{told:?}");
+
+    let m = terrain_model("stuck geometry");
+    m.ended_at("geometry 06", "working");
+    m.said("quiet");
+    let job = m.open().0.unwrap();
+    let quiet =
+        "HEC-RAS 6.6 is preprocessing the geometry of p06, but nothing has moved since 14:32";
+    assert_eq!(job.doing().what(), quiet);
+    let work = Work::resume(job, || ());
+    work.cancel();
+    let told = doing(&ended(work).1).concat();
+    assert!(told.iter().all(|d| d.starts_with(quiet)), "{told:?}");
+}
+
+#[test]
+fn geometry_cannot_write_the_project() {
+    let m = terrain_model("geometry no writing");
+    let order = m.order("geometry 04");
+    fs::write(&order.runs_dir, "blocked").unwrap();
+    let before = originals(&m);
+    assert!(ended(Work::start(order, || ())).0.is_err());
+    assert_eq!(before, originals(&m));
+    assert_eq!(
+        fs::read(m.order("geometry 04").runs_dir).unwrap(),
+        b"blocked"
+    );
+}
+
+#[test]
+fn geometry_as_found_and_newer_text() {
+    let m = terrain_model("as found");
+    let order = m.order("geometry 04 07");
+    let path = m.project().with_extension("g02.hdf");
+    fs::write(&path, include_bytes!("../../tests/data/tables.hdf")).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    let before = originals(&m);
+    let mut files = GeometryFiles::new(&order.runs_dir);
+    for plan in &order.plans {
+        let choices = files.for_plan(plan).unwrap();
+        assert_eq!(choices.len(), 1);
+        let f = &choices[0];
+        assert_eq!(f.path, path);
+        assert!(f.description.contains("newer (by date only)") && f.changed);
+        assert!(f.version.is_some() && f.computed.is_some());
+    }
+    assert_eq!(before, originals(&m));
+}
+
+#[test]
+fn geometry_rejects_bad_output() {
+    for mode in ["omit x", "cut", "one line", "wrong", "old", "empty"] {
+        let m = terrain_model(&format!("bad geometry {mode}"));
+        fs::write(m.0.join("model/mode"), mode).unwrap();
+        fs::write(
+            m.project().with_extension("g02.hdf"),
+            include_bytes!("../../tests/data/tables.hdf"),
+        )
+        .unwrap();
+        let before = originals(&m);
+        ended(Work::start(m.order("geometry 04"), || ())).0.unwrap();
+        assert_eq!(m.records(), ["p04 failed"], "{mode}");
+        let runs = m.list();
+        let why = runs[0].why().unwrap();
+        let file = if matches!(mode, "old" | "empty") {
+            "M.g02.hdf"
+        } else {
+            "M.x02"
+        };
+        assert!(
+            why.contains(file) && !why.contains(".hec-ras-copy"),
+            "{mode}: {why}"
+        );
+        assert_eq!(before, originals(&m));
+    }
+}
+
+#[test]
+fn geometry_steady_is_refused_before_a_job_is_created() {
+    let m = terrain_model("steady");
+    fs::write(
+        m.project().with_extension("p07"),
+        "Geom File=g02\nFlow File=f01\n",
+    )
+    .unwrap();
+    let result = ended(Work::start(m.order("geometry 04 07"), || ())).0;
+    assert!(result.unwrap_err().contains("unsteady"));
+    assert!(m.folders().is_empty());
+}
+
+fn set_time(path: &Path, time: SystemTime) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+}
+
+#[test]
+fn geometry_large_text_has_a_small_record_and_only_changes_on_new_content() {
+    let m = terrain_model("large geometry");
+    let order = m.order("geometry 04");
+    let plan = order.plans[0].clone();
+    let dir = order.runs_dir.clone();
+    let g = plan.with_extension("g02");
+    let mut data = b"Geom Title=G\n".to_vec();
+    data.resize(5 * 1024 * 1024 - 1, b' ');
+    data.push(b'\n');
+    fs::write(&g, &data).unwrap();
+    let date = g.metadata().unwrap().modified().unwrap();
+    ended(Work::start(order, || ())).0.unwrap();
+    assert_eq!(m.records(), ["p04 written"]);
+    let record = m.folder("p04").join("run.json");
+    let size = record.metadata().unwrap().len();
+    assert!(size < 100_000, "run.json has {size} bytes");
+    use sha2::{Digest, Sha256};
+    let digest: [u8; 32] = Sha256::digest(&data).into();
+    let inputs = &read(&record)["geometry"]["inputs"];
+    assert_eq!(inputs["M.g02"]["sha256"], json!(digest));
+    assert_eq!(inputs["M.prj"]["sha256"].as_array().unwrap().len(), 32);
+    let changed = || GeometryFiles::new(&dir).for_plan(&plan).unwrap()[0].changed;
+    let earlier = date - Duration::from_secs(2);
+    set_time(&g, earlier);
+    assert!(!changed());
+    data[11] ^= 1;
+    fs::write(&g, &data).unwrap();
+    set_time(&g, date);
+    assert!(!changed());
+    set_time(&g, earlier);
+    assert!(changed());
+}
+
+#[test]
+fn geometry_selection_folds_windows_case() {
+    let m = terrain_model("same geometry by case");
+    let mut order = m.order("geometry 04 07");
+    let first = order.plans[0].clone();
+    order.plans[1] = first.with_file_name("m.p07");
+    geometry::select(&mut order).unwrap();
+    assert_eq!(order.plans, [first]);
+}
+
+#[test]
+fn geometry_tracks_rasters_and_files_named_after_the_project() {
+    let m = terrain_model("project namesakes");
+    let order = m.order("geometry 04");
+    let plan = order.plans[0].clone();
+    let dir = order.runs_dir.clone();
+    let root = plan.parent().unwrap();
+    let files = [
+        "Terrain/M.tif",
+        "Terrain/M.hdf",
+        "Terrain/M.vrt",
+        "LandCover/M.hdf",
+        "Projection/M.prj",
+        "../M.hdf",
+        "M.HdF",
+        "M.tif",
+        "M.TIFF",
+        "m.VrT",
+    ];
+    for file in files {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "old").unwrap();
+    }
+    fs::write(
+        root.join("M.g02"),
+        "Geom Title=G\nPrior WS Filename=..\\M.hdf\n",
+    )
+    .unwrap();
+    fs::write(root.join("M.extra.tif"), "sidecar").unwrap();
+    ended(Work::start(order, || ())).0.unwrap();
+    assert_eq!(m.records(), ["p04 written"]);
+    let changed = || GeometryFiles::new(&dir).for_plan(&plan).unwrap()[0].changed;
+    fs::write(root.join("M.extra.tif"), "rewritten").unwrap();
+    assert!(!changed());
+    let mut missed = Vec::new();
+    for file in files {
+        let path = root.join(file);
+        let time = path.metadata().unwrap().modified().unwrap();
+        fs::write(&path, "new data").unwrap();
+        if !changed() {
+            missed.push(file);
+        }
+        fs::write(&path, "old").unwrap();
+        set_time(&path, time);
+        assert!(!changed(), "{file}");
+    }
+    assert!(missed.is_empty(), "Missed changes to {missed:?}");
+}
+
+#[test]
+fn geometry_inputs_and_project_file_are_independent() {
+    let m = terrain_model("geometry inputs");
+    let order = m.order("geometry 04");
+    let plan = order.plans[0].clone();
+    let dir = order.runs_dir.clone();
+    let root = plan.parent().unwrap();
+    for file in [
+        "M.g03",
+        "M.g03.hdf",
+        "M.b04",
+        "M.r04",
+        "M.O04",
+        "M.u01",
+        "M.f09",
+        "M.q03",
+        "M.dss",
+        "M.bco04",
+        "M.p04.tmp.hdf",
+        "M.p04.hdf",
+        "run.log",
+        "Map.dss",
+    ] {
+        fs::write(root.join(file), "old").unwrap();
+    }
+    fs::create_dir(root.join("Results")).unwrap();
+    let excluded = [
+        "M.u01.hdf",
+        "M.F09.HDF",
+        "M.q03.hdf",
+        "Results\\PostProcessing.hdf",
+        "M.rasmap",
+        "M.rasmap.backup",
+        "M.dsc",
+        "M.p04.rst",
+        "M.p04.blf",
+        "M.g02.bak",
+        "M.g03.tmp.hdf",
+        "m.unlisted",
+    ];
+    for file in excluded {
+        fs::write(root.join(file), "old").unwrap();
+    }
+    fs::write(root.join("M.rasmap"), b"<Map Name=\"R\xedo\"/>").unwrap();
+    fs::write(root.join("cover.hdf"), "roughness").unwrap();
+    fs::write(
+        root.join("M.g02"),
+        b"Geom Title=R\xedo\nPrior WS Filename=..\\prior.hdf\n",
+    )
+    .unwrap();
+    fs::write(m.0.join("prior.hdf"), "prior").unwrap();
+    let project = m.project();
+    let base = fs::read_to_string(&project).unwrap();
+    fs::write(&project, format!("{base}Current Plan=p04\n")).unwrap();
+    ended(Work::start(order, || ())).0.unwrap();
+    assert_eq!(m.records(), ["p04 written"]);
+    let record = read(&m.folder("p04").join("run.json"));
+    let inputs = record["geometry"]["inputs"].as_object().unwrap();
+    for name in [
+        "M.g02",
+        "M.g02.hdf",
+        "M.prj",
+        "cover.tif",
+        "cover.hdf",
+        "Terrain\\t.tif",
+    ] {
+        assert!(inputs.contains_key(name), "{name}: {inputs:?}");
+    }
+    assert!(
+        inputs
+            .keys()
+            .any(|p| Path::new(p).is_absolute() && p.ends_with("prior.hdf")),
+        "{inputs:?}"
+    );
+    for file in excluded {
+        assert!(!inputs.contains_key(file), "{file} should be excluded");
+        fs::write(root.join(file), "rewritten").unwrap();
+    }
+    assert!(inputs.contains_key("run.log") && inputs.contains_key("Map.dss"));
+    assert_eq!(inputs.len(), 9, "{inputs:?}");
+    let list = || GeometryFiles::new(&dir).for_plan(&plan).unwrap();
+    let date = project.metadata().unwrap().modified().unwrap();
+    let earlier = date - Duration::from_secs(2);
+    fs::write(&project, format!("{base}Current Plan=p07\n")).unwrap();
+    set_time(&project, earlier);
+    assert!(!list()[0].changed);
+    fs::write(
+        &project,
+        format!("{}Current Plan=p04\n", base.replace("Title=T", "Title=U")),
+    )
+    .unwrap();
+    set_time(&project, date);
+    assert!(!list()[0].changed);
+    set_time(&project, earlier);
+    assert!(list()[0].changed);
+    fs::write(&project, format!("{base}Current Plan=p04\n")).unwrap();
+    assert!(!list()[0].changed);
+    fs::write(&project, format!("{base}SI Units\n")).unwrap();
+    assert!(list()[0].changed);
+    fs::write(&project, base).unwrap();
+    assert!(!list()[0].changed);
+    let g = root.join("M.g02");
+    let mut data = fs::read(&g).unwrap();
+    let time = g.metadata().unwrap().modified().unwrap();
+    data[11] ^= 1;
+    fs::write(&g, &data).unwrap();
+    set_time(&g, time - Duration::from_secs(2));
+    assert!(list()[0].changed);
+    data[11] ^= 1;
+    fs::write(&g, &data).unwrap();
+    assert!(!list()[0].changed);
+    let cover = root.join("cover.hdf");
+    let date = cover.metadata().unwrap().modified().unwrap();
+    set_time(&cover, date - Duration::from_secs(2));
+    assert!(list()[0].changed);
+    set_time(&cover, date);
+    assert!(!list()[0].changed);
+    fs::write(&cover, "new").unwrap();
+    set_time(&cover, date);
+    assert!(list()[0].changed);
+    fs::write(root.join("M.g02.hdf"), "broken").unwrap();
+    let files = list();
+    assert_eq!(files.len(), 2);
+    assert!(files[0].attempt.is_some());
+    assert!(files[1].description.contains("cannot be read"));
+}
+
+// Windows runners allow links. A local machine may need Developer Mode to make one.
+fn file_link(target: &Path, link: &Path) -> bool {
+    if let Err(e) = std::os::windows::fs::symlink_file(target, link) {
+        assert!(
+            std::env::var_os("CI").is_none() && e.raw_os_error() == Some(1314),
+            "{e}"
+        );
+        return false;
+    }
+    true
+}
+
+#[test]
+fn geometry_copy_checks_before_deleting_or_writing() {
+    let m = terrain_model("check links");
+    let plan = m.project().with_extension("p04");
+    let copy = m.0.join("junction");
+    let root = plan.parent().unwrap();
+    junction(&copy, root);
+    let before = originals(&m);
+    assert!(geometry::Source::begin(&plan, &copy, &Default::default()).is_err());
+    assert_eq!(before, originals(&m));
+    assert!(geometry::check_parent(&copy, &copy.join("M.x02")).is_err());
+    fs::remove_dir(&copy).unwrap();
+    fs::create_dir(&copy).unwrap();
+    junction(&copy.join("M.g02.hdf"), root);
+    assert!(geometry::Source::begin(&plan, &copy, &Default::default()).is_err());
+    fs::remove_dir(copy.join("M.g02.hdf")).unwrap();
+    junction(&copy.join("M.c02"), root);
+    assert!(geometry::Source::begin(&plan, &copy, &Default::default()).is_err());
+    fs::remove_dir(copy.join("M.c02")).unwrap();
+    junction(&copy.join("M.x02"), root);
+    assert!(geometry::Source::begin(&plan, &copy, &Default::default()).is_err());
+    fs::remove_dir(copy.join("M.x02")).unwrap();
+    if file_link(&root.join("M.x02"), &copy.join("M.x02")) {
+        assert!(geometry::Source::begin(&plan, &copy, &Default::default()).is_err());
+    }
+    assert_eq!(before, originals(&m));
+}
+
+#[test]
+fn geometry_publish_checks_paths_and_can_retry() {
+    let m = terrain_model("check publishing");
+    let plan = m.project().with_extension("p04");
+    let copy = m.0.join("copy");
+    fs::create_dir(&copy).unwrap();
+    let source = geometry::Source::begin(&plan, &copy, &Default::default()).unwrap();
+    let to = m.0.join("a/b/kept");
+    fs::create_dir_all(&to).unwrap();
+    fs::write(
+        copy.join("M.g02.hdf"),
+        include_bytes!("../../tests/data/tables.hdf"),
+    )
+    .unwrap();
+    fs::write(copy.join("M.x02"), "HEC-RAS 6.6\nSection\n").unwrap();
+    let other = m.0.join("other");
+    fs::create_dir(&other).unwrap();
+    let mut extras = extras::Extras::new(&copy, Default::default());
+    extras.messages.push("check this".into());
+    let link = m.0.join("link");
+    junction(&link, &copy);
+    let linked = extras::Extras::new(&link, Default::default());
+    assert!(matches!(
+        source.publish(&plan, &to, &linked),
+        Err(NotKept::NotYet(_))
+    ));
+    fs::remove_dir(&link).unwrap();
+    let alias = m.0.join("a/b/alias");
+    junction(&alias, &other);
+    assert!(matches!(
+        source.publish(&plan, &alias, &extras),
+        Err(NotKept::NotYet(_))
+    ));
+    fs::remove_dir(&alias).unwrap();
+    for file in ["M.x02", "M.g02.hdf", "M.g02.part", extras::MESSAGES] {
+        let p = to.join(file);
+        junction(&p, &other);
+        assert!(matches!(
+            source.publish(&plan, &to, &extras),
+            Err(NotKept::NotYet(why)) if why.contains("leads to another folder")
+        ));
+        fs::remove_dir(&p).unwrap();
+    }
+    assert!(contents(&other).is_empty());
+    assert!(source.publish(&plan, &to, &extras).is_ok());
+    assert_eq!(
+        fs::read_to_string(to.join(extras::MESSAGES)).unwrap(),
+        "check this"
+    );
+    assert!(!to.join("M.c02").exists());
+    let made = copy.join("M.g02.hdf");
+    let elsewhere = other.join("tables.hdf");
+    fs::rename(&made, &elsewhere).unwrap();
+    if file_link(&elsewhere, &made) {
+        assert!(matches!(
+            source.publish(&plan, &to, &extras),
+            Err(NotKept::NotYet(why)) if why.contains("leads to another folder")
+        ));
+    }
+}
+
+#[test]
+fn geometry_newest_first_and_no_link_out_of_the_record() {
+    let m = terrain_model("newest");
+    let dir = m.order("geometry 04").runs_dir;
+    let plan = m.project().with_extension("p04");
+    for n in ["04", "05"] {
+        let mut o = m.order("geometry 04");
+        if n == "05" {
+            let next = plan.with_extension("p03");
+            fs::copy(&plan, &next).unwrap();
+            o.plans = vec![next];
+        }
+        ended(Work::start(o, || ())).0.unwrap();
+    }
+    let list = || GeometryFiles::new(&dir).for_plan(&plan).unwrap();
+    let files = list();
+    assert_eq!(files.len(), 2);
+    assert!(files[0].path.starts_with(m.folder("p03")));
+    let file = &files[0].path;
+    let away = m.0.join("elsewhere.hdf");
+    fs::rename(file, &away).unwrap();
+    if file_link(&away, file) {
+        assert_eq!(list().len(), 1);
+        let project_file = plan.with_extension("g02.hdf");
+        fs::remove_file(&project_file).unwrap();
+        assert!(file_link(&away, &project_file));
+        let choices = list();
+        assert_eq!(choices.len(), 2);
+        assert!(choices[1].description.contains("cannot be read"));
+    }
+}
+
+#[test]
+fn geometry_relative_plan() {
+    let dir = Temporary::new(Path::new("."), "geometry-relative").unwrap();
+    let plan = dir.0.join("Sample.p03");
+    fs::write(&plan, "Geom File=g01\nFlow File=u01\n").unwrap();
+    fs::write(
+        plan.with_extension("g01.hdf"),
+        include_bytes!("../../tests/data/tables.hdf"),
+    )
+    .unwrap();
+    let choices = GeometryFiles::new(&dir.0.join("runs"))
+        .for_plan(&plan)
+        .unwrap();
+    assert_eq!(choices.len(), 1);
+    assert!(choices[0].description.contains("As found"));
+}
+
+#[test]
+fn geometry_listing_hashes_once_after_cheap_checks() {
+    let m = terrain_model("list changes");
+    let order = m.order("geometry 04");
+    let dir = order.runs_dir.clone();
+    let plan = order.plans[0].clone();
+    ended(Work::start(order, || ())).0.unwrap();
+    let first = m.folder("p04");
+    for i in 1..50 {
+        let folder = first.with_file_name(format!("copy-{i}"));
+        fs::create_dir(&folder).unwrap();
+        for file in ["run.json", "M.g02.hdf"] {
+            fs::hard_link(first.join(file), folder.join(file)).unwrap();
+        }
+    }
+    let g = plan.with_extension("g02");
+    let earlier = g.metadata().unwrap().modified().unwrap() - Duration::from_secs(2);
+    let hashes = |changed| {
+        geometry::HASHES.set(0);
+        let files = GeometryFiles::new(&dir).for_plan(&plan).unwrap();
+        assert_eq!(files.len(), 50);
+        assert!(files.iter().all(|f| f.changed == changed));
+        geometry::HASHES.get()
+    };
+    set_time(&g, earlier);
+    let touched = hashes(false);
+    fs::write(&g, "longer geometry").unwrap();
+    let longer = hashes(true);
+    fs::write(&g, "Geom Title=G\n").unwrap();
+    set_time(&g, earlier);
+    fs::write(g.with_file_name("cover.tif"), "changed").unwrap();
+    assert_eq!((touched, longer, hashes(true)), (1, 0, 0));
+}
+
+#[test]
+fn geometry_names_ignore_windows_case() {
+    let m = terrain_model("case of geometry");
+    let order = m.order("geometry 04");
+    let dir = order.runs_dir.clone();
+    let plan = order.plans[0].with_file_name("m.P04");
+    ended(Work::start(order, || ())).0.unwrap();
+    assert_eq!(GeometryFiles::new(&dir).for_plan(&plan).unwrap().len(), 1);
+}
+
+#[test]
+fn geometry_a_blank_version_cannot_match() {
+    let m = terrain_model("blank version");
+    let x = m.project().with_extension("x02");
+    fs::write(&x, "\nFirst\nSecond\n").unwrap();
+    assert!(prepared::execution(&x, "").is_err());
+}
+
+#[test]
+fn geometry_keeps_only_new_companions() {
+    let m = terrain_model("old companion");
+    let copy = m.0.join("copy");
+    fs::create_dir(&copy).unwrap();
+    let c = copy.join("M.c02");
+    fs::write(&c, "old").unwrap();
+    let date = c.metadata().unwrap().modified().unwrap();
+    let plan = m.project().with_extension("p04");
+    let source = geometry::Source::begin(&plan, &copy, &Default::default()).unwrap();
+    assert_eq!(fs::read(&c).unwrap(), b"old");
+    fs::write(
+        copy.join("M.g02.hdf"),
+        include_bytes!("../../tests/data/tables.hdf"),
+    )
+    .unwrap();
+    fs::write(copy.join("M.x02"), "HEC-RAS 6.6\nSection\n").unwrap();
+    let extras = extras::Extras::new(&copy, Default::default());
+    for case in ["old", "date", "size"] {
+        let to = m.0.join("a/b").join(case);
+        fs::create_dir_all(&to).unwrap();
+        if case == "date" {
+            set_time(&c, date - Duration::from_secs(2));
+        }
+        if case == "size" {
+            fs::write(&c, "longer").unwrap();
+            set_time(&c, date);
+        }
+        source.publish(&plan, &to, &extras).unwrap();
+        assert_eq!(to.join("M.c02").exists(), case != "old");
+    }
+}
+
+fn missing_tables(label: &str, bytes: &[u8], reason: &str) {
+    let m = terrain_model(label);
+    let copy = m.0.join("copy");
+    let to = m.0.join("a/b/kept");
+    fs::create_dir(&copy).unwrap();
+    fs::create_dir_all(&to).unwrap();
+    let plan = m.project().with_extension("p04");
+    let source = geometry::Source::begin(&plan, &copy, &Default::default()).unwrap();
+    fs::write(copy.join("M.g02.hdf"), bytes).unwrap();
+    fs::write(copy.join("M.x02"), "HEC-RAS 6.6\nSection\n").unwrap();
+    let extras = extras::Extras::new(&copy, Default::default());
+    let result = source.publish(&plan, &to, &extras);
+    assert!(
+        matches!(&result,Err(NotKept::Useless(why)) if why.contains(reason)),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn geometry_requires_cells_and_faces() {
+    for key in ["Faces Area Elevation Info", "Cells Volume Elevation Values"] {
+        let mut bytes = include_bytes!("../../tests/data/tables.hdf").to_vec();
+        let i = bytes
+            .windows(key.len())
+            .position(|s| s == key.as_bytes())
+            .unwrap();
+        bytes[i + key.len() - 1] = b'x';
+        missing_tables(key, &bytes, "Pool");
+    }
+}
+
+#[test]
+fn geometry_requires_section_tables_to_match() {
+    missing_tables(
+        "section count",
+        include_bytes!("../../tests/data/short.hdf"),
+        "1 tables for 2 cross sections",
+    );
+}
+
+fn locked_geometry(file: &str) {
+    let model = terrain_model(&format!("locked {file}"));
+    model.go();
+    model.ended_at("geometry 07", "ended");
+    wait("the script", || !runs_on(&model.script()));
+    let path = model.copies()[0].join(file);
+    let held = File::open(&path).unwrap();
+    held.lock().unwrap();
+    let (job, runs) = model.open();
+    assert!(job.is_none());
+    assert!(runs[0].waits, "{:?}", runs[0].why());
+    assert!(path.exists());
+    drop(held);
+    model.open();
+    assert_eq!(model.records(), ["p07 written"]);
+    assert!(model.folder("p07").join(file).is_file());
+}
+
+#[test]
+fn geometry_retries_locked_tables() {
+    locked_geometry("M.g02.hdf");
+}
+#[test]
+fn geometry_retries_locked_execution() {
+    locked_geometry("M.x02");
 }

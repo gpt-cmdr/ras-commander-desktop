@@ -236,6 +236,8 @@ impl NativeRun {
         if matches!(run.status, Some(Status::Starting | Status::Running)) {
             // The results come last, so they count although the record doesn't say it yet.
             let made = match run.task {
+                // Only the complete record can tie a geometry file to its inputs.
+                Task::Geometry => None,
                 Task::Prepare => there(".tmp.hdf"),
                 Task::Compute => output.clone(),
             };
@@ -245,7 +247,7 @@ impl NativeRun {
                     companions(&folder, &project.unwrap_or(&folder).join(plan))
                         .is_ok_and(|c| prepared::problem(made, &c).is_none())
                 }
-                Task::Compute => prepared::whole(made).is_ok(),
+                _ => prepared::whole(made).is_ok(),
             };
             (run.status, run.error) = match made.filter(good) {
                 Some(_) => (Some(Status::Written), None),
@@ -272,7 +274,7 @@ pub fn runs(runs_dir: &Path, project: &Path) -> Vec<NativeRun> {
     let folders = std::fs::read_dir(made_dir(runs_dir)).into_iter().flatten();
     let folders = folders.flatten().map(|e| e.path());
     let runs = folders.filter_map(|f| NativeRun::read(f, stem));
-    let prepared = |r: &NativeRun| r.task == Task::Prepare && r.status() == Status::Written;
+    let prepared = |r: &NativeRun| r.task != Task::Compute && r.status() == Status::Written;
     let mut runs: Vec<NativeRun> = runs.filter(|r| !prepared(r)).collect();
     runs.sort_by(|a, b| b.folder.cmp(&a.folder));
     runs.sort_by_key(|r| std::cmp::Reverse(r.started_ms));

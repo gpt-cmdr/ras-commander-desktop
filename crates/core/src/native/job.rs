@@ -6,6 +6,7 @@
 //! says into `said`, and `04.taken` tells it that the results of plan 04 are out of its way.
 
 use super::extras::{Extras, patient};
+use super::geometry;
 use super::runs::{NativeRun, now_ms, record};
 use super::{
     ANSWER_BOX, DEEP, Doing, HecRas, NotKept, Order, SCRIPT, STOPPED, Said, Task, copy_project,
@@ -81,6 +82,8 @@ pub struct Job {
 #[derive(Clone, Serialize, Deserialize)]
 struct Attempt {
     plan: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    geometry: Option<geometry::Source>,
     /// Where its record is, and later its results.
     folder: PathBuf,
 }
@@ -150,6 +153,7 @@ impl Job {
         }
         let attempts = order.plans.iter().map(|plan| Attempt {
             plan: plan.clone(),
+            geometry: None,
             folder: new_name(&order.runs_dir, plan),
         });
         self.left = attempts.collect();
@@ -282,7 +286,18 @@ impl Job {
         let copied = |job: &mut Self| {
             let copy = job.new_copy(beside, &format!(".hec-ras-copy-of-{stem}"), "")?;
             let stopped = || control.stop.load(Ordering::Relaxed);
-            let written = copy_project(order, folder, &copy, &stopped, say)?;
+            let (written, inputs) = copy_project(order, folder, &copy, &stopped, say)?;
+            if order.task == Task::Geometry {
+                for a in &mut job.left {
+                    a.geometry = Some(geometry::Source::begin(&a.plan, &copy, &inputs)?);
+                }
+                for a in &job.left {
+                    let save = |r: &mut NativeRun| {
+                        r.extra.insert("geometry".into(), json!(a.geometry));
+                    };
+                    job.write(a, save).1?;
+                }
+            }
             // It has the texts that a person was asked about. What was copied after them can be newer.
             order.unchanged()?;
             job.extras = Extras::new(&copy, written);
@@ -347,6 +362,7 @@ impl Job {
         command.arg(std::path::absolute(&project).unwrap_or(project));
         command.arg(&release.exe);
         command.arg(match order.task {
+            Task::Geometry => "geometry",
             Task::Prepare => "prepare",
             Task::Compute => "compute",
         });
@@ -498,6 +514,7 @@ impl Job {
             let (plan, who) = (format!("p{n}"), format!("HEC-RAS {}", self.hec_ras));
             self.at(&plan)?;
             let doing = match self.task {
+                Task::Geometry => "preprocessing the geometry of",
                 Task::Prepare => "preparing",
                 Task::Compute => "computing",
             };
@@ -516,15 +533,20 @@ impl Job {
             now.stuck = None;
             match self.task {
                 Task::Compute => course.see(Stage::Keeping, None, None, at),
-                Task::Prepare => {
+                // These are no results.
+                Task::Geometry | Task::Prepare => {
+                    let made = match self.task {
+                        Task::Geometry => "geometry tables",
+                        _ => "files",
+                    };
                     let plan = now.plan.as_deref().unwrap_or_default();
-                    now.what = format!("Keeping the files that {} made for {plan}", now.who);
+                    now.what = format!("Keeping the {made} that {} made for {plan}", now.who);
                     now.course = None;
                 }
             }
         } else if let Ok(stage) = serde_json::from_value::<Stage>(said["stage"].clone()) {
-            // It is ended once its solver starts, when it only prepares a plan.
-            if self.task == Task::Prepare && stage >= Stage::Computing {
+            // It is ended once its solver starts, or comes to none, when it does not compute the plan.
+            if self.task != Task::Compute && stage >= Stage::Computing {
                 return None;
             }
             let moment = said["moment"].as_str().and_then(progress::moment);
@@ -617,7 +639,8 @@ impl Job {
         stop: Option<&AtomicBool>,
         say: &dyn Fn(Said),
     ) {
-        let Attempt { plan, folder } = self.left[at].clone();
+        let a = &self.left[at];
+        let (plan, folder) = (a.plan.clone(), a.folder.clone());
         let messages = said["messages"].as_array().into_iter().flatten();
         let messages = messages.filter_map(Value::as_str).map(str::to_owned);
         self.extras.messages = messages.collect();
@@ -628,8 +651,16 @@ impl Job {
         let kept = match said["error"].as_str() {
             Some(e) => Err(with_messages(&format!("{e}{shown}"), &copy, &plan)),
             None => {
-                let extras = Some((&mut self.extras, self.left.len() == 1));
-                match keep(&copy, &plan, &folder, self.task, extras) {
+                let saved = if self.task == Task::Geometry {
+                    a.geometry
+                        .as_ref()
+                        .ok_or_else(|| NotKept::Useless("The geometry record is missing.".into()))
+                        .and_then(|g| g.publish(&plan, &folder, &self.extras))
+                } else {
+                    let extras = Some((&mut self.extras, self.left.len() == 1));
+                    keep(&copy, &plan, &folder, self.task, extras)
+                };
+                match saved {
                     Err(NotKept::NotYet(why)) => {
                         self.waits = Some(format!(
                             "HEC-RAS has finished this plan, but the files it made could not be kept \

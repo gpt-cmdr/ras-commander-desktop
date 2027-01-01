@@ -422,6 +422,7 @@ impl App {
                 }
                 let word = match self.make.work.as_ref().map(|w| w.task) {
                     Some(Task::Compute) => "In HEC-RAS",
+                    Some(Task::Geometry) => "Geometry tables",
                     _ => "Preprocessing",
                 };
                 return state(word, Tone::Going, String::new());
@@ -1211,7 +1212,7 @@ impl App {
         let last = files.max(solver) < Some(run.started_ms);
         let counts = match run.status() {
             // The files it has are as good as they were before HEC-RAS was to make them again.
-            _ if run.task == Task::Prepare && matches!(p.input, Input::Ready { .. }) => false,
+            _ if run.task != Task::Compute && matches!(p.input, Input::Ready { .. }) => false,
             Status::Unknown => true,
             _ if run.waits => true,
             Status::Failed => !self.edited_since(run),

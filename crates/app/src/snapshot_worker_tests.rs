@@ -24,10 +24,10 @@ impl Service {
         let (tx, rx) = channel();
         let r = Request::parse(json!({"kind": "run", "plan": plan})).unwrap();
         self.send(move |w| {
-            tx.send(w.request(&r).unwrap().value["text"].to_string())
-                .unwrap()
+            let said = w.request(&r).map(|a| a.value["text"].to_string());
+            tx.send(said).unwrap()
         });
-        rx.recv_timeout(Duration::from_secs(20)).unwrap()
+        rx.recv_timeout(Duration::from_secs(20)).unwrap().unwrap()
     }
 }
 

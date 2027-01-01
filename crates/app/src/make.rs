@@ -200,7 +200,7 @@ impl App {
                 let version = self.version_for(p).unwrap_or_else(|| p.nearest());
                 version.release().into()
             }
-            Task::Compute => {
+            Task::Geometry | Task::Compute => {
                 let chosen = self.make.release.as_ref();
                 chosen.unwrap_or(&p.authored_in).clone()
             }
@@ -363,6 +363,7 @@ impl App {
         let left = work.left.len() + waiting;
         let seconds = work.started.elapsed().as_secs();
         let (what, stop) = match work.task {
+            Task::Geometry => ("Making geometry tables", "Stop HEC-RAS"),
             Task::Prepare => ("Preprocessing plans", "Stop preprocessing"),
             Task::Compute => ("HEC-RAS is working", "Stop HEC-RAS"),
         };
@@ -468,7 +469,7 @@ impl App {
         let ready = |p: &PlanRow| matches!(p.input, Input::Ready { .. });
         if let Some(work) = &mut self.make.work {
             let plans = self.project.iter().flat_map(|p| &p.plans);
-            let again = plans.filter(|p| work.task == Task::Prepare && ready(p));
+            let again = plans.filter(|p| work.task != Task::Compute && ready(p));
             let again: Vec<&str> = again.map(|p| p.number.as_str()).collect();
             let (failed, stopped) = (&mut self.make.failed, &mut self.make.stopped);
             let mut fail = |plan: String, why: String| match again.contains(&plan.as_str()) {

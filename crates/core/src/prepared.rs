@@ -15,14 +15,19 @@ use std::path::Path;
 /// As much of the start of a file as holds the lines that name the plan.
 const HEAD: u64 = 1 << 20;
 
-/// What HEC-RAS computes for the faces and cells of a 2D area. When it is stopped before that, it may
-/// have called the geometry complete all the same.
-const TABLES: [&str; 4] = [
-    "Faces Area Elevation Info",
-    "Faces Area Elevation Values",
-    "Cells Volume Elevation Info",
-    "Cells Volume Elevation Values",
+const TABLES: [[&str; 2]; 2] = [
+    [
+        "Cells Volume Elevation Info",
+        "Cells Volume Elevation Values",
+    ],
+    ["Faces Area Elevation Info", "Faces Area Elevation Values"],
 ];
+
+/// Each table needs an index and values. Its index gives the reader the row count.
+pub(crate) fn area_tables(datasets: &[String]) -> [Option<&'static str>; 2] {
+    let has = |name: &str| datasets.iter().any(|d| d == name);
+    TABLES.map(|[index, values]| (has(index) && has(values)).then_some(index))
+}
 
 /// What is wrong with a plan's files, in a sentence without its full stop.
 pub fn problem(hdf: &Path, companions: &Companions) -> Option<String> {
@@ -47,7 +52,7 @@ fn check(hdf: &Path, companions: &Companions) -> Result<(), String> {
             // An area has a perimeter before it has cells.
             let mesh = has("Cells Face and Orientation Info");
             let area = mesh || has("Perimeter");
-            !area || mesh && TABLES.iter().all(|t| has(t))
+            !area || mesh && area_tables(&a.datasets).iter().all(Option::is_some)
         })
     };
     let areas = if geometry.iter().any(|n| n == "2D Flow Areas") {
@@ -118,7 +123,7 @@ fn check(hdf: &Path, companions: &Companions) -> Result<(), String> {
     Ok(())
 }
 
-fn name(path: &Path) -> String {
+pub(crate) fn name(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
 }
@@ -178,6 +183,20 @@ pub fn whole(hdf: &Path) -> Result<(), String> {
     end[..long].copy_from_slice(start.get(at..at + long).ok_or_else(cut)?);
     if u64::from_le_bytes(end) > size {
         return Err(cut());
+    }
+    Ok(())
+}
+
+/// A geometry execution file needs data after its version line.
+pub(crate) fn execution(path: &Path, version: &str) -> Result<(), String> {
+    let head = ends(path)?;
+    let first = head.split(|b| *b == b'\n').next().unwrap_or_default();
+    if version.trim().is_empty()
+        || first.trim_ascii() != version.as_bytes()
+        || !head.trim_ascii_end().contains(&b'\n')
+    {
+        let file = name(path);
+        return Err(format!("Check the length and HEC-RAS version of {file}."));
     }
     Ok(())
 }
@@ -362,7 +381,7 @@ mod tests {
         );
         // One of two 2D areas lacks a table. These files are of plan 00.
         let good_2d = include_bytes!("../tests/data/prepared-2d.hdf");
-        for table in TABLES {
+        for table in TABLES.into_iter().flatten() {
             let mut hdf_2d = good_2d.to_vec();
             std::fs::write(&companions.boundary, made_up::boundary("00")).unwrap();
             std::fs::write(&hdf, &hdf_2d).unwrap();

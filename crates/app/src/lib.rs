@@ -441,6 +441,7 @@ impl Stopping {
             Self::Run(r) => format!("The run of plan {}", r.plan),
             Self::Work(w) => {
                 let what = match w.task {
+                    native::Task::Geometry => "Making geometry tables",
                     native::Task::Prepare => "Preparing the plans",
                     native::Task::Compute => "HEC-RAS",
                 };

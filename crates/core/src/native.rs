@@ -23,6 +23,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod extras;
+mod geometry;
+pub use geometry::{GeometryFile, GeometryFiles};
 mod job;
 mod outside;
 mod runs;
@@ -43,6 +45,8 @@ pub const PYTHON_ENV: &str = "RAS_COMMANDER_PYTHON";
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Task {
+    /// Builds a geometry's property tables without running the plan.
+    Geometry,
     /// Writes what the engine reads, and stops before the solve.
     Prepare,
     /// Computes the plan in HEC-RAS.
@@ -725,6 +729,16 @@ enum NotKept {
     NotYet(String),
 }
 
+/// After a failed check, only a file we could read to its end is known to be broken.
+fn patient_read(path: &Path) -> std::io::Result<u64> {
+    let mut file = None;
+    extras::patient(|| {
+        // Another try goes on where the last one had to stop.
+        let from = file.take().map_or_else(|| File::open(path), Ok)?;
+        std::io::copy(file.insert(from), &mut std::io::sink())
+    })
+}
+
 /// Checks what was made for a plan and moves it out of the copy into the folder of its record, with what
 /// else HEC-RAS wrote and whether this was the last plan. Returns what went wrong although the results
 /// are kept. After a window was ended by force on the way, the next one does the rest.
@@ -749,21 +763,14 @@ fn keep(
         std::fs::create_dir_all(dir).map_err(|e| not_yet(dir, e))?;
         inside(dir).map_err(leads)?;
     }
-    let read = |p: &Path| {
-        // Another try goes on where the last one had to stop.
-        let mut file = None;
-        let once = || {
-            let from = file.take().map_or_else(|| File::open(p), Ok)?;
-            std::io::copy(file.insert(from), &mut std::io::sink())
-        };
-        match extras::patient(once) {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(not_yet(p, e)),
-            _ => Ok(()),
-        }
+    let read = |p: &Path| match patient_read(p) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(not_yet(p, e)),
+        _ => Ok(()),
     };
     let name = plan.file_name().unwrap_or_default().to_string_lossy();
     read(&copy.join(&*name))?;
     let hdf = match task {
+        Task::Geometry => unreachable!("geometry files are kept separately"),
         Task::Prepare => format!("{name}.tmp.hdf"),
         Task::Compute => format!("{name}.hdf"),
     };
@@ -792,7 +799,7 @@ fn keep(
             }
             let e = match task {
                 Task::Prepare => prepared::problem(&hdf, &its_own),
-                Task::Compute => prepared::whole(&hdf).err(),
+                _ => prepared::whole(&hdf).err(),
             };
             e.map(|e| format!("What was made cannot be used: {e}"))
         };
@@ -813,7 +820,7 @@ fn keep(
         }
         more = match (extras, task) {
             (Some((extras, last)), Task::Compute) => extras.keep(to, last),
-            (Some((extras, _)), Task::Prepare) => extras.keep_messages(to),
+            (Some((extras, _)), _) => extras.keep_messages(to),
             (None, _) => Ok(()),
         };
         let take = |name: &Path, stays| {
@@ -859,6 +866,8 @@ fn geometry_number(plan: &Path) -> Option<String> {
     name.strip_prefix(['g', 'G']).map(Into::into)
 }
 
+type Copied = (HashMap<PathBuf, String>, geometry::Inputs);
+
 /// The project's files, without earlier results the plans do not name. Returns where in the copy the
 /// plans write more than their results.
 fn copy_project(
@@ -867,7 +876,7 @@ fn copy_project(
     to: &Path,
     stopped: &dyn Fn() -> bool,
     say: &dyn Fn(Said),
-) -> Result<HashMap<PathBuf, String>, String> {
+) -> Result<Copied, String> {
     let failed = |p: &Path, e: std::io::Error| outside::unreadable(p, &e);
     // The copy itself is gone by the time somebody reads this.
     let full = |p: &Path, e: std::io::Error| {
@@ -893,6 +902,9 @@ fn copy_project(
                     && !name.eq_ignore_ascii_case(".git")
                     && !outside::loops_back(&path, from, to).map_err(|e| failed(&path, e))?
                 {
+                    if order.task == Task::Geometry {
+                        geometry::check_parent(to, &new)?;
+                    }
                     std::fs::create_dir(&new).map_err(|e| full(&path, e))?;
                     folders.push((path, new));
                 }
@@ -901,8 +913,8 @@ fn copy_project(
             }
         }
     }
-    let outside::Contents { mut texts, written } =
-        outside::include(order, from, to, &mut files, stopped)?;
+    let mut inputs = geometry::Inputs::new();
+    let mut contents = outside::include(order, from, to, &mut files, stopped)?;
     #[cfg(all(test, windows))]
     crash_tests::pause("copying", &order.project);
     let total: u64 = files.iter().map(|(.., about)| about.len()).sum();
@@ -914,7 +926,7 @@ fn copy_project(
             return Err(STOPPED.into());
         }
         // Use the very text we checked, even if someone has since saved the plan again.
-        let text = texts.remove(&path);
+        let text = contents.texts.remove(&path);
         let data = text.is_none()
             && ["dss", "hdf", "rst"].iter().any(|e| {
                 let extension = path.extension();
@@ -924,7 +936,16 @@ fn copy_project(
             Some(bytes) => Box::new(std::io::Cursor::new(bytes)),
             None => Box::new(std::fs::File::open(&path).map_err(|e| failed(&path, e))?),
         };
-        let mut write = std::fs::File::create(&new).map_err(|e| full(&path, e))?;
+        let mut write = if order.task == Task::Geometry {
+            let digest = contents.hashes.remove(&path);
+            let key = path.strip_prefix(from).unwrap_or(&path);
+            geometry::note(&mut inputs, key, &about, digest)?;
+            geometry::check_parent(to, &new)?;
+            std::fs::File::create_new(&new)
+        } else {
+            std::fs::File::create(&new)
+        }
+        .map_err(|e| full(&path, e))?;
         loop {
             if stopped() {
                 return Err(STOPPED.into());
@@ -959,7 +980,7 @@ fn copy_project(
             let _ = write.set_modified(time);
         }
     }
-    Ok(written)
+    Ok((contents.written, inputs))
 }
 
 /// `model.p02.hdf` or `model.p02.tmp.hdf`.
@@ -993,17 +1014,19 @@ impl Work {
     }
 
     pub fn observed(
-        order: Order,
+        mut order: Order,
         wake: impl Fn() + Clone + Send + 'static,
         report: impl Fn(&Said) + Send + 'static,
         ended: impl FnOnce(&Result<(), String>) + Send + 'static,
     ) -> Self {
+        let selected = geometry::select(&mut order);
         let left = order.plans.iter().map(|p| plan_number(p)).collect();
         let number = attempt::new_key();
         let own = number.clone().unwrap_or_default();
         let (task, now) = (order.task, Instant::now());
         Self::with(own, task, left, now, wake, move |control, say| {
             let result = crate::solvers::ordinary_job().and_then(|_job| {
+                selected?;
                 carry_out(&order, &number?, control, &|s| {
                     report(&s);
                     say(s);
@@ -1096,6 +1119,7 @@ impl Work {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Err(match self.task {
+                Task::Geometry => "Making the geometry tables stopped unexpectedly.".into(),
                 Task::Prepare => "Preparing the plans stopped unexpectedly. Try again.".into(),
                 Task::Compute => {
                     "Computing the plans in HEC-RAS stopped unexpectedly. Try again.".into()
