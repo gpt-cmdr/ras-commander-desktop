@@ -1057,8 +1057,7 @@ fn notices_keep_map_drawer_legend_and_arrow_in_place() {
         "floating map notices should scroll inside instead of using '2 more'"
     );
 
-    // 1b. Clicking Range… on the legend must not lift the legend above the notice bar, and
-    //     shrinking the window to 320 and 260 heights must not panic on legend max height.
+    // 1b. Clicking Range… on the legend must not lift the legend above the notice bar.
     let notices_layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("map notices"));
     let bar = h
         .ctx
@@ -1082,10 +1081,6 @@ fn notices_keep_map_drawer_legend_and_arrow_in_place() {
     );
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
-    for height in [320.0, 560.0, 260.0, 560.0] {
-        h.set_size([900.0, height].into());
-        h.run_steps(4);
-    }
 
     // 2. Dismissing all notices keeps map, drawer, legend Range… and north arrow in place.
     h.state_mut().notices.clear();
@@ -1134,6 +1129,19 @@ fn notices_keep_map_drawer_legend_and_arrow_in_place() {
     press(&mut h, "Dismiss");
     h.run_steps(2);
     assert!(h.state().notices.is_empty());
+
+    // 5. Shrinking to 320 and 260 heights with 5 notices, tall drawer, and legend must not panic.
+    h.state_mut().enlarged = false;
+    for n in 1..=5 {
+        h.state_mut().report(
+            Notice::Project,
+            format!("Notice {n}: low-window fallback check."),
+        );
+    }
+    for height in [560.0, 320.0, 560.0, 260.0, 560.0] {
+        h.set_size([900.0, height].into());
+        h.run_steps(4);
+    }
     drop(h);
     remove(dir);
 }
