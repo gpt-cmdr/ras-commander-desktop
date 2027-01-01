@@ -466,7 +466,24 @@ fn edited_and_computed_outside_then_run_here() {
     result(h.state().runs[0].output.as_ref().unwrap(), 1., true);
     press(&mut h, "Validate");
     wait(&mut h, "both results", |a| a.validation.entries.len() == 2);
-    compare_now(&mut h);
+    // Deliver the snapshot notice during the click, even when the worker was quick.
+    let late = std::mem::take(&mut h.state_mut().notices);
+    h.step();
+    h.get_by_label("Compare").hover();
+    h.step();
+    let pos = h.get_by_label("Compare").rect().center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    h.event(button(true));
+    h.step();
+    h.state_mut().notices = late;
+    h.event(button(false));
+    h.step();
+    compared(&mut h);
     let warning = "The plan was edited since the project was read. Press F5, then Compare.";
     h.get_by_label(warning);
     assert!(h.query_by_label("Out of date").is_none());

@@ -1071,6 +1071,10 @@ fn the_first_of_two_buttons_counts_too_when_a_text_comes_at_that_moment() {
     wait(&mut h, "run", |a| a.running.len() == 1);
     h.set_size([900.0, 560.0].into());
     h.state_mut().map.streets = true;
+    // Cover the map so resizing cannot start a second, unrelated wait for a drawing.
+    h.state_mut().below = Some(Tab::Runs);
+    h.state_mut().enlarged = true;
+    h.step();
     wait(&mut h, "word of the second job", |a| {
         a.make.doing.stuck.is_some() && quiet(a)
     });

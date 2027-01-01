@@ -2176,7 +2176,7 @@ fn geometry_taken_over_stopped_or_changed() {
 /// It says its stage and what is in the way like the other tasks, computes nothing, and has no results.
 #[test]
 fn the_stage_of_the_geometry_step() {
-    let m = terrain_model("stage of geometry");
+    let m = terrain_model(&format!("stage of geometry {}", std::process::id()));
     m.ended_at("geometry 07", "working");
     // The stand-in says that too.
     m.said("computing");
@@ -2200,7 +2200,7 @@ fn the_stage_of_the_geometry_step() {
     assert_eq!(told.pop().unwrap(), kept);
     assert!(told.iter().all(|d| d == stage), "{told:?}");
 
-    let m = terrain_model("stuck geometry");
+    let m = terrain_model(&format!("stuck geometry {}", std::process::id()));
     m.ended_at("geometry 06", "working");
     m.said("quiet");
     let job = m.open().0.unwrap();

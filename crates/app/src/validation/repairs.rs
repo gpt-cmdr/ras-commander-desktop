@@ -564,6 +564,10 @@ fn page(made: &Made) -> Window {
 
 fn compare_now(h: &mut Window) {
     press(h, "Compare");
+    compared(h);
+}
+
+fn compared(h: &mut Window) {
     let started = h.state().validation.work.is_some();
     wait(h, "comparison", |a| a.validation.work.is_none());
     h.run_steps(4);
