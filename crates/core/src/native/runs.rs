@@ -72,8 +72,7 @@ pub struct NativeRun {
     pub unsaved: Option<String>,
 }
 
-/// Milliseconds since 1970.
-pub fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |d| d.as_millis().try_into().unwrap_or(u64::MAX))
 }
@@ -187,6 +186,11 @@ impl NativeRun {
         self.extra.get("attempt")?.as_str()
     }
 
+    /// Whether it is of the job with this number.
+    pub fn is_of(&self, job: &str) -> bool {
+        !job.is_empty() && self.attempt().is_some_and(|a| a.starts_with(job))
+    }
+
     pub(super) fn computer(&self) -> Option<&str> {
         self.extra.get("computer")?.as_str()
     }
@@ -298,14 +302,20 @@ impl NativeRun {
     }
 }
 
-/// What HEC-RAS did for a project through this program, newest first. Prepared files are no run.
+/// Prepared files are no run.
+pub(super) fn only_prepared(r: &NativeRun) -> bool {
+    r.task == Task::Prepare && r.status() == Status::Written
+}
+
+/// What HEC-RAS did for a project through this program, newest first. Files that were prepared but not
+/// finished are among them: only [`super::look`] knows whether they wait for something.
 pub fn runs(runs_dir: &Path, project: &Path) -> Vec<NativeRun> {
     let stem = project.file_stem().unwrap_or_default();
     let folders = std::fs::read_dir(made_dir(runs_dir)).into_iter().flatten();
     let folders = folders.flatten().map(|e| e.path());
     let runs = folders.filter_map(|f| NativeRun::read(f, stem));
-    let prepared = |r: &NativeRun| r.task == Task::Prepare && r.status() == Status::Written;
-    let mut runs: Vec<NativeRun> = runs.filter(|r| !prepared(r)).collect();
+    let done = |r: &NativeRun| only_prepared(r) && r.extra.contains_key("ended");
+    let mut runs: Vec<NativeRun> = runs.filter(|r| !done(r)).collect();
     runs.sort_by(|a, b| b.folder.cmp(&a.folder));
     runs.sort_by_key(|r| std::cmp::Reverse(r.started_ms));
     runs

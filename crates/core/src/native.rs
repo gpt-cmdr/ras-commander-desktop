@@ -16,7 +16,7 @@ use std::io::{ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -31,7 +31,7 @@ use extras::Extras;
 pub(crate) use extras::{beside, messages, not_kept};
 pub use job::{Job, look, recover};
 pub use runs::runs;
-pub use runs::{NativeRun, Outcome, now_ms};
+pub use runs::{NativeRun, Outcome};
 pub use texts::Texts;
 
 const SCRIPT: &str = include_str!("native.py");
@@ -647,6 +647,24 @@ fn hdf_name(plan: &Path, task: Task) -> String {
     }
 }
 
+/// Whether results that lie in their place are the ones that were made. They were whole before they got that
+/// name, so their size says it when another program doesn't let the others be read.
+fn same(made: &Path, there: &Path) -> bool {
+    let size = |p: &Path| p.metadata().map(|m| m.len()).ok();
+    let Some(made_size) = size(made) else {
+        return matches!(made.try_exists(), Ok(false));
+    };
+    let hash = |p: &Path| {
+        let hash = |f| crate::validate::hash(f, &AtomicBool::new(false), None, &|_| ());
+        File::open(p).and_then(hash)
+    };
+    size(there) == Some(made_size)
+        && match (hash(made), hash(there)) {
+            (Ok(made), Ok(there)) => made == there,
+            (made, _) => made.is_err(),
+        }
+}
+
 /// Checks what was made for a plan and moves it out of the copy into the folder of its record, with what
 /// else HEC-RAS wrote and whether this was the last plan. Returns what went wrong although the results
 /// are kept. After a window was ended by force on the way, the next one does the rest.
@@ -721,14 +739,11 @@ fn keep(
         files.iter().try_for_each(|f| read(f))?;
         Ok(look())
     };
-    let broken = wrong(copy)?;
+    // What lies there counts, also when an earlier window brought it. Nothing has to replace it then.
+    let there = wrong(to)?.is_none() && same(&copy.join(&hdf), &to.join(&hdf));
+    let broken = if there { None } else { wrong(copy)? };
     let mut more = Ok(());
     if broken.is_none() {
-        for half in std::fs::read_dir(to).into_iter().flatten().flatten() {
-            if half.path().extension().is_some_and(|e| e == "part") {
-                let _ = std::fs::remove_file(half.path());
-            }
-        }
         more = match (extras, task) {
             (Some((extras, last)), Task::Compute) => extras.keep(to, last),
             (Some((extras, _)), Task::Prepare) => extras.keep_messages(to),
@@ -738,19 +753,20 @@ fn keep(
             let new = to.join(name);
             extras::take(&copy.join(name), &new, stays).map_err(|e| not_yet(&new, e))
         };
-        for name in companions.iter().filter(|f| copy.join(f).is_file()) {
-            take(name.as_ref(), true)?;
+        if !there {
+            for name in companions.iter().filter(|f| copy.join(f).is_file()) {
+                take(name.as_ref(), true)?;
+            }
+            #[cfg(all(test, windows))]
+            crash_tests::pause("extras", plan);
+            // It comes after them: once it is there, so is what belongs to it.
+            take(hdf.as_ref(), false)?;
         }
-        #[cfg(all(test, windows))]
-        crash_tests::pause("extras", plan);
-        // It comes after them: once it is there, so is what belongs to it.
-        take(hdf.as_ref(), false)?;
     } else if let Some((extras, _)) = extras {
         extras.skip();
     }
     #[cfg(all(test, windows))]
     crash_tests::pause("results", plan);
-    // What lies there counts, also when an earlier window brought it.
     if let Some(there) = wrong(to)? {
         return Err(match broken {
             None => NotKept::NotYet(there),
@@ -907,27 +923,29 @@ pub struct Work {
 
 impl Work {
     pub fn start(order: Order, wake: impl Fn() + Clone + Send + 'static) -> Self {
-        Self::observed(order, wake, |_| {}, |_| {})
+        Self::observed(order, wake, |_, _| {}, |_, _| {})
     }
 
+    /// `report` and `ended` get the number of the job too.
     pub fn observed(
         order: Order,
         wake: impl Fn() + Clone + Send + 'static,
-        report: impl Fn(&Said) + Send + 'static,
-        ended: impl FnOnce(&Result<(), String>) + Send + 'static,
+        report: impl Fn(&str, &Said) + Send + 'static,
+        ended: impl FnOnce(&str, &Result<(), String>) + Send + 'static,
     ) -> Self {
         let left = order.plans.iter().map(|p| plan_number(p)).collect();
         let number = attempt::new_key();
         let own = number.clone().unwrap_or_default();
+        let job = own.clone();
         let (task, now) = (order.task, Instant::now());
         Self::with(own, task, left, now, wake, move |control, say| {
             let result = crate::solvers::ordinary_job().and_then(|_job| {
                 carry_out(&order, &number?, control, &|s| {
-                    report(&s);
+                    report(&job, &s);
                     say(s);
                 })
             });
-            ended(&result);
+            ended(&job, &result);
             result
         })
     }
@@ -979,10 +997,9 @@ impl Work {
         }
     }
 
-    /// Whether a run is one of this job.
-    pub fn has(&self, run: &NativeRun) -> bool {
-        let attempt = run.attempt().filter(|_| !self.number.is_empty());
-        attempt.is_some_and(|a| a.starts_with(&self.number))
+    /// The number of the job ([`NativeRun::is_of`]).
+    pub fn number(&self) -> &str {
+        &self.number
     }
 
     pub fn news(&mut self) -> Vec<Said> {

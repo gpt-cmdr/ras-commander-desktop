@@ -310,7 +310,9 @@ fn results_that_wait_can_be_left_where_they_are() {
     });
     h.run_steps(3);
     let why = hec_ras_run(h.state()).why().unwrap().to_owned();
-    assert!(why.contains("They were left in"), "{why}");
+    // Only the folder that is in the way lies with the project.
+    let names = why.contains("M.p07.hdf stayed in") && !why.contains("Other files");
+    assert!(names, "{why}");
     // In the list of plans, on the plan's page and under Runs. HEC-RAS did not fail.
     let row = "Never computed Not kept";
     assert!(h.query_all_by_label(row).count() > 0);
@@ -621,7 +623,7 @@ fn only_a_person_can_say_that_an_unknown_run_of_hec_ras_is_over() {
 }
 
 /// Writes the record of a run of HEC-RAS that began now, or at another time.
-fn record(dir: &Path, plan: &str, more: serde_json::Value) {
+pub(super) fn record(dir: &Path, plan: &str, more: serde_json::Value) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let ms = more["started_ms"]
         .as_u64()

@@ -272,6 +272,10 @@ fn helper() {
             model.list().remove(0).leave(&model.notes());
             return;
         }
+        if what == "open" {
+            model.open();
+            return;
+        }
         let order = model.order(&what);
         pause("before", &order.project);
         let number = attempt::new_key().unwrap();
@@ -977,7 +981,8 @@ fn links_in_the_copy() {
     model.ended_at("compute 07", "ended");
     wait("the script", || !runs_on(&model.script()));
     let copy = model.copies().remove(0);
-    let _ = fs::remove_dir_all(copy.join("out"));
+    let real = model.0.join("away");
+    fs::rename(copy.join("out"), &real).unwrap();
     junction(&copy.join("out"), &own.join("out"));
     junction(&copy.join("back"), &own);
     fs::write(own.join("out").join("M.dss"), "mine, and newer").unwrap();
@@ -987,6 +992,13 @@ fn links_in_the_copy() {
     assert_eq!(runs[0].status(), Status::Written, "{runs:?}");
     let lost = runs[0].not_kept.as_ref().expect("nobody says it");
     assert!(lost.contains("M.dss") && lost.contains("leads to another folder"));
+    // The real one is back.
+    let wrote = fs::read_to_string(real.join("M.dss")).unwrap();
+    assert!(wrote.ends_with("plan 07\n"), "{wrote}");
+    fs::remove_dir(copy.join("out")).unwrap();
+    fs::rename(&real, copy.join("out")).unwrap();
+    model.assert_results(&model.open().1, "p07", &wrote);
+    assert_eq!(own_files(&model), before);
     model.assert_clean("links in the copy");
 }
 
@@ -1094,6 +1106,13 @@ fn alone(p: &Path) -> fs::File {
     use std::os::windows::fs::OpenOptionsExt as _;
     let mut file = fs::File::options();
     file.read(true).share_mode(0).open(p).unwrap()
+}
+
+/// Opens a file as a program does that lets others read it, but neither replace nor move it.
+fn for_reading(p: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let mut file = fs::File::options();
+    file.read(true).share_mode(1).open(p).unwrap()
 }
 
 fn rights(p: &Path, change: &[&str]) {
@@ -1274,7 +1293,6 @@ fn files_that_wait_are_left_where_they_are() {
         let whole = |run: &NativeRun| {
             let why = run.why().unwrap();
             assert!(why.contains(&*outside::shown(&copy)), "{why}");
-            assert!(why.contains("They were left in"), "{why}");
             assert!(!run.unresolved() && !run.waits && run.output.is_none());
             // Not to be taken for one that HEC-RAS failed with.
             assert_eq!(read(&run.folder.join("run.json"))["left"], true);
@@ -1363,6 +1381,137 @@ fn results_that_were_moved_are_not_left() {
         }
         model.assert_clean(what);
     }
+}
+
+/// Nothing of the copy is removed before all that the run was to keep has arrived.
+#[test]
+fn other_files_that_cannot_be_kept_yet_are_not_lost() {
+    for file in ["M.dss", "M.p07.02JAN2000 0000.rst"] {
+        let model = finished_alone(&format!("waits beside good results {file}"));
+        let copy = model.copies().remove(0);
+        let source = copy.join(file);
+        let made = fs::read(&source).unwrap();
+        let held = alone(&source);
+        for _ in 0..2 {
+            let (job, runs) = model.open();
+            assert!(job.is_none() && runs.len() == 1);
+            let run = &runs[0];
+            assert_eq!((run.status(), run.why()), (Status::Written, None));
+            assert!(run.output.is_some() && !run.waits);
+            let said = run.not_kept.as_ref().expect("nobody says it");
+            let folder = copy.file_name().unwrap().to_str().unwrap();
+            assert!(said.starts_with(file) && said.contains(folder), "{said}");
+            assert_eq!(said.lines().count(), 1, "{said}");
+        }
+        drop(held);
+        // Trying takes time, so it is done only when a person opens or reloads the project.
+        assert!(recover(&model.project(), &model.notes(), false).is_none());
+        assert!(fs::read(&source).unwrap() == made);
+        // The window is ended by force while it does so, and once more.
+        let half = Path::new(file).with_extension("part");
+        fs::write(model.folder("p07").join(half), "half").unwrap();
+        model.ended_at("open", "clearing");
+        let (_, runs) = model.open();
+        model.assert_results(&runs, "p07", "plan 07\n");
+        assert!(fs::read(runs[0].folder.join(file)).unwrap() == made);
+        assert_eq!(runs[0].not_kept, None);
+        model.assert_clean(file);
+    }
+    // A person took the copy away, and nothing waits for it any more.
+    let model = finished_alone("waits beside good results, removed");
+    let copy = model.copies().remove(0);
+    let held = alone(&copy.join("M.dss"));
+    model.open();
+    drop(held);
+    fs::remove_dir_all(&copy).unwrap();
+    let (_, runs) = model.open();
+    assert_eq!(runs[0].status(), Status::Written);
+    let said = runs[0].not_kept.as_ref().expect("nobody says it");
+    assert!(said.contains("M.dss") && said.contains("not there any more"));
+    model.assert_clean("waits beside good results, removed");
+}
+
+/// The next plan can write into the same DSS file, so HEC-RAS doesn't begin with it before that is kept.
+#[test]
+fn the_plan_after_it_does_not_write_into_a_file_that_waits() {
+    let model = Model::new("dss held between two plans");
+    model.go();
+    let mut window = model.window("compute 07 04", "ended");
+    let held = alone(&model.copies()[0].join("M.dss"));
+    fs::write(model.0.join("release"), "").unwrap();
+    window.wait().unwrap();
+    assert_eq!(model.records(), ["p07 written"]);
+    drop(held);
+    model.assert_results(&model.open().1, "p07", "plan 07\n");
+    model.assert_clean("dss held between two plans");
+}
+
+/// HEC-RAS wrote more than the file that is in the way. What was moved by then lies elsewhere.
+#[test]
+fn a_run_that_is_left_names_each_place_of_its_files() {
+    let model = finished_alone("left in two places");
+    let copy = model.copies().remove(0);
+    let held = alone(&copy.join("M.b07"));
+    let run = model.open().1.remove(0);
+    let [from, folder] = [&copy, &run.folder].map(|p| p.file_name().unwrap().to_str().unwrap());
+    let (from, folder) = (from.to_owned(), folder.to_owned());
+    let names = |run: &NativeRun| {
+        let why = run.why().unwrap();
+        let at = |what: &str| why.find(what).unwrap_or_else(|| panic!("{what}: {why}"));
+        assert!(at("M.p07.hdf") < at(&from), "{why}");
+        assert!(at(&from) < at("Other files"), "{why}");
+        assert!(at("Other files") < why.rfind(&folder).unwrap(), "{why}");
+    };
+    assert!(run.waits && run.folder.join("M.dss").is_file());
+    names(&run);
+    let left = run.leave(&model.notes());
+    assert!(left.left && !left.waits, "{left:?}");
+    names(&left);
+    drop(held);
+    assert!(copy.join("M.p07.hdf").is_file());
+}
+
+/// The results are with the project already. Another program reads them there, or holds those that they
+/// were copied from.
+#[test]
+fn whole_results_in_their_place_wait_for_nothing() {
+    for what in ["reads them there", "holds the source"] {
+        let model = finished_alone(&format!("arrived, one {what}"));
+        let source = model.copies()[0].join("M.p07.hdf");
+        // So that they can only be copied.
+        let reads = for_reading(&source);
+        model.ended_at("open", "results");
+        drop(reads);
+        let place = model.folder("p07").join("M.p07.hdf");
+        assert!(fs::read(&place).unwrap() == fs::read(&source).unwrap());
+        let held = match what {
+            "reads them there" => for_reading(&place),
+            _ => alone(&source),
+        };
+        let (_, runs) = model.open();
+        model.assert_results(&runs, "p07", "plan 07\n");
+        assert!(!runs[0].waits);
+        drop(held);
+        model.open();
+        model.assert_clean(what);
+    }
+}
+
+/// The same with prepared files, which are in the list only as long as they wait.
+#[test]
+fn prepared_files_that_wait_stay_in_the_list() {
+    let model = Model::new("prepared and held");
+    model.go();
+    model.ended_at("prepare 07", "results");
+    wait("the script", || !runs_on(&model.script()));
+    let held = alone(&model.folder("p07").join("M.p07.tmp.hdf"));
+    assert!(model.open().1[0].waits);
+    drop(held);
+    assert!(recover(&model.project(), &model.notes(), false).is_none());
+    let runs = model.list();
+    assert!(runs.len() == 1 && runs[0].waits, "{runs:?}");
+    assert!(model.open().1.is_empty());
+    model.assert_clean("prepared and held");
 }
 
 /// An earlier version of this program finishes such a run too, and keeps what it doesn't know in the

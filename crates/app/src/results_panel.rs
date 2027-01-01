@@ -407,7 +407,8 @@ impl App {
     /// The click with which a person gives up files that can't be kept.
     fn leave_button(&self, ui: &mut Ui) -> egui::Response {
         let hint = "The files stay in the folder named below until you delete it, and the program \
-                    doesn't try again to keep them with the project.";
+                    doesn't try again to keep them with the project. Results that are with the project \
+                    already are checked again instead.";
         self.end_button(ui, "Leave them there", hint)
     }
 

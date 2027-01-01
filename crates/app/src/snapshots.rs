@@ -292,7 +292,6 @@ impl Service {
             order.project.clone(),
             order.notes.clone(),
         );
-        let start = native::now_ms();
         let progress = self.clone();
         let done = self.clone();
         if let Some(plan) = plans.first().cloned() {
@@ -305,12 +304,12 @@ impl Service {
         native::Work::observed(
             order,
             move || ctx.request_repaint(),
-            move |said| {
+            move |job, said| {
                 let mut left = waiting.lock().unwrap();
                 let Some(plan) = left.first().cloned() else {
                     return;
                 };
-                let said = said.clone();
+                let (job, said) = (job.to_owned(), said.clone());
                 if let Said::Ended(n, _) = &said {
                     left.retain(|p| p != n);
                 }
@@ -322,7 +321,7 @@ impl Service {
                     match said {
                         Said::Ended(n, why) => {
                             let runs = listed(&w.project.runs_dir(), &w.project.path, &w.notes);
-                            w.native_end(&n, start, why.as_deref(), runs);
+                            w.native_end(&n, &job, why.as_deref(), runs);
                             if let Some(n) = next {
                                 w.start(&native_key(&n), &n, "HEC-RAS", &v);
                             }
@@ -334,14 +333,15 @@ impl Service {
                     }
                 });
             },
-            move |result| {
+            move |job, result| {
+                let job = job.to_owned();
                 let left = std::mem::take(&mut *left.lock().unwrap());
                 let why = result.clone().err();
                 // Before the window hears of the end, reads the project again and looks at the same notes.
                 let runs = listed(&runs_dir, &project, &notes);
                 done.send(move |w| {
                     for plan in left {
-                        w.native_end(&plan, start, why.as_deref(), runs.clone());
+                        w.native_end(&plan, &job, why.as_deref(), runs.clone());
                     }
                 });
             },
@@ -773,7 +773,8 @@ impl Worker {
         f.outcome = outcome(status).into();
         self.finish(key, status, f, None, None);
     }
-    fn native_end(&mut self, plan: &str, since: u64, why: Option<&str>, mut runs: Vec<NativeRun>) {
+    /// `job` is the number of the one that the run was of. Another window can have run the plan too.
+    fn native_end(&mut self, plan: &str, job: &str, why: Option<&str>, mut runs: Vec<NativeRun>) {
         let key = native_key(plan);
         if why == Some(native::CHANGED) {
             // It was not begun, and the person is asked about it again. A run that is there by now is
@@ -786,11 +787,8 @@ impl Worker {
             return;
         }
         // The plans that wait for their turn have a record too, and one that was not begun still has it.
-        runs.retain(|r| r.started_ms < since || !r.unresolved());
-        if let Some(r) = runs
-            .iter()
-            .find(|r| r.plan == plan && r.started_ms >= since)
-        {
+        runs.retain(|r| !r.is_of(job) || !r.unresolved());
+        if let Some(r) = runs.iter().find(|r| r.plan == plan && r.is_of(job)) {
             self.finish(
                 &key,
                 r.outcome(),

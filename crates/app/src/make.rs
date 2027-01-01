@@ -20,6 +20,8 @@ pub(super) struct Make {
     pub work: Option<Work>,
     /// The plans that `work` began with, also those that have ended since.
     plans: Vec<String>,
+    /// The number of the job that was last begun for a plan, by plan number.
+    pub jobs: HashMap<String, String>,
     pub doing: String,
     /// What can be done when that does not go on by itself, or nothing.
     pub help: &'static str,
@@ -169,6 +171,8 @@ impl Make {
     fn begin(&mut self, work: Work) {
         (self.doing, self.help) = ("Starting".into(), "");
         self.plans.clone_from(&work.left);
+        let job = |p: &String| (p.clone(), work.number().to_owned());
+        self.jobs.extend(self.plans.iter().map(job));
         self.work = Some(work);
     }
 
@@ -428,6 +432,7 @@ impl App {
             self.make.failed.remove(&plan.number);
             self.make.stopped.remove(&plan.number);
             self.make.changed.remove(&plan.number);
+            self.make.jobs.remove(&plan.number);
             match orders.iter_mut().find(|o| o.hec_ras == hec_ras) {
                 Some(o) => o.plans.push(plan.path.clone()),
                 None => orders.push(Order {
@@ -564,7 +569,7 @@ impl App {
         }
         let runs = &mut project.hec_ras_runs;
         // Those that go on in this window are above the list of plans.
-        let own = |r: &NativeRun| self.make.work.as_ref().is_some_and(|w| w.has(r));
+        let own = |r: &NativeRun| self.make.work.as_ref().is_some_and(|w| r.is_of(w.number()));
         runs.retain(|r| !r.unresolved() || !own(r));
         for run in runs.iter_mut().filter(|r| r.unresolved()) {
             let mut settled = self.make.settled_here.iter();

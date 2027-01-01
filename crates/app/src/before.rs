@@ -7,7 +7,7 @@ use super::look::{self, Tone, primary};
 use super::{App, Job, Key, Look, Notice};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::{Assessment, Request, Solver, Version};
-use ras_gui_core::native::{NativeRun, Task, Texts, now_ms};
+use ras_gui_core::native::{NativeRun, Task, Texts};
 use ras_gui_core::project::{Companions, Input, PlanRow};
 use ras_gui_core::stage::contents;
 use ras_gui_core::turns;
@@ -152,8 +152,6 @@ pub(super) struct Before {
     native: bool,
     /// The version that preprocesses the plans which need that, if one is there.
     version: Option<Version>,
-    /// When that was ordered: milliseconds since 1970.
-    since: u64,
     /// The height of what is below the part that is scrolled.
     below: f32,
 }
@@ -286,7 +284,6 @@ impl App {
                 with: With::HecRas,
                 native: false,
                 version: None,
-                since: 0,
                 below: 160.0,
             });
             self.poll_before(ctx);
@@ -376,8 +373,9 @@ impl App {
                 let stopped = self.make.stopped.get(&row.plan).cloned();
                 let missing = later.version.filter(|v| !here(v));
                 row.absent = missing.filter(|_| stopped.is_some());
-                // One from before that says nothing about this preparation.
-                let own = |r: &&NativeRun| r.plan == row.plan && r.started_ms >= later.since;
+                // Another one, also of another window, says nothing about this preparation.
+                let job = self.make.jobs.get(&row.plan).map_or("", String::as_str);
+                let own = |r: &&NativeRun| r.plan == row.plan && r.is_of(job);
                 let mut waits = self.kept_back().filter(own);
                 let waits = || Some(waits.next()?.why()?.to_owned());
                 row.stopped = stopped.or_else(waits);
@@ -509,6 +507,17 @@ impl App {
         let project = self.project.clone();
         let plans = project.as_ref().map_or(&[][..], |p| &p.plans);
         let index = |row: &Row| plans.iter().position(|p| p.number == row.plan);
+        // Another window may work on one by now.
+        let mut not_now = Vec::new();
+        before.rows.retain(|row| {
+            let why = index(row).and_then(|i| self.not_now(&[&plans[i]]));
+            not_now.extend(why.clone());
+            why.is_none()
+        });
+        if !not_now.is_empty() {
+            not_now.dedup();
+            self.report(Notice::General, format!("Not run: {}", not_now.join("\n")));
+        }
         let mut requests: Vec<Request> = Vec::new();
         let (mut natives, mut preprocess) = (Vec::new(), Vec::new());
         for row in &mut before.rows {
@@ -545,12 +554,11 @@ impl App {
                 row.look_again();
             }
             let mut later = before.of(to_preprocess);
-            (later.agreed, later.since) = (true, now_ms());
+            later.agreed = true;
             let texts = later.texts();
             self.order(&preprocess, Task::Prepare, Some(version), &texts, ctx);
             self.later.push(later);
         }
-        natives.retain(|p| self.make.stage(&p.number).is_none());
         let later = before.of(to_compute);
         self.enqueue(requests, &natives, &later.texts(), ctx);
         if !natives.is_empty() {

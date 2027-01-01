@@ -2,7 +2,7 @@
 
 use super::before::{With, first_reason};
 use super::checks::OFFERED;
-use super::forced_end_tests::reading;
+use super::forced_end_tests::{reading, record};
 use super::frame_tests::{computed, pair};
 use super::runs_tests::{choose, leading};
 use super::small_window_tests::sized;
@@ -928,6 +928,36 @@ fn nothing_that_was_asked_for_starts_while_the_project_is_read() {
     end(h, &dir);
 }
 
+/// Another window has begun with the plan by the time the project is read again. It isn't started here too,
+/// whether the answer came before that or after it.
+#[test]
+fn a_plan_that_runs_elsewhere_by_now_is_not_started() {
+    let _window = one_window();
+    for before in [true, false] {
+        let old = [("03", "6.4.1 lacks a table")];
+        let (mut h, dir) = window(&format!("asked-and-elsewhere-{before}"), &old);
+        ask(&mut h, &["p03"]);
+        if before {
+            h.get_by_label("Run 1 plan").click();
+            h.step();
+        }
+        let go = reading(&mut h, &dir.join("M.prj"));
+        record(&dir, "p03", serde_json::json!({"status": "running"}));
+        go.send(()).unwrap();
+        wait(&mut h, "the project", |a| a.being_read().is_none());
+        if !before {
+            question(&mut h);
+            press(&mut h, "Run 1 plan");
+        }
+        assert_eq!(ran_since(&mut h, 0), []);
+        h.run_steps(3);
+        h.get_by_label_contains("Not run: p03: This run started on");
+        let begun = std::fs::read_dir(dir.join("fast-unsteady-runs/hec-ras")).unwrap();
+        assert_eq!(begun.count(), 1, "{before}");
+        end(h, &dir);
+    }
+}
+
 /// Stop ends what goes on and what was to follow that. A run that follows an earlier order goes on.
 #[test]
 fn stop_leaves_the_runs_that_follow_an_earlier_order() {
@@ -1042,7 +1072,13 @@ fn preprocessed_files_that_wait_are_named_in_the_question() {
     h.run_steps(3);
     h.get_by_label("Never computed Preprocessed with 6.4.1");
     h.get_by_label("Files of p07 not kept yet");
-    // They say nothing about a later preparation, after which the solver needs a permission.
+    // They say nothing about another preparation, after which the solver needs a permission. Another window
+    // can have ordered them later than that.
+    let record = folder.join("run.json");
+    let mut run: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    run["started_ms"] = 9_999_999_999_999_u64.into();
+    std::fs::write(&record, run.to_string()).unwrap();
     let text = std::fs::read_to_string(dir.join("M.p07")).unwrap();
     std::fs::write(dir.join("M.p07"), text + "Then=breach\n").unwrap();
     ask(&mut h, &["p07"]);
