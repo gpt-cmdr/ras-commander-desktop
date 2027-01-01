@@ -358,7 +358,8 @@ fn a_look_goes_round_folders_that_another_program_left() {
     for n in 0..20 {
         std::fs::create_dir(left(n)).unwrap();
     }
-    let mut h = start(dir, &(engine, Tools::default()));
+    let tools = stand_in_tools(&engine);
+    let mut h = start(dir, &(engine, tools));
     opens(&mut h, dir);
     let app = h.state();
     for (solver, said) in app.answers(&app.key().unwrap()).unwrap() {

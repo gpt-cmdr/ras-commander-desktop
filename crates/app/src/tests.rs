@@ -1801,19 +1801,24 @@ pub(super) fn with_hec_ras(name: &str) -> (App, PathBuf) {
         let text = std::fs::read_to_string(dir.join("M.p04")).unwrap();
         std::fs::write(dir.join(format!("M.p{n}")), text.replace("04", n)).unwrap();
     }
+    let mut app = App::new(Settings::default());
+    app.make.tools = Some(Job::Ready(stand_in_tools(&engine)));
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    (app, dir)
+}
+
+/// A complete set so that opening the project does not start a search for missing tools.
+pub(super) fn stand_in_tools(engine: &Engine) -> Tools {
     let releases = ["6.4.1", "6.6", "7.0.2"].map(|name| Release {
         name: name.into(),
         exe: PathBuf::new(),
     });
-    let mut app = App::new(Settings::default());
-    app.make.tools = Some(Job::Ready(Tools {
+    Tools {
         releases: releases.into(),
         python: Some(engine.exe.clone()),
         ..Tools::default()
-    }));
-    app.engine = Some(engine);
-    open(&mut app, &prj);
-    (app, dir)
+    }
 }
 
 /// The names in a folder.
