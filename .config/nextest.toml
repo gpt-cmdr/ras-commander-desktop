@@ -6,7 +6,8 @@ nextest-version = "0.9.155"
 fail-fast = false
 # A test that waits for something that never comes ends by itself.
 slow-timeout = { period = "30s", terminate-after = 6 }
-# The tests start this stand-in for the engine, also on the computers that did not build it.
+# The tests start these stand-ins for the engine, also on the computers that did not build them.
 archive.include = [
-    { path = "debug/examples/fake_engine.exe", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/examples/fake_engine.exe", relative-to = "target", on-missing = "error" },
+    { path = "debug/examples/fake_solvers.exe", relative-to = "target", on-missing = "error" },
 ]

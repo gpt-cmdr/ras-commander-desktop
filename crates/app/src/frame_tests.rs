@@ -71,7 +71,7 @@ fn show_results(h: &mut Harness<'static, App>) {
 
 fn end(h: Harness<'static, App>, prj: &Path) {
     drop(h);
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    super::tests::remove(prj.parent().unwrap());
 }
 
 /// Fails unless these are beside each other in one line and in the window.
@@ -256,17 +256,20 @@ fn a_picture_that_stands_alone_has_a_name() {
     assert!(pictures(&h).is_empty(), "{:?}", pictures(&h));
     press(&mut h, ABOUT);
     assert!(h.state().about_window.shown);
-    // The first drawing of a window can come later on a busy computer.
-    let start = Instant::now();
-    while pictures(&h).is_empty() && start.elapsed() < Duration::from_secs(30) {
-        std::thread::sleep(Duration::from_millis(20));
-        h.step();
-    }
-    assert_eq!(pictures(&h), ["CLB Engineering Corporation"]);
+    // A window can come and go later on a busy computer.
+    let turn_into = |h: &mut Harness<'static, App>, names: &[&str]| {
+        let start = Instant::now();
+        while pictures(h) != names && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(20));
+            h.step();
+        }
+        assert_eq!(pictures(h), names);
+    };
+    turn_into(&mut h, &["CLB Engineering Corporation"]);
     press(&mut h, ABOUT);
     h.set_size([900.0, 560.0].into());
     h.run_steps(5);
-    assert_eq!(pictures(&h), ["RAS Commander Desktop"]);
+    turn_into(&mut h, &["RAS Commander Desktop"]);
     end(h, &prj);
 }
 
@@ -956,6 +959,55 @@ fn the_line_at_the_bottom_says_what_goes_on_and_stops_it() {
     h.run_steps(2);
     assert!(h.query_by_label("Stop the runs").is_none());
     end(h, &prj);
+}
+
+/// What the window waits for comes and goes by itself, also between the press and the release of a button
+/// beside it.
+#[test]
+fn a_click_on_the_line_at_the_bottom_counts_when_a_text_comes_at_that_moment() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("bottom line, click");
+    app.hold_maps = true;
+    let mut h = harness(app);
+    let ctx = h.ctx.clone();
+    super::early_tests::looked(&mut h);
+    // The stand-in never ends with this plan.
+    h.state_mut().select(5, &ctx);
+    h.state_mut().map_job = None;
+    h.run_steps(3);
+    press(&mut h, "Create them");
+    wait(&mut h, "work", |a| a.make.stage("p06") == Some(true));
+    const TEXT: &str = "Searching the folder…";
+    let mut slow_click = |name: &str| {
+        let at = h.get_by_label(name).rect().center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let (_held, never) = std::sync::mpsc::channel();
+        h.event(egui::Event::PointerMoved(at));
+        h.event(button(true));
+        h.step();
+        assert!(h.query_by_label(TEXT).is_none());
+        h.state_mut().offer = Some(Job::Working(never));
+        let start = Instant::now();
+        while h.query_by_label(TEXT).is_none() {
+            assert!(start.elapsed() < Duration::from_secs(30), "{TEXT}");
+            h.step();
+        }
+        h.event(button(false));
+        h.step();
+        h.state_mut().offer = None;
+        h.run_steps(2);
+    };
+    slow_click(ABOUT);
+    slow_click("Stop the work of HEC-RAS");
+    assert!(h.state().about_window.shown);
+    wait(&mut h, "stop", |a| !a.make.working());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

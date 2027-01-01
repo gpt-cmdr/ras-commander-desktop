@@ -23,10 +23,20 @@ pub(super) mod prepared;
 pub(super) const SIZE: [f32; 2] = [1360.0, 860.0];
 
 /// Held by each test that opens a window. The program has one window; two graphics devices in one
-/// process, both saving pictures on a busy machine, sometimes crashed the test program.
+/// process, both saving pictures on a busy machine, sometimes crashed the test program. Under
+/// `cargo nextest` each test has a process of its own, and windows are tested side by side.
 pub(super) fn one_window() -> MutexGuard<'static, ()> {
     static ONE: Mutex<()> = Mutex::new(());
     ONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Removes what a test made. Windows refuses for a moment after a program in it has ended.
+pub(super) fn remove(dir: &Path) {
+    let start = Instant::now();
+    while let Err(e) = std::fs::remove_dir_all(dir) {
+        assert!(start.elapsed() < Duration::from_secs(20), "{dir:?}: {e}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 pub(super) fn open(app: &mut App, path: &Path) {

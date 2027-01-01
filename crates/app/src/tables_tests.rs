@@ -519,7 +519,7 @@ fn the_tables_come_from_the_file_the_plan_would_run_from_or_a_chosen_one() {
 /// The panel says why there are no numbers, and shows nothing of the place but its name.
 fn no_numbers(h: &mut Harness<'static, App>, why: &str) {
     answered(h);
-    h.get_by_label_contains(why);
+    wait_until_said(h, why);
     for button in ["Copy", "Zoom to it"] {
         assert!(h.query_by_label(button).is_none(), "{button}, but {why}");
     }

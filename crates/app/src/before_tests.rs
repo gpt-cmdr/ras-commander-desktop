@@ -68,7 +68,7 @@ fn end(mut h: Harness<'static, App>, dir: &Path) {
     // Windows does not remove a program that still looks at a plan.
     super::early_tests::looked(&mut h);
     drop(h);
-    std::fs::remove_dir_all(dir).unwrap();
+    super::tests::remove(dir);
 }
 
 /// Waits for the question. Fails when the runs start without one.
@@ -379,7 +379,9 @@ fn a_check_that_failed_or_is_not_over_is_no_refusal() {
     wait(&mut h, "assessment", checked);
     h.state_mut().ticked = ["p02".to_owned()].into();
     wait(&mut h, "the ticked plan", |a| {
-        a.looks.values().any(|l| l.job.ready().is_some())
+        let p02 = |k: &Key| k.input.ends_with("M.p02.tmp.hdf");
+        let mut looks = a.looks.iter();
+        looks.any(|((k, _), l)| p02(k) && l.job.ready().is_some())
     });
     let count = std::sync::Arc::new(());
     let turn = |_| {

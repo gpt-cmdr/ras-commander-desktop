@@ -102,7 +102,11 @@ The coordinator writes the receipt, so it is a record and not a proof. What it s
 
 ## What the checks run
 
-On GitHub's own Windows and Linux computers, which are free for a public repository: the rules above, formatting, clippy with warnings as errors, the tests of `core` on both systems, the window tests on Windows without a graphics card, and a release build that has to open its window. Each pull request keeps the **pictures** and the **program** for 30 days. The same contents are built only once in 30 days, whatever commits led there, and the texts in `docs`, `changelog.d` and `reviews` don't count as contents. So a receipt, a text or a `main` that was tried with this change before has nothing to wait for. `main` itself and **Re-run all jobs** always build.
+On GitHub's own Windows and Linux computers, which are free for a public repository: the rules above, formatting, clippy with warnings as errors, the tests of `core` on both systems, the window tests on Windows without a graphics card, and a release build that has to open its window. Each pull request keeps the **pictures** and the **program** for 30 days.
+
+**An answer within a few minutes** is the aim, because agents wait for it and every merge makes the next change run again. No job should take more than five. One Windows computer compiles the tests, and three others run a share each (`.github/workflows/tests.yml`). [nextest](https://nexte.st) gives every test a process of its own, so four windows are tested at once on each. When a share takes longer than two minutes, add a computer to the list in that file. When a test takes longer than ten seconds, shorten the test: most of them wait for something they could cause.
+
+ The same contents are built only once in 30 days, whatever commits led there, and the texts in `docs`, `changelog.d` and `reviews` don't count as contents. So a receipt, a text or a `main` that was tried with this change before has nothing to wait for. `main` itself and **Re-run all jobs** always build.
 
 ### The Windows zip
 
@@ -138,7 +142,7 @@ before a release.
 
 ### Other checks
 
-**A trial** needs no pull request. Push a branch named `trial/<anything>`, and the tests of `core` and of the window run on GitHub's Windows computers in a few minutes, and the pictures are kept for 7 days. It is for a test a reviewer wrote to break a change, or for the change with one repair taken back. A branch from before `.github/workflows/trial.yml` was in `main` needs that file added, or nothing runs. `gh run list --branch trial/<anything>` shows the run. Delete the branch afterwards. What is pushed is public, so look for private names first (`python scripts/checks.py public`), also in the name of the branch, which the script doesn't read. A trial never counts for **ready to merge**.
+**A trial** needs no pull request. Push a branch named `trial/<anything>`, and GitHub's Windows computers run the tests in a few minutes and keep the pictures. It is for a test a reviewer wrote to break a change, or for the change with one repair taken back. **Say which tests it is about** in a line of the last commit's message, in the [words of nextest](https://nexte.st/docs/filtersets/): `only: test(tables_tests)`, or `only: package(ras-gui-core)`. A line `clippy` runs clippy. Without such a line everything runs. Only 20 computers work for us at a time, and a trial that runs everything to see one test keeps others waiting. A branch from before `.github/workflows/trial.yml` was in `main` needs that file added, or nothing runs. `gh run list --branch trial/<anything>` shows the run. Delete the branch afterwards. What is pushed is public, so look for private names first (`python scripts/checks.py public`), also in the name of the branch, which the script doesn't read. A trial never counts for **ready to merge**.
 
 `main` is protected: only a pull request with a green **ready to merge** that contains the newest `main` gets in.
 

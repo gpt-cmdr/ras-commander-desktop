@@ -86,6 +86,13 @@ fn push_right(ui: &mut Ui, name: &str) {
     ui.add_space(free.max(0.0));
 }
 
+/// A button that stays the same one when something before it comes or goes. Otherwise a click that is
+/// under way at that moment would be lost.
+fn steady(ui: &mut Ui, name: &str, button: egui::Button) -> egui::Response {
+    let button = ui.push_id(name, |ui| ui.add(button)).inner;
+    button.accessible_name(name)
+}
+
 fn within(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
     ui.scope(|ui| {
         ui.set_max_width(width.max(0.0));
@@ -423,17 +430,18 @@ impl App {
                 label.on_hover_text(format!("{text}\n{hint}"));
             });
         }
+        // These come and go by themselves. They stand before the buttons, which stay where they are.
+        if !waits.is_empty() {
+            within(ui, each, |ui| self.wait_label(ui, &waits));
+        }
         for (text, name, stop) in going {
             within(ui, each - 50.0, |ui| {
                 let label = ui.add(egui::Label::new(Tone::Going.text(ui, &text)).truncate());
                 look::read_as(&label, &text);
             });
-            if ui.button("Stop").accessible_name(name).clicked() {
+            if steady(ui, name, egui::Button::new("Stop")).clicked() {
                 stop(self);
             }
-        }
-        if !waits.is_empty() {
-            within(ui, each, |ui| self.wait_label(ui, &waits));
         }
         if parts > 0 {
             ui.separator();
@@ -453,9 +461,8 @@ impl App {
         }
         let clb = look::picture(ctx, CLB).atom_size(egui::vec2(16.0, 16.0));
         let clb = egui::Button::new((clb, "CLB Engineering")).frame_when_inactive(false);
-        let clb = ui.add(clb).on_hover_text("About this program");
-        let name = "CLB Engineering, about this program";
-        if clb.accessible_name(name).clicked() {
+        let clb = steady(ui, "CLB Engineering, about this program", clb);
+        if clb.on_hover_text("About this program").clicked() {
             self.about_window.shown = !self.about_window.shown;
         }
     }
