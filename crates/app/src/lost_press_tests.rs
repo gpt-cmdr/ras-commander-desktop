@@ -527,7 +527,9 @@ fn late_notice_during_press_does_not_move_leave_or_questions() {
         h.state().make.settling.is_some(),
         "click on Leave them there was lost when notice appeared"
     );
-    wait(&mut h, "settle", |a| a.make.settling.is_none());
+    wait(&mut h, "settle", |a| {
+        a.make.settling.is_none() && a.make.refresh.is_none()
+    });
     h.state_mut().notices.clear();
     h.run_steps(2);
 
@@ -694,7 +696,9 @@ fn late_notice_just_before_press_does_not_move_leave_or_cover_at_900x560() {
             h.state().make.settling.is_some(),
             "{size:?}@{pixels}: click at previous position missed Leave them there"
         );
-        wait(&mut h, "settle", |a| a.make.settling.is_none());
+        wait(&mut h, "settle", |a| {
+            a.make.settling.is_none() && a.make.refresh.is_none()
+        });
         drop(h);
         remove(dir);
     }

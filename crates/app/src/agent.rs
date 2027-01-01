@@ -1436,7 +1436,9 @@ impl App {
                     });
                 }
                 Some(Err(e)) => {
-                    look::says(ui, Tone::Bad, e);
+                    ui.horizontal(|ui| {
+                        look::says(ui, Tone::Bad, e);
+                    });
                 }
                 Some(Ok(a)) if a.supported => {
                     ui.horizontal(|ui| {
