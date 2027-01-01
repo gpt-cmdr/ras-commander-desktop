@@ -7,6 +7,7 @@
 
 use crate::attempt::{self, Control, inside};
 use crate::prepared;
+use crate::progress::{self, Course, Stage, Standing};
 use crate::project::{Companions, hdf_version};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -464,11 +465,99 @@ pub const ANSWER_BOX: &str = "Answer it in its window, or stop it. Your project 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Said {
     /// What is being done now.
-    Doing(String),
-    /// The same when it does not go on by itself, and what can be done about it.
-    Stuck(String, &'static str),
+    Doing(Doing),
     /// A plan by its number (`p02`), with why there are no files for it, if so.
     Ended(String, Option<String>),
+}
+
+/// What is being done in a job. The window, snapshots and agents have the same, and make their words
+/// from it when somebody looks.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Doing {
+    /// The plan that is worked on, such as `p07`, once one is.
+    pub plan: Option<String>,
+    /// Who works on it: `HEC-RAS 6.6`
+    pub who: String,
+    /// `HEC-RAS 6.6 is working on p07`
+    what: String,
+    /// When it began with the plan, where it says so.
+    began: Option<Instant>,
+    /// The same in milliseconds since 1970.
+    pub since: Option<u64>,
+    course: Option<Box<Course>>,
+    /// Why it does not go on by itself, and what can be done about that. Whatever else is heard, it stays
+    /// until that is over.
+    pub stuck: Option<(String, &'static str)>,
+}
+
+impl Doing {
+    /// Something without a stage.
+    pub fn plain(what: impl Into<String>) -> Self {
+        Self {
+            what: what.into(),
+            ..Self::default()
+        }
+    }
+
+    /// The stage and how far it is by now, unless something is in the way or nobody knows.
+    pub fn standing(&self) -> Option<Standing> {
+        let course = self.course.as_ref().filter(|_| self.stuck.is_none())?;
+        let now = course.standing(Instant::now());
+        (now.stage != Stage::Running).then_some(now)
+    }
+
+    /// What is being done, or what is in the way of that.
+    pub fn what(&self) -> String {
+        match &self.stuck {
+            Some((why, _)) => format!("{}, but {why}", self.what),
+            None => self.what.clone(),
+        }
+    }
+
+    /// The plan and what is done with it, for where there is little room. The second is for a screen
+    /// reader, without what changes all the time.
+    pub fn line(&self) -> Option<[String; 2]> {
+        let plan = self.plan.as_ref()?;
+        if let Some(now) = self.standing() {
+            return Some([now.word(), now.read()].map(|n| format!("{plan}: {n}, {}", self.who)));
+        }
+        let Some(began) = self
+            .began
+            .filter(|_| self.stuck.is_none() && self.course.is_some())
+        else {
+            return Some([self.what(), self.what()]);
+        };
+        let line = format!("{plan}: Running in {}", self.who);
+        Some([
+            format!("{line}, {}", progress::rough(began.elapsed())),
+            line,
+        ])
+    }
+
+    /// Whether it waits for a person's answer.
+    pub fn asks(&self) -> bool {
+        self.stuck.as_ref().is_some_and(|s| s.1 == ANSWER_BOX)
+    }
+
+    /// All of it, for a person to read.
+    pub fn text(&self) -> String {
+        if let (Some(now), Some(plan)) = (self.standing(), &self.plan) {
+            return format!("{}, {plan}: {}", self.who, now.text());
+        }
+        let what = self.what();
+        match (&self.stuck, what.chars().last()) {
+            (None, _) => what,
+            // A message that HEC-RAS shows can end with its own.
+            (Some((_, help)), Some('.' | '?' | '!')) => format!("{what} {help}"),
+            (Some((_, help)), _) => format!("{what}. {help}"),
+        }
+    }
+}
+
+/// A time in milliseconds since 1970, as a clock that nobody sets has it.
+fn then(ms: u64) -> Instant {
+    let (now, ago) = (Instant::now(), runs::now_ms().saturating_sub(ms));
+    now.checked_sub(Duration::from_millis(ago)).unwrap_or(now)
 }
 
 fn plan_number(plan: &Path) -> String {
@@ -887,7 +976,7 @@ fn copy_project(
                     mb(done),
                     mb(total)
                 );
-                say(Said::Doing(text));
+                say(Said::Doing(Doing::plain(text)));
             }
         }
         let state = |a: &std::fs::Metadata| (a.len(), a.modified().ok());
@@ -962,14 +1051,27 @@ impl Work {
 
     /// Looks after a job that goes on without its window, and starts nothing.
     pub fn resume(job: Job, wake: impl Fn() + Clone + Send + 'static) -> Self {
-        let since = Duration::from_millis(runs::now_ms().saturating_sub(job.started_ms()));
-        let started = Instant::now();
-        let started = started.checked_sub(since).unwrap_or(started);
+        Self::resume_observed(job, wake, |_| {}, |_| {})
+    }
+
+    pub fn resume_observed(
+        job: Job,
+        wake: impl Fn() + Clone + Send + 'static,
+        report: impl Fn(&Said) + Send + 'static,
+        ended: impl FnOnce(&Result<(), String>) + Send + 'static,
+    ) -> Self {
+        let began = job.doing().began;
+        let started = began.unwrap_or_else(|| then(job.started_ms()));
         let (number, task, left) = (job.number().to_owned(), job.task, job.left());
         Self::with(number, task, left, started, wake, move |control, say| {
             // HEC-RAS is already running. Never delay its watcher or Stop.
             let _job = crate::solvers::ordinary_job().ok();
-            job.go_on(control, say)
+            let result = job.go_on(control, &|s| {
+                report(&s);
+                say(s);
+            });
+            ended(&result);
+            result
         })
     }
 
@@ -1080,6 +1182,36 @@ mod crash_tests;
 mod tests {
     use super::*;
     use crate::made_up;
+
+    /// There is little room at the bottom of the window.
+    #[test]
+    fn a_line_begins_with_the_plan_and_what_is_done_with_it() {
+        let began = Instant::now()
+            .checked_sub(Duration::from_secs(190))
+            .unwrap();
+        let mut doing = Doing::plain("HEC-RAS 6.6 is working on p07");
+        assert_eq!(doing.line(), None, "it belongs to no plan");
+        (doing.plan, doing.who) = (Some("p07".into()), "HEC-RAS 6.6".into());
+        doing.began = Some(began);
+        // Its window says nothing that is known.
+        let mut course = Course::watched(began, Stage::Running);
+        doing.course = Some(course.clone().into());
+        let line = "p07: Running in HEC-RAS 6.6";
+        assert_eq!(
+            doing.line().unwrap(),
+            [format!("{line}, 3 min"), line.into()]
+        );
+        course.see(Stage::Computing, Some(0.137), None, Instant::now());
+        doing.course = Some(course.into());
+        let exact = "p07: Computing 13 %, HEC-RAS 6.6";
+        assert_eq!(
+            doing.line().unwrap(),
+            [exact, "p07: Computing 10 %, HEC-RAS 6.6"]
+        );
+        doing.stuck = Some(("nothing has moved since 14:32".into(), "Stop it."));
+        let quiet = "HEC-RAS 6.6 is working on p07, but nothing has moved since 14:32";
+        assert_eq!(doing.line().unwrap(), [quiet; 2]);
+    }
 
     #[test]
     fn the_nearest_release_is_the_named_one_or_the_next() {

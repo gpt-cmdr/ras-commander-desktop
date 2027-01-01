@@ -58,7 +58,7 @@ impl Model {
         let model = root.join("model");
         fs::create_dir_all(&model).unwrap();
         let mut project = "Proj Title=T\nGeom File=g02\n".to_owned();
-        for n in ["04", "05", "07"] {
+        for n in ["04", "05", "06", "07", "12"] {
             project += &format!("Plan File=p{n}\n");
             let text = format!("Plan Title={n}\nGeom File=g02\nFlow File=u01\nDSS File=M.dss\n");
             fs::write(model.join(format!("M.p{n}")), text).unwrap();
@@ -196,6 +196,17 @@ impl Model {
         let all = fs::read_dir(self.notes()).unwrap().flatten();
         let mut all = all.map(|e| e.path().join("job.json"));
         all.find(|p| p.exists()).expect("no note")
+    }
+
+    /// What the script of a job wrote, once this is in it.
+    fn said(&self, what: &str) -> PathBuf {
+        let of = || {
+            let all = fs::read_dir(self.notes()).unwrap().flatten();
+            let mut all = all.map(|e| e.path().join("said"));
+            all.find(|p| fs::read_to_string(p).is_ok_and(|text| text.contains(what)))
+        };
+        wait(what, || of().is_some());
+        of().unwrap()
     }
 
     fn script(&self) -> attempt::Identity {
@@ -370,6 +381,231 @@ fn while_hec_ras_runs() {
         assert!(record["computer"].is_string() && record["program"].is_string());
         model.assert_clean(at);
     }
+}
+
+const COMPUTING: &str = "HEC-RAS 6.6, p07: Computing 13 %, 01JAN2000 00:00";
+const KEEPING: &str = "HEC-RAS 6.6, p07: Keeping the results";
+const WRITING: &str = "HEC-RAS 6.6, p12: Writing the results";
+
+/// Has the line of the script with these words say that it was so many milliseconds ago.
+fn set_back(said: &Path, words: &str, by: u64) {
+    let text = fs::read_to_string(said).unwrap();
+    let mut lines: Vec<_> = text.lines().map(str::to_owned).collect();
+    let line = lines.iter_mut().find(|l| l.contains(words)).unwrap();
+    let (before, at) = line.rsplit_once(r#""at": "#).unwrap();
+    let ms: u64 = at.trim_end_matches('}').parse().unwrap();
+    *line = format!(r#"{before}"at": {}}}"#, ms - by);
+    // The script still has it open and goes on behind this.
+    let mut file = File::options().write(true).open(said).unwrap();
+    file.write_all(lines.join("\n").as_bytes()).unwrap();
+}
+
+/// What is being done, from the news before the first end and from those after it.
+fn doing(news: &[Said]) -> [Vec<String>; 2] {
+    let end = news.iter().position(|n| matches!(n, Said::Ended(..)));
+    let (before, after) = news.split_at(end.unwrap_or(news.len()));
+    let words = |n: &Said| match n {
+        Said::Doing(d) => Some(d.text()),
+        _ => None,
+    };
+    [before, after].map(|news| news.iter().filter_map(words).collect())
+}
+
+/// It is there at the first look, with the real age. What is over by then is not told again.
+#[test]
+fn the_stage_of_a_job_that_is_taken_over() {
+    // What only prepares a plan ends before its solver computes, whatever is still said of that.
+    let preparing = "HEC-RAS 6.6, p07: Geometry preprocessor";
+    for (what, last, stage, kept, stages) in [
+        ("compute 07 04", "computing", COMPUTING, KEEPING, 5),
+        (
+            "compute 12 04",
+            "writing",
+            WRITING,
+            "HEC-RAS 6.6, p12: Keeping the results",
+            5,
+        ),
+        (
+            "prepare 07 04",
+            "computing",
+            preparing,
+            "Keeping the files that HEC-RAS 6.6 made for p07",
+            4,
+        ),
+    ] {
+        let model = Model::new(&format!("stage {what}"));
+        model.ended_at(what, "working");
+        let plan = &what["compute ".len()..][..2];
+        // HEC-RAS began an hour ago. Two hours ago, nobody had noted that yet.
+        let hour = 3_600_000;
+        set_back(&model.said(last), r#""started": "#, hour);
+        let record = model.folder(&format!("p{plan}")).join("run.json");
+        change(&record, |r| {
+            r["started_ms"] = json!(runs::now_ms() - 2 * hour)
+        });
+        let job = model.open().0.unwrap();
+        assert_eq!(job.doing().text(), stage);
+        let work = Work::resume(job, || ());
+        let age = work.started.elapsed().as_secs();
+        assert!((3600..3700).contains(&age), "{age}");
+        model.go();
+        let (end, news) = ended(work);
+        assert_eq!(end, Ok(()));
+        let [before, after] = doing(&news);
+        assert!(!before.is_empty(), "{news:?}");
+        let of_it = |d: &String| d == stage || d == kept;
+        assert!(before.iter().all(of_it), "{before:?}");
+        // The next one goes through all of its own.
+        let next = after.iter().all(|d| d.contains("p04"));
+        assert!(next && after.len() == stages, "{after:?}");
+        model.assert_clean(what);
+    }
+}
+
+/// HEC-RAS is done with the plan, and its files are kept. After that, nothing is said of it.
+#[test]
+fn no_stage_of_a_plan_that_has_ended() {
+    for (at, first) in [("ended", KEEPING), ("settled", "Starting")] {
+        let model = Model::new(&format!("stage {at}"));
+        model.go();
+        model.ended_at("compute 07 04", at);
+        let job = model.open().0.unwrap();
+        assert_eq!(job.doing().text(), first, "{at}");
+        let (end, news) = model.finish(job);
+        assert_eq!(end, Ok(()));
+        let told = doing(&news).concat();
+        let old = |d: &&String| *d == first;
+        let new: Vec<_> = told.iter().skip_while(old).collect();
+        assert!(new.len() < told.len(), "{at}: {told:?}");
+        let next = new.iter().all(|d| d.contains("p04"));
+        assert!(next && new.len() == 5, "{at}: {new:?}");
+    }
+}
+
+/// Then it says for how long nothing new came, or what is in the way.
+#[test]
+fn old_words_of_a_job_that_is_taken_over() {
+    let model = Model::new("old words");
+    model.ended_at("compute 07", "working");
+    set_back(&model.said("computing"), r#""computing""#, 12 * 60_000);
+    let job = model.open().0.unwrap();
+    let words = format!("{COMPUTING}, Last change in its window 12 min ago");
+    assert_eq!(job.doing().text(), words);
+    model.go();
+    assert_eq!(model.finish(job).0, Ok(()));
+
+    // What it was asked for is no stage that anybody has seen.
+    for what in ["compute 06", "prepare 06"] {
+        let model = Model::new(&format!("stuck {what}"));
+        model.ended_at(what, "working");
+        model.said("quiet");
+        let job = model.open().0.unwrap();
+        let quiet = "HEC-RAS 6.6 is working on p06, but nothing has moved since 14:32";
+        assert_eq!(job.doing().what(), quiet);
+        assert!(
+            job.doing()
+                .stuck
+                .as_ref()
+                .unwrap()
+                .1
+                .contains("If you stop it")
+        );
+        assert!(!job.doing().asks());
+        let work = Work::resume(job, || ());
+        work.cancel();
+        let (_, news) = ended(work);
+        let told = doing(&news).concat();
+        assert!(told.iter().all(|d| d.starts_with(quiet)), "{told:?}");
+    }
+}
+
+/// There is nothing to keep of such a plan.
+#[test]
+fn an_error_is_told_as_one() {
+    let words = "HEC-RAS 6.6 has ended with an error in p05";
+    for (what, next) in [
+        ("compute 05 04", "HEC-RAS 6.6, p04: Keeping the results"),
+        (
+            "prepare 05 04",
+            "Keeping the files that HEC-RAS 6.6 made for p04",
+        ),
+        (
+            "geometry 05 04",
+            "Keeping the geometry tables that HEC-RAS 6.6 made for p04",
+        ),
+    ] {
+        let model = |name: &str| match what.starts_with("geometry") {
+            true => terrain_model(&format!("{name} {what}")),
+            false => Model::new(&format!("{name} {what}")),
+        };
+        let (end, news) = ended(Work::start(model("error of").order(what), || ()));
+        assert_eq!(end, Ok(()));
+        let [mut before, after] = doing(&news);
+        assert_eq!(before.pop().unwrap(), words);
+        assert!(!before.concat().contains("Keeping"), "{before:?}");
+        assert!(after.iter().all(|d| !d.contains("p05")), "{after:?}");
+
+        let model = model("old error of");
+        model.ended_at(what, "ended");
+        let job = model.open().0.unwrap();
+        assert_eq!(job.doing().text(), words);
+        let (end, news) = model.finish(job);
+        assert_eq!(end, Ok(()));
+        let [before, after] = doing(&news);
+        assert!(before.iter().all(|d| d == words), "{before:?}");
+        assert_eq!(after.last().unwrap(), next);
+        assert_eq!(model.records(), ["p05 failed", "p04 written"]);
+    }
+}
+
+/// The Rust program refused the first plan, which waits for HEC-RAS then, and works on the next one.
+#[test]
+fn the_plan_that_the_rust_program_works_on() {
+    let model = Model::new("rust second");
+    let mut window = model.window("rust 05 07", "identified");
+    fs::write(model.0.join("release"), "").unwrap();
+    wait("the second one", || {
+        let process = &read(&model.note())["process"];
+        process["rust"] == "p07" && process["identity"].is_object()
+    });
+    window.kill().unwrap();
+    window.wait().unwrap();
+    let job = model.open().0.unwrap();
+    assert_eq!(job.left(), ["p05", "p07"]);
+    assert_eq!(job.doing().plan.as_deref(), Some("p07"));
+    assert_eq!(job.doing().text(), "Rust program, p07: Pre-compute");
+    model.go();
+    assert_eq!(model.finish(job).0, Ok(()));
+}
+
+/// Two windows that are gone had a job each, and two new ones take them over.
+#[test]
+fn two_jobs_of_two_windows() {
+    let model = Model::new("two jobs");
+    model.ended_at("compute 07", "working");
+    model.said("computing");
+    model.ended_at("compute 12", "working");
+    model.said("writing");
+    let jobs = [(); 2].map(|()| model.open().0.unwrap());
+    assert!(model.open().0.is_none());
+    model.go();
+    let mut plans = Vec::new();
+    for job in jobs {
+        let plan = job.left().remove(0);
+        let stage = if plan == "p07" { COMPUTING } else { WRITING };
+        assert_eq!(job.doing().text(), stage);
+        let (end, news) = model.finish(job);
+        assert_eq!(end, Ok(()));
+        let [before, _] = doing(&news);
+        let of_it = |d: &String| d == stage || d.contains(&format!("{plan}: Keeping"));
+        assert!(before.iter().all(of_it), "{before:?}");
+        assert!(news.contains(&Said::Ended(plan.clone(), None)), "{news:?}");
+        plans.push(plan);
+    }
+    plans.sort();
+    assert_eq!(plans, ["p07", "p12"]);
+    assert_eq!(model.records(), ["p12 written", "p07 written"]);
+    model.assert_clean("two jobs");
 }
 
 /// The plan has ended, and what it wrote is being taken out of the copy.
@@ -1438,8 +1674,10 @@ fn an_error_stays_with_its_plan() {
     model.go();
     let (end, news) = ended(Work::resume(job, || ()));
     assert_eq!(end, Ok(()));
-    let first = Said::Doing("Trying the Rust pre-compute program".into());
-    assert_eq!(news.first(), Some(&first));
+    let Said::Doing(first) = &news[0] else {
+        panic!("{news:?}")
+    };
+    assert_eq!(first.text(), "Rust program, p07: Pre-compute");
     assert_eq!(why(&news, "p07"), "");
     assert!(why(&news, "p04").contains("did not begin"), "{news:?}");
     model.assert_clean("error taken over");
@@ -1558,10 +1796,9 @@ fn geometry_refusal_and_box_keep_the_words() {
         if n == "05" {
             assert!(m.list()[0].why().unwrap().contains("No boundary at A"));
         } else {
-            assert!(
-                news.iter()
-                    .any(|s| matches!(s,Said::Stuck(what,_) if what.contains("Which one?")))
-            );
+            assert!(news.iter().any(
+                |s| matches!(s, Said::Doing(d) if d.asks() && d.what().contains("Which one?"))
+            ));
             assert_eq!(m.records(), ["p08 written"]);
         }
         assert_eq!(before, originals(&m));
@@ -1598,6 +1835,37 @@ fn geometry_taken_over_stopped_or_changed() {
         assert_eq!(before, originals(&m));
         m.assert_clean(case);
     }
+}
+
+/// It says its stage and what is in the way like the other tasks, computes nothing, and has no results.
+#[test]
+fn the_stage_of_the_geometry_step() {
+    let m = terrain_model("stage of geometry");
+    m.ended_at("geometry 07", "working");
+    // The stand-in says that too.
+    m.said("computing");
+    let job = m.open().0.unwrap();
+    let stage = "HEC-RAS 6.6, p07: Geometry preprocessor";
+    assert_eq!(job.doing().text(), stage);
+    m.go();
+    let (end, news) = m.finish(job);
+    assert_eq!(end, Ok(()));
+    let mut told = doing(&news).concat();
+    let kept = "Keeping the geometry tables that HEC-RAS 6.6 made for p07";
+    assert_eq!(told.pop().unwrap(), kept);
+    assert!(told.iter().all(|d| d == stage), "{told:?}");
+
+    let m = terrain_model("stuck geometry");
+    m.ended_at("geometry 06", "working");
+    m.said("quiet");
+    let job = m.open().0.unwrap();
+    let quiet =
+        "HEC-RAS 6.6 is preprocessing the geometry of p06, but nothing has moved since 14:32";
+    assert_eq!(job.doing().what(), quiet);
+    let work = Work::resume(job, || ());
+    work.cancel();
+    let told = doing(&ended(work).1).concat();
+    assert!(told.iter().all(|d| d.starts_with(quiet)), "{told:?}");
 }
 
 #[test]

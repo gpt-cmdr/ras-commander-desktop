@@ -495,8 +495,8 @@ impl App {
     }
 
     /// A run with the input, version and permissions of `key`, which are the ones that were looked
-    /// at, and only if the files still hold what they did then. `None` when the plan has another input
-    /// by now.
+    /// at, and only if the files still hold what they did then. `seen` is what the engine said of them.
+    /// `None` when the plan has another input by now.
     pub(super) fn request(
         &self,
         plan: usize,
@@ -504,7 +504,7 @@ impl App {
         threads: usize,
         follow_ras: bool,
         key: &Key,
-        looked_at: Option<u64>,
+        seen: Option<&Assessment>,
     ) -> Option<Request> {
         let project = self.project.as_ref()?;
         let row = project.plans.get(plan)?;
@@ -533,7 +533,8 @@ impl App {
             },
             threads,
             progress: about.progress,
-            looked_at,
+            reports: seen.and_then(|a| about.reports(&a.features)),
+            looked_at: seen.and_then(|a| a.looked_at),
         })
     }
 

@@ -60,7 +60,7 @@ pub const COMMANDS: [Spec; 6] = [
     },
     Spec {
         name: "run_status",
-        summary: "The current run's progress and log, or how a finished run ended: result file, \
+        summary: "The current run's stage, progress and log, or how a finished run ended: result file, \
                   solver, accuracy tier, omitted outputs and unqualified features. Read the result \
                   file itself with code.",
         read_only: true,

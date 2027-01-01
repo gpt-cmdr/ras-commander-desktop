@@ -176,11 +176,10 @@ impl App {
     pub(super) fn run_list(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let hec_ras = self.project.iter().flat_map(|p| &p.hec_ras_runs);
         let mut hec_ras = hec_ras.peekable();
-        let now = self.make.now();
         if self.runs.is_empty()
             && self.running.is_empty()
             && hec_ras.peek().is_none()
-            && now.is_none()
+            && self.make.work.is_none()
         {
             ui.heading("No runs yet");
             ui.label("Tick plans in the list and run them.");
@@ -197,6 +196,10 @@ impl App {
                     if ui.button("Stop").clicked() {
                         a.run.cancel();
                     }
+                });
+                ui.scope(|ui| {
+                    // The time would stand far from the stage in a wide window.
+                    ui.set_max_width(ui.available_width().min(420.0));
                     a.bar(ui);
                 });
                 if !a.log.is_empty() {
@@ -217,15 +220,29 @@ impl App {
                     });
                 }
             }
-            if let (Some(work), Some(now)) = (&self.make.work, &now) {
+            if let Some(work) = &self.make.work {
+                let doing = &self.make.doing;
                 look::card(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         look::state(ui, Tone::Going, "Running");
-                        let plan = work.left.first().map_or("", String::as_str);
-                        ui.strong(format!("{plan} in HEC-RAS"));
+                        let plan = doing.plan.as_ref().or(work.left.first());
+                        let plan = plan.map_or("", String::as_str);
+                        let rust = doing.who.starts_with("Rust");
+                        let who = if rust { "the Rust program" } else { "HEC-RAS" };
+                        ui.strong(format!("{plan} in {who}"));
                         stop = ui.button("Stop").clicked();
                     });
-                    ui.label(now);
+                    match doing.standing() {
+                        Some(now) => {
+                            ui.scope(|ui| {
+                                ui.set_max_width(ui.available_width().min(420.0));
+                                look::standing(ui, &now);
+                            });
+                        }
+                        None => {
+                            ui.label(doing.text());
+                        }
+                    }
                 });
             }
             for r in &self.runs {
@@ -240,8 +257,8 @@ impl App {
                         if let Some(seconds) = r.wall_seconds {
                             ui.label(format!("{seconds:.1} s in total"));
                         }
-                        if let Some(s) = r.compute_seconds() {
-                            ui.label(format!("{s:.2} s computing"));
+                        if let Some(took) = r.took() {
+                            ui.label(took);
                         }
                         if let Some(s) = r.solver_text() {
                             ui.label(format!("solver: {s}"));
@@ -540,8 +557,8 @@ fn settle_button(ui: &mut Ui, free: bool, what: &str) -> bool {
 pub(super) fn hec_ras_run_name(r: &NativeRun) -> String {
     let hec_ras = format!("HEC-RAS {}", r.hec_ras);
     let what = match r.task {
-        // By the Rust pre-compute program, on a computer without HEC-RAS.
         Task::Geometry => format!("geometry tables, {hec_ras}"),
+        // By the Rust pre-compute program, on a computer without HEC-RAS.
         Task::Prepare if r.hec_ras.is_empty() => "preparing".into(),
         Task::Prepare => format!("preparing, {hec_ras}"),
         Task::Compute => hec_ras,

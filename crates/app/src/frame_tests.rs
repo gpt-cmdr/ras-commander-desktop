@@ -76,7 +76,7 @@ fn end(h: Harness<'static, App>, prj: &Path) {
 }
 
 /// Fails unless these are beside each other in one line and in the window.
-fn in_one_line(h: &Harness<'static, App>, names: &[&str]) {
+pub(super) fn in_one_line(h: &Harness<'static, App>, names: &[&str]) {
     let size = h.ctx.content_rect();
     let mut last: Option<egui::Rect> = None;
     for name in names {
@@ -954,11 +954,9 @@ fn the_line_at_the_bottom_says_what_goes_on_and_stops_it() {
     press(&mut h, "All");
     press(&mut h, "Run 3 ticked plans");
     wait(&mut h, "start", |a| a.before.is_none());
-    // The list of plans says the same, further up.
-    let going = |h: &Harness<'static, App>| {
-        let said = h.get_all_by_label("2 running, 1 waiting").map(|n| n.rect());
-        said.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap()
-    };
+    wait(&mut h, "news", |a| a.overall().share.is_some());
+    let going =
+        |h: &Harness<'static, App>| h.get_by_label("Engine: 0 of 3 plans, 50 % computed").rect();
     in_one_line(&h, &["Stop the runs", ABOUT]);
     let (words, stop) = (going(&h), h.get_by_label("Stop the runs").rect());
     assert!(words.right() <= stop.left());
@@ -1094,7 +1092,18 @@ fn the_line_at_the_bottom_stops_hec_ras_too() {
     h.run_steps(3);
     press(&mut h, "Create them");
     wait(&mut h, "work", |a| a.make.stage("p06") == Some(true));
-    h.get_by_label("Plans are being prepared");
+    wait(&mut h, "news", |a| {
+        a.make.now().is_some_and(|now| now.contains("nothing"))
+    });
+    // What is in the way, and not the stage it was in.
+    let quiet = "HEC-RAS 6.6 is working on p06, but nothing has moved since 14:32";
+    let bottom = h.ctx.content_rect().bottom() - 40.0;
+    let said = |h: &Harness<'static, App>| {
+        let mut said = h.get_all_by_label(quiet);
+        said.any(|label| label.rect().top() > bottom)
+    };
+    assert!(said(&h));
+    assert!(h.query_by_label_contains("Geometry preprocessor").is_none());
     press(&mut h, "Stop the work of HEC-RAS");
     wait(&mut h, "stop", |a| !a.make.working());
     drop(h);
