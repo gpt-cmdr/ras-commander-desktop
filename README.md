@@ -84,8 +84,9 @@ most PCs with HEC-RAS have it.
 - **Kept for the next start**: the solver or HEC-RAS and its version, **Follow HEC-RAS exactly**, how many
   plans run at once, the threads, whether **Plan**, **Layers** and **Runs and results** are open, and the
   size of the window. **Agent access** and the street map start as your last click in any window left
-  them, for your Windows user on this computer only. Windows that are already open keep their state. The
-  permission for a run is not kept.
+  them, for your Windows user on this computer only. Clicks in two windows at the same moment count in the
+  order in which they were saved. Windows that are already open keep their state. The permission for a run
+  is not kept.
 - **Map**: opens on the project's current plan. It is drawn by an embedded
   [RustGIS](https://github.com/opengeos/RustGIS). The scale bar is in feet for US customary models.
 - **Layers**: the project's layers as RAS Mapper lists them, with its names, order and colours:

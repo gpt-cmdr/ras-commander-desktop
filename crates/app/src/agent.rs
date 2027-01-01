@@ -230,7 +230,7 @@ impl App {
             self.agent.server = None;
             self.forget_calls();
             let said = "Agent access stopped unexpectedly. Switch it on again to retry.";
-            let kind = super::Notice::Consent(Some(Consent::AgentAccess), String::new(), false);
+            let kind = super::Notice::Consent(Some(Consent::AgentAccess), String::new(), true);
             self.report(kind, said.into());
             return;
         }

@@ -1,5 +1,5 @@
 //! The two switches that let something out of this computer: agent access and the street map. Each is
-//! off until a click here turns it on, and at the next start as the last click in any window left it.
+//! off until a click here turns it on, and at the next start as the last saved click left it.
 
 use super::{App, Notice, look::Tone};
 use eframe::egui::{Context, Ui, containers::menu::MenuButton};
@@ -14,7 +14,7 @@ impl App {
         });
     }
 
-    /// Writes how a click leaves it, and then has `act` do it in this window.
+    /// Has `act` do in this window what a click says, and then saves how that leaves it.
     pub(super) fn decide(
         &mut self,
         what: Consent,
@@ -23,54 +23,56 @@ impl App {
     ) {
         let old = |n: &Notice| matches!(n, Notice::Consent(of, ..) if of.is_none_or(|w| w == what));
         self.notices.retain(|(kind, _)| !old(kind));
-        let kept = self.settings.consents.clone();
-        let write = |on| kept.as_ref().map(|k| k.set(what, on).map_err(at(k)));
-        let mut written = write(on);
         let done = act(self);
-        if on && done.is_err() && written == Some(Ok(())) {
-            // What could not be turned on is not left on.
-            written = write(false);
-        }
+        let unsaved = match &self.settings.consents {
+            // What doesn't work here may be on in another window, so that stays as it is.
+            _ if on && done.is_err() => None,
+            Some(kept) => kept.set(what, on).map_err(at(kept)).err(),
+            None => on.then(String::new),
+        };
         let name = match what {
             Consent::AgentAccess => "Agent access",
             Consent::StreetMap => "The street map",
         };
-        let failed = matches!(written, Some(Err(_)));
-        let next = [".", ". It may be on again at the next start."][usize::from(failed)];
-        let again = failed && !(on && done.is_ok());
+        let again = !on || done.is_err();
+        let word = if on { "on" } else { "off" };
         let said = match done {
-            Ok(()) if on && (failed || written.is_none()) => {
-                format!("{name} is on for this session only, because that could not be saved.")
-            }
-            Ok(()) if failed => format!("{name} is off in this window{next}"),
-            Ok(()) => return,
-            Err(e) if on => format!("{name} could not be turned on: {e}{next}"),
-            Err(e) => format!("{name} could not be turned off: {e}{next}"),
+            Err(e) => format!("{name} could not be turned {word} here: {e}."),
+            _ if unsaved.is_none() => return,
+            _ if on => format!(
+                "{name} is on, but that could not be saved. The next start may be different."
+            ),
+            _ => format!("{name} is off in this window. It may be on again at the next start."),
         };
-        let details = written.and_then(Result::err).unwrap_or_default();
+        let details = unsaved.unwrap_or_default();
         self.report(Notice::Consent(Some(what), details, again), said);
     }
 
     /// At the start, each of the two is as it was left.
     pub fn as_left(&mut self, ctx: &Context) {
-        let Some(kept) = self.settings.consents.clone() else {
-            return;
-        };
-        let (kind, said) = match kept.left().map_err(at(&kept)) {
+        self.start(|app, on| app.set_agent_access(on, ctx));
+    }
+
+    /// The same, with what turns agent access on.
+    pub(super) fn start(&mut self, access: impl FnOnce(&mut Self, bool) -> Result<(), String>) {
+        let kept = self.settings.consents.clone();
+        let Some(kept) = kept else { return };
+        let (of, details, said) = match kept.left().map_err(at(&kept)) {
             Ok(left) => {
                 self.map.streets = left.street_map;
-                let done = self.set_agent_access(left.agent_access, ctx);
+                let done = access(self, left.agent_access);
                 let Err(e) = done else { return };
-                let kind = Notice::Consent(Some(Consent::AgentAccess), String::new(), false);
-                (kind, format!("Agent access could not be turned on: {e}."))
+                let said = "Agent access could not be turned on";
+                let said = format!("{said}: {e}. The next start tries again.");
+                (Some(Consent::AgentAccess), String::new(), said)
             }
             Err(details) => {
                 let said = "Agent access and the street map are off. How they were left could not \
                             be read.";
-                (Notice::Consent(None, details, false), said.into())
+                (None, details, said.into())
             }
         };
-        self.report(kind, said);
+        self.report(Notice::Consent(of, details, of.is_some()), said);
     }
 
     /// Says that the street map is on, wherever its own box is out of sight, and turns it off.

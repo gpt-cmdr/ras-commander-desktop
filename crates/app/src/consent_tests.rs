@@ -52,7 +52,8 @@ fn said(h: &Harness<'static, App>) -> Vec<String> {
     of.map(|(_, text)| text.clone()).collect()
 }
 
-/// A click on the street map's switch, while `meanwhile` happens and before this window has done it.
+/// A click on the street map's switch, while `meanwhile` happens and before this window has done and
+/// saved it.
 fn slowly(
     h: &mut Harness<'static, App>,
     on: bool,
@@ -129,7 +130,7 @@ fn copy_folder(from: &Path, to: &Path) {
 }
 
 #[test]
-fn a_click_is_written_before_it_is_done_and_one_that_fails_leaves_the_switch_off() {
+fn a_click_is_saved_once_it_is_done_and_one_that_fails_undoes_no_other() {
     let _window = one_window();
     let _asked = Asked::new();
     let dir = folder("two windows");
@@ -138,16 +139,31 @@ fn a_click_is_written_before_it_is_done_and_one_that_fails_leaves_the_switch_off
     // The other window clicks while this one is still busy with its own click.
     for on in [true, false] {
         let other = |b: &mut Harness<'static, App>| {
-            assert_eq!(streets(), on, "it is written first");
+            assert_eq!(streets(), !on, "it is done first");
             slowly(b, !on, || (), Ok(()));
         };
         slowly(&mut a, on, || other(&mut b), Ok(()));
-        assert_eq!((now(&a).0, now(&b).0, streets()), (on, !on, !on));
+        assert_eq!((now(&a).0, now(&b).0, streets()), (on, !on, on));
     }
-    // What can't be turned on is off at the next start too.
-    slowly(&mut a, true, || assert!(streets()), Err("no map".into()));
-    assert_eq!((now(&a).0, streets()), (false, false));
-    assert_eq!(said(&a), ["The street map could not be turned on: no map."]);
+    // What can't be turned on here is not saved, and what the other window saved meanwhile stays.
+    let no_map = || Err("no map".into());
+    for other in [false, true] {
+        let meanwhile = || slowly(&mut b, other, || (), Ok(()));
+        slowly(&mut a, true, meanwhile, no_map());
+        assert_eq!((now(&a).0, now(&b).0, streets()), (false, other, other));
+        let why = "The street map could not be turned on here: no map.";
+        assert_eq!(said(&a), [why]);
+    }
+    press(&mut a, AGAIN);
+    assert!(said(&a).is_empty() && !streets());
+    // An Off is saved, also where it fails.
+    slowly(&mut b, true, || (), Ok(()));
+    slowly(&mut b, false, || assert!(streets()), no_map());
+    assert_eq!((now(&b).0, streets()), (true, false));
+    assert_eq!(
+        said(&b),
+        ["The street map could not be turned off here: no map."]
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -230,7 +246,7 @@ fn turn_off(h: &mut Harness<'static, App>, keys: bool) {
     assert!(!h.state().map.streets);
 }
 
-const SESSION: &str = "is on for this session only, because that could not be saved.";
+const UNSAVED: &str = "is on, but that could not be saved. The next start may be different.";
 
 /// Opens what is under **Details**, which has to name the file, and closes it again.
 fn details(h: &mut Harness<'static, App>, dir: &Path, name: &str) {
@@ -250,7 +266,7 @@ fn details(h: &mut Harness<'static, App>, dir: &Path, name: &str) {
 }
 
 #[test]
-fn what_cannot_be_saved_is_on_for_this_session_with_one_notice_of_each() {
+fn an_on_that_cannot_be_saved_says_so_with_one_notice_of_each() {
     let _window = one_window();
     let _asked = Asked::new();
     let dir = folder("session");
@@ -259,7 +275,7 @@ fn what_cannot_be_saved_is_on_for_this_session_with_one_notice_of_each() {
     let kept = h.state_mut().settings.consents.take();
     click(&mut h);
     assert_eq!(now(&h), BOTH);
-    let two = ["Agent access", "The street map"].map(|name| format!("{name} {SESSION}"));
+    let two = ["Agent access", "The street map"].map(|name| format!("{name} {UNSAVED}"));
     assert_eq!(said(&h), two);
     assert!(h.query_by_label("Details").is_none());
     click(&mut h);
@@ -296,7 +312,7 @@ fn hold(dir: &Path, read: bool) -> std::fs::File {
 
 #[cfg(windows)]
 #[test]
-fn an_off_that_cannot_be_written_says_so_and_can_be_clicked_again() {
+fn an_off_that_cannot_be_saved_can_be_clicked_again_and_an_on_over_an_on_promises_nothing() {
     let _window = one_window();
     let _asked = Asked::new();
     let dir = folder("off again");
@@ -318,15 +334,32 @@ fn an_off_that_cannot_be_written_says_so_and_can_be_clicked_again() {
     press(&mut h, AGAIN);
     assert!(said(&h).is_empty() && now(&h) == NONE && next(&dir) == NONE);
 
-    // One that could not be turned on, and the file is held once that is written.
-    let mut held = None;
-    let hold = || held = Some(hold(&dir, true));
-    slowly(&mut h, true, hold, Err("no map".into()));
-    let why =
-        "The street map could not be turned on: no map. It may be on again at the next start.";
-    assert_eq!(said(&h), [why]);
-    assert!(!now(&h).0 && next(&dir).0);
+    // Another window saved that it is on, and this one can't.
+    let other = settings_in(&dir).consents.unwrap();
+    other.set(Consent::StreetMap, true).unwrap();
+    let held = hold(&dir, true);
+    slowly(&mut h, true, || (), Ok(()));
+    assert_eq!(said(&h), [format!("The street map {UNSAVED}")]);
+    assert!(h.query_by_label(AGAIN).is_none());
     drop(held);
+    assert!(now(&h).0 && next(&dir).0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn agent_access_that_fails_at_the_start_is_tried_again_unless_it_is_turned_off() {
+    let _window = one_window();
+    let dir = folder("no start");
+    let kept = settings_in(&dir).consents.unwrap();
+    kept.set(Consent::AgentAccess, true).unwrap();
+    let mut app = App::new(settings_in(&dir));
+    app.engine = None;
+    app.start(|_, on| if on { Err("no port".into()) } else { Ok(()) });
+    let mut h = harness(app);
+    let why = "Agent access could not be turned on: no port. The next start tries again.";
+    assert_eq!(said(&h), [why]);
+    assert_eq!((now(&h), next(&dir)), (NONE, (false, true)));
+    picture(&mut h, "agent access, not started");
     press(&mut h, AGAIN);
     assert!(said(&h).is_empty() && next(&dir) == NONE);
     std::fs::remove_dir_all(&dir).unwrap();

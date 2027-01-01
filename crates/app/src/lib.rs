@@ -316,7 +316,7 @@ enum Notice {
     Project,
     Map,
     /// The last click on one of the two switches, or how both were left. With what is under
-    /// **Details**, which agents don't see, and whether to offer Off again, which could not be written.
+    /// **Details**, which agents don't see, and whether to offer Off, where its switch is off already.
     Consent(Option<Consent>, String, bool),
 }
 

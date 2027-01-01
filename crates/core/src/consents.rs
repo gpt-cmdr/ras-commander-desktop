@@ -54,7 +54,7 @@ impl Consents {
         }
     }
 
-    /// How the last click on each left it. Both are off without a file, or with one from elsewhere.
+    /// How the last saved click on each left it. Both are off with no file, or with one from elsewhere.
     pub fn left(&self) -> Result<Left> {
         let text = match fs::read(&self.file) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(self.off.clone()),
@@ -65,14 +65,14 @@ impl Consents {
         Ok(if own { left } else { self.off.clone() })
     }
 
-    /// Writes a click on one of the two, one window after the other. The file is the old or the new one
-    /// at any moment. One that can't be read is written anew, with the other switch off.
+    /// Saves a click on one of the two. Clicks at the same moment count in the order of the lock. The file
+    /// is the old or the new one at any moment. If it can't be read, the other switch is saved as off.
     pub fn set(&self, what: Consent, on: bool) -> Result<()> {
         #[cfg(test)]
         tests::pause("clicked", &self.file);
         fs::create_dir_all(self.file.parent().unwrap_or(&self.file))?;
-        // As long as a person can wait for a click.
-        let end = Instant::now() + Duration::from_secs(2);
+        // Only for another window in the middle of the same small write.
+        let end = Instant::now() + Duration::from_secs(1);
         let _turn = loop {
             match lock(&self.file) {
                 Err(TryLockError::WouldBlock) if Instant::now() < end => {
@@ -290,7 +290,7 @@ pub(crate) mod tests {
         let e = kept.set(Consent::StreetMap, false).unwrap_err();
         let waited = start.elapsed().as_secs_f32();
         assert_eq!(e.kind(), ErrorKind::WouldBlock);
-        assert!((2.0..3.0).contains(&waited), "{waited} s");
+        assert!((1.0..2.0).contains(&waited), "{waited} s");
         assert_eq!(on(&kept), [false, true]);
         drop(turn);
         #[cfg(windows)]
