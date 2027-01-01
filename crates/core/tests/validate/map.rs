@@ -691,3 +691,74 @@ fn nonfinite_storage_outlines_are_damaged() {
         );
     }
 }
+
+#[path = "../data/squares.rs"]
+mod squares;
+
+#[test]
+fn outlines_follow_the_frames_even_when_sections_have_another_order() {
+    let mut a = squares::squares(false, false);
+    let mut b = squares::squares(false, true);
+    for f in [&mut a, &mut b] {
+        f.put(
+            "Geometry/Cross Sections/Attributes",
+            &[2],
+            Values::Columns(vec![
+                ("River", texts(&["White"; 2])),
+                ("Reach", texts(&["Upper"; 2])),
+                ("RS", texts(&["900", "1000"])),
+            ]),
+        );
+        f.put(
+            &high("Cross Sections/Maximum Water Surface"),
+            &[2, 2],
+            Values::F64(vec![12., 14., 0., 0.]),
+        );
+        f.put(
+            "Geometry/Cross Sections/Polyline Info",
+            &[2, 4],
+            Values::I32(vec![0, 2, 0, 1, 2, 2, 1, 1]),
+        );
+        f.put(
+            "Geometry/Cross Sections/Polyline Parts",
+            &[2, 2],
+            Values::I32(vec![0, 2, 0, 2]),
+        );
+        f.put(
+            "Geometry/Cross Sections/Polyline Points",
+            &[4, 2],
+            Values::F64(vec![1., 1., 1., 4., 2., 1., 2., 4.]),
+        );
+    }
+    let (_files, c, mut map) = reader(&a, &b, None);
+    for (kind, q, expected) in [
+        (Kind::CrossSections, HighestWaterSurface, vec![2., 1.]),
+        (cells("A"), HighestWaterSurface, vec![100.; 3]),
+        (faces("A"), HighestVelocity, vec![100.; 4]),
+    ] {
+        let i = index(&c, q, kind);
+        let frame = frame(&mut map, i, None);
+        let outlines = map.outlines(i, &frame, &GO).unwrap().unwrap();
+        assert_eq!(outlines.len(), frame.samples.len());
+        let xs = outlines
+            .iter()
+            .take(expected.len())
+            .map(|parts| parts.flatten().map(|p| p[0]).reduce(f64::max).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(xs, expected);
+    }
+}
+
+#[test]
+fn difference_map_only_the_invalid_ring_is_absent() {
+    let (_files, c, mut map) = reader(&squares::crossing(false), &squares::crossing(true), None);
+    let i = index(&c, HighestWaterSurface, cells("A"));
+    let mut f = frame(&mut map, i, None);
+    let shapes = map.outlines(i, &f, &GO).unwrap().unwrap();
+    assert_eq!(
+        shapes.iter().map(|p| p.count()).collect::<Vec<_>>(),
+        [1, 0, 1]
+    );
+    f.samples.swap(1, 2);
+    assert!(map.outlines(i, &f, &GO).is_err());
+}
