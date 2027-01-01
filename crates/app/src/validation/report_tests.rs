@@ -667,11 +667,10 @@ fn report_says_that_a_result_could_not_be_checked() {
     with_page("unchecked report", |h, m| {
         compare_now(h);
         let html = m.prj.with_file_name("report.html");
-        let lock = fs::File::options()
-            .read(true)
-            .share_mode(0)
-            .open(&m.solver)
-            .unwrap();
+        // The page can still be reading it for its map.
+        let mut alone = fs::File::options();
+        alone.read(true).share_mode(0);
+        let lock = crate::tests::soon(|| alone.open(&m.solver));
         let (page, json) = save(h, &html);
         drop(lock);
         assert!(page.contains("▲ Could not check the results.</strong>"));
