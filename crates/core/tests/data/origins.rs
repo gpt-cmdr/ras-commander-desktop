@@ -210,6 +210,19 @@ pub(super) fn engine_record() -> Value {
 }
 
 #[test]
+fn keep_mesh_is_known_only_from_the_matching_record() {
+    for choice in [None, Some(true), Some(false)] {
+        let mut record = native_record();
+        if let Some(kept) = choice {
+            record["mesh_kept"] = json!(kept);
+        }
+        let c = with_record(&mixed(), record);
+        assert_eq!(c.files[0].origin.record.as_ref().unwrap().mesh_kept, choice);
+        assert_eq!(c.files[0].origin.file.mesh_kept, None);
+    }
+}
+
+#[test]
 fn a_native_run_made_here_and_a_result_found_in_the_project() {
     let mut f = mixed();
     say(

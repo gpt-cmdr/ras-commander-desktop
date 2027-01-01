@@ -26,6 +26,8 @@ pub struct NativeRun {
     pub(super) status: Option<Status>,
     /// The version. Empty for results from before this was kept.
     pub hec_ras: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_kept: Option<bool>,
     /// When HEC-RAS began with it, or before that when it was asked for: milliseconds since 1970.
     pub started_ms: u64,
     /// When the project was copied for it: milliseconds since 1970. Later edits are not in it.
@@ -114,6 +116,7 @@ impl NativeRun {
 
     fn new(plan: &Path, hec_ras: &str, task: Task, ms: u64) -> Self {
         Self {
+            mesh_kept: None,
             schema: Self::SCHEMA.into(),
             plan: plan_number(plan),
             task,

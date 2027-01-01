@@ -89,6 +89,7 @@ impl Model {
         let texts = plans.iter().filter(|_| task == "asked");
         let texts: Vec<_> = texts.map(|p| Texts::of(&self.project(), p)).collect();
         Order {
+            mesh: Default::default(),
             project: self.project(),
             runs_dir: self.0.join("model").join("fast-unsteady-runs"),
             notes: self.notes(),
@@ -1010,8 +1011,7 @@ fn preparing_goes_on_too() {
     }
 }
 
-/// The Rust pre-compute program reads the copy when a person was asked about the model. What it makes
-/// counts, whatever is in the project by then, and HEC-RAS gets the same copy for what it doesn't take.
+/// Even a window that takes over must discard a preparation if the approved inputs changed.
 #[test]
 fn what_a_person_was_asked_about() {
     for taken_over in [true, false] {
@@ -1030,11 +1030,14 @@ fn what_a_person_was_asked_about() {
             wait("the program", || !runs_on(&program));
         }
         let (job, runs) = model.open();
-        assert!(job.is_none() && runs.is_empty(), "{runs:?}");
-        let [file] = &made(&order.runs_dir, &order.plans[0])[..] else {
-            panic!("{taken_over}")
-        };
-        assert!(file.with_file_name("M.x02").is_file());
+        assert!(
+            job.is_none() && runs.iter().all(|r| r.why() == Some(CHANGED)),
+            "{runs:?}"
+        );
+        assert!(
+            made(&order.runs_dir, &order.plans[0]).is_empty(),
+            "{taken_over}"
+        );
         model.assert_clean("asked and gone");
     }
     let model = Model::new("asked");

@@ -87,8 +87,13 @@ most PCs with HEC-RAS have it.
   With the engine, the first two steps use the **as** version, the next later installed release, or
   the latest if none is later. Without an engine they use the nearest release for the plan.
   Geometry preprocessor checks for RAS Commander 0.97.0 or newer before copying the project.
+- **Keep the 2D mesh** lets HEC-RAS use the stored cells when another version made them. Choose it
+  if rebuilding fails with “more than 8 sides”. It starts off unless the current prepared files or
+  result used it. It needs RAS Commander 0.130.0 or newer and Shapely 2 or newer. Only the temporary
+  copy is locked. A new breakline will not reshape a locked mesh. Rust Pre-compute does not lock it.
 - Tick plans and open **Steps** to see how many plans or geometries will run with each version.
-  Choosing a step starts it. Shared geometry runs once, using the first ticked plan in project order.
+  For a 2D plan, a step that can start HEC-RAS asks about the mesh first. Shared geometry runs
+  once, using the first ticked plan in project order.
   With HEC-RAS, **Run ticked plans** leaves out plans with missing files. With the engine it
   leaves out unprepared plans with missing files or an early refusal. The reason appears below
   the button. To try one anyway, use **Run anyway** on its page. Running a step leaves your

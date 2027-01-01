@@ -270,7 +270,7 @@ impl App {
         let project = self.project.clone();
         let all = project.iter().flat_map(|p| p.plans.iter().enumerate());
         let chosen = all.filter(|(i, _)| plans.contains(i)).map(|(_, p)| p);
-        self.enqueue([], &chosen.collect::<Vec<_>>(), &Texts::default(), ctx);
+        self.ask_step(&chosen.collect::<Vec<_>>(), Task::Compute, false, ctx);
     }
 
     /// The HEC-RAS that computes these plans, by name, and why it cannot.
@@ -472,6 +472,7 @@ impl App {
         task: Task,
         version: Option<Version>,
         texts: &Texts,
+        keep: bool,
         ctx: &egui::Context,
     ) {
         let Some(project) = &self.project else { return };
@@ -481,6 +482,11 @@ impl App {
             return;
         };
         let mut orders: Vec<Order> = Vec::new();
+        let mesh: std::collections::HashMap<_, _> = plans
+            .iter()
+            .filter(|p| p.two_d == Some(true))
+            .map(|p| (p.number[1..].to_owned(), keep))
+            .collect();
         for plan in plans {
             let (hec_ras, named) = self.runner(plan, task, version);
             self.make.clear_problem(&plan.number);
@@ -496,6 +502,7 @@ impl App {
                     runs_dir: runs_dir.clone(),
                     notes: notes.clone(),
                     plans: vec![plan.path.clone()],
+                    mesh: mesh.clone(),
                     task,
                     hec_ras,
                     precompute: tools

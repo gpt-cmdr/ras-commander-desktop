@@ -57,6 +57,7 @@ pub(super) struct Agent {
     #[cfg(windows)]
     channel: Option<ras_gui_core::mcp::channel::Channel>,
     pub ask: Option<Ask>,
+    keep_mesh: bool,
     pub step: Option<(String, super::steps::Step, Job<Texts>)>,
     // Native steps from either the window or an agent, including those still queued.
     native: Vec<Approved>,
@@ -232,6 +233,7 @@ fn hec_ras_status(r: &NativeRun) -> &'static str {
 
 fn hec_ras_json(r: &NativeRun) -> Value {
     json!({
+        "keep_mesh": r.mesh_kept,
         "run": hec_ras_name(r),
         "status": hec_ras_status(r),
         "plan": r.plan,
@@ -489,10 +491,27 @@ impl App {
                 return Err(format!("not now: {why}"));
             }
             let (prj, path) = (project.path.clone(), p.path.clone());
+            let applies = self.mesh_applies(p, task, None);
+            if run.keep_mesh == Some(true) && !applies {
+                return Err("Keeping a mesh needs a HEC-RAS step with a 2D area.".into());
+            }
+            let problem = self.mesh_problem().filter(|_| applies).map(str::to_owned);
+            if run.keep_mesh == Some(true)
+                && let Some(why) = &problem
+            {
+                return Err(why.clone());
+            }
+            self.agent.keep_mesh =
+                applies && problem.is_none() && run.keep_mesh.unwrap_or_else(|| p.kept_mesh());
             self.agent.declined = false;
             let read = Job::start(ctx, move || Texts::of(&prj, &path));
             self.agent.step = Some((p.number.clone(), step, read));
-            return Ok(json!({"state":"awaiting_approval","step":run.step}).into());
+            return Ok(json!({"state":"awaiting_approval","step":run.step,
+                "keep_mesh":applies.then_some(self.agent.keep_mesh), "reason":problem})
+            .into());
+        }
+        if run.keep_mesh.is_some() {
+            return Err("keep_mesh is for HEC-RAS steps only.".into());
         }
         let looked = self.tools(ctx).is_some();
         let hec_ras = looked.then(|| self.native_problem());
@@ -663,8 +682,17 @@ impl App {
                     (_, Some(_)) => "failed",
                     _ => "cancelled",
                 };
-                json!({"plan":a.plan,"status":end,"message":why})
+                json!({"plan":a.plan,"status":end,"message":why,"keep_mesh":null})
             });
+            if let Some(p) = p.filter(|p| p.two_d == Some(true)) {
+                result["keep_mesh"] = json!(match (latest, task) {
+                    (Some(r), _) => r.mesh_kept,
+                    (None, Task::Geometry) if file.is_some() =>
+                        super::steps::tables(p).and_then(|f| f.mesh_kept),
+                    (None, Task::Prepare) if file.is_some() => p.input_mesh,
+                    _ => None,
+                });
+            }
             result["step"] = json!(key);
             result["made"] = json!(file);
             a.finished = Some(result);
@@ -1016,6 +1044,16 @@ impl App {
                 ui.label(format!("{}  {}", p.number, p.title));
                 ui.strong(format!("{title} · {}", self.with_step(p, task)));
                 ui.small("The run gets a new folder. HEC-RAS files are not changed.");
+                if self.mesh_applies(p, task, None) {
+                    ui.label(super::steps::mesh_line(self.agent.keep_mesh));
+                    Self::mesh_edits(ui, &[p], self.agent.keep_mesh);
+                    if let Some(why) = self.mesh_problem() {
+                        ui.small(why);
+                    }
+                    if self.rust_first(p, task, None) {
+                        ui.small("Only HEC-RAS locks the mesh. Rust Pre-compute does not.");
+                    }
+                }
                 if let Some(why) = &why {
                     ui.label(why);
                 }
@@ -1040,11 +1078,7 @@ impl App {
                     .record(ctx, "step approved in the window".into(), &Ok(()));
                 self.agent.native.retain(|a| a.finished.is_none());
                 let next = self.agent.native.len();
-                if task == Task::Compute {
-                    self.enqueue([], &[p], texts, ctx);
-                } else {
-                    self.order(&[p], task, None, texts, ctx);
-                }
+                self.start_step(&[p], task, texts, self.agent.keep_mesh, ctx);
                 if let Some(order) = self.agent.native.get_mut(next) {
                     order.by_agent = true;
                 }
@@ -1133,7 +1167,7 @@ impl App {
             let started = match request {
                 Some(request) => {
                     self.agent.native.retain(|a| a.finished.is_none());
-                    self.enqueue([request], &[], &Texts::default(), ctx);
+                    self.enqueue([request], &[], &Texts::default(), false, ctx);
                     Ok(())
                 }
                 None => {

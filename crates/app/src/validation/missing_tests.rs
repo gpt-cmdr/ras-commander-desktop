@@ -505,6 +505,44 @@ fn missing_leaves_an_open_table_to_the_person() {
 }
 
 #[test]
+fn keep_mesh_for_both_jobs_in_validate() {
+    let _window = one_window();
+    let (mut app, dir) = project("mesh-compare", "compare");
+    fs::remove_file(dir.join("M.p02.tmp.hdf")).unwrap();
+    fs::write(
+        dir.join("M.g01"),
+        "Geom Title=Before\nStorage Area Is2D=-1\n",
+    )
+    .unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    question(&mut h);
+    press(&mut h, "Keep the 2D mesh");
+    assert!(!h.state().make.working());
+    press(&mut h, "Start runs");
+    settled(&mut h);
+    let project = h.state().project.as_ref().unwrap();
+    let runs = native::runs(&project.runs_dir(), &project.path);
+    assert_eq!(runs.len(), 2);
+    let table = h.state().validation.table.as_ref().unwrap();
+    let i = table.files.iter().position(hec).unwrap();
+    let header = format!("{}  {}", table::side(i), table::summary(table, i));
+    h.get_by_label(&header).click();
+    h.run_steps(8);
+    let mesh = h.get_by_label("Keep the 2D mesh: on").rect();
+    assert!(mesh.max.y < h.get_by_label("What").rect().min.y, "{mesh:?}");
+    picture(&mut h, "mesh validate");
+    for run in runs {
+        let data = fs::read(run.folder.join("run.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&data).unwrap()["mesh_kept"],
+            true
+        );
+    }
+    close_test(h);
+}
+
+#[test]
 fn missing_prepares_once_before_the_first_solver_run() {
     let _window = one_window();
     let (mut app, dir) = project("missing-unprepared", "compare");
@@ -822,7 +860,7 @@ fn missing_a9_records_of_two_plans_do_not_mix() {
     let two = [&p.plans[0], &p.plans[1]];
     let texts = two.map(|x| native::Texts::of(&p.path, &x.path));
     h.state_mut()
-        .enqueue([], &two, &native::Texts::all(&texts), &ctx);
+        .enqueue([], &two, &native::Texts::all(&texts), false, &ctx);
     wait(&mut h, "both", |a| counts(a).0 == 2 && !a.make.working());
     let a = h.state();
     let p = a.project.as_ref().unwrap();
@@ -874,6 +912,7 @@ fn missing_b2_does_not_prepare_what_was_just_prepared() {
         native::Task::Prepare,
         None,
         &native::Texts::default(),
+        false,
         &ctx,
     );
     wait(&mut h, "prepared", |a| !a.make.working());
@@ -2174,7 +2213,7 @@ fn missing_round3_stop_just_one() {
     let request = b.request.take().unwrap();
     let ctx = h.ctx.clone();
     h.state_mut()
-        .enqueue([request.clone(), request], &[], b.model(), &ctx);
+        .enqueue([request.clone(), request], &[], b.model(), false, &ctx);
     solver_folder(&mut h);
     press(&mut h, "Plans");
     h.state_mut().below = Some(crate::Tab::Runs);

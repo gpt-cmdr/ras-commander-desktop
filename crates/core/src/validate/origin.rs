@@ -82,6 +82,7 @@ pub struct Run {
     pub solver: Fact<&'static str>,
     pub requested_solver: Fact<&'static str>,
     pub follow_ras: Fact<bool>,
+    pub mesh_kept: Option<bool>,
     pub rules: Fact<&'static str>,
     pub rules_allowed: Fact<bool>,
     pub permissions: Fact<Vec<String>>,

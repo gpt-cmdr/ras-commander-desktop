@@ -5,6 +5,7 @@ import functools
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -118,6 +119,132 @@ def script(processes):
     module.really_say = module.say
     module.say = lambda **what: module.told.append(what)
     return module
+
+
+class KeepMesh(unittest.TestCase):
+    def test_versions_before_asking(self):
+        import importlib.metadata as metadata
+        import runpy
+        for version, shapely, issue in [
+            ("0.131.0.dev3", "2.0.0", ""),
+            ("0.131.0rc1", "2.0.0", ""),
+            ("0.130.0.post1", "2.0.0", ""),
+            ("0.130.0rc1", "2.0.0", "RAS Commander 0.130.0"),
+            ("0.130.0", "2.0.0", ""),
+            (None, "2.0.0", "version could not be read"),
+            ("no metadata", "2.0.0", "version could not be read"),
+            ("0.130.0", "broken", "version could not be read"),
+            ("0.129.1", "2.1.0", "RAS Commander 0.130.0"),
+            ("0.130.0", "1.8.4", "Shapely 2"),
+            ("0.130.0", None, "not installed"),
+        ]:
+            def installed(name):
+                if name == "ras-commander":
+                    if version == "no metadata":
+                        raise metadata.PackageNotFoundError(name)
+                    return version
+                if shapely == "broken":
+                    raise OSError("bad metadata")
+                if shapely:
+                    return shapely
+                raise metadata.PackageNotFoundError(name)
+
+            with mock.patch.object(metadata, "version", installed), mock.patch.object(
+                    importlib.util, "find_spec", return_value=True), contextlib.redirect_stdout(io.StringIO()) as out:
+                runpy.run_path(str(SCRIPT.with_name("python_check.py")))
+            self.assertIn("RAS_COMMANDER_FOUND", out.getvalue())
+            if issue:
+                self.assertIn(issue, out.getvalue())
+                if "version" not in issue:
+                    self.assertIn(version if issue.startswith("RAS") else shapely or "not installed", out.getvalue())
+            else:
+                self.assertEqual("RAS_COMMANDER_FOUND", out.getvalue().strip())
+
+    def run_job(self, task, keep, refuse=False, number="03", written=True):
+        native = script([])
+        calls = []
+        ras = types.ModuleType("ras_commander")
+        ras.__version__ = "0.130.0"
+        ras.RasPrj = object
+        ras.init_ras_project = lambda *_, **__: calls.append("read") or ras
+        native.end_at_solver = lambda *_: None
+
+        def launch(plan, **_):
+            calls.append("launch " + plan)
+            if task == "geometry" and written:
+                project.with_suffix(".g03.hdf").write_bytes(b"new tables" + plan.encode())
+            return True
+
+        def lock(path):
+            self.assertEqual(path, project.with_suffix(".g03"))
+            calls.append("lock")
+            if refuse == "missing":
+                raise FileNotFoundError("Missing geometry HDF")
+            if refuse:
+                raise ValueError("Cell count differs for Upper")
+            project.with_suffix(".g03.hdf").write_bytes(b"locked")
+
+        ras.GeomPreprocessor = types.SimpleNamespace(run_geometry_preprocessor=launch)
+        ras.RasCmdr = types.SimpleNamespace(compute_plan=launch)
+        ras.RasPreprocess = types.SimpleNamespace(preprocess_plan=launch)
+        geom = types.ModuleType("ras_commander.geom")
+        geom.GeomStorage = types.SimpleNamespace(lock_2d_mesh=lock)
+        modules = {"ras_commander": ras, "ras_commander.geom": geom}
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(sys.modules, modules):
+            project = Path(folder) / "M.prj"
+            plans = ["02", "04"]
+            for n in plans:
+                project.with_suffix(".p" + n).write_text("Geom File=g03\n")
+            mesh = {} if keep is None else dict.fromkeys(plans, number if keep else False)
+            with mock.patch.dict(os.environ, RCD_MESH=json.dumps(mesh)):
+                native.work(str(project), "", task, plans, lambda p: calls.append("wait " + p))
+        ended = [m for m in native.told if "ended" in m]
+        self.assertEqual([m["ended"] for m in ended], plans)
+        return calls, ended
+
+    def test_lock_before_read_and_each_launch_even_with_shared_geometry(self):
+        for task in ("geometry", "prepare", "compute"):
+            for keep in (False, True):
+                with self.subTest(task=task, keep=keep):
+                    calls, ended = self.run_job(task, keep)
+                    self.assertEqual(calls, (["lock", "read", "launch 02", "wait 02", "lock", "read", "launch 04"]
+                                             if keep else ["read", "launch 02", "wait 02", "launch 04"]))
+                    for message in ended:
+                        self.assertIsNone(message["error"])
+                        self.assertIs(message["mesh_kept"], keep)
+
+    def test_lock_refused_never_reads_or_launches(self):
+        calls, ended = self.run_job("prepare", True, True)
+        self.assertEqual(calls, ["lock", "lock"])
+        for message in ended:
+            self.assertFalse(message.get("mesh_kept"))
+            self.assertIn("The mesh can't be kept: the stored mesh is incomplete or does not match the geometry. "
+                          "HEC-RAS was not started.", message["error"])
+            self.assertIn("\nWhy?\nCell count differs for Upper", message["error"])
+            self.assertIn("Open the geometry in RAS Mapper and save it, or run without keeping the mesh.",
+                          message["error"])
+
+
+    def test_wrong_geometry_or_missing_mesh(self):
+        for number in ["", "3", "05", "0X", "03/elsewhere"]:
+            with self.subTest(number=number):
+                calls, ended = self.run_job("prepare", True, number=number)
+                self.assertEqual(calls, [])
+                self.assertIn("geometry number", ended[0]["error"])
+        calls, ended = self.run_job("compute", True, "missing")
+        self.assertEqual(calls, ["lock", "lock"])
+        self.assertIn("no stored mesh was found. HEC-RAS was not started.", ended[0]["error"])
+
+    def test_no_area_never_locks(self):
+        calls, ended = self.run_job("compute", None)
+        self.assertEqual(calls, ["read", "launch 02", "wait 02", "launch 04"])
+        self.assertTrue(all(m.get("mesh_kept") is None for m in ended))
+
+    def test_lock_alone_is_not_a_geometry_run(self):
+        calls, ended = self.run_job("geometry", True, written=False)
+        self.assertEqual(calls.count("lock"), 2)
+        for message in ended:
+            self.assertEqual("HEC-RAS left M.g03.hdf unchanged.", message["error"])
 
 
 class Geometry(unittest.TestCase):
