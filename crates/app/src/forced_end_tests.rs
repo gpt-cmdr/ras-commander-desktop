@@ -557,6 +557,103 @@ fn results_that_wait_can_be_left_where_they_are() {
     remove(beside(&prj));
 }
 
+/// An agent asks for plan p07 in HEC-RAS, and a person allows it.
+fn allowed(h: &mut Harness<'static, App>, prj: &Path) {
+    h.state_mut().hec_ras = true;
+    let ctx = h.ctx.clone();
+    let args = json!({"plan":"p07", "step":"compute"});
+    let ask = Command::parse("start_run", &args).unwrap();
+    h.state_mut().perform(ask, &ctx).unwrap();
+    wait(h, "approval", |a| {
+        a.agent
+            .step
+            .as_ref()
+            .is_some_and(|(_, _, read)| read.ready().is_some())
+    });
+    press(h, "Allow this run");
+    begun(prj);
+}
+
+/// What an agent hears of the run that it asked for last.
+fn latest(h: &mut Harness<'static, App>) -> serde_json::Value {
+    let ctx = h.ctx.clone();
+    let answer = h
+        .state_mut()
+        .perform(Command::RunStatus { run: None }, &ctx)
+        .unwrap();
+    answer.value["latest"].clone()
+}
+
+/// The results count without the DSS file that another program has open. The run says everywhere what is
+/// missing and where that is, and nothing waits for it.
+#[test]
+fn a_file_that_was_not_kept_is_named_beside_the_results() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let _window = one_window();
+    let (app, prj) = with_p07("hec-ras-late-file");
+    let plan = prj.with_extension("p07");
+    let text = std::fs::read_to_string(&plan).unwrap();
+    std::fs::write(&plan, text + "DSS File=Out.dss\n").unwrap();
+    std::fs::write(prj.with_file_name("Out.dss"), "before\n").unwrap();
+    let mut h = look_at(app, &prj);
+    allowed(&mut h, &prj);
+    let copies = std::fs::read_dir(beside(&prj)).unwrap().flatten();
+    let mut copies = copies.filter(|e| e.file_name().to_string_lossy().starts_with('.'));
+    let copy = copies.next().unwrap().path();
+    // HEC-RAS can still write into it, but nobody can read or move it.
+    let mut held = std::fs::File::options();
+    let held = held.read(true).share_mode(2).open(copy.join("Out.dss"));
+    std::fs::write(beside(&prj).join("go"), "").unwrap();
+    wait(&mut h, "its end", |a| {
+        !a.make.working() && hec_ras_run(a).output.is_some()
+    });
+    h.run_steps(3);
+    let why = hec_ras_run(h.state()).not_kept.clone().unwrap();
+    let file = "Out.dss could not be kept: another program has it open.";
+    let folder = copy.file_name().unwrap().to_str().unwrap();
+    assert!(why.starts_with(file) && why.ends_with(folder), "{why}");
+    // The list of plans says that there are results.
+    h.get_by_label("Not kept");
+    h.get_by_label("Never computed HEC-RAS results");
+    // On the plan's page and under Runs.
+    assert_eq!(h.query_all_by_label_contains(&why).count(), 2);
+    assert!(h.query_by_label(LEAVE).is_none() && h.query_by_label("View results").is_some());
+    let app = h.state();
+    assert_eq!(app.not_now(&[app.plan().unwrap()]), None);
+    let report = state(&mut h);
+    let step = report["plans"][6]["steps"]["compute"].as_str().unwrap();
+    assert!(step.starts_with("HEC-RAS 6.4.1"), "{step}");
+    let told = &report["hec_ras_runs"][0];
+    assert!(told["message"] == why && told["status"] == "not_kept");
+    assert_eq!(told["has_results"], true);
+    let told = latest(&mut h);
+    assert!(told["message"] == why && told["status"] == "not_kept");
+    assert!(
+        told["made"].is_string() && told["made"] == told["results"],
+        "{told}"
+    );
+    pictures(&mut h, "a DSS file was not kept");
+    // It is the person's now, also when nobody has it open any more.
+    drop(held.unwrap());
+    press_reload(&mut h);
+    wait(&mut h, "the project", |a| a.opening.is_none());
+    assert_eq!(hec_ras_run(h.state()).not_kept.as_ref(), Some(&why));
+    let kept = std::fs::read_to_string(copy.join("Out.dss")).unwrap();
+    assert_eq!(kept, "before\nplan 07\n");
+    // A snapshot draws the results, and those of the stand-in have no mesh.
+    let results = hec_ras_run(h.state()).output.clone().unwrap();
+    std::fs::copy("../core/tests/data/turned.hdf", results).unwrap();
+    let says = h.state().agent.snapshots.of_plan("p07");
+    assert!(says.contains(file) && !says.contains("not kept."), "{says}");
+    let where_it_is = "The folder is named under Runs.";
+    assert!(
+        says.contains(where_it_is) && !says.contains("path omitted"),
+        "{says}"
+    );
+    drop(h);
+    remove(beside(&prj));
+}
+
 /// Follow the same approved step when a person leaves the files or tries again.
 #[test]
 fn steps_agent_hears_what_became_of_results_that_waited() {
@@ -564,28 +661,9 @@ fn steps_agent_hears_what_became_of_results_that_waited() {
     for leave in [true, false] {
         let (app, prj) = with_p07(&format!("agent-files-wait-{leave}"));
         let mut h = look_at(app, &prj);
-        h.state_mut().hec_ras = true;
-        let ctx = h.ctx.clone();
-        let args = json!({"plan":"p07", "step":"compute"});
-        let ask = Command::parse("start_run", &args).unwrap();
-        h.state_mut().perform(ask, &ctx).unwrap();
-        wait(&mut h, "approval", |a| {
-            a.agent
-                .step
-                .as_ref()
-                .is_some_and(|(_, _, read)| read.ready().is_some())
-        });
-        press(&mut h, "Allow this run");
-        begun(&prj);
+        allowed(&mut h, &prj);
         let in_the_way = put_in_the_way(&prj);
         wait(&mut h, "its files", |a| !a.make.working());
-        let latest = |h: &mut Harness<'static, App>| {
-            let answer = h
-                .state_mut()
-                .perform(Command::RunStatus { run: None }, &ctx)
-                .unwrap();
-            answer.value["latest"].clone()
-        };
         let waiting = latest(&mut h);
         assert_eq!(waiting["status"], "not_kept_yet");
         assert!(waiting["made"].is_null());

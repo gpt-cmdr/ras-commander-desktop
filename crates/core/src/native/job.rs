@@ -7,7 +7,7 @@
 
 use super::extras::{Extras, State, has_files, patient, state};
 use super::geometry;
-use super::runs::{NativeRun, now_ms, record};
+use super::runs::{NativeRun, now_ms, record, runs};
 use super::{
     ANSWER_BOX, DEEP, DELETE, Doing, HecRas, NotKept, Order, SCRIPT, STOPPED, Said, Task,
     copy_project, declined, hdf_name, keep, made_dir, make_folder, new_name, of_another_release,
@@ -71,6 +71,9 @@ pub struct Job {
     /// Whether the script is done with a plan and has not begun with the next.
     #[serde(skip)]
     between: bool,
+    /// Whether the script said that HEC-RAS finished a plan. It is heard from the beginning each time.
+    #[serde(skip)]
+    finished: bool,
     /// Why the script can't begin with the next.
     #[serde(skip)]
     stuck: Option<String>,
@@ -146,6 +149,7 @@ impl Job {
             place,
             taken_over: false,
             between: false,
+            finished: false,
             stuck: None,
             last: Doing::default(),
         };
@@ -337,8 +341,7 @@ impl Job {
                 let why = match self.launch(c, &out, Some(&n)) {
                     Err(e) => Some(format!("it did not start: {e}")),
                     Ok(child) => {
-                        let end = self.follow(Some(child), control, say);
-                        let end = end.unwrap_or(EndState::Gone);
+                        let end = self.follow(Some(child), control, say)?;
                         if matches!(end, EndState::Exited(_, true)) {
                             return self.over(end, false, say);
                         }
@@ -404,16 +407,14 @@ impl Job {
         let child = self
             .launch(command, &run_py, None)
             .map_err(|e| format!("could not start {}: {e}", python.display()))?;
-        let end = self.follow(Some(child), control, say);
-        self.over(end.unwrap_or(EndState::Gone), false, say)
+        let end = self.follow(Some(child), control, say)?;
+        self.over(end, false, say)
     }
 
     /// Looks after what another window started, until it ends.
     pub(super) fn go_on(mut self, control: &Control, say: &dyn Fn(Said)) -> Result<(), String> {
         say(Said::Doing(self.last.clone()));
-        let Some(end) = self.follow(None, control, say) else {
-            return Err(attempt::LOST.into());
-        };
+        let end = self.follow(None, control, say)?;
         let result = self.over(end, false, say);
         // Whoever stops it knows that the plans after this one don't come.
         self.taken_over &= result.is_ok();
@@ -478,22 +479,22 @@ impl Job {
     }
 
     /// Hears what the program says until it ends, stopped or by itself. `child` when this window started
-    /// it. Nothing when it can neither be stopped nor watched.
+    /// it. Lost when it can neither be stopped nor watched, or what it said can't be read.
     fn follow(
         &mut self,
         mut child: Option<Child>,
         control: &Control,
         say: &dyn Fn(Said),
-    ) -> Option<EndState> {
+    ) -> Result<EndState, &'static str> {
         let found = self.process.as_ref().and_then(|p| p.identity.clone());
-        let mut said = Words::new(&self.place).ok()?;
+        let mut said = Words::new(&self.place).map_err(|_| attempt::LOST)?;
         // Only the last of what was said before this window came is still so.
         let mut old = child.is_none();
         std::thread::scope(|scope| {
             let mut watch = match &child {
                 Some(_) => None,
                 None => {
-                    let id = found?;
+                    let id = found.ok_or(attempt::LOST)?;
                     Some(scope.spawn(move || attempt::watch(&id, Some(control))))
                 }
             };
@@ -522,13 +523,17 @@ impl Job {
                     _ => drop(last.replace(Some(s))),
                 };
                 let tell: &dyn Fn(Said) = if old { &only_last } else { say };
-                for line in said.lines() {
+                let lines = said.lines();
+                if end.is_some() && lines.is_err() {
+                    return Err(attempt::LOST);
+                }
+                for line in lines.unwrap_or_default() {
                     self.hear(&line, &mut said.now, Some(&control.stop), tell);
                 }
                 old = false;
                 last.take().into_iter().for_each(say);
                 if let Some(end) = end {
-                    return end.ok();
+                    return end.map_err(|()| attempt::LOST);
                 }
                 if self.waits.is_some() || self.stuck.is_some() {
                     control.stop.store(true, Ordering::Relaxed);
@@ -617,7 +622,7 @@ impl Job {
         let Ok(mut said) = Words::new(&self.place) else {
             return Doing::plain("Starting");
         };
-        for line in said.lines() {
+        for line in said.lines().unwrap_or_default() {
             parsed(&line).and_then(|line| self.state(&line, &mut said.now));
         }
         match said.now.plan {
@@ -651,6 +656,7 @@ impl Job {
             self.pause("working");
         }
         if let Some(n) = said["ended"].as_str() {
+            self.finished |= !said["error"].is_string();
             self.pause("ended");
             self.between = true;
             if let Some(at) = self.at(&format!("p{n}")) {
@@ -679,6 +685,10 @@ impl Job {
             a.made = Some(made);
             let _ = self.save();
             return false;
+        }
+        if a.made.is_none() && self.task == Task::Compute {
+            // The note could not be saved then, but the record could, once they had been moved.
+            return record(&a.folder).is_some_and(|r| r.status() == Status::Written);
         }
         a.made.is_some() && a.made == known(&a.folder.join(made.file_name().unwrap_or_default()))
     }
@@ -724,7 +734,10 @@ impl Job {
                     self.publish(at).map(|()| None)
                 } else {
                     let moved = self.moved(at, &hdf);
-                    let extras = Some((&mut self.extras, self.left.len() == 1));
+                    // A run that says that a file is in the copy has to stay right.
+                    let last = self.left.len() == 1;
+                    let last = last && !self.runs().iter().any(|r| self.extras.named_by(r));
+                    let extras = Some((&mut self.extras, last));
                     keep(&copy, &plan, &folder, self.task, moved, extras)
                 };
                 match kept {
@@ -916,7 +929,14 @@ impl Job {
         let _ = self.save();
         self.pause("clearing");
         if self.waits.is_none() {
-            self.copies.retain(|c| !cleared(c, tries));
+            let copy = self.extras.copy.clone();
+            let stays = self.copies.contains(&copy) && self.copy_stays();
+            if stays && self.tell() {
+                // It is the person's from now on.
+                self.copies.retain(|c| *c != copy);
+            }
+            let stays = |c: &PathBuf| stays && *c == copy;
+            self.copies.retain(|c| stays(c) || !cleared(c, tries));
         }
         self.pause("cleared");
         if self.unsaved.is_empty() && self.copies.is_empty() {
@@ -924,6 +944,38 @@ impl Job {
         } else {
             let _ = self.save();
         }
+    }
+
+    /// The runs of this job whose records can be read, the newest first.
+    fn runs(&self) -> Vec<NativeRun> {
+        let folder = self.project.parent().unwrap_or(&self.project);
+        let mut runs = runs(&crate::project::runs_dir(folder), &self.project);
+        runs.retain(|r| r.is_of(self.number()));
+        runs
+    }
+
+    /// Whether the copy can have the only one of a file that HEC-RAS wrote. What belongs to plans that it
+    /// did not finish is no result.
+    fn copy_stays(&self) -> bool {
+        if self.task != Task::Compute || !self.finished {
+            return false;
+        }
+        let (runs, now) = (self.runs(), self.extras.now());
+        let with = self.extras.with(&now, &runs);
+        self.pause("compared");
+        // Somebody can have written into one while it was compared.
+        !with || self.extras.now() != now || runs.iter().any(|r| self.extras.named_by(r))
+    }
+
+    /// Has the runs say that files are in the copy: those with files that could not be kept, or else the
+    /// newest, as nobody knows whose they are.
+    fn tell(&self) -> bool {
+        let runs = self.runs();
+        let lost = runs.iter().filter(|r| r.not_kept.is_some());
+        let mut of: Vec<_> = lost.collect();
+        of.extend(runs.first().filter(|_| of.is_empty()));
+        let told = |r: &&NativeRun| self.extras.tell(&r.folder, "").is_ok();
+        !of.is_empty() && of.iter().all(told)
     }
 
     /// Where the files of the first plan are: the results, and what was moved before something was in the
@@ -1012,9 +1064,9 @@ impl Job {
 
     /// Brings a job to its end that no longer goes on.
     fn conclude(mut self, settled: bool) {
-        match Words::new(&self.place) {
-            Ok(mut said) => {
-                for line in said.lines() {
+        match Words::new(&self.place).and_then(|mut said| Ok((said.lines()?, said))) {
+            Ok((lines, mut said)) => {
+                for line in lines {
                     self.hear(&line, &mut said.now, None, &|_| ());
                 }
             }
@@ -1062,12 +1114,13 @@ impl Words {
     }
 
     /// The whole lines since the last time.
-    fn lines(&mut self) -> Vec<String> {
-        let _ = self.file.read_to_end(&mut self.rest);
+    fn lines(&mut self) -> std::io::Result<Vec<String>> {
+        // Another try goes on where the last one had to stop.
+        patient(|| self.file.read_to_end(&mut self.rest))?;
         let whole = self.rest.iter().rposition(|b| *b == b'\n');
         let whole: Vec<u8> = self.rest.drain(..whole.map_or(0, |n| n + 1)).collect();
         let text = String::from_utf8_lossy(&whole);
-        text.lines().map(str::to_owned).collect()
+        Ok(text.lines().map(str::to_owned).collect())
     }
 }
 
@@ -1192,8 +1245,9 @@ pub(super) fn look_at(run: &mut NativeRun, notes: &Path) {
         && let Some(job) = place(run, notes).and_then(|p| Job::read(&p)).filter(ours)
         && job.waits.is_some()
     {
-        // Whole results may be there by now, but nobody has finished the run with them.
-        (run.error, run.waits, run.output) = (job.waits, true, None);
+        // Whole results may be there by now, but nobody has finished the run with them. What else could not
+        // be kept is said when they are.
+        (run.error, run.waits, run.output, run.not_kept) = (job.waits, true, None, None);
     }
 }
 

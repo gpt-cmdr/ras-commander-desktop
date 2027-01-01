@@ -244,7 +244,7 @@ impl Project {
     }
 }
 
-fn runs_dir(project: &Path) -> PathBuf {
+pub(crate) fn runs_dir(project: &Path) -> PathBuf {
     project.join("fast-unsteady-runs")
 }
 

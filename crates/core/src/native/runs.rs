@@ -90,7 +90,8 @@ pub(super) fn record(folder: &Path) -> Option<NativeRun> {
 pub enum Outcome {
     /// HEC-RAS has finished it, and something is in the way of its files.
     NotKeptYet,
-    /// HEC-RAS has finished it, and a person left its files where they were made.
+    /// HEC-RAS has finished it, and a person left its files where they were made. Or the results are there
+    /// and another file is not.
     NotKept,
     Ended(Status),
 }
@@ -227,6 +228,7 @@ impl NativeRun {
         match self.status() {
             _ if self.waits => Outcome::NotKeptYet,
             _ if self.left => Outcome::NotKept,
+            Status::Written if self.not_kept.is_some() => Outcome::NotKept,
             status => status.into(),
         }
     }
@@ -292,8 +294,8 @@ impl NativeRun {
         }
         if let Some(results) = &output {
             run.messages = extras::messages(results);
-            run.not_kept = extras::not_kept(results);
         }
+        run.not_kept = extras::not_kept(&folder.join(FILE));
         // What the files are named after counts, whatever the record says.
         run.plan = plan_number(Path::new(plan));
         // A file that was put there is not the results of a run that has none.

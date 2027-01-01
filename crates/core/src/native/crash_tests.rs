@@ -7,6 +7,8 @@ use crate::project::Project;
 use serde_json::json;
 use std::fs;
 
+mod late;
+
 /// Holds the window at a step until it is ended by force, or a file `release` is beside the project.
 pub(super) fn pause(at: &str, project: &Path) {
     if std::env::var("JOB_TEST").as_deref() == Ok(at) {
@@ -222,6 +224,14 @@ impl Model {
         let notes = fs::read_dir(self.notes()).into_iter().flatten().flatten();
         let notes: Vec<_> = notes.map(|e| e.path()).collect();
         assert!(notes.is_empty(), "{at}: {notes:?}");
+    }
+
+    /// HEC-RAS wrote a DSS file that is with no run, so only the copy is left, and the run names it.
+    fn assert_copy_stays(&self, run: &NativeRun) {
+        let told = run.not_kept.as_ref().expect("nobody names the copy");
+        let copy = outside::shown(&self.copies()[0]);
+        assert!(told.ends_with(&copy), "{told}");
+        assert_eq!(fs::read_dir(self.notes()).unwrap().count(), 0);
     }
 
     /// The results of a plan, with the DSS file as it was after that plan, and nothing twice.
@@ -1228,7 +1238,7 @@ fn links_in_the_copy() {
     assert_eq!(runs[0].status(), Status::Written, "{runs:?}");
     let lost = runs[0].not_kept.as_ref().expect("nobody says it");
     assert!(lost.contains("M.dss") && lost.contains("leads to another folder"));
-    model.assert_clean("links in the copy");
+    model.assert_copy_stays(&runs[0]);
 }
 
 /// The same where the Rust pre-compute program wrote.
@@ -1715,7 +1725,7 @@ fn a_file_of_another_plan_is_not_the_results() {
         };
         assert!(why.contains(says), "{why}");
         assert!(fs::read(&place).unwrap() == other);
-        model.assert_clean(what);
+        model.assert_copy_stays(&runs[0]);
     }
 }
 
@@ -1869,7 +1879,7 @@ fn half_of_the_results_are_there() {
     assert_eq!(runs[0].status(), Status::Failed);
     let why = runs[0].why().unwrap();
     assert!(why.contains("cannot be used"), "{why}");
-    model.assert_clean("torn only");
+    model.assert_copy_stays(&runs[0]);
     // A preparation that is no good would not even be in the list.
     let model = Model::new("torn preparation");
     model.go();
