@@ -431,6 +431,8 @@ impl App {
     }
 
     pub(super) fn tables_panel(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        // Rounding a long file label must not widen the panel and move the map.
+        ui.set_max_width((ui.available_width() - 1.).floor());
         let files = self.table_files();
         let Some(mut t) = self.tables.take() else {
             return;
@@ -522,7 +524,7 @@ impl App {
                 return format!("{}, {}", steps::origin(f), tree::file_name(file));
             }
             if self.plan().and_then(|p| p.geometry_hdf.as_deref()) == Some(file) {
-                return format!("Project geometry, {}", tree::file_name(file));
+                return format!("Project, {}", tree::file_name(file));
             }
             let what = self.what_is(file).map(|(_, what)| what + ", ");
             what.unwrap_or_default() + &tree::file_name(file)

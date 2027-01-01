@@ -191,7 +191,7 @@ fn map_stays(name: &str, size: [f32; 2], pixels: f32) {
     in_panel(&h, "mesh-2d-placeholder.hdf", map);
     in_panel(&h, "Compared with", map);
     in_panel(&h, "Bitwise identical", map);
-    let below = egui::pos2(map.center().x, window(&h).bottom() - 60.0);
+    let below = egui::pos2(map.center().x, map.bottom() + 100.0);
     wheel(&mut h, below, -2000.0);
     in_panel(&h, "Run summary", map);
     // The runs too.
@@ -212,7 +212,7 @@ fn map_stays(name: &str, size: [f32; 2], pixels: f32) {
     drag_edge(&mut h, map.left_center(), egui::vec2(600.0, 0.0));
     picture(&mut h, &format!("{name}, wide sides"));
     let map = map_in_view(&h, "wide sides");
-    let below = egui::pos2(map.center().x, window(&h).bottom() - 60.0);
+    let below = egui::pos2(map.center().x, map.bottom() + 100.0);
     wheel(&mut h, below, 2000.0);
     in_panel(&h, "Compared with", map);
     reach_apply(&mut h, "wide sides");

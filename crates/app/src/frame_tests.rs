@@ -210,7 +210,8 @@ fn a_button_that_cannot_be_pressed_can_be_read() {
             assert!(button.accesskit_node().is_disabled(), "{name}");
             let ground = ground(&h, button.rect());
             let texts = look::tests::texts(&h.output().shapes);
-            let words = texts.iter().find(|(t, _)| t.galley.text() == name);
+            // Several step buttons say Run. Check the text actually drawn inside this button.
+            let words = texts.iter().find(|(t, _)| button.rect().contains(t.pos));
             let found = look::tests::contrast(ground.blend(words.unwrap().1), ground);
             assert!(found >= 3.0, "{name}, dark: {dark}: {found:.2}");
         }

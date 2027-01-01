@@ -667,11 +667,13 @@ fn the_run_bar_is_whole_in_every_window() {
                     "At once",
                     "Threads each",
                     plans::FOLLOW,
-                    "Run plan",
+                    "Compute",
                     "Run with all 5 solvers",
                 ];
                 whole(&h, &what, &words);
-                line(&h, &what, &["Run 1 ticked plan", "All", "None"]);
+                let button = h.get_by_label("Run plan").rect();
+                assert!(h.ctx.content_rect().contains_rect(button));
+                line(&h, &what, &["Run 1 ticked plan", "Steps", "All", "None"]);
                 // The word and its number.
                 for word in ["At once", "Threads each"] {
                     let label = By::new().role(egui::accesskit::Role::Label).value(word);

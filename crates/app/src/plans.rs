@@ -1112,7 +1112,11 @@ impl App {
                         );
                     }
                     let useless = self.early_box(ui, p, ctx);
-                    if let Some(why) = self.step_problem(Task::Prepare) {
+                    let failed = self.make.failed.contains_key(&p.number);
+                    if let Some(why) = self
+                        .native_problem()
+                        .filter(|_| failed || self.step_problem(Task::Prepare).is_some())
+                    {
                         ui.small(why);
                         if (!useless || self.early_other(p).is_some())
                             && ui.button("Look for HEC-RAS again").clicked()

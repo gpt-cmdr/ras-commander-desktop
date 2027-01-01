@@ -2039,6 +2039,8 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     // Picking a solver of the engine under the plan does the same.
     h.state_mut().hec_ras = true;
     h.run_steps(2);
+    h.get_by_label("Solvers").scroll_to_me();
+    h.run_steps(5);
     press(&mut h, "Solvers");
     let radio = By::new().role(egui::accesskit::Role::RadioButton);
     let faer = radio.label("Pure Rust");
