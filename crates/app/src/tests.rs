@@ -798,7 +798,10 @@ fn agent_access_is_off_until_it_is_switched_on() {
     press(&mut h, "Agent access: off");
     press(&mut h, "Allow an agent to use this window");
     assert!(h.state().agent.server.is_some());
-    h.get_by_label("Copy Claude Code command");
+    #[cfg(windows)]
+    h.get_by_label("Copy MCP entry");
+    assert!(h.query_by_label("Copy token").is_none());
+    h.get_by_label("HTTP address and token");
     let (text, error) = said(&call(&mut h, "project_state", "{}"));
     assert!(error && text.contains("no project"), "{text}");
     picture(&mut h, "agent");
