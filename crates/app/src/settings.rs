@@ -54,6 +54,9 @@ pub struct Settings {
     /// What this window read or saved last. Whatever differs from it was chosen here since.
     #[serde(skip)]
     pub known: Arc<Mutex<Fields>>,
+    /// The fields that the pick which is being saved sets, also those that were so here before.
+    #[serde(skip)]
+    pub picked: &'static [&'static str],
 }
 
 /// What runs plans, and the panels beside the map.
@@ -331,11 +334,13 @@ impl Settings {
         };
         let failed = |e: std::io::Error| format!("settings were not saved: {e}");
         let own = self.fields()?;
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        // Not known any more, they are written, and with the next choice if this fails.
+        known.retain(|name, _| !self.picked.contains(&name.as_str()));
         let dir = path.parent().unwrap_or(Path::new("."));
         if !dir.as_os_str().is_empty() {
             std::fs::create_dir_all(dir).map_err(failed)?;
         }
-        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         // One window after the other, from reading to writing. Windows lets go of it by itself when a
         // window ends.
         let turn = std::fs::File::options()
@@ -707,6 +712,27 @@ mod tests {
         assert!(now.dark);
         assert_eq!(now.engine, Some("b.exe".into()));
         assert_eq!(now.drawer.as_deref(), Some("Runs"));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_pick_that_could_not_be_saved_is_saved_whole_with_the_next_choice() {
+        let base = folder("whole", &[("ras-commander-desktop", "{}")]);
+        let file = base.join("ras-commander-desktop").join("settings.json");
+        let mut s = load_from(Some(base.clone()));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        s.choices.solver = Some("amg".into());
+        s.picked = &["solver", "hec_ras"];
+        assert!(s.save().is_err());
+        s.picked = &[];
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, r#"{"hec_ras":true,"threads":2}"#).unwrap();
+        s.dark = true;
+        s.save().unwrap();
+        let now = load_from(Some(base.clone())).choices;
+        assert_eq!((now.solver.as_deref(), now.hec_ras), (Some("amg"), false));
+        assert_eq!(now.threads, Some(2));
         std::fs::remove_dir_all(base).unwrap();
     }
 

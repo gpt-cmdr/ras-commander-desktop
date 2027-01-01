@@ -2180,7 +2180,6 @@ fn a_run_an_agent_waits_for_is_looked_at_again_when_the_plan_has_new_files() {
     h.state_mut().agent.ask = Some(super::agent::Ask {
         plan: number,
         solver: Solver::Faer,
-        named: true,
         threads: 1,
         follow_ras: false,
         key: h.state().key().unwrap(),
