@@ -42,6 +42,7 @@ pub(super) struct Page {
     inputs: Inputs,
     compared_inputs: Inputs,
     runs_old: bool,
+    edited_since_read: bool,
     hidden_change: bool,
     notice: Option<&'static str>,
     pub(super) work: Option<Job<Result<Option<Answer>, v::Refused>>>,
@@ -177,6 +178,14 @@ fn check_files(
 }
 
 impl Page {
+    fn warning(&self) -> Option<&'static str> {
+        self.old.then_some(if self.edited_since_read {
+            "The plan was edited since the project was read. Press F5, then Compare."
+        } else {
+            "Out of date"
+        })
+    }
+
     pub(super) fn stop(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
@@ -252,6 +261,7 @@ impl Page {
             }
             Ok(Some(Answer::Compared(c, inputs, old))) => {
                 self.compared_inputs = inputs;
+                self.edited_since_read = old;
                 self.hidden_change = false;
                 self.runs_old = false;
                 for (i, f) in c.files.iter().enumerate() {
@@ -535,14 +545,17 @@ impl Page {
         } else {
             (0, count)
         };
-        let first = first.min(count);
-        let last = last.min(count);
+        // Keep a Tab target on either side and stable widget IDs as the list scrolls.
+        let first = first.saturating_sub(1).min(count);
+        let last = (last + 1).min(count);
+        ui.skip_ahead_auto_ids(first);
         if first > 0 {
             ui.add_space(first as f32 * stride);
         }
         for i in first..last {
             let e = &mut self.entries[i];
-            ui.push_id(i, |ui| {
+            let mut focused = false;
+            let row = ui.push_id(i, |ui| {
                 ui.horizontal(|ui| {
                     if long {
                         ui.set_min_height(height);
@@ -556,7 +569,9 @@ impl Page {
                                 ui.add_space(5.);
                                 let label = format!("{side} · {} · {}", e.name, e.when);
                                 if j < 2 && j < count {
-                                    if ui.radio(pair[j] == i, "").accessible_name(label).clicked() {
+                                    let choice = ui.radio(pair[j] == i, "").accessible_name(label);
+                                    focused |= choice.gained_focus();
+                                    if choice.clicked() {
                                         if pair[1 - j] == i {
                                             pair.swap(0, 1);
                                         } else {
@@ -567,11 +582,12 @@ impl Page {
                                     && (e.repeat || (can_repeat && e.hec && !e.old))
                                     && !pair.contains(&i)
                                 {
-                                    changed |= ui
+                                    let choice = ui
                                         .checkbox(&mut e.repeat, "")
                                         .on_hover_text("Repeat with the same inputs")
-                                        .accessible_name(label)
-                                        .changed();
+                                        .accessible_name(label);
+                                    focused |= choice.gained_focus();
+                                    changed |= choice.changed();
                                 }
                             },
                         );
@@ -586,6 +602,9 @@ impl Page {
                     });
                 })
             });
+            if focused {
+                row.response.scroll_to_me(None);
+            }
         }
         if last < count {
             ui.add_space((count - last) as f32 * stride);
@@ -685,6 +704,7 @@ impl App {
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("files")
+                    .animated(false)
                     .max_height((ui.available_height() - 34.).max(40.))
                     .min_scrolled_height(40.)
                     .show_viewport(ui, |ui, viewport| {
@@ -697,25 +717,28 @@ impl App {
                                 "One more result needed"
                             });
                         }
-                        for reason in plan
-                            .results_not_read
-                            .iter()
-                            .chain(self.make.failed.get(&plan.number))
-                        {
+                        for reason in &plan.results_not_read {
                             ui.label(reason);
                         }
+                        let mut failure = self.make.failed.get(&plan.number).map(String::as_str);
                         for run in project
                             .hec_ras_runs
                             .iter()
                             .filter(|r| r.plan == plan.number)
                         {
                             if let Some(why) = run.why() {
+                                if failure == Some(why) {
+                                    failure = None;
+                                }
                                 ui.label(format!(
                                     "{} · {} · {why}",
                                     results_panel::hec_ras_run_name(run),
                                     date_text(run.started_ms, false)
                                 ));
                             }
+                        }
+                        if let Some(why) = failure {
+                            ui.label(why);
                         }
                         for r in self
                             .runs

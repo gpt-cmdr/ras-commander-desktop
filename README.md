@@ -31,9 +31,9 @@ most PCs with HEC-RAS have it.
 - **Validate** shows two existing results of a plan, second minus first. Choose the pair, tick only
   HEC-RAS repeats with the same inputs and press **Compare**. Select a row for both values and what
   was left out. **Count again** applies edited tolerances without running a plan. **Compare** keeps those
-  settings until you choose **Usual tolerances**. The page checks file sizes and dates every minute.
-  **Check files** reads the full results. **Copy** gives a spreadsheet table with file hashes, units,
-  tolerances and the reasons for omissions.
+  settings until you choose **Usual tolerances** or other results. The page checks file sizes and dates
+  every minute. **Check files** reads the full results. **Copy** gives a spreadsheet table with file
+  hashes, units, tolerances and the reasons for omissions.
 - **Comparison in Plans**: when a run ends, its maximum water surfaces are compared with the HEC-RAS results of
   the same plan. **Matches** means no cross section or cell differs by more than 0.01 ft (0.003 m);
   otherwise the list shows the largest difference. Flows and hydrographs are not compared, and neither

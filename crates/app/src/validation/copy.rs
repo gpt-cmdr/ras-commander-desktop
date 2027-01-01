@@ -68,8 +68,8 @@ impl Page {
                 )
             ),
         );
-        if self.old {
-            note("Status", "Out of date".into());
+        if let Some(warning) = self.warning() {
+            note("Status", warning.into());
         }
         if let Some(e) = &self.error {
             note("Notice", self.why(e));

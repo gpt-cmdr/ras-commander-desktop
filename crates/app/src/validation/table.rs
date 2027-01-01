@@ -807,8 +807,8 @@ impl Page {
             } else {
                 "Validate"
             });
-            if self.old {
-                look::says(ui, Tone::Warn, "Out of date");
+            if let Some(warning) = self.warning() {
+                look::says(ui, Tone::Warn, warning);
             }
         });
         if let Some(c) = &table {

@@ -201,18 +201,22 @@ fn excluded_repeat_in_the_clipboard() {
     });
 }
 
+fn more_results(h: &mut Window, m: &Made, extra: u64) {
+    let a = h.state_mut();
+    for i in 1..=extra {
+        let mut run = a.runs[0].clone();
+        run.output = Some(m.solver.with_file_name(format!("{i}.hdf")));
+        run.folder = m.solver.with_file_name(format!("new-{i}"));
+        run.started_unix += i;
+        a.runs.push(run);
+    }
+    a.refresh_validation();
+}
+
 #[test]
 fn all_results_are_reachable() {
     with_page("many runs", |h, m| {
-        let a = h.state_mut();
-        for i in 1..=150 {
-            let mut run = a.runs[0].clone();
-            run.output = Some(m.solver.with_file_name(format!("{i}.hdf")));
-            run.folder = m.solver.with_file_name(format!("new-{i}"));
-            run.started_unix += i;
-            a.runs.push(run);
-        }
-        a.refresh_validation();
+        more_results(h, m, 150);
         h.run_steps(4);
         assert!(h.query_all_by_label_contains("Second · ").count() < 50);
         let at = h
@@ -428,5 +432,105 @@ fn tolerances_belong_to_the_unit_of_the_table() {
         let c = table(h);
         assert_eq!(c.unit, "ft");
         assert_eq!(c.settings, Limits::of("ft"));
+    });
+}
+
+/// Edited and computed in HEC-RAS while the window is open, then a solver's run in the window.
+#[test]
+fn edited_and_computed_outside_then_run_here() {
+    let _window = one_window();
+    let (prj, engine) = small_project("outside edit");
+    result(&prj.with_extension("p02.hdf"), 0., false);
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    app.hold_maps = true;
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    let pause = || std::thread::sleep(Duration::from_millis(60));
+    pause();
+    let plan = prj.with_extension("p02");
+    let text = fs::read_to_string(&plan).unwrap();
+    fs::write(&plan, text + "Description=edited\n").unwrap();
+    pause();
+    let input = prj.with_file_name("M.p02.tmp.hdf");
+    let bytes = fs::read(&input).unwrap();
+    fs::write(&input, bytes).unwrap();
+    result(&prj.with_extension("p02.hdf"), 2., false);
+    pause();
+    press(&mut h, "Run plan");
+    wait(&mut h, "run", |a| a.finished > 0 && !a.busy());
+    press(&mut h, "Validate");
+    h.run_steps(4);
+    result(h.state().runs[0].output.as_ref().unwrap(), 1., true);
+    compare_now(&mut h);
+    let warning = "The plan was edited since the project was read. Press F5, then Compare.";
+    h.get_by_label(warning);
+    assert!(h.query_by_label("Out of date").is_none());
+    picture(&mut h, "validate-outside");
+    press(&mut h, "Check files");
+    wait(&mut h, "check", |a| a.validation.work.is_none());
+    h.get_by_label(warning);
+    let copy = h.state().validation.copy();
+    assert!(copy.contains(warning) && !copy.contains("Out of date"));
+    open(h.state_mut(), &prj);
+    h.run_steps(4);
+    compare_now(&mut h);
+    assert!(!h.state().validation.old);
+    assert!(h.query_by_label(warning).is_none());
+    assert!(!h.state().validation.copy().contains(warning));
+    drop(h);
+    fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn keyboard_in_a_long_list() {
+    with_page("long keys", |h, m| {
+        more_results(h, m, 40);
+        h.state_mut().validation.pair[1] = 2;
+        h.run_steps(4);
+        h.get_by_label_contains("First · Project result").focus();
+        h.step();
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..140 {
+            for n in h.query_all_by_label_contains("First · ") {
+                if n.is_focused() {
+                    seen.insert(n.accesskit_node().label().unwrap_or_default().to_owned());
+                }
+            }
+            if seen.len() == 43 {
+                break;
+            }
+            h.key_press(egui::Key::Tab);
+            h.run_steps(2);
+        }
+        assert_eq!(seen.len(), 43);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().validation.pair[0], 42);
+        picture(h, "validate-keyboard");
+    });
+}
+
+#[test]
+fn a_run_of_hec_ras_that_failed() {
+    with_page("failed run", |h, m| {
+        let why = "No boundary at A";
+        let folder = m.prj.with_file_name("fast-unsteady-runs/hec-ras/M.p01-5");
+        fs::create_dir_all(&folder).unwrap();
+        let record = serde_json::json!({"schema":"ras-commander-desktop-hec-ras-run/v1","plan":"p01","hec_ras":"6.6",
+            "started_ms":engine::written_ms(&m.prj),"read_ms":5,"status":"failed","error":why,"ended":true});
+        fs::write(folder.join("run.json"), record.to_string()).unwrap();
+        compare_now(h);
+        read_again(h);
+        // What `poll_make` keeps of the same end.
+        h.state_mut().make.failed.insert("p01".into(), why.into());
+        h.run_steps(4);
+        assert_eq!(h.query_all_by_label_contains(why).count(), 1);
+        assert_eq!(
+            h.get_by_label_contains(why).rect(),
+            h.get_by_label_contains("HEC-RAS 6.6").rect()
+        );
+        picture(h, "validate-failed");
     });
 }
