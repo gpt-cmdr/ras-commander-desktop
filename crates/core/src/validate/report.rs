@@ -121,7 +121,7 @@ fn private(
         }),
         Numbers::Flooded(f) => Numbers::Flooded(f.clone()),
         Numbers::Volume(pair) => Numbers::Volume(pair.each_ref().map(|v| Volume {
-            unit: clean(&v.unit),
+            unit: words::volume_unit(&v.unit).into(),
             ..*v
         })),
     };
@@ -142,7 +142,12 @@ fn private(
         } = r;
         Row {
             repeats: repeats.as_ref().map(|s| Spread {
-                unit: clean(&s.unit),
+                unit: match quantity {
+                    Quantity::VolumeError => words::volume_unit(&s.unit),
+                    Quantity::FloodedCells => c.unit,
+                    _ => *unit,
+                }
+                .into(),
                 place: s.place.as_ref().map(place),
                 ..*s
             }),

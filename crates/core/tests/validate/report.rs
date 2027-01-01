@@ -266,7 +266,7 @@ fn holds(text: &str, what: &str) -> bool {
     // In the file for programs a backslash is written twice.
     let text = text.replace("\\\\", "\\").to_lowercase().replace('\\', "/");
     let what = what.to_lowercase().replace('\\', "/");
-    let end = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '_');
+    let end = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
     text.match_indices(&what).any(|(i, _)| {
         end(text[..i].chars().next_back()) && end(text[i + what.len()..].chars().next())
     })
@@ -391,6 +391,16 @@ fn a_text_of_a_program_names_no_folder_user_or_computer_in_any_form() {
         r"C:\PROGRA~1\jobs\x is gone".into(),
         r"..\jobs\x is gone".into(),
         format!("'C:\\Users\\{user}\\jobs b\\M.prj'"),
+        "Folder: %USERPROFILE%/jobs/run".into(),
+        "x=%HOMEDRIVE%%HOMEPATH%/jobs/run".into(),
+        "in $HOME/jobs/run".into(),
+        "(${HOME}/jobs/run)".into(),
+        "$env:TEMP/jobs/run".into(),
+        "C%3A/jobs/run".into(),
+        "C:%2Fjobs%2Frun".into(),
+        "%2F%2Fserver%2Fjobs".into(),
+        format!("{}_on_{}", user.to_uppercase(), computer.to_lowercase()),
+        format!("run.{}-{user}.log", computer.to_uppercase()),
     ];
     for form in forms {
         let (_, mut c) = kinds().remove(5);
@@ -403,6 +413,11 @@ fn a_text_of_a_program_names_no_folder_user_or_computer_in_any_form() {
             if let Some(s) = &mut r.repeats {
                 s.unit = form.clone();
             }
+            r.lacks = vec![ras_gui_core::validate::Lack {
+                file: 1,
+                what: form.clone(),
+                why: Why::Unknown,
+            }];
         }
         c.excluded = vec![ras_gui_core::validate::Refused {
             reason: form.clone(),
@@ -423,6 +438,45 @@ fn a_text_of_a_program_names_no_folder_user_or_computer_in_any_form() {
             }
         }
     }
+}
+
+/// What a result names as the unit of its volumes is one of a few, or it isn't told.
+#[test]
+fn a_unit_that_no_program_writes_is_not_known() {
+    let with = |units: [&str; 2], apart: &str| {
+        let (_, mut c) = kinds().remove(5);
+        let row = c.rows.iter_mut().find(|r| r.quantity == VolumeError);
+        let row = row.unwrap();
+        let Some(Numbers::Volume(pair)) = &mut row.numbers else {
+            panic!("{row:?}");
+        };
+        for (volume, unit) in pair.iter_mut().zip(units) {
+            (volume.error, volume.unit) = (Some(2.5), unit.into());
+        }
+        row.repeats.as_mut().unwrap().unit = apart.into();
+        let (page, json) = of(&c, &about());
+        let row = json["rows"].as_array().unwrap().iter();
+        let row = row.clone().find(|r| r["quantity"] == "Volume error");
+        let row = row.unwrap().clone();
+        let of = |v: &Value| v["unit"].as_str().unwrap().to_owned();
+        let units = [0, 1].map(|i| of(&row["volume_error"][i]["error"]));
+        (
+            plain(&page),
+            units,
+            of(&row["hec_ras_runs_apart"]["distance"]),
+        )
+    };
+    let (page, units, apart) = with(["Acre Feet", "1000 m^3"], "acre-ft");
+    assert!(page.contains("2.5 Acre Feet") && page.contains("2.5 × 1000 m³"));
+    assert_eq!(
+        (units, &*apart),
+        (["Acre Feet", "1000 m³"].map(String::from), "acre-ft")
+    );
+    let (page, units, apart) = with(["jobs", ""], "jobs");
+    assert!(page.contains("2.5, unit not known") && page.contains("2.5, unit not recorded"));
+    let unknown = ["unit not known", "not recorded"].map(String::from);
+    assert_eq!((units, &*apart), (unknown, "unit not known"));
+    assert!(!page.contains("jobs"));
 }
 
 #[test]
@@ -505,6 +559,9 @@ fn what_the_engineer_typed_stays_but_for_folders() {
         "Left / right bank, 1D/2D",
         "Design for https://example.com/a/b.prj?c=d",
         "www.example.com/x.html",
+        "See (https://example.org) and https://example.org/a.hdf again",
+        "[HTTPS://example.org/b/M.p01], \"http://example.org/%C3%A9/a(b)/c.prj?f=d/e.hdf\"",
+        "left%2Fright, 50%/50%",
         "a </b> & <i>",
     ] {
         assert_eq!(typed(text), [text; 4]);
@@ -526,6 +583,14 @@ fn what_the_engineer_typed_stays_but_for_folders() {
         r"old\jobs\M.prj",
         "jobs/M.p01",
         "C%3A%5Cjobs",
+        "C:%2Fjobs%2Frun",
+        "%2F%2Fserver%2Fjobs",
+        "%5C%5Cserver%5Cjobs",
+        "%2Fhome%2Fjobs",
+        "%USERPROFILE%/jobs",
+        "%HOMEDRIVE%%HOMEPATH%/jobs",
+        "$HOME/jobs",
+        "https://example.org;C:/jobs/x",
         "\"C:\\jobs\"",
         "(C:/jobs b/c d)",
     ] {

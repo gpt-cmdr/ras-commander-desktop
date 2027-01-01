@@ -167,6 +167,8 @@ pub fn with_unit(value: &str, unit: &str) -> String {
     let unit = unit.trim().replace("^3", "³").replace("^2", "²");
     if unit.is_empty() {
         format!("{value}, unit not recorded")
+    } else if unit == NO_UNIT {
+        format!("{value}, {NO_UNIT}")
     } else if unit.starts_with(|c: char| c.is_ascii_digit()) {
         format!("{value} × {unit}")
     } else {
@@ -512,6 +514,16 @@ pub fn limits(c: &Comparison) -> [Limit; 6] {
         one("Peak time", "s".into(), |s| s.highest_flow_time),
         one("Wet depth", u.into(), |s| Some(s.wet_depth)),
     ]
+}
+
+const NO_UNIT: &str = "unit not known";
+
+/// The unit of a volume for a report: one that HEC-RAS or the engine writes, or none. Anything can stand in
+/// its place in a file, and a report goes to other people.
+pub(super) fn volume_unit(unit: &str) -> &'static str {
+    let known = ["", "Acre Feet", "Acre-Feet", "acre-ft", "1000 m^3"];
+    let unit = unit.trim();
+    known.into_iter().find(|u| *u == unit).unwrap_or(NO_UNIT)
 }
 
 /// A unit as a file names it. It can be a power or a count, and it can be missing.
