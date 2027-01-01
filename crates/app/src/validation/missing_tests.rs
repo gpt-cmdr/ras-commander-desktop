@@ -595,16 +595,7 @@ fn missing_a1_old_prepared_files_are_not_compared_with_a_new_hec_ras_run() {
 #[test]
 fn missing_a3_stop_on_plans_starts_nothing_afterwards() {
     let _window = one_window();
-    let (app, log) = logged("repair-a3", "");
-    let dir = app
-        .project
-        .as_ref()
-        .unwrap()
-        .path
-        .parent()
-        .unwrap()
-        .to_owned();
-    does(&dir, "02", "hold pair");
+    let (app, log) = logged_solver("repair-a3", "", "hold pair");
     let mut h = page(app);
     run(&mut h);
     let _ = solver_folder(&mut h);
@@ -1376,16 +1367,7 @@ fn main_case(
 }
 
 fn check_stop(name: &str, stop: fn(&mut Window)) {
-    let (app, log) = logged(name, "");
-    let dir = app
-        .project
-        .as_ref()
-        .unwrap()
-        .path
-        .parent()
-        .unwrap()
-        .to_owned();
-    does(&dir, "02", "hold pair");
+    let (app, log) = logged_solver(name, "", "hold pair");
     let mut h = page(app);
     run(&mut h);
     let _ = solver_folder(&mut h);
@@ -1904,7 +1886,15 @@ fn late(name: &str, action: &str, during: bool) {
     let text = fs::read_to_string(&plan)
         .unwrap()
         .replace("Then=compare", "Then=breach, compare\nFake=whole\n");
-    fs::write(plan, text + if during { "Fake=slow\n" } else { "" }).unwrap();
+    fs::write(
+        plan,
+        text + if during || action == "Leave it out" {
+            "Fake=slow\n"
+        } else {
+            ""
+        },
+    )
+    .unwrap();
     fs::remove_file(dir.join("M.p02.tmp.hdf")).unwrap();
     open(&mut app, &dir.join("M.prj"));
     let mut h = if during {
@@ -1916,7 +1906,7 @@ fn late(name: &str, action: &str, during: bool) {
     };
     let said = run(&mut h);
     until(&mut h, "HEC-RAS", |a| {
-        if during {
+        if during || action == "Leave it out" {
             a.make.stage("p02") == Some(true) && a.make.computes()
         } else {
             counts(a).0 == 1 && !a.make.working()
@@ -1935,6 +1925,17 @@ fn late(name: &str, action: &str, during: bool) {
                 .content_rect()
                 .contains_rect(h.get_by_label(button).rect())
         );
+    }
+    if !during {
+        let at = h.get_by_label(allow).rect();
+        until(&mut h, "HEC-RAS finished", |a| {
+            counts(a).0 == 1 && !a.make.working() && a.validation.missing.checked()
+        });
+        if h.query_by_label("Dismiss").is_some() {
+            press(&mut h, "Dismiss");
+        }
+        h.run_steps(5);
+        assert_eq!(at, h.get_by_label(allow).rect());
     }
     if action == allow {
         picture(&mut h, name);
@@ -2057,7 +2058,8 @@ fn missing_round3_dates() {
         until(&mut h, "ready", |a| a.validation.missing.checked());
         let all = words(&h);
         assert_eq!(
-            all.matches("Inputs compared by date only.").count(),
+            h.query_all_by_label_contains("Inputs compared by date only.")
+                .count(),
             1,
             "{all}"
         );
@@ -2094,7 +2096,8 @@ fn missing_round3_reading() {
     ready(&mut h);
     let (_keep, wait) = std::sync::mpsc::channel();
     h.state_mut().make.refresh = Some(Job::start(&h.ctx, move || {
-        wait.recv_timeout(Duration::from_secs(10)).unwrap()
+        wait.recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| Err(String::new()))
     }));
     h.step();
     h.get_by_label("Reading the project…");
@@ -2165,12 +2168,14 @@ fn missing_round3_stop_just_one() {
     h.state_mut()
         .enqueue([request.clone(), request], &[], b.model(), &ctx);
     solver_folder(&mut h);
+    press(&mut h, "Plans");
     h.state_mut().below = Some(crate::Tab::Runs);
     h.run_steps(6);
+    assert!(h.state().waiting("p02"));
     h.get_all_by_label("Stop").last().unwrap().click();
     until(&mut h, "first ended", |a| !a.runs.is_empty());
     assert!(h.state().busy());
-    release_solver(&mut h);
+    h.state_mut().stop_solver("p02");
     settled(&mut h);
     assert_eq!(counts(h.state()).1, 2);
     close_test(h);

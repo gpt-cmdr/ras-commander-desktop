@@ -764,13 +764,21 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let page = &mut self.validation;
+                let asking = self.batch.as_ref().is_some_and(|b| b.asks(&page.number));
                 ui.heading("Choose a plan");
                 look::dense(ui);
                 egui::ScrollArea::vertical()
                     .id_salt("plans")
                     .max_height(
-                        (ui.available_height() / 120.).floor().clamp(4., 6.)
-                            * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y),
+                        (if asking {
+                            if ui.ctx().content_rect().height() < 600. {
+                                2.
+                            } else {
+                                4.
+                            }
+                        } else {
+                            (ui.available_height() / 120.).floor().clamp(4., 6.)
+                        }) * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y),
                     )
                     .show(ui, |ui| {
                         for (i, p) in project.plans.iter().enumerate() {
@@ -810,11 +818,17 @@ impl App {
                         ui.add_sized([130., 16.], egui::Label::new("No results for this plan"))
                     });
                 }
+                // Leave room for the result so it cannot move the permission buttons under a click.
                 egui::ScrollArea::vertical()
                     .id_salt("files")
                     .animated(false)
-                    .auto_shrink([false, true])
-                    .max_height(6. * result_stride(ui))
+                    .auto_shrink([false, !asking])
+                    .min_scrolled_height(0.)
+                    .max_height(if asking {
+                        1.5 * result_stride(ui)
+                    } else {
+                        6. * result_stride(ui)
+                    })
                     .show_viewport(ui, |ui, viewport| {
                         if std::mem::take(&mut page.show_first) {
                             ui.scroll_to_cursor(Some(egui::Align::TOP));

@@ -910,14 +910,6 @@ impl Page {
                 ui.small(line);
             }
         }
-        if c.files
-            .iter()
-            .any(|f| !hec(f) && self.missing.prepared.as_ref() != Some(&f.path))
-        {
-            ui.small(
-                "Whether the solver's prepared files belong to these inputs is known by date only.",
-            );
-        }
         if let Some(next) = self.next
             && self.work.is_none()
         {
@@ -1025,6 +1017,14 @@ impl Page {
                     self.row = Some(i);
                     self.diff.select(&c, i, small);
                     ui.ctx().request_discard("changed comparison row");
+                }
+                if c.files
+                    .iter()
+                    .any(|f| !hec(f) && self.missing.prepared.as_ref() != Some(&f.path))
+                {
+                    ui.small(
+                "Whether the solver's prepared files belong to these inputs is known by date only.",
+            );
                 }
                 if !c.not_in_model.is_empty() {
                     ui.label(format!("Not in this model: {}", c.not_in_model.join(", ")));

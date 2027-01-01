@@ -81,6 +81,9 @@ impl Line {
             text += ". One more run shows how far HEC-RAS’s own runs are apart."
         }
         if r.unknown {
+            if !text.ends_with('.') {
+                text.push('.')
+            }
             text += " Inputs compared by date only."
         }
         if let Some(t) = self.time {
@@ -182,6 +185,9 @@ impl Batch {
     }
     pub(crate) fn model(&self) -> &Texts {
         &self.expected.model
+    }
+    pub(super) fn asks(&self, plan: &str) -> bool {
+        self.plan == plan && self.permission.is_some()
     }
     fn permission(&self, ui: &mut Ui) {
         if let Some(said @ Ok(a)) = &self.permission
@@ -439,7 +445,10 @@ impl App {
             };
             if best.version != want {
                 let mut line = format!("There is one of HEC-RAS {}", best.version);
-                if run && !refs.result.iter().any(|r| r.version == want) {
+                if panel.ticks[H] != Some(false)
+                    && want == release
+                    && !refs.result.iter().any(|r| r.version == want)
+                {
                     line += &format!(". HEC-RAS {release} makes a new first result.");
                 }
                 refs.changed = Some(line);
@@ -496,10 +505,21 @@ impl App {
                     .make
                     .stage_of(None, |_| true)
                     .map(|s| s.0)
-                    .or_else(|| self.batch.as_ref().map(|b| b.plan.as_str()))
+                    .or_else(|| {
+                        self.batch
+                            .as_ref()
+                            .filter(|b| self.active(&b.plan).is_some())
+                            .map(|b| b.plan.as_str())
+                    })
                     .or_else(|| solver_busy.then_some(n.as_str()));
                 problem = Some(who.map_or_else(
-                    || "Reading the project…".into(),
+                    || match &self.batch {
+                        Some(b) if b.permission.is_some() => {
+                            format!("{} needs your permission.", b.plan)
+                        }
+                        Some(b) if !self.make.working() => format!("Waiting for {}.", b.plan),
+                        _ => "Reading the project…".into(),
+                    },
                     |who| format!("{who} is running. This is possible when it has ended."),
                 ));
             } else if let Some(why) = self.not_now(&[p]) {
@@ -511,6 +531,7 @@ impl App {
             Some(b) => b.todo[j] || b.running == Some(j) || j == E && b.permission.is_some(),
             None => issues[j].is_none() && panel.ticks[j].unwrap_or(rows[j].result.is_empty()),
         });
+        let waiting = batch.is_some_and(|b| b.permission.is_some());
         let failures = batch.map_or(&panel.failed, |b| &b.why).clone();
         let progress = batch
             .and_then(|b| b.checking.as_ref())
@@ -518,7 +539,13 @@ impl App {
         if let Some(b) = batch {
             self.validation.notice = None;
             let auto = b.automatic(&panel.intent, ticks);
-            panel.hint = Some(if auto { AUTO } else { MANUAL });
+            panel.hint = Some(if waiting {
+                "The solver is waiting for your permission."
+            } else if auto {
+                AUTO
+            } else {
+                MANUAL
+            });
         } else if panel.hint == Some(AUTO) {
             panel.hint = Some(MANUAL)
         }
@@ -609,10 +636,7 @@ impl App {
             });
             ui.indent(j, |ui| {
                 if j == E
-                    && let Some(b) = self
-                        .batch
-                        .as_ref()
-                        .filter(|b| b.plan == *n && b.permission.is_some())
+                    && let Some(b) = self.batch.as_ref().filter(|b| b.asks(n))
                 {
                     b.permission(ui);
                     let buttons = ui.horizontal(|ui| {
@@ -626,6 +650,22 @@ impl App {
                     if !ui.clip_rect().contains_rect(buttons.response.rect) {
                         buttons.response.scroll_to_me(Some(egui::Align::BOTTOM))
                     }
+                } else if waiting && j == H {
+                    let status = if let Some(s) = &now[j] {
+                        s.text()
+                    } else if busy {
+                        self.make.doing.text()
+                    } else if let Some(why) = &failures[j] {
+                        why.clone()
+                    } else if let Some(b) = &self.batch
+                        && b.job.is_some()
+                    {
+                        format!("HEC-RAS {} finished.", b.release)
+                    } else {
+                        states[j].clone()
+                    };
+                    ui.add(egui::Label::new(RichText::new(&status).small()).truncate())
+                        .on_hover_text(status);
                 } else if let Some(s) = &now[j] {
                     let label = ui.label(Tone::Going.text(ui, &s.text()).small());
                     look::read_as(&label, &s.read())

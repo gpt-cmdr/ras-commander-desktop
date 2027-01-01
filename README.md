@@ -28,8 +28,10 @@ most PCs with HEC-RAS have it.
 - **Plans**: the project's plans in a list beside the map, grouped by geometry. Tick the ones to run
   and press **Run ticked plans**: several run at the same time, and each shows whether it waits, runs
   or is done.
-- **Validate** compares two results of a plan, second minus first. **Run and compare** asks once
-  before starting the missing runs. Once the first run has finished, tick **HEC-RAS** again for a repeat.
+- **Validate** compares two results of a plan, second minus first. **Run and compare** asks
+  before starting the missing runs. If Pre-compute reveals a permission the solver needs, HEC-RAS
+  can continue while you choose **Allow and run** or **Leave it out**.
+  Tick **HEC-RAS** again with the same version for a repeat. A different version starts a new pair.
   With existing results,
   choose the pair, tick only HEC-RAS repeats with the same inputs and press **Compare**.
   Select a row for both values and what
