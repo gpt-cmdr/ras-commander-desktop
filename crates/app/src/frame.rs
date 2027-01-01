@@ -288,8 +288,8 @@ impl App {
         }
     }
 
-    /// Height taken by the notice bar including its separator line, or 0 when empty.
-    pub(super) fn notices_height(&self, ui: &Ui) -> f32 {
+    /// Height taken by the bottom notice bar including its separator line, or 0 when empty.
+    fn notices_height(&self, ui: &Ui) -> f32 {
         if self.notices.is_empty() {
             return 0.0;
         }
@@ -297,61 +297,142 @@ impl App {
         8.0 + rows * ui.spacing().interact_size.y + (rows - 1.0) * ui.spacing().item_spacing.y + 1.0
     }
 
-    /// Shows notices above the map (`top`) or above the bottom line (`!top`).
-    pub(super) fn notices_panel(&mut self, ui: &mut Ui, top: bool) {
+    /// Inner height of up to three notice rows when floating over the map.
+    fn floating_notices_inner_height(&self, ui: &Ui) -> f32 {
+        let rows = self.notices.len().min(3) as f32;
+        if rows == 0.0 {
+            return 0.0;
+        }
+        rows * ui.spacing().interact_size.y + (rows - 1.0) * ui.spacing().item_spacing.y
+    }
+
+    /// Outer height of the floating map notice bar (at most 3 rows high), or 0 when empty.
+    pub(super) fn floating_notices_height(&self, ui: &Ui) -> f32 {
+        let inner = self.floating_notices_inner_height(ui);
+        if inner == 0.0 { 0.0 } else { 8.0 + inner + 1.0 }
+    }
+
+    /// Whether notices float over the map's top edge rather than taking room below.
+    pub(super) fn notices_on_map(&self, ui: &Ui) -> bool {
+        self.project.is_some()
+            && self.mode == Mode::Plans
+            && !self.nothing_drawn()
+            && !(self.below.is_some() && self.enlarged)
+            && (self.notices.is_empty()
+                || self
+                    .map
+                    .drawn_at_rect()
+                    .is_none_or(|r| r.height() >= self.floating_notices_height(ui)))
+    }
+
+    /// Shows notices above the bottom line when there is no tall-enough map to float them on.
+    pub(super) fn notices_panel(&mut self, ui: &mut Ui) {
         let height = self.notices_height(ui);
         if height == 0.0 {
             return;
         }
-        let panel = if top {
-            egui::Panel::top("notices top")
-        } else {
-            egui::Panel::bottom("notices")
-        };
-        panel
+        egui::Panel::bottom("notices")
             .exact_size(height - 1.0)
             .frame(look::line(ui, 4))
             .show(ui, |ui| self.notices(ui));
     }
 
+    /// Floats notices over the top edge of the map, full width, opaque, at most three rows high
+    /// with any further notices scrolling inside.
+    pub(super) fn map_notices(&mut self, ctx: &egui::Context, on: egui::Rect) {
+        if self.notices.is_empty() {
+            return;
+        }
+        let (mut dismissed, mut off) = (None, None);
+        egui::Area::new(egui::Id::unique("map notices"))
+            .order(egui::Order::Middle)
+            .fixed_pos(on.left_top())
+            .constrain_to(on)
+            .show(ctx, |ui| {
+                let frame = look::line(ui, 4);
+                let inner_width = (on.width() - frame.total_margin().sum().x).max(0.0);
+                let max_inner_height = self.floating_notices_inner_height(ui);
+                let shown = frame.show(ui, |ui| {
+                    ui.set_min_width(inner_width);
+                    ui.set_max_width(inner_width);
+                    let n = self.notices.len();
+                    if n <= 3 {
+                        for i in 0..n {
+                            self.notice_row(ui, i, &mut dismissed, &mut off);
+                        }
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("map notices scroll")
+                            .max_height(max_inner_height)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                for i in 0..n {
+                                    self.notice_row(ui, i, &mut dismissed, &mut off);
+                                }
+                            });
+                    }
+                });
+                let rect = shown.response.rect;
+                ui.painter().hline(
+                    rect.x_range(),
+                    rect.bottom(),
+                    egui::Stroke::new(1.0, look::of(ui).line),
+                );
+            });
+        if let Some(i) = dismissed {
+            self.notices.remove(i);
+        }
+        if let Some(what) = off {
+            self.switch(what, false, ctx);
+        }
+    }
+
+    fn notice_row(
+        &self,
+        ui: &mut Ui,
+        i: usize,
+        dismissed: &mut Option<usize>,
+        off: &mut Option<Consent>,
+    ) {
+        let (kind, text) = &self.notices[i];
+        let tone = if *kind == Notice::Settings {
+            Tone::Warn
+        } else {
+            Tone::Bad
+        };
+        ui.push_id(text, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Dismiss").clicked() {
+                    *dismissed = Some(i);
+                }
+                if let Notice::Consent(of, details, again) = kind {
+                    if *again && ui.button("Turn off again").clicked() {
+                        *off = *of;
+                    }
+                    if !details.is_empty() {
+                        ui.menu_button("Details", |ui| {
+                            ui.set_max_width(500.0);
+                            ui.vertical(|ui| ui.label(details));
+                            if ui.button("Copy").clicked() {
+                                ui.ctx().copy_text(details.clone());
+                                ui.close();
+                            }
+                        });
+                    }
+                }
+                let label = ui.add(egui::Label::new(tone.text(ui, text)).truncate());
+                look::read_as(&label, text);
+            });
+        });
+    }
+
     /// What could not be done, newest first.
     pub(super) fn notices(&mut self, ui: &mut Ui) {
         let (mut dismissed, mut off) = (None, None);
-        let mut show = |ui: &mut Ui, i: usize| {
-            let (kind, text) = &self.notices[i];
-            let tone = if *kind == Notice::Settings {
-                Tone::Warn
-            } else {
-                Tone::Bad
-            };
-            ui.push_id(text, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("Dismiss").clicked() {
-                        dismissed = Some(i);
-                    }
-                    if let Notice::Consent(of, details, again) = kind {
-                        if *again && ui.button("Turn off again").clicked() {
-                            off = *of;
-                        }
-                        if !details.is_empty() {
-                            ui.menu_button("Details", |ui| {
-                                ui.set_max_width(500.0);
-                                ui.vertical(|ui| ui.label(details));
-                                if ui.button("Copy").clicked() {
-                                    ui.ctx().copy_text(details.clone());
-                                    ui.close();
-                                }
-                            });
-                        }
-                    }
-                    let label = ui.add(egui::Label::new(tone.text(ui, text)).truncate());
-                    look::read_as(&label, text);
-                });
-            });
-        };
         let n = self.notices.len();
         for i in 0..n.min(3) {
-            show(ui, i);
+            self.notice_row(ui, i, &mut dismissed, &mut off);
         }
         if n > 3 {
             ui.menu_button(format!("{} more", n - 3), |ui| {
@@ -360,7 +441,7 @@ impl App {
                     .max_height(220.0)
                     .show(ui, |ui| {
                         for i in 3..n {
-                            show(ui, i);
+                            self.notice_row(ui, i, &mut dismissed, &mut off);
                         }
                     });
             });

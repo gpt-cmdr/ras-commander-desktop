@@ -989,12 +989,9 @@ impl App {
         egui::Panel::bottom("line")
             .frame(look::line(ui, 1))
             .show(ui, |ui| self.bottom_line(ui, &ctx));
-        let notices_above_map = self.project.is_some()
-            && self.mode == Mode::Plans
-            && !(self.below.is_some() && self.enlarged);
-        if !notices_above_map {
+        if !self.notices_on_map(ui) {
             // A notice must not push Run down, Stop up, or the Runs drawer up.
-            self.notices_panel(ui, false);
+            self.notices_panel(ui);
         }
         if self.project.is_none() {
             // A notice coming or going must not take a click or the keyboard away from the start page.
@@ -1075,11 +1072,11 @@ impl App {
         height: f32,
         ctx: &egui::Context,
     ) {
-        let room = frame::beside_map(ui, below.is_some()) - self.notices_height(ui);
+        let room = frame::beside_map(ui, below.is_some());
         let above = look::panel(ui);
         egui::Panel::top("above the map")
-            // Without a map or notice there is nothing to part from these words.
-            .show_separator_line(!self.nothing_drawn() || !self.notices.is_empty())
+            // Without a map there is nothing to part from these words.
+            .show_separator_line(!self.nothing_drawn())
             .frame(above)
             .show(ui, |ui| {
                 // With everything at once in the smallest window, the last row is scrolled to. The
@@ -1091,16 +1088,12 @@ impl App {
                     .max_height(most)
                     .show(ui, |ui| self.above_map(ui, ctx));
             });
-        // Shown above the map so a late notice never pushes the Runs drawer or its buttons up.
-        self.notices_panel(ui, true);
         if let Some(tab) = below {
             self.drawer(ui, tab, height, ctx);
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new())
-            .show(ui, |ui| {
-                frame::steady(ui, "map", |ui| self.map_view(ui, ctx));
-            });
+            .show(ui, |ui| self.map_view(ui, ctx));
     }
 
     /// The selected plan or a place's tables, and the map's layers below.

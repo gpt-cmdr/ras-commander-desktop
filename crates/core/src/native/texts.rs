@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 const NAMED: [char; 4] = ['g', 'u', 'f', 'q'];
 
 /// The small text files that a plan's runs come from, each with what it held when it was looked at.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Texts(BTreeSet<(PathBuf, u64)>);
 
 impl Texts {

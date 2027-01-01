@@ -1365,6 +1365,11 @@ impl Map {
 
     /// Draws the map, and returns how it was clicked.
     pub fn view(&mut self, ui: &mut egui::Ui) -> Option<Click> {
+        self.view_with_inset(ui, 0.0)
+    }
+
+    /// Draws the map, moving the north arrow below `top_inset` when notices float over the top edge.
+    pub fn view_with_inset(&mut self, ui: &mut egui::Ui, top_inset: f32) -> Option<Click> {
         // This is known before the map is drawn.
         let clicked = ui.ctx().read_response(ui.next_auto_id());
         let clicked = clicked.filter(egui::Response::clicked).and_then(|r| {
@@ -1392,7 +1397,13 @@ impl Map {
             self.close_popup();
         }
         let id = ui.next_auto_id();
+        let before = ui
+            .ctx()
+            .graphics(|g| g.get(ui.layer_id()).map_or(0, |l| l.all_entries().len()));
         self.gis.map_view(ui);
+        if top_inset > 0.0 {
+            shift_north_arrow(ui, rect, before, top_inset);
+        }
         // The map would cover half of each edge that is dragged to resize a panel beside it.
         let edge = ui.style().interaction.resize_grab_radius_side;
         ui.interact(rect.shrink(edge), id, egui::Sense::click_and_drag());
@@ -1539,10 +1550,21 @@ impl Map {
         self.gis.session.map().camera
     }
 
+    /// Where the map was last drawn.
+    pub(crate) fn drawn_at_rect(&self) -> Option<egui::Rect> {
+        self.gis.map.view_rect.map(|(r, _)| r)
+    }
+
     /// Where the map was last drawn, and in which frame.
     #[cfg(test)]
     pub(crate) fn drawn_at(&self) -> Option<(egui::Rect, u64)> {
         self.gis.map.view_rect
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ground_at(&self, at: egui::Pos2) -> Option<[f64; 2]> {
+        let c = self.view_from(|_| at)?.on_map(0.0)?;
+        Some([c.x, c.y])
     }
 
     #[cfg(test)]
@@ -1556,4 +1578,42 @@ impl Map {
         let e = self.gis.session.project.map().full_extent();
         [e.min_x, e.min_y, e.max_x, e.max_y]
     }
+}
+
+/// Moves RustGIS's top-left north arrow below floating map notices when room above the scale bar
+/// allows, so the arrow stays readable without shrinking the map.
+fn shift_north_arrow(ui: &egui::Ui, rect: egui::Rect, start: usize, top_inset: f32) {
+    // RustGIS paints the north arrow centered at (rect.min.x + 30, rect.min.y + 34), radius 17.
+    let shift = (top_inset + 8.0 - 17.0).max(0.0);
+    if shift <= 0.0 || rect.min.y + 51.0 + shift > rect.max.y - 46.0 {
+        return;
+    }
+    let center = egui::pos2(rect.min.x + 30.0, rect.min.y + 34.0);
+    let layer = ui.layer_id();
+    ui.ctx().graphics_mut(|g| {
+        let Some(list) = g.get_mut(layer) else {
+            return;
+        };
+        let found = {
+            let entries: Vec<_> = list.all_entries().collect();
+            (start..entries.len().saturating_sub(4)).find(|&i| {
+                let circle = matches!(
+                    &entries[i].shape,
+                    egui::Shape::Circle(c)
+                        if (c.center - center).length() < 1.0 && (c.radius - 17.0).abs() < 1.0
+                );
+                let label = matches!(
+                    &entries[i + 4].shape,
+                    egui::Shape::Text(t) if t.galley.text() == "N"
+                );
+                circle && label
+            })
+        };
+        if let Some(first) = found {
+            let delta = egui::vec2(0.0, shift);
+            for k in first..first + 5 {
+                list.mutate_shape(egui::layers::ShapeIdx(k), |s| s.shape.translate(delta));
+            }
+        }
+    });
 }

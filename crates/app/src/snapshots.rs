@@ -97,6 +97,8 @@ impl Service {
                 active: BTreeMap::new(),
                 doing: BTreeMap::new(),
                 notice: None,
+                #[cfg(test)]
+                after_save: None,
             };
             let update = |w: &mut Worker| {
                 let state = w.store.state();
@@ -483,6 +485,8 @@ struct Worker {
     /// What those are doing.
     doing: BTreeMap<String, Says>,
     notice: Option<String>,
+    #[cfg(test)]
+    after_save: Option<Box<dyn FnOnce() + Send>>,
 }
 impl Worker {
     fn base(
@@ -740,6 +744,12 @@ impl Worker {
             .number
             .ok_or_else(|| "not saved — the snapshot folder is unavailable or in use.".to_owned())
             .and_then(|n| self.store.save(n, &text, &facts, &png).map(|_| n));
+        #[cfg(test)]
+        if save.is_ok()
+            && let Some(hook) = self.after_save.take()
+        {
+            hook();
+        }
         match save {
             Ok(n) if reply => self.store.get(n),
             // Automatic snapshots do not return a reply; reading back fails if the project moved.

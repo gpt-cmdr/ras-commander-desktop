@@ -3,20 +3,22 @@
 //! Its calls end in the same functions as the buttons. A run it asks for starts only when the user
 //! allows it in the window, and every call is shown and logged.
 
-use super::checks::{OFFERED, needs, refusal_list, runs};
+use super::checks::{Answers, Look, OFFERED, engine_file_hash, needs, refusal_list, runs};
 use super::frame;
 use super::look::{self, Tone};
 use super::{App, Job, Key, Writes};
 use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::consents::Consent;
-use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
+use ras_gui_core::engine::{Assessment, Engine, Feature, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
 use ras_gui_core::native::{NativeRun, Outcome, Task, Texts};
 use ras_gui_core::project::{Input, PlanRow};
 use ras_gui_core::refusals;
 use ras_gui_core::stage::contents;
 use serde_json::{Value, json};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::Hasher as _;
 use std::io::Write as _;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -35,6 +37,7 @@ const LOG_TAIL: usize = 15;
 const RULESET: &str = "ruleset";
 
 /// A run the agent asked for.
+#[derive(Clone)]
 pub(super) struct Ask {
     /// The plan's number: the list can be read again before the user answers.
     pub plan: String,
@@ -51,6 +54,132 @@ struct Entry {
     ok: bool,
 }
 
+/// Private cached answers kept off `self.checks`/`self.looks` while files and engine are hashed.
+pub(super) struct PendingVerify {
+    pub key: Key,
+    pub solver: Solver,
+    pub threads: usize,
+    pub engine: Engine,
+    pub engine_version: String,
+    pub checks: Option<Look<Answers>>,
+    pub one: Option<Look<Result<Assessment, String>>>,
+    pub job: Job<bool>,
+}
+
+/// Keeps **Allow this run** bound to the exact ready answer that was already shown enabled when a
+/// press began, across mouse, touch, Enter, Space and screen-reader actions.
+#[derive(Default)]
+struct AllowButton {
+    /// Answer token shown enabled on the immediately preceding frame.
+    shown_last_frame: Option<u64>,
+    /// Cumulative frame number of `shown_this_frame`.
+    frame: Option<u64>,
+    /// Answer token drawn enabled during the current frame.
+    shown_this_frame: Option<u64>,
+    /// Answer token and widget ID whose enabled button held keyboard focus, restored if the same
+    /// files verify unchanged.
+    focused: Option<(u64, egui::Id)>,
+}
+
+impl AllowButton {
+    fn fingerprint(value: impl std::hash::Hash) -> u64 {
+        let mut h = DefaultHasher::new();
+        value.hash(&mut h);
+        h.finish()
+    }
+
+    fn show(&mut self, ui: &mut Ui, token: Option<u64>) -> bool {
+        let ctx = ui.ctx().clone();
+        let now = ctx.cumulative_frame_nr();
+        if self.frame != Some(now) {
+            self.shown_last_frame = if self.frame == Some(now.saturating_sub(1)) {
+                self.shown_this_frame
+            } else {
+                None
+            };
+            self.frame = Some(now);
+        }
+        self.shown_this_frame = token;
+
+        // Restore keyboard focus when the exact same answer returns after verification.
+        if let Some(fp) = token
+            && let Some((was_fp, saved_id)) = self.focused
+            && was_fp == fp
+            && ctx.memory(|m| m.focused()).is_none()
+        {
+            ctx.memory_mut(|m| m.request_focus(saved_id));
+        }
+
+        let id_salt = match token {
+            Some(fp) => ("allow-this-run", true, fp),
+            None => ("allow-this-run", false, 0u64),
+        };
+        let response = ui
+            .push_id(id_salt, |ui| {
+                ui.add_enabled(token.is_some(), egui::Button::new("Allow this run"))
+            })
+            .inner;
+
+        // Track focus so verifying unchanged files keeps keyboard focus without stealing it if the
+        // user moved focus elsewhere (such as Decline).
+        match token {
+            Some(fp) => {
+                if response.has_focus() {
+                    self.focused = Some((fp, response.id));
+                } else if self.focused.is_some_and(|(was, _)| was == fp)
+                    || ctx.memory(|m| m.focused()).is_some()
+                {
+                    self.focused = None;
+                }
+            }
+            None => {
+                let current = ctx.memory(|m| m.focused());
+                if current.is_some() && current != self.focused.map(|(_, id)| id) {
+                    self.focused = None;
+                }
+            }
+        }
+
+        if !response.clicked() {
+            return false;
+        }
+        // Reject presses or screen-reader actions from a frame when this answer was not shown on.
+        if token.is_none() || self.shown_last_frame != token {
+            return false;
+        }
+        // Reject OS key-repeat events from Enter/Space held down before the button turned on.
+        let key_repeat_only = ui.input(|i| {
+            let has_repeat = i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        key: egui::Key::Enter | egui::Key::Space,
+                        pressed: true,
+                        repeat: true,
+                        ..
+                    }
+                )
+            });
+            let has_fresh_key = i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        key: egui::Key::Enter | egui::Key::Space,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            });
+            let has_pointer = i.pointer.primary_released();
+            let has_a11y =
+                i.has_accesskit_action_request(response.id, egui::accesskit::Action::Click);
+            has_repeat && !has_fresh_key && !has_pointer && !has_a11y
+        });
+        !key_repeat_only
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Agent {
     pub snapshots: super::snapshots::Service,
@@ -58,11 +187,13 @@ pub(super) struct Agent {
     #[cfg(windows)]
     channel: Option<ras_gui_core::mcp::channel::Channel>,
     pub ask: Option<Ask>,
-    /// Verifies in the background whether an open request's files still match what was assessed.
-    pub ask_verify: Option<(Key, Job<bool>)>,
+    /// Verifies in the background whether an open request's files and engine are unchanged,
+    /// keeping the unverified answers private until hashing succeeds.
+    pub ask_verify: Option<PendingVerify>,
     /// Remembered across a recheck so the approval card keeps its height.
     ask_thread_limit: Option<u64>,
     pub step: Option<(String, super::steps::Step, Job<Texts>)>,
+    allow_button: AllowButton,
     // Native steps from either the window or an agent, including those still queued.
     native: Vec<Approved>,
     // Engine records have only whole seconds. Keep the order of starts in this window as well.
@@ -121,10 +252,15 @@ impl Agent {
         self.ask.is_some() || self.step.is_some()
     }
 
+    pub fn verifying(&self, key: &Key) -> bool {
+        self.ask_verify.as_ref().is_some_and(|v| v.key == *key)
+    }
+
     pub fn clear_ask(&mut self) {
         self.ask = None;
         self.ask_verify = None;
         self.ask_thread_limit = None;
+        self.allow_button = AllowButton::default();
     }
 
     pub fn new(log_file: Option<PathBuf>) -> Self {
@@ -455,66 +591,144 @@ impl App {
             .ok_or_else(|| format!("this project has no plan {number}"))
     }
 
-    /// Forgets cached answers while keeping an already-assessed agent request until a background
-    /// content check confirms whether its files changed, so unchanged files are not checked again.
+    /// Forgets cached answers while keeping an already-assessed agent request's answer private
+    /// until a background content check confirms its files and engine did not change.
     pub(super) fn forget_keeping_agent(&mut self, ctx: &egui::Context) {
-        self.agent.ask_verify = None;
         let kept = self.agent.ask.as_ref().and_then(|ask| {
             let i = self.plan_index(Some(&ask.plan)).ok()?;
+            let plan = self.project.as_ref()?.plans.get(i)?;
             let Input::Ready {
                 path, companions, ..
-            } = &self.project.as_ref()?.plans.get(i)?.input
+            } = &plan.input
             else {
                 return None;
             };
-            let seen = (*path == ask.key.input)
-                .then(|| self.answer(&ask.key, ask.solver)?.as_ref().ok()?.looked_at)??;
+            let engine = self.engine.clone()?;
+            let engine_version = self.description()?.version.clone();
+            if *path != ask.key.input || self.version_for(plan) != ask.key.version {
+                return None;
+            }
+            let seen = self
+                .answer(&ask.key, ask.solver)?
+                .as_ref()
+                .ok()?
+                .looked_at?;
             Some((
                 ask.key.clone(),
                 ask.solver,
+                ask.threads,
+                engine,
+                engine_version,
                 path.clone(),
                 companions.clone(),
                 seen,
             ))
         });
-        let moved = kept.map(|(old, solver, input, companions, seen)| {
-            let checks = self.checks.remove(&old).filter(|l| l.job.ready().is_some());
-            let one = self
-                .looks
-                .remove(&(old, solver))
-                .filter(|l| l.job.ready().is_some());
-            (solver, input, companions, seen, checks, one)
-        });
+        let moved = kept.and_then(
+            |(old, solver, threads, engine, engine_version, input, companions, seen)| {
+                let checks = self.checks.remove(&old).filter(|l| l.job.ready().is_some());
+                let one = self
+                    .looks
+                    .remove(&(old, solver))
+                    .filter(|l| l.job.ready().is_some());
+                let was_exe_hash = one
+                    .as_ref()
+                    .and_then(|l| l.engine_hash.get().copied().flatten())
+                    .or_else(|| {
+                        checks
+                            .as_ref()
+                            .and_then(|l| l.engine_hash.get().copied().flatten())
+                    })?;
+                Some((
+                    solver,
+                    threads,
+                    engine,
+                    engine_version,
+                    was_exe_hash,
+                    input,
+                    companions,
+                    seen,
+                    checks,
+                    one,
+                ))
+            },
+        );
         self.forget_answers();
-        if let (Some((solver, input, companions, seen, checks, one)), Some(ask)) =
-            (moved, &mut self.agent.ask)
+        if let (
+            Some((
+                solver,
+                threads,
+                engine,
+                engine_version,
+                was_exe_hash,
+                input,
+                companions,
+                seen,
+                checks,
+                one,
+            )),
+            Some(ask),
+        ) = (moved, &mut self.agent.ask)
         {
             ask.key.read = self.read;
             let key = ask.key.clone();
-            self.checks.extend(checks.map(|l| (key.clone(), l)));
-            self.looks.extend(one.map(|l| ((key.clone(), solver), l)));
-            self.agent.ask_verify = Some((
+            let exe = engine.exe.clone();
+            self.agent.ask_verify = Some(PendingVerify {
                 key,
-                Job::start(ctx, move || contents(&input, &companions) == seen),
-            ));
+                solver,
+                threads,
+                engine,
+                engine_version,
+                checks,
+                one,
+                job: Job::start(ctx, move || {
+                    contents(&input, &companions) == seen
+                        && engine_file_hash(&exe) == Some(was_exe_hash)
+                }),
+            });
         }
     }
 
-    /// Re-checks an open agent request if background content verification found its files changed.
+    /// Restores a private cached answer only when background verification confirms the files,
+    /// engine, version, solver, threads and release all still match; otherwise asks the engine.
     pub(super) fn poll_agent_verify(&mut self, ctx: &egui::Context) {
-        let Some((_, job)) = &mut self.agent.ask_verify else {
+        let Some(pending) = &mut self.agent.ask_verify else {
             return;
         };
-        job.poll_or(|| false);
-        let Some(same) = job.ready().copied() else {
+        pending.job.poll_or(|| false);
+        let Some(same) = pending.job.ready().copied() else {
             return;
         };
-        let (key, _) = self.agent.ask_verify.take().unwrap();
-        if !same && let Some(ask) = self.agent.ask.as_ref().filter(|a| a.key == key) {
-            self.checks.remove(&key);
-            self.looks.remove(&(key.clone(), ask.solver));
-            self.check(key, ctx);
+        let pending = self.agent.ask_verify.take().unwrap();
+        let still_matches = same
+            && self.engine.as_ref() == Some(&pending.engine)
+            && self
+                .description()
+                .is_some_and(|d| d.version == pending.engine_version)
+            && self.agent.ask.as_ref().is_some_and(|ask| {
+                let release_same = self
+                    .plan_index(Some(&ask.plan))
+                    .ok()
+                    .and_then(|i| self.project.as_ref()?.plans.get(i))
+                    .is_some_and(|p| self.version_for(p) == pending.key.version);
+                ask.key == pending.key
+                    && ask.solver == pending.solver
+                    && ask.threads == pending.threads
+                    && release_same
+            });
+        if still_matches {
+            if let Some(checks) = pending.checks {
+                self.checks.insert(pending.key.clone(), checks);
+            }
+            if let Some(one) = pending.one {
+                self.looks.insert((pending.key, pending.solver), one);
+            }
+            return;
         }
+        if let Some(ask) = self.agent.ask.as_ref().filter(|a| a.key == pending.key) {
+            self.check(ask.key.clone(), ctx);
+        }
+        self.check_selected(ctx);
     }
 
     /// Asks the engine again when the plan of an open request has other files by now.
@@ -564,6 +778,7 @@ impl App {
             }
             let (prj, path) = (project.path.clone(), p.path.clone());
             self.agent.declined = false;
+            self.agent.allow_button = AllowButton::default();
             let read = Job::start(ctx, move || Texts::of(&prj, &path));
             self.agent.step = Some((p.number.clone(), step, read));
             return Ok(json!({"state":"awaiting_approval","step":run.step}).into());
@@ -1084,24 +1299,26 @@ impl App {
                 return self.decline_run(ctx);
             };
             let why = self.step_block(p, task);
+            let with_step = self.with_step(p, task);
+            let warning = self.step_warning(p, task);
+            let step_token = why.is_none().then(|| read.ready()).flatten().map(|texts| {
+                AllowButton::fingerprint((1u8, &p.number, task, &with_step, &warning, texts))
+            });
             let (mut allow, mut decline) = (false, false);
             look::question(ctx, "agent step").show(ctx, |ui| {
                 ui.set_width(400.);
                 ui.heading("An agent asks to run a step");
                 ui.label(format!("{}  {}", p.number, p.title));
-                ui.strong(format!("{title} · {}", self.with_step(p, task)));
+                ui.strong(format!("{title} · {with_step}"));
                 ui.small("The run gets a new folder. HEC-RAS files are not changed.");
                 if let Some(why) = &why {
                     ui.label(why);
                 }
-                if let Some(why) = self.step_warning(p, task) {
+                if let Some(why) = &warning {
                     ui.label(why);
                 }
                 ui.horizontal(|ui| {
-                    let can = why.is_none() && read.ready().is_some();
-                    allow = ui
-                        .add_enabled(can, egui::Button::new("Allow this run"))
-                        .clicked();
+                    allow = self.agent.allow_button.show(ui, step_token);
                     decline = ui.button("Decline").clicked();
                     if read.ready().is_none() {
                         ui.small("Reading the plan and its inputs…");
@@ -1111,6 +1328,7 @@ impl App {
             if decline || read.poll_gone() {
                 self.decline_run(ctx);
             } else if allow && let Some(texts) = read.ready() {
+                self.agent.allow_button = AllowButton::default();
                 self.agent
                     .record(ctx, "step approved in the window".into(), &Ok(()));
                 self.agent.native.retain(|a| a.finished.is_none());
@@ -1128,9 +1346,10 @@ impl App {
             }
             return;
         }
-        self.poll_agent_verify(ctx);
         self.look_again_for_agent(ctx);
-        let Some(ask) = &self.agent.ask else { return };
+        let Some(ask) = self.agent.ask.clone() else {
+            return;
+        };
         let mut plans = self.project.iter().flat_map(|p| &p.plans);
         let plan = plans.find(|p| p.number == ask.plan);
         // HEC-RAS may have got the plan since.
@@ -1138,15 +1357,39 @@ impl App {
         let [_, no_version] = self.gone();
         let unfit = not_now.or(no_version);
         let unfit = unfit.or_else(|| self.unfit(ask.solver, plan)).map(Err);
-        let answer = unfit.as_ref().or_else(|| self.answer(&ask.key, ask.solver));
+        let answer = unfit.or_else(|| self.answer(&ask.key, ask.solver).cloned());
         let plan = plan.map(|p| format!("{}  {}", p.number, p.title));
         let plan = plan.unwrap_or_default();
-        let ready = matches!(answer, Some(Ok(a)) if a.supported);
-        let seen = answer.and_then(|a| a.as_ref().ok()).cloned();
+        let ready = matches!(answer, Some(Ok(ref a)) if a.supported);
+        let seen = answer.as_ref().and_then(|a| a.as_ref().ok()).cloned();
         let limit = seen
             .as_ref()
             .map_or(self.agent.ask_thread_limit, |a| a.thread_limit(ask.threads));
+        let ask_token = ready.then(|| {
+            AllowButton::fingerprint((
+                0u8,
+                (
+                    &ask.plan,
+                    ask.solver,
+                    ask.threads,
+                    ask.follow_ras,
+                    &ask.key.input,
+                    ask.key.version,
+                    &ask.key.allowed.keys,
+                    ask.key.allowed.ruleset,
+                ),
+                (
+                    seen.as_ref().and_then(|a| a.looked_at),
+                    self.engine
+                        .as_ref()
+                        .map(|e| (&e.exe, &e.mkl_dir, &e.gpu_plugin)),
+                    self.description().map(|d| d.version.as_str()),
+                    limit,
+                ),
+            ))
+        });
         let (mut allow, mut decline) = (false, false);
+        let mut allow_button = std::mem::take(&mut self.agent.allow_button);
         look::question(ctx, "approve run").show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 60.0).min(520.0));
             ui.heading("An agent asks to run a plan");
@@ -1176,7 +1419,7 @@ impl App {
                 .on_hover_text(ask.key.allowed.names().join("\n"));
             }
             // Same row height whether checking or ready, so Allow this run does not move.
-            match answer {
+            match &answer {
                 None => {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(14.0));
@@ -1198,12 +1441,11 @@ impl App {
             }
             ui.small("The run gets a new folder. HEC-RAS files are not changed.");
             ui.horizontal(|ui| {
-                allow = ui
-                    .add_enabled(ready, egui::Button::new("Allow this run"))
-                    .clicked();
+                allow = allow_button.show(ui, ask_token);
                 decline = ui.button("Decline").on_hover_text("Esc").clicked();
             });
         });
+        self.agent.allow_button = allow_button;
         if seen.is_some() {
             self.agent.ask_thread_limit = limit;
         }
@@ -1215,6 +1457,7 @@ impl App {
         {
             self.agent.ask_verify = None;
             self.agent.ask_thread_limit = None;
+            self.agent.allow_button = AllowButton::default();
             let request = self.plan_index(Some(&ask.plan)).ok();
             let request = request.and_then(|i| {
                 let (key, seen) = (&ask.key, seen.as_ref());
@@ -1248,6 +1491,7 @@ impl App {
         self.agent.declined = true;
         let no = Err("declined in the window".into());
         self.agent.record(ctx, "run".into(), &no);
+        self.check_selected(ctx);
     }
 
     #[cfg(windows)]
