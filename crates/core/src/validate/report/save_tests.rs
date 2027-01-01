@@ -525,6 +525,44 @@ fn a_page_that_another_program_holds_stays() {
 
 #[cfg(windows)]
 #[test]
+fn what_another_program_still_writes_in_the_old_page_is_not_lost() {
+    let dir = Spot::new("writer");
+    fs::write(dir.file(), "old").unwrap();
+    // It lets the file be moved and removed, and goes on writing wherever it is.
+    let mut writer = File::options().append(true).open(dir.file()).unwrap();
+    let saver = Saver::stopped(dir.chosen(), "new", "looked");
+    saver.go.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    writer.write_all(b" and more").unwrap();
+    writer.sync_all().unwrap();
+    assert_eq!(
+        saver.job.join().unwrap().unwrap_err(),
+        "The report wasn't saved: another program has report.html open. Close it there, or choose another name."
+    );
+    dir.only("old and more");
+    drop(writer);
+    // Once it is in its other place nobody can begin to.
+    let begins = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (folder, seen) = (dir.0.clone(), begins.clone());
+    HOLD.set(Some(Box::new(move |now| {
+        if let "taken" | "placed" = now {
+            let files = fs::read_dir(&folder).unwrap().flatten();
+            let old = files
+                .map(|e| e.path())
+                .find(|p| name(p).starts_with("replaced report "));
+            let writer = File::options().append(true).open(old.unwrap());
+            assert!(in_use(&writer.unwrap_err()), "{now}");
+            seen.set(seen.get() + 1);
+        }
+    })));
+    dir.chosen().put_there("new").unwrap();
+    HOLD.set(None);
+    assert_eq!(begins.get(), 2);
+    dir.only("new");
+}
+
+#[cfg(windows)]
+#[test]
 fn a_page_that_may_not_be_written_stays() {
     let dir = Spot::new("read-only");
     fs::write(dir.file(), "old").unwrap();

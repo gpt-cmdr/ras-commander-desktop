@@ -74,13 +74,17 @@ impl Target {
         )
     }
 
+    fn open_elsewhere(&self) -> String {
+        format!(
+            "The report wasn't saved: another program has {} open. Close it there, or choose another name.",
+            self.name()
+        )
+    }
+
     /// Why a report wasn't saved, in one sentence.
     fn said(&self, e: io::Error) -> String {
         if held(&self.path) {
-            return format!(
-                "The report wasn't saved: another program has {} open. Close it there, or choose another name.",
-                self.name()
-            );
+            return self.open_elsewhere();
         }
         format!("The report wasn't saved. {}", attempt::reason(e))
     }
@@ -133,22 +137,34 @@ impl Target {
                 io::ErrorKind::AlreadyExists => self.taken(),
                 _ => self.said(e),
             };
-            return Err(why + &old.map_or_else(String::new, |old| self.back(&old)));
+            return Err(why + &old.map_or_else(String::new, |old| self.back(&old.file)));
         }
         #[cfg(test)]
         tests::pause("placed");
-        Ok(Some(old.map_or_else(String::new, |old| removed(&old))))
+        Ok(Some(old.map_or_else(String::new, |old| removed(&old.file))))
     }
 
     /// Takes the file that has the name now out of the way. It stays there only if it is the one that the
-    /// person agreed to.
-    fn take(&self) -> Result<Option<PathBuf>, String> {
-        let old = self.beside("replaced")?;
-        match attempt::move_new(&self.path, &old) {
-            Ok(()) if there(&old) == self.old => Ok(Some(old)),
-            Ok(()) => Err(self.another() + &self.back(&old)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(self.said(e)),
+    /// person agreed to, and nobody writes in it until it is gone.
+    fn take(&self) -> Result<Option<Old>, String> {
+        let file = self.beside("replaced")?;
+        match attempt::move_new(&self.path, &file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(self.said(e)),
+        }
+        match patiently(|| unwritten(&file)) {
+            Ok(_held) if there(&file) == self.old => Ok(Some(Old { file, _held })),
+            Ok(_) => Err(self.another() + &self.back(&file)),
+            Err(e) => {
+                let back = self.back(&file);
+                let why = if in_use(&e) {
+                    self.open_elsewhere()
+                } else {
+                    self.said(e)
+                };
+                Err(why + &back)
+            }
         }
     }
 
@@ -161,13 +177,32 @@ impl Target {
     }
 }
 
+/// The page that is being replaced, under its other name.
+struct Old {
+    file: PathBuf,
+    _held: File,
+}
+
+/// Opens a file so that nobody can write in it. It can still be moved and removed. This fails while
+/// somebody has it open for writing, whose next words would be lost with it.
+fn unwritten(file: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // FILE_SHARE_READ and FILE_SHARE_DELETE.
+        options.share_mode(0x1 | 0x4);
+    }
+    options.read(true).open(file)
+}
+
 fn name(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
 }
 
 /// A check for viruses or an index can have a new file open for a moment.
-fn patiently(step: impl Fn() -> io::Result<()>) -> io::Result<()> {
+fn patiently<T>(step: impl Fn() -> io::Result<T>) -> io::Result<T> {
     use io::ErrorKind::{AlreadyExists, NotFound};
     let end = Instant::now() + Duration::from_secs(2);
     loop {
@@ -194,9 +229,14 @@ fn removed(file: &Path) -> String {
 #[cfg(windows)]
 fn held(path: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt as _;
-    // DELETE, which a new file in its place needs, and ERROR_SHARING_VIOLATION.
+    // DELETE, which a new file in its place needs.
     let file = File::options().access_mode(0x1_0000).open(path);
-    file.is_err_and(|e| e.raw_os_error() == Some(32))
+    file.is_err_and(|e| in_use(&e))
+}
+
+/// ERROR_SHARING_VIOLATION.
+fn in_use(e: &io::Error) -> bool {
+    cfg!(windows) && e.raw_os_error() == Some(32)
 }
 
 #[cfg(not(windows))]
