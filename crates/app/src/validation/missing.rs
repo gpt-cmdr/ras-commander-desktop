@@ -110,7 +110,6 @@ pub(super) struct Panel {
     intent: Arc<()>,
     pub(super) expected: Option<Expected>,
     pub(super) prepared: Option<PathBuf>,
-    permission_buttons: [crate::agent::AllowButton; 2],
 }
 impl Panel {
     #[cfg(test)]
@@ -171,7 +170,7 @@ pub(crate) struct Batch {
     follow: bool,
     request: Option<Request>,
     prepare: bool,
-    keep_mesh: Option<bool>,
+    pub(crate) keep_mesh: Option<bool>,
     prepared_here: bool,
     todo: [bool; 2],
     why: [Option<String>; 2],
@@ -198,31 +197,26 @@ impl Batch {
     pub(crate) fn permission_mut(&mut self) -> Option<&mut checks::Said> {
         self.permission.as_mut()
     }
-    fn permission_token(&self) -> Option<u64> {
-        let Some(Ok(a)) = &self.permission else {
-            return None;
-        };
+    fn permission_identity(&self) -> Option<impl std::hash::Hash + '_> {
+        let s = self;
+        let a = s.permission.as_ref()?.as_ref().ok()?;
         let need = checks::needs(a)?;
-        Some(crate::agent::AllowButton::fingerprint((
-            2u8,
-            (
-                &self.plan,
-                self.solver,
-                self.threads,
-                self.follow,
-                self.rules,
-                &self.version,
-                self.engine
-                    .as_ref()
-                    .map(|e| (&e.exe, &e.mkl_dir, &e.gpu_plugin)),
-            ),
-            (
-                a.looked_at,
-                &need.keys,
-                need.ruleset,
-                self.request.as_ref().map(|r| &r.input),
-            ),
-        )))
+        let e = s
+            .engine
+            .as_ref()
+            .map(|e| (&e.exe, &e.mkl_dir, &e.gpu_plugin));
+        let input = s.request.as_ref().map(|r| &r.input);
+        let run = (&s.plan, s.solver, s.threads, s.follow, s.rules, &s.version);
+        Some((run, (e, a.looked_at, &need.keys, need.ruleset, input)))
+    }
+    pub(crate) fn start_identity(&self) -> impl std::hash::Hash + '_ {
+        let s = self;
+        let looked = s
+            .permission
+            .as_ref()
+            .and_then(|p| p.as_ref().ok()?.looked_at);
+        let who = (&s.plan, s.solver, &s.release, s.rules, s.threads, s.follow);
+        (who, (s.prepare, s.todo, s.keep_mesh, &s.text, looked))
     }
     fn permission(&self, ui: &mut Ui, buttons: impl FnOnce(&mut Ui)) {
         if let Some(said @ Ok(a)) = &self.permission
@@ -682,17 +676,16 @@ impl App {
                 if j == E
                     && let Some(b) = self.batch.as_ref().filter(|b| b.asks(n))
                 {
-                    let token = b.permission_token();
                     b.permission(ui, |ui| {
                         ui.horizontal(|ui| {
-                            for (idx, (label, yes)) in
-                                [("Allow and run", true), ("Leave it out", false)]
-                                    .into_iter()
-                                    .enumerate()
-                            {
-                                let (button, clicked) =
-                                    panel.permission_buttons[idx].show_labeled(ui, label, token);
-                                if clicked {
+                            for (label, yes) in [("Allow and run", true), ("Leave it out", false)] {
+                                let button = crate::frame::approve_button(
+                                    ui,
+                                    label,
+                                    false,
+                                    b.permission_identity(),
+                                );
+                                if button.clicked() {
                                     allow = Some(yes)
                                 }
                                 if button.gained_focus()

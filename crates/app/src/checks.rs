@@ -8,32 +8,7 @@ use ras_gui_core::project::Companions;
 use ras_gui_core::refusals;
 use ras_gui_core::stage::contents;
 use ras_gui_core::turns;
-use std::hash::{BuildHasher as _, Hasher as _, RandomState};
-use std::io::Read as _;
-use std::sync::{Arc, LazyLock, OnceLock, Weak};
-
-/// Hashes the engine executable bytes so an in-place replacement is never treated as unchanged.
-pub(super) fn engine_file_hash(path: &Path) -> Option<u64> {
-    static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut hasher = KEY.build_hasher();
-    let mut buf = vec![0u8; 1 << 16];
-    let mut len = 0u64;
-    loop {
-        match file.read(&mut buf) {
-            Ok(0) => {
-                hasher.write_u64(len);
-                return Some(hasher.finish());
-            }
-            Ok(n) => {
-                hasher.write(&buf[..n]);
-                len += n as u64;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return None,
-        }
-    }
-}
+use std::sync::{Arc, OnceLock, Weak};
 
 /// The solvers in the order in which they are offered in place of another: faer is quick with most
 /// plans and runs on every computer.
@@ -243,9 +218,7 @@ impl App {
 
     /// Asks the engine what it can do, then about the selected plan. Each is asked once.
     pub(super) fn check_selected(&mut self, ctx: &egui::Context) {
-        if let Some(key) = self.key()
-            && !self.agent.verifying(&key)
-        {
+        if let Some(key) = self.key() {
             self.check(key, ctx);
         }
     }
@@ -255,14 +228,13 @@ impl App {
         self.read += 1;
         self.checks.clear();
         self.looks.clear();
-        self.agent.ask_verify = None;
         self.forget_early();
     }
 
     /// Asks anew for whoever waits for an answer. Whether files are others than before cannot be told
     /// from their size and time.
     pub(super) fn look_at_new_files(&mut self, ctx: &egui::Context) {
-        self.forget_keeping_agent(ctx);
+        self.forget_answers();
         self.look_again_for_agent(ctx);
         self.look_again_before(ctx);
         self.check_selected(ctx);
@@ -392,9 +364,7 @@ impl App {
             version,
             ..
         } = key.clone();
-        let engine_hash = Arc::new(OnceLock::new());
-        let record_engine = engine_hash.clone();
-        let mut look = Look::start(ctx, move |wanted| {
+        Some(Look::start(ctx, move |wanted| {
             let stage = OnceLock::new();
             let answer = answer(&|solver| {
                 let _turn = turns::LOOKS
@@ -402,7 +372,6 @@ impl App {
                     .ok_or("nobody waits for this")?;
                 // First, so that no answer is about later contents than these.
                 let (seen, stage) = stage.get_or_init(|| {
-                    let _ = record_engine.set(engine_file_hash(&engine.exe));
                     let seen = contents(&input, &companions);
                     (seen, Stage::for_look(&input, &companions, &runs))
                 });
@@ -416,9 +385,7 @@ impl App {
             });
             drop(stage);
             answer
-        });
-        look.engine_hash = engine_hash;
-        Some(look)
+        }))
     }
 
     /// What holds for each solver, once the engine has looked at a plan with all of them.
@@ -477,10 +444,7 @@ impl App {
                 break;
             }
             // The selected plan is looked at with every solver anyway.
-            if self.checks.contains_key(&key)
-                || self.answer(&key, solver).is_some()
-                || self.agent.verifying(&key)
-            {
+            if self.checks.contains_key(&key) || self.answer(&key, solver).is_some() {
                 continue;
             }
             self.ask_about(ctx);
@@ -788,8 +752,6 @@ pub(super) struct Look<T> {
     _wanted: Arc<()>,
     /// Which of all looks it is. Of two answers the one that was asked for later holds.
     pub(super) asked: usize,
-    /// Hash of the engine executable bytes when this look ran.
-    pub(super) engine_hash: Arc<OnceLock<Option<u64>>>,
 }
 
 impl<T: Send + 'static> Look<T> {
@@ -807,7 +769,6 @@ impl<T: Send + 'static> Look<T> {
             job,
             _wanted: wanted,
             asked,
-            engine_hash: Arc::new(OnceLock::new()),
         }
     }
 
@@ -817,7 +778,6 @@ impl<T: Send + 'static> Look<T> {
             job: Job::Ready(answer),
             _wanted: Arc::default(),
             asked,
-            engine_hash: Arc::new(OnceLock::new()),
         }
     }
 }

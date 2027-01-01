@@ -191,22 +191,10 @@ impl App {
             return;
         }
         let rect = ui.available_rect_before_wrap();
-        let needed = self.floating_notices_height(ui);
-        let overlay = if !self.notices.is_empty() && rect.height() >= needed {
-            needed
-        } else {
-            if !self.notices.is_empty() {
-                // Map is shorter than the notices: re-run this frame so notices go below.
-                ctx.request_discard("notices move below a short map");
-                ctx.request_repaint();
-            }
-            0.0
-        };
+        let floating = self.notices_on_map(ui);
         // With its own id it is still the same map when a panel appears between two clicks.
         let own = egui::UiBuilder::new().scope_id(egui::Id::unique("map"));
-        let clicked = ui
-            .scope_builder(own, |ui| self.map.view_with_inset(ui, overlay))
-            .inner;
+        let clicked = ui.scope_builder(own, |ui| self.map.view(ui)).inner;
         if let Some(click) = clicked
             && self.map_job.is_none()
         {
@@ -219,10 +207,15 @@ impl App {
             ui.painter().rect_filled(rect, 0.0, veil);
         }
         if self.map.legend {
-            self.legend(ctx, rect, overlay);
+            self.legend(ctx, rect);
         }
-        if overlay > 0.0 {
-            self.map_notices(ctx, rect);
+        if floating && !self.notices.is_empty() {
+            if rect.height() >= self.notices_height(ui, 3) {
+                self.map_notices(ctx, rect);
+            } else {
+                // Map just shrank below the notices: redraw once so they fall back below.
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -478,7 +471,7 @@ impl App {
     }
 
     /// What the colours of the layer on top mean, in a corner of the map.
-    fn legend(&mut self, ctx: &egui::Context, on: egui::Rect, top_inset: f32) {
+    fn legend(&mut self, ctx: &egui::Context, on: egui::Rect) {
         let Some(i) = self.map.explained() else {
             return;
         };
@@ -491,7 +484,7 @@ impl App {
         let mut range = None;
         let frame = egui::Frame::popup(&ctx.global_style());
         let frame = frame.fill(frame.fill.gamma_multiply(0.92));
-        let corner = on.right_top() + egui::vec2(-8.0, top_inset + 8.0);
+        let corner = on.right_top() + egui::vec2(-8.0, 8.0);
         egui::Area::new(egui::Id::unique("legend"))
             .order(egui::Order::Middle)
             .pivot(egui::Align2::RIGHT_TOP)
@@ -500,7 +493,7 @@ impl App {
                 frame.show(ui, |ui| {
                     ui.set_max_width((on.width() * 0.5).clamp(80.0, 260.0));
                     // An area keeps the height of the legend it showed before.
-                    ui.set_max_height((on.height() - top_inset - 32.0).max(40.0));
+                    ui.set_max_height(on.height() - 32.0);
                     let name = |unit: &str| format!("{}, {unit}", row.name);
                     if let Some(plan) = &plan {
                         ui.small(plan);

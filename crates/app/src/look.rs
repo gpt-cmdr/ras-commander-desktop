@@ -22,7 +22,7 @@ pub(super) struct Colors {
     /// Every other row of a table, and what the pointer is over.
     subtle: Color32,
     selected: Color32,
-    pub line: Color32,
+    line: Color32,
     /// The outline of what can be pressed.
     edge: Color32,
     text: Color32,

@@ -646,7 +646,7 @@ impl App {
                 self.fit_solver();
                 self.forget_answers();
                 self.agent.step = None;
-                self.agent.clear_ask();
+                self.agent.ask = None;
                 self.forget_before();
                 self.viewed = None;
                 self.properties = None;
@@ -867,7 +867,6 @@ impl App {
             }
         }
         self.poll_checks();
-        self.poll_agent_verify(ctx);
         if let Some(v) = &mut self.viewed {
             v.summary.poll_doing("Reading the results");
             if let Some(j) = &mut v.comparison {

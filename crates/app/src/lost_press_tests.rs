@@ -1,7 +1,7 @@
 //! A press on a button must not be lost when a notice appears or disappears, or while a plan is
 //! checked again.
 
-use super::small_window_tests::sized;
+use super::small_window_tests::{sized, wheel};
 use super::tests::*;
 use super::*;
 use egui_kittest::Harness;
@@ -25,6 +25,15 @@ fn pointer(pos: egui::Pos2, pressed: bool) -> egui::Event {
     }
 }
 
+fn a11y_click(target_node: egui::accesskit::NodeId) -> egui::Event {
+    egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Click,
+        target_tree: egui::accesskit::TreeId::ROOT,
+        target_node,
+        data: None,
+    })
+}
+
 fn allow_slow_clicks(h: &mut Window) {
     h.ctx
         .options_mut(|o| o.input_options.max_click_duration = 60.0);
@@ -36,6 +45,23 @@ fn same_rect(a: egui::Rect, b: egui::Rect) -> bool {
         && (a.min.y - b.min.y).abs() <= 0.5
         && (a.max.x - b.max.x).abs() <= 1.0
         && (a.max.y - b.max.y).abs() <= 0.5
+}
+
+fn edit_b02_same_size_and_mtime(dir: &Path) {
+    let b02 = dir.join("M.b02");
+    let mtime = std::fs::metadata(&b02).unwrap().modified().unwrap();
+    let text = std::fs::read_to_string(&b02).unwrap();
+    let changed = text.replacen("\nT\n", "\nU\n", 1);
+    assert_ne!(changed, text);
+    assert_eq!(changed.len(), text.len());
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(&b02)
+        .unwrap();
+    file.write_all(changed.as_bytes()).unwrap();
+    file.set_modified(mtime).unwrap();
 }
 
 fn waiting_project(name: &str) -> (App, PathBuf) {
@@ -60,6 +86,91 @@ fn waiting_project(name: &str) -> (App, PathBuf) {
     app.below = Some(Tab::Runs);
     app.hold_maps = true;
     (app, dir)
+}
+
+fn map_with_waiting_run(name: &str) -> (App, PathBuf) {
+    let (mut app, dir) = waiting_project(name);
+    let prj = dir.join("M.prj");
+    let run = super::runs_tests::earlier(
+        &prj,
+        "p02",
+        "p02-faer",
+        "written",
+        super::runs_tests::input_of(&prj, "p02"),
+    );
+    let mut cells = ras_gui_core::layers::Shapes::default();
+    for i in 0..4u32 {
+        let (x, y) = (f64::from(i % 2) * 50.0, f64::from(i / 2) * 25.0);
+        cells.push([[[x, y], [x + 50.0, y], [x + 50.0, y + 25.0], [x, y + 25.0]]]);
+    }
+    let depths =
+        ras_gui_core::layers::Column::Number(vec![Some(1.0), Some(3.0), Some(5.0), Some(7.0)]);
+    let mesh = ras_gui_core::layers::Layer {
+        name: "Cell Faces".into(),
+        kind: ras_gui_core::layers::LayerKind::Cells,
+        columns: vec![("max_depth".into(), depths)],
+        shapes: cells,
+    };
+    let layers = ras_gui_core::layers::Layers {
+        layers: vec![
+            line_layer("Cross sections", &[[0.0, 0.0], [100.0, 50.0]]),
+            mesh,
+        ],
+        results: true,
+        ..ras_gui_core::layers::Layers::default()
+    };
+    let made = map::make(
+        &run,
+        Some(layers),
+        ras_gui_core::mapper::Mapper::default(),
+        wish("EPSG:2965", "ft"),
+    )
+    .unwrap();
+    app.map.show(run, made).unwrap();
+    let _ = app.map.set_streets(true);
+    app.map_job = None;
+    (app, dir)
+}
+
+fn north_arrow_pos(h: &Window, map: egui::Rect) -> egui::Pos2 {
+    let texts = look::tests::texts(&h.output().shapes);
+    texts
+        .iter()
+        .find(|(t, _)| t.galley.text() == "N" && map.contains(t.pos))
+        .map(|(t, _)| t.pos)
+        .expect("north arrow N not painted on map")
+}
+
+fn open_validate_compare(name: &str) -> (Window, PathBuf) {
+    let (mut app, dir) = with_hec_ras(name);
+    let plan = dir.join("M.p02");
+    let text = std::fs::read_to_string(&plan).unwrap();
+    std::fs::write(
+        &plan,
+        format!("{text}Then=breach, compare\nFake=whole\nFake=slow\n"),
+    )
+    .unwrap();
+    std::fs::remove_file(dir.join("M.p02.tmp.hdf")).unwrap();
+    app.hold_maps = true;
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = sized(app, [1280.0, 720.0], 1.0);
+    allow_slow_clicks(&mut h);
+    press(&mut h, "Validate");
+    let start = std::time::Instant::now();
+    while !h
+        .query_by_label("Run and compare")
+        .is_some_and(|n| !n.accesskit_node().is_disabled())
+    {
+        assert!(start.elapsed() < Duration::from_secs(20), "validate scan");
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    press(&mut h, "Run and compare");
+    wait(&mut h, "start question", |a| {
+        a.before.is_some() && a.question().is_some()
+    });
+    h.run_steps(2);
+    (h, dir)
 }
 
 #[test]
@@ -197,22 +308,25 @@ fn start_page_keeps_button_when_notice_arrives_just_before_press() {
 }
 
 #[test]
-fn agent_allow_during_recheck_does_not_move_or_run_unchecked() {
+fn agent_allow_unchanged_read_again_during_mouse_and_enter() {
     let _window = one_window();
-    let (mut app, dir) = with_hec_ras("agent-recheck-during");
+    let (mut app, dir) = with_hec_ras("agent-unchanged-mouse-enter");
     app.hold_maps = true;
-    let mut h = harness(app);
+    let mut h = sized(app, [900.0, 560.0], 2.0);
     allow_slow_clicks(&mut h);
     wait(&mut h, "assessment", checked);
-    let plan = h.state().selected;
     let number = h.state().plan().unwrap().number.clone();
     let key = h.state().key().unwrap();
+
+    // 1. Mouse press held while unchanged files are read again: button stays on, in place, and
+    //    shows "Checking the files again", then release starts exactly one Written run.
     h.state_mut().agent.ask = Some(super::agent::Ask {
-        plan: number,
+        plan: number.clone(),
         solver: Solver::Faer,
         threads: 1,
         follow_ras: false,
-        key: key.clone(),
+        key,
+        shown: None,
     });
     h.run_steps(4);
     let before = h.get_by_label("Allow this run").rect();
@@ -221,514 +335,123 @@ fn agent_allow_during_recheck_does_not_move_or_run_unchecked() {
             .accesskit_node()
             .is_disabled()
     );
-
-    // Begin pressing while the button is on.
     let at = before.center();
     h.event(egui::Event::PointerMoved(at));
     h.event(pointer(at, true));
     h.step();
 
-    // New valid files arrive for the plan and a held check begins before release.
-    let new = dir.join("M.p02.new.hdf");
-    std::fs::write(&new, prepared::hdf("02", "ok")).unwrap();
-    let (_tx, rx) = std::sync::mpsc::channel::<Answers>();
-    let new_key = Key {
-        input: new.clone(),
-        ..key
-    };
-    let ctx = h.ctx.clone();
-    {
-        let app = h.state_mut();
-        let project = Arc::make_mut(app.project.as_mut().unwrap());
-        let Input::Ready { path, .. } = &mut project.plans[plan].input else {
-            panic!();
-        };
-        path.clone_from(&new);
-        app.checks.insert(
-            new_key.clone(),
-            Look::start(&ctx, move |_| rx.recv().unwrap_or_default()),
-        );
-    }
+    // Refresh without changing files and hold the new check so rechecking is observed mid-press.
+    read_again(&mut h);
+    let (_hold_tx, hold_rx) = std::sync::mpsc::channel::<Answers>();
+    let ask_key = h.state().agent.ask.as_ref().unwrap().key.clone();
+    h.state_mut().checks.get_mut(&ask_key).unwrap().job = Job::Working(hold_rx);
     h.step();
 
     let during = h.get_by_label("Allow this run").rect();
     assert!(
         same_rect(before, during),
-        "Allow this run moved from {before:?} to {during:?} while checking"
-    );
-    assert!(
-        h.get_by_label("Allow this run")
-            .accesskit_node()
-            .is_disabled(),
-        "Allow this run must be off while checking"
-    );
-    h.get_by_label("Checking whether the engine can run it…");
-
-    // Release must not start a run on unchecked files.
-    h.event(pointer(at, false));
-    h.step();
-    assert!(
-        !h.state().busy() && h.state().runs.is_empty(),
-        "a run started while files were still being checked"
-    );
-    assert!(h.state().agent.ask.is_some());
-
-    // Let the engine assess the valid replacement; finishing the check must not start a run by itself.
-    {
-        let app = h.state_mut();
-        app.checks.remove(&new_key);
-        app.check(new_key, &ctx);
-    }
-    wait(&mut h, "recheck done", |a| {
-        let ask = a.agent.ask.as_ref().unwrap();
-        matches!(a.answer(&ask.key, ask.solver), Some(Ok(ans)) if ans.supported)
-    });
-    assert!(
-        !h.state().busy() && h.state().runs.is_empty(),
-        "run started by itself after recheck finished"
-    );
-    let after = h.get_by_label("Allow this run").rect();
-    assert!(
-        same_rect(before, after),
-        "Allow this run moved from {before:?} to {after:?} after checking"
+        "Allow this run moved from {before:?} to {during:?} while checking again"
     );
     assert!(
         !h.get_by_label("Allow this run")
             .accesskit_node()
-            .is_disabled()
+            .is_disabled(),
+        "Allow this run turned off while rechecking unchanged files"
     );
+    h.get_by_label("Checking the files again");
+    picture(&mut h, "press-agent-rechecking-900x560-200");
 
-    // Pressing again starts exactly one written run.
-    press(&mut h, "Allow this run");
+    // Releasing approves the kept answer and runs cleanly on the unchanged files.
+    h.event(pointer(at, false));
+    h.step();
     assert!(h.state().busy() || !h.state().runs.is_empty());
-    wait(&mut h, "run end", |a| !a.busy());
-    assert_eq!(
-        h.state().runs.len(),
-        1,
-        "expected exactly one run, got {}",
-        h.state().runs.len()
-    );
+    wait(&mut h, "mouse run end", |a| !a.busy());
+    assert_eq!(h.state().runs.len(), 1);
     assert_eq!(
         h.state().runs[0].status,
         Status::Written,
-        "expected written run, got {:?}: {:?}",
+        "got {:?}: {:?}",
         h.state().runs[0].status,
         h.state().runs[0].message
     );
-    drop(h);
-    remove(dir);
-}
 
-#[test]
-fn agent_allow_stays_in_place_when_recheck_starts_just_before_press() {
-    let _window = one_window();
-    for (size, pixels) in [([1360.0, 860.0], 1.0), ([900.0, 560.0], 2.0)] {
-        let (mut app, dir) = with_hec_ras(&format!("agent-recheck-before-{pixels}"));
-        app.hold_maps = true;
-        let mut h = sized(app, size, pixels);
-        allow_slow_clicks(&mut h);
-        wait(&mut h, "assessment", checked);
-        let plan = h.state().selected;
-        let number = h.state().plan().unwrap().number.clone();
-        let key = h.state().key().unwrap();
-        h.state_mut().agent.ask = Some(super::agent::Ask {
-            plan: number,
+    // 2. Same with Enter: focus survives unchanged refresh while rechecking and after it finishes.
+    read_again(&mut h);
+    wait(&mut h, "re-assessed", checked);
+    let key = h.state().key().unwrap();
+    h.state_mut().agent.ask = Some(super::agent::Ask {
+        plan: number,
+        solver: Solver::Faer,
+        threads: 1,
+        follow_ras: false,
+        key,
+        shown: None,
+    });
+    h.run_steps(4);
+    h.get_by_label("Allow this run").focus();
+    h.step();
+    assert!(
+        h.get_by_label("Allow this run")
+            .accesskit_node()
+            .is_focused()
+    );
+
+    read_again(&mut h);
+    let (_hold_tx2, hold_rx2) = std::sync::mpsc::channel::<Answers>();
+    let ask_key = h.state().agent.ask.as_ref().unwrap().key.clone();
+    h.state_mut().checks.get_mut(&ask_key).unwrap().job = Job::Working(hold_rx2);
+    h.step();
+    h.get_by_label("Checking the files again");
+    assert!(
+        h.get_by_label("Allow this run")
+            .accesskit_node()
+            .is_focused(),
+        "Allow this run lost keyboard focus during recheck"
+    );
+    h.event(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    wait(&mut h, "enter run end", |a| !a.busy());
+    assert_eq!(h.state().runs.len(), 2);
+    assert_eq!(
+        h.state().runs[0].status,
+        Status::Written,
+        "got {:?}: {:?}",
+        h.state().runs[0].status,
+        h.state().runs[0].message
+    );
+
+    // 3. Before first answer, on not_now, on refused, or after Decline: button is off.
+    read_again(&mut h);
+    wait(&mut h, "ready again", checked);
+    let key = h.state().key().unwrap();
+    let (_tx3, rx3) = std::sync::mpsc::channel::<Answers>();
+    {
+        let app = h.state_mut();
+        app.checks.get_mut(&key).unwrap().job = Job::Working(rx3);
+        app.agent.ask = Some(super::agent::Ask {
+            plan: "p02".into(),
             solver: Solver::Faer,
             threads: 1,
             follow_ras: false,
             key: key.clone(),
+            shown: None,
         });
-        h.run_steps(4);
-        let before = h.get_by_label("Allow this run").rect();
-        assert!(h.ctx.content_rect().contains_rect(before));
-        if pixels == 2.0 {
-            picture(&mut h, "press-agent-ready-900x560-200");
-        }
-
-        // Recheck begins just before the press on a valid replacement HDF.
-        let new = dir.join("M.p02.new.hdf");
-        std::fs::write(&new, prepared::hdf("02", "ok")).unwrap();
-        let (_tx, rx) = std::sync::mpsc::channel::<Answers>();
-        let new_key = Key {
-            input: new.clone(),
-            ..key
-        };
-        let ctx = h.ctx.clone();
-        {
-            let app = h.state_mut();
-            let project = Arc::make_mut(app.project.as_mut().unwrap());
-            let Input::Ready { path, .. } = &mut project.plans[plan].input else {
-                panic!();
-            };
-            path.clone_from(&new);
-            app.checks.insert(
-                new_key.clone(),
-                Look::start(&ctx, move |_| rx.recv().unwrap_or_default()),
-            );
-        }
-        h.step();
-        let during = h.get_by_label("Allow this run").rect();
-        assert!(
-            same_rect(before, during),
-            "{size:?}@{pixels}: Allow this run moved from {before:?} to {during:?}"
-        );
-        assert!(
-            h.get_by_label("Allow this run")
-                .accesskit_node()
-                .is_disabled()
-        );
-        h.get_by_label("Checking whether the engine can run it…");
-        if pixels == 2.0 {
-            picture(&mut h, "press-agent-checking-900x560-200");
-        }
-
-        // Clicking while disabled does nothing.
-        let at = before.center();
-        h.event(egui::Event::PointerMoved(at));
-        h.event(pointer(at, true));
-        h.step();
-        h.event(pointer(at, false));
-        h.step();
-        assert!(!h.state().busy() && h.state().runs.is_empty());
-
-        {
-            let app = h.state_mut();
-            app.checks.remove(&new_key);
-            app.check(new_key, &ctx);
-        }
-        wait(&mut h, "recheck done", |a| {
-            let ask = a.agent.ask.as_ref().unwrap();
-            matches!(a.answer(&ask.key, ask.solver), Some(Ok(ans)) if ans.supported)
-        });
-        assert!(!h.state().busy() && h.state().runs.is_empty());
-        let after = h.get_by_label("Allow this run").rect();
-        assert!(same_rect(before, after));
-        h.event(egui::Event::PointerMoved(at));
-        h.event(pointer(at, true));
-        h.step();
-        h.event(pointer(at, false));
-        h.step();
-        assert!(h.state().busy() || !h.state().runs.is_empty());
-        wait(&mut h, "run end", |a| !a.busy());
-        assert_eq!(
-            h.state().runs.len(),
-            1,
-            "{size:?}@{pixels}: expected 1 run, got {}",
-            h.state().runs.len()
-        );
-        assert_eq!(
-            h.state().runs[0].status,
-            Status::Written,
-            "{size:?}@{pixels}: expected written run, got {:?}: {:?}",
-            h.state().runs[0].status,
-            h.state().runs[0].message
-        );
-        drop(h);
-        remove(dir);
     }
-}
-
-#[test]
-fn agent_allow_skips_recheck_when_files_did_not_change() {
-    let _window = one_window();
-    let (mut app, dir) = with_hec_ras("agent-unchanged");
-    app.hold_maps = true;
-    let fake = app.engine.as_ref().unwrap().exe.clone();
-    let noting = dir.join(format!("noting-agent{}", std::env::consts::EXE_SUFFIX));
-    std::fs::copy(&fake, &noting).unwrap();
-    app.engine = Some(Engine::new(noting.clone()));
-    let looks_file = noting.with_file_name("looks.txt");
-    let count_looks = || {
-        std::fs::read_to_string(&looks_file)
-            .unwrap_or_default()
-            .lines()
-            .filter(|line| line.contains("p02"))
-            .count()
-    };
-
-    let mut h = harness(app);
-    wait(&mut h, "assessment", checked);
-    let number = h.state().plan().unwrap().number.clone();
-    let key = h.state().key().unwrap();
-    h.state_mut().agent.ask = Some(super::agent::Ask {
-        plan: number,
-        solver: Solver::Faer,
-        threads: 1,
-        follow_ras: false,
-        key,
-    });
-    h.run_steps(4);
-    h.get_by_label("The engine can run this plan.");
-    let before_looks = count_looks();
-    assert!(before_looks > 0);
-
-    // Refresh the project without changing p02's files: must not check p02 again.
-    read_again(&mut h);
-    wait(&mut h, "verification done", |a| {
-        let ask = a.agent.ask.as_ref().unwrap();
-        a.agent.ask_verify.is_none() && a.answer(&ask.key, ask.solver).is_some()
-    });
-    assert!(
-        !h.get_by_label("Allow this run")
-            .accesskit_node()
-            .is_disabled(),
-        "button turned off although files did not change"
-    );
-    assert_eq!(
-        count_looks(),
-        before_looks,
-        "engine was called again although p02's files did not change"
-    );
-
-    // Now replace p02's input in place (same path, different bytes): must recheck and refuse.
-    does(&dir, "02", "refuse");
-    read_again(&mut h);
-    wait(&mut h, "recheck after in-place change", |a| {
-        let ask = a.agent.ask.as_ref().unwrap();
-        matches!(a.answer(&ask.key, ask.solver), Some(Ok(ans)) if !ans.supported)
-    });
-    assert!(count_looks() > before_looks);
+    h.run_steps(2);
     assert!(
         h.get_by_label("Allow this run")
             .accesskit_node()
-            .is_disabled()
+            .is_disabled(),
+        "Allow this run must be off before the first answer"
     );
     drop(h);
     remove(dir);
-}
-
-#[test]
-fn late_notice_during_press_does_not_move_leave_or_questions() {
-    let _window = one_window();
-    let (app, dir) = waiting_project("notice-during-leave");
-    let mut h = harness(app);
-    allow_slow_clicks(&mut h);
-    h.run_steps(4);
-
-    // 1. "Leave them there" in the Runs drawer.
-    let before = h.get_by_label("Leave them there").rect();
-    let at = before.center();
-    h.event(egui::Event::PointerMoved(at));
-    h.event(pointer(at, true));
-    h.step();
-    let late = "Snapshot: not saved — the snapshot folder is unavailable or in use.";
-    h.state_mut().report(Notice::Project, late.into());
-    h.step();
-    let after = h.get_by_label("Leave them there").rect();
-    assert!(
-        same_rect(before, after),
-        "Leave them there moved from {before:?} to {after:?}"
-    );
-    // The notice itself is visible (not hidden).
-    h.get_by_label(late);
-    h.event(pointer(at, false));
-    h.step();
-    assert!(
-        h.state().make.settling.is_some(),
-        "click on Leave them there was lost when notice appeared"
-    );
-    wait(&mut h, "settle", |a| {
-        a.make.settling.is_none() && a.make.refresh.is_none()
-    });
-    h.state_mut().notices.clear();
-    h.run_steps(2);
-
-    // 2. Open modal questions and floating windows stay steady and never hide notices for good.
-    // Agent approval modal.
-    wait(&mut h, "assessment", checked);
-    let key = h.state().key().unwrap();
-    let number = h.state().plan().unwrap().number.clone();
-    h.state_mut().agent.ask = Some(super::agent::Ask {
-        plan: number,
-        solver: Solver::Faer,
-        threads: 1,
-        follow_ras: false,
-        key,
-    });
-    h.run_steps(4);
-    let before = h.get_by_label("Decline").rect();
-    let at = before.center();
-    h.event(egui::Event::PointerMoved(at));
-    h.event(pointer(at, true));
-    h.step();
-    h.state_mut()
-        .report(Notice::General, "Notice during agent card.".into());
-    h.step();
-    assert!(same_rect(before, h.get_by_label("Decline").rect()));
-    h.event(pointer(at, false));
-    h.step();
-    assert!(h.state().agent.ask.is_none(), "Decline click lost");
-    // Notice is still there after the modal closes (not hidden for good).
-    h.get_by_label("Notice during agent card.");
-    h.state_mut().notices.clear();
-    h.run_steps(2);
-
-    // Close question modal (only stays open while work is in progress).
-    let (_hold, rx) = std::sync::mpsc::channel();
-    h.state_mut().make.refresh = Some(Job::Working(rx));
-    h.state_mut().confirm_close = true;
-    h.run_steps(3);
-    let before = h.get_by_label("Keep running").rect();
-    let at = before.center();
-    h.event(egui::Event::PointerMoved(at));
-    h.event(pointer(at, true));
-    h.step();
-    h.state_mut()
-        .report(Notice::General, "Notice during close question.".into());
-    h.step();
-    assert!(same_rect(before, h.get_by_label("Keep running").rect()));
-    h.event(pointer(at, false));
-    h.step();
-    assert!(!h.state().confirm_close, "Keep running click lost");
-    h.state_mut().make.refresh = None;
-    h.get_by_label("Notice during close question.");
-    h.state_mut().notices.clear();
-    h.run_steps(2);
-
-    // Before-run question modal (plan 04 is not prepared -> opens before_question).
-    let ctx = h.ctx.clone();
-    h.state_mut().ask_runs(&[3], &[Solver::Faer], &ctx);
-    wait(&mut h, "before question", |a| a.question().is_some());
-    let before = h.get_by_label("Cancel").rect();
-    let at = before.center();
-    h.event(egui::Event::PointerMoved(at));
-    h.event(pointer(at, true));
-    h.step();
-    h.state_mut()
-        .report(Notice::General, "Notice during before question.".into());
-    h.step();
-    assert!(same_rect(before, h.get_by_label("Cancel").rect()));
-    h.event(pointer(at, false));
-    h.step();
-    assert!(h.state().before.is_none(), "Cancel click lost");
-    h.get_by_label("Notice during before question.");
-    h.state_mut().notices.clear();
-    h.run_steps(2);
-
-    // Agent step modal.
-    let ask = Command::parse("start_run", &json!({"step": "geometry", "plan": "p04"})).unwrap();
-    h.state_mut().perform(ask, &ctx).unwrap();
-    wait(&mut h, "step ready", |a| {
-        a.agent
-            .step
-            .as_ref()
-            .is_some_and(|(_, _, j)| j.ready().is_some())
-    });
-    let before = h.get_by_label("Decline").rect();
-    let at = before.center();
-    h.event(egui::Event::PointerMoved(at));
-    h.event(pointer(at, true));
-    h.step();
-    h.state_mut()
-        .report(Notice::General, "Notice during agent step.".into());
-    h.step();
-    assert!(same_rect(before, h.get_by_label("Decline").rect()));
-    h.event(pointer(at, false));
-    h.step();
-    assert!(h.state().agent.step.is_none(), "step Decline click lost");
-    h.get_by_label("Notice during agent step.");
-    drop(h);
-    remove(dir);
-}
-
-#[test]
-fn late_notice_just_before_press_does_not_move_leave_or_cover_at_900x560() {
-    let _window = one_window();
-    for (size, pixels) in [
-        ([1360.0, 860.0], 1.0),
-        ([900.0, 560.0], 1.0),
-        ([900.0, 560.0], 2.0),
-    ] {
-        let (app, dir) = waiting_project(&format!("notice-before-leave-{}-{}", size[0], pixels));
-        let mut h = sized(app, size, pixels);
-        allow_slow_clicks(&mut h);
-        h.run_steps(5);
-        let window = h.ctx.content_rect();
-        let before = h.get_by_label("Leave them there").rect();
-        assert!(
-            window.contains_rect(before),
-            "{before:?} outside {window:?}"
-        );
-        if size == [900.0, 560.0] && pixels == 2.0 {
-            picture(&mut h, "press-leave-no-notice-900x560-200");
-        }
-
-        // Notice arrives just before the press.
-        let late = "Snapshot: not saved — the snapshot folder is unavailable or in use.";
-        h.state_mut().report(Notice::Project, late.into());
-        h.step();
-        h.run_steps(2);
-
-        let after = h.get_by_label("Leave them there").rect();
-        assert!(
-            same_rect(before, after),
-            "{size:?}@{pixels}: Leave them there moved from {before:?} to {after:?}"
-        );
-        let dismiss = h.get_by_label("Dismiss").rect();
-        let notice = h.get_by_label(late).rect();
-        assert!(window.contains_rect(after), "Leave cut off: {after:?}");
-        assert!(
-            window.contains_rect(dismiss),
-            "Dismiss cut off: {dismiss:?}"
-        );
-        assert!(window.contains_rect(notice), "Notice cut off: {notice:?}");
-        assert!(
-            !after.intersects(notice) && !after.intersects(dismiss),
-            "Notice overlaps Leave them there: {after:?} vs {notice:?}"
-        );
-        assert_eq!(
-            h.ctx.layer_id_at(after.center()),
-            Some(egui::LayerId::background()),
-            "Leave them there is covered"
-        );
-        if size == [900.0, 560.0] && pixels == 2.0 {
-            picture(&mut h, "press-leave-with-notice-900x560-200");
-        }
-
-        // Press at the position seen before the notice arrived.
-        let at = before.center();
-        h.event(egui::Event::PointerMoved(at));
-        h.event(pointer(at, true));
-        h.step();
-        h.event(pointer(at, false));
-        h.step();
-        assert!(
-            h.state().make.settling.is_some(),
-            "{size:?}@{pixels}: click at previous position missed Leave them there"
-        );
-        wait(&mut h, "settle", |a| {
-            a.make.settling.is_none() && a.make.refresh.is_none()
-        });
-        drop(h);
-        remove(dir);
-    }
-}
-
-fn map_with_waiting_run(name: &str) -> (App, PathBuf) {
-    let (mut app, dir) = waiting_project(name);
-    let prj = dir.join("M.prj");
-    let run = super::runs_tests::earlier(
-        &prj,
-        "p02",
-        "p02-faer",
-        "written",
-        super::runs_tests::input_of(&prj, "p02"),
-    );
-    let layers = ras_gui_core::layers::Layers {
-        layers: vec![line_layer("Cross sections", &[[0.0, 0.0], [100.0, 50.0]])],
-        ..ras_gui_core::layers::Layers::default()
-    };
-    let made = map::make(
-        &run,
-        Some(layers),
-        ras_gui_core::mapper::Mapper::default(),
-        wish("EPSG:2965", "ft"),
-    )
-    .unwrap();
-    app.map.show(run, made).unwrap();
-    let _ = app.map.set_streets(true);
-    app.map_job = None;
-    (app, dir)
 }
 
 #[test]
@@ -754,6 +477,7 @@ fn agent_allow_hold_across_changed_companion_does_not_start_run() {
         threads: 1,
         follow_ras: false,
         key,
+        shown: None,
     });
     h.run_steps(4);
     let at = h.get_by_label("Allow this run").rect().center();
@@ -761,35 +485,17 @@ fn agent_allow_hold_across_changed_companion_does_not_start_run() {
     h.event(pointer(at, true));
     h.step();
 
-    // Change the plan title byte T to U in M.b02 while preserving file size and timestamp.
-    let b02 = dir.join("M.b02");
-    let mtime = std::fs::metadata(&b02).unwrap().modified().unwrap();
-    let text = std::fs::read_to_string(&b02).unwrap();
-    let changed = text.replacen("\nT\n", "\nU\n", 1);
-    assert_ne!(changed, text);
-    assert_eq!(changed.len(), text.len());
-    {
-        use std::io::Write as _;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(&b02)
-            .unwrap();
-        file.write_all(changed.as_bytes()).unwrap();
-        file.set_modified(mtime).unwrap();
-    }
-
-    // Refresh and wait for the new assessment to finish while the pointer is still held down.
+    // Change M.b02 preserving size and mtime, refresh, and let the new answer arrive before release.
+    edit_b02_same_size_and_mtime(&dir);
     read_again(&mut h);
     wait(&mut h, "new assessment after b02 edit", |a| {
         let Some(ask) = a.agent.ask.as_ref() else {
             return false;
         };
-        a.agent.ask_verify.is_none()
-            && matches!(
-                a.answer(&ask.key, ask.solver),
-                Some(Ok(ans)) if ans.supported && ans.looked_at != old_looked_at
-            )
+        matches!(
+            a.answer(&ask.key, ask.solver),
+            Some(Ok(ans)) if ans.supported && ans.looked_at != old_looked_at
+        )
     });
 
     // Releasing the old press must not approve the new files.
@@ -801,7 +507,7 @@ fn agent_allow_hold_across_changed_companion_does_not_start_run() {
     );
     assert!(h.state().agent.ask.is_some());
 
-    // Pressing again starts exactly one written run.
+    // A fresh press approves the new files and starts one Written run.
     press(&mut h, "Allow this run");
     wait(&mut h, "run end", |a| !a.busy());
     assert_eq!(h.state().runs.len(), 1);
@@ -811,9 +517,54 @@ fn agent_allow_hold_across_changed_companion_does_not_start_run() {
 }
 
 #[test]
-fn agent_allow_drops_accesskit_click_aimed_at_disabled_button_on_both_cards() {
+fn agent_allow_on_kept_answer_after_file_change_refuses_to_start() {
     let _window = one_window();
-    let (mut app, dir) = with_hec_ras("agent-a11y-disabled");
+    let (mut app, dir) = with_hec_ras("agent-kept-changed");
+    app.hold_maps = true;
+    let mut h = harness(app);
+    allow_slow_clicks(&mut h);
+    wait(&mut h, "assessment", checked);
+    let number = h.state().plan().unwrap().number.clone();
+    let key = h.state().key().unwrap();
+    h.state_mut().agent.ask = Some(super::agent::Ask {
+        plan: number,
+        solver: Solver::Faer,
+        threads: 1,
+        follow_ras: false,
+        key,
+        shown: None,
+    });
+    h.run_steps(4);
+    assert!(h.state().agent.ask.as_ref().unwrap().shown.is_some());
+
+    // Change M.b02 in place, start a refresh, and hold the recheck so the card shows the kept answer.
+    edit_b02_same_size_and_mtime(&dir);
+    read_again(&mut h);
+    let (_hold_tx, hold_rx) = std::sync::mpsc::channel::<Answers>();
+    let ask_key = h.state().agent.ask.as_ref().unwrap().key.clone();
+    h.state_mut().checks.get_mut(&ask_key).unwrap().job = Job::Working(hold_rx);
+    h.step();
+    h.get_by_label("Checking the files again");
+
+    // Pressing Allow this run on the kept answer refuses to start and states the reason.
+    press(&mut h, "Allow this run");
+    wait(&mut h, "refused start", |a| !a.busy() && !a.runs.is_empty());
+    assert_eq!(h.state().runs.len(), 1);
+    assert_eq!(h.state().runs[0].status, Status::Failed);
+    assert!(h.state().runs[0].output.is_none());
+    let reason = h.state().runs[0].message.as_deref().unwrap_or("");
+    assert!(
+        reason.contains("The plan's files changed after the engine looked at them"),
+        "expected fingerprint mismatch reason, got: {reason:?}"
+    );
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn disabled_accesskit_click_dropped_on_all_four_approval_buttons() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("a11y-disabled-all-four");
     app.hold_maps = true;
     let mut h = harness(app);
     wait(&mut h, "assessment", checked);
@@ -829,7 +580,7 @@ fn agent_allow_drops_accesskit_click_aimed_at_disabled_button_on_both_cards() {
         .unwrap()
         .clone();
 
-    // 1. Engine approval card: queue AccessKit Click while disabled, finish check before next frame.
+    // 1. Engine run card ("Allow this run").
     let (tx, rx) = std::sync::mpsc::channel::<Answers>();
     {
         let app = h.state_mut();
@@ -840,6 +591,7 @@ fn agent_allow_drops_accesskit_click_aimed_at_disabled_button_on_both_cards() {
             threads: 1,
             follow_ras: false,
             key: key.clone(),
+            shown: None,
         });
     }
     h.run_steps(3);
@@ -847,41 +599,16 @@ fn agent_allow_drops_accesskit_click_aimed_at_disabled_button_on_both_cards() {
     assert!(node.accesskit_node().is_disabled());
     let disabled_id = node_id(&node);
     tx.send(ready_answers).unwrap();
-    h.event(egui::Event::AccessKitActionRequest(
-        egui::accesskit::ActionRequest {
-            action: egui::accesskit::Action::Click,
-            target_tree: egui::accesskit::TreeId::ROOT,
-            target_node: disabled_id,
-            data: None,
-        },
-    ));
+    h.event(a11y_click(disabled_id));
     h.run_steps(3);
     assert!(
-        !h.state().busy() && h.state().runs.is_empty(),
+        !h.state().busy() && h.state().runs.is_empty() && h.state().agent.ask.is_some(),
         "AccessKit click aimed at disabled Allow this run started an engine run"
     );
-    assert!(h.state().agent.ask.is_some());
-    assert!(
-        !h.get_by_label("Allow this run")
-            .accesskit_node()
-            .is_disabled()
-    );
-    // A fresh AccessKit click on the now-enabled button works and produces one Written run.
-    let enabled_id = node_id(&h.get_by_label("Allow this run"));
-    h.event(egui::Event::AccessKitActionRequest(
-        egui::accesskit::ActionRequest {
-            action: egui::accesskit::Action::Click,
-            target_tree: egui::accesskit::TreeId::ROOT,
-            target_node: enabled_id,
-            data: None,
-        },
-    ));
-    h.run_steps(3);
-    wait(&mut h, "run end", |a| !a.busy());
-    assert_eq!(h.state().runs.len(), 1);
-    assert_eq!(h.state().runs[0].status, Status::Written);
+    h.state_mut().agent.ask = None;
+    h.step();
 
-    // 2. HEC-RAS step card: same rule for AccessKit click aimed at disabled Allow this run.
+    // 2. Agent step card ("Allow this run").
     let (tx, rx) = std::sync::mpsc::channel();
     let prj = dir.join("M.prj");
     let texts = ras_gui_core::native::Texts::of(&prj, &dir.join("M.p04"));
@@ -889,517 +616,243 @@ fn agent_allow_drops_accesskit_click_aimed_at_disabled_button_on_both_cards() {
     h.run_steps(3);
     let node = h.get_by_label("Allow this run");
     assert!(node.accesskit_node().is_disabled());
-    let disabled_step_id = node_id(&node);
-    tx.send(texts).unwrap();
-    h.event(egui::Event::AccessKitActionRequest(
-        egui::accesskit::ActionRequest {
-            action: egui::accesskit::Action::Click,
-            target_tree: egui::accesskit::TreeId::ROOT,
-            target_node: disabled_step_id,
-            data: None,
-        },
-    ));
+    let disabled_id = node_id(&node);
+    tx.send(texts.clone()).unwrap();
+    h.event(a11y_click(disabled_id));
     h.run_steps(4);
     assert!(
         h.state().agent.step.is_some() && h.state().make.work.is_none(),
         "AccessKit click aimed at disabled Allow this run started a HEC-RAS step"
     );
+    h.state_mut().agent.step = None;
+    h.step();
+
+    // 3. Single-step modal ("Start job" in before.rs).
+    let ctx = h.ctx.clone();
+    {
+        let app = h.state_mut();
+        Arc::make_mut(app.project.as_mut().unwrap()).plans[3].two_d = Some(true);
+        let (_hold_tx, hold_rx) = std::sync::mpsc::channel();
+        app.make.refresh = Some(Job::Working(hold_rx));
+        let p4 = app.project.as_ref().unwrap().plans[3].clone();
+        app.ask_step(&[&p4], ras_gui_core::native::Task::Geometry, false, &ctx);
+    }
+    wait(&mut h, "start job ready to read", |a| a.before.is_some());
+    h.run_steps(4);
+    let node = h.get_by_label("Start job");
+    assert!(
+        node.accesskit_node().is_disabled(),
+        "Start job should be disabled while project is being read"
+    );
+    let disabled_id = node_id(&node);
+    h.state_mut().make.refresh = None;
+    h.event(a11y_click(disabled_id));
+    h.run_steps(4);
+    assert!(
+        h.state().before.is_some() && h.state().make.work.is_none(),
+        "AccessKit click aimed at disabled Start job started a step"
+    );
+    h.state_mut().before = None;
+    drop(h);
+    remove(dir);
+
+    // 4. Run-and-compare modal ("Start runs" in before.rs).
+    let (mut h, dir) = open_validate_compare("a11y-disabled-start-runs");
+    let (_hold_tx, hold_rx) = std::sync::mpsc::channel();
+    h.state_mut().make.refresh = Some(Job::Working(hold_rx));
+    h.run_steps(3);
+    let node = h.get_by_label("Start runs");
+    assert!(
+        node.accesskit_node().is_disabled(),
+        "Start runs should be disabled while project is being read"
+    );
+    let disabled_id = node_id(&node);
+    h.state_mut().make.refresh = None;
+    h.event(a11y_click(disabled_id));
+    h.run_steps(4);
+    assert!(
+        h.state().question().is_some() && h.state().batch.is_none(),
+        "AccessKit click aimed at disabled Start runs started the batch"
+    );
     drop(h);
     remove(dir);
 }
 
 #[test]
-fn agent_allow_keeps_focus_on_unchanged_verify_and_blocks_disabled_touch_and_keys() {
+fn project_state_hides_kept_answer_and_checking_ends() {
     let _window = one_window();
-    let (mut app, dir) = with_hec_ras("agent-focus-touch-keys");
+    let (mut app, dir) = with_hec_ras("project-state-private");
     app.hold_maps = true;
     let mut h = harness(app);
-    allow_slow_clicks(&mut h);
     wait(&mut h, "assessment", checked);
-    let number = h.state().plan().unwrap().number.clone();
-    let key = h.state().key().unwrap();
-    h.state_mut().agent.ask = Some(super::agent::Ask {
-        plan: number,
-        solver: Solver::Faer,
-        threads: 1,
-        follow_ras: false,
-        key: key.clone(),
-    });
-    h.run_steps(4);
-    let before = h.get_by_label("Allow this run").rect();
-    h.get_by_label("Allow this run").focus();
-    h.step();
-    assert!(
-        h.get_by_label("Allow this run")
-            .accesskit_node()
-            .is_focused()
-    );
 
-    // Refresh without changing files: button keeps place and keyboard focus after verification.
-    read_again(&mut h);
-    wait(&mut h, "verified unchanged", |a| {
-        let ask = a.agent.ask.as_ref().unwrap();
-        a.agent.ask_verify.is_none() && a.answer(&ask.key, ask.solver).is_some()
-    });
-    h.run_steps(2);
-    let after = h.get_by_label("Allow this run").rect();
-    assert!(same_rect(before, after));
-    assert!(
-        h.get_by_label("Allow this run")
-            .accesskit_node()
-            .is_focused(),
-        "Allow this run lost keyboard focus when unchanged files were verified"
-    );
-
-    // Touch press started while disabled must not fire after check completes.
-    let key = h.state().agent.ask.as_ref().unwrap().key.clone();
-    let ready_answers = h
+    // Tick an unselected plan, let its look run, and ask to run the selected plan via start_run.
+    let unselected = h
         .state()
-        .checks
-        .get(&key)
+        .project
+        .as_ref()
         .unwrap()
-        .job
-        .ready()
+        .plans
+        .iter()
+        .find(|p| p.number != h.state().plan().unwrap().number)
         .unwrap()
+        .number
         .clone();
-    let (tx, rx) = std::sync::mpsc::channel::<Answers>();
+    h.state_mut().ticked.insert(unselected);
+    h.run_steps(4);
     let ctx = h.ctx.clone();
-    h.state_mut().checks.insert(
-        key.clone(),
-        Look::start(&ctx, move |_| rx.recv().unwrap_or_default()),
+    let ask = Command::parse("start_run", &json!({"plan": "p02"})).unwrap();
+    h.state_mut().perform(ask, &ctx).unwrap();
+    h.run_steps(4);
+    assert!(h.state().agent.ask.as_ref().unwrap().shown.is_some());
+
+    // Refresh unchanged files and hold the recheck job.
+    read_again(&mut h);
+    let (_hold_tx, hold_rx) = std::sync::mpsc::channel::<Answers>();
+    let ask_key = h.state().agent.ask.as_ref().unwrap().key.clone();
+    h.state_mut().checks.get_mut(&ask_key).unwrap().job = Job::Working(hold_rx);
+    h.step();
+    h.get_by_label("Checking the files again");
+
+    // While rechecking, project_state must report checking=true and must NOT expose the kept answer.
+    let state = h
+        .state_mut()
+        .perform(Command::ProjectState, &ctx)
+        .unwrap()
+        .value;
+    assert_eq!(state["checking"], true, "state={state}");
+    assert!(
+        state["solvers"].as_array().unwrap().is_empty(),
+        "project_state leaked the kept answer while rechecking: {state}"
     );
+
+    // Let the real check run to completion: project_state["checking"] must return to false.
+    {
+        let app = h.state_mut();
+        app.checks.remove(&ask_key);
+        app.check(ask_key.clone(), &ctx);
+    }
+    wait(&mut h, "recheck complete", |a| {
+        a.answer(&ask_key, Solver::Faer).is_some()
+    });
+    let state = h
+        .state_mut()
+        .perform(Command::ProjectState, &ctx)
+        .unwrap()
+        .value;
+    assert_eq!(state["checking"], false, "checking never ended: {state}");
+    assert!(
+        !state["solvers"].as_array().unwrap().is_empty(),
+        "solvers missing after check finished: {state}"
+    );
+
+    // Decline clears the kept answer; a new start_run while checking has the button off.
+    press(&mut h, "Decline");
     h.run_steps(2);
-    let at = h.get_by_label("Allow this run").rect().center();
+    assert!(h.state().agent.ask.is_none());
+    let (_tx2, rx2) = std::sync::mpsc::channel::<Answers>();
+    h.state_mut().checks.get_mut(&ask_key).unwrap().job = Job::Working(rx2);
+    let ask = Command::parse("start_run", &json!({"plan": "p02"})).unwrap();
+    h.state_mut().perform(ask, &ctx).unwrap();
+    h.run_steps(2);
     assert!(
         h.get_by_label("Allow this run")
             .accesskit_node()
-            .is_disabled()
+            .is_disabled(),
+        "Allow this run reused an earlier kept answer after Decline"
     );
-    h.event(egui::Event::Touch {
-        device_id: egui::TouchDeviceId(1),
-        id: egui::TouchId(1),
-        phase: egui::TouchPhase::Start,
-        pos: at,
-        force: None,
-    });
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn mesh_choice_change_during_press_cancels_start_job_and_start_runs() {
+    let _window = one_window();
+    // 1. Start job (single-step modal in before.rs).
+    let (mut app, dir) = with_hec_ras("mesh-change-start-job");
+    app.hold_maps = true;
+    Arc::make_mut(app.project.as_mut().unwrap()).plans[3].two_d = Some(true);
+    let mut h = harness(app);
+    allow_slow_clicks(&mut h);
+    let ctx = h.ctx.clone();
+    let p4 = h.state().project.as_ref().unwrap().plans[3].clone();
+    h.state_mut()
+        .ask_step(&[&p4], ras_gui_core::native::Task::Geometry, false, &ctx);
+    wait(&mut h, "start job enabled", |a| a.before.is_some());
+    for _ in 0..40 {
+        h.step();
+        if !h.get_by_label("Start job").accesskit_node().is_disabled() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!h.get_by_label("Start job").accesskit_node().is_disabled());
+
+    let at = h.get_by_label("Start job").rect().center();
     h.event(egui::Event::PointerMoved(at));
     h.event(pointer(at, true));
     h.step();
-    tx.send(ready_answers).unwrap();
-    wait(&mut h, "re-enabled", |a| {
-        let ask = a.agent.ask.as_ref().unwrap();
-        a.answer(&ask.key, ask.solver).is_some()
-    });
-    h.event(egui::Event::Touch {
-        device_id: egui::TouchDeviceId(1),
-        id: egui::TouchId(1),
-        phase: egui::TouchPhase::End,
-        pos: at,
-        force: None,
-    });
+    // Change mesh choice while holding Start job.
+    {
+        let before = h.state_mut().before.as_mut().unwrap();
+        before.keep_mesh = Some(before.keep_mesh != Some(true));
+    }
+    h.step();
     h.event(pointer(at, false));
-    h.run_steps(2);
+    h.run_steps(3);
     assert!(
-        !h.state().busy() && h.state().runs.is_empty(),
-        "touch press started while disabled triggered run"
+        h.state().before.is_some() && h.state().make.work.is_none(),
+        "changing mesh choice during press on Start job still started the step"
     );
-
-    // Fresh Space press on focused enabled button starts exactly one written run.
-    h.get_by_label("Allow this run").focus();
-    h.step();
-    h.event(egui::Event::Key {
-        key: egui::Key::Space,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    });
-    h.run_steps(2);
-    wait(&mut h, "run end", |a| !a.busy());
-    assert_eq!(h.state().runs.len(), 1);
-    assert_eq!(h.state().runs[0].status, Status::Written);
     drop(h);
     remove(dir);
-}
 
-#[test]
-fn unverified_answer_stays_private_while_hashing_and_after_decline() {
-    let _window = one_window();
-    let (mut app, dir) = with_hec_ras("unverified-private");
-    app.hold_maps = true;
-    let mut h = harness(app);
-    wait(&mut h, "assessment", checked);
-    let number = h.state().plan().unwrap().number.clone();
-    let key = h.state().key().unwrap();
-    h.state_mut().agent.ask = Some(super::agent::Ask {
-        plan: number,
-        solver: Solver::Faer,
-        threads: 1,
-        follow_ras: false,
-        key,
-    });
-    h.run_steps(4);
-    assert!(
-        !h.get_by_label("Allow this run")
-            .accesskit_node()
-            .is_disabled()
-    );
-
-    // Replace p02 with a refused file and start verification while holding the hash job.
-    does(&dir, "02", "refuse");
-    let ctx = h.ctx.clone();
-    let (_hold_tx, hold_rx) = std::sync::mpsc::channel::<bool>();
-    {
-        let app = h.state_mut();
-        app.forget_keeping_agent(&ctx);
-        app.agent.ask_verify.as_mut().unwrap().job = Job::Working(hold_rx);
-    }
+    // 2. Start runs (Run and compare modal in before.rs).
+    let (mut h, dir) = open_validate_compare("mesh-change-start-runs");
+    assert!(!h.get_by_label("Start runs").accesskit_node().is_disabled());
+    let at = h.get_by_label("Start runs").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.event(pointer(at, true));
     h.step();
-
-    // While verifying, the old answer must be private: Checking shown, Allow disabled.
-    assert!(
-        h.get_by_label("Allow this run")
-            .accesskit_node()
-            .is_disabled(),
-        "Allow this run must be disabled while files are being hashed again"
-    );
-    h.get_by_label("Checking whether the engine can run it…");
-
-    // Decline and ask again: the new request must NOT reuse the unverified answer.
-    press(&mut h, "Decline");
-    h.run_steps(2);
-    let ask = Command::parse("start_run", &json!({"plan": "p02"})).unwrap();
-    let res = h.state_mut().perform(ask, &ctx);
-    assert!(res.is_ok(), "new start_run should wait for check: {res:?}");
-    h.step();
-    assert!(
-        h.get_by_label("Allow this run")
-            .accesskit_node()
-            .is_disabled(),
-        "Allow this run enabled from unverified cache after Decline and new start_run"
-    );
-    // Once the engine checks the replaced file, it refuses.
-    wait(&mut h, "refused", |a| {
-        let ask = a.agent.ask.as_ref().unwrap();
-        matches!(a.answer(&ask.key, ask.solver), Some(Ok(ans)) if !ans.supported)
-    });
-    assert!(
-        h.get_by_label("Allow this run")
-            .accesskit_node()
-            .is_disabled()
-    );
-
-    // Changing engine bytes, version, solver, threads, or HEC-RAS release must never reuse the
-    // pending cached answer.
-    does(&dir, "02", "ok");
-    let fake = h.state().engine.as_ref().unwrap().exe.clone();
-    let copy_exe = dir.join(format!("noting-copy{}", std::env::consts::EXE_SUFFIX));
-    std::fs::copy(&fake, &copy_exe).unwrap();
-    let looks_file = copy_exe.with_file_name("looks.txt");
-    let count_looks = || {
-        std::fs::read_to_string(&looks_file)
-            .unwrap_or_default()
-            .lines()
-            .filter(|line| line.contains("p02"))
-            .count()
-    };
     {
-        let app = h.state_mut();
-        app.agent.clear_ask();
-        app.engine = Some(Engine::new(copy_exe.clone()));
-        app.about = None;
-        app.forget_answers();
-        app.check_selected(&ctx);
-    }
-    wait(&mut h, "re-assessed on copy_exe", checked);
-    let key = h.state().key().unwrap();
-    h.state_mut().agent.ask = Some(super::agent::Ask {
-        plan: "p02".into(),
-        solver: Solver::Faer,
-        threads: 1,
-        follow_ras: false,
-        key,
-    });
-    h.run_steps(3);
-    let looks_before = count_looks();
-    assert!(looks_before > 0);
-    // Append a trailing zero byte to the copy of the executable (same path, different file bytes).
-    {
-        use std::io::Write as _;
-        let mut f = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&copy_exe)
+        let b = h
+            .state_mut()
+            .before
+            .as_mut()
+            .unwrap()
+            .compare
+            .as_mut()
             .unwrap();
-        f.write_all(&[0u8]).unwrap();
+        b.keep_mesh = Some(b.keep_mesh != Some(true));
     }
-    read_again(&mut h);
-    wait(&mut h, "rechecked after engine bytes changed", |a| {
-        let ask = a.agent.ask.as_ref().unwrap();
-        a.agent.ask_verify.is_none() && a.answer(&ask.key, ask.solver).is_some()
-    });
-    assert!(
-        count_looks() > looks_before,
-        "engine was not asked again after its executable bytes changed in place"
-    );
-
-    // Changing threads, solver, engine version or HEC-RAS release while verifying discards the cache.
-    {
-        let app = h.state_mut();
-        let selected = app.selected;
-        Arc::make_mut(app.project.as_mut().unwrap()).plans[selected].two_d = Some(true);
-    }
-    for kind in ["threads", "solver", "version", "release"] {
-        let looks_now = count_looks();
-        let (tx, rx) = std::sync::mpsc::channel::<bool>();
-        {
-            let app = h.state_mut();
-            app.forget_keeping_agent(&ctx);
-            app.agent.ask_verify.as_mut().unwrap().job = Job::Working(rx);
-            match kind {
-                "threads" => app.agent.ask.as_mut().unwrap().threads += 1,
-                "solver" => app.agent.ask.as_mut().unwrap().solver = Solver::Amg,
-                "version" => {
-                    if let Some(Job::Ready(Ok(desc))) = app.about.as_mut() {
-                        desc.version = "9.9.8".into();
-                    }
-                }
-                "release" => {
-                    app.agent.ask.as_mut().unwrap().key.version = Some(Version::V70);
-                }
-                _ => unreachable!(),
-            }
-        }
-        tx.send(true).unwrap();
-        wait(&mut h, &format!("rechecked after {kind}"), |a| {
-            let ask = a.agent.ask.as_ref().unwrap();
-            a.agent.ask_verify.is_none() && a.answer(&ask.key, ask.solver).is_some()
-        });
-        assert!(
-            count_looks() > looks_now,
-            "cached answer was reused although {kind} changed"
-        );
-        // Restore ask and version for next iteration.
-        {
-            let app = h.state_mut();
-            if let Some(Job::Ready(Ok(desc))) = app.about.as_mut() {
-                desc.version = "9.9.9".into();
-            }
-        }
-        let key = h.state().key().unwrap();
-        h.state_mut().agent.ask = Some(super::agent::Ask {
-            plan: "p02".into(),
-            solver: Solver::Faer,
-            threads: 1,
-            follow_ras: false,
-            key,
-        });
-        wait(&mut h, "restored", |a| {
-            let ask = a.agent.ask.as_ref().unwrap();
-            a.answer(&ask.key, ask.solver).is_some()
-        });
-    }
-    drop(h);
-    remove(dir);
-}
-
-#[test]
-fn tall_drawer_and_map_pointer_do_not_move_when_notices_arrive() {
-    let _window = one_window();
-    let (mut app, dir) = map_with_waiting_run("tall-drawer-map-press");
-    app.settings.drawer_height = Some(480.0);
-    let mut h = sized(app, [900.0, 560.0], 2.0);
-    allow_slow_clicks(&mut h);
-    h.run_steps(5);
-
-    let leave_before = h.get_by_label("Leave them there").rect();
-    let (map_before, _) = h.state().map.drawn_at().expect("map drawn");
-
-    // 1. Five notices at tall drawer height 480 must not move Leave them there or the map.
-    for i in 1..=5 {
-        h.state_mut().report(
-            Notice::Project,
-            format!("Notice {i}: snapshot folder is busy."),
-        );
-    }
-    h.run_steps(4);
-    let leave_after = h.get_by_label("Leave them there").rect();
-    let (map_after, _) = h.state().map.drawn_at().expect("map drawn");
-    assert!(
-        same_rect(leave_before, leave_after),
-        "Leave them there moved from {leave_before:?} to {leave_after:?} with tall drawer"
-    );
-    assert_eq!(
-        map_after, map_before,
-        "map moved or resized from {map_before:?} to {map_after:?} when notices arrived"
-    );
-    // Notices float over the top edge of the map, at most 3 rows high.
-    let newest = h.get_by_label("Notice 5: snapshot folder is busy.").rect();
-    assert!(
-        newest.top() >= map_before.top() && newest.top() <= map_before.top() + 20.0,
-        "notice not floating at top of map: {newest:?} vs {map_before:?}"
-    );
-    assert!(
-        h.query_by_label("2 more").is_none(),
-        "floating map notices should scroll inside instead of using a '2 more' menu"
-    );
-
-    // 2. Press on map center, add a notice, draw twice, release: ground point must not move.
-    h.state_mut().notices.clear();
-    h.run_steps(4);
-    let (map_clean, _) = h.state().map.drawn_at().unwrap();
-    assert_eq!(map_clean, map_before);
-    let center = map_clean.center();
-    let ground_before = h.state().map.ground_at(center).expect("ground before");
-    h.event(egui::Event::PointerMoved(center));
-    h.event(pointer(center, true));
     h.step();
-    h.state_mut()
-        .report(Notice::Project, "Late notice during map press.".into());
-    h.step();
-    h.step();
-    let (map_during, _) = h.state().map.drawn_at().unwrap();
-    let ground_during = h.state().map.ground_at(center).expect("ground during");
-    assert_eq!(map_during, map_clean, "map rect changed during press");
-    assert!(
-        (ground_during[0] - ground_before[0]).abs() < 1e-6
-            && (ground_during[1] - ground_before[1]).abs() < 1e-6,
-        "ground under pointer moved from {ground_before:?} to {ground_during:?}"
-    );
-    h.event(pointer(center, false));
-    h.step();
-
-    // 3. When the map is hidden (enlarged drawer), notices fall back below and remain dismissible.
-    h.state_mut().enlarged = true;
+    h.event(pointer(at, false));
     h.run_steps(3);
-    h.get_by_label("Late notice during map press.");
-    press(&mut h, "Dismiss");
-    h.run_steps(2);
-    assert!(h.state().notices.is_empty());
+    assert!(
+        h.state().question().is_some() && h.state().batch.is_none(),
+        "changing mesh choice during press on Start runs still started the batch"
+    );
     drop(h);
     remove(dir);
-}
-
-#[test]
-fn map_floating_notices_pictures_light_and_dark() {
-    let _window = one_window();
-    for (size, pixels, size_tag) in [
-        ([900.0, 560.0], 2.0, "900x560-200"),
-        ([1280.0, 720.0], 1.0, "1280x720"),
-    ] {
-        for (dark, theme_tag) in [(false, "light"), (true, "dark")] {
-            let (mut app, dir) = map_with_waiting_run(&format!("pic-{size_tag}-{theme_tag}"));
-            app.settings.dark = dark;
-            let mut h = sized(app, size, pixels);
-            h.run_steps(5);
-            let (map_0, _) = h.state().map.drawn_at().expect("map drawn");
-
-            // One notice.
-            h.state_mut().report(
-                Notice::Project,
-                "Snapshot: not saved — the snapshot folder is unavailable or in use.".into(),
-            );
-            wait(&mut h, "map drawn for 1 notice", |a| {
-                !a.map.drawing() && !a.map.busy()
-            });
-            h.run_steps(4);
-            let (map_1, _) = h.state().map.drawn_at().unwrap();
-            assert_eq!(
-                map_1, map_0,
-                "{size_tag}-{theme_tag}: map moved on 1 notice"
-            );
-            picture(&mut h, &format!("map-1-notice-{size_tag}-{theme_tag}"));
-
-            // With one notice at 900x560@200%, the north arrow ("N") must lie below the notice bar.
-            let dismiss_1 = h.get_by_label("Dismiss").rect();
-            let texts = look::tests::texts(&h.output().shapes);
-            let north = texts
-                .iter()
-                .find(|(t, _)| t.galley.text() == "N" && map_1.contains(t.pos))
-                .map(|(t, _)| t.pos)
-                .expect("north arrow N not painted on map");
-            assert!(
-                north.y > dismiss_1.bottom(),
-                "{size_tag}-{theme_tag}: north arrow at {north:?} covered by notice ending at {}",
-                dismiss_1.bottom()
-            );
-
-            // Four notices (at most 3 rows high, scrollable inside, all 3 visible rows unclipped).
-            for i in 2..=4 {
-                h.state_mut().report(
-                    Notice::Settings,
-                    format!("Notice {i}: another warning while looking at the map."),
-                );
-            }
-            wait(&mut h, "map drawn for 4 notices", |a| {
-                !a.map.drawing() && !a.map.busy()
-            });
-            h.run_steps(4);
-            let (map_4, _) = h.state().map.drawn_at().unwrap();
-            assert_eq!(
-                map_4, map_0,
-                "{size_tag}-{theme_tag}: map moved on 4 notices"
-            );
-            let visible_rows: Vec<_> = h.get_all_by_label("Dismiss").map(|n| n.rect()).collect();
-            assert!(
-                visible_rows.len() >= 3
-                    && visible_rows[2].bottom() - map_4.top() <= 96.0
-                    && visible_rows[2].height() >= 20.0,
-                "{size_tag}-{theme_tag}: 3rd row clipped or wrong height: {visible_rows:?} vs {map_4:?}"
-            );
-            picture(&mut h, &format!("map-4-notices-{size_tag}-{theme_tag}"));
-            drop(h);
-            remove(dir);
-        }
-    }
 }
 
 #[test]
 fn validate_missing_permission_binds_answer_and_survives_late_notice() {
     let _window = one_window();
-    let (mut app, dir) = with_hec_ras("validate-missing-press");
-    let plan = dir.join("M.p02");
-    let text = std::fs::read_to_string(&plan).unwrap();
-    std::fs::write(
-        &plan,
-        format!("{text}Then=breach, compare\nFake=whole\nFake=slow\n"),
-    )
-    .unwrap();
-    std::fs::remove_file(dir.join("M.p02.tmp.hdf")).unwrap();
-    app.hold_maps = true;
-    open(&mut app, &dir.join("M.prj"));
-    let mut h = sized(app, [1280.0, 720.0], 1.0);
-    allow_slow_clicks(&mut h);
-    press(&mut h, "Validate");
-    let start = std::time::Instant::now();
-    while !h
-        .query_by_label("Run and compare")
-        .is_some_and(|n| !n.accesskit_node().is_disabled())
-    {
-        assert!(start.elapsed() < Duration::from_secs(20), "validate scan");
-        h.step();
-        std::thread::sleep(Duration::from_millis(10));
-    }
-
-    // Start a batch that prepares p02 first and then asks permission inline ("Allow and run" / "Leave it out").
-    press(&mut h, "Run and compare");
-    wait(&mut h, "start question", |a| {
-        a.before.is_some() && a.question().is_some()
-    });
+    let (mut h, dir) = open_validate_compare("validate-missing-press");
     press(&mut h, "Start runs");
     wait(&mut h, "permission shown", |a| {
         a.batch.as_ref().is_some_and(|b| b.asks("p02"))
     });
     h.run_steps(3);
 
-    // 1. Late notice during press on "Leave it out" must not move it or lose the click, and a
-    //    press held across a changed assessment must not approve the new answer.
+    // 1. Press held across a changed assessment must not approve the new answer.
     let allow_before = h.get_by_label("Allow and run").rect();
     let leave_before = h.get_by_label("Leave it out").rect();
     let at = allow_before.center();
     h.event(egui::Event::PointerMoved(at));
     h.event(pointer(at, true));
     h.step();
-    // Simulate a different assessment arriving while holding Allow and run.
     if let Some(b) = h.state_mut().batch.as_mut()
         && let Some(Ok(a)) = b.permission_mut()
     {
@@ -1434,4 +887,292 @@ fn validate_missing_permission_binds_answer_and_survives_late_notice() {
     );
     drop(h);
     remove(dir);
+}
+
+#[test]
+fn notices_keep_map_drawer_legend_and_arrow_in_place() {
+    let _window = one_window();
+    let (mut app, dir) = map_with_waiting_run("notices-steady-map-legend");
+    app.settings.drawer_height = Some(480.0);
+    let mut h = sized(app, [900.0, 560.0], 2.0);
+    allow_slow_clicks(&mut h);
+    h.run_steps(5);
+
+    let leave_before = h.get_by_label("Leave them there").rect();
+    let range_before = h.get_by_label("Range…").rect();
+    let (map_before, _) = h.state().map.drawn_at().expect("map drawn");
+    let arrow_before = north_arrow_pos(&h, map_before);
+
+    // 1. Add 1 notice, then 4 more: map, tall drawer, legend's Range… and north arrow stay put.
+    for count in [1usize, 5] {
+        while h.state().notices.len() < count {
+            let n = h.state().notices.len() + 1;
+            h.state_mut().report(
+                Notice::Project,
+                format!("Notice {n}: snapshot folder is busy."),
+            );
+        }
+        h.run_steps(4);
+        let (map_now, _) = h.state().map.drawn_at().unwrap();
+        let leave_now = h.get_by_label("Leave them there").rect();
+        let range_now = h.get_by_label("Range…").rect();
+        let arrow_now = north_arrow_pos(&h, map_now);
+        assert_eq!(map_now, map_before, "count={count}: map moved");
+        assert!(
+            same_rect(leave_before, leave_now),
+            "count={count}: drawer moved from {leave_before:?} to {leave_now:?}"
+        );
+        assert!(
+            same_rect(range_before, range_now),
+            "count={count}: legend Range… moved from {range_before:?} to {range_now:?}"
+        );
+        assert_eq!(arrow_now, arrow_before, "count={count}: north arrow moved");
+    }
+    assert!(
+        h.query_by_label("2 more").is_none(),
+        "floating map notices should scroll inside instead of using '2 more'"
+    );
+
+    // 2. Dismissing all notices keeps map, drawer, legend Range… and north arrow in place.
+    h.state_mut().notices.clear();
+    h.run_steps(4);
+    let (map_clean, _) = h.state().map.drawn_at().unwrap();
+    assert_eq!(map_clean, map_before);
+    assert!(same_rect(
+        leave_before,
+        h.get_by_label("Leave them there").rect()
+    ));
+    assert!(same_rect(range_before, h.get_by_label("Range…").rect()));
+    assert_eq!(north_arrow_pos(&h, map_clean), arrow_before);
+
+    // 3. Pressing on the map while a notice arrives keeps the ground point unchanged.
+    let center = map_clean.center();
+    let ground_before = h.state().map.ground_at(center).expect("ground before");
+    h.event(egui::Event::PointerMoved(center));
+    h.event(pointer(center, true));
+    h.step();
+    h.state_mut()
+        .report(Notice::Project, "Late notice during map press.".into());
+    h.step();
+    h.step();
+    let (map_during, _) = h.state().map.drawn_at().unwrap();
+    let ground_during = h.state().map.ground_at(center).expect("ground during");
+    assert_eq!(map_during, map_clean);
+    assert!(
+        (ground_during[0] - ground_before[0]).abs() < 1e-6
+            && (ground_during[1] - ground_before[1]).abs() < 1e-6,
+        "ground under pointer moved from {ground_before:?} to {ground_during:?}"
+    );
+    h.event(pointer(center, false));
+    h.step();
+
+    // 4. Hidden map (enlarged drawer) falls back below, stays dismissible, and does not loop discards.
+    h.state_mut().enlarged = true;
+    h.run_steps(3);
+    h.get_by_label("Late notice during map press.");
+    let frames_before = h.ctx.cumulative_frame_nr();
+    h.step();
+    assert_eq!(
+        h.ctx.cumulative_frame_nr(),
+        frames_before + 1,
+        "fallback bottom notice panel triggered extra discard passes"
+    );
+    press(&mut h, "Dismiss");
+    h.run_steps(2);
+    assert!(h.state().notices.is_empty());
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn map_notice_bar_absorbs_drag_and_wheel_at_edges_supports_keyboard_and_scroll() {
+    let _window = one_window();
+    let (app, dir) = map_with_waiting_run("notice-bar-edges-kbd-scroll");
+    let mut h = sized(app, [1280.0, 720.0], 1.0);
+    allow_slow_clicks(&mut h);
+    h.run_steps(5);
+    let (map_rect, _) = h.state().map.drawn_at().expect("map drawn");
+
+    // Verify drag and wheel 2 points inside every edge leave the camera unchanged (1 and 4 notices).
+    for count in [1usize, 4] {
+        while h.state().notices.len() < count {
+            let n = h.state().notices.len() + 1;
+            h.state_mut().report(
+                Notice::Project,
+                format!("Notice {n}: keep clicks and wheel off the map."),
+            );
+        }
+        h.run_steps(4);
+        let bar = h
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::unique("map notices")))
+            .expect("map notices area rect");
+        assert!(
+            (bar.left() - map_rect.left()).abs() <= 1.0
+                && (bar.right() - map_rect.right()).abs() <= 1.0
+                && (bar.top() - map_rect.top()).abs() <= 1.0,
+            "count={count}: bar {bar:?} not flush with top of map {map_rect:?}"
+        );
+        let edges = [
+            ("top", egui::pos2(bar.center().x, bar.top() + 2.0)),
+            ("bottom", egui::pos2(bar.center().x, bar.bottom() - 2.0)),
+            ("left", egui::pos2(bar.left() + 2.0, bar.center().y)),
+            ("right", egui::pos2(bar.right() - 2.0, bar.center().y)),
+        ];
+        for (edge, at) in edges {
+            let cam_before = h.state().map.camera();
+            // Drag starting 2 pt inside the edge into the map.
+            h.event(egui::Event::PointerMoved(at));
+            h.event(pointer(at, true));
+            h.step();
+            let to = egui::pos2(at.x + 40.0, (at.y + 40.0).min(map_rect.bottom() - 10.0));
+            h.event(egui::Event::PointerMoved(to));
+            h.step();
+            h.event(pointer(to, false));
+            h.run_steps(2);
+            let cam_after_drag = h.state().map.camera();
+            assert_eq!(
+                cam_after_drag, cam_before,
+                "count={count} edge={edge}: drag at {at:?} moved the map camera"
+            );
+
+            // Wheel 2 pt inside the edge.
+            wheel(&mut h, at, 120.0);
+            let cam_after_wheel = h.state().map.camera();
+            assert_eq!(
+                cam_after_wheel, cam_before,
+                "count={count} edge={edge}: wheel at {at:?} zoomed the map camera"
+            );
+        }
+    }
+
+    // With 4 notices (newest first: Notice 4, 3, 2, 1), scroll down to reach the 4th notice (Notice 1).
+    let bar = h
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::unique("map notices")))
+        .unwrap();
+    let fourth_before = h
+        .get_by_label("Notice 1: keep clicks and wheel off the map.")
+        .rect();
+    assert!(
+        fourth_before.bottom() > bar.bottom() + 1.0,
+        "4th notice {fourth_before:?} should lie below 3-row bar {bar:?} before scrolling"
+    );
+    wheel(&mut h, bar.center(), -240.0);
+    let fourth_after = h
+        .get_by_label("Notice 1: keep clicks and wheel off the map.")
+        .rect();
+    assert!(
+        fourth_after.top() >= bar.top() && fourth_after.bottom() <= bar.bottom() + 1.0,
+        "4th notice {fourth_after:?} not scrolled into bar {bar:?}"
+    );
+    // Dismiss the 4th notice by clicking the Dismiss button on its row.
+    let dismiss_fourth = h
+        .get_all_by_label("Dismiss")
+        .find(|n| (n.rect().center().y - fourth_after.center().y).abs() < 6.0)
+        .expect("Dismiss button for 4th notice")
+        .rect()
+        .center();
+    h.event(egui::Event::PointerMoved(dismiss_fourth));
+    h.event(pointer(dismiss_fourth, true));
+    h.step();
+    h.event(pointer(dismiss_fourth, false));
+    h.run_steps(2);
+    assert_eq!(h.state().notices.len(), 3, "4th notice was not dismissed");
+    assert!(
+        h.query_by_label("Notice 1: keep clicks and wheel off the map.")
+            .is_none()
+    );
+
+    // Dismiss by keyboard (focus + Enter).
+    h.get_all_by_label("Dismiss").next().unwrap().focus();
+    h.step();
+    h.event(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    assert_eq!(
+        h.state().notices.len(),
+        2,
+        "Dismiss by keyboard Enter did not remove notice"
+    );
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn map_floating_notices_pictures_light_and_dark() {
+    let _window = one_window();
+    for (size, pixels, size_tag) in [
+        ([900.0, 560.0], 2.0, "900x560-200"),
+        ([1280.0, 720.0], 1.0, "1280x720"),
+    ] {
+        for (dark, theme_tag) in [(false, "light"), (true, "dark")] {
+            let (mut app, dir) = map_with_waiting_run(&format!("pic-{size_tag}-{theme_tag}"));
+            app.settings.dark = dark;
+            let mut h = sized(app, size, pixels);
+            h.run_steps(5);
+            let (map_0, _) = h.state().map.drawn_at().expect("map drawn");
+            let arrow_0 = north_arrow_pos(&h, map_0);
+            let range_0 = h.get_by_label("Range…").rect();
+
+            // One notice: map, north arrow, and legend stay in place under the opaque bar.
+            h.state_mut().report(
+                Notice::Project,
+                "Snapshot: not saved — the snapshot folder is unavailable or in use.".into(),
+            );
+            wait(&mut h, "map drawn for 1 notice", |a| {
+                !a.map.drawing() && !a.map.busy()
+            });
+            h.run_steps(4);
+            let (map_1, _) = h.state().map.drawn_at().unwrap();
+            assert_eq!(
+                map_1, map_0,
+                "{size_tag}-{theme_tag}: map moved on 1 notice"
+            );
+            assert_eq!(
+                north_arrow_pos(&h, map_1),
+                arrow_0,
+                "{size_tag}-{theme_tag}: north arrow moved on 1 notice"
+            );
+            assert!(same_rect(range_0, h.get_by_label("Range…").rect()));
+            picture(&mut h, &format!("map-1-notice-{size_tag}-{theme_tag}"));
+
+            // Four notices (at most 3 rows high, scrollable inside, all 3 visible rows unclipped).
+            for i in 2..=4 {
+                h.state_mut().report(
+                    Notice::Settings,
+                    format!("Notice {i}: another warning while looking at the map."),
+                );
+            }
+            wait(&mut h, "map drawn for 4 notices", |a| {
+                !a.map.drawing() && !a.map.busy()
+            });
+            h.run_steps(4);
+            let (map_4, _) = h.state().map.drawn_at().unwrap();
+            assert_eq!(
+                map_4, map_0,
+                "{size_tag}-{theme_tag}: map moved on 4 notices"
+            );
+            assert_eq!(
+                north_arrow_pos(&h, map_4),
+                arrow_0,
+                "{size_tag}-{theme_tag}: north arrow moved on 4 notices"
+            );
+            let visible_rows: Vec<_> = h.get_all_by_label("Dismiss").map(|n| n.rect()).collect();
+            assert!(
+                visible_rows.len() >= 3
+                    && visible_rows[2].bottom() - map_4.top() <= 96.0
+                    && visible_rows[2].height() >= 20.0,
+                "{size_tag}-{theme_tag}: 3rd row clipped or wrong height: {visible_rows:?} vs {map_4:?}"
+            );
+            picture(&mut h, &format!("map-4-notices-{size_tag}-{theme_tag}"));
+            drop(h);
+            remove(dir);
+        }
+    }
 }
