@@ -650,12 +650,44 @@ fn a_storage_area_with_a_hole_never_chooses_the_hole() {
 }
 
 #[test]
-fn damaged_and_flat_storage_outlines_have_no_position() {
+fn a_figure_eight_lands_inside_a_lobe_even_when_the_middle_is_the_crossing() {
+    let eight = [[0., 0.], [4., 4.], [0., 4.], [4., 0.]];
+    let [x, y] = pond_point(&[&eight], 0).unwrap().unwrap();
+    assert!(
+        0. < y && y < 4. && (x - 2.).abs() < (y - 2.).abs(),
+        "{x} {y}"
+    );
+}
+
+#[test]
+fn repeated_corners_do_not_move_the_jump() {
+    let ring = [[0., 0.], [6., 0.], [6., 0.], [0., 3.], [0., 0.]];
+    assert_eq!(pond_point(&[&ring], 0).unwrap(), Some([2., 1.]));
+}
+
+#[test]
+fn flat_storage_outlines_have_no_area() {
     for ring in [
         [[0., 0.], [2., 0.], [4., 0.], [0., 0.]],
-        [[0., 0.], [3., 3.], [0., 2.], [2., 0.]],
-        [[0., 0.], [2., 0.], [2., f64::NAN], [0., 2.]],
+        [[0., 0.], [2., 2.], [4., 4.], [0., 0.]],
     ] {
-        assert!(!pond_point(&[&ring], 0).unwrap_err().reason.is_empty());
+        let reason = pond_point(&[&ring], 0).unwrap_err().reason;
+        assert!(
+            reason.contains("no area") && !reason.contains("damaged"),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn nonfinite_storage_outlines_are_damaged() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let ring = [[0., 0.], [2., 0.], [2., bad], [0., 2.]];
+        assert!(
+            pond_point(&[&ring], 0)
+                .unwrap_err()
+                .reason
+                .contains("damaged")
+        );
     }
 }

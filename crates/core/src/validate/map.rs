@@ -381,6 +381,9 @@ impl Job<'_> {
             if v.iter()
                 .any(|x| !x.is_finite() || holds == Holds::Whole && *x < 0.)
             {
+                if *kind == Kind::StorageAreas {
+                    return Err(format!("The outline of storage area {place} is damaged.").into());
+                }
                 return Err(missing());
             }
             Ok(v)
@@ -455,9 +458,8 @@ impl Job<'_> {
                     return Err(missing());
                 }
                 if *kind == Kind::StorageAreas {
-                    return storage::inside(&lines, self)?.ok_or_else(|| {
-                        format!("The outline of storage area {place} is damaged or has no area.")
-                            .into()
+                    return storage::inside(&lines).ok_or_else(|| {
+                        format!("The outline of storage area {place} has no area.").into()
                     });
                 }
             }
