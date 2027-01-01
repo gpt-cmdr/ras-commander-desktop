@@ -141,19 +141,17 @@ fn missing_first_run_repeat_and_restart() {
 }
 
 fn until(h: &mut Window, what: &str, done: impl Fn(&App) -> bool) {
-    for _ in 0..300 {
-        h.step();
-        if done(h.state()) {
-            h.run_steps(5);
-            return;
-        }
+    let start = std::time::Instant::now();
+    while !done(h.state()) {
+        assert!(
+            start.elapsed() < Duration::from_secs(24),
+            "{what} {}",
+            words(h)
+        );
         std::thread::sleep(Duration::from_millis(20));
+        h.step();
     }
-    panic!(
-        "{what}: {:?}, {:?}",
-        counts(h.state()),
-        h.state().validation.error
-    )
+    h.run_steps(5);
 }
 
 #[test]
@@ -320,7 +318,11 @@ fn release_solver(h: &mut Window) {
 
 fn settled(h: &mut Window) {
     until(h, "all runs", |a| {
-        a.batch.is_none() && !a.busy() && !a.make.working() && a.validation.work.is_none()
+        a.before.is_none()
+            && a.batch.is_none()
+            && !a.busy()
+            && !a.make.working()
+            && a.validation.work.is_none()
     });
 }
 
@@ -419,7 +421,7 @@ fn missing_changed_source_needs_new_runs_but_a_date_does_not() {
     read_again(&mut h);
     ready(&mut h);
     assert_eq!(
-        h.query_all_by_label_contains("The plan has changed since")
+        h.query_all_by_label_contains("M.g01 has changed since")
             .count(),
         2
     );
@@ -790,8 +792,8 @@ fn missing_a9_records_of_two_plans_do_not_mix() {
     let p = a.project.as_ref().unwrap();
     for r in &p.hec_ras_runs {
         let plan = p.plans.iter().find(|x| x.number == r.plan).unwrap();
-        let same = r.same_model(&native::Texts::of(&p.path, &plan.path));
-        assert_ne!(same, Some(false), "{}: nothing was changed", r.plan);
+        let same = r.same_model(&native::Texts::comparison(&p.path, &plan.path).unwrap());
+        assert_eq!(same, Some(Ok(())), "{}: nothing was changed", r.plan);
     }
 }
 
@@ -808,16 +810,13 @@ fn missing_b1_does_not_wait_for_another_version() {
     wait(&mut h, "HEC-RAS computes", |a| a.make.work.is_some());
     h.state_mut().make.release = Some("7.0.2".into());
     h.run_steps(5);
-    let said = run(&mut h);
-    let wait = said
-        .lines()
-        .filter(|l| l.contains("Wait for"))
-        .collect::<Vec<_>>();
-    settled(&mut h);
+    h.get_by_label_contains("HEC-RAS 6.6 is running");
     assert!(
-        wait.is_empty() || wait[0].contains("6.6"),
-        "waits for 6.6 and says 7.0.2"
+        h.get_by_label("Run and compare")
+            .accesskit_node()
+            .is_disabled()
     );
+    settled(&mut h);
 }
 
 /// The plan was edited, and prepared again on the page Plans.

@@ -129,6 +129,22 @@ impl Make {
         now.filter(|_| self.stage(plan) == Some(true))
     }
 
+    pub fn computing_with(&self, n: &str) -> Option<&str> {
+        if let Some(w) = self
+            .work
+            .as_ref()
+            .filter(|w| w.task == Task::Compute && w.left.iter().any(|p| p == n))
+        {
+            return Some(&w.release);
+        }
+        let order = self.orders.iter().find(|o| {
+            o.task == Task::Compute
+                && o.plans
+                    .iter()
+                    .any(|p| p.extension().is_some_and(|s| s.eq_ignore_ascii_case(n)))
+        })?;
+        Some(&order.hec_ras.as_ref().ok()?.release.name)
+    }
     pub fn working(&self) -> bool {
         self.work.is_some() || self.refresh.is_some() || self.more
     }
@@ -344,9 +360,18 @@ impl App {
         let Some(tools) = self.tools(ctx).cloned() else {
             return;
         };
-        let common = common(&tools, plans);
+        self.release_list(ui, ctx, plans, &tools, common(&tools, plans));
+    }
+    pub(super) fn release_list(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        plans: &[&PlanRow],
+        tools: &Tools,
+        common: Option<String>,
+    ) {
         let shown = self.make.release.clone().or(common.clone());
-        let shown = self.make.not_found(&tools).or(shown);
+        let shown = self.make.not_found(tools).or(shown);
         let shown = shown.unwrap_or(EACH.into());
         // The one it was authored in may not be installed.
         let authored = plans.iter().map(|p| p.authored_in.as_str());
@@ -361,7 +386,7 @@ impl App {
             None => "The installed HEC-RAS that runs the plans".into(),
         };
         let hint = match shown == EACH {
-            true => format!("{hint}\n{}", by_version(&tools, plans)),
+            true => format!("{hint}\n{}", by_version(tools, plans)),
             false => hint,
         };
         egui::ComboBox::from_id_salt("HEC-RAS release")
@@ -450,6 +475,7 @@ impl App {
 
     /// Ends the work of HEC-RAS, and what was to follow it. What follows an earlier order stays.
     pub(super) fn stop_hec_ras(&mut self) {
+        self.batch = None;
         let stopped = self.make.stop();
         self.later.retain(|b| !b.is_about(&stopped));
     }

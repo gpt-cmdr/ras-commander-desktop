@@ -683,7 +683,7 @@ fn carry_out(
     say: &dyn Fn(Said),
 ) -> Result<(), String> {
     order.unchanged()?;
-    let mut job = Job::begin(order, number)?;
+    let mut job = Job::begin(order, number, control, say)?;
     let result = job.work(order, control, say);
     // What nobody knows the end of stays as it is until the project is opened again.
     if !matches!(&result, Err(e) if e == crate::attempt::LOST) {
@@ -1103,6 +1103,7 @@ fn is_plan_result(name: &str) -> bool {
 
 /// An order being carried out on its own thread.
 pub struct Work {
+    pub release: String,
     /// The number of its job.
     number: String,
     control: Arc<Control>,
@@ -1134,7 +1135,12 @@ impl Work {
         let own = number.clone().unwrap_or_default();
         let job = own.clone();
         let (task, now) = (order.task, Instant::now());
-        Self::with(own, task, left, now, wake, move |control, say| {
+        let release = order
+            .hec_ras
+            .as_ref()
+            .map(|h| h.release.name.clone())
+            .unwrap_or_default();
+        Self::with(own, task, release, left, now, wake, move |control, say| {
             let result = crate::solvers::ordinary_job().and_then(|_job| {
                 selected?;
                 carry_out(&order, &number?, control, &|s| {
@@ -1163,21 +1169,30 @@ impl Work {
         let started = began.unwrap_or_else(|| then(job.started_ms()));
         let (number, task, left) = (job.number().to_owned(), job.task, job.left());
         let own = number.clone();
-        Self::with(number, task, left, started, wake, move |control, say| {
-            // HEC-RAS is already running. Never delay its watcher or Stop.
-            let _job = crate::solvers::ordinary_job().ok();
-            let result = job.go_on(control, &|s| {
-                report(&own, &s);
-                say(s);
-            });
-            ended(&own, &result);
-            result
-        })
+        Self::with(
+            number,
+            task,
+            job.version().into(),
+            left,
+            started,
+            wake,
+            move |control, say| {
+                // HEC-RAS is already running. Never delay its watcher or Stop.
+                let _job = crate::solvers::ordinary_job().ok();
+                let result = job.go_on(control, &|s| {
+                    report(&own, &s);
+                    say(s);
+                });
+                ended(&own, &result);
+                result
+            },
+        )
     }
 
     fn with(
         number: String,
         task: Task,
+        release: String,
         left: Vec<String>,
         started: Instant,
         wake: impl Fn() + Clone + Send + 'static,
@@ -1200,6 +1215,7 @@ impl Work {
         Self {
             number,
             control,
+            release,
             thread: Some(thread),
             said,
             done: Some(done),

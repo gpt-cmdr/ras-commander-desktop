@@ -524,6 +524,17 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
 }
 
 impl PlanRow {
+    pub fn edits(&self) -> Option<String> {
+        if let Input::Ready { newer_sources, .. } = &self.input
+            && !newer_sources.is_empty()
+        {
+            return Some(format!(
+                "Edited since Pre-compute: {}",
+                newer_sources.join(", ")
+            ));
+        }
+        None
+    }
     /// Files the plan names that are not there.
     pub fn missing_files(&self) -> Vec<&str> {
         let missing = self.problems.iter().filter(|p| p.missing);

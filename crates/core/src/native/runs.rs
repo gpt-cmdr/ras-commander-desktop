@@ -204,7 +204,7 @@ impl NativeRun {
             && !self.extra.contains_key("ended")
     }
 
-    pub fn same_model(&self, model: &crate::native::Texts) -> Option<bool> {
+    pub fn same_model(&self, model: &crate::native::Texts) -> Option<Result<(), String>> {
         model.matches(&self.extra)
     }
 

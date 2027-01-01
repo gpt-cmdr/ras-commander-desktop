@@ -271,6 +271,7 @@ impl App {
     }
 
     pub(super) fn stop_all(&mut self) {
+        self.batch = None;
         for r in self.queue.drain(..) {
             self.agent.snapshots.stopped(super::snapshots::key(&r));
         }
@@ -1091,22 +1092,13 @@ impl App {
                     let used = path.file_name().unwrap_or_default().to_string_lossy();
                     look::says(ui, Tone::Warn, format!("{why}. {used} is used instead."));
                 }
-                if let Input::Ready { newer_sources, .. } = &p.input
-                    && !newer_sources.is_empty()
-                {
+                if let Some(edit) = p.edits() {
                     let why = if self.hec_ras {
                         "HEC-RAS will prepare this again."
                     } else {
                         "The engine does not see those edits until the plan is prepared again."
                     };
-                    look::says(
-                        ui,
-                        Tone::Warn,
-                        format!(
-                            "Edited since Pre-compute: {}. {why}",
-                            newer_sources.join(", ")
-                        ),
-                    );
+                    look::says(ui, Tone::Warn, format!("{edit}. {why}"));
                 }
                 if self.input().is_some() {
                     self.solvers(ui, ctx);

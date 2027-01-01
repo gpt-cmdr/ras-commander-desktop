@@ -65,7 +65,7 @@ fn detailed(word: String, tone: Tone, detail: String) -> State {
     }
 }
 
-fn dated(who: &str, ms: Option<u64>, brief: bool) -> String {
+pub(super) fn dated(who: &str, ms: Option<u64>, brief: bool) -> String {
     let Some(ms) = ms else { return who.to_owned() };
     let Some(time) = std::time::UNIX_EPOCH.checked_add(Duration::from_millis(ms)) else {
         return who.to_owned();
@@ -369,7 +369,10 @@ impl App {
     }
 
     pub(super) fn with_step(&self, p: &PlanRow, task: Task) -> String {
-        match (self.runner(p, task, None).0, self.rust_first(p, task, None)) {
+        self.with_version(p, task, None)
+    }
+    pub(super) fn with_version(&self, p: &PlanRow, task: Task, v: Option<Version>) -> String {
+        match (self.runner(p, task, v).0, self.rust_first(p, task, v)) {
             (Ok(h), false) => format!("HEC-RAS {}", h.release.name),
             (Ok(h), true) => format!("Rust or HEC-RAS {}", h.release.name),
             (Err(_), true) => "Rust".into(),
@@ -459,9 +462,23 @@ impl App {
         });
     }
 
+    pub(super) fn stop_solver(&mut self, p: &PlanRow) {
+        for r in self.queue.iter().filter(|r| r.plan == p.number) {
+            self.agent.snapshots.stopped(super::snapshots::key(r));
+        }
+        self.queue.retain(|r| r.plan != p.number);
+        if let Some(a) = self.active(&p.number) {
+            a.run.cancel();
+        }
+    }
+
     pub(super) fn step_block(&self, p: &PlanRow, task: Task) -> Option<String> {
-        if p.error.is_some() || p.flow_kind != "unsteady" {
-            return Some("Unsteady plans only".into());
+        if let Some(why) = p
+            .error
+            .clone()
+            .or_else(|| (!self.can_tick(p)).then(|| "Unsteady plans only".into()))
+        {
+            return Some(why);
         }
         if task == Task::Geometry && self.native_step(p, task).is_some() {
             return Some("This geometry is already being processed".into());
@@ -604,13 +621,7 @@ impl App {
                     self.show_state(ui, p, step, state, warning.as_deref());
                     if run.clicked() {
                         if stopping && engine {
-                            for r in self.queue.iter().filter(|r| r.plan == p.number) {
-                                self.agent.snapshots.stopped(super::snapshots::key(r));
-                            }
-                            self.queue.retain(|r| r.plan != p.number);
-                            if let Some(a) = self.active(&p.number) {
-                                a.run.cancel();
-                            }
+                            self.stop_solver(p);
                         } else if stopping {
                             self.stop_hec_ras();
                         } else if task == Task::Compute {

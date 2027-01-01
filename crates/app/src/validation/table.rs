@@ -570,6 +570,13 @@ fn errors(run: &v::Run) -> Vec<String> {
     .collect()
 }
 
+fn release(s: &str) -> &str {
+    if s == "7.0" { "7.0.2" } else { s }
+}
+pub(super) fn versions(h: &str, s: &str) -> Option<String> {
+    (!h.is_empty() && !s.is_empty() && h != release(s))
+        .then(|| format!("Different versions: HEC-RAS {h}, solver as {}", release(s)))
+}
 pub(super) fn summary(c: &v::Comparison, i: usize) -> String {
     use v::RecordIssue::*;
     let origin = &c.files[i].origin;
@@ -597,6 +604,9 @@ pub(super) fn summary(c: &v::Comparison, i: usize) -> String {
             Fact::Missing => "Solver not recorded".into(),
             s => fact(s),
         });
+    }
+    if let Known(v) = field!(rules) {
+        parts.push(format!("as {}", release(v)))
     }
     let early = c
         .windows
@@ -882,6 +892,27 @@ impl Page {
             }
             return;
         };
+        if let Known(h) = &c.files[0].origin.file.version {
+            let other = &c.files[1].origin;
+            let rules = match other.file.rules {
+                Known(s) => Some(s),
+                _ => other.record.as_ref().ok().and_then(|r| {
+                    if let Known(s) = r.rules {
+                        Some(s)
+                    } else {
+                        None
+                    }
+                }),
+            };
+            if hec(&c.files[0])
+                && let Some(line) = rules.and_then(|s| versions(h, s))
+            {
+                ui.small(line);
+            }
+        }
+        if c.files.iter().any(|f| f.origin.record.is_err()) {
+            ui.small("For results without a matching record, the inputs aren’t known.");
+        }
         if let Some(next) = self.next
             && self.work.is_none()
         {

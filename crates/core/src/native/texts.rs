@@ -1,8 +1,19 @@
 //! Whether somebody changed a model since a person was asked about it.
 
 use super::{outside, plan_number};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering;
+use std::time::SystemTime;
+type Hash = [u8; 32];
+type Stamp = Option<(u64, SystemTime)>;
+fn stamp(p: &Path) -> Stamp {
+    let m = p.metadata().ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+type Data = BTreeMap<PathBuf, (Stamp, Option<Hash>)>;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -13,7 +24,7 @@ const NAMED: [char; 4] = ['g', 'u', 'f', 'q'];
 
 /// The small text files that a plan's runs come from, each with what it held when it was looked at.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Texts(Files, Files);
+pub struct Texts(Files, Data, Option<PathBuf>);
 
 impl Texts {
     /// The project file, the plan, and the geometry and flow file that the plan names.
@@ -27,83 +38,128 @@ impl Texts {
         let files = files.chain([project.to_owned()]);
         let mut noted: BTreeSet<_> = files.map(|f| (f.clone(), held(&f))).collect();
         noted.insert((plan.to_owned(), holds(text.as_deref())));
-        Self(noted, Files::new())
+        Self(noted, Data::new(), None)
     }
 
-    /// For Validate, include the data that the texts refer to. Only the digest goes in the record.
+    /// The plan's own files. A view, another current plan or another plan's layers do not belong.
     pub fn comparison(project: &Path, plan: &Path) -> Result<Self, String> {
-        use crate::mapper::{self, Pixels, What};
-        let mut texts = Self::of(project, plan);
+        use crate::mapper::{self, Pixels};
+        let mut model = Self::of(project, plan);
+        model.2 = Some(project.into());
+        model.0.retain(|(f, _)| f != project);
         let mut paths = BTreeSet::new();
-        for (file, _) in &texts.0 {
+        for (file, _) in &model.0 {
             paths.extend(outside::inputs(file)?);
-        }
-        let map = project.with_extension("rasmap");
-        if map.is_file() {
-            paths.insert(map);
-            for item in mapper::read(project)
-                .groups
-                .into_iter()
-                .flat_map(|g| g.items)
-            {
-                let raster = match item.what {
-                    What::Terrain(..) => mapper::terrain(&item.path),
-                    What::Classes(colors) => mapper::classification(&item.path, &colors),
-                    _ => continue,
-                };
-                paths.insert(item.path);
-                match raster.map(|r| r.pixels) {
-                    Ok(Pixels::Files(files)) => paths.extend(files),
-                    Ok(Pixels::Combined { first, second, .. }) => paths.extend([first.0, second.0]),
-                    Err(why) => return Err(why),
+            if plan_number(file).starts_with('g') {
+                for (layer, terrain) in mapper::used_layers(file) {
+                    let raster = if terrain {
+                        mapper::terrain(&layer)
+                    } else {
+                        mapper::classification(&layer, &Default::default())
+                    };
+                    paths.insert(layer.clone());
+                    match raster.map(|r| r.pixels) {
+                        Ok(Pixels::Files(all)) => paths.extend(all),
+                        Ok(Pixels::Combined { first, second, .. }) => {
+                            paths.extend([first.0, second.0])
+                        }
+                        Err(_) => {
+                            model.1.insert(layer, (None, None));
+                        }
+                    }
                 }
             }
         }
-        for path in paths {
-            let digest =
-                held(&path).ok_or_else(|| format!("Could not read {}", outside::shown(&path)))?;
-            texts.1.insert((path, Some(digest)));
+        model.0.insert((
+            project.into(),
+            project_units(std::fs::read(project).ok().as_deref()),
+        ));
+        for file in paths {
+            model
+                .1
+                .entry(file.clone())
+                .or_insert_with(|| (stamp(&file), None));
         }
-        Ok(texts)
+        Ok(model)
     }
 
-    fn digest(&self, data: bool) -> [u8; 32] {
-        let mut digest = Sha256::new();
-        for (_, value) in self.0.iter().chain(self.1.iter().filter(|_| data)) {
-            digest.update(value.unwrap_or_default());
+    /// Only at approval and before comparing. In between, check the stamps and the small texts.
+    pub fn check(&mut self, stop: &AtomicBool, say: &dyn Fn(usize)) -> bool {
+        if self.changed() {
+            return false;
         }
-        digest.finalize().into()
+        for (file, (when, hash)) in &mut self.1 {
+            if let Some((size, _)) = when {
+                let last = std::cell::Cell::new(0);
+                let now = Self::hash(file, stop, &|n| {
+                    let percent = (100 * n / (*size).max(1)) as usize;
+                    if last.replace(percent) != percent {
+                        say(percent)
+                    }
+                });
+                if hash.is_some() && *hash != now || stamp(file) != *when {
+                    return false;
+                }
+                *hash = now;
+            }
+        }
+        !stop.load(Ordering::Relaxed)
     }
-
-    pub(crate) fn note(&self, extra: &mut serde_json::Map<String, serde_json::Value>) {
-        if !self.is_empty() {
-            let key = if self.1.is_empty() {
-                "sources"
-            } else {
-                "approved_inputs"
+    pub fn hash(file: &Path, stop: &AtomicBool, say: &dyn Fn(u64)) -> Option<Hash> {
+        let n = std::cell::Cell::new(0);
+        crate::validate::hash(std::fs::File::open(file).ok()?, stop, None, &|bytes| {
+            n.set(n.get() + bytes as u64);
+            say(n.get())
+        })
+        .ok()
+    }
+    fn names(&self) -> Data {
+        let root = self
+            .2
+            .as_deref()
+            .and_then(Path::parent)
+            .unwrap_or(Path::new(""));
+        self.0
+            .iter()
+            .map(|(p, h)| (p, (None, *h)))
+            .chain(self.1.iter().map(|(p, d)| (p, *d)))
+            .map(|(p, d)| (p.strip_prefix(root).unwrap_or(p).into(), d))
+            .collect()
+    }
+    pub(super) fn for_plan(&self, p: &Path) -> bool {
+        self.2.is_some() && self.0.iter().any(|(file, _)| file == p)
+    }
+    pub(crate) fn note(&self, extra: &mut Map<String, Value>) {
+        extra.insert("model_files".into(), json!(self.names()));
+    }
+    pub(crate) fn matches(&self, extra: &Map<String, Value>) -> Option<Result<(), String>> {
+        let mut previous: Data = serde_json::from_value(extra.get("model_files")?.clone()).ok()?;
+        let mut known = true;
+        for (p, (when, h)) in self.names() {
+            let Some((old, hash)) = previous.remove(&p) else {
+                return Some(Err(outside::shown(&p)));
             };
-            extra.insert(key.into(), serde_json::json!(self.digest(true)));
+            match (h, hash) {
+                (Some(a), Some(b)) if a == b => (),
+                (None, Some(_)) if when.is_some() && when == old => (),
+                (_, None) | (None, _) if when.is_none() || hash.is_none() => known = false,
+                _ => return Some(Err(outside::shown(&p))),
+            }
         }
-    }
-
-    /// A record of just the texts proves a change to them, not that other files stayed the same.
-    pub(crate) fn matches(
-        &self,
-        extra: &serde_json::Map<String, serde_json::Value>,
-    ) -> Option<bool> {
-        let full = extra.get("approved_inputs");
-        let value = full.or_else(|| extra.get("sources"))?;
-        let recorded: [u8; 32] = serde_json::from_value(value.clone()).ok()?;
-        let same = recorded == self.digest(full.is_some());
-        (!same || full.is_some() || self.1.is_empty()).then_some(same)
-    }
-
-    pub fn prepared(input: &Path, files: &crate::project::Companions) -> Option<[u8; 32]> {
-        let mut digest = Sha256::new();
-        for path in [input, &files.boundary, &files.execution] {
-            digest.update(held(path)?);
+        if let Some(p) = previous.keys().next() {
+            return Some(Err(outside::shown(p)));
         }
-        Some(digest.finalize().into())
+        known.then_some(Ok(()))
+    }
+    pub fn prepared(
+        input: &Path,
+        files: &crate::project::Companions,
+        stop: &AtomicBool,
+    ) -> Option<BTreeMap<PathBuf, Hash>> {
+        [input, &files.boundary, &files.execution]
+            .into_iter()
+            .map(|p| Some((p.to_owned(), Self::hash(p, stop, &|_| {})?)))
+            .collect()
     }
 
     /// Those of several plans.
@@ -111,17 +167,23 @@ impl Texts {
         let mut all = Self::default();
         for t in texts {
             all.0.extend(t.0.iter().cloned());
-            all.1.extend(t.1.iter().cloned());
+            all.1.extend(t.1.clone());
         }
         all
     }
 
     /// Whether one of them holds something else by now.
     pub fn changed(&self) -> bool {
-        self.0
+        self.0.iter().any(|(file, was)| {
+            if Some(file) == self.2.as_ref() {
+                project_units(std::fs::read(file).ok().as_deref()) != *was
+            } else {
+                held(file) != *was
+            }
+        }) || self
+            .1
             .iter()
-            .chain(&self.1)
-            .any(|(file, was)| held(file) != *was)
+            .any(|(p, (s, _))| s.is_some() && *s != stamp(p))
     }
 
     /// Whether what was read for the copy is another text than the one of this extension that was
@@ -134,7 +196,12 @@ impl Texts {
             return !self.is_empty()
                 && (extension.starts_with('p') || extension.starts_with(NAMED));
         }
-        looked_at.any(|was| holds(text) != was)
+        let now = if extension == "prj" && self.2.is_some() {
+            project_units(text)
+        } else {
+            holds(text)
+        };
+        looked_at.any(|was| now != was)
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -142,14 +209,17 @@ impl Texts {
     }
 }
 
-fn held(file: &Path) -> Option<[u8; 32]> {
-    crate::validate::hash(
-        std::fs::File::open(file).ok()?,
-        &AtomicBool::new(false),
-        None,
-        &|_| {},
-    )
-    .ok()
+fn project_units(text: Option<&[u8]>) -> Option<Hash> {
+    let mut hash = Sha256::new();
+    for line in text?.split(|b| *b == b'\n') {
+        if line.trim_ascii().ends_with(b" Units") {
+            hash.update(line.trim_ascii());
+        }
+    }
+    Some(hash.finalize().into())
+}
+fn held(file: &Path) -> Option<Hash> {
+    holds(std::fs::read(file).ok().as_deref())
 }
 
 fn holds(text: Option<&[u8]>) -> Option<[u8; 32]> {
@@ -233,7 +303,11 @@ fn missing_inputs_distinguish_an_edit_from_a_touch() {
     std::fs::write(dir.0.join("M.u01"), "DSS File=rain.dss\n").unwrap();
     let rain = dir.0.join("rain.dss");
     std::fs::write(&rain, "123").unwrap();
-    let read = || Texts::comparison(&project, &p).unwrap();
+    let read = || {
+        let mut t = Texts::comparison(&project, &p).unwrap();
+        assert!(t.check(&AtomicBool::new(false), &|_| {}));
+        t
+    };
     let before = read();
     let file = std::fs::File::options().write(true).open(&g).unwrap();
     let then = file.metadata().unwrap().modified().unwrap();

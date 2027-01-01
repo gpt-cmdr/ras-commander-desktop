@@ -440,6 +440,18 @@ impl App {
         };
         if let Some(job) = &mut before.pressed {
             job.poll_or(|| false);
+            if let Some(ok) = job.ready().copied()
+                && before.compare.is_some()
+            {
+                if ok {
+                    self.batch = before.compare;
+                } else {
+                    self.report(Notice::General, ras_gui_core::native::CHANGED.into());
+                    self.make.more = true;
+                }
+                ctx.request_repaint();
+                return;
+            }
             match job.ready().copied() {
                 None => self.before = Some(before),
                 Some(true) => {
@@ -591,10 +603,7 @@ impl App {
                         key.allowed.add(need);
                     }
                     let (threads, follow) = (before.threads, before.follow_ras);
-                    if let Some(mut req) = self.request(i, solver, threads, follow, &key, Some(a)) {
-                        req.approved = Some(row.texts.clone());
-                        requests.push(req);
-                    }
+                    requests.extend(self.request(i, solver, threads, follow, &key, Some(a)));
                 }
                 Some(Way::Preprocess) => preprocess.push(&plans[i]),
                 Some(Way::HecRas) => natives.push(&plans[i]),
@@ -682,13 +691,6 @@ impl App {
         let Some(mut before) = self.before.take_if(|b| b.open) else {
             return;
         };
-        if let Some(batch) = before.compare.take() {
-            if let Some(batch) = self.confirm_batch(batch, ctx) {
-                before.compare = Some(batch);
-                self.before = Some(before);
-            }
-            return;
-        }
         let project = self.project.clone();
         let plans = |before: &Before, of: &dyn Fn(&Row) -> bool| {
             let all = project.iter().flat_map(|p| &p.plans);
@@ -744,6 +746,14 @@ impl App {
         let screen = ctx.content_rect();
         look::question(ctx, "before").show(ctx, |ui| {
             ui.set_width((screen.width() - 60.0).min(560.0));
+            if let Some(b) = &before.compare {
+                b.explain(ui);
+                ui.horizontal(|ui| {
+                    run = primary(ui, reading.is_none(), "Start runs").clicked();
+                    cancel = ui.button("Cancel").on_hover_text("Esc").clicked();
+                });
+                return;
+            }
             let several = before.several;
             let name = |r: &Row| match several {
                 true => r.solver.label().to_owned(),
@@ -945,7 +955,10 @@ impl App {
             before.below = ui.min_rect().bottom() - scrolled.inner_rect.bottom();
         });
         if run {
-            let texts = before.texts();
+            let texts = before
+                .compare
+                .as_ref()
+                .map_or_else(|| before.texts(), |b| b.model().clone());
             before.open = false;
             before.pressed = Some(Job::start(ctx, move || !texts.changed()));
         }

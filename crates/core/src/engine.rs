@@ -935,11 +935,11 @@ impl Record {
         }
         self
     }
-    pub fn same_model(&self, model: &crate::native::Texts) -> Option<bool> {
+    pub fn same_model(&self, model: &crate::native::Texts) -> Option<Result<(), String>> {
         model.matches(&self.extra)
     }
 
-    pub fn prepared_hash(&self) -> Option<[u8; 32]> {
+    pub fn prepared_hash(&self) -> Option<std::collections::BTreeMap<PathBuf, [u8; 32]>> {
         serde_json::from_value(self.extra.get("prepared_inputs")?.clone()).ok()
     }
 
@@ -1463,7 +1463,7 @@ fn solve(
         }
         model.note(&mut record.extra);
     }
-    if let Some(hash) = crate::native::Texts::prepared(&req.input, &req.companions) {
+    if let Some(hash) = crate::native::Texts::prepared(&req.input, &req.companions, cancel) {
         record.extra.insert("prepared_inputs".into(), json!(hash));
     }
     let stage = Stage::new(&req.input, &req.companions, &folder.join("input"))?;

@@ -763,7 +763,7 @@ impl App {
                 ui.separator();
                 ui.heading("Results");
                 ui.spacing_mut().item_spacing.x = 2.;
-                if !page.entries.is_empty() {
+                {
                     ui.horizontal(|ui| {
                         for (side, width) in CHOICES {
                             ui.add_sized(
@@ -777,7 +777,10 @@ impl App {
                     .id_salt("files")
                     .animated(false)
                     .auto_shrink([false, false])
-                    .max_height((ui.available_height() - 211.).max(40.))
+                    .max_height(
+                        (ui.available_height() * 0.32)
+                            .min(88. * page.entries.len().div_ceil(3).max(1) as f32),
+                    )
                     .min_scrolled_height(40.)
                     .show_viewport(ui, |ui, viewport| {
                         ui.add_enabled_ui(page.work.is_none(), |ui| page.pick(ui, viewport));
@@ -846,6 +849,7 @@ impl App {
                     });
                 self.missing(ui);
             });
+        self.notice_panel(ui);
         let page = &mut self.validation;
         if let Some(c) = page.table.clone()
             && let Some(i) = page.row
