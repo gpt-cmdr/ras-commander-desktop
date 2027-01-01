@@ -1250,8 +1250,14 @@ fn a_warning_stays_above_the_numbers_and_stops_copying() {
     press(&mut h, "Read again");
     answered(&mut h);
     let at = h.state().map.seen_at(model("places", 80.0, 180.0));
+    // Read after the last frame of the click. Otherwise it is looked at while the file is still whole.
+    let count = Arc::new(());
+    let turn = || turns::TABLES.turn(false, &Arc::downgrade(&count));
+    let held = turn();
     click(&mut h, at);
+    drop(held);
     std::thread::sleep(Duration::from_millis(700));
+    drop(turn());
     cut_off(&file);
     let start = Instant::now();
     while !says(&h, "Cell 0 in West") {
