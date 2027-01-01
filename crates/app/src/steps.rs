@@ -454,10 +454,11 @@ impl App {
                         if omissions.skips(self, p, task) {
                             continue;
                         }
+                        // Ask about every selected plan, even those sharing the same geometry.
+                        group.push(p);
                         if task == Task::Geometry && !seen.insert(p.geometry.to_lowercase()) {
                             continue;
                         }
-                        group.push(p);
                         *versions.entry(self.with_step(p, task)).or_insert(0) += 1;
                     }
                     let several = versions.len() > 1;
@@ -471,7 +472,11 @@ impl App {
                             }
                         })
                         .collect::<Vec<_>>();
-                    let n = group.len();
+                    let n = if task == Task::Geometry {
+                        seen.len()
+                    } else {
+                        group.len()
+                    };
                     let count = match task {
                         Task::Geometry if n != 1 => format!("{n} geometries"),
                         Task::Geometry => "1 geometry".into(),

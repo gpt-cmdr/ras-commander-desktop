@@ -190,7 +190,8 @@ impl Batch {
                 if let Some(p) = app.plan_named(&self.plan)
                     && (self.todo[H] || preparing && app.mesh_applies(p, Task::Prepare, self.rules))
                 {
-                    app.mesh_box(ui, &[p], preparing, &mut self.keep_mesh);
+                    let rust = preparing && app.rust_first(p, Task::Prepare, self.rules);
+                    app.mesh_box(ui, &[p], rust, &mut self.keep_mesh);
                 }
                 for line in &self.text {
                     ui.label(line);

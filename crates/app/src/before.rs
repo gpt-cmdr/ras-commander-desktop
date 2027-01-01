@@ -279,7 +279,7 @@ impl App {
         &self,
         ui: &mut Ui,
         plans: &[&PlanRow],
-        prepare: bool,
+        rust_first: bool,
         keep: &mut Option<bool>,
     ) {
         let mut areas = plans.iter().filter(|p| p.two_d == Some(true)).peekable();
@@ -302,11 +302,7 @@ impl App {
             if plans.len() > 1 && !prior.is_empty() {
                 ui.small(format!("Already kept for {}.", prior.join(", ")));
             }
-            if prepare
-                && plans
-                    .iter()
-                    .any(|p| self.rust_first(p, Task::Prepare, None))
-            {
+            if rust_first {
                 ui.small(
                     "This applies only if HEC-RAS runs. Rust Pre-compute does not lock the mesh.",
                 );
@@ -347,6 +343,11 @@ impl App {
     ) {
         if task == Task::Compute {
             self.enqueue([], plans, texts, keep, ctx);
+        } else if task == Task::Geometry {
+            let mut seen = std::collections::HashSet::new();
+            let mut once = plans.to_vec();
+            once.retain(|p| seen.insert(p.geometry.to_lowercase()));
+            self.order(&once, task, None, texts, keep, ctx);
         } else {
             self.order(plans, task, None, texts, keep, ctx);
         }
@@ -802,7 +803,8 @@ impl App {
                 };
                 ui.heading(format!("{title}?"));
                 ui.label(names(&d.plans));
-                self.mesh_box(ui, &plans, d.task == Task::Prepare, &mut before.keep_mesh);
+                let rust = plans.iter().any(|p| self.rust_first(p, d.task, None));
+                self.mesh_box(ui, &plans, rust, &mut before.keep_mesh);
                 ui.horizontal(|ui| {
                     start = primary(
                         ui,
@@ -1044,7 +1046,13 @@ impl App {
                     _ => false,
                 }
             });
-            self.mesh_box(ui, &mesh, !own.is_empty(), &mut before.keep_mesh);
+            let rust = before.rows.iter().any(|r| {
+                matches!(before.way(r), Some(Way::Preprocess))
+                    && self.plan_named(&r.plan).is_some_and(|p| {
+                        self.rust_first(p, Task::Prepare, before.version.or(r.exact))
+                    })
+            });
+            self.mesh_box(ui, &mesh, rust, &mut before.keep_mesh);
             // Nothing is picked from here on: what is said now is what the button does.
             let (mut n, mut out, mut risks) = (0, Vec::new(), Vec::new());
             for r in &before.rows {

@@ -1271,6 +1271,13 @@ fn keep_mesh_shared_geometry_and_old_record() {
     assert!(keeping(&h));
     h.get_by_label("Already kept for p04.");
     press(&mut h, "Cancel");
+    press(&mut h, "Steps");
+    h.get_by_label_contains("Geometry preprocessor: 2 geometries")
+        .click();
+    h.run_steps(4);
+    assert!(keeping(&h));
+    h.get_by_label("Already kept for p04.");
+    press(&mut h, "Cancel");
     assert_eq!(records(&dir), first);
     prepare_ticked(&mut h, &["p02", "p03", "p04"], 3);
     start_mesh_job(&mut h);
