@@ -517,11 +517,17 @@ pub(crate) struct Temporary(pub(crate) PathBuf);
 impl Temporary {
     pub(crate) fn new(parent: &Path, name: &str) -> Result<Self, String> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = parent.join(format!("{name}-{}-{n}", std::process::id()));
-        std::fs::create_dir(&dir)
-            .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
-        Ok(Self(dir))
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = parent.join(format!("{name}-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                // Windows gives the number of a program that ended to another one, which finds here
+                // what the first one could not remove.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("could not create {}: {e}", dir.display())),
+            }
+        }
     }
 }
 
@@ -1316,6 +1322,29 @@ mod tests {
             check_python_within(&fake, Duration::from_secs(10)),
             PythonCheck::NoAnswer
         );
+    }
+
+    #[test]
+    fn a_folder_that_an_earlier_program_left_behind_is_in_nobodys_way() {
+        let dir = Temporary::new(&std::env::temp_dir(), "ras-gui-left").unwrap();
+        let first = Temporary::new(&dir.0, "work").unwrap();
+        let name = first.0.file_name().unwrap().to_str().unwrap();
+        let (start, n) = name.rsplit_once('-').unwrap();
+        let n: usize = n.parse().unwrap();
+        let left: Vec<PathBuf> = (n + 1..n + 50)
+            .map(|n| dir.0.join(format!("{start}-{n}")))
+            .collect();
+        for folder in &left {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("said.txt"), "of another").unwrap();
+        }
+        let next = Temporary::new(&dir.0, "work").unwrap();
+        assert!(!left.contains(&next.0));
+        assert!(std::fs::read_dir(&next.0).unwrap().next().is_none());
+        drop(next);
+        assert!(left.iter().all(|folder| folder.join("said.txt").is_file()));
+        // What can't be created for another reason is still said.
+        assert!(Temporary::new(&dir.0.join("not there"), "work").is_err());
     }
 
     #[test]

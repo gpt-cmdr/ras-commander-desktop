@@ -99,18 +99,22 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: python3 scripts/checks.py review
 
-  core:
-    name: core (${{ matrix.os }})
+  # Everything on Windows: the core, and the window without a graphics card.
+  tests:
+    name: tests
     needs: rules
     if: ${{ !cancelled() && needs.rules.outputs.build != 'false' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    uses: ./.github/workflows/tests.yml
+
+  linux:
+    name: core (Linux)
+    needs: rules
+    if: ${{ !cancelled() && needs.rules.outputs.build != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -119,48 +123,19 @@ jobs:
       - run: cargo clippy --locked -p ras-gui-core --all-targets -- -D warnings
       - run: cargo test --locked -p ras-gui-core
 
-  # Beside the window tests, not before them: each compiles the whole map library in its own way.
   lint:
-    name: window lint (Windows)
+    name: clippy (Windows)
     needs: rules
     if: ${{ !cancelled() && needs.rules.outputs.build != 'false' }}
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: lint
           save-if: ${{ github.event_name != 'pull_request' }}
-      - run: cargo clippy --locked -p ras-commander-desktop --all-targets -- -D warnings
-
-  window:
-    name: window (Windows, no graphics card)
-    needs: rules
-    if: ${{ !cancelled() && needs.rules.outputs.build != 'false' }}
-    runs-on: windows-latest
-    timeout-minutes: 90
-    env:
-      RAS_GUI_TEST_PICTURES: ${{ github.workspace }}\pictures
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.event_name != 'pull_request' }}
-      - run: mkdir pictures
-      # The window tests run plans with this stand-in for the engine.
-      - run: cargo build --locked -p ras-gui-core --example fake_engine
-      - run: cargo test --locked -p ras-commander-desktop
-      # What the window looks like with this change, for whoever reviews it.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: pictures
-          path: pictures
-          retention-days: 30
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
   program:
     name: program (Windows, starts on a clean PC)
@@ -362,21 +337,21 @@ jobs:
 
   built:
     name: builds and tests
-    needs: [rules, core, lint, window, program, unpack]
+    needs: [rules, tests, linux, lint, program, unpack]
     if: ${{ !cancelled() && needs.rules.outputs.build != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - env:
-          CORE: ${{ needs.core.result }}
+          TESTS: ${{ needs.tests.result }}
+          LINUX: ${{ needs.linux.result }}
           LINT: ${{ needs.lint.result }}
-          WINDOW: ${{ needs.window.result }}
           PROGRAM: ${{ needs.program.result }}
           PACKAGE: ${{ needs.rules.outputs.package }}
           UNPACK: ${{ needs.unpack.result }}
         run: |
           [ "$PACKAGE" = false ] || [ "$UNPACK" = success ] || exit 1
-          echo "core: $CORE, lint: $LINT, window: $WINDOW, program: $PROGRAM"
-          [ "$CORE" = success ] && [ "$LINT" = success ] && [ "$WINDOW" = success ] && [ "$PROGRAM" = success ]
+          echo "tests: $TESTS, Linux: $LINUX, clippy: $LINT, program: $PROGRAM"
+          [ "$TESTS" = success ] && [ "$LINUX" = success ] && [ "$LINT" = success ] && [ "$PROGRAM" = success ]
       # The same commit the builds had: for a pull request GitHub's trial merge with main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

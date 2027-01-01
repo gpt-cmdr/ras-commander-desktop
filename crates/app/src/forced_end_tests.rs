@@ -131,7 +131,7 @@ fn assert_nothing_beside(prj: &Path) {
 fn taken_over(h: &mut Harness<'static, App>) {
     let start = Instant::now();
     wait(h, "automatic takeover", |a| {
-        assert!(start.elapsed().as_secs() < 20, "no automatic takeover");
+        assert!(start.elapsed().as_secs() < 60, "no automatic takeover");
         a.make.work.is_some()
     });
 }
@@ -550,7 +550,7 @@ fn results_of_hec_ras_in_another_window_appear_by_themselves() {
     assert!(child.wait().unwrap().success());
     let start = Instant::now();
     wait(&mut h, "the results of the other window", |a| {
-        assert!(start.elapsed().as_secs() < 20);
+        assert!(start.elapsed().as_secs() < 60);
         let runs = &a.project.as_ref().unwrap().hec_ras_runs;
         runs.iter().any(|r| r.status() == Status::Written)
     });

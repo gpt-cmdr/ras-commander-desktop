@@ -216,8 +216,13 @@ fn pre_compute(plan: &str, out: &str) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // One named `hang` never answers, whatever it is asked.
+    // One named `hang` never answers, whatever it is asked. It leaves a file that says it has begun.
     if std::env::current_exe().unwrap().file_stem().unwrap() == "hang" {
+        std::fs::write(
+            std::env::current_exe().unwrap().with_extension("started"),
+            "",
+        )
+        .unwrap();
         std::thread::sleep(std::time::Duration::from_secs(120));
     }
     // One named `leaves` ends at once, but what it started still holds its pipes.
