@@ -265,7 +265,8 @@ class Watching(unittest.TestCase):
         self.look(watch, 1)
         self.assertEqual(len(native.told), 1)
         self.look(watch, 60)
-        self.assertEqual([list(t) for t in native.told], [["quiet"]])
+        self.assertEqual([list(t) for t in native.told], [["quiet", "quiet_at"]])
+        self.assertIsInstance(native.told[0]["quiet_at"], int)
         self.assertRegex(native.told[0]["quiet"], r"^\d\d:\d\d$")
         self.ras.seconds += 5
         self.look(watch, 1)
@@ -282,7 +283,7 @@ class Watching(unittest.TestCase):
             p.seconds += 0.005
 
         for name, work, every, told in [
-            ("RasPlotDriver.exe", plots, 1, ["quiet"]),
+            ("RasPlotDriver.exe", plots, 1, ["quiet", "quiet_at"]),
             ("RasUnsteady.exe", slow_disk, 1000, []),
             ("RasUnsteady.exe", few_seconds, 1, []),
         ]:

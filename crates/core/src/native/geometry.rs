@@ -161,29 +161,33 @@ impl Source {
         })
     }
 
-    fn changed(&self, root: &Path, hashes: &mut HashMap<PathBuf, Option<[u8; 32]>>) -> bool {
+    fn changed(
+        &self,
+        root: &Path,
+        hashes: &mut HashMap<PathBuf, Option<[u8; 32]>>,
+    ) -> Option<PathBuf> {
         let mut texts = Vec::new();
         for (key, was) in &self.inputs {
             let path = root.join(key);
             let Some((length, date)) = stamp(&path) else {
-                return true;
+                return Some(path);
             };
             if (length, date) == (was.length, was.modified) {
                 continue;
             }
             let Some(expected) = was.sha256 else {
-                return true;
+                return Some(path);
             };
             let project = plan_number(key) == "prj";
             // Only the project has a line whose length need not stay the same.
             if !project && length != was.length {
-                return true;
+                return Some(path);
             }
             texts.push((project, path, expected));
         }
         // Leave the potentially large geometry until all cheaper checks have passed.
         texts.sort_by_key(|(project, ..)| !project);
-        texts.into_iter().any(|(project, path, expected)| {
+        texts.into_iter().find_map(|(project, path, expected)| {
             let now = hashes.entry(outside::one_case(&path)).or_insert_with(|| {
                 if project {
                     return fs::read(&path).ok().map(|bytes| text_hash("prj", &bytes));
@@ -193,7 +197,7 @@ impl Source {
                 let file = fs::File::open(&path).ok()?;
                 crate::validate::hash(file, &AtomicBool::new(false), None, &|_| {}).ok()
             });
-            *now != Some(expected)
+            (*now != Some(expected)).then_some(path)
         })
     }
 
@@ -208,7 +212,10 @@ impl Source {
         let later = |e| NotYet(attempt::reason(e));
         attempt::inside(copy).map_err(later)?;
         attempt::way(to, DEEP).map_err(later)?;
-        if self.changed(plan.parent().unwrap(), &mut HashMap::new()) {
+        if self
+            .changed(plan.parent().unwrap(), &mut HashMap::new())
+            .is_some()
+        {
             return Err(Useless(super::CHANGED.into()));
         }
         let g = copy.join(&self.geometry);
@@ -315,11 +322,11 @@ impl GeometryFiles {
             if attempt::inside(&path).is_err() || !path.is_file() {
                 continue;
             }
-            let changed = source.changed(g.parent().unwrap(), &mut hashes);
-            let state = if changed {
-                "Inputs have changed since"
-            } else {
-                "No change seen"
+            let change = source.changed(g.parent().unwrap(), &mut hashes);
+            let changed = change.is_some();
+            let state = match change {
+                Some(file) => format!("Inputs have changed since ({})", name(&file)),
+                None => "No change seen".into(),
             };
             let by = format!("Made by HEC-RAS {}", run.hec_ras);
             files.push(GeometryFile {
@@ -341,9 +348,9 @@ impl GeometryFiles {
                 .and_then(|_| tables::open(&path).ok());
             let changed = stamp(&g).zip(stamp(&path)).is_some_and(|(a, b)| a.1 > b.1);
             let state = if changed {
-                "geometry text is newer"
+                format!("{} is newer", name(&g))
             } else {
-                "no change seen"
+                "no change seen".into()
             };
             let label = format!("As found — {state} (by date only).");
             let description = match &cat {

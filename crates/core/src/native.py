@@ -479,8 +479,13 @@ class Watch:
         self.calm += 1
         if not self.mark or used[1] != self.mark[1] or abs(used[0] - self.mark[0]) > 1:
             self.mark, self.since, self.calm = used, time.strftime("%H:%M"), 0
+            self.quiet_at = now()
         quiet = self.calm >= self.quiet
-        tell = {"asks": asks} if asks else {"quiet": self.since} if quiet else {"moving": True}
+        tell = {"moving": True}
+        if asks:
+            tell = {"asks": asks}
+        elif quiet:
+            tell = {"quiet": self.since, "quiet_at": self.quiet_at}
         if tell != self.told:
             self.told = tell
             say(**tell)

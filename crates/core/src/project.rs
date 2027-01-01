@@ -116,6 +116,8 @@ pub struct PlanRow {
     /// When these were last written, in milliseconds since 1970: the latest of the plan, geometry
     /// and flow files, the engine's input, and `native_results`.
     pub edited_ms: Option<u64>,
+    /// Name of the latest source, for explaining a date comparison.
+    pub latest_source: Option<String>,
     pub input_ms: Option<u64>,
     pub results_ms: Option<u64>,
 }
@@ -277,6 +279,7 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
         not_as_66: None,
         problems: Vec::new(),
         edited_ms: None,
+        latest_source: None,
         input_ms: None,
         results_ms: None,
     }
@@ -368,7 +371,14 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
             hdf: None,
         }
     };
-    let edited_ms = sources.iter().filter_map(|s| written_ms(s)).max();
+    let latest = sources
+        .iter()
+        .filter_map(|s| Some((written_ms(s)?, s)))
+        .max_by_key(|s| s.0);
+    let edited_ms = latest.map(|s| s.0);
+    let latest_source = latest
+        .and_then(|(_, s)| s.file_name())
+        .map(|n| n.to_string_lossy().into_owned());
     let input_ms = match &input {
         Input::Ready { path, .. } => written_ms(path),
         Input::Missing { .. } => None,
@@ -442,6 +452,7 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         native_results,
         results_not_read,
         edited_ms,
+        latest_source,
         input_ms,
         tables: Ok(Default::default()),
         prepared_by,

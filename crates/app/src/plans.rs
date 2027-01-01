@@ -49,7 +49,7 @@ pub(super) struct Active {
 }
 
 impl Active {
-    pub fn bar(&self, ui: &mut Ui) {
+    pub fn bar(&self, ui: &mut Ui, indent: f32) {
         if self.run.stop_denied() {
             look::says(
                 ui,
@@ -57,7 +57,7 @@ impl Active {
                 "Windows did not allow this solver to stop. It is still running.",
             );
         }
-        look::standing(ui, &self.run.standing());
+        look::standing(ui, &self.run.standing(), indent);
     }
 }
 

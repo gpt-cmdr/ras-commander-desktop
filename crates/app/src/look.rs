@@ -216,6 +216,8 @@ pub(super) fn primary(ui: &mut Ui, enabled: bool, label: &str) -> Response {
     ui.add_enabled(enabled, button.min_size(vec2(96.0, CONTROL)))
 }
 
+pub(super) const STEP_WIDTH: f32 = 68.;
+
 pub(super) fn step_button(ui: &mut Ui, enabled: bool, label: &str, leads: bool) -> Response {
     let c = of(ui);
     let button = if enabled && leads {
@@ -223,7 +225,7 @@ pub(super) fn step_button(ui: &mut Ui, enabled: bool, label: &str, leads: bool) 
     } else {
         egui::Button::new(label)
     };
-    ui.add_enabled(enabled, button.min_size(vec2(68., 22.)))
+    ui.add_enabled(enabled, button.min_size(vec2(STEP_WIDTH, 22.)))
 }
 
 /// A button that stands out if it is the one that leads on.
@@ -269,7 +271,7 @@ fn paint_progress(ui: &Ui, bar: egui::Rect, part: Option<f64>) {
 
 /// What a run is doing: a line with its stage, a bar while it says how far it is, and a small line. Each
 /// has its room from the start, so nothing moves.
-pub(super) fn standing(ui: &mut Ui, now: &Standing) {
+pub(super) fn standing(ui: &mut Ui, now: &Standing, indent: f32) {
     let (body, small) = (TextStyle::Body, TextStyle::Small);
     let gap = 3.0;
     let stage = ui.text_style_height(&body) + gap;
@@ -297,7 +299,13 @@ pub(super) fn standing(ui: &mut Ui, now: &Standing) {
         let room = (all.width() - right.size().x).max(0.0);
         let left = left.map(|l| laid(l, egui::TextWrapMode::Truncate, room - 8.0));
         let left = left.iter().find(|l| !l.elided).unwrap_or(&left[1]);
-        ui.painter().galley(at(down), left.clone(), color);
+        let inset = if down == 0. && left.size().x + indent + 8. <= room {
+            indent
+        } else {
+            0.
+        };
+        ui.painter()
+            .galley(at(down) + vec2(inset, 0.), left.clone(), color);
         let end = at(down) + vec2(room, 0.0);
         ui.painter().galley(end, right.clone(), color);
     };

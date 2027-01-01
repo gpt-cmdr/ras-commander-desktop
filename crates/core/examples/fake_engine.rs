@@ -146,7 +146,8 @@ fn script(args: &[String]) {
                 continue;
             }
             "06" => {
-                println!(r#"RAS-GUI {{"quiet": "14:32"}}"#);
+                let last = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() - 120_000;
+                println!(r#"RAS-GUI {{"quiet": "14:32", "quiet_at": {last}}}"#);
                 std::thread::sleep(std::time::Duration::from_secs(60));
             }
             // It computes on while it asks. Then somebody answers it.

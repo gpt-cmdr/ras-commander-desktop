@@ -521,6 +521,7 @@ impl Job {
             *now = Doing {
                 what: format!("{who} is {doing} {plan}"),
                 began: Some(at),
+                quiet_at: None,
                 since: said["at"].as_u64(),
                 course: Some(Course::watched(at, Stage::Running).into()),
                 plan: Some(plan),
@@ -558,6 +559,7 @@ impl Job {
             let moment = said["moment"].as_str().and_then(progress::moment);
             course.see(stage, said["share"].as_f64(), moment, at);
         } else if let Some(since) = said["quiet"].as_str() {
+            now.quiet_at = said["quiet_at"].as_u64().map(super::then);
             now.stuck = Some((
                 format!("nothing has moved since {since}"),
                 "It may be waiting for something that nobody sees. If you stop it, your project \

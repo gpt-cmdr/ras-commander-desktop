@@ -482,6 +482,8 @@ pub struct Doing {
     what: String,
     /// When it began with the plan, where it says so.
     began: Option<Instant>,
+    /// Last activity, when the watcher also sent its timestamp.
+    quiet_at: Option<Instant>,
     /// The same in milliseconds since 1970.
     pub since: Option<u64>,
     course: Option<Box<Course>>,
@@ -532,6 +534,26 @@ impl Doing {
             format!("{line}, {}", progress::rough(began.elapsed())),
             line,
         ])
+    }
+
+    /// A step whose title and plan already stand beside it.
+    pub fn step_word(&self) -> String {
+        if self.asks() {
+            return "Waiting for an answer".into();
+        }
+        if let Some((why, _)) = &self.stuck {
+            return match self.quiet_at {
+                Some(at) => format!(
+                    "Working · nothing new for {}",
+                    progress::rough(at.elapsed())
+                ),
+                None => why.clone(),
+            };
+        }
+        match self.began {
+            Some(at) => format!("Working · {} s", at.elapsed().as_secs()),
+            None => "Working".into(),
+        }
     }
 
     /// Whether it waits for a person's answer.

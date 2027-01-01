@@ -2,7 +2,7 @@
 use super::*;
 use native::{GeometryFile, Task, Texts};
 use plans::Lead;
-use ras_gui_core::project::Age;
+use ras_gui_core::{project::Age, solvers::local_date};
 use serde_json::{Value, json};
 
 pub(super) type Step = (Task, &'static str, &'static str);
@@ -16,6 +16,7 @@ struct State {
     word: String,
     detail: String,
     tone: Tone,
+    made: Option<u64>,
 }
 
 fn state(word: impl Into<String>, tone: Tone) -> State {
@@ -23,21 +24,55 @@ fn state(word: impl Into<String>, tone: Tone) -> State {
 }
 
 fn detailed(word: String, tone: Tone, detail: String) -> State {
-    State { word, tone, detail }
+    State {
+        word,
+        tone,
+        detail,
+        made: None,
+    }
 }
 
-fn dated(who: &str, ms: Option<u64>) -> String {
+fn dated(who: &str, ms: Option<u64>, brief: bool) -> String {
     let Some(ms) = ms else { return who.to_owned() };
     let Some(time) = std::time::UNIX_EPOCH.checked_add(Duration::from_millis(ms)) else {
         return who.to_owned();
     };
-    format!("{who} · {}", layer_properties::date_text(time))
+    let date = local_date(time);
+    if brief {
+        let now = local_date(std::time::SystemTime::now());
+        format!("{who} · {}", short(&date, &now[..4]))
+    } else {
+        format!("{who} · {date}")
+    }
+}
+
+// Only shorten times we converted ourselves. The date printed inside a project
+// file may have neither an offset nor a known clock.
+fn short(date: &str, year: &str) -> String {
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month = date[5..7].parse::<usize>().unwrap();
+    let day = date[8..10].trim_start_matches('0');
+    let other = if &date[..4] == year {
+        String::new()
+    } else {
+        format!(" {}", &date[..4])
+    };
+    format!("{day} {}{other} {}", months[month - 1], &date[11..16])
+}
+
+#[test]
+fn step_dates_include_other_years() {
+    let date = "2026-12-31 23:08:04 -05:00";
+    assert_eq!(short(date, "2026"), "31 Dec 23:08");
+    assert_eq!(short(date, "2027"), "31 Dec 2026 23:08");
 }
 
 pub(super) fn origin(f: &GeometryFile) -> String {
     let version = f.version.as_deref().unwrap_or("version not recorded");
     if f.started_ms.is_some() {
-        return dated(&format!("Made by HEC-RAS {version}"), f.started_ms);
+        return dated(&format!("Made by HEC-RAS {version}"), f.started_ms, true);
     }
     let time = f.computed.as_deref().unwrap_or("date not recorded");
     format!("Project geometry · {version} · {time}")
@@ -45,7 +80,7 @@ pub(super) fn origin(f: &GeometryFile) -> String {
 
 pub(super) fn provenance(f: &GeometryFile) -> String {
     match f.started_ms {
-        Some(ms) => dated(&f.description, Some(ms)),
+        Some(ms) => dated(&f.description, Some(ms), false),
         None => format!("{}\n{}", origin(f), f.description),
     }
 }
@@ -54,17 +89,30 @@ fn tables(p: &PlanRow) -> Option<&GeometryFile> {
     p.tables.as_ref().ok()?.first()
 }
 
-fn product(who: &str, ms: Option<u64>, changed: bool, by_date: bool) -> State {
-    let mut s = state(dated(who, ms), Tone::Good);
-    if changed {
-        s.detail = s.word;
-        s.word = "Inputs changed".into();
-        if by_date {
-            s.word += " · By date only";
-        }
-        s.tone = Tone::Warn;
+fn product(who: &str, ms: Option<u64>, change: Option<String>) -> State {
+    if let Some(why) = change {
+        let made = dated(who, ms, false);
+        return detailed(
+            "Inputs changed".into(),
+            Tone::Warn,
+            format!("{made}\n{why}"),
+        );
     }
-    s
+    State {
+        made: ms,
+        ..state(who, Tone::Good)
+    }
+}
+
+fn changed(p: &PlanRow, age: Age) -> Option<String> {
+    match age {
+        Age::Present => None,
+        Age::MadeAgain => Some("The prepared files have been replaced (by date only).".into()),
+        Age::Edited => {
+            let file = p.latest_source.as_deref().unwrap_or("An input file");
+            Some(format!("{file} is newer (by date only)."))
+        }
+    }
 }
 
 fn ended(status: Status, why: Option<&str>) -> State {
@@ -77,6 +125,17 @@ fn ended(status: Status, why: Option<&str>) -> State {
     };
     s.detail = why.unwrap_or_default().into();
     s
+}
+
+fn indent(ui: &Ui) -> f32 {
+    look::STEP_WIDTH + ui.spacing().item_spacing.x
+}
+
+fn under_title(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.add_space(indent(ui));
+        add(ui);
+    });
 }
 
 impl App {
@@ -116,7 +175,17 @@ impl App {
             }
             let doing = &self.make.doing;
             let now = self.make.standing(n);
-            let word = now.map_or_else(|| doing.what(), |s| s.word());
+            let word = now.map_or_else(
+                || doing.step_word(),
+                |s| {
+                    let time = s.time();
+                    if time.is_empty() {
+                        s.headline()
+                    } else {
+                        format!("{} · {time}", s.headline())
+                    }
+                },
+            );
             return detailed(word, Going, self.make.doing.text());
         }
         let n = &p.number;
@@ -160,29 +229,42 @@ impl App {
                 let Some(f) = tables(p) else {
                     return state("Not made", Idle);
                 };
-                let word = match (f.started_ms, f.changed) {
-                    (None, _) if f.unreadable => "Unreadable".into(),
-                    (None, true) => "Geometry changed · By date only".into(),
-                    (None, false) => "As found · By date only".into(),
-                    (Some(_), true) => "Inputs changed".into(),
-                    _ => origin(f).trim_start_matches("Made by ").into(),
+                let (word, tone) = match (f.started_ms, f.changed) {
+                    (None, _) if f.unreadable => ("Unreadable".into(), Warn),
+                    (_, true) => ("Inputs changed".into(), Warn),
+                    (None, false) => ("In the project".into(), Idle),
+                    (Some(_), false) => {
+                        let version = f.version.as_deref().unwrap_or("version not recorded");
+                        return State {
+                            made,
+                            ..detailed(format!("HEC-RAS {version}"), Good, provenance(f))
+                        };
+                    }
                 };
-                let fresh = !f.changed && f.started_ms.is_some();
-                detailed(word, if fresh { Good } else { Warn }, provenance(f))
+                detailed(word, tone, provenance(f))
             }
             Task::Prepare => {
                 let Input::Ready { newer_sources, .. } = &p.input else {
                     return state("Not made", Idle);
                 };
-                let changed = !newer_sources.is_empty();
-                let who = p.prepared_by.as_ref().unwrap_or(&p.written_by);
-                let mut s = product(who, made, changed, true);
-                if !changed && p.prepared_by.is_none() {
-                    s.detail = s.word;
-                    s.word = "As found · By date only".into();
-                    s.tone = Warn;
+                let change = (!newer_sources.is_empty()).then(|| {
+                    format!(
+                        "Newer inputs (by date only): {}. HEC-RAS will prepare this again.",
+                        newer_sources.join(", ")
+                    )
+                });
+                if let Some(who) = &p.prepared_by {
+                    return product(who, made, change);
                 }
-                s
+                let version = dated(&format!("Version {}", p.written_by), made, false);
+                let mut detail = format!(
+                    "{version}\nAs found, origin not proven. Inputs compared by date only."
+                );
+                if let Some(why) = change {
+                    detail.push_str(&format!("\n{why}"));
+                    return detailed("Inputs changed".into(), Warn, detail);
+                }
+                detailed("In the project".into(), Idle, detail)
             }
             Task::Compute => {
                 if let Some(r) = engine.filter(|_| ran >= made) {
@@ -190,16 +272,15 @@ impl App {
                         return ended(r.status, r.message.as_deref());
                     }
                     let v = r.engine_version().unwrap_or("version not recorded");
-                    return product(
-                        &format!("Engine {v}"),
-                        ran,
-                        p.age_of(r) != Age::Present,
-                        false,
-                    );
+                    return product(&format!("Engine {v}"), ran, changed(p, p.age_of(r)));
                 }
                 if p.native_results.is_some() {
                     let who = format!("HEC-RAS {}", p.results_from);
-                    return product(&who, made, p.age_of_results() == Age::Edited, true);
+                    let change = match p.age_of_results() {
+                        Age::Edited => changed(p, Age::Edited),
+                        _ => None,
+                    };
+                    return product(&who, made, change);
                 }
                 state("Not run", Idle)
             }
@@ -210,7 +291,7 @@ impl App {
         let mut all = json!({});
         for (task, key, _) in STEPS {
             let s = self.step_state(p, task);
-            all[key] = json!(s.word);
+            all[key] = json!(dated(&s.word, s.made, false));
             if !s.detail.is_empty() {
                 all[format!("{key}_details")] = json!(s.detail);
             }
@@ -290,31 +371,42 @@ impl App {
         let (task, key, title) = step;
         if task == Task::Compute && state.tone == Tone::Going {
             if let Some(a) = self.active(&p.number) {
-                return a.bar(ui);
+                return a.bar(ui, indent(ui));
             }
             if let Some(now) = self.make.standing(&p.number) {
-                return look::standing(ui, &now);
+                return look::standing(ui, &now, indent(ui));
             }
         }
-        let mut word = state.word;
+        let mut word = dated(&state.word, state.made, true);
+        let mut detail = if state.tone == Tone::Good && task == Task::Geometry {
+            state.detail
+        } else {
+            format!(
+                "{}\n{}",
+                dated(&state.word, state.made, false),
+                state.detail
+            )
+        };
         if task != Task::Compute && state.tone != Tone::Going {
             let by = self.with_step(p, task);
             if !word.starts_with(&by) {
+                detail = format!("Run with {by}\n{detail}");
                 word = format!("{by} · {word}");
             }
         }
-        let detail = format!("{title} — {word}\n{}", state.detail);
-        let text = state.tone.text(ui, &word);
-        let label = egui::Button::new(text.small())
-            .frame_when_inactive(false)
-            .truncate();
-        let label = ui
-            .add_sized([ui.available_width(), 20.], label)
-            .accessible_name(format!("Details of {key}"));
-        label
-            .ctx
-            .accesskit_node_builder(label.id, |n| n.set_description(&detail));
-        egui::Popup::menu(&label).show(|ui| text_box(ui, &detail));
+        let detail = format!("{title} — {detail}");
+        under_title(ui, |ui| {
+            ui.spacing_mut().button_padding.x = 0.;
+            let text = state.tone.text(ui, &word);
+            let label = egui::Button::new(text.small())
+                .frame_when_inactive(false)
+                .truncate();
+            let label = ui.add(label).accessible_name(format!("Details of {key}"));
+            label
+                .ctx
+                .accesskit_node_builder(label.id, |n| n.set_description(&detail));
+            egui::Popup::menu(&label).show(|ui| text_box(ui, &detail));
+        });
     }
 
     pub(super) fn steps(&mut self, ui: &mut Ui, ctx: &egui::Context, p: &PlanRow) {
@@ -326,8 +418,11 @@ impl App {
         }
         ui.scope(|ui| {
             look::dense(ui);
-            ui.spacing_mut().item_spacing = egui::vec2(5., 2.);
+            ui.spacing_mut().item_spacing = egui::vec2(5., 1.);
             for step @ (task, key, title) in STEPS {
+                if task != Task::Geometry {
+                    ui.add_space(5.);
+                }
                 let state = self.step_state(p, task);
                 let stopping = state.tone == Tone::Going;
                 let active = self.active(&p.number).is_some();
@@ -417,7 +512,10 @@ impl App {
                     }
                 });
                 if task == Task::Geometry {
-                    ui.horizontal(|ui| {
+                    under_title(ui, |ui| {
+                        if ui.available_width() < 150. {
+                            ui.spacing_mut().button_padding.x = 3.;
+                        }
                         let Some(f) = tables(p) else {
                             ui.add_enabled(false, egui::Button::new("Show tables"));
                             return;
@@ -431,10 +529,13 @@ impl App {
                     });
                 }
             }
+            if self.hec_ras {
+                under_title(ui, |ui| {
+                    let text = RichText::new("HEC-RAS handles all three when computing.").small();
+                    ui.add(egui::Label::new(text).wrap());
+                });
+            }
         });
-        if self.hec_ras {
-            ui.small("HEC-RAS handles all three when computing.");
-        }
         let able = self.able();
         if able.len() > 1 && !self.one_solver_only() && !self.hec_ras && self.input().is_some() {
             let can = self.why_not_now(&[p], ctx).is_none();

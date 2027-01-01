@@ -200,7 +200,7 @@ impl App {
                 ui.scope(|ui| {
                     // The time would stand far from the stage in a wide window.
                     ui.set_max_width(ui.available_width().min(420.0));
-                    a.bar(ui);
+                    a.bar(ui, 0.);
                 });
                 if !a.log.is_empty() {
                     ui.push_id(&a.run.plan, |ui| {
@@ -236,7 +236,7 @@ impl App {
                         Some(now) => {
                             ui.scope(|ui| {
                                 ui.set_max_width(ui.available_width().min(420.0));
-                                look::standing(ui, &now);
+                                look::standing(ui, &now, 0.);
                             });
                         }
                         None => {

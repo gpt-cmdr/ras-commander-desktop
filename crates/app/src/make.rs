@@ -374,7 +374,7 @@ impl App {
             match (doing.standing(), &doing.plan) {
                 (Some(now), Some(plan)) => {
                     ui.small(format!("{}, {plan}", doing.who));
-                    look::standing(ui, &now);
+                    look::standing(ui, &now, 0.);
                 }
                 _ => {
                     ui.small(doing.text());

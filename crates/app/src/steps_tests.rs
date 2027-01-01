@@ -68,7 +68,30 @@ fn steps_alone_and_the_tables_they_made() {
     );
     assert_eq!(s["pre-compute"], "Not made");
     assert_eq!(s["compute"], "Not run");
+    let stamp = s["geometry"]
+        .as_str()
+        .unwrap()
+        .rsplit_once(" · ")
+        .unwrap()
+        .1;
+    assert_eq!(stamp.len(), 26, "{stamp}");
+    assert!(matches!(stamp.as_bytes()[20], b'+' | b'-'));
+    let left = h.get_by_label("Geometry preprocessor").rect().left();
+    for label in [
+        "Details of geometry",
+        "Show tables",
+        "Details of pre-compute",
+        "Details of compute",
+    ] {
+        let at = h.get_by_label(label).rect().left();
+        assert!((at - left).abs() <= 1., "{label} at {at}, expected {left}");
+    }
     picture(&mut h, "steps tables");
+    press(&mut h, "Details of geometry");
+    h.get_by_label_contains(stamp);
+    picture(&mut h, "steps date");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
     press(&mut h, "Messages");
     h.get_by_label_contains("Warning in p04");
     picture(&mut h, "steps messages");
@@ -90,12 +113,24 @@ fn steps_alone_and_the_tables_they_made() {
             .unwrap()
             .contains("changed")
     );
+    assert!(
+        steps(&mut h)["geometry_details"]
+            .as_str()
+            .unwrap()
+            .contains("M.g02")
+    );
     picture(&mut h, "steps changed");
     // A project file can say its date and version, but it has no record of its maker.
     fs::copy(s["tables"].as_str().unwrap(), dir.join("M.g01.hdf")).unwrap();
     read_again(&mut h);
     select(&mut h, 0);
-    assert_eq!(steps(&mut h)["geometry"], "As found · By date only");
+    assert_eq!(steps(&mut h)["geometry"], "In the project");
+    assert!(
+        steps(&mut h)["geometry_details"]
+            .as_str()
+            .unwrap()
+            .contains("by date only")
+    );
     picture(&mut h, "steps as found");
     select(&mut h, 3);
     let file = dir.join("M.p04");
@@ -255,6 +290,20 @@ fn steps_work_stop_and_fail_independently() {
         wait(&mut h, "going", |a| {
             a.make.now().is_some_and(|s| s.contains("nothing"))
         });
+        let state = steps(&mut h);
+        assert!(
+            state[key]
+                .as_str()
+                .unwrap()
+                .starts_with("Working · nothing new for "),
+            "{state}"
+        );
+        assert!(
+            state[format!("{key}_details")]
+                .as_str()
+                .unwrap()
+                .contains("nothing has moved since")
+        );
         picture(&mut h, &format!("steps running {key}"));
         select(&mut h, 0);
         assert!(h.query_by_label(stop).is_none());
