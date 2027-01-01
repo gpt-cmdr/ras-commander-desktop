@@ -293,7 +293,7 @@ fn structure(c: &Comparison, about: &About, picture: Result<&Picture, &str>) -> 
     };
     let results = c.files.iter().enumerate().map(|(i, f)| {
         let window = c.windows.get(i).copied().flatten();
-        json!({
+        let mut result = json!({
             "which": side(i),
             "summary": words::summary(c, i),
             "file": file(&f.path),
@@ -309,7 +309,11 @@ fn structure(c: &Comparison, about: &About, picture: Result<&Picture, &str>) -> 
             "from_the_file": facts(&f.origin.file),
             // Empty if there is no record that belongs to this file. The summary says so.
             "from_the_run_record": f.origin.record.as_ref().map_or_else(|_| Vec::new(), facts),
-        })
+        });
+        if let Some(mesh) = words::mesh_of(f) {
+            result["mesh"] = mesh.into();
+        }
+        result
     });
     let limits = words::limits(c).into_iter().map(|l| {
         let of = |value| number(value, l.unit.clone(), "One mapping output interval.");

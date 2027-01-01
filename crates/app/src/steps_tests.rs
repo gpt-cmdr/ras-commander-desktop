@@ -1609,7 +1609,7 @@ fn keep_mesh_edits_and_run_card() {
     select(&mut h, 3);
     press(&mut h, "Run, Compute");
     h.run_steps(4);
-    let warning = "Edits since then that reshape the mesh are not used.";
+    let warning = "Edits made after the mesh was stored are not used if they reshape it.";
     assert!(h.query_by_label(warning).is_none());
     press(&mut h, KEEP);
     h.get_by_label(warning);
@@ -1734,13 +1734,42 @@ fn keep_mesh_agent_warns_about_edits_only_when_on() {
         wait(&mut h, "approval", |a| {
             a.agent.step.as_ref().unwrap().2.ready().is_some()
         });
-        let text = "Edits since then that reshape the mesh are not used.";
+        let text = "Edits made after the mesh was stored are not used if they reshape it.";
         assert_eq!(h.query_by_label(text).is_some(), keep);
         if keep {
             picture(&mut h, "mesh agent edits");
         }
         press(&mut h, "Decline");
     }
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn keep_mesh_on_a_run_outlives_the_plan() {
+    let _window = one_window();
+    let (app, dir) = mesh_project("mesh past", false);
+    let mut h = harness(app);
+    select(&mut h, 3);
+    press(&mut h, "Run, Compute");
+    h.run_steps(4);
+    start_mesh_job(&mut h);
+    done(&mut h);
+    press(&mut h, "Runs and results");
+    h.run_steps(6);
+    h.get_by_label("Keep the 2D mesh: off");
+    select(&mut h, 1);
+    for state in [Some(false), None] {
+        let project = Arc::make_mut(h.state_mut().project.as_mut().unwrap());
+        project.plans[3].two_d = state;
+        h.run_steps(3);
+        h.get_by_label("Keep the 2D mesh: off");
+    }
+    Arc::make_mut(h.state_mut().project.as_mut().unwrap())
+        .plans
+        .remove(3);
+    h.run_steps(3);
+    h.get_by_label("Keep the 2D mesh: off");
     drop(h);
     remove(dir);
 }

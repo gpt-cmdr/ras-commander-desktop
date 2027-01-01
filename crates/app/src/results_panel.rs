@@ -406,11 +406,7 @@ impl App {
                     ui.label(format!("{s:.1} s in total"));
                 }
             });
-            if self
-                .plan_named(&r.plan)
-                .is_some_and(|p| p.two_d == Some(true))
-                && let Some(on) = r.mesh_kept
-            {
+            if let Some(on) = r.mesh_kept {
                 ui.small(super::steps::mesh_line(on));
             }
             if r.output.is_some() && self.edited_since(r) {

@@ -219,6 +219,22 @@ fn keep_mesh_is_known_only_from_the_matching_record() {
         let c = with_record(&mixed(), record);
         assert_eq!(c.files[0].origin.record.as_ref().unwrap().mesh_kept, choice);
         assert_eq!(c.files[0].origin.file.mesh_kept, None);
+        let report =
+            ras_gui_core::validate::report::make(&c, &Default::default(), Err("No map"), [b""; 2]);
+        let (page, data) = report.split_once("application/json").unwrap();
+        for part in [page, data] {
+            assert_eq!(
+                part.matches("Keep the 2D mesh").count(),
+                usize::from(choice.is_some())
+            );
+            if let Some(on) = choice {
+                assert!(part.contains(if on {
+                    "Keep the 2D mesh: on"
+                } else {
+                    "Keep the 2D mesh: off"
+                }));
+            }
+        }
     }
 }
 

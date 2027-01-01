@@ -335,7 +335,7 @@ impl Job {
             .ok_or("the project's folder has no parent")?;
         let stem = order.project.file_stem().unwrap_or_default();
         let stem = stem.to_string_lossy();
-        let copied = |job: &mut Self| {
+        let copied = |job: &mut Self, order: &Order| {
             let copy = job.new_copy(beside, &format!(".hec-ras-copy-of-{stem}"), "")?;
             let stopped = || control.stop.load(Ordering::Relaxed);
             let (written, inputs) = copy_project(order, folder, &copy, &stopped, say)?;
@@ -355,6 +355,7 @@ impl Job {
         };
         let rust = order.precompute.as_ref();
         let rust = rust.filter(|_| order.task == Task::Prepare);
+        let mut fallback = Vec::new();
         if let Some(exe) = rust {
             for plan in &order.plans {
                 let n = plan_number(plan);
@@ -394,7 +395,7 @@ impl Job {
                 match (why, &order.hec_ras) {
                     (None, _) => say(Said::Ended(n, None)),
                     // HEC-RAS does it below.
-                    (Some(_), Ok(_)) => {}
+                    (Some(_), Ok(_)) => fallback.push(self.approved.clone()),
                     (Some(why), Err(missing)) => {
                         let why = needs_hec_ras(missing, &why);
                         if let Some(at) = self.at(&n) {
@@ -434,7 +435,19 @@ impl Job {
             }
         }
         let mut command = script();
-        let copy = copied(self)?;
+        // Copy and check only the plans that Rust left for HEC-RAS.
+        let mut remaining;
+        let order = if rust.is_some() && self.left.len() < order.plans.len() {
+            remaining = order.clone();
+            remaining
+                .plans
+                .retain(|p| self.at(&plan_number(p)).is_some());
+            remaining.texts = super::Texts::all(&fallback);
+            &remaining
+        } else {
+            order
+        };
+        let copy = copied(self, order)?;
         command.arg(self.project.parent().unwrap_or(&self.project));
         let project = copy.join(order.project.file_name().unwrap_or_default());
         command.arg(std::path::absolute(&project).unwrap_or_else(|_| project.clone()));
@@ -615,6 +628,17 @@ impl Job {
                 who,
                 stuck: None,
             };
+            return Some(Said::Doing(now.clone()));
+        }
+        if let Some(n) = said["ended"].as_str()
+            && said["messages"].is_null()
+            && let Some(why) = said["error"].as_str()
+        {
+            let plan = format!("p{n}");
+            self.at(&plan)?;
+            let reason = why.lines().next().unwrap_or(why);
+            *now = Doing::plain(format!("{plan}: {reason}"));
+            now.plan = Some(plan);
             return Some(Said::Doing(now.clone()));
         }
         let course = now.course.as_mut()?;
