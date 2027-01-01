@@ -40,6 +40,7 @@ fn request(root: PathBuf) -> Request {
         progress: true,
         reports: None,
         looked_at: None,
+        approved: None,
     }
 }
 

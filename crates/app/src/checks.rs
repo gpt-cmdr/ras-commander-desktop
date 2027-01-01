@@ -535,6 +535,7 @@ impl App {
             progress: about.progress,
             reports: seen.and_then(|a| about.reports(&a.features)),
             looked_at: seen.and_then(|a| a.looked_at),
+            approved: None,
         })
     }
 

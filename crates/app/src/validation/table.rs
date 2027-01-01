@@ -854,6 +854,7 @@ impl Page {
                         self.start(ui.ctx(), None, true);
                     }
                     if ui.button("Tolerances").clicked() {
+                        self.missing.disarm();
                         self.edit = Editor::default();
                         self.limits = if self.limits.is_some() {
                             None

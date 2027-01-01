@@ -381,6 +381,7 @@ impl App {
                 }
             })
             .response
+            .accessible_name("HEC-RAS version")
             .on_hover_text(hint);
     }
 

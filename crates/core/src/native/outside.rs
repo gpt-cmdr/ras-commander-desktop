@@ -609,3 +609,28 @@ fn in_line(line: &[u8], writes: bool) -> Option<(Range<usize>, Use)> {
     let start = value.as_ptr() as usize - line.as_ptr() as usize;
     Some((start..start + value.len(), kind))
 }
+
+/// Use the same names and switched-off boundaries as the copy for HEC-RAS.
+pub(super) fn inputs(file: &Path) -> Result<Vec<PathBuf>, String> {
+    let root = file.parent().unwrap_or(Path::new("."));
+    let outside = Outside {
+        geometry: false,
+        root: root.to_owned(),
+        to: root,
+        names: HashMap::new(),
+        written: HashMap::new(),
+    };
+    let bytes = fs::read(file).map_err(|e| unreadable(file, &e))?;
+    let xml = is_xml(&bytes);
+    let mut files = Vec::new();
+    for (range, kind) in names(&bytes, xml, &plan_number(file)) {
+        if matches!(kind, Use::Reads | Use::InPlace) {
+            let mut path = outside.named(&bytes[range], xml).path;
+            if path.extension().is_none() && !path.exists() {
+                path.set_extension("dss");
+            }
+            files.push(path);
+        }
+    }
+    Ok(files)
+}

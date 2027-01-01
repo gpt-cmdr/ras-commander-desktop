@@ -1356,6 +1356,7 @@ fn start_in_another_process() {
         progress: false,
         reports: None,
         looked_at: None,
+        approved: None,
     };
     engine::run(&req, &std::sync::atomic::AtomicBool::new(false), |_| {});
 }

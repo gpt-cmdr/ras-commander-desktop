@@ -28,7 +28,9 @@ most PCs with HEC-RAS have it.
 - **Plans**: the project's plans in a list beside the map, grouped by geometry. Tick the ones to run
   and press **Run ticked plans**: several run at the same time, and each shows whether it waits, runs
   or is done.
-- **Validate** shows two existing results of a plan, second minus first. Choose the pair, tick only
+- **Validate** compares two results of a plan, second minus first. **Run and compare** asks once
+  before starting the missing runs, including an optional HEC-RAS repeat. With existing results,
+  choose the pair, tick only
   HEC-RAS repeats with the same inputs and press **Compare**. Select a row for both values and what
   was left out. **Count again** applies edited tolerances without running a plan. **Compare** keeps those
   settings until you choose **Usual tolerances** or other results. The page checks file sizes and dates

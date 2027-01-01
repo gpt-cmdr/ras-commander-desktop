@@ -1,17 +1,19 @@
 //! Whether somebody changed a model since a person was asked about it.
 
 use super::{outside, plan_number};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
-use std::hash::{BuildHasher as _, RandomState};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::atomic::AtomicBool;
+
+type Files = BTreeSet<(PathBuf, Option<[u8; 32]>)>;
 
 /// How a geometry and a flow file end, before their number.
 const NAMED: [char; 4] = ['g', 'u', 'f', 'q'];
 
 /// The small text files that a plan's runs come from, each with what it held when it was looked at.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Texts(BTreeSet<(PathBuf, u64)>);
+pub struct Texts(Files, Files);
 
 impl Texts {
     /// The project file, the plan, and the geometry and flow file that the plan names.
@@ -25,17 +27,78 @@ impl Texts {
         let files = files.chain([project.to_owned()]);
         let mut noted: BTreeSet<_> = files.map(|f| (f.clone(), held(&f))).collect();
         noted.insert((plan.to_owned(), holds(text.as_deref())));
-        Self(noted)
+        Self(noted, Files::new())
+    }
+
+    /// For Validate, include the data that the texts refer to. Only the digest goes in the record.
+    pub fn comparison(project: &Path, plan: &Path) -> Result<Self, String> {
+        use crate::mapper::{self, Pixels, What};
+        let mut texts = Self::of(project, plan);
+        let mut paths = BTreeSet::new();
+        for (file, _) in &texts.0 {
+            paths.extend(outside::inputs(file)?);
+        }
+        let map = project.with_extension("rasmap");
+        if map.is_file() {
+            paths.insert(map);
+            for item in mapper::read(project)
+                .groups
+                .into_iter()
+                .flat_map(|g| g.items)
+            {
+                let raster = match item.what {
+                    What::Terrain(..) => mapper::terrain(&item.path),
+                    What::Classes(colors) => mapper::classification(&item.path, &colors),
+                    _ => continue,
+                };
+                paths.insert(item.path);
+                match raster.map(|r| r.pixels) {
+                    Ok(Pixels::Files(files)) => paths.extend(files),
+                    Ok(Pixels::Combined { first, second, .. }) => paths.extend([first.0, second.0]),
+                    Err(why) => return Err(why),
+                }
+            }
+        }
+        for path in paths {
+            let digest =
+                held(&path).ok_or_else(|| format!("Could not read {}", outside::shown(&path)))?;
+            texts.1.insert((path, Some(digest)));
+        }
+        Ok(texts)
+    }
+
+    pub fn digest(&self) -> [u8; 32] {
+        let mut digest = Sha256::new();
+        for (_, value) in self.0.iter().chain(&self.1) {
+            digest.update(value.unwrap_or_default());
+        }
+        digest.finalize().into()
+    }
+
+    pub fn prepared(input: &Path, files: &crate::project::Companions) -> Option<[u8; 32]> {
+        let mut digest = Sha256::new();
+        for path in [input, &files.boundary, &files.execution] {
+            digest.update(held(path)?);
+        }
+        Some(digest.finalize().into())
     }
 
     /// Those of several plans.
     pub fn all<'a>(texts: impl IntoIterator<Item = &'a Self>) -> Self {
-        Self(texts.into_iter().flat_map(|t| t.0.clone()).collect())
+        let mut all = Self::default();
+        for t in texts {
+            all.0.extend(t.0.iter().cloned());
+            all.1.extend(t.1.iter().cloned());
+        }
+        all
     }
 
     /// Whether one of them holds something else by now.
     pub fn changed(&self) -> bool {
-        self.0.iter().any(|(file, was)| held(file) != *was)
+        self.0
+            .iter()
+            .chain(&self.1)
+            .any(|(file, was)| held(file) != *was)
     }
 
     /// Whether what was read for the copy is another text than the one of this extension that was
@@ -56,15 +119,18 @@ impl Texts {
     }
 }
 
-fn held(file: &Path) -> u64 {
-    holds(std::fs::read(file).ok().as_deref())
+fn held(file: &Path) -> Option<[u8; 32]> {
+    crate::validate::hash(
+        std::fs::File::open(file).ok()?,
+        &AtomicBool::new(false),
+        None,
+        &|_| {},
+    )
+    .ok()
 }
 
-/// Tells what a text holds from anything else it could hold, as long as this program runs. One that
-/// cannot be read is not the same as an empty one.
-fn holds(text: Option<&[u8]>) -> u64 {
-    static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
-    KEY.hash_one(text)
+fn holds(text: Option<&[u8]>) -> Option<[u8; 32]> {
+    text.map(|b| Sha256::digest(b).into())
 }
 
 #[cfg(test)]
@@ -129,4 +195,32 @@ mod tests {
         // Only those four are looked at.
         assert!(!whole.another("s01", Some(b"")) && !whole.another("w01", None));
     }
+}
+
+#[test]
+fn missing_inputs_distinguish_an_edit_from_a_touch() {
+    use super::Temporary;
+    let dir = Temporary::new(&std::env::temp_dir(), "missing-inputs").unwrap();
+    let p = dir.0.join("M.p01");
+    let project = dir.0.join("M.prj");
+    std::fs::write(&project, "Proj Title=Model\n").unwrap();
+    std::fs::write(&p, "Geom File=g01\nFlow File=u01\n").unwrap();
+    let g = dir.0.join("M.g01");
+    std::fs::write(&g, "n=0.03\n").unwrap();
+    std::fs::write(dir.0.join("M.u01"), "DSS File=rain.dss\n").unwrap();
+    let rain = dir.0.join("rain.dss");
+    std::fs::write(&rain, "123").unwrap();
+    let read = || Texts::comparison(&project, &p).unwrap();
+    let before = read();
+    let file = std::fs::File::options().write(true).open(&g).unwrap();
+    let then = file.metadata().unwrap().modified().unwrap();
+    file.set_modified(then + std::time::Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(read(), before);
+    std::fs::write(&g, "n=0.05\n").unwrap();
+    file.set_modified(then).unwrap();
+    assert_ne!(read(), before);
+    std::fs::write(&g, "n=0.03\n").unwrap();
+    std::fs::write(rain, "456").unwrap();
+    assert_ne!(read(), before);
 }

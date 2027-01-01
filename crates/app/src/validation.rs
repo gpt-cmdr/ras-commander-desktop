@@ -1,11 +1,13 @@
-//! Existing results only. The list comes from the open project, never from opening a result here.
+//! Choose existing results or ask for the missing runs before comparing.
 use super::*;
 use ras_gui_core::validate::{self as v, Fact, Fact::Known, Numbers, Row, Settings as Limits};
 use std::sync::atomic::AtomicBool;
 
 mod copy;
 mod difference;
+mod missing;
 mod table;
+pub(super) use missing::Batch;
 use table::*;
 
 const CHOICES: [(&str, f32); 3] = [("First", 30.), ("Second", 42.), ("Repeat", 40.)];
@@ -35,6 +37,7 @@ pub(super) enum Answer {
 
 #[derive(Default)]
 pub(super) struct Page {
+    missing: missing::Panel,
     plan: Option<usize>,
     number: String,
     project: String,
@@ -367,6 +370,7 @@ impl Page {
         }
         .clone();
         let previous = self.table.clone();
+        let expected = self.missing.expected.take();
         let mut pair = self.pair.map(|i| self.entries[i].path.clone());
         let repeats: Vec<_> = self
             .entries
@@ -425,6 +429,9 @@ impl Page {
                     answer = compare(&pair, None)?;
                 }
             }
+            if let (Some(expected), Some(c)) = (expected, &answer) {
+                expected.check(c)?;
+            }
             let stale = changed(&inputs)?;
             Ok(answer.map(|c| Answer::Compared(Arc::new(c), inputs, stale)))
         }));
@@ -439,6 +446,7 @@ impl Page {
             self.clear();
             return;
         };
+        let missing = std::mem::take(&mut self.missing);
         let mut fresh = Self::default();
         fresh.choose(project, runs, i);
         let mut unchanged = self.inputs == fresh.inputs;
@@ -495,6 +503,8 @@ impl Page {
                     Some("Comparison cleared because a selected result is no longer available.");
             }
         }
+        self.missing = missing;
+        self.missing.refresh();
         if stopped {
             self.error = Some(v::Refused {
                 reason: "Comparison stopped because the results or inputs changed.".into(),
@@ -679,6 +689,7 @@ impl Page {
             changed = true;
         }
         if changed {
+            self.missing.disarm();
             self.automatic = None;
             self.old = false;
             if self.table.take().is_some() {
@@ -703,7 +714,7 @@ impl App {
     }
 
     pub(super) fn validate_page(&mut self, ui: &mut Ui) {
-        let project = self.project.as_ref().unwrap();
+        let project = self.project.clone().unwrap();
         if project.plans.is_empty() {
             ui.label("No plans");
             return;
@@ -712,9 +723,8 @@ impl App {
             .description()
             .map(|d| d.version.clone())
             .unwrap_or_default();
-        let page = &mut self.validation;
-        if page.plan.is_none() {
-            page.choose(project, &self.runs, self.selected);
+        if self.validation.plan.is_none() {
+            self.validation.choose(&project, &self.runs, self.selected);
         }
         let width = ui.available_width();
         egui::Panel::left("validation")
@@ -723,10 +733,11 @@ impl App {
             .max_size((width * 0.32).max(344.))
             .frame(look::panel(ui))
             .show(ui, |ui| {
+                let page = &mut self.validation;
                 ui.heading("Choose a plan");
                 egui::ScrollArea::vertical()
                     .id_salt("plans")
-                    .max_height(ui.available_height() * 0.4)
+                    .max_height(ui.available_height() * 0.21)
                     .show(ui, |ui| {
                         for (i, p) in project.plans.iter().enumerate() {
                             let name = format!("{}  {}", p.number, p.title);
@@ -740,7 +751,7 @@ impl App {
                                 && page.plan != Some(i)
                             {
                                 let had_table = page.table.is_some();
-                                page.choose(project, &self.runs, i);
+                                page.choose(&project, &self.runs, i);
                                 if had_table {
                                     page.notice =
                                         Some("Comparison cleared because the plan changed.");
@@ -765,7 +776,7 @@ impl App {
                 egui::ScrollArea::vertical()
                     .id_salt("files")
                     .animated(false)
-                    .max_height((ui.available_height() - 34.).max(40.))
+                    .max_height((ui.available_height() - 245.).max(40.))
                     .min_scrolled_height(40.)
                     .show_viewport(ui, |ui, viewport| {
                         ui.add_enabled_ui(page.work.is_none(), |ui| page.pick(ui, viewport));
@@ -832,6 +843,8 @@ impl App {
                             ui.label(format!("HEC-RAS · {} · Running", plan.number));
                         }
                     });
+                self.missing(ui);
+                let page = &mut self.validation;
                 if primary(
                     ui,
                     page.entries.len() >= 2
@@ -841,9 +854,11 @@ impl App {
                 )
                 .clicked()
                 {
+                    page.missing.disarm();
                     page.start(ui.ctx(), None, false)
                 }
             });
+        let page = &mut self.validation;
         if let Some(c) = page.table.clone()
             && let Some(i) = page.row
             && !(page.diff.expanded && page.compact && page.can_map())

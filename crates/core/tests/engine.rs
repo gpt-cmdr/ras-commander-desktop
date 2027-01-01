@@ -46,6 +46,7 @@ fn request(test: &str, mode: &str) -> Request {
         progress: false,
         reports: None,
         looked_at: None,
+        approved: None,
     }
 }
 

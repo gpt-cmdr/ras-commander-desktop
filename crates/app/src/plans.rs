@@ -300,6 +300,9 @@ impl App {
                         format!("{}: {why}", run_name(&record)),
                     );
                 }
+                if let Some(batch) = &mut self.batch {
+                    batch.ended(&record);
+                }
                 self.compare_with_native(&record);
                 self.runs.insert(0, record);
             }
@@ -1271,6 +1274,13 @@ impl App {
     pub(super) fn not_now(&self, plans: &[&PlanRow]) -> Option<String> {
         if let Some(why) = self.being_read() {
             return Some(why.into());
+        }
+        if self
+            .batch
+            .as_ref()
+            .is_some_and(|b| plans.iter().any(|p| b.plan == p.number))
+        {
+            return Some("This plan is waiting for a comparison".into());
         }
         if self.before.is_some() {
             return Some("The engine is looking at the plans".into());

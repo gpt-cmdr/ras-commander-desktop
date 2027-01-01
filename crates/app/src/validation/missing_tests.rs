@@ -125,3 +125,136 @@ fn missing_first_run_repeat_and_restart() {
     drop(h);
     remove(dir);
 }
+
+fn until(h: &mut Window, what: &str, done: impl Fn(&App) -> bool) {
+    for _ in 0..300 {
+        h.step();
+        if done(h.state()) {
+            h.run_steps(5);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!(
+        "{what}: {:?}, {:?}",
+        counts(h.state()),
+        h.state().validation.error
+    )
+}
+
+#[test]
+fn missing_leaves_out_only_what_cannot_run() {
+    let _window = one_window();
+    for (mode, expected) in [
+        ("refuse", (1, 0)),
+        ("refuse when run", (1, 1)),
+        ("no engine", (1, 0)),
+        ("no native", (0, 1)),
+        ("no python", (0, 1)),
+        ("neither", (0, 0)),
+        ("hold", (1, 1)),
+    ] {
+        let (mut app, dir) = project(
+            &format!("missing-{mode}"),
+            if matches!(mode, "refuse" | "refuse when run" | "hold") {
+                mode
+            } else {
+                "compare"
+            },
+        );
+        if matches!(mode, "no engine" | "neither") {
+            app.engine = None;
+            app.about = None;
+        }
+        if matches!(mode, "no native" | "neither") {
+            app.make.tools = Some(Job::Ready(native::Tools::default()));
+        }
+        if mode == "no python"
+            && let Some(Job::Ready(t)) = &mut app.make.tools
+        {
+            t.python = None;
+        }
+        let mut h = page(app);
+        if mode == "neither" {
+            assert!(
+                h.get_by_label("Run and compare")
+                    .accesskit_node()
+                    .is_disabled()
+            );
+        } else {
+            question(&mut h);
+            press(&mut h, "Start runs");
+            if mode == "hold" {
+                until(&mut h, "running", |a| a.active("p02").is_some());
+                press(&mut h, "Stop solver");
+            }
+            until(&mut h, mode, |a| {
+                counts(a) == expected && !a.busy() && !a.make.working()
+            });
+        }
+        assert_eq!(counts(h.state()), expected, "{mode}");
+        assert!(h.state().validation.table.is_none());
+        drop(h);
+        remove(dir);
+    }
+}
+
+#[test]
+fn missing_uses_the_found_file_and_only_the_new_attempt() {
+    let _window = one_window();
+    let (mut app, dir) = project("missing-found", "compare");
+    let prj = dir.join("M.prj");
+    let found = dir.join("M.p02.hdf");
+    crate::validate_tests::result(&found, 0., false);
+    open(&mut app, &prj);
+    let mut h = page(app);
+    question(&mut h);
+    press(&mut h, "Start runs");
+    until(&mut h, "pair", |a| a.validation.table.is_some());
+    assert_eq!(counts(h.state()), (0, 1));
+    assert_eq!(
+        h.state().validation.table.as_ref().unwrap().files[0].path,
+        found
+    );
+    let first = h.state().runs[0].output.clone().unwrap();
+    h.state_mut().runs[0].started_unix += 86400;
+    press(&mut h, "Fast Unsteady Engine");
+    question(&mut h);
+    press(&mut h, "Start runs");
+    until(&mut h, "second pair", |a| {
+        a.validation
+            .table
+            .as_ref()
+            .is_some_and(|t| t.files[1].path != first)
+    });
+    assert_eq!(counts(h.state()), (0, 2));
+    assert_eq!(
+        h.state().validation.table.as_ref().unwrap().files[1].path,
+        *h.state().runs[0].output.as_ref().unwrap()
+    );
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn missing_never_restarts_an_unsettled_attempt() {
+    let _window = one_window();
+    let (mut app, dir) = project("missing-unknown", "compare");
+    let prj = dir.join("M.prj");
+    let path = crate::runs_tests::earlier(&prj, "p02", "attempt", "unknown", 1);
+    let record = path.with_file_name("run.json");
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    json["attempt"] = "unsettled".into();
+    fs::write(record, json.to_string()).unwrap();
+    open(&mut app, &prj);
+    assert!(app.runs[0].unresolved());
+    let h = page(app);
+    assert!(
+        h.get_by_label("Run and compare")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert_eq!(counts(h.state()), (0, 1));
+    drop(h);
+    remove(dir);
+}

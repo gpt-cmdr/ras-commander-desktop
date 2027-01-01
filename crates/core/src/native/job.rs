@@ -187,7 +187,17 @@ impl Job {
                 self.left.truncate(n);
                 return Err(why);
             }
-            if let Err(e) = self.write(a, |_| ()).1 {
+            let note = |r: &mut NativeRun| {
+                if order.task != Task::Geometry {
+                    let model = super::Texts::of(&order.project, &a.plan);
+                    r.extra.insert("sources".into(), json!(model.digest()));
+                    if order.plans.len() == 1 && !order.texts.is_empty() {
+                        r.extra
+                            .insert("approved_inputs".into(), json!(order.texts.digest()));
+                    }
+                }
+            };
+            if let Err(e) = self.write(a, note).1 {
                 // Nor are the folders of the plans after it.
                 self.left.truncate(n + 1);
                 return Err(e);

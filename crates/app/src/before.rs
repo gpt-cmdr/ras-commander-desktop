@@ -136,6 +136,7 @@ impl Row {
 
 /// Runs that were asked for and have not started.
 pub(super) struct Before {
+    compare: Option<Box<super::validation::Batch>>,
     rows: Vec<Row>,
     threads: usize,
     follow_ras: bool,
@@ -234,6 +235,7 @@ impl Before {
     fn of(&self, rows: Vec<Row>) -> Self {
         Self {
             rows,
+            compare: None,
             pressed: None,
             approved: Vec::new(),
             ..*self
@@ -253,6 +255,16 @@ impl Before {
 impl App {
     /// Runs plans with each of these solvers, once the engine has said that it can.
     pub(super) fn ask_runs(&mut self, plans: &[usize], solvers: &[Solver], ctx: &egui::Context) {
+        self.ask_before(plans, solvers, None, ctx);
+    }
+
+    pub(super) fn ask_before(
+        &mut self,
+        plans: &[usize],
+        solvers: &[Solver],
+        compare: Option<Box<super::validation::Batch>>,
+        ctx: &egui::Context,
+    ) {
         let mut rows = Vec::new();
         for &i in plans {
             let Some(p) = self.project.as_ref().and_then(|p| p.plans.get(i)) else {
@@ -287,13 +299,14 @@ impl App {
                 });
             }
         }
-        if !rows.is_empty() {
+        if !rows.is_empty() || compare.is_some() {
             self.before = Some(Before {
+                open: compare.is_some(),
+                compare,
                 rows,
                 threads: self.threads,
                 follow_ras: self.follow_ras,
                 several: solvers.len() > 1,
-                open: false,
                 ask: false,
                 agreed: false,
                 pressed: None,
@@ -369,6 +382,10 @@ impl App {
         let Some(mut before) = self.before.take() else {
             return;
         };
+        if before.compare.is_some() {
+            self.before = Some(before);
+            return;
+        }
         if before.pressed.is_some() {
             before.approved = before.said();
         }
@@ -662,6 +679,13 @@ impl App {
         let Some(mut before) = self.before.take_if(|b| b.open) else {
             return;
         };
+        if let Some(batch) = before.compare.take() {
+            if let Some(batch) = self.confirm_batch(batch, ctx) {
+                before.compare = Some(batch);
+                self.before = Some(before);
+            }
+            return;
+        }
         let project = self.project.clone();
         let plans = |before: &Before, of: &dyn Fn(&Row) -> bool| {
             let all = project.iter().flat_map(|p| &p.plans);

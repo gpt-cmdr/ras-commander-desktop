@@ -854,6 +854,8 @@ pub struct Request {
     /// The [`contents`](crate::stage::contents) of the files the run was agreed to for. It does not
     /// start with others.
     pub looked_at: Option<u64>,
+    /// The model a person agreed to run from Validate, also checked after waiting in the queue.
+    pub approved: Option<crate::native::Texts>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -933,6 +935,25 @@ impl Record {
         }
         self
     }
+    pub fn model(&self) -> Option<[u8; 32]> {
+        serde_json::from_value(self.extra.get("approved_inputs")?.clone()).ok()
+    }
+
+    pub fn prepared_hash(&self) -> Option<[u8; 32]> {
+        serde_json::from_value(self.extra.get("prepared_inputs")?.clone()).ok()
+    }
+
+    pub fn requested(&self, choice: &Choice, threads: usize) -> bool {
+        let mut expected = vec!["--threads".to_string(), threads.max(1).to_string()];
+        expected.extend(choice.arguments());
+        let args = self
+            .arguments
+            .strip_suffix(&["--progress".to_owned()])
+            .unwrap_or(&self.arguments);
+        args.get(4..) == Some(expected.as_slice())
+            && self.solver().is_none_or(|s| s == choice.solver.flag())
+    }
+
     pub fn same_attempt(&self, other: &Self) -> bool {
         self.folder == other.folder && self.extra.get("attempt") == other.extra.get("attempt")
     }
@@ -1436,6 +1457,17 @@ fn solve(
     let folder = &dir;
     inside(folder).map_err(|e| e.to_string())?;
     let partial = folder.join(PARTIAL);
+    if let Some(model) = &req.approved {
+        if model.changed() {
+            return Err(crate::native::CHANGED.into());
+        }
+        record
+            .extra
+            .insert("approved_inputs".into(), json!(model.digest()));
+    }
+    if let Some(hash) = crate::native::Texts::prepared(&req.input, &req.companions) {
+        record.extra.insert("prepared_inputs".into(), json!(hash));
+    }
     let stage = Stage::new(&req.input, &req.companions, &folder.join("input"))?;
     let reads = Event::Reads(stage.input().to_owned(), size_and_time(stage.input()));
     // Size and time can be the same for other contents.
@@ -1724,7 +1756,8 @@ impl Running {
         let news = Arc::new(Mutex::new(News::default()));
         let course = Arc::new(Mutex::new(Course::new(started, req.reports)));
         let (done_tx, done) = channel();
-        let begun = begun(&req);
+        let mut begun = begun(&req);
+        begun.extra.insert("engine_version".into(), json!(version));
         let plan = req.plan.clone();
         let solver = req.choice.solver;
         let threads = req.threads.max(1);
@@ -1841,6 +1874,14 @@ impl Running {
             threads,
             started,
         }
+    }
+    pub fn requested(&self, choice: &Choice, threads: usize, version: &str) -> bool {
+        self.threads == threads
+            && self.begun.engine_version() == Some(version)
+            && match self.resumed() {
+                Some(r) => r.requested(choice, threads),
+                None => self.begun.arguments == choice.arguments(),
+            }
     }
     pub fn resumed(&self) -> Option<&Record> {
         (!self.begun.folder.as_os_str().is_empty()).then_some(&self.begun)

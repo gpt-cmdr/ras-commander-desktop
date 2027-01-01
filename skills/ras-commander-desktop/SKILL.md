@@ -102,7 +102,8 @@ true, or a file in `made`, the results are there and count. `run_status` and
 `view_map` take these names too; `run_status` says why one failed. HEC-RAS needs approval in the window too. A plan that
 HEC-RAS computes again keeps its earlier results, so check the time of the results you compare with.
 
-In **Validate** the person can compare two existing results without either program installed. Each
+In **Validate** the person can compare two existing results without either program installed.
+**Run and compare** lets the person approve missing runs and an optional HEC-RAS repeat. Each
 difference is second minus first, with HEC-RAS first when present. **Check files** checks the full results.
 **Copy** includes the run details, hashes, tolerances, units and anything left out. There is no overall rating
 or agent command.

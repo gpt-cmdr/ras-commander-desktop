@@ -342,6 +342,7 @@ pub struct App {
     selected: usize,
     mode: Mode,
     validation: validation::Page,
+    batch: Option<validation::Batch>,
     plans_pending: bool,
     /// The panels around the map. `below` is what the drawer under it shows.
     plan_panel: bool,
@@ -502,6 +503,7 @@ impl App {
             selected: 0,
             mode: Mode::Plans,
             validation: Default::default(),
+            batch: None,
             plans_pending: false,
             tables: None,
             below,
@@ -791,6 +793,7 @@ impl App {
 
     /// Stops everything, and then closes the window.
     fn stop_and_close(&mut self, ctx: &egui::Context) {
+        self.batch = None;
         self.closing = true;
         self.stop_all();
         self.make.stop();
@@ -946,6 +949,7 @@ impl App {
         }
         self.poll_runs(ctx);
         self.poll_make(ctx);
+        self.poll_batch(ctx);
         self.poll_copy(ctx);
     }
 
