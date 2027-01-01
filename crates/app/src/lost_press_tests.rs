@@ -831,13 +831,9 @@ fn agent_allow_drops_accesskit_click_aimed_at_disabled_button_on_both_cards() {
 
     // 1. Engine approval card: queue AccessKit Click while disabled, finish check before next frame.
     let (tx, rx) = std::sync::mpsc::channel::<Answers>();
-    let ctx = h.ctx.clone();
     {
         let app = h.state_mut();
-        app.checks.insert(
-            key.clone(),
-            Look::start(&ctx, move |_| rx.recv().unwrap_or_default()),
-        );
+        app.checks.get_mut(&key).unwrap().job = Job::Working(rx);
         app.agent.ask = Some(super::agent::Ask {
             plan: number,
             solver: Solver::Faer,
@@ -851,8 +847,6 @@ fn agent_allow_drops_accesskit_click_aimed_at_disabled_button_on_both_cards() {
     assert!(node.accesskit_node().is_disabled());
     let disabled_id = node_id(&node);
     tx.send(ready_answers).unwrap();
-    // Wait briefly for the background Look thread to receive and settle into the channel.
-    std::thread::sleep(Duration::from_millis(20));
     h.event(egui::Event::AccessKitActionRequest(
         egui::accesskit::ActionRequest {
             action: egui::accesskit::Action::Click,
@@ -861,7 +855,7 @@ fn agent_allow_drops_accesskit_click_aimed_at_disabled_button_on_both_cards() {
             data: None,
         },
     ));
-    h.run_steps(4);
+    h.run_steps(3);
     assert!(
         !h.state().busy() && h.state().runs.is_empty(),
         "AccessKit click aimed at disabled Allow this run started an engine run"
