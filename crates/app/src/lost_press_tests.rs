@@ -1145,6 +1145,11 @@ fn unverified_answer_stays_private_while_hashing_and_after_decline() {
     );
 
     // Changing threads, solver, engine version or HEC-RAS release while verifying discards the cache.
+    {
+        let app = h.state_mut();
+        let selected = app.selected;
+        Arc::make_mut(app.project.as_mut().unwrap()).plans[selected].two_d = Some(true);
+    }
     for kind in ["threads", "solver", "version", "release"] {
         let looks_now = count_looks();
         let (tx, rx) = std::sync::mpsc::channel::<bool>();
@@ -1157,11 +1162,11 @@ fn unverified_answer_stays_private_while_hashing_and_after_decline() {
                 "solver" => app.agent.ask.as_mut().unwrap().solver = Solver::Amg,
                 "version" => {
                     if let Some(Job::Ready(Ok(desc))) = app.about.as_mut() {
-                        desc.version = "9.9.9".into();
+                        desc.version = "9.9.8".into();
                     }
                 }
                 "release" => {
-                    app.agent.ask.as_mut().unwrap().key.version = Some(Version::V66);
+                    app.agent.ask.as_mut().unwrap().key.version = Some(Version::V70);
                 }
                 _ => unreachable!(),
             }
@@ -1175,7 +1180,13 @@ fn unverified_answer_stays_private_while_hashing_and_after_decline() {
             count_looks() > looks_now,
             "cached answer was reused although {kind} changed"
         );
-        // Restore ask for next iteration.
+        // Restore ask and version for next iteration.
+        {
+            let app = h.state_mut();
+            if let Some(Job::Ready(Ok(desc))) = app.about.as_mut() {
+                desc.version = "9.9.9".into();
+            }
+        }
         let key = h.state().key().unwrap();
         h.state_mut().agent.ask = Some(super::agent::Ask {
             plan: "p02".into(),

@@ -734,7 +734,7 @@ impl App {
             }
             return;
         }
-        if let Some(ask) = self.agent.ask.as_ref().filter(|a| a.key == pending.key) {
+        if let Some(ask) = self.agent.ask.as_ref() {
             self.check(ask.key.clone(), ctx);
         }
         self.check_selected(ctx);
