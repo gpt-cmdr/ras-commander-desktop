@@ -42,7 +42,7 @@ type File = (PathBuf, PathBuf, fs::Metadata);
 pub(super) struct Contents {
     /// The texts as the copy has them.
     pub texts: HashMap<PathBuf, Vec<u8>>,
-    pub originals: HashMap<PathBuf, Vec<u8>>,
+    pub hashes: HashMap<PathBuf, [u8; 32]>,
     /// The files the plans write beside their results: where in the copy, and their names.
     pub written: HashMap<PathBuf, String>,
 }
@@ -75,7 +75,7 @@ pub(super) fn include(
     }
     let mut wanted: Vec<_> = order.plans.iter().map(|p| plan_number(p)).collect();
     wanted.push("prj".into());
-    let mut originals = HashMap::new();
+    let mut hashes = HashMap::new();
     let mut texts = HashMap::new();
     // What `DSS File=dss` means, or a plan that names no other.
     let own = order.project.with_extension("dss");
@@ -101,7 +101,7 @@ pub(super) fn include(
         };
         let mut bytes = read.map_err(|e| unreadable(path, &e))?;
         if order.task == super::Task::Geometry && (ext == "prj" || ext.starts_with('g')) {
-            originals.insert(path.to_path_buf(), super::geometry::original(&ext, &bytes));
+            hashes.insert(path.to_path_buf(), super::geometry::text_hash(&ext, &bytes));
         }
         if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
             return Err(format!(
@@ -195,7 +195,7 @@ pub(super) fn include(
     }
     Ok(Contents {
         texts,
-        originals,
+        hashes,
         written: outside.written,
     })
 }

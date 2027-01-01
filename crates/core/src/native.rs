@@ -848,9 +848,9 @@ fn copy_project(
             None => Box::new(std::fs::File::open(&path).map_err(|e| failed(&path, e))?),
         };
         let mut write = if order.task == Task::Geometry {
-            let original = contents.originals.remove(&path);
+            let digest = contents.hashes.remove(&path);
             let key = path.strip_prefix(from).unwrap_or(&path);
-            geometry::note(&mut inputs, key, &about, original)?;
+            geometry::note(&mut inputs, key, &about, digest)?;
             geometry::check_parent(to, &new)?;
             std::fs::File::create_new(&new)
         } else {

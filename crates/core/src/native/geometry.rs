@@ -9,9 +9,10 @@ use crate::{
     tables,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::{fs, time::SystemTime};
+use std::{fs, sync::atomic::AtomicBool, time::SystemTime};
 
 fn text(plan: &Path) -> Result<PathBuf, String> {
     let n = geometry_number(plan)
@@ -46,20 +47,22 @@ pub(super) struct Input {
     length: u64,
     modified: SystemTime,
     #[serde(skip_serializing_if = "Option::is_none")]
-    text: Option<Vec<u8>>,
+    sha256: Option<[u8; 32]>,
 }
 
-// Compare the original bytes, before paths are rewritten or line endings changed.
-pub(super) fn original(ext: &str, bytes: &[u8]) -> Vec<u8> {
+// Hash the exact bytes already read for the copy, before rewriting paths or line endings.
+pub(super) fn text_hash(ext: &str, bytes: &[u8]) -> [u8; 32] {
     if ext != "prj" {
-        return bytes.to_vec();
+        return Sha256::digest(bytes).into();
     }
-    let current = |line: &&[u8]| {
+    let mut digest = Sha256::new();
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
         let key = line.split(|b| *b == b'=').next().unwrap_or_default();
-        key.trim_ascii().eq_ignore_ascii_case(b"current plan")
-    };
-    let lines = bytes.split_inclusive(|b| *b == b'\n');
-    lines.filter(|l| !current(l)).flatten().copied().collect()
+        if !key.trim_ascii().eq_ignore_ascii_case(b"current plan") {
+            digest.update(line);
+        }
+    }
+    digest.finalize().into()
 }
 
 fn numbered(ext: &str, kinds: &str) -> bool {
@@ -70,14 +73,19 @@ pub(super) fn note(
     inputs: &mut Inputs,
     p: &Path,
     m: &fs::Metadata,
-    text: Option<Vec<u8>>,
+    sha256: Option<[u8; 32]>,
 ) -> Result<(), String> {
     let file = name(p).to_ascii_lowercase();
     let ext = plan_number(p);
     let log = file.ends_with(".txt") && file.split('.').any(|s| numbered(s, "p"));
+    let flow_hdf = file
+        .strip_suffix(".hdf")
+        .is_some_and(|base| numbered(&plan_number(Path::new(base)), "ufq"));
     if log
+        || flow_hdf
+        || file == "postprocessing.hdf"
         || ext.starts_with("bco")
-        || matches!(ext.as_str(), "log" | "dss")
+        || matches!(ext.as_str(), "log" | "dss" | "rasmap")
         || super::is_plan_result(&file)
         || numbered(&ext, "pufqborxc")
     {
@@ -86,7 +94,7 @@ pub(super) fn note(
     let input = Input {
         length: m.len(),
         modified: m.modified().map_err(|e| outside::unreadable(p, &e))?,
-        text,
+        sha256,
     };
     inputs.insert(p.into(), input);
     Ok(())
@@ -155,10 +163,20 @@ impl Source {
     fn changed(&self, root: &Path) -> bool {
         self.inputs.iter().any(|(key, was)| {
             let path = root.join(key);
-            if let Some(text) = &was.text {
-                return !fs::read(&path).is_ok_and(|b| original(&plan_number(key), &b) == *text);
+            if stamp(&path) == Some((was.length, was.modified)) {
+                return false;
             }
-            stamp(&path) != Some((was.length, was.modified))
+            let Some(expected) = was.sha256 else {
+                return true;
+            };
+            let now = if plan_number(key) == "prj" {
+                fs::read(&path).map(|bytes| text_hash("prj", &bytes))
+            } else {
+                fs::File::open(&path).and_then(|file| {
+                    crate::validate::hash(file, &AtomicBool::new(false), None, &|_| {})
+                })
+            };
+            now.ok() != Some(expected)
         })
     }
 
@@ -275,7 +293,7 @@ impl GeometryFiles {
             };
             let by = format!("Made by HEC-RAS {}", run.hec_ras);
             files.push(GeometryFile {
-                description: format!("{by}. {state} (large files by size and date)."),
+                description: format!("{by}. {state} (matching size and date count as unchanged)."),
                 version: Some(run.hec_ras.clone()),
                 computed: Some(crate::engine::stamp(run.started_ms / 1000)),
                 attempt: run.attempt().map(String::from),

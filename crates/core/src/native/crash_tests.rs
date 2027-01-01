@@ -1680,6 +1680,49 @@ fn geometry_steady_is_refused_before_a_job_is_created() {
     assert!(m.folders().is_empty());
 }
 
+fn set_time(path: &Path, time: SystemTime) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+}
+
+#[test]
+fn geometry_large_text_has_a_small_record_and_only_changes_on_new_content() {
+    let m = terrain_model("large geometry");
+    let order = m.order("geometry 04");
+    let plan = order.plans[0].clone();
+    let dir = order.runs_dir.clone();
+    let g = plan.with_extension("g02");
+    let mut data = b"Geom Title=G\n".to_vec();
+    data.resize(5 * 1024 * 1024 - 1, b' ');
+    data.push(b'\n');
+    fs::write(&g, &data).unwrap();
+    let date = g.metadata().unwrap().modified().unwrap();
+    ended(Work::start(order, || ())).0.unwrap();
+    assert_eq!(m.records(), ["p04 written"]);
+    let record = m.folder("p04").join("run.json");
+    let size = record.metadata().unwrap().len();
+    assert!(size < 100_000, "run.json has {size} bytes");
+    use sha2::{Digest, Sha256};
+    let digest: [u8; 32] = Sha256::digest(&data).into();
+    let inputs = &read(&record)["geometry"]["inputs"];
+    assert_eq!(inputs["M.g02"]["sha256"], json!(digest));
+    assert_eq!(inputs["M.prj"]["sha256"].as_array().unwrap().len(), 32);
+    let changed = || GeometryFiles::new(&dir).for_plan(&plan).unwrap()[0].changed;
+    let earlier = date - Duration::from_secs(2);
+    set_time(&g, earlier);
+    assert!(!changed());
+    data[11] ^= 1;
+    fs::write(&g, &data).unwrap();
+    set_time(&g, date);
+    assert!(!changed());
+    set_time(&g, earlier);
+    assert!(changed());
+}
+
 #[test]
 fn geometry_inputs_and_project_file_are_independent() {
     let m = terrain_model("geometry inputs");
@@ -1704,6 +1747,17 @@ fn geometry_inputs_and_project_file_are_independent() {
     ] {
         fs::write(root.join(file), "old").unwrap();
     }
+    fs::create_dir(root.join("Results")).unwrap();
+    let excluded = [
+        "M.u01.hdf",
+        "M.F09.HDF",
+        "M.q03.hdf",
+        "Results\\PostProcessing.hdf",
+        "M.rasmap",
+    ];
+    for file in excluded {
+        fs::write(root.join(file), "old").unwrap();
+    }
     fs::write(root.join("M.rasmap"), b"<Map Name=\"R\xedo\"/>").unwrap();
     fs::write(root.join("cover.hdf"), "roughness").unwrap();
     fs::write(
@@ -1725,7 +1779,6 @@ fn geometry_inputs_and_project_file_are_independent() {
         "M.prj",
         "cover.tif",
         "cover.hdf",
-        "M.rasmap",
         "Terrain\\t.tif",
     ] {
         assert!(inputs.contains_key(name), "{name}: {inputs:?}");
@@ -1736,9 +1789,27 @@ fn geometry_inputs_and_project_file_are_independent() {
             .any(|p| Path::new(p).is_absolute() && p.ends_with("prior.hdf")),
         "{inputs:?}"
     );
-    assert_eq!(inputs.len(), 8, "{inputs:?}");
+    for file in excluded {
+        assert!(!inputs.contains_key(file), "{file} should be excluded");
+        fs::write(root.join(file), "rewritten").unwrap();
+    }
+    assert_eq!(inputs.len(), 7, "{inputs:?}");
     let list = || GeometryFiles::new(&dir).for_plan(&plan).unwrap();
+    let date = project.metadata().unwrap().modified().unwrap();
+    let earlier = date - Duration::from_secs(2);
     fs::write(&project, format!("{base}Current Plan=p07\n")).unwrap();
+    set_time(&project, earlier);
+    assert!(!list()[0].changed);
+    fs::write(
+        &project,
+        format!("{}Current Plan=p04\n", base.replace("Title=T", "Title=U")),
+    )
+    .unwrap();
+    set_time(&project, date);
+    assert!(!list()[0].changed);
+    set_time(&project, earlier);
+    assert!(list()[0].changed);
+    fs::write(&project, format!("{base}Current Plan=p04\n")).unwrap();
     assert!(!list()[0].changed);
     fs::write(&project, format!("{base}SI Units\n")).unwrap();
     assert!(list()[0].changed);
@@ -1749,32 +1820,19 @@ fn geometry_inputs_and_project_file_are_independent() {
     let time = g.metadata().unwrap().modified().unwrap();
     data[11] ^= 1;
     fs::write(&g, &data).unwrap();
-    fs::File::options()
-        .write(true)
-        .open(&g)
-        .unwrap()
-        .set_modified(time)
-        .unwrap();
+    set_time(&g, time - Duration::from_secs(2));
     assert!(list()[0].changed);
     data[11] ^= 1;
     fs::write(&g, &data).unwrap();
     assert!(!list()[0].changed);
     let cover = root.join("cover.hdf");
     let date = cover.metadata().unwrap().modified().unwrap();
-    let touch = |when| {
-        fs::File::options()
-            .write(true)
-            .open(&cover)
-            .unwrap()
-            .set_modified(when)
-            .unwrap()
-    };
-    touch(date - std::time::Duration::from_secs(2));
+    set_time(&cover, date - Duration::from_secs(2));
     assert!(list()[0].changed);
-    touch(date);
+    set_time(&cover, date);
     assert!(!list()[0].changed);
     fs::write(&cover, "new").unwrap();
-    touch(date);
+    set_time(&cover, date);
     assert!(list()[0].changed);
     fs::write(root.join("M.g02.hdf"), "broken").unwrap();
     let files = list();
