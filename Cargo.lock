@@ -4423,9 +4423,12 @@ name = "ras-commander-desktop"
 version = "0.1.0-exp"
 dependencies = [
  "ab_glyph",
+ "chrono",
+ "csv",
  "eframe",
  "egui_kittest",
  "epaint_default_fonts",
+ "hdf5-reader",
  "ras-gui-core",
  "rfd",
  "rustgis-engine",

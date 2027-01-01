@@ -606,6 +606,7 @@ impl App {
         let same = plans.position(|p| selected.is_some_and(|s| s.number == p.number));
         self.selected = same.unwrap_or(0);
         self.agent.snapshots.refresh(&new, self.selected);
+        self.validation.refresh(&new, &self.runs);
         self.project = Some(Arc::new(new));
         if self.table_files() != files
             && let Some(t) = &mut self.tables

@@ -27,9 +27,10 @@ const DRAWER: f32 = 138.0;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     Plans,
+    Validate,
 }
 
-const MODES: [(Mode, &str); 1] = [(Mode::Plans, "Plans")];
+const MODES: [(Mode, &str); 2] = [(Mode::Plans, "Plans"), (Mode::Validate, "Validate")];
 
 /// What the drawer shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +111,10 @@ impl App {
     /// switches of the panels.
     pub(super) fn top_bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
+            if ui.available_width() < 1240. {
+                ui.spacing_mut().item_spacing.x = 4.;
+                ui.spacing_mut().button_padding.x = 4.;
+            }
             let named = ui.available_width() >= NAMED;
             if named {
                 look::decoration(ui, MARK);
@@ -145,6 +150,7 @@ impl App {
             }
             return;
         };
+        ui.spacing_mut().button_padding.x = 9.;
         let title = look::header(ui, &project.title).atom_shrink(true);
         let button = egui::Button::new((title, "⏷")).truncate();
         let (button, _) = MenuButton::from_button(button).ui(ui, |ui| {
@@ -223,7 +229,7 @@ impl App {
         if agent.accessible_name(word).clicked() {
             self.agent.shown = !self.agent.shown;
         }
-        if self.project.is_some() {
+        if self.project.is_some() && self.mode == Mode::Plans {
             ui.separator();
             self.panel_switches(ui, ctx);
         }
@@ -438,7 +444,7 @@ impl App {
         if parts > 0 {
             ui.separator();
         }
-        if !self.map.empty() {
+        if self.mode == Mode::Plans && !self.map.empty() {
             let place = self.map.place();
             let system = match place.placed {
                 true => layer_properties::plain_system(&place.crs),
@@ -463,6 +469,9 @@ impl App {
     /// What goes on that can be stopped.
     fn going(&self) -> Vec<Going> {
         let mut going: Vec<Going> = Vec::new();
+        if let Some(text) = self.validation.progress() {
+            going.push((text, "Stop comparison", |a| a.validation.stop()));
+        }
         if self.busy() {
             let mut text = format!("{} running", plans::count(self.running.len(), "plan"));
             if !self.queue.is_empty() {
@@ -499,6 +508,7 @@ impl App {
             format!("Opening {}…", name.to_string_lossy())
         });
         let when = |is: bool, text: &str| is.then(|| text.to_owned());
+        let plans = self.mode == Mode::Plans;
         let work = [
             opening,
             when(self.make.refresh.is_some(), "Reading the project again…"),
@@ -506,10 +516,16 @@ impl App {
                 matches!(self.offer, Some(Job::Working(_))),
                 "Searching the folder…",
             ),
-            when(checking, "Checking the selected plan…"),
-            when(self.map_job.is_some() || self.map.busy(), READING),
+            when(plans && checking, "Checking the selected plan…"),
+            when(
+                plans && (self.map_job.is_some() || self.map.busy()),
+                READING,
+            ),
             // Behind the drawer nothing is drawn.
-            when(self.map.drawing() && !self.enlarged, "Drawing the map…"),
+            when(
+                plans && self.map.drawing() && !self.enlarged,
+                "Drawing the map…",
+            ),
         ];
         let now = ui.input(|i| i.time);
         let mut visible = Vec::new();
