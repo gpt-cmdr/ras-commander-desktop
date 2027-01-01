@@ -6,6 +6,7 @@ mod agent;
 mod before;
 mod checks;
 mod choices;
+mod consent;
 mod copy;
 mod early;
 mod frame;
@@ -38,6 +39,7 @@ use eframe::egui_wgpu::RenderState;
 use frame::{Mode, Tab};
 use look::{Tone, button, primary};
 use map::{Map, Prepared};
+use ras_gui_core::consents::Consent;
 use ras_gui_core::engine::{
     self, Assessment, Choice, Description, Engine, OptIn, Record, Request, Solver, Status, Version,
 };
@@ -315,6 +317,9 @@ enum Notice {
     Rereading,
     Project,
     Map,
+    /// The last click on one of the two switches, or how both were left. With what is under
+    /// **Details**, which agents don't see, and whether to offer Off, where its switch is off already.
+    Consent(Option<Consent>, String, bool),
 }
 
 pub struct App {
@@ -1702,6 +1707,8 @@ fn path_label(ui: &mut Ui, path: &Path) {
 mod before_tests;
 #[cfg(test)]
 mod choices_tests;
+#[cfg(test)]
+mod consent_tests;
 #[cfg(test)]
 mod early_tests;
 #[cfg(all(test, windows))]

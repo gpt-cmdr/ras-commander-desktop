@@ -315,7 +315,7 @@ impl App {
                 })
             });
             if row.inner.inner.changed() {
-                result = self.map.set_streets(streets);
+                self.switch(Consent::StreetMap, streets, &ctx);
             }
         }
         if let Err(e) = result {

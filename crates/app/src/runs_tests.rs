@@ -219,7 +219,8 @@ fn an_agent_gets_the_map_it_asked_for_or_none() {
     let mut app = App::new(Settings::default());
     app.engine = None;
     open(&mut app, &prj);
-    app.set_agent_access(true, &egui::Context::default());
+    app.set_agent_access(true, &egui::Context::default())
+        .unwrap();
     let mut h = harness(app);
     wait(&mut h, "map", |a| a.map_job.is_none());
     h.state_mut().hold_maps = true;
@@ -298,7 +299,8 @@ fn an_agent_is_told_why_it_gets_no_picture() {
     let mut app = App::new(Settings::default());
     app.engine = None;
     open(&mut app, &prj);
-    app.set_agent_access(true, &egui::Context::default());
+    app.set_agent_access(true, &egui::Context::default())
+        .unwrap();
     let mut h = harness(app);
     wait(&mut h, "map", |a| a.map_job.is_none());
     h.state_mut().hold_maps = true;
@@ -428,7 +430,8 @@ fn an_agent_is_told_why_a_solver_does_not_fit_a_plan() {
     let mut app = App::new(Settings::default());
     app.engine = Some(engine);
     open(&mut app, &prj);
-    app.set_agent_access(true, &egui::Context::default());
+    app.set_agent_access(true, &egui::Context::default())
+        .unwrap();
     let mut h = harness(app);
     wait(&mut h, "assessment", checked);
     let (state, _) = said(&call_while(&mut h, "project_state", "{}", |_| ()));
