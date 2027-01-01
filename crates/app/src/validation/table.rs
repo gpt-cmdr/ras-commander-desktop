@@ -686,13 +686,13 @@ fn origins(ui: &mut Ui, c: &v::Comparison) {
                     if let Some(Some(w)) = c.windows.get(i) {
                         ui.label(format!("{} to {}", w.start, w.end));
                     }
-                    origin(ui, run);
                     // Only a 2D plan records the choice, even if its result has no cell errors.
                     if hec(f)
                         && let Some(on) = f.origin.record.as_ref().ok().and_then(|r| r.mesh_kept)
                     {
                         ui.label(steps::mesh_line(on));
                     }
+                    origin(ui, run);
                     match &f.origin.record {
                         Ok(r) => {
                             ui.strong("Run record");

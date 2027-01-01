@@ -529,7 +529,8 @@ fn keep_mesh_for_both_jobs_in_validate() {
     let header = format!("{}  {}", table::side(i), table::summary(table, i));
     h.get_by_label(&header).click();
     h.run_steps(8);
-    h.get_by_label("Keep the 2D mesh: on");
+    let mesh = h.get_by_label("Keep the 2D mesh: on").rect();
+    assert!(mesh.max.y < h.get_by_label("What").rect().min.y, "{mesh:?}");
     picture(&mut h, "mesh validate");
     for run in runs {
         let data = fs::read(run.folder.join("run.json")).unwrap();
