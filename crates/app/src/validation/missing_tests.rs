@@ -1938,7 +1938,15 @@ fn late(name: &str, action: &str, during: bool) {
         assert_eq!(at, h.get_by_label(allow).rect());
     }
     if action == allow {
+        let title = h.get_by_label("Choose a plan").rect();
+        assert!(title.top() >= 40., "{title:?}");
         picture(&mut h, name);
+    }
+    if action == "Leave it out" {
+        let at = h.get_by_label(allow).rect();
+        press(&mut h, "Why?");
+        h.run_steps(8);
+        assert_eq!(at, h.get_by_label(allow).rect());
     }
     if action == "edit" {
         fs::write(dir.join("M.g01"), "Geom Title=Edited\n").unwrap();

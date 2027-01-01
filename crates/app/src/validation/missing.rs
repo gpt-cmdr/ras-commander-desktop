@@ -9,6 +9,7 @@ const E: usize = 1;
 pub(super) const STOPPED: &str = "Stopped. Nothing else was started.";
 const ENGINE: &str = "Fast Unsteady Engine";
 const CHANGED: &str = "The files changed. Check the results before comparing.";
+const WAITING: &str = "The solver is waiting for your permission.";
 const AUTO: &str = "The comparison opens here when both results are ready.";
 const MANUAL: &str = "Choose the results and press Compare when ready.";
 pub(super) const OMITTED: &str = "The solver was not run.";
@@ -189,7 +190,7 @@ impl Batch {
     pub(super) fn asks(&self, plan: &str) -> bool {
         self.plan == plan && self.permission.is_some()
     }
-    fn permission(&self, ui: &mut Ui) {
+    fn permission(&self, ui: &mut Ui, buttons: impl FnOnce(&mut Ui)) {
         if let Some(said @ Ok(a)) = &self.permission
             && let Some(need) = checks::needs(a)
         {
@@ -199,6 +200,7 @@ impl Batch {
                 Tone::Warn,
                 format!("Needs your permission. {feature} {}", checks::sentence(a)),
             );
+            buttons(ui);
             checks::why(ui, &[], &[(String::new(), String::new(), said)]);
         }
     }
@@ -210,7 +212,7 @@ impl Batch {
                 for line in &self.text {
                     ui.label(line);
                 }
-                self.permission(ui);
+                self.permission(ui, |_| {});
             });
     }
     pub(crate) fn verify(&mut self, ctx: &egui::Context, final_check: bool) {
@@ -532,6 +534,7 @@ impl App {
             None => issues[j].is_none() && panel.ticks[j].unwrap_or(rows[j].result.is_empty()),
         });
         let waiting = batch.is_some_and(|b| b.permission.is_some());
+        let reveal = waiting && panel.hint != Some(WAITING);
         let failures = batch.map_or(&panel.failed, |b| &b.why).clone();
         let progress = batch
             .and_then(|b| b.checking.as_ref())
@@ -540,13 +543,13 @@ impl App {
             self.validation.notice = None;
             let auto = b.automatic(&panel.intent, ticks);
             panel.hint = Some(if waiting {
-                "The solver is waiting for your permission."
+                WAITING
             } else if auto {
                 AUTO
             } else {
                 MANUAL
             });
-        } else if panel.hint == Some(AUTO) {
+        } else if matches!(panel.hint, Some(AUTO | WAITING)) {
             panel.hint = Some(MANUAL)
         }
         let page = &self.validation;
@@ -638,18 +641,21 @@ impl App {
                 if j == E
                     && let Some(b) = self.batch.as_ref().filter(|b| b.asks(n))
                 {
-                    b.permission(ui);
-                    let buttons = ui.horizontal(|ui| {
-                        if ui.button("Allow and run").clicked() {
-                            allow = Some(true)
-                        }
-                        if ui.button("Leave it out").clicked() {
-                            allow = Some(false)
-                        }
+                    b.permission(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for (label, yes) in [("Allow and run", true), ("Leave it out", false)] {
+                                let button = ui.button(label);
+                                if button.clicked() {
+                                    allow = Some(yes)
+                                }
+                                if button.gained_focus()
+                                    || reveal && yes && !ui.clip_rect().contains_rect(button.rect)
+                                {
+                                    button.scroll_to_me(None)
+                                }
+                            }
+                        });
                     });
-                    if !ui.clip_rect().contains_rect(buttons.response.rect) {
-                        buttons.response.scroll_to_me(Some(egui::Align::BOTTOM))
-                    }
                 } else if waiting && j == H {
                     let status = if let Some(s) = &now[j] {
                         s.text()

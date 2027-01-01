@@ -769,6 +769,7 @@ impl App {
                 look::dense(ui);
                 egui::ScrollArea::vertical()
                     .id_salt("plans")
+                    .min_scrolled_height(0.)
                     .max_height(
                         (if asking {
                             if ui.ctx().content_rect().height() < 600. {
