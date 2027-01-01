@@ -867,3 +867,6 @@ impl App {
 
 #[cfg(test)]
 mod repairs;
+
+#[cfg(test)]
+mod missing_tests;

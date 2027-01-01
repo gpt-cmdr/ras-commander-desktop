@@ -9,6 +9,46 @@ use std::io::Write as _;
 #[path = "../tests/data/prepared.rs"]
 mod prepared;
 
+#[allow(dead_code)]
+#[path = "../tests/data/hdf.rs"]
+mod hdf;
+
+fn comparison(solver: bool, release: &str) -> Vec<u8> {
+    use hdf::{File, Values::*, texts};
+    let mut f = File::default();
+    let mut say = |p, k, v: &str| f.say(p, k, &[], Text(texts(&[v])));
+    say("", "Units System", "US Customary");
+    let plan = "Plan Data/Plan Information";
+    say(plan, "Simulation Start Time", "01Jan2024 22:00:00");
+    say(plan, "Simulation End Time", "01Jan2024 23:00:00");
+    let r = "Results/Unsteady";
+    say(r, "Program Version", &format!("HEC-RAS {release}"));
+    say(
+        "Results/Unsteady/Summary",
+        "Solution",
+        "Unsteady Finished Successfully",
+    );
+    if solver {
+        say(
+            r,
+            "Fast Unsteady Producer",
+            "ras-commander-fast-unsteady 9.9.9",
+        );
+        say(r, "Fast Unsteady Solver", "faer");
+    }
+    f.put(
+        "Geometry/Cross Sections/Attributes",
+        &[1],
+        Columns(vec![
+            ("River", texts(&["River"])),
+            ("Reach", texts(&["Top"])),
+            ("RS", texts(&["100"])),
+        ]),
+    );
+    f.put("Results/Unsteady/Output/Output Blocks/Base Output/Summary Output/Cross Sections/Maximum Water Surface",&[2,1],F64(vec![if solver{11.}else{10.},1./24.]));
+    f.bytes()
+}
+
 const DESCRIBE: &str = r#"{"schema":"fast-unsteady-describe/v1","version":"9.9.9",
 "progress_schema":"fast-unsteady-progress/v1","gpu_plugin":{"loads":false,"detail":"no plugin"},
 "rulesets":[{"name":"7.0"},{"name":"6.6"}],
@@ -44,7 +84,11 @@ fn made(folder: &std::path::Path, n: &str, prepared: bool, release: &str) {
     let pre_solve = if prepared { ".tmp" } else { "" };
     write(
         format!("M.p{n}{pre_solve}.hdf"),
-        &prepared::hdf(n, then.unwrap_or("ok")),
+        &if !prepared && then == Some("compare") {
+            comparison(false, release)
+        } else {
+            prepared::hdf(n, then.unwrap_or("ok"))
+        },
     );
     write(format!("M.b{n}"), prepared::boundary(n).as_bytes());
     write("M.x02".into(), prepared::execution(n).as_bytes());
@@ -469,6 +513,10 @@ fn main() {
         std::process::exit(3);
     }
     match mode {
+        "compare" => {
+            std::fs::write(out, comparison(true, "7.0.2")).unwrap();
+            println!(r#"{{"verdict":"written","engine_report":{{"solver":"faer"}}}}"#);
+        }
         "ok" | "no record" | "hold" | "snapshot" => {
             if matches!(mode, "hold" | "snapshot") {
                 std::fs::write(out, "half").unwrap();
