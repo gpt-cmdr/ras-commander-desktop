@@ -1,0 +1,1 @@
+A late notice no longer swallows a click or focus on the start page or pushes the **Runs** drawer away from your press, and automatic snapshots no longer report a missing snapshot when a project folder moves right after saving. On an agent's run request, **Allow this run** stays in place while files are checked again, and unchanged files are not checked twice.

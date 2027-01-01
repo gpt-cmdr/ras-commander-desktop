@@ -27,9 +27,10 @@ fn allow_slow_clicks(h: &mut Window) {
 }
 
 fn same_rect(a: egui::Rect, b: egui::Rect) -> bool {
+    // An active (pressed) button has a 0.5 pt wider stroke on each side than an inactive/disabled one.
     (a.min.x - b.min.x).abs() <= 0.5
         && (a.min.y - b.min.y).abs() <= 0.5
-        && (a.max.x - b.max.x).abs() <= 0.5
+        && (a.max.x - b.max.x).abs() <= 1.0
         && (a.max.y - b.max.y).abs() <= 0.5
 }
 
@@ -405,6 +406,7 @@ fn agent_allow_skips_recheck_when_files_did_not_change() {
         std::fs::read_to_string(&looks_file)
             .unwrap_or_default()
             .lines()
+            .filter(|line| line.contains("p02"))
             .count()
     };
 
@@ -442,10 +444,7 @@ fn agent_allow_skips_recheck_when_files_did_not_change() {
     );
 
     // Now replace p02's input in place (same path, different bytes): must recheck and refuse.
-    let Input::Ready { path, .. } = h.state().plan().unwrap().input.clone() else {
-        panic!();
-    };
-    std::fs::write(&path, "refuse").unwrap();
+    does(&dir, "02", "refuse");
     read_again(&mut h);
     wait(&mut h, "recheck after in-place change", |a| {
         let ask = a.agent.ask.as_ref().unwrap();
@@ -525,7 +524,9 @@ fn late_notice_during_press_does_not_move_leave_or_questions() {
     h.state_mut().notices.clear();
     h.run_steps(2);
 
-    // Close question modal.
+    // Close question modal (only stays open while work is in progress).
+    let (_hold, rx) = std::sync::mpsc::channel();
+    h.state_mut().make.refresh = Some(Job::Working(rx));
     h.state_mut().confirm_close = true;
     h.run_steps(3);
     let before = h.get_by_label("Keep running").rect();
@@ -540,6 +541,7 @@ fn late_notice_during_press_does_not_move_leave_or_questions() {
     h.event(pointer(at, false));
     h.step();
     assert!(!h.state().confirm_close, "Keep running click lost");
+    h.state_mut().make.refresh = None;
     h.get_by_label("Notice during close question.");
     h.state_mut().notices.clear();
     h.run_steps(2);

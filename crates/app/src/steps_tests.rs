@@ -401,6 +401,10 @@ fn steps_agent_requests_are_only_requests() {
             .step
             .as_ref()
             .is_none_or(|(_, _, job)| job.ready().is_some())
+            && a.agent
+                .ask
+                .as_ref()
+                .is_none_or(|ask| a.answer(&ask.key, ask.solver).is_some())
     };
     for step in ["geometry", "pre-compute", "compute"] {
         let ask = json!({"step":step,"plan":"p04"});

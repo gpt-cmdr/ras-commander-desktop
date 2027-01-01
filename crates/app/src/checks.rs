@@ -221,7 +221,7 @@ impl App {
     /// Asks anew for whoever waits for an answer. Whether files are others than before cannot be told
     /// from their size and time.
     pub(super) fn look_at_new_files(&mut self, ctx: &egui::Context) {
-        self.forget_answers();
+        self.forget_keeping_agent(ctx);
         self.look_again_for_agent(ctx);
         self.look_again_before(ctx);
         self.check_selected(ctx);

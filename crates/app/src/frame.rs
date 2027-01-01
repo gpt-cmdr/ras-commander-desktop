@@ -288,6 +288,32 @@ impl App {
         }
     }
 
+    /// Height taken by the notice bar including its separator line, or 0 when empty.
+    pub(super) fn notices_height(&self, ui: &Ui) -> f32 {
+        if self.notices.is_empty() {
+            return 0.0;
+        }
+        let rows = self.notices.len().min(4) as f32;
+        8.0 + rows * ui.spacing().interact_size.y + (rows - 1.0) * ui.spacing().item_spacing.y + 1.0
+    }
+
+    /// Shows notices above the map (`top`) or above the bottom line (`!top`).
+    pub(super) fn notices_panel(&mut self, ui: &mut Ui, top: bool) {
+        let height = self.notices_height(ui);
+        if height == 0.0 {
+            return;
+        }
+        let panel = if top {
+            egui::Panel::top("notices top")
+        } else {
+            egui::Panel::bottom("notices")
+        };
+        panel
+            .exact_size(height - 1.0)
+            .frame(look::line(ui, 4))
+            .show(ui, |ui| self.notices(ui));
+    }
+
     /// What could not be done, newest first.
     pub(super) fn notices(&mut self, ui: &mut Ui) {
         let (mut dismissed, mut off) = (None, None);
@@ -366,7 +392,7 @@ impl App {
             .max_size(most)
             .frame(look::panel(ui))
             .show(ui, |ui| {
-                self.drawer_content(ui, tab, ctx);
+                steady(ui, "drawer bar", |ui| self.drawer_content(ui, tab, ctx));
                 // Or the panel would shrink to what is in it, and forget the height the user chose.
                 ui.take_available_height();
             });

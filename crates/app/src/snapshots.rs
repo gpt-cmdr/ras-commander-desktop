@@ -655,7 +655,7 @@ impl Worker {
             if let Some(says) = self.doing.get(key) {
                 f.reason = clean(self.project.dir(), &says());
             }
-            return self.make(f, None, r);
+            return self.make(f, None, r, true);
         }
         let run = self
             .runs
@@ -668,10 +668,10 @@ impl Worker {
             .find(|a| matches(&format!("hec-ras-{}", a.name()), &a.plan));
         if let Some(n) = native.filter(|n| run.is_none_or(|a| a.started_unix < n.started_ms / 1000))
         {
-            return self.make(self.hec(n), n.output.clone(), r);
+            return self.make(self.hec(n), n.output.clone(), r, true);
         }
         if let Some(a) = run {
-            return self.make(self.engine_facts(a), a.output.clone(), r);
+            return self.make(self.engine_facts(a), a.output.clone(), r, true);
         }
         if r.run.is_some() {
             return Err("There is no run with that name in this project.".into());
@@ -698,9 +698,15 @@ impl Worker {
             f.notes
                 .push(format!("Out of date. {}", results_panel::OLD_RESULTS));
         }
-        self.make(f, Some(path), r)
+        self.make(f, Some(path), r, true)
     }
-    fn make(&mut self, mut f: Facts, file: Option<PathBuf>, r: &Request) -> Result<Reply, String> {
+    fn make(
+        &mut self,
+        mut f: Facts,
+        file: Option<PathBuf>,
+        r: &Request,
+        reply: bool,
+    ) -> Result<Reply, String> {
         if file.is_none() && (r.kind == "map" || f.outcome == outcome(Status::Written)) {
             return Err("This run has no results to draw.".into());
         }
@@ -735,7 +741,9 @@ impl Worker {
             .ok_or_else(|| "not saved — the snapshot folder is unavailable or in use.".to_owned())
             .and_then(|n| self.store.save(n, &text, &facts, &png).map(|_| n));
         match save {
-            Ok(n) => self.store.get(n),
+            Ok(n) if reply => self.store.get(n),
+            // Automatic snapshots do not return a reply; reading back fails if the project moved.
+            Ok(_) => Ok(Reply::from(Value::Null)),
             Err(why) => Ok(Reply {
                 png: Some(png),
                 value: json!({"number":f.number,"facts":facts,"text":format!("{text}\n{why}"),"saved":false,"picture_file":null,"text_file":null}),
@@ -771,7 +779,7 @@ impl Worker {
         self.doing.insert(key.into(), Box::new(doing));
     }
     fn auto(&mut self, f: Facts, path: Option<PathBuf>, folder: Option<&Path>) {
-        let result = self.make(f, path, &Request::default());
+        let result = self.make(f, path, &Request::default(), false);
         let why = match result {
             Ok(reply) if reply.value["saved"] == false => reply.value["text"]
                 .as_str()

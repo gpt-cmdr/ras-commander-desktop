@@ -642,7 +642,7 @@ impl App {
                 self.fit_solver();
                 self.forget_answers();
                 self.agent.step = None;
-                self.agent.ask = None;
+                self.agent.clear_ask();
                 self.forget_before();
                 self.viewed = None;
                 self.properties = None;
@@ -862,6 +862,7 @@ impl App {
             }
         }
         self.poll_checks();
+        self.poll_agent_verify(ctx);
         if let Some(v) = &mut self.viewed {
             v.summary.poll_doing("Reading the results");
             if let Some(j) = &mut v.comparison {
@@ -988,19 +989,18 @@ impl App {
         egui::Panel::bottom("line")
             .frame(look::line(ui, 1))
             .show(ui, |ui| self.bottom_line(ui, &ctx));
-        if !self.notices.is_empty() {
-            // A notice must not push Run down or Stop up. Size the panel for this frame's messages
-            // so even a second click straight after dismissing the first hits the right notice.
-            let rows = self.notices.len().min(4) as f32;
-            let gap = ui.spacing().item_spacing.y;
-            let height = 8. + rows * ui.spacing().interact_size.y + (rows - 1.) * gap;
-            egui::Panel::bottom("notices")
-                .exact_size(height)
-                .frame(look::line(ui, 4))
-                .show(ui, |ui| self.notices(ui));
+        let notices_above_map = self.project.is_some()
+            && self.mode == Mode::Plans
+            && !(self.below.is_some() && self.enlarged);
+        if !notices_above_map {
+            // A notice must not push Run down, Stop up, or the Runs drawer up.
+            self.notices_panel(ui, false);
         }
         if self.project.is_none() {
-            egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, &ctx));
+            // A notice coming or going must not take a click or the keyboard away from the start page.
+            frame::steady(ui, "start page", |ui| {
+                egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, &ctx));
+            });
             self.offer_question(&ctx);
             offer::hint(&ctx);
             self.typing = typing(&ctx);
@@ -1075,28 +1075,32 @@ impl App {
         height: f32,
         ctx: &egui::Context,
     ) {
-        let room = frame::beside_map(ui, below.is_some());
+        let room = frame::beside_map(ui, below.is_some()) - self.notices_height(ui);
         let above = look::panel(ui);
         egui::Panel::top("above the map")
-            // Without a map there is nothing to part from these words.
-            .show_separator_line(!self.nothing_drawn())
+            // Without a map or notice there is nothing to part from these words.
+            .show_separator_line(!self.nothing_drawn() || !self.notices.is_empty())
             .frame(above)
             .show(ui, |ui| {
                 // With everything at once in the smallest window, the last row is scrolled to. The
                 // line below the panel takes a point too.
-                let most = room - above.total_margin().sum().y - 1.0;
+                let most = (room - above.total_margin().sum().y - 1.0).max(0.0);
                 // Without the least height it would stay as low as the panel was before.
                 egui::ScrollArea::vertical()
                     .min_scrolled_height(most)
                     .max_height(most)
                     .show(ui, |ui| self.above_map(ui, ctx));
             });
+        // Shown above the map so a late notice never pushes the Runs drawer or its buttons up.
+        self.notices_panel(ui, true);
         if let Some(tab) = below {
             self.drawer(ui, tab, height, ctx);
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new())
-            .show(ui, |ui| self.map_view(ui, ctx));
+            .show(ui, |ui| {
+                frame::steady(ui, "map", |ui| self.map_view(ui, ctx));
+            });
     }
 
     /// The selected plan or a place's tables, and the map's layers below.
@@ -1619,7 +1623,9 @@ impl App {
     }
 
     fn welcome(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        ui.add_space(ui.available_height() * 0.16);
+        // Keep the buttons still when a notice panel comes or goes at the bottom.
+        let room = (ctx.content_rect().height() - look::BAR - 24.0).max(0.0);
+        ui.add_space(room * 0.16);
         ui.vertical_centered(|ui| {
             look::decoration(ui, about::MARK);
             ui.add_space(8.0);

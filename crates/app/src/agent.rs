@@ -15,6 +15,7 @@ use ras_gui_core::mcp::{Message, Reply, Server};
 use ras_gui_core::native::{NativeRun, Outcome, Task, Texts};
 use ras_gui_core::project::{Input, PlanRow};
 use ras_gui_core::refusals;
+use ras_gui_core::stage::contents;
 use serde_json::{Value, json};
 use std::io::Write as _;
 use std::panic::AssertUnwindSafe;
@@ -57,6 +58,10 @@ pub(super) struct Agent {
     #[cfg(windows)]
     channel: Option<ras_gui_core::mcp::channel::Channel>,
     pub ask: Option<Ask>,
+    /// Verifies in the background whether an open request's files still match what was assessed.
+    pub ask_verify: Option<(Key, Job<bool>)>,
+    /// Remembered across a recheck so the approval card keeps its height.
+    ask_thread_limit: Option<u64>,
     pub step: Option<(String, super::steps::Step, Job<Texts>)>,
     // Native steps from either the window or an agent, including those still queued.
     native: Vec<Approved>,
@@ -114,6 +119,12 @@ impl Agent {
     }
     pub fn asking(&self) -> bool {
         self.ask.is_some() || self.step.is_some()
+    }
+
+    pub fn clear_ask(&mut self) {
+        self.ask = None;
+        self.ask_verify = None;
+        self.ask_thread_limit = None;
     }
 
     pub fn new(log_file: Option<PathBuf>) -> Self {
@@ -307,7 +318,7 @@ impl App {
             channel.deny();
         }
         self.agent.snapshots.disconnect();
-        self.agent.ask = None;
+        self.agent.clear_ask();
         self.agent.step = None;
         self.agent.native.clear();
         self.agent.map = None;
@@ -444,6 +455,68 @@ impl App {
             .ok_or_else(|| format!("this project has no plan {number}"))
     }
 
+    /// Forgets cached answers while keeping an already-assessed agent request until a background
+    /// content check confirms whether its files changed, so unchanged files are not checked again.
+    pub(super) fn forget_keeping_agent(&mut self, ctx: &egui::Context) {
+        self.agent.ask_verify = None;
+        let kept = self.agent.ask.as_ref().and_then(|ask| {
+            let i = self.plan_index(Some(&ask.plan)).ok()?;
+            let Input::Ready {
+                path, companions, ..
+            } = &self.project.as_ref()?.plans.get(i)?.input
+            else {
+                return None;
+            };
+            let seen = (*path == ask.key.input)
+                .then(|| self.answer(&ask.key, ask.solver)?.as_ref().ok()?.looked_at)??;
+            Some((
+                ask.key.clone(),
+                ask.solver,
+                path.clone(),
+                companions.clone(),
+                seen,
+            ))
+        });
+        let moved = kept.map(|(old, solver, input, companions, seen)| {
+            let checks = self.checks.remove(&old).filter(|l| l.job.ready().is_some());
+            let one = self
+                .looks
+                .remove(&(old, solver))
+                .filter(|l| l.job.ready().is_some());
+            (solver, input, companions, seen, checks, one)
+        });
+        self.forget_answers();
+        if let (Some((solver, input, companions, seen, checks, one)), Some(ask)) =
+            (moved, &mut self.agent.ask)
+        {
+            ask.key.read = self.read;
+            let key = ask.key.clone();
+            self.checks.extend(checks.map(|l| (key.clone(), l)));
+            self.looks.extend(one.map(|l| ((key.clone(), solver), l)));
+            self.agent.ask_verify = Some((
+                key,
+                Job::start(ctx, move || contents(&input, &companions) == seen),
+            ));
+        }
+    }
+
+    /// Re-checks an open agent request if background content verification found its files changed.
+    pub(super) fn poll_agent_verify(&mut self, ctx: &egui::Context) {
+        let Some((_, job)) = &mut self.agent.ask_verify else {
+            return;
+        };
+        job.poll_or(|| false);
+        let Some(same) = job.ready().copied() else {
+            return;
+        };
+        let (key, _) = self.agent.ask_verify.take().unwrap();
+        if !same && let Some(ask) = self.agent.ask.as_ref().filter(|a| a.key == key) {
+            self.checks.remove(&key);
+            self.looks.remove(&(key.clone(), ask.solver));
+            self.check(key, ctx);
+        }
+    }
+
     /// Asks the engine again when the plan of an open request has other files by now.
     pub(super) fn look_again_for_agent(&mut self, ctx: &egui::Context) {
         let Some(ask) = &self.agent.ask else { return };
@@ -461,6 +534,7 @@ impl App {
             if let Some(ask) = &mut self.agent.ask {
                 ask.key = key.clone();
             }
+            self.agent.ask_verify = None;
             self.check(key, ctx);
         }
     }
@@ -598,6 +672,7 @@ impl App {
             }
         }
         self.agent.declined = false;
+        self.agent.clear_ask();
         self.agent.ask = Some(Ask {
             plan,
             solver,
@@ -1053,6 +1128,7 @@ impl App {
             }
             return;
         }
+        self.poll_agent_verify(ctx);
         self.look_again_for_agent(ctx);
         let Some(ask) = &self.agent.ask else { return };
         let mut plans = self.project.iter().flat_map(|p| &p.plans);
@@ -1067,14 +1143,17 @@ impl App {
         let plan = plan.unwrap_or_default();
         let ready = matches!(answer, Some(Ok(a)) if a.supported);
         let seen = answer.and_then(|a| a.as_ref().ok()).cloned();
+        let limit = seen
+            .as_ref()
+            .map_or(self.agent.ask_thread_limit, |a| a.thread_limit(ask.threads));
         let (mut allow, mut decline) = (false, false);
         look::question(ctx, "approve run").show(ctx, |ui| {
-            ui.set_max_width(520.0);
+            ui.set_width((ctx.content_rect().width() - 60.0).min(520.0));
             ui.heading("An agent asks to run a plan");
             ui.strong(plan);
             let solver = format!("Solver: {}, threads: {}", ask.solver.label(), ask.threads);
             ui.label(solver).on_hover_text(ask.solver.about());
-            if let Some(limit) = seen.as_ref().and_then(|a| a.thread_limit(ask.threads)) {
+            if let Some(limit) = limit {
                 ui.label(super::plans::thread_note(limit));
             }
             if let Some(version) = ask.key.version {
@@ -1096,10 +1175,11 @@ impl App {
                 )
                 .on_hover_text(ask.key.allowed.names().join("\n"));
             }
+            // Same row height whether checking or ready, so Allow this run does not move.
             match answer {
                 None => {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        ui.add(egui::Spinner::new().size(14.0));
                         ui.label("Checking whether the engine can run it…");
                     });
                 }
@@ -1107,7 +1187,9 @@ impl App {
                     look::says(ui, Tone::Bad, e);
                 }
                 Some(Ok(a)) if a.supported => {
-                    look::says(ui, Tone::Good, "The engine can run this plan.");
+                    ui.horizontal(|ui| {
+                        look::says(ui, Tone::Good, "The engine can run this plan.");
+                    });
                 }
                 Some(Ok(a)) => {
                     look::says(ui, Tone::Bad, "The engine cannot run this plan:");
@@ -1122,9 +1204,17 @@ impl App {
                 decline = ui.button("Decline").on_hover_text("Esc").clicked();
             });
         });
+        if seen.is_some() {
+            self.agent.ask_thread_limit = limit;
+        }
         if decline {
             self.decline_run(ctx);
-        } else if allow && let Some(ask) = self.agent.ask.take() {
+        } else if allow
+            && ready
+            && let Some(ask) = self.agent.ask.take()
+        {
+            self.agent.ask_verify = None;
+            self.agent.ask_thread_limit = None;
             let request = self.plan_index(Some(&ask.plan)).ok();
             let request = request.and_then(|i| {
                 let (key, seen) = (&ask.key, seen.as_ref());
@@ -1153,7 +1243,7 @@ impl App {
     }
 
     pub(super) fn decline_run(&mut self, ctx: &egui::Context) {
-        self.agent.ask = None;
+        self.agent.clear_ask();
         self.agent.step = None;
         self.agent.declined = true;
         let no = Err("declined in the window".into());
