@@ -85,8 +85,14 @@ fn compare(args: &[String], case: &str) {
     } else {
         Some([9, 2, 6][turn % 3] * if second { 2 } else { 1 })
     };
-    println!(
-        "{}",
-        serde_json::json!({"verdict":"written","engine_report":{"solver":used,"threads":1,"mkl_threads":(solver=="mkl").then_some(1),"run_s":time,"gpu_name":"Test device"}})
-    );
+    let mut report = serde_json::json!({"engine_report":{"solver":used,"threads":1,"mkl_threads":(solver=="mkl").then_some(1)}});
+    if case.starts_with('{') {
+        report = serde_json::from_str(case).unwrap();
+        report["threads"] = 2.into();
+    } else if used == "gpu-amg" {
+        report["engine_report"]["gpu_amg"] = serde_json::json!({"device_name":"Test device"});
+    }
+    report["verdict"] = "written".into();
+    report["engine_report"]["run_s"] = time.into();
+    println!("{report}");
 }

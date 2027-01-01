@@ -716,7 +716,7 @@ pub(super) fn left_out(ui: &mut Ui, how: &str, omitted: &[Omission]) {
 
 /// What the engine said, in its own words.
 pub(super) fn details(ui: &mut Ui, said: &[&Feature]) {
-    ui.collapsing("Details", |ui| {
+    ui.collapsing("Why?", |ui| {
         for f in said {
             ui.label(format!("{}: {}", f.key, f.detail));
         }

@@ -1432,3 +1432,59 @@ fn what_hec_ras_asks_is_said_at_once_and_with_the_failure() {
     assert!(why.contains("No plan HDF"), "{why}");
     assert!(why.contains("It showed: RAS: Warning in p08"), "{why}");
 }
+
+#[test]
+fn engine_072_delegation_survives_reopening_the_run() {
+    let mut req = request("delegated", "delegated");
+    req.choice.solver = Solver::GpuAmg;
+    let r = run(&req, &AtomicBool::new(false), |_| {});
+    assert_eq!(r.status, Status::Written);
+    let saved = history(&req.runs_dir);
+    let mut r = saved[0].clone();
+    assert_eq!(
+        r.execution().as_deref(),
+        Some("The processor solved all 7 systems.")
+    );
+    assert_eq!(r.threads(), Some(2));
+    r.report["threads"] = 0.into();
+    assert_eq!(r.threads(), None);
+    let steps = "1 computation step(s) did not converge and were taken again in smaller pieces, down to 1 s.";
+    let balance = "Water balance off in cell 12 of main bridge";
+    r.report["warnings"] = serde_json::json!([r.report["warnings"][0], balance, balance, steps]);
+    let warnings = r.warnings();
+    assert_eq!(warnings.len(), 2);
+    assert_eq!(warnings[1].1, [balance, steps]);
+    assert!(
+        warnings[0]
+            .0
+            .starts_with("One or more culvert barrels carry no water")
+    );
+    assert!(warnings[0].1[0].contains("Drain: barrel 1"));
+    r.report["engine_report"]["converged_steps"] = serde_json::json!({"steps_redone":1});
+    assert_eq!(r.warnings()[1].1, [balance]);
+    assert_eq!(
+        saved[0].solver_text().unwrap(),
+        "Multigrid, asked for GPU-assisted"
+    );
+}
+
+#[test]
+fn engine_072_limits_are_specific_to_the_plan() {
+    for (mode, limit) in [
+        ("one thread", Some(1)),
+        ("four threads", Some(4)),
+        ("no limit", None),
+        ("unknown threads", None),
+        ("ok", None),
+    ] {
+        let req = request("limits", mode);
+        let a = req
+            .engine
+            .assess(&req.input, &req.choice, &|| true)
+            .unwrap();
+        assert_eq!(a.max_threads, limit);
+        assert_eq!(a.thread_limit(1), None);
+        assert_eq!(a.thread_limit(4).is_some(), limit == Some(1));
+        assert_eq!(a.thread_limit(8).is_some(), limit.is_some());
+    }
+}

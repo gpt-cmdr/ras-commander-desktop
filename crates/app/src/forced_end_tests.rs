@@ -882,7 +882,7 @@ fn the_card_of_the_work_says_how_much_is_left_and_who_does_it() {
     h.state_mut().make.stop();
     wait(&mut h, "stop", |a| !a.make.working());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1100,7 +1100,7 @@ fn a_button_that_the_keyboard_reaches_comes_into_sight() {
         }
     }
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
