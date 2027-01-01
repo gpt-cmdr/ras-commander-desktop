@@ -294,11 +294,7 @@ impl Comparison {
         if let Some(what) = record.execution() {
             row.note(what);
         }
-        let used_card = match record.report.get("execution_backend") {
-            Some(_) => matches!(backend, Some("gpu" | "hybrid")),
-            None => record.solver().is_some_and(|s| s.starts_with("gpu-")),
-        };
-        if used_card && self.graphics_card.is_none() {
+        if record.solver().is_some_and(|s| s.starts_with("gpu-")) && self.graphics_card.is_none() {
             self.graphics_card = Some(
                 report["gpu_amg"]["device_name"]
                     .as_str()

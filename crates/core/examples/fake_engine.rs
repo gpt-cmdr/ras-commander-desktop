@@ -493,8 +493,9 @@ fn main() {
             std::fs::write(out, "done").unwrap();
             println!(
                 "{}",
-                serde_json::json!({"verdict":"written","execution_backend":"cpu_delegated",
-                "warnings":["Bank: culvert group Drain: barrel 1 begins and ends in the same cell, so it carries no water"],
+                serde_json::json!({"verdict":"written","execution_backend":"cpu_delegated","threads":2,
+                "warnings":["Bank: culvert group Drain: barrel 1 begins and ends in the same cell, so it carries no water",
+                    "Check the first interval.", "Check the last interval."],
                 "device":null,"device_note":"All systems below threshold.",
                 "gpu_delegation":{"gpu_solves":0,"cpu_delegated_solves":7,"min_n":4096,"max_delegated_n":120},
                 "engine_report":{"solver":"amg"}})

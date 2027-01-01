@@ -1075,7 +1075,7 @@ impl App {
             let solver = format!("Solver: {}, threads: {}", ask.solver.label(), ask.threads);
             ui.label(solver).on_hover_text(ask.solver.about());
             if let Some(limit) = seen.as_ref().and_then(|a| a.thread_limit(ask.threads)) {
-                ui.label(limit);
+                ui.label(super::plans::thread_note(limit));
             }
             if let Some(version) = ask.key.version {
                 ui.label(format!("Solved as HEC-RAS {}", version.release()));

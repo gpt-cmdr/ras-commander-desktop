@@ -1031,7 +1031,7 @@ fn engine_072_reports_execution_in_the_comparison() {
         if let Some(what) = what {
             assert!(text.contains(&what), "{text}");
         } else {
-            assert!(!text.contains("solved systems"), "{text}");
+            assert!(!text.contains(" solved "), "{text}");
         }
     }
 }

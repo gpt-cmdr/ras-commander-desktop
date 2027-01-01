@@ -271,11 +271,7 @@ impl App {
                             }
                         }
                         if let Some(n) = r.threads() {
-                            ui.label(if n == 1 {
-                                "1 thread".to_owned()
-                            } else {
-                                format!("{n} threads")
-                            });
+                            ui.label(plans::count(n as usize, "thread"));
                         }
                         if let Some(t) = r.accuracy_tier() {
                             let text = format!("accuracy tier: {t}");
@@ -320,7 +316,10 @@ impl App {
                     let refused = r.refusals();
                     let warnings = r.warnings();
                     for (what, lines) in &warnings {
-                        look::says(ui, Tone::Warn, format!("{what} ({})", lines.len()));
+                        match lines.len() {
+                            1 => look::says(ui, Tone::Warn, *what),
+                            n => look::says(ui, Tone::Warn, format!("{what} ({n})")),
+                        };
                     }
                     if !refused.is_empty() || !warnings.is_empty() {
                         ui.push_id(&r.folder, |ui| {

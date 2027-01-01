@@ -134,9 +134,9 @@ most PCs with HEC-RAS have it.
 Multigrid and the GPU solvers are experimental in the engine. 1D finite-difference plans always use the
 engine's own solver, whichever is asked for, and GPU-assisted solves small systems on the CPU.
 When the solver can use fewer threads than requested, the plan and the **Threads each** tooltip
-show the limit if the engine reports it. A plan that needs permission may only report its limit
-after permission is granted. Runs and solver comparisons say when the processor solved every
-system despite a request for graphics card assistance.
+show the limit if the engine reports it. For a plan that needs permission, the limit is not shown.
+Runs and solver comparisons say when the processor solved every system despite a request for
+graphics card assistance.
 The engine, oneMKL and the CUDA plugin are found on their own when they are beside this program.
 When one is missing or does not load, press the button at the top that names what runs the plans, left of
 **Agent access**. It opens **Engine files**, which sets where they are. The engine's release archives

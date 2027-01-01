@@ -813,10 +813,25 @@ fn engine_072_limits_leave_the_list_in_place() {
     h.run_steps(5);
     assert_eq!(row(&h), before);
     h.get_by_label(one);
+    // Thirty plans sharing the same prepared input and the same limit.
+    let app = h.state_mut();
+    let plans = &mut Arc::make_mut(app.project.as_mut().unwrap()).plans;
+    for i in 10..39 {
+        let mut plan = plans[0].clone();
+        plan.number = format!("p{i}");
+        app.ticked.insert(plan.number.clone());
+        plans.push(plan);
+    }
+    h.run_steps(5);
+    let field = h.get_by_label("Threads each").rect();
     h.get_by_label("Threads each").hover();
     h.run_steps(35);
-    h.get_by_label_contains("p01 — This plan runs on one thread");
+    let tip = h.get_by_label("One thread: p01, p10 and 28 more").rect();
+    assert!(h.ctx.content_rect().contains_rect(tip) && !field.intersects(tip));
     picture(&mut h, "thread limits by plan");
+    chosen(&mut h, Chosen::HecRas);
+    h.run_steps(6);
+    assert!(h.query_by_label(one).is_none());
     drop(h);
     remove(dir);
 }

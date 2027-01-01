@@ -1441,15 +1441,27 @@ fn engine_072_delegation_survives_reopening_the_run() {
     assert_eq!(r.status, Status::Written);
     let saved = history(&req.runs_dir);
     let mut r = saved[0].clone();
-    r.report["engine_report"]["converged_steps"] = serde_json::json!({"steps_redone":1});
-    r.report["warnings"].as_array_mut().unwrap().extend([
-        "first", "first", "second", "1 computation step(s) did not converge and were taken again in smaller pieces, down to 1 s."
-    ].map(serde_json::Value::from));
+    assert_eq!(
+        r.execution().as_deref(),
+        Some("The processor solved all 7 systems.")
+    );
+    assert_eq!(r.threads(), Some(2));
+    r.report["threads"] = 0.into();
+    assert_eq!(r.threads(), None);
+    let steps = "1 computation step(s) did not converge and were taken again in smaller pieces, down to 1 s.";
+    let balance = "Water balance off in cell 12 of main bridge";
+    r.report["warnings"] = serde_json::json!([r.report["warnings"][0], balance, balance, steps]);
     let warnings = r.warnings();
     assert_eq!(warnings.len(), 2);
-    assert_eq!(warnings[1].1, ["first", "second"]);
-    assert!(warnings[0].0.contains("carries no water"));
+    assert_eq!(warnings[1].1, [balance, steps]);
+    assert!(
+        warnings[0]
+            .0
+            .starts_with("One or more culvert barrels carry no water")
+    );
     assert!(warnings[0].1[0].contains("Drain: barrel 1"));
+    r.report["engine_report"]["converged_steps"] = serde_json::json!({"steps_redone":1});
+    assert_eq!(r.warnings()[1].1, [balance]);
     assert_eq!(
         saved[0].solver_text().unwrap(),
         "Multigrid, asked for GPU-assisted"

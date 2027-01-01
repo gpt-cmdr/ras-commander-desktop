@@ -531,6 +531,37 @@ fn no_version_is_beside_a_plan_that_is_preprocessed_first() {
     end(h, &dir);
 }
 
+#[test]
+fn engine_072_delegated_card_keeps_the_warning_and_threads() {
+    let _window = one_window();
+    let (mut h, dir) = window("delegated", &[("02", "delegated")]);
+    assert_eq!(
+        run(&mut h, "Run 1 ticked plan"),
+        [ran("p02", "gpu-amg", false)]
+    );
+    // Keep the execution label on one line so its centre is over the text.
+    h.set_size([1920.0, 1080.0].into());
+    h.state_mut().below = Some(Tab::Runs);
+    h.state_mut().enlarged = true;
+    h.run_steps(10);
+    h.get_by_label("2 threads");
+    h.get_by_label(
+        "One or more culvert barrels carry no water because both ends lie in the same cell.",
+    );
+    h.get_by_label("The engine reported a warning. (2)");
+    h.get_by_label("The processor solved all 7 systems.")
+        .hover();
+    h.run_steps(35);
+    h.get_by_label("All systems below threshold.");
+    let detail = "Bank: culvert group Drain: barrel 1 begins and ends in the same cell, so it carries no water";
+    none(&h, detail);
+    press(&mut h, "Why?");
+    h.run_steps(20);
+    h.get_by_label(detail);
+    picture(&mut h, "delegated warning");
+    end(h, &dir);
+}
+
 /// A person reads names everywhere. The command-line word is under the pointer, and [`picture`] looks for
 /// it in every picture.
 #[test]

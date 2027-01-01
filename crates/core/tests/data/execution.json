@@ -5,7 +5,11 @@
   [{"execution_backend":"cpu_delegated","gpu_delegation":{"gpu_solves":0,"cpu_delegated_solves":7,"min_n":4096,"max_delegated_n":120},"device":null,"engine_report":{"solver":"amg","gpu_amg":{"device_name":"Card"}}}, "The processor solved all 7 systems.", null],
   [{"execution_backend":"cpu_delegated","gpu_delegation":{"gpu_solves":0,"cpu_delegated_solves":0},"engine_report":{"solver":"amg"}}, "No linear systems were solved.", null],
   [{"execution_backend":"gpu","device":"Card","engine_report":{"solver":"gpu-amg-vram"}}, "The graphics card solved the systems.", "Card"],
-  [{"execution_backend":"cpu","engine_report":{"solver":"amg"}}, "The processor solved the systems.", null],
+  [{"execution_backend":"cpu","engine_report":{"solver":"amg"}}, null, null],
+  [{"execution_backend":"cpu_delegated","gpu_delegation":{"gpu_solves":0,"cpu_delegated_solves":1},"engine_report":{"solver":"amg"}}, "The processor solved the only system.", null],
+  [{"execution_backend":"cpu_delegated","engine_report":{"solver":"amg"}}, "The processor solved every system.", null],
+  [{"execution_backend":"hybrid","engine_report":{"solver":"gpu-amg","gpu_amg":{"device_name":"Card","cpu_delegated_solves":0,"gpu_solves":1}}}, "The graphics card solved the only system.", "Card"],
+  [{"execution_backend":"hybrid","device":"Card","gpu_delegation":{"cpu_delegated_solves":1,"gpu_solves":3},"engine_report":{"solver":"gpu-amg"}}, "The processor solved 1 system and the graphics card solved 3.", "Card"],
   [{"execution_backend":null,"engine_report":{"solver":"native-skyline"}}, null, null],
   [{"engine_report":{"solver":"gpu-amg","gpu_amg":{"device_name":"Card"}}}, null, "Card"]
 ]

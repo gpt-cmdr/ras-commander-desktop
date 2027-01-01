@@ -1,6 +1,6 @@
 //! The plan list beside the map, the details of the selected plan, and the runs that are going.
 
-use super::checks::{OFFERED, consequence, needs, solver_text};
+use super::checks::{OFFERED, consequence, group, names, needs, solver_text};
 use super::choices::Chosen;
 use super::look::{self, Tone, primary};
 use super::make::lacks_files;
@@ -104,6 +104,13 @@ fn settled(field: &egui::Response) -> bool {
 
 pub(super) fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+pub(super) fn thread_note(n: u64) -> String {
+    match n {
+        1 => "This plan runs on one thread with this solver.".into(),
+        _ => format!("This plan uses at most {n} threads with this solver."),
+    }
 }
 
 /// What leads on from a plan's page.
@@ -997,20 +1004,26 @@ impl App {
         });
     }
 
-    fn thread_limit(&self, plan: &PlanRow) -> Option<String> {
-        let a = self
-            .answer(&self.key_of(plan)?, self.solver)?
-            .as_ref()
-            .ok()?;
+    fn thread_limit(&self, plan: &PlanRow) -> Option<u64> {
+        let key = self.key_of(plan)?;
+        let a = self.answer(&key, self.solver)?.as_ref().ok()?;
         a.thread_limit(self.threads)
     }
 
     fn thread_hint(&self, ui: &mut Ui) {
         ui.label("One is the engine's recommended setting.");
+        let mut limits = Vec::new();
         for plan in self.startable() {
-            if let Some(limit) = self.thread_limit(plan) {
-                ui.label(format!("{} — {limit}", plan.number));
+            if let Some(n) = self.thread_limit(plan) {
+                let limit = match n {
+                    1 => "One thread".into(),
+                    _ => format!("At most {n} threads"),
+                };
+                group(&mut limits, limit, plan.number.clone());
             }
+        }
+        for (limit, plans) in limits {
+            ui.label(format!("{limit}: {}", names(&plans)));
         }
     }
 
@@ -1130,7 +1143,7 @@ impl App {
                 if !self.hec_ras
                     && let Some(limit) = self.thread_limit(&p)
                 {
-                    ui.label(limit);
+                    ui.label(thread_note(limit));
                 }
             });
     }

@@ -681,11 +681,8 @@ pub struct Assessment {
 }
 
 impl Assessment {
-    pub fn thread_limit(&self, requested: usize) -> Option<String> {
-        Some(match self.max_threads.filter(|&n| n < requested as u64)? {
-            1 => "This plan runs on one thread with this solver.".into(),
-            n => format!("This plan uses at most {n} threads with this solver."),
-        })
+    pub fn thread_limit(&self, requested: usize) -> Option<u64> {
+        self.max_threads.filter(|&n| n < requested as u64)
     }
 
     /// One that no permission lifts.
@@ -988,11 +985,9 @@ impl Record {
     }
 
     pub fn threads(&self) -> Option<u64> {
-        self.report
-            .get("threads")
-            .unwrap_or(&self.report["engine_report"]["threads"])
-            .as_u64()
-            .filter(|&n| n > 0)
+        let nested = &self.report["engine_report"]["threads"];
+        let n = self.report.get("threads").unwrap_or(nested);
+        n.as_u64().filter(|&n| n > 0)
     }
 
     pub(crate) fn solves(&self, key: &str) -> Option<u64> {
@@ -1016,11 +1011,11 @@ impl Record {
                 (Some(0), Some(1)) => "The graphics card solved the only system.".into(),
                 (Some(0), Some(n)) => format!("The graphics card solved all {n} systems."),
                 (Some(c), Some(g)) => {
-                    format!("The processor solved {c} systems and the graphics card solved {g}.")
+                    let s = if c == 1 { "" } else { "s" };
+                    format!("The processor solved {c} system{s} and the graphics card solved {g}.")
                 }
                 _ => "The graphics card solved systems.".into(),
             },
-            "cpu" => "The processor solved the systems.".into(),
             "gpu" => "The graphics card solved the systems.".into(),
             _ => return None,
         })
@@ -1098,21 +1093,15 @@ impl Record {
     /// Short warning and the engine's exact description, including every cell number.
     pub fn warnings(&self) -> Vec<(&'static str, Vec<&str>)> {
         let mut warnings: Vec<(&str, Vec<&str>)> = Vec::new();
-        for detail in self.report["warnings"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
+        let lines = self.report["warnings"].as_array().into_iter().flatten();
+        for detail in lines.filter_map(Value::as_str) {
             if self.steps_redone() > 0
                 && detail.contains("computation step(s) did not converge and were taken again")
             {
                 continue;
             }
             let what = if detail.contains("same cell") && detail.contains("barrel") {
-                "A culvert barrel carries no water because both ends lie in one cell."
-            } else if detail.contains("bridge") && detail.contains("cell") {
-                "Check the cells shared by the bridge approaches."
+                "One or more culvert barrels carry no water because both ends lie in the same cell."
             } else {
                 "The engine reported a warning."
             };
