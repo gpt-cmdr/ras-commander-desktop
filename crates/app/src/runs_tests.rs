@@ -539,9 +539,12 @@ fn a_few_looks_go_at_once_and_none_for_plans_gone_past() {
     wait(&mut h, "engine", |a| a.description().is_some());
     for plan in [0, 2, 1] {
         choose(&mut h, plan);
-        h.run_steps(2);
+        // Poll once to give up the previous look, with all the turns still held.
+        h.step();
+        let app = h.state();
+        assert!(app.checks.contains_key(&app.key().unwrap()));
+        assert_eq!(app.checks.len(), 1, "a plan gone past still waits");
     }
-    assert_eq!(h.state().checks.len(), 1, "a plan gone past still waits");
     h.state_mut().ticked = ["p01".to_owned()].into();
     // What the map says moves the button.
     wait(&mut h, "map", |a| a.map_job.is_none());
@@ -555,13 +558,19 @@ fn a_few_looks_go_at_once_and_none_for_plans_gone_past() {
     wait(&mut h, "looks and the run", |a| {
         checked(a) && a.before.is_none() && !a.busy()
     });
+    let app = h.state();
+    let key = app.key().unwrap();
+    assert_eq!(key.input, prj.with_file_name("M.p02.tmp.hdf"));
+    for (solver, said) in app.answers(&key).unwrap() {
+        assert!(said.is_ok(), "{solver:?}: {said:?}");
+    }
+    // Every writer must be done before the log is read.
+    super::early_tests::looked(&mut h);
     let looks = looks();
     // The one before a run goes first, and a 2D solver is not asked about a 1D plan.
     let of_prepared = looks.lines().filter(|l| !l.ends_with(" early"));
     let looks: Vec<&str> = of_prepared.collect();
     assert_eq!(looks, ["M.p01.tmp.hdf faer", "M.p02.tmp.hdf faer"]);
-    // Windows does not remove a program that still looks at a plan.
-    super::early_tests::looked(&mut h);
     drop(h);
     remove(prj.parent().unwrap());
 }

@@ -323,9 +323,15 @@ fn an_agent_hears_of_every_comparison() {
     let mut told = going("every comparison", &[("02", "told")], SIZE, 1.0);
     told.say("02", "end");
     wait(&mut told.h, "end", |a| !a.busy());
+    snapshot_notice(&mut told.h);
     let go = compares_the_last(&mut told.h);
     press(&mut told.h, "Run 1 ticked plan");
-    wait(&mut told.h, "start", |a| a.before.is_none() && a.busy());
+    assert!(
+        told.h.state().before.is_some() || told.h.state().busy(),
+        "second run not requested"
+    );
+    wait(&mut told.h, "second run", |a| a.before.is_none());
+    assert!(told.h.state().active("p02").is_some());
     let now = run_status(&mut told.h);
     assert_eq!(
         (&now["state"], &now["comparing"]),

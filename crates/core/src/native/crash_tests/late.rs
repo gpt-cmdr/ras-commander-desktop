@@ -44,12 +44,15 @@ fn two(name: &str, files: &[&str]) -> (Model, PathBuf) {
     model.go();
     let mut window = model.window("compute 07 04", "ended");
     let copy = model.copies().remove(0);
+    // The second plan writes to the same DSS file. Keep it waiting until the file is free.
+    let gate = model.0.join("before 04");
+    fs::create_dir(&gate).unwrap();
     let held: Vec<_> = files.iter().map(|f| alone(&copy.join(f))).collect();
     fs::write(model.0.join("release"), "").unwrap();
-    // The next plan writes into it too.
     let warning = model.folder("p07").join("not kept.txt");
     wait("the warning", || warning.exists());
     drop(held);
+    fs::write(gate.join("go"), "").unwrap();
     window.wait().unwrap();
     (model, copy)
 }
@@ -116,7 +119,8 @@ fn a_file_in_use_is_named_and_stays() {
 #[test]
 fn the_next_plan_takes_nothing_away() {
     for file in [DSS, RESTART] {
-        let (model, copy) = two(&format!("left, and the next plan {file}"), &[file]);
+        let name = format!("left, next plan {file} {}", std::process::id());
+        let (model, copy) = two(&name, &[file]);
         assert_eq!(model.records(), ["p07 written", "p04 written"]);
         let runs = model.list();
         assert_left(&copy, run(&runs, "p07"), &[file]);

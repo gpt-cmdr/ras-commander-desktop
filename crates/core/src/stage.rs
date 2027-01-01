@@ -11,6 +11,7 @@ use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(crate) const PLAN_NAMES: &str = "Project Title, Plan Title and Plan ShortID";
 const FIRST_SECTION: &str = "Section - Arrays Sizes";
@@ -26,9 +27,43 @@ pub struct Stage {
     made: Option<(PathBuf, String)>,
 }
 
+fn failed(what: &Path, e: std::io::Error) -> String {
+    format!("could not prepare {} for this plan: {e}", what.display())
+}
+
 impl Stage {
+    /// A look can find folders left by an earlier program with the same process number.
+    pub fn for_look(input: &Path, companions: &Companions, runs: &Path) -> Result<Self, String> {
+        Self::prepare(input, companions, || {
+            // Windows may still be removing a folder when the next look gets its turn.
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            loop {
+                let n = NEXT.fetch_add(1, Ordering::Relaxed);
+                let dir = runs.with_file_name(format!("{LOOK}{}-{n}", std::process::id()));
+                match std::fs::create_dir(&dir) {
+                    Ok(()) => return Ok(dir),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(failed(&dir, e)),
+                }
+            }
+        })
+    }
+
     /// `dir` is made only when the plan needs files of its own. It must not exist yet.
     pub fn new(input: &Path, companions: &Companions, dir: &Path) -> Result<Self, String> {
+        Self::prepare(input, companions, || {
+            let parent = dir.parent().unwrap_or(Path::new("."));
+            std::fs::create_dir_all(parent).map_err(|e| failed(parent, e))?;
+            std::fs::create_dir(dir).map_err(|e| failed(dir, e))?;
+            Ok(dir.to_owned())
+        })
+    }
+
+    fn prepare(
+        input: &Path,
+        companions: &Companions,
+        make_dir: impl FnOnce() -> Result<PathBuf, String>,
+    ) -> Result<Self, String> {
         let as_it_is = || Self {
             input: input.to_owned(),
             made: None,
@@ -55,12 +90,7 @@ impl Stage {
         let mut copy = execution;
         copy.splice(stated, named);
 
-        let failed = |what: &Path, e: std::io::Error| {
-            format!("could not prepare {} for this plan: {e}", what.display())
-        };
-        let parent = dir.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(parent).map_err(|e| failed(parent, e))?;
-        std::fs::create_dir(dir).map_err(|e| failed(dir, e))?;
+        let dir = make_dir()?;
         let name = |p: &Path| dir.join(p.file_name().unwrap_or_default());
         let staged = Self {
             input: name(input),
@@ -197,6 +227,12 @@ mod tests {
         assert_eq!(read("a.p01.hdf"), "hdf");
         drop(stage);
         assert!(!own.exists() && input.exists());
+
+        // Even after the first folder is gone its name must not be used again.
+        let look = || Stage::for_look(&input, &files, &dir.join("runs")).unwrap();
+        let first = look().input().to_owned();
+        assert!(!first.parent().unwrap().exists());
+        assert_ne!(look().input(), first);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

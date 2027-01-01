@@ -23,7 +23,7 @@ pub(super) fn pause(at: &str, project: &Path) {
     }
 }
 
-fn wait(what: &str, done: impl Fn() -> bool) {
+fn wait(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
         assert!(start.elapsed() < Duration::from_secs(40), "{what}");
@@ -2220,22 +2220,31 @@ fn geometry_taken_over_stopped_or_changed() {
 /// It says its stage and what is in the way like the other tasks, computes nothing, and has no results.
 #[test]
 fn the_stage_of_the_geometry_step() {
-    let m = terrain_model("stage of geometry");
+    let m = terrain_model(&format!("stage of geometry {}", std::process::id()));
     m.ended_at("geometry 07", "working");
     // The stand-in says that too.
     m.said("computing");
     let job = m.open().0.unwrap();
     let stage = "HEC-RAS 6.6, p07: Geometry preprocessor";
     assert_eq!(job.doing().text(), stage);
+    let mut work = Work::resume(job, || ());
+    let mut news = Vec::new();
+    // What is over at the first look is not told.
+    wait("the first look", || {
+        news.extend(work.news());
+        // The first update is the saved stage, the next is from the running job.
+        news.iter().filter(|s| matches!(s, Said::Doing(_))).count() >= 2
+    });
     m.go();
-    let (end, news) = m.finish(job);
+    let (end, more) = ended(work);
+    news.extend(more);
     assert_eq!(end, Ok(()));
     let mut told = doing(&news).concat();
     let kept = "Keeping the geometry tables that HEC-RAS 6.6 made for p07";
     assert_eq!(told.pop().unwrap(), kept);
     assert!(told.iter().all(|d| d == stage), "{told:?}");
 
-    let m = terrain_model("stuck geometry");
+    let m = terrain_model(&format!("stuck geometry {}", std::process::id()));
     m.ended_at("geometry 06", "working");
     m.said("quiet");
     let job = m.open().0.unwrap();

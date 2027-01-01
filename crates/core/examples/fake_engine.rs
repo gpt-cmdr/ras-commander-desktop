@@ -295,6 +295,8 @@ fn hec_ras(project: &str, exe: &str, task: &str, n: &str) {
         std::fs::write(&part, std::process::id().to_string()).unwrap();
         std::fs::rename(part, beside.join("hec-ras.pid")).unwrap();
         wait_for_go(beside);
+    } else if n == "04" && folder.with_file_name("before 04").is_dir() {
+        wait_for_go(&folder.with_file_name("before 04"));
     }
     if task == "geometry" {
         geometry(folder);

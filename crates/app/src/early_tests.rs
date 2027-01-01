@@ -316,10 +316,7 @@ fn a_run_can_follow_hec_ras_where_steps_do_not_converge() {
         press(h, name);
         wait(h, "start", |a| a.before.is_none());
         wait(h, "run", |a| !a.busy());
-        // The stand-in's results can't be drawn. That is said a moment later, and moves what is below.
-        wait(h, "word of its snapshot", |a| {
-            a.notices.iter().any(|(_, t)| t.starts_with("Snapshot: "))
-        });
+        snapshot_notice(h);
         h.state_mut().notices.clear();
         h.state_mut().below = Some(Tab::Runs);
         h.run_steps(3);
