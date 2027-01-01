@@ -3,6 +3,8 @@ use super::*;
 use crate::attempt::{self, Identity, lock, random, reason, replace, save, way};
 #[cfg(windows)]
 use crate::attempt::{EndState, find, watch};
+#[cfg(windows)]
+use std::ffi::OsStr;
 use std::fs;
 
 #[derive(Serialize, Deserialize)]
@@ -60,7 +62,7 @@ pub(super) fn refresh(r: &mut Record, notes: &Path, manual: bool) {
     }
     if current(r).is_some() {
         #[cfg(windows)]
-        Search::default().check(r, notes, None, manual);
+        check(r, notes, None, manual);
         #[cfg(not(windows))]
         {
             unknown(r);
@@ -241,116 +243,111 @@ fn clear_result(r: &mut Record, message: &str) {
 }
 
 #[cfg(windows)]
-#[derive(Default)]
-pub(super) struct Search(std::sync::OnceLock<Option<Vec<attempt::Candidate>>>);
+pub(super) fn recover(r: &mut Record, notes: &Path, cancel: Option<&Control>) {
+    check(r, notes, cancel, false);
+}
 
 #[cfg(windows)]
-impl Search {
-    pub(super) fn recover(&self, r: &mut Record, notes: &Path, cancel: Option<&Control>) {
-        self.check(r, notes, cancel, false);
+fn check(r: &mut Record, notes: &Path, cancel: Option<&Control>, manual: bool) {
+    if let Some(stopped) = observe(r, notes, cancel) {
+        conclude(r, notes, stopped, manual);
+    } else if manual && r.status == Status::Running {
+        r.message = Some("This solver is still running.".into());
+    } else if manual && r.unresolved() && !r.other_window {
+        let local = r.owner.is_some()
+            && note_path(r, notes)
+                .and_then(|p| fs::read(p).ok())
+                .and_then(|b| serde_json::from_slice::<Note>(&b).ok())
+                .is_some_and(|note| Some(note.folder) == r.folder.canonicalize().ok());
+        conclude(r, if local { notes } else { Path::new("") }, false, true);
     }
-    fn check(&self, r: &mut Record, notes: &Path, cancel: Option<&Control>, manual: bool) {
-        if let Some(stopped) = self.observe(r, notes, cancel) {
-            conclude(r, notes, stopped, manual);
-        } else if manual && r.status == Status::Running {
-            r.message = Some("This solver is still running.".into());
-        } else if manual && r.unresolved() && !r.other_window {
-            let local = r.owner.is_some()
-                && note_path(r, notes)
-                    .and_then(|p| fs::read(p).ok())
-                    .and_then(|b| serde_json::from_slice::<Note>(&b).ok())
-                    .is_some_and(|note| Some(note.folder) == r.folder.canonicalize().ok());
-            conclude(r, if local { notes } else { Path::new("") }, false, true);
-        }
-        if r.status != Status::Running {
-            r.owner = None;
-        }
+    if r.status != Status::Running {
+        r.owner = None;
     }
+}
 
-    fn observe(&self, r: &mut Record, notes: &Path, cancel: Option<&Control>) -> Option<bool> {
-        let mut starting = r.status == Status::Starting;
+#[cfg(windows)]
+fn observe(r: &mut Record, notes: &Path, cancel: Option<&Control>) -> Option<bool> {
+    let mut starting = r.status == Status::Starting;
+    unconfirmed(r);
+    let host = attempt::host()?;
+    let other = r.extra.get("computer")?.as_str()?;
+    if !other.eq_ignore_ascii_case(&host) {
+        r.message = Some(attempt::elsewhere(other));
+        return None;
+    }
+    let path = note_path(r, notes)?;
+    let note: Note = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+    let dir = r.folder.parent()?;
+    way(&r.folder, 2).ok()?;
+    if note.folder != r.folder.canonicalize().ok()?
+        || note.project != dir.parent()?.canonicalize().ok()?
+    {
+        r.extra.insert("ended".into(), json!(true));
+        r.message = Some(attempt::OTHER_COPY.into());
+        return None;
+    }
+    if r.owner.is_none() {
+        claim(r, &path)?;
+        current(r)?;
+        starting = r.status == Status::Starting;
         unconfirmed(r);
-        let host = attempt::host()?;
-        let other = r.extra.get("computer")?.as_str()?;
-        if !other.eq_ignore_ascii_case(&host) {
-            r.message = Some(attempt::elsewhere(other));
-            return None;
-        }
-        let path = note_path(r, notes)?;
-        let note: Note = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
-        let dir = r.folder.parent()?;
-        way(&r.folder, 2).ok()?;
-        if note.folder != r.folder.canonicalize().ok()?
-            || note.project != dir.parent()?.canonicalize().ok()?
-        {
-            r.extra.insert("ended".into(), json!(true));
-            r.message = Some(attempt::OTHER_COPY.into());
-            return None;
-        }
-        if r.owner.is_none() {
-            claim(r, &path)?;
-            current(r)?;
-            starting = r.status == Status::Starting;
-            unconfirmed(r);
-        }
-
-        if !r
-            .extra
-            .get("computer")?
-            .as_str()?
-            .eq_ignore_ascii_case(&host)
-            || note.computer != host
-            || note.plan != r.plan
-            || note.input != r.input
-            || note.arguments != r.arguments
-        {
-            return None;
-        }
-        let id = if starting {
-            if r.extra.contains_key("pid") || r.extra.get("program")? != &json!(note.program) {
-                return None;
-            }
-            match note.identity {
-                Some(id) => Some(id),
-                None => {
-                    let list = self.0.get_or_init(|| attempt::scan(PARTIAL)).as_ref()?;
-                    let path = note.partial.to_str()?;
-                    let marks = [format!(" --out \"{path}\" "), format!(" --out {path} ")];
-                    find(list, &marks, Some(&note.program)).ok()?
-                }
-            }
-        } else {
-            let id = note.identity?;
-            if r.extra.get("pid")? != id.pid
-                || r.extra.get("created")? != id.created
-                || r.extra.get("program")? != &json!(id.program)
-            {
-                return None;
-            }
-            Some(id)
-        };
-        let end = match &id {
-            Some(id) => watch(id, cancel).ok()?,
-            None => EndState::Gone,
-        };
-        let stopped = match end {
-            EndState::Live => {
-                if starting && let Err(why) = remember(r, &path, id?) {
-                    r.unsaved = Some(why);
-                }
-                r.status = Status::Running;
-                r.message = None;
-                return None;
-            }
-            EndState::Exited(code, stopped) => {
-                r.exit_code = Some(code);
-                stopped
-            }
-            EndState::Gone => false,
-        };
-
-        Some(stopped)
     }
+
+    if !r
+        .extra
+        .get("computer")?
+        .as_str()?
+        .eq_ignore_ascii_case(&host)
+        || note.computer != host
+        || note.plan != r.plan
+        || note.input != r.input
+        || note.arguments != r.arguments
+    {
+        return None;
+    }
+    let id = if starting {
+        if r.extra.contains_key("pid") || r.extra.get("program")? != &json!(note.program) {
+            return None;
+        }
+        match note.identity {
+            Some(id) => Some(id),
+            None => {
+                let args = [OsStr::new("--out"), note.partial.as_os_str()];
+                find(&args, Some(&note.program)).ok()?
+            }
+        }
+    } else {
+        let id = note.identity?;
+        if r.extra.get("pid")? != id.pid
+            || r.extra.get("created")? != id.created
+            || r.extra.get("program")? != &json!(id.program)
+        {
+            return None;
+        }
+        Some(id)
+    };
+    let end = match &id {
+        Some(id) => watch(id, cancel).ok()?,
+        None => EndState::Gone,
+    };
+    let stopped = match end {
+        EndState::Live => {
+            if starting && let Err(why) = remember(r, &path, id?) {
+                r.unsaved = Some(why);
+            }
+            r.status = Status::Running;
+            r.message = None;
+            return None;
+        }
+        EndState::Exited(code, stopped) => {
+            r.exit_code = Some(code);
+            stopped
+        }
+        EndState::Gone => false,
+    };
+
+    Some(stopped)
 }
 
 fn conclude(r: &mut Record, notes: &Path, stopped: bool, manual: bool) {

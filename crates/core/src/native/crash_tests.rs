@@ -391,6 +391,22 @@ fn while_hec_ras_runs() {
     }
 }
 
+#[test]
+fn spawned_in_path_with_spaces_and_accents() {
+    let model = Model::new("café naïve Δέλτα");
+    model.ended_at("compute 07", "spawned");
+    wait("HEC-RAS", || model.0.join("hec-ras.pid").exists());
+    let (job, runs) = model.open();
+    let job = job.expect("taken over");
+    assert!(runs.iter().all(|r| r.unresolved() && r.other_window));
+    model.go();
+    assert_eq!(model.finish(job).0, Ok(()));
+    let (job, runs) = model.open();
+    assert!(job.is_none() && runs.len() == 1);
+    model.assert_results(&runs, "p07", "plan 07\n");
+    model.assert_clean("accent");
+}
+
 const COMPUTING: &str = "HEC-RAS 6.6, p07: Computing 13 %, 01JAN2000 00:00";
 const KEEPING: &str = "HEC-RAS 6.6, p07: Keeping the results";
 const WRITING: &str = "HEC-RAS 6.6, p12: Writing the results";
