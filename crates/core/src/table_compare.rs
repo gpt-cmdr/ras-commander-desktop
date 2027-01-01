@@ -20,7 +20,6 @@ use std::thread;
 
 type Answer<T> = Result<T, String>;
 
-const NO_UNIT: &str = "unit not recorded";
 /// The places of a table are counted in so many parts at the same time. Always as many, so that the
 /// sums are rounded alike on every computer.
 const PARTS: usize = 8;
@@ -141,13 +140,6 @@ impl Places {
     }
 }
 
-/// A place without a table or a number that the other file has.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Missing {
-    pub place: Place,
-    pub why: String,
-}
-
 /// One column of a table, at all places of a kind.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
@@ -172,8 +164,8 @@ pub struct Row {
     pub other_row_count: u64,
     /// Places whose table only the other file has.
     pub tables_missing: [u64; 2],
-    /// The first place where only this file lacks a table or a number.
-    pub first_missing: [Option<Missing>; 2],
+    /// The first place where only this file lacks a table or a number, and why.
+    pub first_missing: [Option<(Place, String)>; 2],
     /// Places that only this file has.
     pub left_out: [Vec<Place>; 2],
 }
@@ -232,8 +224,6 @@ pub struct Comparison {
     pub rows: Vec<Row>,
     /// Kinds of places that neither file has.
     pub not_in_model: Vec<String>,
-    /// What at least one of the files holds and this program can't compare yet.
-    pub not_built: Vec<&'static str>,
     jobs: Vec<Job>,
 }
 
@@ -250,10 +240,6 @@ fn side(f: usize, why: &str) -> String {
     format!("{} file: {why}", ["First", "Second"][f])
 }
 
-fn refused(reason: String, detail: Option<String>) -> Refused {
-    Refused { reason, detail }
-}
-
 /// Compares the tables of two files. `None` if it was stopped. `limits` are those of the rules unless
 /// given. `say` is told how far it is, from 0 to 1.
 pub fn compare(
@@ -264,12 +250,11 @@ pub fn compare(
     say: &dyn Fn(f64),
 ) -> Result<Option<Comparison>, Refused> {
     let stopped = || cancel.load(Ordering::Relaxed);
-    let say = |part| {
+    let found = side_by_side([first, second], limits, cancel, &|part| {
         if !stopped() {
             say(part);
         }
-    };
-    let found = side_by_side([first, second], limits, cancel, &say);
+    });
     if stopped() {
         return Ok(None);
     }
@@ -287,17 +272,20 @@ fn side_by_side(
             Refusal::File(_, detail) => Some(detail.clone()).filter(|d| !d.is_empty()),
             _ => None,
         };
-        refused(side(f, &format!("{why}.")), detail)
+        let reason = side(f, &format!("{why}."));
+        Refused { reason, detail }
     };
     let hash = |f: usize| {
         let file = std::fs::File::open(paths[f]);
         let hash = file.and_then(|file| validate::hash(file, cancel, None, &|_| {}));
         hash.map_err(|e| no(f, tables::unreadable(paths[f], e.to_string())))
     };
-    let hashes = || thread::scope(|s| [0, 1].map(|f| s.spawn(move || hash(f))).map(join));
+    let hashes = || {
+        let [a, b] = thread::scope(|s| [0, 1].map(|f| s.spawn(move || hash(f))).map(join));
+        Ok::<_, Refused>([a?, b?])
+    };
     say(0.0);
-    let [a, b] = hashes();
-    let sha256 = [a?, b?];
+    let sha256 = hashes()?;
     let files = each(|f| tables::open(paths[f]).map_err(|e| no(f, e)))?;
     let units = files.each_ref().map(|c| match c.units.as_deref() {
         Some(tables::US) => Some("ft"),
@@ -309,12 +297,14 @@ fn side_by_side(
     {
         let [one, other] = [one, other].map(|u| if u == "ft" { "feet" } else { "metres" });
         let why = format!("The first file is in {one} and the second one in {other}");
-        return Err(refused(format!("{why}, so they aren't compared."), None));
+        let reason = format!("{why}, so they aren't compared.");
+        let detail = None;
+        return Err(Refused { reason, detail });
     }
     let unit = units[0].or(units[1]);
     let limits = limits.unwrap_or(Limits::of(unit.unwrap_or("ft")));
     let run = || {
-        let (jobs, not_in_model) = jobs(&files, cancel)?;
+        let (jobs, not_in_model) = jobs(&files, cancel);
         let work = Work {
             files: &files,
             open: each(|f| open(&files[f]).map_err(|e| no(f, e)))?,
@@ -328,27 +318,23 @@ fn side_by_side(
             say(0.3 + 0.6 * (done.get() as f64 / total as f64).min(1.0));
             done.set(done.get() + STEP);
         };
-        let mut rows = Vec::new();
-        for job in jobs.iter().take_while(|_| !cancel.load(Ordering::Relaxed)) {
-            let counts = work.sheet(job, None, &tick).0.into_iter();
-            rows.extend(counts.map(|count| count.done(job, 0)));
-        }
+        let rows = jobs.iter().flat_map(|job| {
+            let counts = work.sheet(job, None, &tick).into_iter();
+            counts.map(|count| count.done(job, 0))
+        });
+        let rows = rows.collect();
         Ok::<_, Refused>((jobs, not_in_model, rows))
     };
     let found = run();
     say(0.9);
-    let [a, b] = hashes();
-    let now = [a?, b?];
-    let changed = Refusal::File("Out of date: the file has changed", String::new());
+    let now = hashes()?;
     if now != sha256 {
+        let changed = Refusal::File("Out of date: the file has changed", String::new());
         return Err(no(usize::from(now[0] == sha256[0]), changed));
     }
     // Only now, because a file that isn't what it was can be the reason of anything.
     let (jobs, not_in_model, rows) = found?;
     say(1.0);
-    let mut not_built: Vec<_> = files.iter().flat_map(|f| &f.not_shown).copied().collect();
-    not_built.sort_unstable();
-    not_built.dedup();
     Ok(Comparison {
         files,
         sha256,
@@ -356,7 +342,6 @@ fn side_by_side(
         limits,
         rows,
         not_in_model,
-        not_built,
         jobs,
     })
 }
@@ -387,7 +372,7 @@ impl Job {
 }
 
 /// Everything there is to compare, and the kinds of places that neither file has.
-fn jobs(files: &[Catalog; 2], cancel: &AtomicBool) -> Result<(Vec<Job>, Vec<String>), Refused> {
+fn jobs(files: &[Catalog; 2], cancel: &AtomicBool) -> (Vec<Job>, Vec<String>) {
     let mut jobs = Vec::new();
     let mut nowhere = Vec::new();
     let mut areas: BTreeMap<&str, [Option<&tables::Area>; 2]> = BTreeMap::new();
@@ -399,18 +384,16 @@ fn jobs(files: &[Catalog; 2], cancel: &AtomicBool) -> Result<(Vec<Job>, Vec<Stri
     if areas.is_empty() {
         nowhere.push("2D areas".into());
     }
-    let groups = areas.iter();
-    let groups = groups.filter_map(|(n, [a, b])| Some((*n, [&*(*a)?.group, &*(*b)?.group])));
-    let groups: Vec<_> = groups.collect();
-    let mut meshes = Vec::new();
-    if !groups.is_empty() {
-        meshes = validate::same_mesh([&files[0].path, &files[1].path], &groups, cancel)?;
-    }
-    let mut meshes = meshes.into_iter();
+    let paths = files.each_ref().map(|file| &*file.path);
     for (name, area) in areas {
-        let size = match area.iter().position(Option::is_none) {
-            Some(f) => Err(side(f, &format!("no 2D area {name}: not in this model"))),
-            None => meshes.next().expect("one for each").map_err(|e| e.reason),
+        let size = match area {
+            [Some(a), Some(b)] => {
+                validate::same_mesh(paths, name, [&a.group, &b.group], cancel).map_err(|e| e.reason)
+            }
+            [a, _] => {
+                let why = format!("no 2D area {name}: not in this model");
+                Err(side(usize::from(a.is_some()), &why))
+            }
         };
         // What the file says of itself is where the one-place view takes its ghost cells from.
         let says = area.iter().flatten().filter_map(|a| a.real_cells);
@@ -442,7 +425,7 @@ fn jobs(files: &[Catalog; 2], cancel: &AtomicBool) -> Result<(Vec<Job>, Vec<Stri
         all.collect()
     });
     let Some(all) = named(Kind::StorageAreas, &STORAGE, names, &mut nowhere) else {
-        return Ok((jobs, nowhere));
+        return (jobs, nowhere);
     };
     // An area without a curve has other numbers. One that has it in one file only is in both tables.
     for (sheet, without) in [(&STORAGE, false), (&SIMPLE, true)] {
@@ -456,7 +439,7 @@ fn jobs(files: &[Catalog; 2], cancel: &AtomicBool) -> Result<(Vec<Job>, Vec<Stri
             jobs.push(job);
         }
     }
-    Ok((jobs, nowhere))
+    (jobs, nowhere)
 }
 
 fn simple(area: &StorageArea) -> bool {
@@ -575,17 +558,12 @@ impl Source<'_> {
     /// A number of that place, and whether the file keeps it in 32 bits.
     fn at(&self, spot: Spot, column: usize) -> (f64, bool) {
         let at = |row: usize| self.found[row * self.columns.len() + column];
-        let (value, single) = (
-            at(spot.row).value(),
-            matches!(at(spot.row), Number::Float(_)),
-        );
-        if spot.part == 0.0 {
-            return (value, single);
+        let single = matches!(at(spot.row), Number::Float(_));
+        let mut value = at(spot.row).value();
+        if spot.part > 0.0 {
+            value += (at(spot.row + 1).value() - value) * spot.part;
         }
-        (
-            value + (at(spot.row + 1).value() - value) * spot.part,
-            single,
-        )
+        (value, single)
     }
 }
 
@@ -671,10 +649,8 @@ struct Count {
     tally: Tally,
     /// The size of the largest difference.
     most: f64,
-    /// Of the place that is looked at.
-    own: Differences,
-    /// Every pair of values, if they are wanted.
-    values: Option<Vec<([f64; 2], State)>>,
+    /// Of the place that was looked at last.
+    values: Vec<([f64; 2], State)>,
 }
 
 impl Count {
@@ -683,43 +659,42 @@ impl Count {
         let pair = read.map(|r| r.0);
         let tolerance = self.row.tolerance.map_or(0.0, |t| t.at(pair));
         let seen = Seen::Values(pair, read.map(|r| r.1));
-        let state = seen.state(tolerance);
         self.tally.see(0, i, seen, tolerance);
-        match state {
-            State::MissingFirst => self.own.missing[0] += 1,
-            State::MissingSecond => self.own.missing[1] += 1,
-            State::MissingBoth => self.own.missing_in_both += 1,
-            _ => {
-                self.own.values += 1;
-                self.own.equal += u64::from(pair[0] == pair[1]);
-                self.own.outside += u64::from(state != State::Inside);
-                let size = (pair[1] - pair[0]).abs();
-                if size > self.most {
-                    self.most = size;
-                    self.row.elevation = Some(point.elevation).filter(|z| z.is_finite());
-                }
-            }
-        }
-        if let Some(values) = &mut self.values {
-            values.push((pair, state));
+        self.values.push((pair, seen.state(tolerance)));
+        let size = (pair[1] - pair[0]).abs();
+        if size.is_finite() && size > self.most {
+            self.most = size;
+            self.row.elevation = Some(point.elevation).filter(|z| z.is_finite());
         }
     }
 
     /// Counts a place that has this table in both files.
     fn both(&mut self, i: usize, place: &Place, sources: &[Source; 2], matched: &Matched) {
+        self.values.clear();
         let rows = sources.each_ref().map(|s| s.levels.len());
         self.row.other_row_count += u64::from(rows[0] != rows[1]);
         let end = |at: [usize; 2]| Point {
             elevation: f64::NAN,
             at: at.map(on),
         };
-        let column = self.part == Part::Column;
         match self.part {
             Part::Lowest => self.see(i, sources, &end([0; 2])),
             Part::Highest => self.see(i, sources, &end(rows.map(|n| n - 1))),
             Part::Column => matched.points.iter().for_each(|p| self.see(i, sources, p)),
         }
-        let own = std::mem::take(&mut self.own);
+        let all = self.values.iter();
+        let count = |states: &[State]| all.clone().filter(|v| states.contains(&v.1)).count() as u64;
+        let own = Differences {
+            values: count(&[State::Inside, State::Higher, State::Lower]),
+            equal: all.clone().filter(|v| v.0[0] == v.0[1]).count() as u64,
+            outside: count(&[State::Higher, State::Lower]),
+            missing: [
+                count(&[State::MissingFirst]),
+                count(&[State::MissingSecond]),
+            ],
+            missing_in_both: count(&[State::MissingBoth]),
+            ..Differences::default()
+        };
         let mut word = own.word(&LeftOut::default());
         let mut why = own
             .missing
@@ -730,7 +705,7 @@ impl Count {
                 false => "A number is missing in both files".into(),
             });
         }
-        if column {
+        if self.part == Part::Column {
             for (all, more) in self.row.rows_outside.iter_mut().zip(matched.rows_outside) {
                 *all += more as u64;
             }
@@ -759,8 +734,7 @@ impl Count {
         self.row.places.add(word);
         for (first, why) in self.row.first_missing.iter_mut().zip(why) {
             if let (Word::Differs, None, Some(why)) = (word, &first, why) {
-                let (place, why) = (place.clone(), why.clone());
-                *first = Some(Missing { place, why });
+                *first = Some((place.clone(), why.clone()));
             }
         }
         if let (Word::NotCompared, None, Some(why)) = (word, &self.row.reason, &why[0]) {
@@ -796,8 +770,7 @@ impl Count {
     fn done(mut self, job: &Job, start: usize) -> Row {
         let mut row = self.row;
         row.numbers = self.tally.numbers(|i| job.place(start + i).0, [None; 2]);
-        row.word = row.places.word(&job.left_out);
-        row.left_out = job.left_out.clone();
+        row.word = row.places.word(&row.left_out);
         row
     }
 }
@@ -831,8 +804,8 @@ impl Work<'_> {
             "m³" if storage => (limits.storage_volume, true),
             "ft²" | "m²" => (limits.area, unit == "m²"),
             "ft³" | "m³" => (limits.cell_volume, unit == "m³"),
-            "ft³/s" | "cfs" => (limits.conveyance, false),
-            "m³/s" | "cms" => (limits.conveyance, true),
+            "ft³/s" => (limits.conveyance, false),
+            "m³/s" => (limits.conveyance, true),
             _ => return Err(format!("this program doesn't know the unit {unit}")),
         };
         if metric != (self.unit == Some("m")) {
@@ -847,7 +820,8 @@ impl Work<'_> {
         &self,
         job: &Job,
         columns: [&[Column]; 2],
-        [places, values]: [usize; 2],
+        places: usize,
+        values: usize,
     ) -> Vec<Count> {
         let sheet = job.sheet;
         // A file without any for these places has those of the other.
@@ -878,21 +852,11 @@ impl Work<'_> {
                 };
                 limit.map_err(|why| side(f, &why))
             });
-            let unit = |f: usize| match own[f].map(|c| &*c.unit) {
-                Some("cfs") => Some("ft³/s"),
-                Some("cms") => Some("m³/s"),
-                unit => unit,
-            };
-            let limit = match (limits, [unit(0), unit(1)]) {
+            let limit = match (limits, own.map(|c| c.map(|c| &c.unit))) {
                 (Ok(_), [Some(a), Some(b)]) if a != b => {
                     Err(format!("In the first file in {a}, in the second in {b}"))
                 }
                 (limits, _) => limits.map(|l| l[0]),
-            };
-            let size = if limit.is_ok() {
-                [places, values]
-            } else {
-                [0; 2]
             };
             let row = Row {
                 kind: job.kind.clone(),
@@ -913,16 +877,15 @@ impl Work<'_> {
                 other_row_count: 0,
                 tables_missing: [0; 2],
                 first_missing: [None, None],
-                left_out: Default::default(),
+                left_out: job.left_out.clone(),
             };
             Count {
                 row,
                 part,
                 at: at.map(Option::unwrap_or_default),
-                tally: Tally::of(size[0], size[1], usize::MAX),
+                tally: Tally::of(places, values, usize::MAX),
                 most: -1.0,
-                own: Differences::default(),
-                values: None,
+                values: Vec::new(),
             }
         };
         names.into_iter().map(one).collect()
@@ -974,11 +937,15 @@ impl Work<'_> {
         }
         let data = Dataset::new(&self.open[f], format!("{group}/{table}"), system, name)?;
         source.columns = data.columns.clone();
+        for column in &mut source.columns {
+            let unit = column.unit.replace("cfs", "ft³/s");
+            column.unit = unit.replace("cms", "m³/s");
+        }
         source.rows = data.rows;
         if !sheet.elevation.is_empty() {
             let z = data.position(sheet.elevation)?;
             // Without a unit it is still the same in both files.
-            if data.columns[z].unit != NO_UNIT {
+            if data.columns[z].unit != "unit not recorded" {
                 self.check(&data.columns[z], sheet)?;
             }
             source.elevation = Some(z);
@@ -1015,9 +982,8 @@ impl Work<'_> {
         Ok(all)
     }
 
-    /// Counts a table at all its places, or at one alone and keeps the values. With it comes how the
-    /// rows of the last place belong together.
-    fn sheet(&self, job: &Job, only: Option<usize>, tick: &dyn Fn()) -> Walked {
+    /// Counts a table at all its places, or at one alone and keeps the values.
+    fn sheet(&self, job: &Job, only: Option<usize>, tick: &dyn Fn()) -> Vec<Count> {
         let all = match (only, &job.count) {
             (Some(i), _) => i..i + 1,
             (None, count) => 0..count.as_ref().map_or(0, |n| *n),
@@ -1028,61 +994,45 @@ impl Work<'_> {
             Ok(source) => &source.columns[..],
             Err(_) => &[],
         });
-        let mut values = 0;
-        if let [Ok(a), Ok(b)] = &sources {
-            let count = |s: &Source, i| (s.range(i)[1].max(0) as usize).min(s.rows);
-            let rows = all.clone().map(|i| job.place(i).1);
-            values = rows.map(|[i, j]| count(a, i) + count(b, j)).sum();
-        }
-        let high = all.len().div_ceil(PARTS).max(STEP);
-        let counts = |places: usize| {
-            let mut counts = self.counts(job, columns, [places, values.min(MANY)]);
-            if only.is_some() {
-                counts.iter_mut().for_each(|c| c.values = Some(Vec::new()));
-            }
-            counts
-        };
-        let parts: Vec<_> = all
-            .clone()
-            .step_by(high)
-            .map(|i| i..all.end.min(i + high))
-            .collect();
-        let parts: Vec<_> = parts
-            .into_iter()
-            .map(|part| (counts(part.len()), part))
-            .collect();
-        let mut refused = counts(0);
-        let both = job.count.clone().and_then(|_| {
+        let mut refused = self.counts(job, columns, 0, 0);
+        let parts = job.count.clone().and_then(|_| {
             let [a, b] = sources;
-            match values > MANY {
-                true => Err(format!(
-                    "This program doesn't compare more than {MANY} rows"
-                )),
-                false => Ok([a?, b?]),
+            let both = [a?, b?];
+            let count = |f: usize, i| (both[f].range(i)[1].max(0) as usize).min(both[f].rows);
+            let rows = all.clone().map(|i| job.place(i).1);
+            let values: usize = rows.map(|[i, j]| count(0, i) + count(1, j)).sum();
+            if values > MANY {
+                let why = format!("This program doesn't compare more than {MANY} rows");
+                return Err(why);
             }
-        });
-        let walked = both.and_then(|both| {
+            let high = all.len().div_ceil(PARTS).max(STEP);
             thread::scope(|s| {
                 let (tell, told) = mpsc::channel();
-                let walk = |(counts, part)| {
+                let walk = |i| {
+                    let part = i..all.end.min(i + high);
                     let (both, tell) = (both.clone(), tell.clone());
-                    s.spawn(move || self.walk(job, part, both, counts, &tell))
+                    s.spawn(move || self.walk(job, part, both, values, &tell))
                 };
-                let all: Vec<_> = parts.into_iter().map(walk).collect();
+                let parts: Vec<_> = all.clone().step_by(high).map(walk).collect();
                 drop(tell);
                 told.iter().for_each(|()| tick());
-                all.into_iter().map(join).collect::<Answer<Vec<_>>>()
+                parts.into_iter().map(join).collect::<Answer<Vec<_>>>()
             })
         });
-        let why = match walked.map(|all| all.into_iter().reduce(joined)) {
+        let joined = |mut first: Vec<Count>, next: Vec<Count>| {
+            let both = first.iter_mut().zip(next);
+            both.for_each(|(first, next)| first.join(next));
+            first
+        };
+        let why = match parts.map(|all| all.into_iter().reduce(joined)) {
             Ok(Some(found)) => return found,
             Ok(None) => "No place is in both files".into(),
             Err(why) => why,
         };
+        for count in &mut refused {
+            count.row.reason = Some(why.clone());
+        }
         refused
-            .iter_mut()
-            .for_each(|c| c.row.reason = Some(why.clone()));
-        (refused, None)
     }
 
     fn walk(
@@ -1090,10 +1040,11 @@ impl Work<'_> {
         job: &Job,
         part: Range<usize>,
         mut sources: [Source; 2],
-        mut counts: Vec<Count>,
+        values: usize,
         tell: &mpsc::Sender<()>,
-    ) -> Answer<Walked> {
-        let mut last = None;
+    ) -> Answer<Vec<Count>> {
+        let columns = sources.each_ref().map(|s| &s.columns[..]);
+        let mut counts = self.counts(job, columns, part.len(), values);
         for (k, i) in part.enumerate() {
             if k % STEP == 0 {
                 if self.cancel.load(Ordering::Relaxed) {
@@ -1114,20 +1065,9 @@ impl Work<'_> {
             }
             let rows = matched(sources.each_ref().map(|s| &s.levels[..]));
             counts.for_each(|c| c.both(k, &place, &sources, &rows));
-            last = Some(rows);
         }
-        Ok((counts, last))
+        Ok(counts)
     }
-}
-
-/// What was counted, and how the rows of the last place belong together.
-type Walked = (Vec<Count>, Option<Matched>);
-
-/// The same of two parts, one behind the other.
-fn joined((mut first, _): Walked, (second, last): Walked) -> Walked {
-    let both = first.iter_mut().zip(second);
-    both.for_each(|(first, second)| first.join(second));
-    (first, last)
 }
 
 /// A place as the map and the tables name it.
@@ -1149,7 +1089,7 @@ impl Row {
     pub fn place(&self) -> Option<tables::Place> {
         let largest = self.numbers.largest.as_ref();
         let largest = largest.filter(|l| l.difference != 0.0).map(|l| &l.place);
-        let missing = self.first_missing.iter().flatten().map(|m| &m.place).min();
+        let missing = self.first_missing.iter().flatten().map(|m| &m.0).min();
         let place = match self.numbers.outside {
             0 => missing.or(largest),
             _ => largest,
@@ -1182,7 +1122,17 @@ impl Comparison {
             unit: self.unit,
             cancel: &AtomicBool::new(false),
         };
-        let (mut rows, mut columns) = (None, Vec::new());
+        let levels = |f: usize| {
+            let curve = tables[f].as_ref().ok()?.curve.as_ref().ok()?;
+            let rows = curve.values.chunks_exact(curve.columns.len());
+            Some(
+                rows.map(|row| row[curve.elevation].value())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let rows = levels(0).zip(levels(1));
+        let rows = rows.map(|(a, b)| matched([&a, &b]));
+        let mut columns = Vec::new();
         for job in self.jobs.iter().filter(|job| job.kind == kind) {
             let count = job.count.clone()?;
             let i = match &name {
@@ -1190,10 +1140,9 @@ impl Comparison {
                 Place::Name(name) => job.names.iter().position(|(n, _)| n == name),
             };
             let Some(i) = i else { continue };
-            let (counts, matched) = work.sheet(job, Some(i), &|| {});
-            rows = rows.or(matched.filter(|_| !job.sheet.elevation.is_empty()));
-            columns.extend(counts.into_iter().map(|mut count| Compared {
-                values: count.values.take().unwrap_or_default(),
+            let counts = work.sheet(job, Some(i), &|| {}).into_iter();
+            columns.extend(counts.map(|mut count| Compared {
+                values: std::mem::take(&mut count.values),
                 row: count.done(job, i),
             }));
         }

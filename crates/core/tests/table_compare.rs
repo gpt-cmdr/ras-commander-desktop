@@ -21,6 +21,8 @@ const SECTIONS: &str = "Geometry/Cross Sections/Attributes";
 const PONDS: &str = "Geometry/Storage Areas/Attributes";
 const POND: &str = "Geometry/Storage Areas/Volume Elevation Values";
 const POND_INDEX: &str = "Geometry/Storage Areas/Volume Elevation Info";
+const GROUND: &str = "Cells Minimum Elevation";
+const SURFACE: &str = "Cells Surface Area";
 const CELLS: &str = "Cells Volume Elevation Values";
 const CELLS_INDEX: &str = "Cells Volume Elevation Info";
 const FACES: &str = "Faces Area Elevation Values";
@@ -276,6 +278,22 @@ fn changes() -> Vec<Change> {
             At::Cell(south(), 2),
         ),
         (
+            mesh("South", GROUND),
+            [1, 0],
+            9.0,
+            cells("South"),
+            "Lowest ground",
+            At::Cell(south(), 1),
+        ),
+        (
+            mesh("South", SURFACE),
+            [2, 0],
+            302.0,
+            cells("South"),
+            "Surface Area",
+            At::Cell(south(), 2),
+        ),
+        (
             mesh("South", FACES),
             [5, 1],
             61.0,
@@ -490,8 +508,8 @@ fn a_table_that_only_one_file_has_is_one_missing_place() {
             assert_eq!(r.numbers.missing, [0; 2], "no number of it");
             let file = usize::from(lacks[1] == 1);
             let missing = r.first_missing[file].as_ref().unwrap();
-            assert_eq!(missing.place, Place::Number(1));
-            assert!(missing.why.contains("empty"), "{}", missing.why);
+            assert_eq!(missing.0, Place::Number(1));
+            assert!(missing.1.contains("empty"), "{}", missing.1);
             assert_eq!(r.first_missing[1 - file], None);
             assert_eq!(r.place(), Some(At::Cell("South".into(), 1)));
         }
@@ -758,8 +776,7 @@ fn a_number_between_two_rows_has_a_last_digit_too() {
 #[test]
 fn each_kind_of_column_has_its_tolerance() {
     let (sections, storage) = (Kind::CrossSections, Kind::StorageAreas);
-    let volume = mesh("North", CELLS);
-    let face = mesh("North", FACES);
+    let [ground, surface, volume, face] = [GROUND, SURFACE, CELLS, FACES].map(|t| mesh("North", t));
     // The value, and the one exactly on the tolerance. Shares are of the larger one.
     for (path, at, kind, column, value, on) in [
         (XS, [0, 0], &sections, LOWEST, 890.0, 890.01),
@@ -783,6 +800,16 @@ fn each_kind_of_column_has_its_tolerance() {
         (XS, [0, 3], &sections, "Conveyance (channel)", 0.0, 0.1),
         (&volume, [0, 1], &cells("North"), "Volume", 1000.0, 999.0),
         (&volume, [0, 1], &cells("North"), "Volume", 0.0, 0.1),
+        (&ground, [0, 0], &cells("North"), "Lowest ground", 9.0, 9.01),
+        (
+            &surface,
+            [0, 0],
+            &cells("North"),
+            "Surface Area",
+            1e3,
+            999.0,
+        ),
+        (&surface, [0, 0], &cells("North"), "Surface Area", 0.0, 0.01),
         (&face, [0, 1], &faces("North"), "Area", 0.0, 0.01),
         (
             &face,
@@ -883,8 +910,8 @@ fn a_damaged_index_refuses_its_place_and_no_other() {
         assert_eq!((r.word, r.places), (Differs, words(2, 0, 1, 0)), "{why}");
         assert_eq!(r.tables_missing, [0, 1]);
         let missing = r.first_missing[1].as_ref().unwrap();
-        assert_eq!(missing.place, Place::Number(1));
-        assert!(missing.why.contains(why), "{}", missing.why);
+        assert_eq!(missing.0, Place::Number(1));
+        assert!(missing.1.contains(why), "{}", missing.1);
         let c = both(&b, &b);
         let r = row(&c, &cells("North"), "Volume");
         assert_eq!(r.places, words(2, 0, 0, 1), "{why}");
@@ -1019,17 +1046,12 @@ fn an_area_that_says_another_number_of_cells_is_not_compared() {
 fn another_mesh_is_not_compared_and_says_why() {
     for (path, at, to, why) in [
         ("FacePoints Coordinate", [2, 1], 0.5, "corner point"),
+        ("Faces Cell Indexes", [1, 1], 2.0, "between other cells"),
         (
-            "Cells Minimum Elevation",
+            "Faces FacePoint Indexes",
             [1, 0],
-            9.0,
-            "the lowest ground of cell 1",
-        ),
-        (
-            "Cells Surface Area",
-            [2, 0],
-            301.0,
-            "the surface area of cell 2",
+            2.0,
+            "between other corner points",
         ),
     ] {
         let mut b = model();
@@ -1072,6 +1094,35 @@ fn another_mesh_is_not_compared_and_says_why() {
         said.contains("3 cells in the first file and 4 in the second"),
         "{said}"
     );
+}
+
+/// Another terrain changes the lowest ground and the surface area of cells. For results that is
+/// another mesh, for tables it is what people look for.
+#[test]
+fn cells_on_another_terrain_are_compared() {
+    for (path, column) in [(GROUND, "Lowest ground"), (SURFACE, "Surface Area")] {
+        let path = mesh("North", path);
+        for (to, missing) in [(777.0, 0), (f64::NAN, 1)] {
+            let mut b = model();
+            b.set(&path, [1, 0], to);
+            let c = both(&model(), &b);
+            let only = [(cells("North").to_string(), column.to_owned())];
+            assert_eq!(others(&c), only, "{to}");
+            let r = row(&c, &cells("North"), column);
+            assert_eq!((r.word, r.places), (Differs, words(2, 0, 1, 0)));
+            assert_eq!(r.numbers.missing, [0, missing]);
+            assert_eq!((r.tables_missing, &r.first_missing[0]), ([0; 2], &None));
+            assert_eq!(r.first_missing[1].is_some(), missing == 1);
+            assert_eq!(r.place(), Some(At::Cell("North".into(), 1)));
+        }
+        // What neither file knows is no agreement, and refuses no other cell.
+        let mut a = model();
+        a.set(&path, [1, 0], f64::NAN);
+        let c = both(&a, &a);
+        let r = row(&c, &cells("North"), column);
+        assert_eq!((r.word, r.places), (WithinTolerance, words(2, 0, 0, 1)));
+        assert_eq!(others(&c).len(), 1);
+    }
 }
 
 /// Its unit stands in no file, and feet are never assumed.
@@ -1465,7 +1516,7 @@ fn what_is_counted_in_parts_is_added_up() {
     );
     assert_eq!(r.tables_missing, [0, 2]);
     let missing = r.first_missing[1].as_ref().unwrap();
-    assert_eq!(missing.place, Place::Number(3500));
+    assert_eq!(missing.0, Place::Number(3500));
     assert!(reason(r).contains("1200"), "{}", reason(r));
 }
 
@@ -1685,7 +1736,7 @@ fn one_place_shows_both_tables_and_the_rows_that_differ() {
     let volume = column(&place, "Volume");
     assert_eq!((volume.row.word, volume.values.len()), (Differs, 0));
     let missing = volume.row.first_missing[1].as_ref().unwrap();
-    assert!(missing.why.contains("empty"));
+    assert!(missing.1.contains("empty"));
     let place = beside(&a, &b, &section("900"));
     assert_eq!(column(&place, "Conveyance (channel)").values.len(), 3);
     let place = beside(&a, &b, &At::Storage("Tank".into()));

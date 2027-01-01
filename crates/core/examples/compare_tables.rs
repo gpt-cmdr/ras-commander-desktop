@@ -54,13 +54,14 @@ fn to_json(c: &Comparison) -> Value {
             "between_rows": r.between_rows, "rows_outside": r.rows_outside,
             "other_row_count": r.other_row_count, "tables_missing": r.tables_missing,
             "first_missing": r.first_missing.each_ref().map(|m| {
-                m.as_ref().map(|m| [m.place.to_string(), m.why.clone()])
+                m.as_ref().map(|(place, why)| [place.to_string(), why.clone()])
             }),
             "left_out": places(&r.left_out),
         })
     };
     json!({
         "unit": c.unit, "rows": c.rows.iter().map(row).collect::<Vec<_>>(),
-        "not_in_model": c.not_in_model, "not_built": c.not_built,
+        "not_in_model": c.not_in_model,
+        "not_compared_yet": c.files.each_ref().map(|f| &f.not_shown),
     })
 }
