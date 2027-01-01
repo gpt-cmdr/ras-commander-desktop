@@ -395,9 +395,30 @@ def work(project, exe, task, plans, taken):
     for n, plan in enumerate(plans, 1):
         say(started=plan, at=now())
         error = None
+        notes = []
         with Watch(Path(project), plan) as watch:
             try:
-                if task == "prepare":
+                if task == "geometry":
+                    from ras_commander import GeomPreprocessor
+
+                    run = GeomPreprocessor.run_geometry_preprocessor
+                    warnings = Path(project).with_suffix(f".p{plan}.data_warnings.txt")
+                    result = run(
+                        plan, ras_object=ras, geometry_only=True,
+                        max_wait=7 * 86400, **alone(run),
+                    )
+                    notes.extend(map(str, getattr(result, "warnings", None) or []))
+                    # Older releases give a count and the files, without the warning text.
+                    for path in getattr(result, "compute_message_paths", None) or []:
+                        path = Path(path)
+                        if path.parent == warnings.parent and path != warnings and path.suffix != ".hdf":
+                            lines = path.read_text(errors="replace").splitlines()
+                            notes.extend(line for line in lines if "warning" in line.lower())
+                    if warnings.is_file():
+                        notes.append(warnings.read_text(errors="replace").strip())
+                    if not result and (line := getattr(result, "first_error_line", None)):
+                        notes.append(str(line))
+                elif task == "prepare":
                     done = threading.Event()
                     files = solver_files(Path(project), plan)
                     ender = threading.Thread(target=end_at_solver, args=(done, files), daemon=True)
@@ -426,11 +447,13 @@ def work(project, exe, task, plans, taken):
                 error = f"{type(e).__name__}: {e}"
                 # One that still runs would be taken for the next plan's.
                 end([p for p, name in started() if name.startswith("ras")])
-        # Beside good results these are only notes.
-        if error and (wrong := watch.errors()):
+        # Only the geometry step can report success alongside blocking data errors.
+        if task == "geometry" and watch.stopped:
+            error = "HEC-RAS stopped after finding errors in the geometry data"
+        if (error or task == "geometry") and (wrong := watch.errors()):
             about = "HEC-RAS found errors in the model's data and did not go on"
-            error = f"{about if watch.stopped else error}:\n{wrong}"
-        say(ended=plan, error=error, messages=watch.messages(), at=now())
+            error = f"{about if watch.stopped or not error else error}:\n{wrong}"
+        say(ended=plan, error=error, messages=watch.messages() + notes, at=now())
         if n < len(plans):
             taken(plan)
 

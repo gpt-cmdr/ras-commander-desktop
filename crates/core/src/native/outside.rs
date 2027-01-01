@@ -42,6 +42,7 @@ type File = (PathBuf, PathBuf, fs::Metadata);
 pub(super) struct Contents {
     /// The texts as the copy has them.
     pub texts: HashMap<PathBuf, Vec<u8>>,
+    pub hashes: HashMap<PathBuf, [u8; 32]>,
     /// The files the plans write beside their results: where in the copy, and their names.
     pub written: HashMap<PathBuf, String>,
 }
@@ -55,6 +56,7 @@ pub(super) fn include(
     stopped: &dyn Fn() -> bool,
 ) -> Result<Contents, String> {
     let mut outside = Outside {
+        geometry: order.task == super::Task::Geometry,
         root: from.canonicalize().map_err(|e| unreadable(from, &e))?,
         to,
         names: HashMap::new(),
@@ -73,6 +75,7 @@ pub(super) fn include(
     }
     let mut wanted: Vec<_> = order.plans.iter().map(|p| plan_number(p)).collect();
     wanted.push("prj".into());
+    let mut hashes = HashMap::new();
     let mut texts = HashMap::new();
     // What `DSS File=dss` means, or a plan that names no other.
     let own = order.project.with_extension("dss");
@@ -97,6 +100,9 @@ pub(super) fn include(
             continue;
         };
         let mut bytes = read.map_err(|e| unreadable(path, &e))?;
+        if order.task == super::Task::Geometry && (ext == "prj" || ext.starts_with('g')) {
+            hashes.insert(path.to_path_buf(), super::geometry::text_hash(&ext, &bytes));
+        }
         if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
             return Err(format!(
                 "{} is saved as UTF-16, and this program can't follow which files it names, so \
@@ -189,6 +195,7 @@ pub(super) fn include(
     }
     Ok(Contents {
         texts,
+        hashes,
         written: outside.written,
     })
 }
@@ -249,6 +256,7 @@ struct Name {
 }
 
 struct Outside<'a> {
+    geometry: bool,
     root: PathBuf,
     to: &'a Path,
     // A plan can name an output before a flow names the same file as an input.
@@ -406,6 +414,9 @@ impl Outside<'_> {
             let folder = PathBuf::from(format!("outside-{n}"));
             if self.root.join(&folder).exists() {
                 continue;
+            }
+            if self.geometry {
+                crate::attempt::inside(self.to).map_err(crate::attempt::reason)?;
             }
             match fs::create_dir(self.to.join(&folder)) {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}

@@ -114,6 +114,9 @@ fn script(args: &[String]) {
             }
             "08" => {
                 println!(r#"RAS-GUI {{"asks": "RAS: Which one?"}}"#);
+                if task == "geometry" {
+                    geometry(folder);
+                }
                 ended(n, "null");
                 continue;
             }
@@ -156,10 +159,36 @@ fn hec_ras(project: &str, exe: &str, task: &str, n: &str) {
         std::fs::rename(part, beside.join("hec-ras.pid")).unwrap();
         wait_for_go(beside);
     }
+    if task == "geometry" {
+        return geometry(folder);
+    }
     made(folder, n, task == "prepare", exe);
     if task == "compute" {
         write_more(folder, n);
     }
+}
+
+fn geometry(folder: &std::path::Path) {
+    let mode = std::fs::read_to_string(folder.join("mode")).unwrap_or_default();
+    let x = match mode.as_str() {
+        "omit x" => None,
+        "cut" => Some("HEC-RAS 6.6\nSection"),
+        "one line" => Some("HEC-RAS 6.6\n"),
+        "wrong" => Some("HEC-RAS 7.0.2\nSection\n"),
+        _ => Some("HEC-RAS 6.6\nSection\n"),
+    };
+    if let Some(bytes) = x {
+        std::fs::write(folder.join("M.x02"), bytes).unwrap();
+    }
+    let file = folder.join("M.g02.hdf");
+    match mode.as_str() {
+        "old" => (),
+        "empty" => {
+            std::fs::write(file, include_bytes!("../tests/data/places-no-tables.hdf")).unwrap()
+        }
+        _ => std::fs::write(file, include_bytes!("../tests/data/tables.hdf")).unwrap(),
+    }
+    std::fs::write(folder.join("M.c02"), "new").unwrap();
 }
 
 /// Stands in for the Rust pre-compute program: makes a plan's files, except for plan 05, which it does

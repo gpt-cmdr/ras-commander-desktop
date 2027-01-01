@@ -1,0 +1,191 @@
+{
+  "schema": 1,
+  "pull_request": 130,
+  "reviewed_commit": "bf82885993009cee5f3c02d546dac3ae09c85723",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "all core tests, and the 23 of the geometry step by themselves",
+        "the new tests on the code from before each repair: they fail there",
+        "a list of 50 runs beside a geometry of 100 MB: 0.07 s, and 0.18 s after its date was changed"
+      ],
+      "tried_to_break": [
+        "files that another program holds completely or in part, before and after HEC-RAS has ended",
+        "tables without cells, faces or sections, and an execution file that is cut off",
+        "links that lead out of the copy",
+        "every kind of file changed once: terrain, land cover and projection inside and outside the project, also ones named like the project"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A link in the working copy could lead to a file of the project.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "Saved tables could be used again although an input had changed.",
+      "at": "crates/core/src/native/geometry.rs",
+      "outcome": "withdrawn",
+      "why": "Using saved tables again was taken out of this change and comes in one of its own."
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A run could count as good although HEC-RAS had written data errors.",
+      "at": "crates/core/src/native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Tables of 6.6 could be used for a run in 7.0.2.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "withdrawn",
+      "why": "Using saved tables again was taken out of this change and comes in one of its own."
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A failure while saved tables were put in place ended the run.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "withdrawn",
+      "why": "Using saved tables again was taken out of this change and comes in one of its own."
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Ordinary projects were refused, and the reasons named internal paths.",
+      "at": "crates/core/src/native/geometry.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Large terrains were read and copied several times.",
+      "at": "crates/core/src/native/geometry.rs",
+      "outcome": "withdrawn",
+      "why": "Using saved tables again was taken out of this change and comes in one of its own."
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "An execution file that was cut off was accepted.",
+      "at": "crates/core/src/native/geometry.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Unchanged tables could count as new on a network drive.",
+      "at": "crates/core/src/native/geometry.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The list read a geometry of 100 MB again for each of 50 runs.",
+      "at": "crates/core/src/native/geometry.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A companion file from before the run was kept as new.",
+      "at": "crates/core/src/native/geometry.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Tables that lack a part were accepted.",
+      "at": "crates/core/src/native/geometry.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Good tables were thrown away when another program held a part of them.",
+      "at": "crates/core/src/native/geometry.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Files named like the project were left out in subfolders too.",
+      "at": "crates/core/src/native/geometry.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A field was written and never used, and some code could not be reached.",
+      "at": "crates/core/src/native/geometry.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The number of plans that were left was wrong when two share a geometry.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Files that RAS Mapper leaves behind counted as changed inputs.",
+      "at": "crates/core/src/native/geometry.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A blank version matched any.",
+      "at": "crates/core/src/prepared.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Plans that share a geometry were told apart by capitals.",
+      "at": "crates/core/src/native/geometry.rs",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/130.md",
+    "crates/app/src/frame.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/core/examples/fake_engine.rs",
+    "crates/core/examples/native.rs",
+    "crates/core/src/native.py",
+    "crates/core/src/native.rs",
+    "crates/core/src/native/copy_tests.rs",
+    "crates/core/src/native/crash_tests.rs",
+    "crates/core/src/native/extras.rs",
+    "crates/core/src/native/geometry.rs",
+    "crates/core/src/native/job.rs",
+    "crates/core/src/native/outside.rs",
+    "crates/core/src/native/runs.rs",
+    "crates/core/src/prepared.rs",
+    "crates/core/src/tables.rs",
+    "scripts/test_native.py"
+  ],
+  "not_checked": "A model with real data errors, very large real models, and the window, which comes later. The owner ran the reviewed code with HEC-RAS 6.6 and 7.0.2 on a public example."
+}
