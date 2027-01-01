@@ -31,7 +31,7 @@ pub(super) fn select(order: &mut Order) -> Result<(), String> {
             if !flow.starts_with(['u', 'U']) {
                 return Err(format!("Choose an unsteady plan instead of {}.", name(p)));
             }
-            if seen.insert(text(p)?) {
+            if seen.insert(outside::one_case(&text(p)?)) {
                 plans.push(p.clone())
             }
         }
@@ -133,18 +133,23 @@ impl Source {
                 fs::remove_file(&path).map_err(problem)?
             }
         }
-        // Only the project and this geometry count among files with the project's stem.
+        // Only the project root has sidecars to exclude. A terrain can share the project name.
         let stem = name(&geometry.with_extension("")).to_lowercase();
         let prefix = format!("{stem}.");
         let own = [
             geometry.with_extension("prj"),
+            geometry.with_extension("hdf"),
+            geometry.with_extension("tif"),
+            geometry.with_extension("tiff"),
+            geometry.with_extension("vrt"),
             geometry.clone(),
             geometry.with_added_extension("hdf"),
         ]
         .map(|p| outside::one_case(&p));
         let mut inputs = all.clone();
         inputs.retain(|path, _| {
-            !name(path).to_lowercase().starts_with(&prefix)
+            path.parent() != Some(Path::new(""))
+                || !name(path).to_lowercase().starts_with(&prefix)
                 || own.contains(&outside::one_case(path))
         });
         let before = stamp(&hdf);

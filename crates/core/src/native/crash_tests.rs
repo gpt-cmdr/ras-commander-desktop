@@ -1724,6 +1724,66 @@ fn geometry_large_text_has_a_small_record_and_only_changes_on_new_content() {
 }
 
 #[test]
+fn geometry_selection_folds_windows_case() {
+    let m = terrain_model("same geometry by case");
+    let mut order = m.order("geometry 04 07");
+    let first = order.plans[0].clone();
+    order.plans[1] = first.with_file_name("m.p07");
+    geometry::select(&mut order).unwrap();
+    assert_eq!(order.plans, [first]);
+}
+
+#[test]
+fn geometry_tracks_rasters_and_files_named_after_the_project() {
+    let m = terrain_model("project namesakes");
+    let order = m.order("geometry 04");
+    let plan = order.plans[0].clone();
+    let dir = order.runs_dir.clone();
+    let root = plan.parent().unwrap();
+    let files = [
+        "Terrain/M.tif",
+        "Terrain/M.hdf",
+        "Terrain/M.vrt",
+        "LandCover/M.hdf",
+        "Projection/M.prj",
+        "../M.hdf",
+        "M.HdF",
+        "M.tif",
+        "M.TIFF",
+        "m.VrT",
+    ];
+    for file in files {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "old").unwrap();
+    }
+    fs::write(
+        root.join("M.g02"),
+        "Geom Title=G\nPrior WS Filename=..\\M.hdf\n",
+    )
+    .unwrap();
+    fs::write(root.join("M.extra.tif"), "sidecar").unwrap();
+    ended(Work::start(order, || ())).0.unwrap();
+    assert_eq!(m.records(), ["p04 written"]);
+    let changed = || GeometryFiles::new(&dir).for_plan(&plan).unwrap()[0].changed;
+    fs::write(root.join("M.extra.tif"), "rewritten").unwrap();
+    assert!(!changed());
+    let mut missed = Vec::new();
+    for file in files {
+        let path = root.join(file);
+        let time = path.metadata().unwrap().modified().unwrap();
+        fs::write(&path, "new data").unwrap();
+        if !changed() {
+            missed.push(file);
+        }
+        fs::write(&path, "old").unwrap();
+        set_time(&path, time);
+        assert!(!changed(), "{file}");
+    }
+    assert!(missed.is_empty(), "Missed changes to {missed:?}");
+}
+
+#[test]
 fn geometry_inputs_and_project_file_are_independent() {
     let m = terrain_model("geometry inputs");
     let order = m.order("geometry 04");
