@@ -128,7 +128,9 @@ fn made(folder: &std::path::Path, n: &str, prepared: bool, release: &str) {
         },
     );
     write(format!("M.b{n}"), prepared::boundary(n).as_bytes());
-    let geometry = if then == Some("compare") && text.contains("Geom File=g01") {
+    let geometry = if (then == Some("compare") || text.contains("Fake=whole"))
+        && text.contains("Geom File=g01")
+    {
         "01"
     } else {
         "02"
@@ -198,12 +200,17 @@ fn script(args: &[String]) {
             assert_eq!(task, expected);
         }
         if let Some(log) = text.lines().find_map(|l| l.strip_prefix("Fake log=")) {
+            let repeat = text.contains("Fake=fail repeat") && std::path::Path::new(log).exists();
             let mut log = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(log)
                 .unwrap();
             writeln!(log, "{task} {n}").unwrap();
+            if repeat {
+                ended(n, r#""no files""#);
+                continue;
+            }
         }
         if text.contains("Fake=fails") && task == "compute" {
             ended(n, r#""no files""#);

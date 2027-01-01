@@ -738,7 +738,7 @@ impl App {
                 look::dense(ui);
                 egui::ScrollArea::vertical()
                     .id_salt("plans")
-                    .max_height(ui.available_height() * 0.225)
+                    .max_height(ui.available_height() * 0.17)
                     .show(ui, |ui| {
                         for (i, p) in project.plans.iter().enumerate() {
                             let name = format!("{}  {}", p.number, p.title);
@@ -763,7 +763,7 @@ impl App {
                 ui.separator();
                 ui.heading("Results");
                 ui.spacing_mut().item_spacing.x = 2.;
-                {
+                if !page.entries.is_empty() {
                     ui.horizontal(|ui| {
                         for (side, width) in CHOICES {
                             ui.add_sized(
@@ -772,25 +772,20 @@ impl App {
                             );
                         }
                     });
+                } else {
+                    ui.add_sized([160., 16.], egui::Label::new("No results for this plan"));
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("files")
                     .animated(false)
                     .auto_shrink([false, false])
-                    .max_height(
-                        (ui.available_height() * 0.32)
-                            .min(88. * page.entries.len().div_ceil(3).max(1) as f32),
-                    )
+                    .max_height((ui.available_height() * 0.13).min(84.))
                     .min_scrolled_height(40.)
                     .show_viewport(ui, |ui, viewport| {
                         ui.add_enabled_ui(page.work.is_none(), |ui| page.pick(ui, viewport));
                         let plan = &project.plans[page.plan.unwrap()];
-                        if page.entries.len() < 2 {
-                            ui.label(if page.entries.is_empty() {
-                                "No results for this plan"
-                            } else {
-                                "One more result needed"
-                            });
+                        if page.entries.len() == 1 {
+                            ui.label("One more result needed");
                         }
                         for reason in &plan.results_not_read {
                             ui.label(reason);
@@ -874,6 +869,3 @@ impl App {
 
 #[cfg(test)]
 mod repairs;
-
-#[cfg(test)]
-mod missing_tests;

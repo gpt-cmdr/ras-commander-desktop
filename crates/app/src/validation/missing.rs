@@ -13,7 +13,7 @@ const UNKNOWN: &str = "Which inputs were used isn’t known.";
 type Hash = [u8; 32];
 type InputsUsed = std::collections::BTreeMap<PathBuf, Hash>;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct ResultOf {
     path: PathBuf,
     hash: Option<Hash>,
@@ -21,9 +21,18 @@ struct ResultOf {
     known: bool,
     version: String,
 }
+impl ResultOf {
+    fn written(path: &Path, hash: Option<Hash>) -> Self {
+        Self {
+            path: path.into(),
+            hash,
+            ..Default::default()
+        }
+    }
+}
 #[derive(Default)]
 struct Line {
-    result: Option<ResultOf>,
+    result: Vec<ResultOf>,
     changed: Option<String>,
     time: Option<f64>,
 }
@@ -38,16 +47,12 @@ impl Line {
             self.changed = Some("The plan has changed since (by date)".into());
             return;
         }
-        if self
-            .result
-            .as_ref()
-            .is_none_or(|old| r.known && (!old.known || r.date < old.date))
-        {
-            self.result = Some(r)
+        if r.known || self.result.is_empty() {
+            self.result.push(r)
         }
     }
     fn state(&self) -> String {
-        let mut text = match &self.result {
+        let mut text = match self.result.first() {
             Some(r) if !r.known => format!("There is one · {UNKNOWN}"),
             Some(r) => steps::dated("There is one", Some(r.date).filter(|t| *t != 0), true),
             None => self
@@ -95,13 +100,15 @@ impl Panel {
 pub(super) struct Expected {
     model: Texts,
     prepared: InputsUsed,
-    results: [Option<ResultOf>; 3],
+    results: [Vec<ResultOf>; 2],
 }
 impl Expected {
     pub(super) fn check(&self, c: &v::Comparison) -> Result<(), v::Refused> {
-        let same = c.files.iter().zip(&self.results).all(|(f, r)| {
-            r.as_ref()
-                .is_some_and(|r| r.path == f.path && r.hash == Some(f.sha256))
+        let same = c.files.iter().all(|f| {
+            self.results
+                .iter()
+                .flatten()
+                .any(|r| r.path == f.path && r.hash == Some(f.sha256))
         });
         if !same || self.model.changed() {
             return Err(v::Refused {
@@ -178,7 +185,7 @@ impl Batch {
     }
     fn verify(&mut self, ctx: &egui::Context) {
         let mut files = self.expected.clone();
-        let terrain = self.todo[H] || self.native.is_some() || files.results[H].is_some();
+        let terrain = self.todo[H] || self.native.is_some() || !files.results[H].is_empty();
         let stop = Arc::new(AtomicBool::new(false));
         let percent = Arc::new(AtomicUsize::new(0));
         let (cancel, progress) = (stop.clone(), percent.clone());
@@ -220,13 +227,7 @@ impl Batch {
                 && !matches!(r.same_model(self.model()), Some(Err(_)))
             {
                 self.expected.prepared = inputs;
-                self.expected.results[E] = Some(ResultOf {
-                    path: path.clone(),
-                    hash: r.result_sha256,
-                    date: 0,
-                    known: true,
-                    version: self.version.clone(),
-                });
+                self.expected.results[E].push(ResultOf::written(path, r.result_sha256));
                 return;
             }
             self.why[E] = r.message;
@@ -245,13 +246,7 @@ impl Batch {
             && r.hec_ras == self.release
             && !matches!(r.same_model(self.model()), Some(Err(_)))
         {
-            self.expected.results[side] = Some(ResultOf {
-                path: path.clone(),
-                hash: r.result_sha256,
-                date: r.started_ms,
-                known: true,
-                version: r.hec_ras.clone(),
-            });
+            self.expected.results[H].push(ResultOf::written(path, r.result_sha256));
         } else {
             self.why[side] = Some(
                 app.make
@@ -288,16 +283,14 @@ impl App {
         let mut panel = std::mem::take(&mut self.validation.missing);
         let mut solver = panel.solver.unwrap_or(Solver::Faer);
         let scan = panel.scan.get_or_insert_with(|| {
-            let (project, plan, result) = (
-                project.path.clone(),
-                p.path.clone(),
-                p.project_result.clone(),
-            );
+            let project = project.clone();
             Job::start(&ctx, move || {
-                Ok((
-                    Texts::comparison(&project, &plan)?,
-                    result.and_then(|(path, _)| v::writer(&path).ok()),
-                ))
+                let plan = &project.plans[i];
+                let file = plan
+                    .project_result
+                    .as_ref()
+                    .and_then(|(p, _)| v::writer(p).ok());
+                Ok((Texts::comparison(&project.path, &plan.path)?, file))
             })
         });
         scan.poll_doing("Checking files");
@@ -307,10 +300,7 @@ impl App {
             Some(Ok((m, f))) => (m, f.as_ref()),
             _ => (&empty, None),
         };
-        let version = self
-            .description()
-            .map(|d| d.version.clone())
-            .unwrap_or_default();
+        let version = self.description().map_or("", |d| &d.version).to_owned();
         let mut rules = self.version_for(p);
         let key = self.key_of(p);
         let answer = key.as_ref().and_then(|k| {
@@ -325,6 +315,7 @@ impl App {
             self.request(i, solver, self.threads, self.follow_ras, &k, assessment)
         });
         let mut rows: [Line; 3] = Default::default();
+
         let mut prepared = InputsUsed::new();
         let mut stale = false;
         for r in self.runs.iter().filter(|r| {
@@ -347,25 +338,21 @@ impl App {
             }
             let same = r.same_model(model);
             stale |= matches!(same, Some(Err(_))) && p.input_ms <= r.input_written_ms;
-            rows[E].consider(
-                p,
-                ResultOf {
-                    path: path.clone(),
-                    date: r.started_unix * 1000,
-                    hash: r.result_sha256,
-                    known: false,
-                    version: r.solved_as().map_or("", |v| v.release()).into(),
-                },
-                same,
-            );
-            if rows[E].result.as_ref().is_some_and(|f| f.path == *path) {
-                prepared = r.prepared_hash().unwrap_or_default()
+            let mut file = ResultOf::written(path, r.result_sha256);
+            file.date = r.started_unix * 1000;
+            file.version = r.solved_as().map_or("", |v| v.release()).into();
+            rows[E].consider(p, file, same);
+            if rows[E].result.last().is_some_and(|r| r.known) {
+                prepared = r.prepared_hash().unwrap_or_default();
+                break;
             }
         }
+        rows[E].result.reverse();
+        rows[E].result.truncate(1);
         let edited = p.edits();
         let prepare = make::lacks_files(p)
             || checks::of_version(&p.written_by, answer.iter())
-            || (stale || edited.is_some()) && !rows[E].result.as_ref().is_some_and(|r| r.known);
+            || (stale || edited.is_some()) && !rows[E].result.first().is_some_and(|r| r.known);
         let chosen = self.make.release.clone();
         if prepare
             && let Some(v) = Version::ALL
@@ -388,52 +375,33 @@ impl App {
             if let Some(path) = &r.output
                 && fits(&r.hec_ras)
             {
-                rows[H].consider(
-                    p,
-                    ResultOf {
-                        path: path.clone(),
-                        date: r.started_ms,
-                        hash: r.result_sha256,
-                        known: false,
-                        version: r.hec_ras.clone(),
-                    },
-                    r.same_model(model),
-                );
+                let mut file = ResultOf::written(path, r.result_sha256);
+                file.date = r.started_ms;
+                file.version = r.hec_ras.clone();
+                rows[H].consider(p, file, r.same_model(model));
             }
         }
         if let (Some(file), Some((path, date))) = (found, &p.project_result) {
-            let mut add = |j: usize, v: &Fact<String>| {
-                let version = if let Known(s) = v {
-                    s.clone()
-                } else {
-                    String::new()
-                };
-                if j == E || fits(&version) {
-                    rows[j].consider(
-                        p,
-                        ResultOf {
-                            path: path.clone(),
-                            date: date.unwrap_or_default(),
-                            hash: None,
-                            known: false,
-                            version,
-                        },
-                        None,
-                    );
-                }
-            };
+            let mut r = ResultOf::written(path, None);
+            r.date = date.unwrap_or_default();
             if file.program == Known("HEC-RAS") {
-                add(H, &file.version)
+                if let Known(v) = &file.version {
+                    r.version = v.clone()
+                }
+                if fits(&r.version) {
+                    rows[H].consider(p, r, None)
+                }
             } else if file.program == Known(ENGINE) && file.solver == Known(solver.label()) {
-                add(
-                    E,
-                    &if let Known(s) = file.rules {
-                        Known(s.to_string())
-                    } else {
-                        Fact::Missing
-                    },
-                )
+                if let Known(s) = file.rules {
+                    r.version = s.into()
+                }
+                rows[E].consider(p, r, None)
             }
+        }
+        let references = &mut rows[H].result;
+        if references.iter().any(|r| r.known) {
+            references.retain(|r| r.known);
+            references.sort_by_key(|r| r.date);
         }
         let plan = p
             .error
@@ -521,12 +489,13 @@ impl App {
                 j != E || same
             } else {
                 issues[j].is_none()
-                    && panel.ticks[j].unwrap_or(j != AGAIN && rows[j].result.is_none())
+                    && panel.ticks[j].unwrap_or(j != AGAIN && rows[j].result.is_empty())
             };
         }
-        let repeat = ticks[H] || rows[H].result.as_ref().is_some_and(|r| r.known);
+        let repeat = ticks[H] || rows[H].result.first().is_some_and(|r| r.known);
         ticks[AGAIN] &= repeat || batch.is_some();
-        let engine_status = active.map(|a| a.run.standing().text());
+        let mut now = [None, None, None];
+        now[E] = active.map(|a| a.run.standing());
         let failures = batch.map_or(&panel.failed, |b| &b.why).clone();
         let progress = batch
             .and_then(|b| b.checking.as_ref())
@@ -536,7 +505,7 @@ impl App {
         let compare = page.entries.len() >= 2
             && page.work.is_none()
             && (page.limits.is_none() || page.edit.valid());
-        if look::button(ui, compare, "Compare", !ticks.contains(&true)).clicked() {
+        if look::step_button(ui, compare, "Compare", !ticks.contains(&true)).clicked() {
             panel.intent = Arc::new(());
             self.validation.start(&ctx, None, false)
         }
@@ -546,50 +515,41 @@ impl App {
         let mut stop = None;
         let mut states = rows.each_ref().map(Line::state);
         states[AGAIN] = "Shows how far HEC-RAS’s own runs are apart.".into();
-        let mut running = [None, None, None];
-        if let Some(now) = work {
-            running[doing] = Some(if now {
-                self.make
-                    .standing(n)
-                    .map_or_else(|| self.make.doing.text(), |s| s.text())
-            } else {
-                "Waiting".into()
-            });
-        }
-        if waiting {
-            running[E] = Some(engine_status.unwrap_or_else(|| "Waiting".into()));
-        }
-        let mut names = [
-            format!("HEC-RAS {release}").trim().to_owned(),
-            format!("{ENGINE} {version}").trim().to_owned(),
-            String::new(),
-        ];
-        let mut as_version = rules.map_or("", |v| v.release());
-        if !ticks[E]
-            && let Some(r) = &rows[E].result
+        let mut running = [false, waiting, false];
+        if work.is_some()
+            && (computing.is_some()
+                || self
+                    .make
+                    .stage_of(Some(Task::Prepare), |id| id == n)
+                    .is_some())
         {
-            as_version = &r.version
+            running[doing] = true;
+            now[doing] = self.make.standing(n);
         }
-        let mut with = release;
-        if !ticks[H]
-            && let Some(r) = &rows[H].result
-        {
-            with = &r.version;
-            names[H] = format!("HEC-RAS {with}").trim().into()
-        }
+        let existing = |j: usize| {
+            rows[j]
+                .result
+                .first()
+                .filter(|_| !ticks[j])
+                .map(|r| r.version.as_str())
+        };
+        let as_version = existing(E).unwrap_or_else(|| rules.map_or("", |v| v.release()));
+        let with = existing(H).unwrap_or(release);
         let difference = versions(with, as_version);
-        names[E] += &format!(" · {}", solver.label());
+        let name = format!("HEC-RAS {with}");
+        let engine = format!("{ENGINE} {version}");
+        let mut solve = format!("{} · {}", engine.trim(), solver.label());
         if !as_version.is_empty() {
-            names[E] += &format!(" as {as_version}")
+            solve += &format!(" as {as_version}")
         }
-        names[AGAIN] = format!("{} once more", names[H]);
+        let names = [name.trim().into(), solve, format!("{name} once more")];
         egui::ScrollArea::vertical()
             .id_salt("missing")
-            .max_height((ui.available_height() - 30.).max(40.))
+            .max_height((ui.available_height() - 28.).clamp(40., 180.))
             .min_scrolled_height(32.)
-            .auto_shrink([false, true])
+            .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.;
+                ui.spacing_mut().item_spacing.y = 1.;
                 for (j, title) in ["HEC-RAS", ENGINE, "HEC-RAS once more"]
                     .into_iter()
                     .enumerate()
@@ -597,93 +557,90 @@ impl App {
                     if j > 0 {
                         ui.add_space(4.)
                     }
-                    ui.push_id(j, |ui| {
-                        ui.horizontal(|ui| {
-                            let left = ui.cursor().left();
-                            let enabled = !pending
-                                && !locked
-                                && !watch[j]
-                                && issues[j].is_none()
-                                && (j != AGAIN || repeat);
-                            if ui
-                                .add_enabled(enabled, egui::Checkbox::new(&mut ticks[j], title))
-                                .changed()
-                            {
-                                panel.ticks[j] = Some(ticks[j]);
-                                changed = true
-                            }
-                            ui.add_space((left + 140. - ui.cursor().left()).max(0.));
-                            if j == H
-                                && plan.is_none()
-                                && let Some(t) = &tools
-                                && !t.releases.is_empty()
-                            {
-                                self.release_list(ui, &ctx, &[p], t, Some(release.into()));
-                            }
-                            if j == E && plan.is_none() && self.engine.is_some() {
-                                egui::ComboBox::from_id_salt("solver")
-                                    .width(94.)
-                                    .selected_text(solver.label())
-                                    .show_ui(ui, |ui| {
-                                        for s in checks::OFFERED {
-                                            look::choose(
-                                                ui,
-                                                &mut solver,
-                                                s,
-                                                checks::solver_text(s.label().into(), s),
-                                            )
-                                            .on_hover_text(s.about());
-                                        }
-                                    })
-                                    .response
-                                    .accessible_name("Solver")
-                                    .on_hover_text(solver.about());
-                            }
-                            if running[j].is_some() {
-                                let rust = j == E && waiting;
-                                let label = if rust {
-                                    "Stop solver"
-                                } else if only {
-                                    "Stop HEC-RAS"
-                                } else {
-                                    "Stop all HEC-RAS runs"
-                                };
-                                if ui
-                                    .button("Stop")
-                                    .accessible_name(label)
-                                    .on_hover_text(label)
-                                    .clicked()
-                                {
-                                    stop = Some(rust)
-                                }
-                            }
-                        });
-                        ui.indent(j, |ui| {
-                            if let Some(status) = &running[j] {
-                                let response = ui.small(status);
-                                if let Some(now) = if j == E && waiting {
-                                    self.active(n).map(|a| a.run.standing())
-                                } else {
-                                    self.make.standing(n)
-                                } {
-                                    look::read_as(&response, &now.read())
-                                }
-                            } else if pending {
-                                ui.small("Checking files…");
-                            } else if let Some(s) = failures[j]
-                                .as_ref()
-                                .or(issues[j].as_ref().filter(|_| rows[j].result.is_none()))
-                            {
-                                ui.small(before::first_reason(s));
-                                if s.lines().count() > 1 {
-                                    ui.collapsing(format!("Why? · {title}"), |ui| {
-                                        ui.label(s);
-                                    });
-                                }
+                    ui.horizontal(|ui| {
+                        let left = ui.cursor().left();
+                        let enabled = !pending
+                            && !locked
+                            && !watch[j]
+                            && issues[j].is_none()
+                            && (j != AGAIN || repeat);
+                        if ui
+                            .add_enabled(enabled, egui::Checkbox::new(&mut ticks[j], title))
+                            .changed()
+                        {
+                            panel.ticks[j] = Some(ticks[j]);
+                            changed = true
+                        }
+                        ui.add_space((left + 140. - ui.cursor().left()).max(0.));
+                        if j == H
+                            && plan.is_none()
+                            && let Some(t) = &tools
+                            && !t.releases.is_empty()
+                        {
+                            self.release_list(ui, &ctx, &[p], t, Some(release.into()));
+                        }
+                        if j == E && plan.is_none() && self.engine.is_some() {
+                            egui::ComboBox::from_id_salt("solver")
+                                .width(94.)
+                                .selected_text(solver.label())
+                                .show_ui(ui, |ui| {
+                                    for s in checks::OFFERED {
+                                        look::choose(
+                                            ui,
+                                            &mut solver,
+                                            s,
+                                            checks::solver_text(s.label().into(), s),
+                                        )
+                                        .on_hover_text(s.about());
+                                    }
+                                })
+                                .response
+                                .accessible_name("Solver")
+                                .on_hover_text(solver.about());
+                        }
+                        if running[j] {
+                            let rust = j == E && waiting;
+                            let label = if rust {
+                                "Stop solver"
+                            } else if only {
+                                "Stop HEC-RAS"
                             } else {
-                                ui.small(&states[j]);
+                                "Stop all HEC-RAS runs"
+                            };
+                            if ui
+                                .button("Stop")
+                                .accessible_name(label)
+                                .on_hover_text(label)
+                                .clicked()
+                            {
+                                stop = Some(rust)
                             }
-                        });
+                        }
+                    });
+                    ui.indent(j, |ui| {
+                        if let Some(s) = &now[j] {
+                            look::read_as(&ui.small(s.text()), &s.read())
+                        } else if running[j] {
+                            ui.small(if j == doing && work == Some(true) {
+                                self.make.doing.text()
+                            } else {
+                                "Waiting".into()
+                            });
+                        } else if pending {
+                            ui.small("Checking files…");
+                        } else if let Some(s) = failures[j]
+                            .as_ref()
+                            .or(issues[j].as_ref().filter(|_| rows[j].result.is_empty()))
+                        {
+                            ui.small(before::first_reason(s));
+                            if s.lines().count() > 1 {
+                                ui.collapsing(format!("Why? · {title}"), |ui| {
+                                    ui.label(s);
+                                });
+                            }
+                        } else {
+                            ui.small(&states[j]);
+                        }
                     });
                 }
                 if let Some(s) = &problem {
@@ -692,16 +649,17 @@ impl App {
                 if let Some(s) = &difference {
                     ui.small(s);
                 }
-                if let Some((cancel, pct)) = progress {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("Checking terrain, {pct} %"));
-                        if ui.button("Stop").clicked() {
-                            cancel.store(true, Relaxed)
-                        }
-                    });
+            });
+        if let Some((cancel, pct)) = progress {
+            ui.horizontal(|ui| {
+                ui.label(format!("Checking terrain, {pct} %"));
+                if ui.button("Stop").clicked() {
+                    cancel.store(true, Relaxed)
                 }
             });
-
+            self.validation.missing = panel;
+            return;
+        }
         if panel.solver.unwrap_or(Solver::Faer) != solver || chosen != self.make.release {
             panel.solver = Some(solver);
             panel.ticks = [None; 3];
@@ -725,22 +683,14 @@ impl App {
             && self.before.is_none()
             && self.validation.work.is_none()
             && self.being_read().is_none();
-        if look::button(
-            ui,
-            can,
-            "Run and compare",
-            !compare || ticks.contains(&true),
-        )
-        .clicked()
-        {
+        let leads = !compare || ticks.contains(&true);
+        if look::step_button(ui, can, "Run and compare", leads).clicked() {
             let mut text = Vec::new();
             let mut why: [Option<String>; 3] = Default::default();
-            let mut results: [Option<ResultOf>; 3] = Default::default();
+            let mut results: [Vec<ResultOf>; 2] = Default::default();
             let mut todo = ticks;
             if prepare && ticks[E] && !waiting {
-                if let Some(s) = edited {
-                    text.push(s)
-                }
+                text.extend(edited);
                 let with = self.with_version(p, Task::Prepare, rules);
                 text.push(format!("Pre-compute with {with} first"));
             }
@@ -751,26 +701,26 @@ impl App {
                     let action = if watch[j] { "Wait for" } else { "Run" };
                     text.push(format!("{action} {label}"));
                 } else if j != AGAIN {
-                    if let Some(r) = rows[j].result.take() {
+                    if !rows[j].result.is_empty() {
                         text.push(format!("Use the existing {label} result · {}", states[j]));
-                        results[j] = Some(r);
+                        results[j] = std::mem::take(&mut rows[j].result);
                     } else if let Some(s) = &issues[j] {
                         text.push(format!("{label} left out · {s}"));
                         why[j] = Some(s.clone());
                     }
                 }
             }
-            if let Some(s) = difference {
-                text.push(s)
-            }
+            text.extend(difference);
             if ticks[E] {
-                prepared.clear();
                 if self.threads > 1 {
                     text.push(format!("Solver threads · {}", self.threads))
                 }
                 if request.as_ref().is_some_and(|r| r.choice.follow_ras) {
                     text.push("Follow HEC-RAS exactly".into())
                 }
+            }
+            if ticks[E] {
+                prepared.clear()
             }
             let b = Batch {
                 plan: n.clone(),
@@ -925,7 +875,7 @@ impl App {
                 self.validation.missing.failed = b.why.clone();
                 if b.why.iter().any(Option::is_some)
                     || !Arc::ptr_eq(&self.validation.missing.intent, &b.intent)
-                    || b.expected.results[..2].iter().any(Option::is_none)
+                    || b.expected.results.iter().any(Vec::is_empty)
                 {
                     self.validation.notice =
                         Some("Choose the results and press Compare when ready.");
@@ -945,27 +895,28 @@ impl App {
         {
             return;
         }
-        let index = |side: usize| {
-            page.entries.iter().position(|e| {
-                b.expected.results[side]
-                    .as_ref()
-                    .is_some_and(|r| r.path == e.path)
-            })
-        };
-        let (Some(first), Some(second)) = (index(H), index(E)) else {
+        let [first, second] = b
+            .expected
+            .results
+            .each_ref()
+            .map(|files| page.entries.iter().position(|e| e.path == files[0].path));
+        let (Some(i), Some(j)) = (first, second) else {
             page.notice = Some(CHANGED);
             return;
         };
-        let repeat = index(AGAIN);
-        if repeat.is_none() && b.expected.results[AGAIN].is_some() {
-            page.notice = Some(CHANGED);
-            return;
+        page.pair = [i, j];
+        for e in &mut page.entries {
+            e.repeat = b.expected.results[H][1..].iter().any(|r| r.path == e.path)
         }
-        page.pair = [first, second];
-        for (i, e) in page.entries.iter_mut().enumerate() {
-            e.repeat = Some(i) == repeat;
+        if page.entries.iter().filter(|e| e.repeat).count() + 1 != b.expected.results[H].len() {
+            page.notice = Some(CHANGED);
+            return;
         }
         page.missing.expected = Some(b.expected);
         page.start(ctx, None, false);
     }
 }
+
+#[cfg(test)]
+#[path = "missing_tests.rs"]
+mod missing_tests;

@@ -979,3 +979,208 @@ fn missing_d5_the_run_just_compared_is_there_in_one_version() {
     assert!(!page.contains("The plan has changed since"), "changed");
     assert!(!page.contains("No result yet"), "missing");
 }
+
+fn held_pair(name: &str) -> (Window, PathBuf) {
+    let (app, dir) = project(name, "hold pair");
+    let mut h = page(app);
+    run(&mut h);
+    solver_folder(&mut h);
+    (h, dir)
+}
+fn replace_but_keep_date(path: &Path, write: impl FnOnce()) {
+    let file = fs::File::options().write(true).open(path).unwrap();
+    let time = file.metadata().unwrap().modified().unwrap();
+    write();
+    file.set_modified(time).unwrap();
+}
+#[test]
+fn missing_guard_01_replaced_reference() {
+    let _window = one_window();
+    let (mut app, dir) = project("reference-replaced", "hold pair");
+    let path = dir.join("M.p02.hdf");
+    crate::validate_tests::result(&path, 0., false);
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    run(&mut h);
+    solver_folder(&mut h);
+    replace_but_keep_date(&path, || crate::validate_tests::result(&path, 0.2, false));
+    release_solver(&mut h);
+    settled(&mut h);
+    assert!(
+        h.state().validation.table.is_none(),
+        "compared a different reference"
+    );
+    assert!(words(&h).contains("files changed"), "{}", words(&h));
+}
+#[test]
+fn missing_guard_02_replaced_preparation() {
+    let _window = one_window();
+    let (mut h, dir) = held_pair("preparation-replaced");
+    let path = dir.join("M.p02.tmp.hdf");
+    replace_but_keep_date(&path, || does(&dir, "02", "compare"));
+    release_solver(&mut h);
+    settled(&mut h);
+    assert!(
+        h.state().validation.table.is_none(),
+        "compared despite changed prepared inputs"
+    );
+    assert!(words(&h).contains("files changed"), "{}", words(&h));
+}
+#[test]
+fn missing_guard_03_unexpected_solver_version() {
+    let _window = one_window();
+    let (mut h, _) = held_pair("unexpected-solver");
+    h.state_mut().batch.as_mut().unwrap().version = "other".into();
+    release_solver(&mut h);
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (1, 1));
+    assert!(
+        h.state().validation.table.is_none(),
+        "accepted a solver version that was not requested"
+    );
+}
+#[test]
+fn missing_guard_04_unexpected_hec_ras_version() {
+    let _window = one_window();
+    let (app, _) = with_lines("unexpected-hec", "compare", "Fake=slow\n");
+    let mut h = page(app);
+    run(&mut h);
+    until(&mut h, "native run", |a| a.make.computes());
+    h.state_mut().batch.as_mut().unwrap().release = "other".into();
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (1, 1));
+    assert!(
+        h.state().validation.table.is_none(),
+        "accepted a release that was not requested"
+    );
+}
+#[test]
+fn missing_guard_05_picking_another_release() {
+    let _window = one_window();
+    let (app, _) = project("changed-release", "compare");
+    let mut h = page(app);
+    run(&mut h);
+    settled(&mut h);
+    until(&mut h, "checked", |a| a.validation.missing.checked());
+    assert!(h.state().validation.table.is_some());
+    h.state_mut().make.release = Some("6.6".into());
+    h.run_steps(4);
+    assert!(
+        !h.get_by_label("Run and compare")
+            .accesskit_node()
+            .is_disabled(),
+        "used the old release"
+    );
+}
+#[test]
+fn missing_guard_09_no_repeat_without_first() {
+    let _window = one_window();
+    let (app, _) = project("no-first", "compare");
+    let mut h = page(app);
+    ready(&mut h);
+    press(&mut h, "HEC-RAS");
+    h.run_steps(4);
+    assert!(
+        h.get_by_label("HEC-RAS once more")
+            .accesskit_node()
+            .is_disabled(),
+        "can repeat without first"
+    );
+    let text = run(&mut h);
+    assert!(!text.contains("not selected"));
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (0, 1));
+    assert!(!words(&h).contains("not selected"));
+}
+#[test]
+fn missing_guard_10_left_and_returned() {
+    let _window = one_window();
+    let (mut h, _) = held_pair("left-returned");
+    press(&mut h, "Plans");
+    h.run_steps(3);
+    press(&mut h, "Validate");
+    release_solver(&mut h);
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (1, 1));
+    assert!(
+        h.state().validation.table.is_none(),
+        "started after leaving Validate"
+    );
+}
+#[test]
+fn missing_guard_11_refused_after_preparation() {
+    let _window = one_window();
+    let (mut app, dir) = project("refused-after", "compare");
+    let plan = dir.join("M.p02");
+    fs::write(
+        &plan,
+        fs::read_to_string(&plan)
+            .unwrap()
+            .replace("Then=compare", "Then=refuse\nFake=whole"),
+    )
+    .unwrap();
+    fs::remove_file(dir.join("M.p02.tmp.hdf")).unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    ready(&mut h);
+    press(&mut h, "HEC-RAS");
+    assert!(run(&mut h).contains("Pre-compute with"));
+    settled(&mut h);
+    assert_eq!(h.state().runs.len(), 0, "started a refused solver");
+    let a = h.state();
+    let key = a.key_of(&a.project.as_ref().unwrap().plans[1]).unwrap();
+    assert!(
+        a.answer(&key, Solver::Faer)
+            .is_some_and(|s| matches!(s,Ok(a) if !a.supported)),
+        "{}",
+        words(&h)
+    );
+    assert!(
+        h.state()
+            .project
+            .as_ref()
+            .unwrap()
+            .hec_ras_runs
+            .iter()
+            .any(|r| r.task == Task::Prepare)
+    );
+}
+#[test]
+fn missing_guard_12_failed_repeat() {
+    let _window = one_window();
+    let (app, log) = logged("failed-repeat", "Fake=fail repeat\n");
+    let mut h = page(app);
+    ready(&mut h);
+    press(&mut h, "HEC-RAS once more");
+    run(&mut h);
+    settled(&mut h);
+    assert_eq!(starts(&log).len(), 2);
+    assert_eq!(h.state().validation.entries.len(), 2);
+    assert!(
+        h.state().validation.table.is_none(),
+        "compared even though a requested repeat failed"
+    );
+}
+#[test]
+fn missing_large_window_with_notice() {
+    let _window = one_window();
+    let (app, _) = project("large-window", "hold pair");
+    let mut h = sized(app, [1920., 1080.], 1.);
+    press(&mut h, "Validate");
+    ready(&mut h);
+    let at = h.get_by_label("Run and compare").rect();
+    run(&mut h);
+    solver_folder(&mut h);
+    h.state_mut()
+        .report(Notice::General, "One more result needed".into());
+    h.run_steps(5);
+    for dark in [false, true] {
+        h.state_mut().settings.dark = dark;
+        h.run_steps(4);
+        picture(&mut h, &format!("missing-running-{dark}"));
+    }
+    assert_eq!(at, h.get_by_label("Run and compare").rect());
+    release_solver(&mut h);
+    settled(&mut h);
+    assert_eq!(at, h.get_by_label("Run and compare").rect());
+}
