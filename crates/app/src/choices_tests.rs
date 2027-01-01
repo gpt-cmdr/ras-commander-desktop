@@ -343,6 +343,30 @@ fn a_look_at_a_plan_leaves_the_folder_for_runs_alone() {
     remove(&dir);
 }
 
+/// A program that was ended in the middle of a look had the same number as this one.
+#[test]
+fn a_look_goes_round_folders_that_another_program_left() {
+    let _window = one_window();
+    let (runs, dir) = with_2d("look folders left");
+    let left = |n| {
+        let name = format!("{}{}-{n}", ras_gui_core::stage::LOOK, std::process::id());
+        dir.join(name)
+    };
+    for n in 0..20 {
+        std::fs::create_dir(left(n)).unwrap();
+    }
+    let mut h = start(&dir, &runs);
+    opens(&mut h, &dir);
+    let app = h.state();
+    for (solver, said) in app.answers(&app.key().unwrap()).unwrap() {
+        assert!(said.is_ok(), "{solver:?}: {said:?}");
+    }
+    super::early_tests::looked(&mut h);
+    drop(h);
+    assert!((0..20).all(|n| left(n).is_dir()));
+    remove(&dir);
+}
+
 /// One after the other, with the keyboard only.
 #[test]
 fn a_solver_and_a_version_that_nobody_knows_can_both_be_replaced() {

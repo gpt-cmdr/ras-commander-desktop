@@ -118,6 +118,12 @@ pub(super) fn press(h: &mut Harness<'static, App>, label: &str) {
     );
     node.click();
     h.run_steps(2);
+    // A click takes three frames, and misses a button that moves between them.
+    if let Some(now) = h.query_all_by_label(label).next().map(|n| n.rect())
+        && now != rect
+    {
+        println!("{label} moved from {rect:?} to {now:?} while it was pressed");
+    }
 }
 
 /// Opens Engine files, with the button at the top that says how the engine stands.
@@ -1427,6 +1433,8 @@ fn a_dropped_project_waits_for_the_plans_that_run() {
     let mut h = harness(app);
     wait(&mut h, "assessment", checked);
     press(&mut h, "Run 1 ticked plan");
+    // The question waits behind the look that comes before a run.
+    wait(&mut h, "the run", |a| !a.running.is_empty());
     drop_on_window(&mut h, &prj);
     press(&mut h, "Open");
     assert!(h.state().opening.is_none() && h.state().busy());
@@ -1807,6 +1815,12 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
         !a.make.working() && matches!(a.plan().unwrap().input, Input::Ready { .. })
     });
     wait(&mut h, "assessment", checked);
+    // Looks at the other ticked plans have a folder of their own here until they end.
+    wait(&mut h, "the project's own files as they were", |_| {
+        let mut after = names(&dir);
+        after.retain(|n| n != "fast-unsteady-runs");
+        after == before
+    });
     let app = h.state();
     assert_eq!(app.plan().unwrap().number, "p04");
     assert!(app.ticked.contains("p04"));
@@ -1814,9 +1828,6 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
         unreachable!()
     };
     assert!(path.starts_with(dir.join("fast-unsteady-runs")));
-    let mut after = names(&dir);
-    after.retain(|n| n != "fast-unsteady-runs");
-    assert_eq!(after, before, "the project's own files stay as they are");
     assert!(!copies());
     h.run_steps(3);
     h.get_by_label_contains("While HEC-RAS made the plan's files, it showed this");
