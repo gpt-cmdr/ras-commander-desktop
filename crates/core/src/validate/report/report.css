@@ -57,8 +57,10 @@ tbody th { font-weight: 400; }
 .over col:nth-child(3) { width: 18%; }
 .over col:nth-child(5) { width: 16%; }
 .apart col { width: 13%; }
-.apart col:first-child { width: 21%; }
-.apart col:nth-child(2) { width: 23%; }
+.apart col:first-child { width: 20%; }
+.apart col:nth-child(2) { width: 22%; }
+.apart col:nth-child(5) { width: 11%; }
+.apart col:nth-child(6) { width: 16%; }
 .over tbody tr { border-bottom: 1px solid var(--line); }
 .over th, .over td { padding-top: 4px; padding-bottom: 4px; }
 .six col, .seven col { width: 17%; }
