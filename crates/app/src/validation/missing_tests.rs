@@ -1257,3 +1257,346 @@ fn missing_found_file_older_than_geometry() {
     question(&mut h);
     h.get_by_label_contains("Run HEC-RAS 7.0.2");
 }
+
+/// The geometry names a terrain of this size, as RAS Mapper notes it.
+fn terrain(dir: &Path, mb: u64) {
+    use crate::validate_tests::hdf::{File, Values::Text, texts};
+    let mut g = File::default();
+    g.say(
+        "Geometry",
+        "Terrain Filename",
+        &[],
+        Text(texts(&[".\\T.hdf"])),
+    );
+    fs::write(dir.join("M.g01.hdf"), g.bytes()).unwrap();
+    let mut t = File::default();
+    t.say("Terrain/t", "File", &[], Text(texts(&["t.tif"])));
+    fs::write(dir.join("T.hdf"), t.bytes()).unwrap();
+    let f = fs::File::create(dir.join("t.tif")).unwrap();
+    f.set_len(mb << 20).unwrap();
+}
+
+fn ago(file: &Path, minutes: u64) {
+    let f = fs::File::options().write(true).open(file).unwrap();
+    let then = std::time::SystemTime::now() - Duration::from_secs(60 * minutes);
+    f.set_modified(then).unwrap();
+}
+
+fn all_ago(dir: &Path, minutes: u64) {
+    for e in fs::read_dir(dir).unwrap().flatten() {
+        if e.path().is_file() {
+            ago(&e.path(), minutes);
+        }
+    }
+}
+
+fn main_case(
+    name: &str,
+    by: &str,
+    authored: &str,
+    installed: &[&str],
+    mb: u64,
+) -> (Window, PathBuf, PathBuf) {
+    let (mut app, log) = logged(name, "Fake=whole\n");
+    let prj = app.project.as_ref().unwrap().path.clone();
+    let dir = prj.parent().unwrap().to_owned();
+    let plan = dir.join("M.p02");
+    let text = fs::read_to_string(&plan).unwrap();
+    fs::write(
+        &plan,
+        text.replace(
+            "Program Version=7.0.2",
+            &format!("Program Version={authored}"),
+        ),
+    )
+    .unwrap();
+    fs::remove_file(dir.join("M.p02.tmp.hdf")).unwrap();
+    if mb > 0 {
+        terrain(&dir, mb);
+    }
+    all_ago(&dir, 60);
+    let fake = app.engine.as_ref().unwrap().exe.clone();
+    let done = std::process::Command::new(fake)
+        .args(["hec-ras", prj.to_str().unwrap(), by, "compute", "02"])
+        .status()
+        .unwrap();
+    assert!(done.success());
+    app.make.release = None;
+    if let Some(Job::Ready(t)) = &mut app.make.tools {
+        t.releases.retain(|r| installed.contains(&r.name.as_str()));
+    }
+    open(&mut app, &prj);
+    (page(app), log, dir)
+}
+
+fn stopped_batch(name: &str) -> (Window, PathBuf) {
+    let (app, log) = logged(name, "");
+    let dir = app
+        .project
+        .as_ref()
+        .unwrap()
+        .path
+        .parent()
+        .unwrap()
+        .to_owned();
+    does(&dir, "02", "hold pair");
+    let mut h = page(app);
+    run(&mut h);
+    let _ = solver_folder(&mut h);
+    press(&mut h, "Plans");
+    h.run_steps(5);
+    (h, log)
+}
+
+fn roomy(test: fn()) {
+    let run = std::thread::Builder::new()
+        .name(std::thread::current().name().unwrap_or("rev").to_owned())
+        .stack_size(64 << 20)
+        .spawn(test);
+    if let Err(e) = run.unwrap().join() {
+        std::panic::resume_unwind(e);
+    }
+}
+
+#[test]
+fn missing_round2_slow_check_for_another_plan() {
+    let _window = one_window();
+    let (mut app, dir) = project("slow-other", "compare");
+    does(&dir, "03", "slow check");
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    press(&mut h, "p03  Large storm after");
+    assert_eq!(h.state().selected, 1);
+    question(&mut h);
+    h.get_by_label("Run and compare p03?");
+    h.get_by_label_contains("as 6.6");
+}
+
+#[test]
+fn missing_round2_slow_check_for_the_prepared_version() {
+    let _window = one_window();
+    let (mut app, dir) = project("slow-same", "slow check");
+    app.version = Some(Version::V70);
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    question(&mut h);
+    h.get_by_label_contains("as 6.6");
+}
+
+#[test]
+fn missing_round2_foreign_job_is_never_adopted() {
+    let _window = one_window();
+    let (app, _) = project("foreign-job", "hold pair");
+    let mut h = page(app);
+    ready(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().ask_runs(&[1], &[Solver::Faer], &ctx);
+    solver_folder(&mut h);
+    assert!(
+        h.get_by_label("Run and compare")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.get_by_label_contains("p02 is running");
+    release_solver(&mut h);
+    settled(&mut h);
+    let said = run(&mut h);
+    assert!(said.contains("Use the existing"));
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (1, 1));
+}
+
+#[test]
+fn missing_round2_stale_preparation_from_plans() {
+    let _window = one_window();
+    let (mut app, dir) = project("older-input", "compare");
+    let g = dir.join("M.g01");
+    fs::write(&g, "Geom Title=Edited\nMann=0.09\n").unwrap();
+    all_ago(&dir, 60);
+    ago(&g, 10);
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    ready(&mut h);
+    press(&mut h, "Plans");
+    let ctx = h.ctx.clone();
+    h.state_mut().ask_runs(&[1], &[Solver::Faer], &ctx);
+    until(&mut h, "run of Plans", |a| a.runs.len() == 1 && !a.busy());
+    press(&mut h, "Validate");
+    question(&mut h);
+    h.get_by_label_contains("Pre-compute with");
+    assert!(!words(&h).contains("Use the existing Fast"));
+}
+
+#[test]
+fn missing_round2_stop_solver_in_validate() {
+    let _window = one_window();
+    let (mut h, _) = held_pair("stop-here");
+    press(&mut h, "Stop solver");
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (0, 1));
+    h.get_by_label("Stopped. Nothing else was started.");
+}
+
+#[test]
+fn missing_round2_stop_in_steps() {
+    let _window = one_window();
+    let (mut h, log) = stopped_batch("stop-steps");
+    if h.query_by_label("Stop, Compute").is_none() {
+        press(&mut h, "Steps");
+        h.run_steps(4);
+    }
+    h.get_by_label("Stop, Compute").click();
+    h.run_steps(4);
+    settled(&mut h);
+    assert!(starts(&log).is_empty());
+}
+
+#[test]
+fn missing_round2_stop_in_runs() {
+    let _window = one_window();
+    let (mut h, log) = stopped_batch("stop-in-runs");
+    h.state_mut().below = Some(crate::Tab::Runs);
+    h.run_steps(6);
+    h.get_all_by_label("Stop").last().unwrap().click();
+    h.run_steps(4);
+    settled(&mut h);
+    assert!(starts(&log).is_empty());
+}
+
+fn found_case(name: &str, by: &str, installed: &[&str]) {
+    let (mut h, log, _) = main_case(name, by, "6.60", installed, 0);
+    let said = run(&mut h);
+    assert!(
+        said.contains(&format!("Use the existing HEC-RAS {by}")),
+        "{said}"
+    );
+    settled(&mut h);
+    assert!(starts(&log).is_empty());
+    assert!(h.state().validation.table.is_some());
+}
+#[test]
+fn missing_round2_only_newer_installed() {
+    let _window = one_window();
+    roomy(|| found_case("only-newer", "6.6", &["7.0.2"]));
+}
+#[test]
+fn missing_round2_older_reference() {
+    let _window = one_window();
+    roomy(|| found_case("older-ref", "6.4.1", &["6.4.1", "6.6", "7.0.2"]));
+}
+
+#[test]
+fn missing_round2_solver_alone_reads_no_terrain_at_approval() {
+    let _window = one_window();
+    let (mut app, dir) = project("solver-alone", "hold pair");
+    terrain(&dir, 1);
+    crate::validate_tests::result(&dir.join("M.p02.hdf"), 0., false);
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    let said = run(&mut h);
+    assert!(said.contains("Use the existing HEC-RAS"));
+    solver_folder(&mut h);
+    let untouched = Texts::comparison(&dir.join("M.prj"), &dir.join("M.p02")).unwrap();
+    let read = h.state().batch.as_ref().unwrap().model() != &untouched;
+    release_solver(&mut h);
+    settled(&mut h);
+    assert!(!read);
+    assert!(h.state().validation.table.is_some());
+}
+
+#[test]
+fn missing_round2_guard13_edit_during_solver_question() {
+    let _window = one_window();
+    let (app, dir) = project("modal-edit", "compare");
+    let mut h = page(app);
+    ready(&mut h);
+    press(&mut h, "HEC-RAS");
+    question(&mut h);
+    fs::write(dir.join("M.g01"), "Geom Title=Edited\n").unwrap();
+    press(&mut h, "Start runs");
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (0, 0));
+    assert!(h.state().notices.iter().any(|n| n.1.contains("changed")));
+}
+#[test]
+fn missing_round2_guard14_swap_terrain() {
+    let _window = one_window();
+    let (mut app, dir) = project("swap-terrain", "hold pair");
+    terrain(&dir, 1);
+    does(&dir, "02", "hold pair");
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    run(&mut h);
+    solver_folder(&mut h);
+    let path = dir.join("t.tif");
+    replace_but_keep_date(&path, || fs::write(&path, vec![1u8; 1 << 20]).unwrap());
+    release_solver(&mut h);
+    settled(&mut h);
+    assert!(h.state().validation.table.is_none());
+    h.get_by_label_contains("files changed");
+}
+#[test]
+fn missing_round2_guard16_settings_changed() {
+    let _window = one_window();
+    let (app, _) = project("settings-new", "compare");
+    let mut h = page(app);
+    question(&mut h);
+    h.state_mut().threads += 1;
+    press(&mut h, "Start runs");
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (1, 0));
+}
+
+#[test]
+fn missing_round2_old_solver_keeps_its_own_inputs() {
+    let _window = one_window();
+    let (app, dir) = project("prepared-again", "compare");
+    let mut h = page(app);
+    ready(&mut h);
+    press(&mut h, "HEC-RAS");
+    run(&mut h);
+    settled(&mut h);
+    does(&dir, "02", "ok\ncompare");
+    read_again(&mut h);
+    run(&mut h);
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (1, 1));
+    assert!(h.state().validation.table.is_some());
+}
+
+#[test]
+fn missing_round2_reference_precedes_repeat() {
+    let _window = one_window();
+    let (app, _) = project("repeat-alone", "compare");
+    let mut h = page(app);
+    run(&mut h);
+    settled(&mut h);
+    let first = h.state().validation.table.as_ref().unwrap().files[0]
+        .path
+        .clone();
+    until(&mut h, "read", |a| a.validation.missing.checked());
+    press(&mut h, "HEC-RAS");
+    run(&mut h);
+    settled(&mut h);
+    let table = h.state().validation.table.as_ref().unwrap();
+    assert_eq!(table.files[0].path, first);
+    assert_eq!(table.files.len(), 3);
+}
+
+#[test]
+fn missing_round2_stop_keeping_results() {
+    let _window = one_window();
+    let (app, log) = logged("stop-keeping", "Fake=big\n");
+    let mut h = page(app);
+    run(&mut h);
+    until(&mut h, "keeping", |a| {
+        a.make
+            .now()
+            .is_some_and(|s| s.contains("Keeping the results"))
+    });
+    press(&mut h, "Stop HEC-RAS");
+    settled(&mut h);
+    assert_eq!(starts(&log).len(), 1);
+    h.get_by_label("Stopped. Nothing else was started.");
+    assert!(h.state().validation.table.is_none());
+}

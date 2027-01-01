@@ -83,3 +83,37 @@ fn a_layer_that_is_missing() {
     let _ = fs::remove_dir_all(&dir);
     assert!(said.is_ok());
 }
+
+#[allow(dead_code)]
+#[path = "data/hdf.rs"]
+mod hdf;
+
+#[test]
+fn missing_round2_each_layer_counts() {
+    use hdf::{File, Values::Text, texts};
+    for key in [
+        "Terrain Filename",
+        "Land Cover Filename",
+        "Infiltration Filename",
+        "Percent Impervious Filename",
+        "Sediment Bed Material Filename",
+    ] {
+        let dir = model("layers");
+        let mut g = File::default();
+        g.say("Geometry", key, &[], Text(texts(&[".\\Layer.hdf"])));
+        fs::write(dir.join("M.g01.hdf"), g.bytes()).unwrap();
+        let mut layer = File::default();
+        layer.say("Terrain/t", "File", &[], Text(texts(&["t.tif"])));
+        fs::write(dir.join("Layer.hdf"), layer.bytes()).unwrap();
+        fs::write(dir.join("t.tif"), "pixels").unwrap();
+        let read = || {
+            let mut m = Texts::comparison(&dir.join("M.prj"), &dir.join("M.p01")).unwrap();
+            assert!(m.check(&false.into(), &|_| {}));
+            m
+        };
+        let was = read();
+        fs::write(dir.join("Layer.hdf"), "new infiltration").unwrap();
+        assert_ne!(was, read(), "{key}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

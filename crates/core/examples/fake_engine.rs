@@ -334,6 +334,13 @@ fn hec_ras(project: &str, exe: &str, task: &str, n: &str) {
         std::thread::sleep(std::time::Duration::from_secs(6));
     }
     made(folder, n, task == "prepare", exe);
+    if task == "compute" && text.contains("Fake=big") {
+        let f = std::fs::File::options()
+            .write(true)
+            .open(folder.join(format!("M.p{n}.hdf")))
+            .unwrap();
+        f.set_len(512 << 20).unwrap();
+    }
     if task == "compute" {
         write_more(folder, n);
     }
@@ -532,6 +539,9 @@ fn main() {
     }
     if args[0] == "capabilities" {
         note(&args[3]);
+        if mode == "slow check" {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+        }
         if mode == "error" {
             eprintln!("out of memory");
             std::process::exit(1);
