@@ -1,1 +1,1 @@
-The core can ask HEC-RAS to make geometry tables separately and keep them with their source files’ hashes. It keeps the geometry execution file with them. Fast-precompute and the same version of HEC-RAS can reuse a matching set in a working copy. The window does not offer the new step yet.
+The core can run the HEC-RAS geometry preprocessor alone and list the tables, messages and input files it kept. The window controls and reuse during preparation come later.

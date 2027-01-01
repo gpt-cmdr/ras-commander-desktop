@@ -247,7 +247,7 @@ impl NativeRun {
                     companions(&folder, &project.unwrap_or(&folder).join(plan))
                         .is_ok_and(|c| prepared::problem(made, &c).is_none())
                 }
-                Task::Compute | Task::Geometry => prepared::whole(made).is_ok(),
+                _ => prepared::whole(made).is_ok(),
             };
             (run.status, run.error) = match made.filter(good) {
                 Some(_) => (Some(Status::Written), None),

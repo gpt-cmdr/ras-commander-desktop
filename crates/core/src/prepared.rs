@@ -118,7 +118,7 @@ fn check(hdf: &Path, companions: &Companions) -> Result<(), String> {
     Ok(())
 }
 
-fn name(path: &Path) -> String {
+pub(crate) fn name(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
 }
@@ -178,6 +178,17 @@ pub fn whole(hdf: &Path) -> Result<(), String> {
     end[..long].copy_from_slice(start.get(at..at + long).ok_or_else(cut)?);
     if u64::from_le_bytes(end) > size {
         return Err(cut());
+    }
+    Ok(())
+}
+
+/// A geometry execution file needs data after its version line.
+pub(crate) fn execution(path: &Path, version: &str) -> Result<(), String> {
+    let head = ends(path)?;
+    let first = head.split(|b| *b == b'\n').next().unwrap_or_default();
+    if first.trim_ascii() != version.as_bytes() || !head.trim_ascii_end().contains(&b'\n') {
+        let file = name(path);
+        return Err(format!("Check the length and HEC-RAS version of {file}."));
     }
     Ok(())
 }

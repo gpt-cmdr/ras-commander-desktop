@@ -1,350 +1,221 @@
-//! Geometry property tables belong to a geometry, even when several plans name it.
-use super::{CHANGED, DEEP, NotKept, Task, extras, geometry_number, made_dir, runs};
-use crate::{attempt, engine::Status, results, tables};
-use ras_commander_fast_hdf::hdf::metadata::MetadataValue;
+//! Geometry tables are made once for all the plans that share a geometry.
+use super::{
+    DEEP, NotKept, Order, Task, extras, geometry_number, made_dir, outside, plan_number, runs,
+};
+use crate::{
+    attempt,
+    engine::Status,
+    prepared::{self, name},
+    tables,
+};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File};
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::SystemTime;
+use std::{fs, time::SystemTime};
 
-pub(super) fn text(plan: &Path) -> Result<PathBuf, String> {
+fn text(plan: &Path) -> Result<PathBuf, String> {
     let n = geometry_number(plan)
         .filter(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_digit()))
-        .ok_or_else(|| format!("{} names no geometry.", plan.display()))?;
+        .ok_or_else(|| format!("{} names no geometry.", name(plan)))?;
     Ok(plan.with_extension(format!("g{n}")))
 }
 
-fn hdf(g: &Path) -> PathBuf {
-    let mut p = g.as_os_str().to_owned();
-    p.push(".hdf");
-    p.into()
+pub(super) fn select(order: &mut Order) -> Result<(), String> {
+    if order.task == Task::Geometry {
+        let mut seen = std::collections::HashSet::new();
+        let mut plans = Vec::new();
+        for p in &order.plans {
+            let keys = outside::keys(p, fs::read(p).map_err(|e| outside::unreadable(p, &e))?)?;
+            let flow = keys.values("Flow File").next().unwrap_or_default();
+            if !flow.starts_with(['u', 'U']) {
+                return Err(format!("Choose an unsteady plan instead of {}.", name(p)));
+            }
+            if seen.insert(text(p)?) {
+                plans.push(p.clone())
+            }
+        }
+        order.plans = plans;
+    }
+    Ok(())
 }
 
-fn companion(g: &Path) -> PathBuf {
-    g.with_extension(format!("c{}", &super::plan_number(g)[1..]))
-}
+pub(super) type Inputs = BTreeMap<PathBuf, Input>;
 
-fn execution(g: &Path) -> PathBuf {
-    g.with_extension(format!("x{}", &super::plan_number(g)[1..]))
-}
-
-fn in_dir(dir: &Path, path: &Path) -> PathBuf {
-    dir.join(path.file_name().unwrap_or_default())
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct Fingerprint {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Input {
     length: u64,
     modified: SystemTime,
-    sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<Vec<u8>>,
 }
 
-fn read(p: &Path, stop: &AtomicBool) -> Result<Fingerprint, String> {
-    let error = |e: std::io::Error| super::outside::unreadable(p, &e);
-    let mut f = File::open(p).map_err(error)?;
-    let m = f.metadata().map_err(error)?;
-    let mut digest = Sha256::new();
-    let mut buf = vec![0; 256 << 10];
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            return Err(super::STOPPED.into());
-        }
-        let n = f.read(&mut buf).map_err(error)?;
-        if n == 0 {
-            break;
-        }
-        digest.update(&buf[..n]);
+// Compare the original bytes, before paths are rewritten or line endings changed.
+pub(super) fn original(ext: &str, bytes: &[u8]) -> Vec<u8> {
+    if ext != "prj" {
+        return bytes.to_vec();
     }
-    let sha256 = digest
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    Ok(Fingerprint {
+    let current = |line: &&[u8]| {
+        let key = line.split(|b| *b == b'=').next().unwrap_or_default();
+        key.trim_ascii().eq_ignore_ascii_case(b"current plan")
+    };
+    let lines = bytes.split_inclusive(|b| *b == b'\n');
+    lines.filter(|l| !current(l)).flatten().copied().collect()
+}
+
+fn numbered(ext: &str, kinds: &str) -> bool {
+    matches!(ext.as_bytes(),[k,b'0'..=b'9',b'0'..=b'9'] if kinds.as_bytes().contains(k))
+}
+
+pub(super) fn note(
+    inputs: &mut Inputs,
+    p: &Path,
+    m: &fs::Metadata,
+    text: Option<Vec<u8>>,
+) -> Result<(), String> {
+    let file = name(p).to_ascii_lowercase();
+    let ext = plan_number(p);
+    let log = file.ends_with(".txt") && file.split('.').any(|s| numbered(s, "p"));
+    if log
+        || ext.starts_with("bco")
+        || matches!(ext.as_str(), "log" | "dss")
+        || super::is_plan_result(&file)
+        || numbered(&ext, "pufqborxc")
+    {
+        return Ok(());
+    }
+    let input = Input {
         length: m.len(),
-        modified: m.modified().map_err(error)?,
-        sha256,
-    })
+        modified: m.modified().map_err(|e| outside::unreadable(p, &e))?,
+        text,
+    };
+    inputs.insert(p.into(), input);
+    Ok(())
 }
 
-impl Fingerprint {
-    fn same_date(&self, p: &Path) -> bool {
-        p.metadata()
-            .is_ok_and(|m| m.len() == self.length && m.modified().ok() == Some(self.modified))
-    }
-}
-
-type Inputs = BTreeMap<PathBuf, Fingerprint>;
-
-// Keep paths relative to the model. Never follow a reference that would take HEC-RAS
-// back out of its working copy. This includes dependencies named by a raster itself.
-fn dependencies(p: &Path) -> Result<Vec<String>, String> {
-    let mut paths = Vec::new();
-    let ext = super::plan_number(p);
-    if ext == "rasmap" || ext == "vrt" {
-        let xml = fs::read_to_string(p).map_err(|e| e.to_string())?;
-        let tree = roxmltree::Document::parse(&xml).map_err(|e| e.to_string())?;
-        for node in tree.descendants().filter(|n| n.is_element()) {
-            let kind = node.attribute("Type").unwrap_or_default().to_lowercase();
-            if node.has_tag_name("SourceFilename") {
-                if node.attribute("relativeToVRT") == Some("0") {
-                    return Err("A terrain picture is not relative to its VRT.".into());
-                }
-                paths.extend(node.text().map(String::from));
-            } else if node.has_tag_name("RASProjectionFilename")
-                || [
-                    "terrain",
-                    "landcover",
-                    "land cover",
-                    "soil",
-                    "infiltration",
-                    "impervious",
-                ]
-                .iter()
-                .any(|k| kind.contains(k))
-            {
-                paths.extend(node.attribute("Filename").map(String::from));
-            }
-        }
-    } else if ext == "hdf" {
-        let s = results::open(p)?;
-        let mut groups = vec![String::from("/")];
-        let root = s.group_members("/").map_err(|e| e.to_string())?;
-        for name in root.groups {
-            if name == "Geometry" {
-                groups.push(name)
-            } else if name == "Terrain" {
-                for group in s
-                    .group_members("Terrain")
-                    .map_err(|e| e.to_string())?
-                    .groups
-                {
-                    groups.push(format!("Terrain/{group}"));
-                }
-            }
-        }
-        for group in groups {
-            for a in s
-                .typed_group_attributes(&group)
-                .map_err(|e| e.to_string())?
-            {
-                let name = a.name.to_lowercase();
-                if (name.ends_with("filename") && name != "project filename"
-                    || name == "virtual dependencies"
-                    || name == "file")
-                    && let MetadataValue::Strings(names) = a.value
-                {
-                    paths.extend(
-                        names
-                            .into_iter()
-                            .map(|s| s.trim().to_owned())
-                            .filter(|s| !s.is_empty()),
-                    );
-                }
-            }
-        }
-        for ext in ["tif", "vrt"] {
-            let beside = p.with_extension(ext);
-            if beside.is_file() {
-                paths.push(beside.file_name().unwrap().to_string_lossy().into_owned());
-            }
-        }
-    }
-    Ok(paths)
-}
-
-fn inputs(g: &Path, stop: &AtomicBool) -> Result<Inputs, String> {
-    let root = g.parent().ok_or("The geometry has no folder.")?;
-    let mut todo = vec![g.to_owned()];
-    todo.extend(
-        [hdf(g), companion(g), g.with_extension("rasmap")]
-            .into_iter()
-            .filter(|p| p.exists()),
-    );
-    let mut found = Inputs::new();
-    while let Some(p) = todo.pop() {
-        let key = p.strip_prefix(root).map_err(|e| e.to_string())?.to_owned();
-        if found.contains_key(&key) {
-            continue;
-        }
-        found.insert(key, read(&p, stop)?);
-        for name in dependencies(&p).map_err(|e| format!("{}: {e}", p.display()))? {
-            let relative = PathBuf::from(name.replace('\\', "/"));
-            if relative.is_absolute()
-                || relative.components().any(|c| {
-                    matches!(
-                        c,
-                        std::path::Component::Prefix(_) | std::path::Component::RootDir
-                    )
-                })
-            {
-                return Err(format!(
-                    "{} names an absolute path, {name}. Make a self-contained copy first.",
-                    p.display()
-                ));
-            }
-            let next = std::path::absolute(p.parent().unwrap().join(relative))
-                .map_err(|e| e.to_string())?;
-            if !next.starts_with(root)
-                || next
-                    .components()
-                    .any(|c| c == std::path::Component::ParentDir)
-            {
-                return Err(format!(
-                    "{} names a file outside the project: {name}. Make a self-contained copy first.",
-                    p.display()
-                ));
-            }
-            todo.push(next);
-        }
-    }
-    Ok(found)
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(super) struct Proof {
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Source {
     geometry: PathBuf,
     inputs: Inputs,
-    plan_sha256: String,
-    executable_sha256: String,
-    output: Option<Fingerprint>,
-    companion: Option<Fingerprint>,
-    execution: Option<Fingerprint>,
+    before: Option<(u64, SystemTime)>,
 }
 
-impl Proof {
-    pub(super) fn begin(plan: &Path, exe: &Path, stop: &AtomicBool) -> Result<Self, String> {
-        let g = text(plan)?;
+fn stamp(p: &Path) -> Option<(u64, SystemTime)> {
+    let m = p.metadata().ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+pub(super) fn check_parent(copy: &Path, p: &Path) -> Result<(), String> {
+    let local = p.strip_prefix(copy).map_err(|e| e.to_string())?;
+    let depth = local.components().count();
+    attempt::way(p.parent().unwrap(), depth).map_err(|_| format!("Cannot safely copy {}.", name(p)))
+}
+
+fn safe(p: &Path) -> std::io::Result<()> {
+    match p.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => attempt::inside(p),
+    }
+}
+
+impl Source {
+    pub(super) fn begin(plan: &Path, copy: &Path, all: &Inputs) -> Result<Self, String> {
+        let geometry = PathBuf::from(name(&text(plan)?));
+        let g = copy.join(&geometry);
+        let hdf = g.with_added_extension("hdf");
+        let n = &plan_number(&g)[1..];
+        let x = g.with_extension(format!("x{n}"));
+        let plan = copy.join(name(plan));
+        let problem = |_| format!("Cannot prepare a safe working copy for {}.", name(&g));
+        attempt::inside(copy).map_err(problem)?;
+        let c = g.with_extension(format!("c{n}"));
+        for path in [&g, &plan, &hdf, &c] {
+            safe(path).map_err(problem)?
+        }
+        let data = |ext| plan.with_added_extension(ext);
+        for path in [x, data("data_errors.txt"), data("data_warnings.txt")] {
+            safe(&path).map_err(problem)?;
+            if path.exists() {
+                fs::remove_file(&path).map_err(problem)?
+            }
+        }
+        let mut inputs = all.clone();
+        inputs.retain(|path, _| {
+            let s = name(path).to_ascii_lowercase();
+            let base = s.strip_suffix(".hdf").unwrap_or(&s);
+            !numbered(&plan_number(Path::new(base)), "g") || base.eq_ignore_ascii_case(&name(&g))
+        });
+        let before = stamp(&hdf);
         Ok(Self {
-            geometry: g.file_name().unwrap().into(),
-            inputs: inputs(&g, stop)?,
-            plan_sha256: read(plan, stop)?.sha256,
-            executable_sha256: read(exe, stop)?.sha256,
-            output: None,
-            companion: None,
-            execution: None,
+            geometry,
+            inputs,
+            before,
         })
     }
 
-    fn check(&self, g: &Path, stop: &AtomicBool) -> Result<bool, String> {
-        if g.file_name() != Some(self.geometry.as_os_str()) {
-            return Ok(false);
-        }
-        let now = inputs(g, stop)?;
-        Ok(now.len() == self.inputs.len()
-            && now
-                .iter()
-                .all(|(k, v)| self.inputs.get(k).is_some_and(|f| f.sha256 == v.sha256)))
-    }
-
-    pub(super) fn copied(&self, plan: &Path, copy: &Path, stop: &AtomicBool) -> Result<(), String> {
-        let g = text(plan)?;
-        let local = in_dir(copy, &g);
-        if text(&in_dir(copy, plan))? != local
-            || local.file_name() != Some(self.geometry.as_os_str())
-        {
-            return Err(CHANGED.into());
-        }
-        // The native copy normalises line endings in geometry text.
-        for (name, original) in &self.inputs {
-            let p = copy.join(name);
-            if read(&p, stop)?.sha256 != original.sha256
-                && !(p == local
-                    && fs::read(&p).ok() == fs::read(&g).ok().map(super::outside::whole_lines))
-            {
-                return Err(format!("{CHANGED}: {}", name.display()));
+    fn changed(&self, root: &Path) -> bool {
+        self.inputs.iter().any(|(key, was)| {
+            let path = root.join(key);
+            if let Some(text) = &was.text {
+                return !fs::read(&path).is_ok_and(|b| original(&plan_number(key), &b) == *text);
             }
-        }
-        if !self.check(&g, stop)? {
-            return Err(CHANGED.into());
-        }
-        Ok(())
-    }
-}
-
-fn table_file(p: &Path) -> Result<tables::Catalog, String> {
-    let catalog = tables::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
-    if catalog.kind != tables::Kind::Geometry || catalog.no_tables().is_some() {
-        return Err(format!("{} has no geometry property tables.", p.display()));
-    }
-    Ok(catalog)
-}
-
-impl Proof {
-    // Unlike .c##, which HEC-RAS can leave alone, .x## must come from this run.
-    pub(super) fn clear_execution(&self, copy: &Path) -> Result<(), String> {
-        let c = execution(&copy.join(&self.geometry));
-        match fs::remove_file(&c) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(format!("{}: {e}", c.display()))
-            }
-            _ => Ok(()),
-        }
+            stamp(&path) != Some((was.length, was.modified))
+        })
     }
 
     pub(super) fn publish(
-        mut self,
+        &self,
         plan: &Path,
-        copy: &Path,
         to: &Path,
-        stop: &AtomicBool,
-    ) -> Result<Self, NotKept> {
-        use NotKept::Useless;
-        let later = |e| NotKept::NotYet(attempt::reason(e));
+        extras: &extras::Extras,
+    ) -> Result<Option<String>, NotKept> {
+        use NotKept::{NotYet, Useless};
+        let copy = &extras.copy;
+        let later = |e| NotYet(attempt::reason(e));
         attempt::inside(copy).map_err(later)?;
         attempt::way(to, DEEP).map_err(later)?;
-        let g = text(plan).map_err(Useless)?;
-        if read(plan, stop).map_err(Useless)?.sha256 != self.plan_sha256
-            || !self.check(&g, stop).map_err(Useless)?
-        {
-            return Err(Useless(CHANGED.into()));
+        if self.changed(plan.parent().unwrap()) {
+            return Err(Useless(super::CHANGED.into()));
         }
-        let local = in_dir(copy, &g);
-        let source = hdf(&local);
-        let save = |p: &Path| {
-            let dest = in_dir(to, p);
-            for file in [p, &dest, &dest.with_extension("part")] {
-                if file.symlink_metadata().is_ok() {
-                    attempt::inside(file).map_err(later)?;
+        let g = copy.join(&self.geometry);
+        let n = &plan_number(&g)[1..];
+        let hdf = g.with_added_extension("hdf");
+        let x = g.with_extension(format!("x{n}"));
+        let c = g.with_extension(format!("c{n}"));
+        let files = [&x, &c, &hdf]
+            .into_iter()
+            .filter(|p| *p != &c || p.exists());
+        for p in files.clone() {
+            safe(p).map_err(later)?;
+            fs::File::open(p).map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => {
+                    Useless(format!("HEC-RAS did not write {}.", name(p)))
                 }
-            }
+                _ => later(e),
+            })?;
+        }
+        if stamp(&hdf) == self.before {
+            return Err(Useless(format!("HEC-RAS left {} unchanged.", name(&hdf))));
+        }
+        let cat =
+            tables::open(&hdf).map_err(|_| Useless(format!("{} cannot be read.", name(&hdf))))?;
+        if cat.kind != tables::Kind::Geometry || cat.no_tables().is_some() {
+            return Err(Useless(format!("{} has no geometry tables.", name(&hdf))));
+        }
+        prepared::execution(&x, cat.version.as_deref().unwrap_or_default()).map_err(Useless)?;
+        for p in files {
+            let dest = to.join(name(p));
+            safe(&dest).map_err(later)?;
+            safe(&dest.with_extension("part")).map_err(later)?;
             extras::take(p, &dest, true).map_err(later)?;
-            read(&dest, stop).map_err(Useless)
-        };
-        table_file(&source).map_err(Useless)?;
-        let x = execution(&local);
-        if !x.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
-            return Err(Useless(format!(
-                "HEC-RAS did not write a new {}.",
-                x.display()
-            )));
         }
-        self.execution = Some(save(&x)?);
-        let c = companion(&local);
-        if c.is_file() {
-            self.companion = Some(save(&c)?);
-        }
-        let output = save(&source)?;
-        if self
-            .inputs
-            .get(&hdf(&self.geometry))
-            .is_some_and(|f| f.sha256 == output.sha256 && f.same_date(&source))
-        {
-            return Err(Useless(
-                "HEC-RAS left the old geometry file unchanged.".into(),
-            ));
-        }
-        self.output = Some(output);
-        Ok(self)
+        safe(&to.join(extras::MESSAGES)).map_err(later)?;
+        extras.keep_messages(to).map_err(later)?;
+        Ok(None)
     }
 }
 
-/// One choice in the property tables panel. A date can rule out a match, never prove one.
-#[derive(Clone, Debug)]
+/// One choice in the table viewer, or an explanation if the project file cannot be read.
+#[derive(Clone, Debug, Default)]
 pub struct GeometryFile {
     pub path: PathBuf,
     pub description: String,
@@ -353,66 +224,32 @@ pub struct GeometryFile {
     pub version: Option<String>,
     pub computed: Option<String>,
     pub changed: bool,
-    proof: Option<Proof>,
 }
 
-impl GeometryFile {
-    /// Full check on request. No record means no proof.
-    pub fn matches(&self, plan: &Path, stop: &AtomicBool) -> Result<bool, String> {
-        let Some(proof) = &self.proof else {
-            return Ok(false);
-        };
-        let Some(out) = &proof.output else {
-            return Ok(false);
-        };
-        let g = text(plan)?;
-        if !proof.check(&g, stop)? || read(&self.path, stop)?.sha256 != out.sha256 {
-            return Ok(false);
-        }
-        let Some(x) = &proof.execution else {
-            return Ok(false);
-        };
-        let path = in_dir(self.path.parent().unwrap(), &execution(&g));
-        if x.length == 0 || attempt::inside(&path).is_err() || read(&path, stop)?.sha256 != x.sha256
-        {
-            return Ok(false);
-        }
-        if let Some(f) = &proof.companion {
-            let c = in_dir(self.path.parent().unwrap(), &companion(&g));
-            return Ok(attempt::inside(&c).is_ok() && read(&c, stop)?.sha256 == f.sha256);
-        }
-        Ok(true)
-    }
-}
-
-/// One snapshot for the list of plans. Each record is read once and each geometry opened once.
+/// Build on a project reader thread. Read each record and each geometry only once per list.
 pub struct GeometryFiles {
-    made: Vec<(super::NativeRun, Proof)>,
+    made: Vec<(super::NativeRun, Source)>,
     cache: HashMap<PathBuf, Vec<GeometryFile>>,
 }
 
 impl GeometryFiles {
     pub fn new(runs_dir: &Path) -> Self {
-        let folders = fs::read_dir(made_dir(runs_dir))
-            .into_iter()
+        let dirs = fs::read_dir(made_dir(runs_dir)).into_iter().flatten();
+        let mut made: Vec<_> = dirs
             .flatten()
-            .flatten();
-        let mut made: Vec<_> = folders
             .filter_map(|e| {
                 attempt::way(&e.path(), DEEP).ok()?;
-                runs::record(&e.path())
-            })
-            .filter(|r| r.task == Task::Geometry && r.status() == Status::Written)
-            .filter_map(|mut r| {
-                let proof = serde_json::from_value(r.extra.remove("geometry")?).ok()?;
-                Some((r, proof))
+                let mut r = runs::record(&e.path())?;
+                if r.task != Task::Geometry || r.status() != Status::Written {
+                    return None;
+                }
+                let source = serde_json::from_value(r.extra.remove("geometry")?).ok()?;
+                Some((r, source))
             })
             .collect();
         made.sort_by_key(|(r, _)| std::cmp::Reverse(r.started_ms));
-        Self {
-            made,
-            cache: HashMap::new(),
-        }
+        let cache = HashMap::new();
+        Self { made, cache }
     }
 
     /// Newest first, then the project's own file. An empty list means no tables.
@@ -421,158 +258,66 @@ impl GeometryFiles {
         if let Some(files) = self.cache.get(&g) {
             return Ok(files.clone());
         }
-        let root = g.parent().unwrap();
         let mut files = Vec::new();
-        for (run, proof) in &self.made {
-            if g.file_name() != Some(proof.geometry.as_os_str()) {
+        for (run, source) in &self.made {
+            if g.file_name() != Some(source.geometry.as_os_str()) {
                 continue;
             }
-            let path = in_dir(&run.folder, &hdf(&g));
-            if !path.is_file() || attempt::inside(&path).is_err() {
+            let path = run.folder.join(source.geometry.with_added_extension("hdf"));
+            if attempt::inside(&path).is_err() || !path.is_file() {
                 continue;
             }
-            let Some(output) = &proof.output else {
-                continue;
-            };
-            let changed = !output.same_date(&path)
-                || proof
-                    .execution
-                    .as_ref()
-                    .is_none_or(|x| !x.same_date(&in_dir(&run.folder, &execution(&g))))
-                || proof
-                    .companion
-                    .as_ref()
-                    .is_some_and(|f| !f.same_date(&in_dir(&run.folder, &companion(&g))))
-                || [hdf(&g), companion(&g), g.with_extension("rasmap")]
-                    .iter()
-                    .any(|p| {
-                        p.exists() && !proof.inputs.contains_key(Path::new(p.file_name().unwrap()))
-                    })
-                || proof.inputs.iter().any(|(name, f)| {
-                    !name
-                        .components()
-                        .all(|c| matches!(c, std::path::Component::Normal(_)))
-                        || !f.same_date(&root.join(name))
-                });
+            let changed = source.changed(g.parent().unwrap());
             let state = if changed {
-                "inputs or tables have changed"
+                "Inputs have changed since"
             } else {
-                "no change seen"
+                "No change seen"
             };
+            let by = format!("Made by HEC-RAS {}", run.hec_ras);
             files.push(GeometryFile {
-                description: format!("Made by HEC-RAS {} — {state} (by date only)", run.hec_ras),
+                description: format!("{by}. {state} (large files by size and date)."),
                 version: Some(run.hec_ras.clone()),
                 computed: Some(crate::engine::stamp(run.started_ms / 1000)),
                 attempt: run.attempt().map(String::from),
                 messages: extras::messages(&path),
-                proof: Some(proof.clone()),
                 path,
                 changed,
             });
         }
-        let path = hdf(&g);
-        if path.exists() {
-            let cat = tables::open(&path).map_err(|e| e.to_string())?;
-            if cat.no_tables().is_none() && cat.kind == tables::Kind::Geometry {
-                let date = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
-                let changed = date(&g).zip(date(&path)).is_some_and(|(a, b)| a > b);
-                let state = if changed {
-                    "geometry text is newer (by date only)"
-                } else {
-                    "by date only"
-                };
+        let path = g.with_added_extension("hdf");
+        if path.try_exists().unwrap_or(true) {
+            let cat = attempt::inside(&path)
+                .ok()
+                .and_then(|_| tables::open(&path).ok());
+            let changed = stamp(&g).zip(stamp(&path)).is_some_and(|(a, b)| a.1 > b.1);
+            let state = if changed {
+                "geometry text is newer"
+            } else {
+                "no change seen"
+            };
+            let label = format!("As found — {state} (by date only).");
+            let description = match &cat {
+                Some(c) if c.kind != tables::Kind::Geometry || c.no_tables().is_some() => None,
+                Some(_) => Some(format!("{label} The version does not identify the maker.")),
+                None => Some(format!("{} cannot be read.", name(&path))),
+            };
+            if let Some(description) = description {
+                let version = cat.as_ref().and_then(|c| c.version.clone());
+                let computed = cat.and_then(|c| {
+                    c.computed
+                        .or_else(|| c.areas.into_iter().find_map(|a| a.computed))
+                });
                 files.push(GeometryFile {
-                    description: format!(
-                        "As found — {state}. The file version does not say what made the tables."
-                    ),
-                    version: cat.version,
-                    computed: cat
-                        .computed
-                        .or_else(|| cat.areas.into_iter().find_map(|a| a.computed)),
+                    description,
+                    version,
+                    computed,
                     changed,
-                    attempt: None,
-                    messages: None,
-                    proof: None,
                     path,
+                    ..Default::default()
                 });
             }
         }
         self.cache.insert(g, files.clone());
         Ok(files)
-    }
-
-    pub(super) fn stage(
-        &mut self,
-        order: &super::Order,
-        plan: &Path,
-        copy: &Path,
-        stop: &AtomicBool,
-        say: &dyn Fn(super::Said),
-        native: Option<&str>,
-    ) -> Result<Option<(PathBuf, serde_json::Value)>, String> {
-        if self.made.is_empty() {
-            return Ok(None);
-        }
-        let g = text(plan)?;
-        if !self
-            .made
-            .iter()
-            .any(|(_, p)| Some(p.geometry.as_os_str()) == g.file_name())
-        {
-            return Ok(None);
-        }
-        let Ok(files) = self.for_plan(plan) else {
-            return Ok(None);
-        };
-        for file in files {
-            let Some(proof) = &file.proof else { continue };
-            if native.is_some_and(|version| file.version.as_deref() != Some(version))
-                || !file.matches(plan, stop).unwrap_or(false)
-            {
-                if stop.load(Ordering::Relaxed) {
-                    return Err(super::STOPPED.into());
-                }
-                continue;
-            }
-            if native.is_none() {
-                let root = order.project.parent().ok_or("The project has no folder.")?;
-                fs::create_dir(copy).map_err(|e| e.to_string())?;
-                super::copy_project(order, root, copy, &|| stop.load(Ordering::Relaxed), say)?;
-            }
-            proof.copied(plan, copy, stop)?;
-            let dest = in_dir(copy, &file.path);
-            let install = |source: &Path, to: &Path, fingerprint: &Fingerprint| {
-                fs::copy(source, to).map_err(|e| e.to_string())?;
-                if read(to, stop)?.sha256 != fingerprint.sha256 {
-                    return Err(CHANGED.to_owned());
-                }
-                Ok(())
-            };
-            install(&file.path, &dest, proof.output.as_ref().unwrap())?;
-            for (name, fingerprint) in [
-                (execution(&g), &proof.execution),
-                (companion(&g), &proof.companion),
-            ] {
-                let Some(c) = fingerprint else {
-                    if in_dir(copy, &name).exists() {
-                        fs::remove_file(in_dir(copy, &name)).map_err(|e| e.to_string())?;
-                    }
-                    continue;
-                };
-                install(
-                    &in_dir(file.path.parent().unwrap(), &name),
-                    &in_dir(copy, &name),
-                    c,
-                )?;
-            }
-            table_file(&dest)?;
-            let used = serde_json::json!({
-                "attempt": file.attempt, "version": file.version, "computed": file.computed,
-                "file": file.path.file_name().unwrap().to_string_lossy(),
-                "output": proof.output, "companion": proof.companion, "execution": proof.execution,
-            });
-            return Ok(Some((in_dir(copy, plan), used)));
-        }
-        Ok(None)
     }
 }

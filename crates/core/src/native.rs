@@ -551,11 +551,6 @@ fn carry_out(
     order.unchanged()?;
     let mut job = Job::begin(order, number)?;
     let result = job.work(order, control, say);
-    if order.task == Task::Geometry
-        && let Err(why) = &result
-    {
-        job.before_launch_failed(why);
-    }
     job.close(job::PATIENT);
     result
 }
@@ -715,7 +710,7 @@ fn keep(
             }
             let e = match task {
                 Task::Prepare => prepared::problem(&hdf, &its_own),
-                Task::Compute | Task::Geometry => prepared::whole(&hdf).err(),
+                _ => prepared::whole(&hdf).err(),
             };
             e.map(|e| format!("What was made cannot be used: {e}"))
         };
@@ -736,7 +731,7 @@ fn keep(
         }
         more = match (extras, task) {
             (Some((extras, last)), Task::Compute) => extras.keep(to, last),
-            (Some((extras, _)), Task::Prepare | Task::Geometry) => extras.keep_messages(to),
+            (Some((extras, _)), _) => extras.keep_messages(to),
             (None, _) => Ok(()),
         };
         let take = |name: &Path, stays| {
@@ -782,6 +777,8 @@ fn geometry_number(plan: &Path) -> Option<String> {
     name.strip_prefix(['g', 'G']).map(Into::into)
 }
 
+type Copied = (HashMap<PathBuf, String>, geometry::Inputs);
+
 /// The project's files, without earlier results the plans do not name. Returns where in the copy the
 /// plans write more than their results.
 fn copy_project(
@@ -790,7 +787,7 @@ fn copy_project(
     to: &Path,
     stopped: &dyn Fn() -> bool,
     say: &dyn Fn(Said),
-) -> Result<HashMap<PathBuf, String>, String> {
+) -> Result<Copied, String> {
     let failed = |p: &Path, e: std::io::Error| outside::unreadable(p, &e);
     // The copy itself is gone by the time somebody reads this.
     let full = |p: &Path, e: std::io::Error| {
@@ -816,6 +813,9 @@ fn copy_project(
                     && !name.eq_ignore_ascii_case(".git")
                     && !outside::loops_back(&path, from, to).map_err(|e| failed(&path, e))?
                 {
+                    if order.task == Task::Geometry {
+                        geometry::check_parent(to, &new)?;
+                    }
                     std::fs::create_dir(&new).map_err(|e| full(&path, e))?;
                     folders.push((path, new));
                 }
@@ -824,8 +824,8 @@ fn copy_project(
             }
         }
     }
-    let outside::Contents { mut texts, written } =
-        outside::include(order, from, to, &mut files, stopped)?;
+    let mut inputs = geometry::Inputs::new();
+    let mut contents = outside::include(order, from, to, &mut files, stopped)?;
     #[cfg(all(test, windows))]
     crash_tests::pause("copying", &order.project);
     let total: u64 = files.iter().map(|(.., about)| about.len()).sum();
@@ -837,7 +837,7 @@ fn copy_project(
             return Err(STOPPED.into());
         }
         // Use the very text we checked, even if someone has since saved the plan again.
-        let text = texts.remove(&path);
+        let text = contents.texts.remove(&path);
         let data = text.is_none()
             && ["dss", "hdf", "rst"].iter().any(|e| {
                 let extension = path.extension();
@@ -847,7 +847,16 @@ fn copy_project(
             Some(bytes) => Box::new(std::io::Cursor::new(bytes)),
             None => Box::new(std::fs::File::open(&path).map_err(|e| failed(&path, e))?),
         };
-        let mut write = std::fs::File::create(&new).map_err(|e| full(&path, e))?;
+        let mut write = if order.task == Task::Geometry {
+            let original = contents.originals.remove(&path);
+            let key = path.strip_prefix(from).unwrap_or(&path);
+            geometry::note(&mut inputs, key, &about, original)?;
+            geometry::check_parent(to, &new)?;
+            std::fs::File::create_new(&new)
+        } else {
+            std::fs::File::create(&new)
+        }
+        .map_err(|e| full(&path, e))?;
         loop {
             if stopped() {
                 return Err(STOPPED.into());
@@ -882,7 +891,7 @@ fn copy_project(
             let _ = write.set_modified(time);
         }
     }
-    Ok(written)
+    Ok((contents.written, inputs))
 }
 
 /// `model.p02.hdf` or `model.p02.tmp.hdf`.
@@ -916,17 +925,19 @@ impl Work {
     }
 
     pub fn observed(
-        order: Order,
+        mut order: Order,
         wake: impl Fn() + Clone + Send + 'static,
         report: impl Fn(&Said) + Send + 'static,
         ended: impl FnOnce(&Result<(), String>) + Send + 'static,
     ) -> Self {
+        let selected = geometry::select(&mut order);
         let left = order.plans.iter().map(|p| plan_number(p)).collect();
         let number = attempt::new_key();
         let own = number.clone().unwrap_or_default();
         let (task, now) = (order.task, Instant::now());
         Self::with(own, task, left, now, wake, move |control, say| {
             let result = crate::solvers::ordinary_job().and_then(|_job| {
+                selected?;
                 carry_out(&order, &number?, control, &|s| {
                     report(&s);
                     say(s);

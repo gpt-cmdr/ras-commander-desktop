@@ -6,7 +6,7 @@
 //! says into `said`, and `04.taken` tells it that the results of plan 04 are out of its way.
 
 use super::extras::{Extras, patient};
-use super::geometry::{self, GeometryFiles, Proof};
+use super::geometry;
 use super::runs::{NativeRun, now_ms, record};
 use super::{
     ANSWER_BOX, DEEP, HecRas, NotKept, Order, SCRIPT, STOPPED, Said, Task, copy_project, declined,
@@ -77,8 +77,8 @@ pub struct Job {
 #[derive(Clone, Serialize, Deserialize)]
 struct Attempt {
     plan: PathBuf,
-    #[serde(default)]
-    geometry: Option<Proof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    geometry: Option<geometry::Source>,
     /// Where its record is, and later its results.
     folder: PathBuf,
 }
@@ -150,12 +150,7 @@ impl Job {
             geometry: None,
             folder: new_name(&order.runs_dir, plan),
         });
-        let mut seen = std::collections::HashSet::new();
-        for a in attempts {
-            if order.task != Task::Geometry || seen.insert(geometry::text(&a.plan)?) {
-                self.left.push(a);
-            }
-        }
+        self.left = attempts.collect();
         fs::create_dir(&self.place).map_err(attempt::not_noted)?;
         self.save()?;
         self.pause("noted");
@@ -256,19 +251,6 @@ impl Job {
         self.pause("settled");
     }
 
-    pub(super) fn before_launch_failed(&mut self, why: &str) {
-        if self.process.is_none() {
-            while !self.left.is_empty() {
-                let status = if why == STOPPED {
-                    Status::Cancelled
-                } else {
-                    Status::Failed
-                };
-                self.end(0, status, Some(why), Some(now_ms()));
-            }
-        }
-    }
-
     /// Carries out what was noted.
     pub(super) fn work(
         &mut self,
@@ -285,7 +267,18 @@ impl Job {
         let copied = |job: &mut Self| {
             let copy = job.new_copy(beside, &format!(".hec-ras-copy-of-{stem}"), "")?;
             let stopped = || control.stop.load(Ordering::Relaxed);
-            let written = copy_project(order, folder, &copy, &stopped, say)?;
+            let (written, inputs) = copy_project(order, folder, &copy, &stopped, say)?;
+            if order.task == Task::Geometry {
+                for a in &mut job.left {
+                    a.geometry = Some(geometry::Source::begin(&a.plan, &copy, &inputs)?);
+                }
+                for a in &job.left {
+                    let save = |r: &mut NativeRun| {
+                        r.extra.insert("geometry".into(), json!(a.geometry));
+                    };
+                    job.write(a, save).1?;
+                }
+            }
             // It has the texts that a person was asked about. What was copied after them can be newer.
             order.unchanged()?;
             job.extras = Extras::new(&copy, written);
@@ -298,27 +291,14 @@ impl Job {
         let asked = rust.is_some() && !order.texts.is_empty();
         let copy = asked.then(|| copied(self)).transpose()?;
         if let Some(exe) = rust {
-            let mut tables = GeometryFiles::new(&order.runs_dir);
             for plan in &order.plans {
                 say(Said::Doing(RUST.into()));
                 let n = plan_number(plan);
                 let made =
                     self.new_copy(beside, &format!(".pre-compute-of-{stem}"), &format!("-{n}"))?;
-                let staged =
-                    tables.stage(order, plan, &made.join("model"), &control.stop, say, None)?;
-                let plan = if let Some((local, source)) = &staged {
-                    let a = &self.left[self.at(&n).unwrap()];
-                    self.write(a, |r| {
-                        r.extra.insert("geometry_used".into(), source.clone());
-                    })
-                    .1?;
-                    local.clone()
-                } else {
-                    self.read_by_rust(plan)
-                };
                 let out = made.join("files");
                 let mut c = quiet(exe);
-                c.arg("build").arg(plan);
+                c.arg("build").arg(self.read_by_rust(plan));
                 c.arg("--out").arg(&out);
                 let why = match self.launch(c, &out, Some(&n)) {
                     Err(e) => Some(format!("it did not start: {e}")),
@@ -336,14 +316,7 @@ impl Job {
                 match (why, &order.hec_ras) {
                     (None, _) => say(Said::Ended(n, None)),
                     // HEC-RAS does it below.
-                    (Some(why), Ok(_)) => {
-                        let a = &self.left[self.at(&n).unwrap()];
-                        self.write(a, |r| {
-                            r.extra.remove("geometry_used");
-                            r.extra.insert("precompute_refusal".into(), json!(why));
-                        })
-                        .1?;
-                    }
+                    (Some(_), Ok(_)) => {}
                     (Some(why), Err(missing)) => {
                         let why = needs_hec_ras(missing, &why);
                         if let Some(at) = self.at(&n) {
@@ -358,27 +331,8 @@ impl Job {
             return Ok(());
         }
         let HecRas { release, python } = order.hec_ras.as_ref().map_err(Clone::clone)?;
-        if self.task == Task::Geometry {
-            for a in &mut self.left {
-                a.geometry = Some(Proof::begin(&a.plan, &release.exe, &control.stop)?);
-            }
-            self.save()?;
-        }
         let copy = copy.map_or_else(|| copied(self), Ok)?;
-        for a in &self.left {
-            if let Some(proof) = &a.geometry {
-                proof.copied(&a.plan, &copy, &control.stop)?;
-                proof.clear_execution(&copy)?;
-                self.write(a, |r| {
-                    r.extra.insert("geometry".into(), json!(proof));
-                })
-                .1?;
-            }
-        }
 
-        if self.task == Task::Geometry {
-            order.unchanged()?;
-        }
         let run_py = self.place.join("run.py");
         fs::write(&run_py, SCRIPT).map_err(|e| format!("{}: {e}", run_py.display()))?;
         let mut command = quiet(python);
@@ -393,38 +347,7 @@ impl Job {
             Task::Prepare => "prepare",
             Task::Compute => "compute",
         });
-        let mut tables = (self.task == Task::Prepare).then(|| GeometryFiles::new(&order.runs_dir));
-        let mut installed = std::collections::HashMap::new();
-        for a in &self.left {
-            let mut number = a.number()[1..].to_owned();
-            if let Some(tables) = &mut tables
-                && let Ok(g) = geometry::text(&a.plan)
-            {
-                // Several plans may share a geometry. Check the untouched copy only once.
-                if let std::collections::hash_map::Entry::Vacant(entry) = installed.entry(g.clone())
-                {
-                    entry.insert(tables.stage(
-                        order,
-                        &a.plan,
-                        &copy,
-                        &control.stop,
-                        say,
-                        Some(&release.name),
-                    )?);
-                }
-                if let Some((_, source)) = &installed[&g] {
-                    self.write(a, |r| {
-                        r.extra.insert("geometry_used".into(), source.clone());
-                    })
-                    .1?;
-                    number.insert(0, '+');
-                }
-            }
-            command.arg(number);
-        }
-        if !installed.is_empty() {
-            order.unchanged()?;
-        }
+        command.args(self.left().iter().map(|p| p[1..].to_owned()));
         command.env("PYTHONUTF8", "1");
         let child = self
             .launch(command, &run_py, None)
@@ -626,11 +549,8 @@ impl Job {
         stop: Option<&AtomicBool>,
         say: &dyn Fn(Said),
     ) {
-        let Attempt {
-            plan,
-            folder,
-            geometry,
-        } = self.left[at].clone();
+        let a = &self.left[at];
+        let (plan, folder) = (a.plan.clone(), a.folder.clone());
         let messages = said["messages"].as_array().into_iter().flatten();
         let messages = messages.filter_map(Value::as_str).map(str::to_owned);
         self.extras.messages = messages.collect();
@@ -642,27 +562,10 @@ impl Job {
             Some(e) => Err(with_messages(&format!("{e}{shown}"), &copy, &plan)),
             None => {
                 let saved = if self.task == Task::Geometry {
-                    let save = || {
-                        let proof = geometry.ok_or_else(|| {
-                            NotKept::Useless("No record of the geometry inputs.".into())
-                        })?;
-                        let made = proof.publish(
-                            &plan,
-                            &copy,
-                            &folder,
-                            stop.unwrap_or(&AtomicBool::new(false)),
-                        )?;
-                        self.extras
-                            .keep_messages(&folder)
-                            .map_err(|e| NotKept::NotYet(attempt::reason(e)))?;
-                        self.write(&self.left[at], |run| {
-                            run.extra.insert("geometry".into(), json!(made));
-                        })
-                        .1
-                        .map_err(NotKept::NotYet)?;
-                        Ok(None)
-                    };
-                    save()
+                    a.geometry
+                        .as_ref()
+                        .ok_or_else(|| NotKept::Useless("The geometry record is missing.".into()))
+                        .and_then(|g| g.publish(&plan, &folder, &self.extras))
                 } else {
                     let extras = Some((&mut self.extras, self.left.len() == 1));
                     keep(&copy, &plan, &folder, self.task, extras)
@@ -681,10 +584,6 @@ impl Job {
                 }
             }
         };
-        if self.task == Task::Geometry && stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
-            self.end(at, Status::Cancelled, Some(STOPPED), Some(ms));
-            return;
-        }
         match &kept {
             Ok(_) => {
                 // It reads all of the results, so not while a project is opened.

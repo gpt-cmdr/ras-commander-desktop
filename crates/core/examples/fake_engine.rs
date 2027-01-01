@@ -89,7 +89,7 @@ fn script(args: &[String]) {
         );
         let taken = std::path::Path::new(run_py).with_file_name(format!("{n}.taken"));
         for _ in 0..1200 {
-            if taken.exists() || plans.last().unwrap().trim_start_matches('+') == n {
+            if taken.exists() || plans.last().unwrap() == n {
                 return;
             }
             if folder.with_file_name("nobody").exists() {
@@ -99,22 +99,12 @@ fn script(args: &[String]) {
         }
         std::process::exit(1);
     };
-    for arg in plans {
-        let n = arg.trim_start_matches('+');
-        if arg.starts_with('+') {
-            assert_eq!(task, "prepare");
-            assert_eq!(std::fs::read(folder.join("M.x02")).unwrap(), b"fresh x");
-            assert_eq!(std::fs::read(folder.join("M.c02")).unwrap(), b"new");
-            assert_eq!(
-                std::fs::read(folder.join("M.g02.hdf")).unwrap(),
-                include_bytes!("../tests/data/tables.hdf")
-            );
-        }
+    for n in plans {
         if n != "10" {
             let since = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis();
             println!(r#"RAS-GUI {{"started": "{n}", "at": {since}}}"#);
         }
-        match n {
+        match n.as_str() {
             "05" => {
                 write_more(folder, n);
                 let messages = folder.join(format!("M.p{n}.computeMsgs.txt"));
@@ -170,8 +160,7 @@ fn hec_ras(project: &str, exe: &str, task: &str, n: &str) {
         wait_for_go(beside);
     }
     if task == "geometry" {
-        geometry(folder);
-        return;
+        return geometry(folder);
     }
     made(folder, n, task == "prepare", exe);
     if task == "compute" {
@@ -180,14 +169,25 @@ fn hec_ras(project: &str, exe: &str, task: &str, n: &str) {
 }
 
 fn geometry(folder: &std::path::Path) {
-    if !folder.join("omit x").exists() {
-        std::fs::write(folder.join("M.x02"), "fresh x").unwrap();
+    let mode = std::fs::read_to_string(folder.join("mode")).unwrap_or_default();
+    let x = match mode.as_str() {
+        "omit x" => None,
+        "cut" => Some("H"),
+        "one line" => Some("HEC-RAS 6.6\n"),
+        "wrong" => Some("HEC-RAS 7.0.2\nSection\n"),
+        _ => Some("HEC-RAS 6.6\nSection\n"),
+    };
+    if let Some(bytes) = x {
+        std::fs::write(folder.join("M.x02"), bytes).unwrap();
     }
-    std::fs::write(
-        folder.join("M.g02.hdf"),
-        include_bytes!("../tests/data/tables.hdf"),
-    )
-    .unwrap();
+    let file = folder.join("M.g02.hdf");
+    match mode.as_str() {
+        "old" => (),
+        "empty" => {
+            std::fs::write(file, include_bytes!("../tests/data/places-no-tables.hdf")).unwrap()
+        }
+        _ => std::fs::write(file, include_bytes!("../tests/data/tables.hdf")).unwrap(),
+    }
     std::fs::write(folder.join("M.c02"), "new").unwrap();
 }
 
@@ -207,12 +207,6 @@ fn pre_compute(plan: &str, out: &str) {
     std::fs::create_dir(out).unwrap();
     if n == "07" {
         wait_for_go(out.parent().unwrap().parent().unwrap());
-    }
-    if plan.with_file_name("cover.tif").exists() {
-        assert_eq!(
-            std::fs::read(plan.with_extension("g02.hdf")).unwrap(),
-            include_bytes!("../tests/data/tables.hdf")
-        );
     }
     made(out, n, true, "");
     if n == "06" {
