@@ -2,12 +2,11 @@
 //! numbers inside it for programs. Both are made from one copy of the comparison, without what is private.
 use super::words::{self, Said, side};
 use super::{
-    Comparison, Differences, Fact, Flooded, Kind, Lack, Largest, LeftOut, Moment, Numbers, Place,
-    Quantity, Refused, ResultFile, Row, Spread, TABLE, Tolerance, Volume, Word,
+    Comparison, Differences, Fact, Kind, Lack, Largest, LeftOut, Moment, Numbers, Place, Quantity,
+    Refused, ResultFile, Row, Spread, TABLE, Tolerance, Volume, Word,
 };
 use crate::snapshots::{private_lines, without_folder};
-use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 mod html;
@@ -242,447 +241,202 @@ fn private(
     (c, about, picture)
 }
 
-// The structure of the JSON. An agent's answer can be the same one.
-
-#[derive(Serialize)]
-pub struct Structure {
-    format: &'static str,
-    format_version: u32,
-    /// Of the table of rows in the rules.
-    table_version: u32,
-    program: Program,
-    saved: String,
-    project: Project,
-    plan: Plan,
-    out_of_date: Option<bool>,
-    status: Vec<String>,
-    difference: &'static str,
-    length_unit: &'static str,
-    results: Vec<Side>,
-    repeats_left_out: Vec<Why>,
-    tolerances: Vec<Limit>,
-    rows: Vec<RowOf>,
-    times_only_in: [Vec<String>; 2],
-    not_in_this_model: Vec<String>,
-    not_compared_not_built_yet: Vec<&'static str>,
-    picture: PictureOf,
-}
-
-#[derive(Serialize)]
-struct Program {
-    name: &'static str,
-    version: String,
-}
-
-#[derive(Serialize)]
-struct Project {
-    title: String,
-    file: String,
-    folder: Option<String>,
-}
-
-#[derive(Serialize)]
-struct Plan {
-    number: String,
-    title: String,
-}
-
-/// A number with its unit, or why there is none.
-#[derive(Serialize)]
-struct Number {
-    value: Option<f64>,
-    unit: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
-}
-
-#[derive(Serialize)]
-struct Why {
-    reason: String,
-    detail: Option<String>,
-}
-
-#[derive(Serialize)]
-struct Side {
-    which: String,
-    summary: String,
-    file: String,
-    folder: Option<String>,
-    bytes: u64,
-    modified: String,
-    sha256: String,
-    model_time: Option<Window>,
-    from_the_file: Vec<FactOf>,
-    /// Empty if there is no record that belongs to this file. The summary says so.
-    from_the_run_record: Vec<FactOf>,
-}
-
-#[derive(Serialize)]
-struct Window {
-    start: String,
-    end: String,
-    ended_early: bool,
-}
-
-#[derive(Serialize)]
-struct FactOf {
-    name: &'static str,
-    value: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    unit: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
-}
-
-#[derive(Serialize)]
-struct Limit {
-    name: &'static str,
-    used: Number,
-    usual: Number,
-    changed: bool,
-}
-
-#[derive(Serialize)]
-struct RowOf {
-    quantity: String,
-    place_kind: String,
-    area: Option<String>,
-    /// None for a volume error, which has no word.
-    word: Option<String>,
-    reason: Option<String>,
-    detail: Option<String>,
-    tolerance: Option<Against>,
-    wet_depth: Option<Number>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    differences: Option<DifferencesOf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    flooded: Option<FloodedOf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    volume_error: Option<[VolumeOf; 2]>,
-    hec_ras_runs_apart: Option<Apart>,
-    times_left_out: [usize; 2],
-    places_only_in: [Vec<String>; 2],
-    lacks: Vec<String>,
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum Against {
-    Fixed(Number),
-    Share {
-        share_of_largest_flow: f64,
-        least: Number,
-    },
-}
-
-#[derive(Serialize)]
-struct DifferencesOf {
-    values: u64,
-    places: u64,
-    equal: u64,
-    inside: u64,
-    outside: u64,
-    largest: Option<LargestOf>,
-    mean: Number,
-    size_99_percent: Number,
-    missing_in_first: u64,
-    missing_in_second: u64,
-    missing_in_both: u64,
-    dry_in_both: u64,
-    too_shallow: u64,
-    wet_in_one: u64,
-    reversed: u64,
-}
-
-#[derive(Serialize)]
-struct LargestOf {
-    place: String,
-    times: [Option<String>; 2],
-    first: Number,
-    second: Number,
-    difference: Number,
-    tolerance_here: Number,
-}
-
-#[derive(Serialize)]
-struct CellsOf {
-    cells: u64,
-    area: Number,
-}
-
-#[derive(Serialize)]
-struct FloodedOf {
-    in_both: CellsOf,
-    first_only: CellsOf,
-    second_only: CellsOf,
-    in_neither: u64,
-    inside: u64,
-    outside: u64,
-    missing_in_first: u64,
-    missing_in_second: u64,
-    missing_in_both: u64,
-}
-
-#[derive(Serialize)]
-struct VolumeOf {
-    error: Number,
-    percent: Number,
-}
-
-#[derive(Serialize)]
-struct Apart {
-    distance: Number,
-    place: Option<String>,
-    low_run: String,
-    low_run_time: Option<String>,
-    high_run: String,
-    high_run_time: Option<String>,
-}
-
-#[derive(Serialize)]
-struct PictureOf {
-    /// Which of the rows, counted from zero.
-    row: Option<usize>,
-    time: Option<String>,
-    largest_difference_marked: bool,
-    text: String,
-}
+// The JSON. An agent's answer can be the same one.
 
 const NO_VALUE: &str = "No value was compared.";
 
-fn number(value: Option<f64>, unit: impl Into<String>, why: &str) -> Number {
+/// A number with its unit, or why there is none.
+fn number(value: Option<f64>, unit: impl Into<String>, why: &str) -> Value {
     // Zero has no sign anywhere else.
     let value = value.filter(|v| v.is_finite()).map(|v| v + 0.);
-    Number {
-        value,
-        unit: unit.into(),
-        reason: value.is_none().then(|| why.to_owned()),
+    let mut number = json!({"value": value, "unit": unit.into()});
+    if value.is_none() {
+        number["reason"] = why.into();
     }
+    number
 }
 
 /// A number that can't be told only if it is too large for the computer.
-fn told(value: f64, unit: impl Into<String>) -> Number {
+fn told(value: f64, unit: impl Into<String>) -> Value {
     number(Some(value), unit, "The number is too large to be kept.")
 }
 
-fn time(t: Option<Moment>) -> Option<String> {
-    t.map(|t| t.to_string())
-}
-
-fn facts(run: &super::Run) -> Vec<FactOf> {
+fn facts(run: &super::Run) -> Vec<Value> {
     let of = |s: Said| {
-        let reason = (!matches!(s.value, Fact::Known(_))).then(|| s.text());
-        FactOf {
-            name: s.name,
-            unit: s.unit,
-            reason,
-            value: match s.value {
-                Fact::Known(v) => Some(v),
-                _ => None,
-            },
+        let mut fact = json!({"name": s.name, "value": null});
+        if let Some(unit) = s.unit {
+            fact["unit"] = unit.into();
         }
+        match &s.value {
+            Fact::Known(v) => fact["value"] = json!(v),
+            _ => fact["reason"] = s.text().into(),
+        }
+        fact
     };
     words::origin(run).into_iter().map(of).collect()
 }
 
-fn structure(c: &Comparison, about: &About, picture: Result<&Picture, &str>) -> Structure {
-    let split = |path: &Path| {
-        let folder = about.folders.then(|| path.parent()).flatten();
-        let name = path.file_name().unwrap_or_default();
-        (
-            name.to_string_lossy().into_owned(),
-            folder.map(|f| f.display().to_string()),
-        )
+fn structure(c: &Comparison, about: &About, picture: Result<&Picture, &str>) -> Value {
+    let file = |path: &Path| path.file_name().map(|n| n.to_string_lossy().into_owned());
+    let folder = |path: &Path| {
+        let folder = path.parent().filter(|_| about.folders);
+        folder.map(|f| f.display().to_string())
     };
-    let (file, folder) = split(&about.file);
     let results = c.files.iter().enumerate().map(|(i, f)| {
-        let (file, folder) = split(&f.path);
-        Side {
-            which: side(i),
-            summary: words::summary(c, i),
-            file,
-            folder,
-            bytes: f.length,
-            modified: crate::solvers::local_date(f.modified),
-            sha256: words::hex(&f.sha256),
-            model_time: c.windows.get(i).copied().flatten().map(|w| Window {
-                start: w.start.to_string(),
-                end: w.end.to_string(),
-                ended_early: w.ended_early,
-            }),
-            from_the_file: facts(&f.origin.file),
-            from_the_run_record: f.origin.record.as_ref().map_or_else(|_| Vec::new(), facts),
-        }
+        let window = c.windows.get(i).copied().flatten();
+        json!({
+            "which": side(i),
+            "summary": words::summary(c, i),
+            "file": file(&f.path),
+            "folder": folder(&f.path),
+            "bytes": f.length,
+            "modified": crate::solvers::local_date(f.modified),
+            "sha256": words::hex(&f.sha256),
+            "model_time": window.map(|w| json!({
+                "start": w.start.to_string(),
+                "end": w.end.to_string(),
+                "ended_early": w.ended_early,
+            })),
+            "from_the_file": facts(&f.origin.file),
+            // Empty if there is no record that belongs to this file. The summary says so.
+            "from_the_run_record": f.origin.record.as_ref().map_or_else(|_| Vec::new(), facts),
+        })
     });
     let limits = words::limits(c).into_iter().map(|l| {
         let of = |value| number(value, l.unit.clone(), "One mapping output interval.");
-        Limit {
-            name: l.name,
-            used: of(l.used),
-            usual: of(l.usual),
-            changed: l.changed(),
-        }
+        json!({"name": l.name, "used": of(l.used), "usual": of(l.usual), "changed": l.changed()})
     });
-    Structure {
-        format: FORMAT,
-        format_version: VERSION,
-        table_version: TABLE,
-        program: Program {
-            name: "RAS Commander Desktop",
-            version: about.version.clone(),
+    let left = c.excluded.iter();
+    let left = left.map(|e| json!({"reason": e.reason, "detail": e.detail}));
+    json!({
+        "format": FORMAT,
+        "format_version": VERSION,
+        // Of the table of rows in the rules.
+        "table_version": TABLE,
+        "program": {"name": "RAS Commander Desktop", "version": about.version},
+        "saved": about.saved,
+        "project": {
+            "title": about.project,
+            "file": file(&about.file),
+            "folder": folder(&about.file),
         },
-        saved: about.saved.clone(),
-        project: Project {
-            title: about.project.clone(),
-            file,
-            folder,
+        "plan": {"number": about.plan, "title": about.title},
+        "out_of_date": about.out_of_date,
+        "status": about.status,
+        "difference": "second minus first",
+        "length_unit": c.unit,
+        "results": results.collect::<Vec<_>>(),
+        "repeats_left_out": left.collect::<Vec<_>>(),
+        "tolerances": limits.collect::<Vec<_>>(),
+        "rows": c.rows.iter().map(|r| row(c, r)).collect::<Vec<_>>(),
+        "times_only_in": c.times_left_out.each_ref().map(|all| texts(all)),
+        "not_in_this_model": c.not_in_model,
+        "not_compared_not_built_yet": c.not_built,
+        "picture": {
+            // Which of the rows, counted from zero.
+            "row": picture.ok().map(|p| p.row),
+            "time": picture.ok().and_then(|p| p.time).as_ref().map(ToString::to_string),
+            "largest_difference_marked": picture.is_ok_and(|p| p.marked),
+            "text": picture.map_or_else(no_map, |p| shown(c, p)),
         },
-        plan: Plan {
-            number: about.plan.clone(),
-            title: about.title.clone(),
-        },
-        out_of_date: about.out_of_date,
-        status: about.status.clone(),
-        difference: "second minus first",
-        length_unit: c.unit,
-        results: results.collect(),
-        repeats_left_out: c
-            .excluded
-            .iter()
-            .map(|e| Why {
-                reason: e.reason.clone(),
-                detail: e.detail.clone(),
-            })
-            .collect(),
-        tolerances: limits.collect(),
-        rows: c.rows.iter().map(|r| row(c, r)).collect(),
-        times_only_in: c
-            .times_left_out
-            .each_ref()
-            .map(|all| all.iter().map(ToString::to_string).collect()),
-        not_in_this_model: c.not_in_model.clone(),
-        not_compared_not_built_yet: c.not_built.clone(),
-        picture: PictureOf {
-            row: picture.ok().map(|p| p.row),
-            time: picture.ok().and_then(|p| time(p.time)),
-            largest_difference_marked: picture.is_ok_and(|p| p.marked),
-            text: match picture {
-                Ok(p) => shown(c, p),
-                Err(why) => no_map(why),
-            },
-        },
-    }
+    })
 }
 
-fn row(c: &Comparison, r: &Row) -> RowOf {
+fn texts<T: ToString>(all: &[T]) -> Vec<String> {
+    all.iter().map(ToString::to_string).collect()
+}
+
+fn row(c: &Comparison, r: &Row) -> Value {
     let u = r.unit;
     let area = match &r.kind {
-        Kind::Cells(a) | Kind::Faces(a) | Kind::Area(a) => Some(a.clone()),
+        Kind::Cells(a) | Kind::Faces(a) | Kind::Area(a) => Some(a),
         _ => None,
     };
-    let cells = |n: super::Cells| CellsOf {
-        cells: n.number,
-        area: told(n.area, u),
-    };
-    let mut of = RowOf {
-        quantity: r.quantity.to_string(),
-        place_kind: r.kind.to_string(),
-        area,
-        word: r.word.map(|w| w.to_string()),
-        reason: r.reason.is_some().then(|| words::reason(r)),
-        detail: r.detail.clone(),
-        tolerance: r.tolerance.map(|t| match t {
-            Tolerance::Fixed(n) => Against::Fixed(told(
-                n,
-                match r.quantity {
-                    Quantity::FloodedCells => c.unit,
-                    _ => u,
-                },
-            )),
-            Tolerance::OfLargest { share, least } => Against::Share {
-                share_of_largest_flow: share,
-                least: told(least, u),
-            },
-        }),
-        wet_depth: r.wet_depth.map(|d| told(d, c.unit)),
-        differences: None,
-        flooded: None,
-        volume_error: None,
-        hec_ras_runs_apart: r.repeats.as_ref().map(|s| Apart {
-            distance: told(s.distance, words::plain_unit(&s.unit)),
-            place: s.place.as_ref().map(|p| words::place(r, p)),
-            low_run: words::run(s.runs[0]),
-            low_run_time: time(s.times[0]),
-            high_run: words::run(s.runs[1]),
-            high_run_time: time(s.times[1]),
-        }),
-        times_left_out: r.left_out.times,
-        places_only_in: r
-            .left_out
-            .places
-            .each_ref()
-            .map(|all| all.iter().map(|p| words::place(r, p)).collect()),
-        lacks: r.lacks.iter().map(ToString::to_string).collect(),
-    };
+    let time = |t: Option<Moment>| t.map(|t| t.to_string());
+    let place = |p: &Place| words::place(r, p);
+    let places = r.left_out.places.each_ref();
+    let tolerance = r.tolerance.map(|t| match t {
+        Tolerance::Fixed(n) if r.quantity == Quantity::FloodedCells => told(n, c.unit),
+        Tolerance::Fixed(n) => told(n, u),
+        Tolerance::OfLargest { share, least } => {
+            json!({"share_of_largest_flow": share, "least": told(least, u)})
+        }
+    });
+    let mut of = json!({
+        "quantity": r.quantity.to_string(),
+        "place_kind": r.kind.to_string(),
+        "area": area,
+        // A volume error has no word.
+        "word": r.word.map(|w| w.to_string()),
+        "reason": r.reason.is_some().then(|| words::reason(r)),
+        "detail": r.detail,
+        "tolerance": tolerance,
+        "wet_depth": r.wet_depth.map(|d| told(d, c.unit)),
+        "hec_ras_runs_apart": r.repeats.as_ref().map(|s| json!({
+            "distance": told(s.distance, words::plain_unit(&s.unit)),
+            "place": s.place.as_ref().map(place),
+            "low_run": words::run(s.runs[0]),
+            "low_run_time": time(s.times[0]),
+            "high_run": words::run(s.runs[1]),
+            "high_run_time": time(s.times[1]),
+        })),
+        "times_left_out": r.left_out.times,
+        "places_only_in": places.map(|all| all.iter().map(place).collect::<Vec<_>>()),
+        "lacks": texts(&r.lacks),
+    });
     match &r.numbers {
         Some(Numbers::Differences(d)) => {
-            of.differences = Some(DifferencesOf {
-                values: d.values,
-                places: d.places,
-                equal: d.equal,
-                inside: d.inside,
-                outside: d.outside,
-                largest: d.largest.as_ref().map(|l| LargestOf {
-                    place: words::place(r, &l.place),
-                    times: l.times.map(time),
-                    first: told(l.values[0], u),
-                    second: told(l.values[1], u),
-                    difference: told(l.difference, u),
-                    tolerance_here: told(l.tolerance, u),
-                }),
-                mean: number(d.mean, u, NO_VALUE),
-                size_99_percent: number(d.size_99, u, NO_VALUE),
-                missing_in_first: d.missing[0],
-                missing_in_second: d.missing[1],
-                missing_in_both: d.missing_in_both,
-                dry_in_both: d.dry_in_both,
-                too_shallow: d.too_shallow,
-                wet_in_one: d.wet_in_one,
-                reversed: d.other_way,
+            of["differences"] = json!({
+                "values": d.values,
+                "places": d.places,
+                "equal": d.equal,
+                "inside": d.inside,
+                "outside": d.outside,
+                "largest": d.largest.as_ref().map(|l| json!({
+                    "place": place(&l.place),
+                    "times": l.times.map(time),
+                    "first": told(l.values[0], u),
+                    "second": told(l.values[1], u),
+                    "difference": told(l.difference, u),
+                    "tolerance_here": told(l.tolerance, u),
+                })),
+                "mean": number(d.mean, u, NO_VALUE),
+                "size_99_percent": number(d.size_99, u, NO_VALUE),
+                "missing_in_first": d.missing[0],
+                "missing_in_second": d.missing[1],
+                "missing_in_both": d.missing_in_both,
+                "dry_in_both": d.dry_in_both,
+                "too_shallow": d.too_shallow,
+                "wet_in_one": d.wet_in_one,
+                "reversed": d.other_way,
             });
         }
         Some(Numbers::Flooded(f)) => {
-            let Flooded {
-                same_wetness: _,
-                in_both,
-                in_one,
-                in_neither,
-                within,
-                missing,
-                missing_in_both,
-            } = *f;
-            of.flooded = Some(FloodedOf {
-                in_both: cells(in_both),
-                first_only: cells(in_one[0]),
-                second_only: cells(in_one[1]),
-                in_neither,
-                inside: within,
-                outside: f.outside(),
-                missing_in_first: missing[0],
-                missing_in_second: missing[1],
-                missing_in_both,
+            let cells = |n: super::Cells| json!({"cells": n.number, "area": told(n.area, u)});
+            of["flooded"] = json!({
+                "in_both": cells(f.in_both),
+                "first_only": cells(f.in_one[0]),
+                "second_only": cells(f.in_one[1]),
+                "in_neither": f.in_neither,
+                "inside": f.within,
+                "outside": f.outside(),
+                "missing_in_first": f.missing[0],
+                "missing_in_second": f.missing[1],
+                "missing_in_both": f.missing_in_both,
             });
         }
         Some(Numbers::Volume(pair)) => {
-            of.volume_error = Some(pair.each_ref().map(|v| VolumeOf {
-                error: number(v.error, words::plain_unit(&v.unit), "Not recorded."),
-                percent: number(v.percent, "%", "Not recorded."),
-            }));
+            let of_one = |v: &Volume| {
+                json!({
+                    "error": number(v.error, words::plain_unit(&v.unit), "Not recorded."),
+                    "percent": number(v.percent, "%", "Not recorded."),
+                })
+            };
+            of["volume_error"] = json!(pair.each_ref().map(of_one));
         }
-        None => {
-            // A row without numbers always says why.
-            of.reason.get_or_insert_with(|| "Not compared.".into());
-        }
+        // A row without numbers always says why.
+        None if r.reason.is_none() => of["reason"] = "Not compared.".into(),
+        None => (),
     }
     of
 }
