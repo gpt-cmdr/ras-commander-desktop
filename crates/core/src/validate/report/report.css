@@ -29,12 +29,15 @@ h1 { font-size: 26px; margin-top: 28px; letter-spacing: -.01em; }
 h2 { font-size: 17px; margin: 36px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--line); color: var(--primary); }
 h3 { font-size: 14px; margin: 22px 0 6px; }
 p { margin: 8px 0; max-width: 78ch; }
-bdi, .any { overflow-wrap: anywhere; }
+bdi { overflow-wrap: anywhere; }
+a { color: var(--primary); text-decoration: none; }
+a:hover { text-decoration: underline; }
 .about { margin: 10px 0 0; display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; }
 .about dt { color: var(--second); }
 .about dd { margin: 0; }
 .about .main { font-weight: 600; }
-.lead { margin-top: 18px; }
+/* What the two results are. */
+.about :nth-last-of-type(2) { margin-top: 8px; }
 .old { margin: 20px 0 0; padding: 10px 14px; border: 1px solid var(--edge); border-left: 4px solid var(--text); border-radius: 4px; max-width: none; }
 .weak, small { color: var(--second); font-size: 12.5px; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -48,6 +51,16 @@ tbody th { font-weight: 400; }
 .limits { max-width: 680px; }
 /* The same columns in every table, so that their numbers stand below each other. */
 .rows { table-layout: fixed; }
+.over col { width: 15%; }
+.over col:first-child { width: 24%; }
+.over col:nth-child(2) { width: 27%; }
+.over col:nth-child(3) { width: 18%; }
+.over col:nth-child(5) { width: 16%; }
+.apart col { width: 13%; }
+.apart col:first-child { width: 21%; }
+.apart col:nth-child(2) { width: 23%; }
+.over tbody tr { border-bottom: 1px solid var(--line); }
+.over th, .over td { padding-top: 4px; padding-bottom: 4px; }
 .six col, .seven col { width: 13%; }
 .six col:first-child { width: 27%; }
 .six col:nth-child(2) { width: 18%; }
@@ -64,10 +77,11 @@ tbody th { font-weight: 400; }
 .eight col:nth-child(2) { width: 15%; }
 .three col { width: 36.5%; }
 .three col:first-child { width: 27%; }
-.rows th { overflow-wrap: anywhere; }
+.rows tbody th { overflow-wrap: anywhere; }
 .rows thead .n { white-space: normal; }
 .most { font-weight: 600; font-size: 15px; color: var(--primary); }
-.rows tr:first-child > * { padding-bottom: 2px; }
+.whole:target { background: var(--subtle); }
+.whole tr:first-child > * { padding-bottom: 2px; }
 .rows .more td { padding-top: 0; padding-bottom: 8px; color: var(--second); font-size: 12.5px; }
 .facts { display: flex; flex-wrap: wrap; gap: 0 18px; }
 .facts b { font-weight: 400; color: var(--second); }
@@ -90,7 +104,7 @@ figcaption { margin-top: 8px; }
 .terms dt { font-weight: 600; }
 .terms dd { margin: 0; max-width: 78ch; }
 
-@media screen and (max-width: 760px) {
+@media screen and (max-width: 860px) {
   .page { margin: 0; padding: 0 16px 24px; border-left: 0; border-right: 0; border-radius: 0; }
   h1 { font-size: 22px; }
   .firm img { height: 30px; }
@@ -107,8 +121,20 @@ figcaption { margin-top: 8px; }
   .rows td.why { display: block; }
   .rows td.why::before { content: none; }
   .rows .more td { padding: 4px 0 0; }
-  .sides col.what { width: 30%; }
-  .sides th, .sides td { padding: 5px 6px 5px 0; }
+  /* In the overview a row takes three lines. */
+  .over tr { display: grid; grid-template-columns: 1fr auto; gap: 1px 16px; padding: 8px 0; }
+  .over tbody { padding: 0; }
+  .over th[scope=row], .over td[data-l] { display: block; padding: 0; }
+  .over td:nth-child(2) { grid-area: 2 / 1 / 3 / 3; color: var(--second); }
+  .over td:nth-child(3), .over td:nth-child(5) { text-align: right; }
+  .over td:nth-child(6) { grid-column: 1 / 3; }
+  .over td:nth-child(-n+3)::before { content: none; }
+  .over td::before { margin-right: 6px; }
+  .sides, .sides tbody, .sides tr, .sides th, .sides td { display: block; padding: 0; }
+  .sides thead { display: none; }
+  .sides tbody tr { padding: 5px 0; }
+  .sides td[data-l] { display: grid; grid-template-columns: 76px 1fr; }
+  .sides td[data-l]::before { content: attr(data-l); color: var(--second); }
 }
 
 @page { margin: 14mm 13mm 15mm; }
@@ -130,7 +156,10 @@ figcaption { margin-top: 8px; }
   .hash { font-size: 7pt; }
   .terms, .key { font-size: 8.5pt; }
   h1, h2, h3, thead { break-after: avoid; }
-  tr, .whole, figure, .old, .terms > div { break-inside: avoid; }
+  a { color: inherit; }
+  .over th, .over td { padding-top: 1.5pt; padding-bottom: 1.5pt; }
+  tr, .whole, figure, .old, .terms dd { break-inside: avoid; }
+  .terms dt { break-after: avoid; }
   figure img { max-height: 150mm; width: auto; max-width: 100%; margin: 0 auto; }
   p { orphans: 3; widows: 3; }
   .sides col.what { width: 32mm; }

@@ -1,6 +1,6 @@
 //! The page of a report. It is complete in itself and may load nothing.
 use super::super::words::*;
-use super::super::{Comparison, Fact, Kind, Numbers, Quantity, RecordIssue, Row, Word};
+use super::super::{Comparison, Fact, Kind, Moment, Numbers, Quantity, RecordIssue, Row, Word};
 use super::{About, Picture, no_map, shown};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -106,31 +106,34 @@ pub(super) fn page(
     }
     let saved = format!("{}, by version {}", about.saved, about.version);
     facts.push(("Saved", &saved));
+    let briefs = [0, 1].map(|i| brief(c, i));
+    let sides: [_; 2] = [0, 1].map(side);
+    for i in [0, 1] {
+        facts.push((&sides[i], &briefs[i]));
+    }
+    let weak = 2..facts.len() - 2;
     for (i, (what, text)) in facts.into_iter().enumerate() {
-        let main = if i < 2 { " class=\"main\"" } else { "" };
+        let main = if weak.contains(&i) {
+            ""
+        } else {
+            " class=\"main\""
+        };
         h += &format!("<dt>{what}</dt><dd{main}>{}</dd>", name(text));
     }
     h += "</dl>\n";
     if !about.status.is_empty() {
-        h += &format!(
-            "<p class=\"old\" role=\"note\"><strong>▲ {}</strong></p>\n",
-            about
-                .status
-                .iter()
-                .map(|s| esc(s))
-                .collect::<Vec<_>>()
-                .join(" · ")
-        );
+        let all = esc(&about.status.join(" · "));
+        h += &format!("<p class=\"old\" role=\"note\"><strong>▲ {all}</strong></p>\n");
     }
-    h += "<p class=\"lead\">This report puts the numbers of two results of the same plan side by side and \
-          shows where they differ. Every difference is the second result minus the first. It does not say \
-          which program is right, and not whether the model fits the river.</p>\n";
+    h += &overview(c);
 
-    h += "<h2>The two results</h2>\n";
-    h += &sides(c, about, &[0, 1]);
-    h += &limit_table(c);
+    h += "<h2>Map</h2>\n";
+    h += &match map {
+        Ok(map) => figure(c, map),
+        Err(why) => format!("<p>{}</p>\n", name(&no_map(why))),
+    };
 
-    h += "<h2>The comparison</h2>\n";
+    h += "<h2>The comparison in full</h2>\n";
     for rows in c.rows.chunk_by(|a, b| a.quantity == b.quantity) {
         h += &format!("<h3>{}</h3>\n", rows[0].quantity);
         h += &match rows[0].quantity {
@@ -144,12 +147,15 @@ pub(super) fn page(
             h += &format!("<p>{}</p>\n", only(i, "times", times));
         }
     }
+    h += &limit_table(c);
 
+    h += "<h2>The two results in full</h2>\n";
+    h += &results(c, about, &[0, 1]);
     if c.files.len() > 2 || !c.excluded.is_empty() {
         h += "<h2>HEC-RAS's own repeats</h2>\n";
         let repeats: Vec<_> = (2..c.files.len()).collect();
         for pair in repeats.chunks(2) {
-            h += &sides(c, about, pair);
+            h += &results(c, about, pair);
         }
         for left in &c.excluded {
             h += &format!("<p>Repeat left out: {}</p>\n", name(&left.reason));
@@ -167,12 +173,6 @@ pub(super) fn page(
             }
         }
     }
-
-    h += "<h2>Map</h2>\n";
-    h += &match map {
-        Ok(map) => figure(c, map),
-        Err(why) => format!("<p>{}</p>\n", name(&no_map(why))),
-    };
     h += &terms(c);
     // A browser takes this for data and runs nothing of it.
     let json = inert(json);
@@ -181,8 +181,68 @@ pub(super) fn page(
     )
 }
 
+/// Where the details of a row stand.
+fn spot(c: &Comparison, r: &Row) -> usize {
+    1 + c.rows.iter().take_while(|x| !std::ptr::eq(*x, r)).count()
+}
+
+/// Every row in one line, with the numbers of the window.
+fn overview(c: &Comparison) -> String {
+    let changed = limits(c).into_iter().filter(Limit::changed);
+    let changed: Vec<_> = changed
+        .map(|l| format!("{} {}", l.name.to_lowercase(), l.text(l.used)))
+        .collect();
+    let mut h = String::from("<h2>Overview</h2>\n");
+    if !changed.is_empty() {
+        let changed = esc(&changed.join(", "));
+        h += &format!("<p>Tolerances changed: {changed}</p>\n");
+    }
+    let repeats = c.rows.iter().any(|r| r.repeats.is_some());
+    let mut heads = vec![
+        ("What".to_owned(), false),
+        ("Where".into(), false),
+        ("Result".into(), false),
+        ("Largest difference".into(), true),
+        ("Outside".into(), true),
+    ];
+    if repeats {
+        heads.push(("HEC-RAS runs apart".into(), true));
+    }
+    h += &table(if repeats { "over apart" } else { "over" }, &heads);
+    h += "<tbody>";
+    for r in &c.rows {
+        let largest = match &r.numbers {
+            Some(Numbers::Differences(d)) => d.largest.as_ref(),
+            _ => None,
+        };
+        let mut texts = vec![
+            Some(capital(&r.kind.to_string())),
+            r.word.map(|w| w.to_string()),
+            largest.map(|l| delta(l.difference, l.tolerance, r.unit)),
+            outside(r),
+        ];
+        if repeats {
+            texts.push(r.repeats.as_ref().map(|s| number(s.distance, &s.unit)));
+        }
+        h += &format!(
+            "<tr><th scope=\"row\"><a href=\"#row-{}\">{}</a></th>",
+            spot(c, r),
+            r.quantity
+        );
+        for ((head, number), text) in heads[1..].iter().zip(texts) {
+            let n = if *number { " class=\"n\"" } else { "" };
+            let text = text.as_deref().map_or_else(|| "–".into(), name);
+            h += &format!("<td{n} data-l=\"{}\">{text}</td>", esc(head));
+        }
+        h += "</tr>\n";
+    }
+    h + "</tbody></table>\n<p class=\"weak\">Every difference is the second result minus the first. This \
+         report says where the two differ. It doesn't say which of them is right, or whether the model \
+         fits the river.</p>\n"
+}
+
 /// What the results say of themselves, beside each other.
-fn sides(c: &Comparison, about: &About, which: &[usize]) -> String {
+fn results(c: &Comparison, about: &About, which: &[usize]) -> String {
     let mut h = String::from(
         "<table class=\"sides\"><colgroup><col class=\"what\"><col><col></colgroup><thead><tr><th></th>",
     );
@@ -201,8 +261,9 @@ fn sides(c: &Comparison, about: &About, which: &[usize]) -> String {
             return;
         }
         *h += &format!("<tr><th scope=\"row\">{what}</th>");
-        for text in all {
-            *h += &format!("<td>{}</td>", text.unwrap_or_else(|| "–".into()));
+        for (i, text) in all.into_iter().enumerate() {
+            let text = text.unwrap_or_else(|| "–".into());
+            *h += &format!("<td data-l=\"{}\">{text}</td>", side(which[i]));
         }
         if which.len() == 1 {
             *h += "<td></td>";
@@ -276,10 +337,7 @@ fn sides(c: &Comparison, about: &About, which: &[usize]) -> String {
                     .find(|s| s.name == what)
                     .map(|s| s.value.clone())
             };
-            if said
-                .iter()
-                .all(|s| matches!(of(s), None | Some(Fact::Missing)))
-            {
+            if said.iter().all(|s| of(s) == Some(Fact::Missing)) {
                 missing.push(what);
                 continue;
             }
@@ -427,12 +485,24 @@ fn table(class: &str, heads: &[(String, bool)]) -> String {
     h + "</tr></thead>\n"
 }
 
-/// A row with its heading in each cell, for a narrow screen.
-fn cells(r: &Row, heads: &[(String, bool)], texts: &[(&str, String)], more: More) -> String {
-    let mut h = format!(
-        "<tbody class=\"whole\"><tr><th scope=\"row\">{}</th>",
+/// Where a row begins.
+fn first(c: &Comparison, r: &Row) -> String {
+    format!(
+        "<tbody class=\"whole\" id=\"row-{}\"><tr><th scope=\"row\">{}</th>",
+        spot(c, r),
         name(&capital(&r.kind.to_string()))
-    );
+    )
+}
+
+/// A row with its heading in each cell, for a narrow screen.
+fn cells(
+    c: &Comparison,
+    r: &Row,
+    heads: &[(String, bool)],
+    texts: &[(&str, String)],
+    more: More,
+) -> String {
+    let mut h = first(c, r);
     for ((head, number), (class, text)) in heads[1..].iter().zip(texts) {
         let n = if *number { "n " } else { "" };
         h += &format!(
@@ -454,8 +524,8 @@ fn empty(c: &Comparison, r: &Row, columns: usize, has_word: bool) -> String {
         None => Word::NotCompared.to_string() + ".",
     };
     format!(
-        "<tbody class=\"whole\"><tr><th scope=\"row\">{}</th>{word}<td class=\"why\" colspan=\"{}\">{}</td></tr>{}</tbody>\n",
-        name(&capital(&r.kind.to_string())),
+        "{}{word}<td class=\"why\" colspan=\"{}\">{}</td></tr>{}</tbody>\n",
+        first(c, r),
         columns - 1 - usize::from(has_word),
         name(&why),
         More::default().rest(c, r, true).html(columns),
@@ -493,13 +563,23 @@ fn differences(c: &Comparison, rows: &[Row]) -> String {
         let largest = d.largest.as_ref();
         let mut more = More::default();
         if let Some(l) = largest {
+            // A time is counted from a start, which no other number of the row needs.
+            let seconds = r.quantity == Quantity::HighestFlowTime;
+            let value = |v: f64| match seconds {
+                true => with_unit(&decimal(v), r.unit),
+                false => decimal(v),
+            };
             more.most.extend([
                 fact("At", &location(r, l)),
-                fact("First", &decimal(l.values[0])),
-                fact("Second", &decimal(l.values[1])),
+                fact("First", &value(l.values[0])),
+                fact("Second", &value(l.values[1])),
                 fact("Exact difference", &decimal(l.difference)),
                 fact("Tolerance here", &decimal(l.tolerance)),
             ]);
+            if let (true, Some(t)) = (seconds, l.times[0]) {
+                let start = Moment(t.0 - (l.values[0] * 1000.).round() as i64);
+                more.most.push(fact("Seconds since", &start.to_string()));
+            }
         }
         more.fact("Values", &d.values.to_string());
         more.fact("Places", &d.places.to_string());
@@ -534,7 +614,7 @@ fn differences(c: &Comparison, rows: &[Row]) -> String {
                     .map_or_else(String::new, |s| rounded(s.distance)),
             ),
         ];
-        h += &cells(r, &heads, &texts, more.rest(c, r, false));
+        h += &cells(c, r, &heads, &texts, more.rest(c, r, false));
     }
     h + "</table>\n"
 }
@@ -568,7 +648,7 @@ fn flooded(c: &Comparison, rows: &[Row]) -> String {
             texts.push(("", n.number.to_string()));
             texts.push(("", size(n.area)));
         }
-        h += &cells(r, &heads, &texts, more.rest(c, r, false));
+        h += &cells(c, r, &heads, &texts, more.rest(c, r, false));
     }
     h + "</table>\n"
 }
@@ -582,7 +662,7 @@ fn volumes(c: &Comparison, rows: &[Row]) -> String {
             continue;
         };
         let texts = pair.each_ref().map(|v| ("", name(&volume(v))));
-        h += &cells(r, &heads, &texts, More::default().rest(c, r, false));
+        h += &cells(c, r, &heads, &texts, More::default().rest(c, r, false));
     }
     h + "</table>\n"
 }
@@ -601,7 +681,10 @@ fn figure(c: &Comparison, map: &Picture) -> String {
         h += &format!("</svg>{}</li>", esc(what));
     }
     let r = &c.rows[map.row];
-    h += &format!("<li>Tolerance {}</li>", esc(&limit(r, c.unit)));
+    if r.quantity == Quantity::FloodedCells {
+        let limit = esc(&limit(r, c.unit));
+        h += &format!("<li>Tolerance of the water surface {limit}</li>");
+    }
     if let Some(d) = r.wet_depth {
         h += &format!("<li>Wet above {} {}</li>", decimal(d), c.unit);
     }
@@ -702,12 +785,12 @@ fn terms(c: &Comparison) -> String {
             "A difference up to the tolerance is inside, a larger one is outside. Equal values are inside too.",
         ),
         (
-            differences().next().is_some(),
+            differences().any(|(_, d)| d.mean.is_some()),
             "Mean",
             "The mean of all differences, with its sign.",
         ),
         (
-            differences().next().is_some(),
+            differences().any(|(_, d)| d.size_99.is_some()),
             "99%",
             "99% of the differences are not larger than this, without their signs.",
         ),

@@ -268,6 +268,86 @@
         }
       ],
       "from_the_run_record": []
+    },
+    {
+      "which": "Repeat 2",
+      "summary": "HEC-RAS 7.0.2 · Solver not recorded · Finish not recorded · As found",
+      "file": "result-3.hdf",
+      "folder": null,
+      "bytes": 12792,
+      "modified": "",
+      "sha256": "0303030303030303030303030303030303030303030303030303030303030303",
+      "model_time": null,
+      "from_the_file": [
+        {
+          "name": "Program",
+          "value": "HEC-RAS"
+        },
+        {
+          "name": "Version",
+          "value": "7.0.2"
+        },
+        {
+          "name": "Solver",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Cores",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Device",
+          "value": "processor"
+        },
+        {
+          "name": "Started (local)",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Started (UTC)",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Computation (s)",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Total (s)",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Unstable",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "First instability",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Not converged",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Slim",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Finished",
+          "value": null,
+          "reason": "not recorded"
+        }
+      ],
+      "from_the_run_record": []
     }
   ],
   "repeats_left_out": [],

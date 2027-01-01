@@ -1,5 +1,6 @@
 //! A comparison as one file (2.11): what is in it and what isn't.
 use super::*;
+use ras_gui_core::validate::Fact;
 use ras_gui_core::validate::report::{About, Picture, make};
 use serde_json::Value;
 use std::path::Path;
@@ -189,7 +190,7 @@ fn results_and_repeats_keep_their_places() {
 fn changed_tolerances_say_so_and_keep_the_usual_ones_beside_them() {
     let usual = both(&mixed(), &mixed());
     let (report, json) = of(&usual, &about());
-    assert!(report.contains("<h2>Usual tolerances</h2>"));
+    assert!(report.contains("<h2>Usual tolerances</h2>") && !report.contains("Tolerances changed"));
     assert!(
         json["tolerances"]
             .as_array()
@@ -205,6 +206,8 @@ fn changed_tolerances_say_so_and_keep_the_usual_ones_beside_them() {
     let c = tried(&mixed(), &mixed(), Some(set)).unwrap();
     let (report, json) = of(&c, &about());
     assert!(report.contains("<h2>Tolerances changed</h2>") && !report.contains("Usual tolerances"));
+    let line = "<p>Tolerances changed: water surface 0.25 ft, peak time 90 s</p>";
+    assert!(between(&report, "<h2>Overview</h2>", "<table").contains(line));
     for t in json["tolerances"].as_array().unwrap() {
         let changed = ["Water surface", "Peak time"].contains(&t["name"].as_str().unwrap());
         assert_eq!(t["changed"], changed, "{t}");
@@ -607,20 +610,69 @@ fn names_of_a_model_cannot_change_the_page() {
     assert!(html.contains("A &lt; B &amp; &quot;C&quot; &#39;D&#39; &lt;/style&gt;"));
     assert!(html.contains("Ποταμός 河流 &#x200f;&#x202e;end</bdi>"));
     assert!(!html.contains(['\u{200f}', '\u{202e}']));
-    let title = between_tags(html, "title");
+    let title = between(html, "<title>", "</title>");
     assert!(title.contains("Ποταμός 河流 end") && !title.contains("&#x"));
     assert_eq!(json["project"]["title"], NAME);
     // Each row still has as many cells as its table has heads.
     assert_eq!(lines(html).len(), c.rows.len());
 }
 
-fn between_tags<'a>(html: &'a str, tag: &str) -> &'a str {
-    html.split_once(&format!("<{tag}>"))
-        .unwrap()
-        .1
-        .split_once(&format!("</{tag}>"))
-        .unwrap()
-        .0
+fn between<'a>(html: &'a str, from: &str, to: &str) -> &'a str {
+    let (_, rest) = html.split_once(from).unwrap();
+    rest.split_once(to).unwrap().0
+}
+
+/// Whoever opens the page finds first what was compared, then every row in short, and then the details.
+#[test]
+fn page_begins_with_what_is_asked_first() {
+    let (_, mut c) = kinds().remove(5);
+    c.not_in_model.push("Pipes".into());
+    let html = of(&c, &about()).0;
+    let heads = html.split("<h2>").skip(1);
+    let heads: Vec<_> = heads
+        .map(|h| plain(h.split_once("</h2>").unwrap().0))
+        .collect();
+    assert_eq!(
+        heads,
+        [
+            "Overview",
+            "Map",
+            "The comparison in full",
+            "Usual tolerances",
+            "The two results in full",
+            "HEC-RAS's own repeats",
+            "Not compared",
+            "Words used here"
+        ]
+    );
+    for (i, side) in ["First", "Second"].into_iter().enumerate() {
+        let shown = plain(between(&html, &format!("<dt>{side}</dt>"), "</dd>"));
+        assert_eq!(shown, ras_gui_core::validate::words::brief(&c, i));
+    }
+    assert!(html.find("<dt>Second</dt>") < html.find("<h2>"));
+}
+
+/// Who reads that something isn't recorded must know of which of the two that is said.
+#[test]
+fn what_only_one_result_says_has_a_line_for_the_other() {
+    let mut c = both(&mixed(), &mixed());
+    let file = |c: &mut Comparison, i: usize, cores| c.files[i].origin.file.cores = cores;
+    file(&mut c, 0, Fact::Known(4));
+    file(&mut c, 1, Fact::Missing);
+    let line = |c: &Comparison| {
+        let html = of(c, &about()).0;
+        let table = between(&html, "<h2>The two results in full</h2>", "</table>").to_owned();
+        let row = table.split("<tr>").find(|r| r.contains(">Cores</th>"));
+        (row.map(plain), plain(table.rsplit_once("<tr>").unwrap().1))
+    };
+    let (row, missing) = line(&c);
+    assert_eq!(row.unwrap().trim(), "Cores4not recorded");
+    assert!(missing.starts_with("Not recorded") && !missing.contains("Cores"));
+    file(&mut c, 0, Fact::NotApplicable);
+    assert_eq!(line(&c).0.unwrap().trim(), "Cores–not recorded");
+    file(&mut c, 0, Fact::Missing);
+    let (row, missing) = line(&c);
+    assert!(row.is_none() && missing.contains("Cores"), "{missing}");
 }
 
 #[test]
@@ -634,7 +686,7 @@ fn out_of_date_is_said_at_the_top() {
     };
     let (report, json) = of(&c, &old);
     let at = |text: &str| report.find(text).unwrap();
-    assert!(at("▲ Out of date") < at("This report puts"));
+    assert!(at("▲ Out of date") < at("<h2>Overview</h2>"));
     assert_eq!(
         (&json["out_of_date"], &json["status"][0]),
         (&true.into(), &"Out of date".into())
@@ -673,6 +725,9 @@ fn only_words_that_occur_are_explained_and_none_is_a_verdict() {
             terms.iter().any(|t| t == "HEC-RAS runs apart"),
             name == "repeats"
         );
+        if name == "nothing compared" {
+            assert_eq!(terms, ["Not compared"]);
+        }
         let text = plain(&without_pictures(&html)).to_lowercase();
         for word in [
             "validated",

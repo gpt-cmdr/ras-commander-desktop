@@ -89,12 +89,14 @@ pub fn bytes(base64: &str) -> Vec<u8> {
 }
 
 pub fn lines(html: &str) -> Vec<Line> {
-    let (_, table) = html.split_once("<h2>The comparison</h2>").unwrap();
+    let (_, table) = html.split_once("<h2>The comparison in full</h2>").unwrap();
     let (table, _) = table.split_once("<h2>").unwrap();
     let mut all = Vec::new();
     for part in table.split("<h3>").skip(1) {
         let (quantity, rows) = part.split_once("</h3>").unwrap();
-        for row in rows.split("<tbody class=\"whole\">").skip(1) {
+        for row in rows.split("<tbody class=\"whole\" id=\"row-").skip(1) {
+            // The overview leads to its rows by their numbers.
+            assert!(row.starts_with(&format!("{}\"", all.len() + 1)));
             let (kind, mut rest) = between(row, "<th scope=\"row\">", "</th>").unwrap();
             let mut texts = Vec::new();
             while let Some((cell, after)) = between(rest, "<td ", "</td>") {
@@ -121,6 +123,62 @@ pub fn lines(html: &str) -> Vec<Line> {
         }
     }
     all
+}
+
+/// The overview: of each row the texts below their heads, "What" first.
+pub fn overview(html: &str) -> Vec<Vec<(String, String)>> {
+    let (table, _) = between(html, "<h2>Overview</h2>", "</table>").unwrap();
+    let rows = table.split_once("<tbody>").unwrap().1.split("</tr>");
+    let rows = rows.filter_map(|row| between(row, "<th scope=\"row\">", "</th>"));
+    let texts = |(i, (what, rest)): (usize, (&str, &str))| {
+        let link = format!("<a href=\"#row-{}\">", i + 1);
+        assert!(what.starts_with(&link), "{what}");
+        let cells = rest.split("<td").skip(1).map(|cell| {
+            let (head, text) = between(cell, "data-l=\"", "\">").unwrap();
+            (plain(head), plain(text.strip_suffix("</td>").unwrap()))
+        });
+        let first = ("What".to_owned(), plain(what));
+        std::iter::once(first).chain(cells).collect()
+    };
+    rows.enumerate().map(texts).collect()
+}
+
+/// A row of the overview has the same as its details and as the numbers for programs.
+fn short(texts: &[(String, String)], line: &Line, row: &Value) {
+    let get = |name: &str| {
+        let found = texts.iter().find(|(n, _)| n == name);
+        found.map(|(_, text)| text.as_str())
+    };
+    assert_eq!(get("What"), Some(&*line.quantity));
+    assert_eq!(get("Where"), Some(&*line.kind));
+    assert_eq!(get("Result"), Some(row["word"].as_str().unwrap_or("–")));
+    let (d, f) = (&row["differences"], &row["flooded"]);
+    let largest = match d["largest"]["difference"]["unit"].as_str() {
+        Some(unit) => format!("{} {unit}", line.get("Largest difference")),
+        None => "–".into(),
+    };
+    assert_eq!(get("Largest difference"), Some(&*largest));
+    let counts = if d.is_object() { d } else { f };
+    let count = |name: &str| counts[name].as_u64().unwrap();
+    let outside = if !counts.is_object() || row["word"] == "Not compared" {
+        "–".into()
+    } else {
+        let missing = count("missing_in_first") + count("missing_in_second");
+        match count("outside") {
+            0 if row["word"] == "Differs" => format!("0, {missing} missing"),
+            n => n.to_string(),
+        }
+    };
+    assert_eq!(get("Outside"), Some(&*outside));
+    let apart = &row["hec_ras_runs_apart"]["distance"];
+    match (get("HEC-RAS runs apart"), apart["unit"].as_str()) {
+        (None | Some("–"), None) => (),
+        (Some(shown), Some(unit)) => {
+            same(shown, &apart["value"], "apart");
+            assert!(shown.ends_with(unit) || unit == "not recorded", "{shown}");
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// A number as it is shown must be the exact one, rounded to the digits that it is shown with.
@@ -159,6 +217,11 @@ pub fn agree(html: &str, json: &Value) -> usize {
     let lines = lines(html);
     let rows = json["rows"].as_array().unwrap();
     assert_eq!(lines.len(), rows.len(), "a row is missing");
+    let overview = overview(html);
+    assert_eq!(overview.len(), rows.len());
+    for ((texts, line), row) in overview.iter().zip(&lines).zip(rows) {
+        short(texts, line, row);
+    }
     let mut count = 0;
     for (line, row) in lines.iter().zip(rows) {
         let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
