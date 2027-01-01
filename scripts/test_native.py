@@ -5,6 +5,7 @@ import functools
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -118,6 +119,64 @@ def script(processes):
     module.really_say = module.say
     module.say = lambda **what: module.told.append(what)
     return module
+
+
+class KeepMesh(unittest.TestCase):
+    def run_job(self, task, keep, refuse=False):
+        native = script([])
+        calls = []
+        ras = types.ModuleType("ras_commander")
+        ras.__version__ = "0.130.0"
+        ras.RasPrj = object
+        ras.init_ras_project = lambda *_, **__: calls.append("read")
+        native.end_at_solver = lambda *_: None
+
+        def launch(plan, **_):
+            calls.append("launch " + plan)
+            return True
+
+        def lock(path):
+            self.assertEqual(path, project.with_suffix(".g03"))
+            calls.append("lock")
+            if refuse:
+                raise ValueError("Cell count differs for Upper")
+
+        ras.GeomPreprocessor = types.SimpleNamespace(run_geometry_preprocessor=launch)
+        ras.RasCmdr = types.SimpleNamespace(compute_plan=launch)
+        ras.RasPreprocess = types.SimpleNamespace(preprocess_plan=launch)
+        geom = types.ModuleType("ras_commander.geom")
+        geom.GeomStorage = types.SimpleNamespace(lock_2d_mesh=lock)
+        modules = {"ras_commander": ras, "ras_commander.geom": geom}
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(sys.modules, modules):
+            project = Path(folder) / "M.prj"
+            plans = ["02", "04"]
+            for n in plans:
+                project.with_suffix(".p" + n).write_text("Geom File=g03\n")
+            with mock.patch.dict(os.environ, RCD_MESH=json.dumps(dict.fromkeys(plans, keep))):
+                native.work(str(project), "", task, plans, lambda _: None)
+        ended = [m for m in native.told if "ended" in m]
+        self.assertEqual([m["ended"] for m in ended], plans)
+        return calls, ended
+
+    def test_lock_before_read_and_each_launch_even_with_shared_geometry(self):
+        for task in ("geometry", "prepare", "compute"):
+            for keep in (False, True):
+                with self.subTest(task=task, keep=keep):
+                    calls, ended = self.run_job(task, keep)
+                    self.assertEqual(calls, (["lock", "read", "launch 02", "lock", "read", "launch 04"]
+                                             if keep else ["read", "launch 02", "launch 04"]))
+                    for message in ended:
+                        self.assertIsNone(message["error"])
+                        self.assertIs(message["mesh_kept"], keep)
+
+    def test_lock_refused_never_reads_or_launches(self):
+        calls, ended = self.run_job("prepare", True, True)
+        self.assertEqual(calls, ["lock", "lock"])
+        for message in ended:
+            self.assertFalse(message.get("mesh_kept"))
+            self.assertIn("Cell count differs for Upper", message["error"])
+            self.assertIn("Open the geometry in RAS Mapper and save it, or run without keeping the mesh.",
+                          message["error"])
 
 
 class Geometry(unittest.TestCase):

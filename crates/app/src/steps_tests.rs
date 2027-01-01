@@ -1161,3 +1161,121 @@ fn steps_disabled_reason() {
     drop(h);
     remove(dir);
 }
+
+const KEEP: &str = "Keep the 2D mesh";
+const RETRY: &str = "Try again, keeping the mesh";
+
+fn mesh_project(name: &str, fails: bool) -> (App, PathBuf) {
+    let (mut app, dir) = with_hec_ras(name);
+    app.make.release = Some("6.6".into());
+    app.hec_ras = true;
+    fs::write(
+        dir.join("M.g02"),
+        "Geom Title=After\nStorage Area Is2D=-1\n",
+    )
+    .unwrap();
+    if fails {
+        let p = dir.join("M.p04");
+        fs::write(&p, fs::read_to_string(&p).unwrap() + "Fake=mesh\n").unwrap();
+    }
+    open(&mut app, &dir.join("M.prj"));
+    (app, dir)
+}
+
+fn keeping(h: &Window) -> bool {
+    h.get_by_label(KEEP).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+#[test]
+fn keep_mesh_retry_asks_first() {
+    let _window = one_window();
+    for (name, size, scale) in [("small", [900., 560.], 2.), ("wide", [1280., 720.], 1.)] {
+        let (app, dir) = mesh_project(name, true);
+        let mut h = sized(app, size, scale);
+        select(&mut h, 3);
+        press(&mut h, PRE);
+        assert!(!keeping(&h) && !h.state().busy());
+        picture(&mut h, &format!("mesh question {name}"));
+        press(&mut h, "Start job");
+        done(&mut h);
+        h.get_by_label(RETRY);
+        picture(&mut h, &format!("mesh retry {name}"));
+        press(&mut h, RETRY);
+        assert!(keeping(&h) && !h.state().busy());
+        press(&mut h, "Start job");
+        done(&mut h);
+        assert!(h.query_by_label(RETRY).is_none());
+        drop(h);
+        remove(dir);
+    }
+}
+
+#[test]
+fn keep_mesh_each_step_and_agent() {
+    let _window = one_window();
+    let (app, dir) = mesh_project("mesh steps", false);
+    let files = || {
+        let mut all = std::collections::BTreeMap::new();
+        for item in fs::read_dir(&dir).unwrap().flatten() {
+            if item.path().is_file() {
+                let hash = ras_gui_core::native::Texts::hash(&item.path(), &false.into(), &|_| {})
+                    .unwrap();
+                all.insert(item.file_name(), hash);
+            }
+        }
+        all
+    };
+    let original = files();
+    let mut h = harness(app);
+    select(&mut h, 3);
+    for (step, button) in [
+        ("geometry", GEO),
+        ("pre-compute", PRE),
+        ("compute", "Run, Compute"),
+    ] {
+        press(&mut h, button);
+        assert_eq!(keeping(&h), step == "compute");
+        if !keeping(&h) {
+            press(&mut h, KEEP);
+        }
+        press(&mut h, "Start job");
+        done(&mut h);
+        let s = steps(&mut h);
+        assert!(
+            s[format!("{step}_details")]
+                .as_str()
+                .unwrap()
+                .contains("2D mesh kept: yes"),
+            "{s}"
+        );
+        assert_eq!(original, files());
+    }
+    for (choice, expected) in [
+        (Value::Null, "yes"),
+        (json!(false), "no"),
+        (json!(true), "yes"),
+    ] {
+        call(
+            &mut h,
+            "start_run",
+            json!({"step":"compute","plan":"p04","keep_mesh":choice}),
+        )
+        .unwrap();
+        wait(&mut h, "approval", |a| {
+            a.agent
+                .step
+                .as_ref()
+                .is_some_and(|(_, _, r)| r.ready().is_some())
+        });
+        h.get_by_label(&format!("Keep the 2D mesh: {expected}"));
+        press(&mut h, "Allow this run");
+        done(&mut h);
+        assert_eq!(
+            call(&mut h, "run_status", json!({})).unwrap()["latest"]["mesh_kept"],
+            expected == "yes"
+        );
+        assert_eq!(original, files());
+    }
+    drop(h);
+    remove(dir);
+}

@@ -171,9 +171,12 @@ fn script(args: &[String]) {
         panic!("{args:?}")
     };
     let folder = std::path::Path::new(project).parent().unwrap();
+    let mesh: serde_json::Value =
+        serde_json::from_str(&std::env::var("RCD_MESH").unwrap_or_default()).unwrap_or_default();
     let ended = |n: &str, error: &str| {
+        let kept = &mesh[n];
         println!(
-            r#"RAS-GUI {{"ended": "{n}", "error": {error}, "messages": ["RAS: Warning in p{n}"]}}"#
+            r#"RAS-GUI {{"ended": "{n}", "mesh_kept": {kept}, "error": {error}, "messages": ["RAS: Warning in p{n}"]}}"#
         );
         let taken = std::path::Path::new(run_py).with_file_name(format!("{n}.taken"));
         for _ in 0..1200 {
@@ -211,6 +214,10 @@ fn script(args: &[String]) {
                 ended(n, r#""no files""#);
                 continue;
             }
+        }
+        if text.contains("Fake=mesh") {
+            ended(n, r#""Cell has more than 8 sides""#);
+            continue;
         }
         if text.contains("Fake=fails") && task == "compute" {
             ended(n, r#""no files""#);

@@ -505,6 +505,35 @@ fn missing_leaves_an_open_table_to_the_person() {
 }
 
 #[test]
+fn keep_mesh_for_both_jobs_in_validate() {
+    let _window = one_window();
+    let (mut app, dir) = project("mesh-compare", "compare");
+    fs::remove_file(dir.join("M.p02.tmp.hdf")).unwrap();
+    fs::write(
+        dir.join("M.g01"),
+        "Geom Title=Before\nStorage Area Is2D=-1\n",
+    )
+    .unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    question(&mut h);
+    press(&mut h, "Keep the 2D mesh");
+    assert!(!h.state().make.working());
+    press(&mut h, "Start runs");
+    settled(&mut h);
+    let runs = &h.state().project.as_ref().unwrap().hec_ras_runs;
+    assert_eq!(runs.len(), 2);
+    for run in runs {
+        let data = fs::read(run.folder.join("run.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&data).unwrap()["mesh_kept"],
+            true
+        );
+    }
+    close_test(h);
+}
+
+#[test]
 fn missing_prepares_once_before_the_first_solver_run() {
     let _window = one_window();
     let (mut app, dir) = project("missing-unprepared", "compare");
