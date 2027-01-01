@@ -540,6 +540,7 @@ impl App {
         }
         if let Some(work) = &self.make.work {
             let text = match work.task {
+                Task::Geometry => "Geometry tables are being made",
                 Task::Prepare => "Plans are being prepared",
                 Task::Compute => "HEC-RAS is computing",
             };

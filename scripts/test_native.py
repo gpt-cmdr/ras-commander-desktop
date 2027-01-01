@@ -73,6 +73,52 @@ def script(processes):
     return module
 
 
+class Geometry(unittest.TestCase):
+    def test_only_geometry_and_all_its_warnings(self):
+        native = script([])
+        calls = []
+        ras = types.ModuleType("ras_commander")
+        ras.RasPrj = object
+        ras.init_ras_project = lambda *_, **__: ras
+        ras.RasCmdr = ras.RasPreprocess = None
+
+        def run(plan, ras_object, geometry_only, max_wait, dialog_watchdog=True):
+            calls.append((plan, ras_object, geometry_only, max_wait, dialog_watchdog))
+            messages = project.with_suffix(".p02.comp_msgs.txt")
+            messages.write_text("Warning at station 123")
+            project.with_suffix(".p02.data_warnings.txt").write_text("Check mesh 10")
+            return types.SimpleNamespace(warnings=["Check face 9"], compute_message_paths=[messages])
+
+        ras.GeomPreprocessor = types.SimpleNamespace(run_geometry_preprocessor=run)
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder) / "M.prj"
+            with mock.patch.dict(sys.modules, {"ras_commander": ras}):
+                native.work(str(project), "", "geometry", ["02"], None)
+        self.assertEqual(calls, [("02", ras, True, 7 * 86400, False)])
+        for line in ("Check face 9", "Warning at station 123", "Check mesh 10"):
+            self.assertIn(line, native.told[-1]["messages"])
+
+
+    def test_geometry_data_error_overrules_success(self):
+        native = script([])
+        ras = types.ModuleType("ras_commander")
+        ras.RasPrj = object
+        ras.init_ras_project = lambda *_, **__: None
+        ras.RasCmdr = ras.RasPreprocess = None
+        words = "There are no rivers in the geometry data."
+
+        def run(*_, **__):
+            project.with_suffix(".p02.data_errors.txt").write_text(words)
+            return True
+
+        ras.GeomPreprocessor = types.SimpleNamespace(run_geometry_preprocessor=run)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(sys.modules, {"ras_commander": ras}):
+            project = Path(folder) / "M.prj"
+            native.work(str(project), "", "geometry", ["02"], None)
+        self.assertIn(words, native.told[-1]["error"])
+        self.assertNotIn(folder, native.told[-1]["error"])
+
+
 class Watching(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -130,7 +176,9 @@ class Watching(unittest.TestCase):
         native = script([ras])
         watch = native.Watch(self.project, "02")
         self.errors.write_text("only a note")
-        self.look(watch, 60)
+        # All 60 simulated seconds can fit in one tick of the Windows clock.
+        with mock.patch.object(time, "monotonic_ns", side_effect=range(60)):
+            self.look(watch, 60)
         self.assertFalse(ras.ended or watch.stopped)
         # A program of its own that seems to do nothing is work too.
         solver = Made(12, "RasUnsteady64.exe")
