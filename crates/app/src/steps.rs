@@ -72,7 +72,7 @@ fn step_dates_include_other_years() {
 pub(super) fn origin(f: &GeometryFile) -> String {
     let version = f.version.as_deref().unwrap_or("version not recorded");
     if f.started_ms.is_some() {
-        return dated(&format!("Made by HEC-RAS {version}"), f.started_ms, true);
+        return dated(&format!("HEC-RAS {version}"), f.started_ms, true);
     }
     let time = f.computed.as_deref().unwrap_or("date not recorded");
     format!("Project geometry · {version} · {time}")
@@ -80,7 +80,13 @@ pub(super) fn origin(f: &GeometryFile) -> String {
 
 pub(super) fn provenance(f: &GeometryFile) -> String {
     match f.started_ms {
-        Some(ms) => dated(&f.description, Some(ms), false),
+        Some(ms) => {
+            let (maker, check) = f
+                .description
+                .split_once(". ")
+                .unwrap_or((&f.description, ""));
+            format!("{}\n{check}", dated(maker, Some(ms), false))
+        }
         None => format!("{}\n{}", origin(f), f.description),
     }
 }
@@ -391,12 +397,18 @@ impl App {
             let by = self.with_step(p, task);
             if !word.starts_with(&by) {
                 detail = format!("Run with {by}\n{detail}");
-                word = format!("{by} · {word}");
+                if state.made.is_none() {
+                    word = format!("{by} · {word}");
+                }
             }
         }
         let detail = format!("{title} — {detail}");
         under_title(ui, |ui| {
             ui.spacing_mut().button_padding.x = 0.;
+            // Keep the version and state together in the smallest window.
+            if ui.available_width() < 180. {
+                word = word.replace("HEC-RAS ", "");
+            }
             let text = state.tone.text(ui, &word);
             let label = egui::Button::new(text.small())
                 .frame_when_inactive(false)
@@ -463,8 +475,23 @@ impl App {
                         .horizontal(|ui| {
                             let can = stopping || block.is_none();
                             let button = look::step_button(ui, can, what, leads && !stopping);
-                            let run = button.accessible_name(name);
+                            let mut run = button.accessible_name(name);
                             ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
+                            // A rerun can use a different version from the one that made the file.
+                            if task != Task::Compute && state.made.is_some() {
+                                let by = self.with_step(p, task);
+                                if !state.word.starts_with(&by) {
+                                    if ui.available_width() > 70. {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(by.replace("HEC-RAS ", "")).small(),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                    run = run.on_hover_text(format!("Run with {by}"));
+                                }
+                            }
                             if task == Task::Compute
                                 && let Some(v) = self.own_version(p)
                             {

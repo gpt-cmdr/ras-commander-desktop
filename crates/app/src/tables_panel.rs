@@ -521,7 +521,7 @@ impl App {
     fn table_file(&self, ui: &mut Ui, t: &mut Tables, files: &[PathBuf], ask: &mut Option<Ask>) {
         let name = |file: &Path| {
             if let Some(f) = self.made_tables(file) {
-                return format!("{}, {}", steps::origin(f), tree::file_name(file));
+                return format!("Made by {}, {}", steps::origin(f), tree::file_name(file));
             }
             if self.plan().and_then(|p| p.geometry_hdf.as_deref()) == Some(file) {
                 return format!("Project, {}", tree::file_name(file));
@@ -537,7 +537,11 @@ impl App {
         ui.horizontal(|ui| {
             let label = ui.label("Tables of");
             let list = ComboBox::from_id_salt("tables of").width(ui.available_width() - 4.0);
-            let list = list.selected_text(name(&now)).truncate();
+            let selected = self
+                .made_tables(&now)
+                .map(steps::origin)
+                .unwrap_or_else(|| name(&now));
+            let list = list.selected_text(selected).truncate();
             let list = list.show_ui(ui, |ui| {
                 for file in files {
                     let choice = look::choice(ui, *file == now, name(file));

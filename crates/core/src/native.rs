@@ -541,17 +541,19 @@ impl Doing {
         if self.asks() {
             return "Waiting for an answer".into();
         }
+        let elapsed = |at: Instant| match at.elapsed().as_secs() {
+            s @ 0..60 => format!("{s} s"),
+            s @ 60..7200 => format!("{} min", s / 60),
+            s => format!("{} h", s / 3600),
+        };
         if let Some((why, _)) = &self.stuck {
             return match self.quiet_at {
-                Some(at) => format!(
-                    "Working · nothing new for {}",
-                    progress::rough(at.elapsed())
-                ),
+                Some(at) => format!("Working · nothing new for {}", elapsed(at)),
                 None => why.clone(),
             };
         }
         match self.began {
-            Some(at) => format!("Working · {} s", at.elapsed().as_secs()),
+            Some(at) => format!("Working · {}", elapsed(at)),
             None => "Working".into(),
         }
     }
