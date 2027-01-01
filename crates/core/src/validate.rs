@@ -19,6 +19,8 @@ pub(crate) use identity::{hash, result_hash};
 pub use origin::{Distance, Fact, Origin, RecordIssue, Run};
 pub(crate) use read::{number, texts};
 mod job;
+mod map;
+pub use map::{Frame, MapReader, Sample, State};
 mod places;
 mod read;
 mod repeats;

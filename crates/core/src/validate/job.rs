@@ -209,7 +209,7 @@ pub(super) struct Job<'a> {
     say: &'a dyn Fn(f64),
     /// Values compared so far, and those there are.
     done: Cell<usize>,
-    total: usize,
+    pub(super) total: usize,
     /// How many bytes of the largest differences a row over time may hold.
     pub(super) sizes: usize,
     pub(super) times_left_out: [Vec<Moment>; 2],
