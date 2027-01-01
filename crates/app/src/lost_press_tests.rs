@@ -1095,7 +1095,7 @@ fn unverified_answer_stays_private_while_hashing_and_after_decline() {
     // pending cached answer.
     does(&dir, "02", "ok");
     let fake = h.state().engine.as_ref().unwrap().exe.clone();
-    let copy_exe = dir.join(format!("copy-engine{}", std::env::consts::EXE_SUFFIX));
+    let copy_exe = dir.join(format!("noting-copy{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(&fake, &copy_exe).unwrap();
     let looks_file = copy_exe.with_file_name("looks.txt");
     let count_looks = || {
@@ -1289,6 +1289,9 @@ fn map_floating_notices_pictures_light_and_dark() {
                 Notice::Project,
                 "Snapshot: not saved — the snapshot folder is unavailable or in use.".into(),
             );
+            wait(&mut h, "map drawn for 1 notice", |a| {
+                !a.map.drawing() && !a.map.busy()
+            });
             h.run_steps(4);
             let (map_1, _) = h.state().map.drawn_at().unwrap();
             assert_eq!(
@@ -1311,18 +1314,28 @@ fn map_floating_notices_pictures_light_and_dark() {
                 dismiss_1.bottom()
             );
 
-            // Four notices (at most 3 rows high, scrollable inside).
+            // Four notices (at most 3 rows high, scrollable inside, all 3 visible rows unclipped).
             for i in 2..=4 {
                 h.state_mut().report(
                     Notice::Settings,
                     format!("Notice {i}: another warning while looking at the map."),
                 );
             }
+            wait(&mut h, "map drawn for 4 notices", |a| {
+                !a.map.drawing() && !a.map.busy()
+            });
             h.run_steps(4);
             let (map_4, _) = h.state().map.drawn_at().unwrap();
             assert_eq!(
                 map_4, map_0,
                 "{size_tag}-{theme_tag}: map moved on 4 notices"
+            );
+            let visible_rows: Vec<_> = h.get_all_by_label("Dismiss").map(|n| n.rect()).collect();
+            assert!(
+                visible_rows.len() >= 3
+                    && visible_rows[2].bottom() - map_4.top() <= 96.0
+                    && visible_rows[2].height() >= 20.0,
+                "{size_tag}-{theme_tag}: 3rd row clipped or wrong height: {visible_rows:?} vs {map_4:?}"
             );
             picture(&mut h, &format!("map-4-notices-{size_tag}-{theme_tag}"));
             drop(h);

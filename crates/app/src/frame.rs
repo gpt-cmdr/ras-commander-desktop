@@ -346,8 +346,10 @@ impl App {
         let (mut dismissed, mut off) = (None, None);
         egui::Area::new(egui::Id::unique("map notices"))
             .order(egui::Order::Middle)
+            .movable(false)
+            .constrain(false)
+            .fade_in(false)
             .fixed_pos(on.left_top())
-            .constrain_to(on)
             .show(ctx, |ui| {
                 let frame = look::line(ui, 4);
                 let inner_width = (on.width() - frame.total_margin().sum().x).max(0.0);
@@ -363,8 +365,12 @@ impl App {
                     } else {
                         egui::ScrollArea::vertical()
                             .id_salt("map notices scroll")
+                            .min_scrolled_height(max_inner_height)
                             .max_height(max_inner_height)
-                            .auto_shrink([false, true])
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                            )
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 for i in 0..n {

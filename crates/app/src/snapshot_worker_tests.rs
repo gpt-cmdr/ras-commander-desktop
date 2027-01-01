@@ -512,7 +512,7 @@ fn automatic_snapshot_ignores_project_move_after_save() {
         w.after_save = Some(Box::new(move || {
             std::fs::rename(&from, &to).unwrap();
         }));
-        let f = w.base("p01", "p01-faer".into(), "faer", "0.7", 1, Status::Written);
+        let f = w.base("p01", "p01-faer".into(), "faer", "0.7", 1, Status::Failed);
         w.auto(f, None, None);
         tx.send(w.notice.clone()).unwrap();
     });
