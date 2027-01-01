@@ -112,8 +112,6 @@ struct Process {
     /// A path that only this one has in its command line: the script, or where the Rust pre-compute
     /// program writes.
     path: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    program: Option<PathBuf>,
     identity: Option<Identity>,
     /// The plan of the Rust pre-compute program, such as `p04`.
     rust: Option<String>,
@@ -443,9 +441,6 @@ impl Job {
         c.stdout(file("said")?).stderr(file("log")?);
         self.process = Some(Process {
             path: path.to_owned(),
-            program: Some(Path::new(c.get_program()))
-                .filter(|p| p.has_root())
-                .and_then(|p| p.canonicalize().ok()),
             identity: None,
             rust: rust.map(Into::into),
         });
@@ -1002,7 +997,7 @@ impl Job {
         };
         if process.identity.is_none() {
             let path = process.path.as_os_str();
-            process.identity = attempt::find(&[path], process.program.as_deref()).ok()?;
+            process.identity = attempt::find(&[path], None).ok()?;
         }
         match &process.identity {
             Some(id) => {

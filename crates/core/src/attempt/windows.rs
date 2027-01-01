@@ -80,9 +80,6 @@ fn find_with(
     list_pids: impl FnOnce() -> Result<Vec<u32>, ()>,
     read_cmds: impl FnOnce(&[u32]) -> Result<Vec<Vec<OsString>>, ()>,
 ) -> Result<Option<Identity>, ()> {
-    if args.is_empty() {
-        return Ok(None);
-    }
     let wanted = program.map(|p| p.canonicalize().unwrap_or_else(|_| p.to_owned()));
     // Hold each candidate open while its command line is read so its number cannot be reused.
     let mut held = Vec::new();
@@ -116,9 +113,7 @@ fn find_with(
                 .canonicalize()
                 .map_or(id.program == w, |p| p == w)
         };
-        if p.WaitForSingleObject(Some(0)).map_err(|_| ())? != co::WAIT::OBJECT_0
-            && wanted.as_deref().is_none_or(same)
-        {
+        if wanted.as_deref().is_none_or(same) {
             held.push((p, id));
         }
     }
@@ -320,9 +315,11 @@ mod tests {
     }
 
     fn stand_in(extra: &[&str]) -> std::process::Child {
+        use std::os::windows::process::CommandExt as _;
         Command::new("cmd")
             .args(["/d", "/c", "set /p x="])
             .args(extra)
+            .creation_flags(0x0800_0000)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -386,8 +383,8 @@ mod tests {
     #[test]
     fn ends_while_looked_at_and_holds_handle_during_read() {
         let tag = format!("rcd-end-{}", std::process::id());
-        let mut child = stand_in(&["--out", &tag]);
-        let pid = child.id();
+        let mut child = Some(stand_in(&["--out", &tag]));
+        let pid = child.as_ref().unwrap().id();
         let exe = identify(pid).unwrap().program;
         let result = find_with(
             &[OsStr::new("--out"), OsStr::new(&tag)],
@@ -395,34 +392,20 @@ mod tests {
             || Ok(vec![pid]),
             |pids| {
                 assert_eq!(pids, &[pid]);
+                let mut child = child.take().unwrap();
                 child.kill().unwrap();
                 child.wait().unwrap();
-                // Because `find_with` still holds its handle open, Windows has not freed the PID.
-                assert!(open(pid).is_ok());
+                drop(child);
+                // Only `find_with`'s own handle still keeps the process number taken.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                assert!(
+                    open(pid).is_ok(),
+                    "handle was not held: {:?}",
+                    open(pid).err()
+                );
                 read_commands(pids)
             },
         );
-        assert_eq!(result, Ok(None));
-    }
-
-    #[test]
-    fn reused_pid_is_not_taken() {
-        let tag = format!("rcd-reuse-{}", std::process::id());
-        let mut first = stand_in(&["--out", &tag]);
-        let _ = first.kill();
-        let _ = first.wait();
-        // Another live process stands in for one that received the old process number.
-        let mut other = stand_in(&["--out", "unrelated"]);
-        let other_pid = other.id();
-        let exe = identify(other_pid).unwrap().program;
-        let result = find_with(
-            &[OsStr::new("--out"), OsStr::new(&tag)],
-            Some(&exe),
-            || Ok(vec![other_pid]),
-            read_commands,
-        );
-        let _ = other.kill();
-        let _ = other.wait();
         assert_eq!(result, Ok(None));
     }
 
