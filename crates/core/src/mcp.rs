@@ -1,5 +1,5 @@
 //! Lets an agent on this computer call the window's [`commands`](crate::commands), over the Model
-//! Context Protocol's HTTP transport.
+//! Context Protocol over HTTP or a local Windows pipe.
 //!
 //! The server listens on 127.0.0.1 only and answers only requests that carry its token, which is
 //! new each time it starts and is never written to disk. Requests from web pages are refused: a
@@ -17,6 +17,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel}
 use std::thread::JoinHandle;
 use std::time::Duration;
 use tiny_http::{Header, Method, Request, Response};
+
+#[cfg(windows)]
+pub mod channel;
 
 /// Protocol versions whose messages this server speaks, newest first.
 const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -145,6 +148,29 @@ fn turned_away(request: &Request, port: u16, token: &str) -> Option<(u16, &'stat
     None
 }
 
+fn dispatch(body: &[u8], window: &dyn Fn(Message), timeout: Duration) -> Option<Value> {
+    respond(body, |name, arguments| {
+        let command = Command::parse(name, arguments)?;
+        let (reply, answered) = channel();
+        window(Message::Call {
+            command,
+            arguments: arguments.clone(),
+            name: name.into(),
+            reply,
+        });
+        answered.recv_timeout(timeout).unwrap_or_else(|e| {
+            Err(match e {
+                RecvTimeoutError::Timeout => {
+                    "The window did not answer in time. It may still be done.".into()
+                }
+                RecvTimeoutError::Disconnected => {
+                    "the window gave this up without an answer".into()
+                }
+            })
+        })
+    })
+}
+
 fn answer(mut request: Request, port: u16, token: &str, window: &dyn Fn(Message)) {
     if let Some((status, why)) = turned_away(&request, port, token) {
         if !why.is_empty() {
@@ -158,24 +184,7 @@ fn answer(mut request: Request, port: u16, token: &str, window: &dyn Fn(Message)
     if read.is_err() {
         return;
     }
-    let reply = respond(&body, |name, arguments| {
-        let command = Command::parse(name, arguments)?;
-        let (reply, answered) = channel();
-        window(Message::Call {
-            command,
-            arguments: arguments.clone(),
-            name: name.into(),
-            reply,
-        });
-        answered.recv_timeout(WINDOW_TIMEOUT).unwrap_or_else(|e| {
-            Err(match e {
-                RecvTimeoutError::Timeout => "the window did not answer in time".into(),
-                RecvTimeoutError::Disconnected => {
-                    "the window gave this up without an answer".into()
-                }
-            })
-        })
-    });
+    let reply = dispatch(&body, window, WINDOW_TIMEOUT);
     let _ = match reply {
         None => request.respond(Response::empty(202)),
         Some(value) => {
@@ -187,6 +196,8 @@ fn answer(mut request: Request, port: u16, token: &str, window: &dyn Fn(Message)
 
 /// A running server. It stops when dropped.
 pub struct Server {
+    #[cfg(windows)]
+    window: Arc<dyn Fn(Message) + Send + Sync>,
     port: u16,
     token: String,
     messages: Receiver<Message>,
@@ -206,7 +217,6 @@ impl Server {
         wake: impl Fn() + Send + Sync + 'static,
         route: impl Fn(&Message) -> bool + Send + Sync + 'static,
     ) -> Result<Self, String> {
-        let route = Arc::new(route);
         let failed = |e: &dyn std::fmt::Display| format!("agent access could not start: {e}");
         let http = tiny_http::Server::http((Ipv4Addr::LOCALHOST, 0)).map_err(|e| failed(&e))?;
         let port = http.server_addr().to_ip().map_or(0, |a| a.port());
@@ -219,9 +229,16 @@ impl Server {
         let wake = Arc::new(wake);
         let (done_tx, done) = channel();
         let at_the_end = wake.clone();
+        let window = Arc::new(move |message| {
+            if !route(&message) {
+                let _ = tx.send(message);
+            }
+            wake();
+        });
+        let send = window.clone();
         let serve = move || {
             let busy = Arc::new(AtomicUsize::new(0));
-            while !flag.load(Ordering::Relaxed) {
+            while !flag.load(Ordering::Acquire) {
                 let request = match http.recv_timeout(Duration::from_millis(100)) {
                     Ok(Some(request)) => request,
                     Ok(None) => continue,
@@ -233,22 +250,18 @@ impl Server {
                     let _ = request.respond(Response::empty(503));
                     continue;
                 }
-                let route = route.clone();
+                let window = send.clone();
                 let (busy, secret) = (busy.clone(), secret.clone());
-                let (tx, wake) = (tx.clone(), wake.clone());
                 std::thread::spawn(move || {
-                    answer(request, port, &secret, &|message| {
-                        if !route(&message) {
-                            let _ = tx.send(message);
-                        }
-                        wake();
-                    });
+                    answer(request, port, &secret, &*window);
                     busy.fetch_sub(1, Ordering::Relaxed);
                 });
             }
         };
         let thread = std::thread::spawn(move || crate::tell(done_tx, serve, || at_the_end()));
         Ok(Self {
+            #[cfg(windows)]
+            window,
             port,
             token,
             messages,
@@ -272,7 +285,7 @@ impl Server {
 
     /// Tells it to stop, without waiting for that.
     pub fn stop(&self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Release);
     }
 
     /// Whether it has ended.
@@ -329,6 +342,12 @@ mod tests {
         );
         let instructions = hello["result"]["instructions"].as_str().unwrap();
         assert!(instructions.contains("RAS Commander Desktop"));
+        assert!(
+            instructions.contains(
+                "Only the person turns access on or off, and only the person allows a run."
+            )
+        );
+        assert!(!instructions.contains("your click"));
         let newer = ask("initialize", json!({"protocolVersion": "2999-01-01"}));
         assert_eq!(newer["result"]["protocolVersion"], VERSIONS[0]);
         let tools = ask("tools/list", json!({}));
