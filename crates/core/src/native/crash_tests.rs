@@ -3425,10 +3425,9 @@ fn old_commander_before_copy() {
     assert!(end.unwrap_err().contains("0.96.2"));
 }
 
-#[test]
-fn an_edit_of_a_prepared_plan_does_not_stop_the_fallback() {
-    let model = Model::new("already prepared");
-    let order = model.order("asked 04 07 05");
+fn edit_first_plan(name: &str, plans: &str) -> (Result<(), String>, Vec<Said>) {
+    let model = Model::new(name);
+    let order = model.order(plans);
     let first = order.plans[0].clone();
     let mut work = Work::start(order, || ());
     wait("second plan", || {
@@ -3438,7 +3437,18 @@ fn an_edit_of_a_prepared_plan_does_not_stop_the_fallback() {
     });
     fs::write(first, "Plan Title=Changed\n").unwrap();
     model.go();
-    let (end, news) = ended(work);
+    ended(work)
+}
+
+#[test]
+fn an_edit_of_the_first_plan_stops_the_fallback_if_it_still_needs_preparation() {
+    let (end, _) = edit_first_plan("left for later", "asked 05 04 07");
+    assert_eq!(end, Err(CHANGED.into()));
+}
+
+#[test]
+fn an_edit_of_a_prepared_plan_does_not_stop_the_fallback() {
+    let (end, news) = edit_first_plan("already prepared", "asked 04 07 05");
     assert_eq!(end, Ok(()), "{news:?}");
     assert!(
         news.iter()

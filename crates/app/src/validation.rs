@@ -43,7 +43,8 @@ pub(super) enum Answer {
 #[derive(Default)]
 pub(super) struct Page {
     missing: missing::Panel,
-    ready: Option<Box<Batch>>,
+    /// A plan stays here until another choice on its page. Its batch fills the slot when ready.
+    pending: HashMap<String, Option<Box<Batch>>>,
     pub(super) plan: Option<usize>,
     number: String,
     project: String,
@@ -213,9 +214,19 @@ impl Page {
         self.cancel.store(true, Ordering::Relaxed);
     }
 
+    fn disarm(&mut self) {
+        self.pending.remove(&self.number);
+    }
+
     pub(super) fn clear(&mut self) {
+        self.pending.clear();
+        self.clear_plan();
+    }
+
+    fn clear_plan(&mut self) {
         self.stop();
         *self = Self {
+            pending: std::mem::take(&mut self.pending),
             work: self.work.take(),
             cancel: self.cancel.clone(),
             // A report holds the comparison of the click, whatever is chosen after it.
@@ -459,11 +470,13 @@ impl Page {
 
     // Resolve the plan by number and the choices by path, even when sorting changes.
     pub(super) fn refresh(&mut self, project: &Project, runs: &[Record]) {
+        self.pending
+            .retain(|n, _| project.plans.iter().any(|p| p.number == *n));
         if self.plan.is_none() {
             return;
         }
         let Some(i) = project.plans.iter().position(|p| p.number == self.number) else {
-            self.clear();
+            self.clear_plan();
             return;
         };
         let missing = std::mem::take(&mut self.missing);
@@ -534,12 +547,7 @@ impl Page {
     }
 
     fn choose(&mut self, project: &Project, runs: &[Record], i: usize) {
-        // Looking at a different plan leaves an approved comparison pending.
-        let intent = self.missing.intent.clone();
-        let ready = self.ready.take();
-        self.clear();
-        self.missing.intent = intent;
-        self.ready = ready;
+        self.clear_plan();
         self.plan = Some(i);
         let p = &project.plans[i];
         self.number.clone_from(&p.number);
@@ -720,7 +728,7 @@ impl Page {
             changed = true;
         }
         if changed {
-            self.missing.disarm();
+            self.disarm();
             self.automatic = None;
             self.old = false;
             if self.table.take().is_some() {

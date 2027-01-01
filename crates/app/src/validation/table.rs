@@ -521,7 +521,7 @@ impl Page {
                     .add_enabled(free, egui::Button::new("Tolerances"))
                     .clicked()
                 {
-                    self.missing.disarm();
+                    self.disarm();
                     self.edit = Editor::default();
                     self.limits = if self.limits.is_some() {
                         None
@@ -605,7 +605,7 @@ impl Page {
                 ui.horizontal(|ui| {
                     ui.strong("Tolerances changed");
                     if ui.button("Usual tolerances").clicked() {
-                        self.missing.disarm();
+                        self.disarm();
                         self.start(ui.ctx(), Some(Limits::of(c.unit)), false);
                     }
                 });

@@ -312,7 +312,7 @@ fn typing(ctx: &egui::Context) -> Option<egui::Id> {
 
 #[derive(PartialEq)]
 enum Notice {
-    Comparison,
+    Comparison(String),
     Settings,
     General,
     /// A project that could not be opened.
@@ -1234,14 +1234,13 @@ impl App {
         {
             self.report(Notice::General, COPYING.into());
         }
-        if self.can_open() || self.batch.is_some() && self.busy() {
-            if self.can_open() && pressed(egui::Key::O) {
-                self.start_pick(Pick::Project, ctx);
-            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
-                && let Some(path) = self.project.as_ref().map(|p| p.path.clone())
-            {
-                self.open_project(&path, ctx);
-            }
+        if self.can_open() && pressed(egui::Key::O) {
+            self.start_pick(Pick::Project, ctx);
+        } else if self.can_reload()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
+            && let Some(path) = self.project.as_ref().map(|p| p.path.clone())
+        {
+            self.open_project(&path, ctx);
         }
         if self.project.is_none() || self.mode == Mode::Validate {
             return;
@@ -1485,6 +1484,10 @@ impl App {
                 self.check_selected(ctx);
             }
         }
+    }
+
+    fn can_reload(&self) -> bool {
+        self.can_open() || self.batch.is_some() && self.busy()
     }
 
     fn can_open(&self) -> bool {

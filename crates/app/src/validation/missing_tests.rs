@@ -2167,7 +2167,11 @@ fn missing_round3_dates() {
 #[test]
 fn missing_round3_other_plan() {
     let _window = one_window();
-    let (mut h, _) = held_pair("rev3-other");
+    let (app, _) = project("rev3-other", "hold pair");
+    let mut h = sized(app, [1280., 720.], 1.);
+    press(&mut h, "Validate");
+    run(&mut h);
+    solver_folder(&mut h);
     press(&mut h, "p03  Large storm after");
     until(&mut h, "checked", |a| a.validation.missing.checked());
     let seen = words(&h);
@@ -2175,6 +2179,8 @@ fn missing_round3_other_plan() {
     settled(&mut h);
     assert!(seen.contains("p02 is running"), "{seen}");
     assert_eq!(h.state().validation.number, "p03");
+    h.get_by_label("The results for p02 are ready to compare.");
+    picture(&mut h, "ready on another plan");
     press(&mut h, "p02  Large storm");
     settled(&mut h);
     assert!(h.state().validation.table.is_some(), "{}", words(&h));
@@ -2183,17 +2189,30 @@ fn missing_round3_other_plan() {
 #[test]
 fn missing_round3_reading() {
     let _window = one_window();
-    let (app, _) = project("rev3-reading", "compare");
-    let mut h = page(app);
-    ready(&mut h);
-    let (_keep, wait) = std::sync::mpsc::channel();
-    h.state_mut().make.refresh = Some(Job::start(&h.ctx, move || {
-        wait.recv_timeout(Duration::from_secs(10))
-            .unwrap_or_else(|_| Err(String::new()))
-    }));
-    h.step();
-    h.get_by_label("Reading the project…");
-    close_test(h);
+    for (name, size, scale) in [
+        ("reading small", [900., 560.], 2.),
+        ("reading wide", [1280., 720.], 1.),
+    ] {
+        let (app, _) = project(name, "compare");
+        let mut h = sized(app, size, scale);
+        press(&mut h, "Validate");
+        ready(&mut h);
+        let rows = |h: &Window| {
+            ["HEC-RAS", "Fast Unsteady Engine"].map(|l| h.get_by_label(l).rect().top())
+        };
+        let before = rows(&h);
+        let (_keep, wait) = std::sync::mpsc::channel();
+        h.state_mut().make.refresh = Some(Job::start(&h.ctx, move || {
+            wait.recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|_| Err(String::new()))
+        }));
+        h.run_steps(5);
+        let text = h.get_by_label("Reading the project…").rect();
+        assert!(h.ctx.content_rect().contains_rect(text));
+        assert_eq!(before, rows(&h));
+        picture(&mut h, name);
+        close_test(h);
+    }
 }
 #[test]
 fn missing_round3_compare() {
@@ -2335,7 +2354,7 @@ fn ready_on_plans_has_one_way_back_to_the_batch() {
     release_solver(&mut h);
     settled(&mut h);
     assert!(h.state().mode == Mode::Plans);
-    h.get_by_label("The comparison for p02 is ready.");
+    h.get_by_label("The results for p02 are ready to compare.");
     picture(&mut h, "leftovers ready small");
     press(&mut h, "Show comparison");
     settled(&mut h);
@@ -2348,15 +2367,20 @@ fn ready_on_plans_has_one_way_back_to_the_batch() {
 #[test]
 fn reload_during_the_solver_keeps_the_batch() {
     let _window = one_window();
-    let (mut h, dir) = held_pair("reload solver");
+    let (mut h, _) = held_pair("reload solver");
     let before = h.state().project.clone().unwrap();
     h.key_press(egui::Key::F5);
     until(&mut h, "F5", |a| {
         !Arc::ptr_eq(&before, a.project.as_ref().unwrap())
     });
-    let ctx = h.ctx.clone();
-    h.state_mut().open_project(&dir.join("M.prj"), &ctx);
-    until(&mut h, "reload", |a| a.being_read().is_none());
+    let before = h.state().project.clone().unwrap();
+    press(&mut h, "Project: Small");
+    h.run_steps(3);
+    assert!(!h.get_by_label("Reload").accesskit_node().is_disabled());
+    press(&mut h, "Reload");
+    until(&mut h, "menu", |a| {
+        !Arc::ptr_eq(&before, a.project.as_ref().unwrap())
+    });
     release_solver(&mut h);
     settled(&mut h);
     assert!(
@@ -2492,4 +2516,117 @@ fn a_manual_comparison_after_returning_takes_precedence() {
         h.state().validation.table.as_ref().unwrap()
     ));
     close_test(h);
+}
+
+#[test]
+fn comparing_another_plan_does_not_cancel_the_first_table() {
+    let _window = one_window();
+    let (mut app, dir) = project("two tables", "hold pair");
+    crate::validate_tests::result(&dir.join("M.p03.hdf"), 0., false);
+    let path = crate::runs_tests::earlier(&dir.join("M.prj"), "p03", "own", "written", 1);
+    crate::validate_tests::result(&path, 0.1, true);
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    run(&mut h);
+    solver_folder(&mut h);
+    press(&mut h, "p03  Large storm after");
+    tick(&mut h, "Compare");
+    until(&mut h, "p03", |a| a.validation.table.is_some());
+    release_solver(&mut h);
+    settled(&mut h);
+    assert_eq!(h.state().validation.number, "p03");
+    press(&mut h, "p02  Large storm");
+    settled(&mut h);
+    assert!(h.state().validation.table.is_some(), "{}", words(&h));
+    close_test(h);
+}
+
+fn ready_elsewhere(name: &str) -> (Window, PathBuf) {
+    let (mut h, dir) = held_pair(name);
+    press(&mut h, "p03  Large storm after");
+    press(&mut h, "Plans");
+    release_solver(&mut h);
+    settled(&mut h);
+    h.get_by_label("Show comparison");
+    (h, dir)
+}
+
+#[test]
+fn ticking_or_running_another_plan_keeps_the_first_table() {
+    let _window = one_window();
+    for action in ["tick", "run"] {
+        let (mut h, _) = ready_elsewhere(action);
+        press(&mut h, "Validate");
+        until(&mut h, "checked", |a| a.validation.missing.checked());
+        assert_eq!(h.state().validation.number, "p03");
+        if action == "tick" {
+            tick(&mut h, "HEC-RAS");
+        } else {
+            run(&mut h);
+            settled(&mut h);
+        }
+        h.get_by_label("Show comparison");
+        press(&mut h, "p02  Large storm");
+        settled(&mut h);
+        assert!(
+            h.state().validation.table.is_some(),
+            "{action}: {}",
+            words(&h)
+        );
+        close_test(h);
+    }
+}
+
+#[test]
+fn removing_a_plan_withdraws_its_notice() {
+    let _window = one_window();
+    let (mut h, dir) = ready_elsewhere("removed plan");
+    let prj = dir.join("M.prj");
+    let text = fs::read_to_string(&prj).unwrap();
+    fs::write(&prj, text.replace("Plan File=p02\n", "")).unwrap();
+    fs::remove_file(dir.join("M.p02")).unwrap();
+    h.key_press(egui::Key::F5);
+    until(&mut h, "removed", |a| a.plan_named("p02").is_none());
+    h.run_steps(5);
+    assert!(h.query_by_label("Show comparison").is_none());
+    close_test(h);
+}
+
+#[test]
+fn changed_files_are_reported_for_the_plan_that_ran() {
+    let _window = one_window();
+    for name in ["reference", "geometry"] {
+        let (mut app, dir) = project(name, "hold pair");
+        let path = dir.join("M.p02.hdf");
+        if name == "reference" {
+            crate::validate_tests::result(&path, 0., false);
+            open(&mut app, &dir.join("M.prj"));
+        }
+        let mut h = if name == "reference" {
+            page(app)
+        } else {
+            let mut h = sized(app, [1280., 720.], 1.);
+            press(&mut h, "Validate");
+            h
+        };
+        run(&mut h);
+        solver_folder(&mut h);
+        press(&mut h, "p03  Large storm after");
+        if name == "reference" {
+            replace_but_keep_date(&path, || crate::validate_tests::result(&path, 0.2, false));
+        } else {
+            fs::write(dir.join("M.g01"), "Geom Title=Edited\n").unwrap();
+        }
+        release_solver(&mut h);
+        settled(&mut h);
+        assert_eq!(h.state().validation.number, "p03");
+        assert!(h.query_by_label(CHANGED).is_none());
+        assert!(
+            words(&h).contains(&format!("p02: {CHANGED}")),
+            "{}",
+            words(&h)
+        );
+        picture(&mut h, &format!("changed {name}"));
+        close_test(h);
+    }
 }
