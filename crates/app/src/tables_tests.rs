@@ -865,6 +865,43 @@ fn enter_counts_also_while_the_file_is_still_being_read() {
 }
 
 #[test]
+fn enter_does_not_count_later_than_a_person_expects() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places", "tables-enter-later", SIZE, 1.0);
+    prepared(&mut h, &dir, "places");
+    let (cell, geometry) = ("Cell 0 in West", dir.join("M.g02.hdf"));
+    assert_eq!(click_at(&mut h, "places", 80.0, 180.0), [cell]);
+    // The person goes back into the field to change what is there.
+    let count = Arc::new(());
+    let held = turns::TABLES.turn(false, &Arc::downgrade(&count));
+    pick(&mut h, INPUT, GEOMETRY);
+    enter(&mut h, "lake");
+    h.get_by_role_and_label(Role::TextInput, "Find").focus();
+    h.run_steps(3);
+    assert!(held.is_some() && h.state().tables.as_ref().unwrap().reads());
+    drop(held);
+    answered(&mut h);
+    h.run_steps(5);
+    assert_eq!(answered(&mut h), [cell]);
+    let typed = |h: &Harness<'static, App>| h.state().tables.as_ref().unwrap().typed.clone();
+    assert_eq!(typed(&h), "lake");
+    // Nothing was being read, because the file can't be read.
+    cut_off(&geometry);
+    press(&mut h, "Read again");
+    answered(&mut h);
+    h.get_by_label_contains("The file isn't complete");
+    enter(&mut h, " ");
+    replace(&geometry, "places");
+    press(&mut h, "Read again");
+    answered(&mut h);
+    h.run_steps(5);
+    assert_eq!(answered(&mut h), [cell]);
+    assert_eq!(typed(&h).trim(), "lake");
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
 fn a_file_that_contradicts_itself_about_a_face_shows_no_numbers() {
     let _window = one_window();
     let (mut h, dir) = opened("places", "tables-damaged", SIZE, 1.0);

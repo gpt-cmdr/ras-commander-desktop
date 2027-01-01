@@ -557,7 +557,10 @@ impl Tables {
             field.request_focus();
         }
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        self.entered = !self.typed.trim().is_empty() && (enter || self.entered && !field.changed());
+        // Only for the file that is read now or being read, and not when a person goes on typing.
+        self.entered = (self.answer.is_some() || self.reads())
+            && !self.typed.trim().is_empty()
+            && (enter || self.entered && !field.has_focus());
     }
 
     /// The places that fit what was typed.
