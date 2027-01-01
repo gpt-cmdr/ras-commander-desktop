@@ -351,6 +351,9 @@ impl App {
             .fade_in(false)
             .fixed_pos(on.left_top())
             .show(ctx, |ui| {
+                if ui.is_sizing_pass() {
+                    ctx.request_discard("map notices ready on first frame");
+                }
                 let frame = look::line(ui, 4);
                 let inner_width = (on.width() - frame.total_margin().sum().x).max(0.0);
                 let max_inner_height = self.floating_notices_inner_height(ui);

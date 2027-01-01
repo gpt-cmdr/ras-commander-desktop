@@ -1154,7 +1154,7 @@ fn unverified_answer_stays_private_while_hashing_and_after_decline() {
             app.agent.ask_verify.as_mut().unwrap().job = Job::Working(rx);
             match kind {
                 "threads" => app.agent.ask.as_mut().unwrap().threads += 1,
-                "solver" => app.agent.ask.as_mut().unwrap().solver = Solver::Mkl,
+                "solver" => app.agent.ask.as_mut().unwrap().solver = Solver::Amg,
                 "version" => {
                     if let Some(Job::Ready(Ok(desc))) = app.about.as_mut() {
                         desc.version = "9.9.9".into();
