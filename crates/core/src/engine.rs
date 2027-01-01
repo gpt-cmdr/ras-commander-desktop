@@ -1640,8 +1640,6 @@ pub fn history(runs_dir: &Path) -> Vec<Record> {
 }
 /// Checks unfinished attempts against the user's notes. Call on the project reader thread.
 pub fn reopen(runs_dir: &Path, _notes: &Path) -> Vec<Record> {
-    #[cfg(windows)]
-    let search = recovery::Search::default();
     let folders: Vec<_> = std::fs::read_dir(runs_dir)
         .into_iter()
         .flatten()
@@ -1652,7 +1650,7 @@ pub fn reopen(runs_dir: &Path, _notes: &Path) -> Vec<Record> {
         let mut record = read_record(folder)?;
         if matches!(record.status, Status::Starting | Status::Running) {
             #[cfg(windows)]
-            search.recover(&mut record, _notes, None);
+            recovery::recover(&mut record, _notes, None);
             #[cfg(not(windows))]
             recovery::unknown(&mut record);
         }
@@ -1823,7 +1821,7 @@ impl Running {
                 || {
                     // The child is already running. Never delay its watcher or Stop.
                     let _job = crate::solvers::solver_job(&notes).ok();
-                    recovery::Search::default().recover(&mut record, &notes, Some(&flag));
+                    recovery::recover(&mut record, &notes, Some(&flag));
                     record.owner = None;
                     ended(&record);
                     record

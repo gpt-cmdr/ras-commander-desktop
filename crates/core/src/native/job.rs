@@ -1044,14 +1044,12 @@ impl Job {
 
     /// Whether what was started still goes on, or nothing when Windows doesn't say.
     fn goes_on(&mut self) -> Option<bool> {
-        let short = self.number()[..8].to_owned();
         let Some(process) = &mut self.process else {
             return Some(false);
         };
         if process.identity.is_none() {
-            let list = attempt::scan(&short)?;
-            let path = process.path.to_str()?.to_owned();
-            process.identity = attempt::find(&list, &[path], None).ok()?;
+            let path = process.path.as_os_str();
+            process.identity = attempt::find(&[path], None).ok()?;
         }
         match &process.identity {
             Some(id) => {

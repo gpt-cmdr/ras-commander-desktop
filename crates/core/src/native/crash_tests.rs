@@ -103,7 +103,10 @@ impl Model {
                     name: "6.6".into(),
                     exe: stand_in(),
                 },
-                python: stand_in(),
+                python: {
+                    let bat = self.0.join("python.bat");
+                    if bat.exists() { bat } else { stand_in() }
+                },
             }),
             precompute: matches!(task, "rust" | "asked").then(stand_in),
             named: None,
@@ -399,6 +402,47 @@ fn while_hec_ras_runs() {
         assert!(record["computer"].is_string() && record["program"].is_string());
         model.assert_clean(at);
     }
+}
+
+#[test]
+fn spawned_in_path_with_spaces_and_accents() {
+    let model = Model::new("café naïve Δέλτα");
+    model.ended_at("compute 07", "spawned");
+    wait("HEC-RAS", || model.0.join("hec-ras.pid").exists());
+    let (job, runs) = model.open();
+    let job = job.expect("taken over");
+    assert!(runs.iter().all(|r| r.unresolved() && r.other_window));
+    model.go();
+    assert_eq!(model.finish(job).0, Ok(()));
+    let (job, runs) = model.open();
+    assert!(job.is_none() && runs.len() == 1);
+    model.assert_results(&runs, "p07", "plan 07\n");
+    model.assert_clean("accent");
+}
+
+#[test]
+fn spawned_through_python_bat() {
+    struct Release(PathBuf);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let _ = fs::write(&self.0, "");
+        }
+    }
+    let model = Model::new("python bat");
+    let _release = Release(model.0.join("go"));
+    let bat = format!("@echo off\r\n\"{}\" %*\r\n", stand_in().display());
+    fs::write(model.0.join("python.bat"), bat).unwrap();
+    model.ended_at("compute 07", "spawned");
+    wait("HEC-RAS", || model.0.join("hec-ras.pid").exists());
+    let (job, runs) = model.open();
+    let job = job.expect("taken over");
+    assert!(runs.iter().all(|r| r.unresolved() && r.other_window));
+    model.go();
+    assert_eq!(model.finish(job).0, Ok(()));
+    let (job, runs) = model.open();
+    assert!(job.is_none() && runs.len() == 1);
+    model.assert_results(&runs, "p07", "plan 07\n");
+    model.assert_clean("bat");
 }
 
 const COMPUTING: &str = "HEC-RAS 6.6, p07: Computing 13 %, 01JAN2000 00:00";

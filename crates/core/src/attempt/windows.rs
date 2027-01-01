@@ -1,9 +1,8 @@
 use super::{Control, EndState, Identity};
-use crate::engine::Engine;
-use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use winsafe::{HPROCESS, co};
 
 pub(crate) fn host() -> Option<String> {
@@ -45,70 +44,107 @@ pub(crate) fn identify(pid: u32) -> Option<Identity> {
     identity(&p, pid).ok()
 }
 
-#[derive(Deserialize)]
-pub(crate) struct Candidate {
-    pid: u32,
-    created: u64,
-    line: String,
+/// The earliest live process whose arguments contain `args` in order, and whose image is `program`
+/// if that is known. Only the gap between the start of a program and saving its number needs this.
+pub(crate) fn find(args: &[&OsStr], program: Option<&Path>) -> Result<Option<Identity>, ()> {
+    find_with(args, program, current_pids, read_commands)
 }
 
-/// The programs with this in their command line. Only the gap between the start of a program and
-/// saving its number needs this.
-// The text goes into a script, so it is never one of a project. CIM reports creation to the
-// microsecond.
-pub(crate) fn scan(text: &str) -> Option<Vec<Candidate>> {
-    let shell = PathBuf::from(std::env::var_os("SystemRoot")?)
-        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let script = r#"
- $ErrorActionPreference='Stop'
- [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
- $items=@(Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%TEXT%'" | ForEach-Object {
-   if ($_.CreationDate) {
-     @{pid=$_.ProcessId; created=$_.CreationDate.ToFileTimeUtc(); line=$_.CommandLine}
-   }
- })
- ConvertTo-Json -InputObject $items -Compress
- "#
-    .replace("TEXT", text);
-    let args = ["-NoProfile", "-NonInteractive", "-Command", &script].map(String::from);
-    let (Some(0), rows, _) = Engine::new(shell)
-        .ask(&args, Duration::from_secs(20), &|| true)
-        .ok()?
-    else {
-        return None;
-    };
-    serde_json::from_value(rows).ok()
+fn current_pids() -> Result<Vec<u32>, ()> {
+    let mut sys = System::new().map_err(|_| ())?;
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let procs = sys.processes();
+    if !procs.contains_key(&Pid::from_u32(std::process::id())) {
+        return Err(());
+    }
+    Ok(procs.keys().map(|p| p.as_u32()).collect())
 }
 
-/// The first of them that has one of `marks` in its command line, and is `program` if that is known.
-pub(crate) fn find(
-    list: &[Candidate],
-    marks: &[String],
+fn read_commands(pids: &[u32]) -> Result<Vec<Vec<OsString>>, ()> {
+    let me = Pid::from_u32(std::process::id());
+    let mut query: Vec<_> = pids.iter().map(|&p| Pid::from_u32(p)).collect();
+    query.push(me);
+    let mut sys = System::new().map_err(|_| ())?;
+    let kind = ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always);
+    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&query), true, kind);
+    if sys.process(me).is_none_or(|p| p.cmd().is_empty()) {
+        return Err(());
+    }
+    let of = |&pid| sys.process(Pid::from_u32(pid)).map(|p| p.cmd().to_vec());
+    Ok(pids.iter().map(|p| of(p).unwrap_or_default()).collect())
+}
+
+fn find_with(
+    args: &[&OsStr],
     program: Option<&Path>,
+    list_pids: impl FnOnce() -> Result<Vec<u32>, ()>,
+    read_cmds: impl FnOnce(&[u32]) -> Result<Vec<Vec<OsString>>, ()>,
 ) -> Result<Option<Identity>, ()> {
-    let mut found: Option<Identity> = None;
-    let marked = |c: &&Candidate| marks.iter().any(|m| c.line.contains(m));
-    for c in list.iter().filter(marked) {
-        let p = match open(c.pid) {
+    let wanted = program.map(|p| p.canonicalize().unwrap_or_else(|_| p.to_owned()));
+    // Hold each candidate open while its command line is read so its number cannot be reused.
+    let mut held = Vec::new();
+    for pid in list_pids()? {
+        let p = match open(pid) {
             Ok(p) => p,
             Err(co::ERROR::INVALID_PARAMETER | co::ERROR::ACCESS_DENIED) => continue,
             Err(_) => return Err(()),
         };
-        let id = match identity(&p, c.pid) {
+        let id = match identity(&p, pid) {
             Ok(id) => id,
-            Err(co::ERROR::INVALID_PARAMETER | co::ERROR::ACCESS_DENIED) => continue,
-            Err(_) if matches!(p.WaitForSingleObject(Some(0)), Ok(co::WAIT::OBJECT_0)) => {
+            // Kernel, minimal, protected, and exiting processes have no readable Win32 image path.
+            Err(
+                co::ERROR::INVALID_PARAMETER
+                | co::ERROR::ACCESS_DENIED
+                | co::ERROR::GEN_FAILURE
+                | co::ERROR::PARTIAL_COPY,
+            ) => continue,
+            Err(co::ERROR::INSUFFICIENT_BUFFER)
+                if wanted.as_deref().is_none_or(|w| w.as_os_str().len() <= 263) =>
+            {
+                continue;
+            }
+            Err(_) if matches!(p.WaitForSingleObject(Some(1_000)), Ok(co::WAIT::OBJECT_0)) => {
                 continue;
             }
             Err(_) => return Err(()),
         };
-        let same = |program| id.program.canonicalize().ok().as_deref() == Some(program);
-        if id.created / 10 == c.created / 10
-            && program.is_none_or(same)
-            && found.as_ref().is_none_or(|f| id.created < f.created)
-        {
+        let same = |w: &Path| {
+            id.program
+                .canonicalize()
+                .map_or(id.program == w, |p| p == w)
+        };
+        if wanted.as_deref().is_none_or(same) {
+            held.push((p, id));
+        }
+    }
+    if held.is_empty() {
+        return Ok(None);
+    }
+    let query: Vec<u32> = held.iter().map(|(_, id)| id.pid).collect();
+    let cmds = read_cmds(&query)?;
+    if cmds.len() != held.len() {
+        return Err(());
+    }
+    let mut found: Option<Identity> = None;
+    let mut unreadable = false;
+    let has_args = |cmd: &[OsString]| {
+        cmd.get(1..).is_some_and(|rest| {
+            rest.windows(args.len())
+                .any(|w| w.iter().zip(args).all(|(a, b)| a.as_os_str() == *b))
+        })
+    };
+    for ((p, id), cmd) in held.into_iter().zip(cmds) {
+        if p.WaitForSingleObject(Some(0)).map_err(|_| ())? == co::WAIT::OBJECT_0 {
+            continue;
+        }
+        if cmd.is_empty() {
+            unreadable |= wanted.is_some();
+        } else if has_args(&cmd) && found.as_ref().is_none_or(|f| id.created < f.created) {
             found = Some(id);
         }
+    }
+    if found.is_none() && unreadable {
+        return Err(());
     }
     Ok(found)
 }
@@ -267,14 +303,182 @@ mod tests {
         let pid = child.id();
         child.wait().unwrap();
         drop(child);
-        let c = Candidate {
-            pid,
-            created: 0,
-            line: "solve --out results.partial --threads 1".into(),
-        };
         assert!(matches!(
-            find(&[c], &["results.partial".into()], None),
+            find_with(
+                &[OsStr::new("results.partial")],
+                None,
+                || Ok(vec![pid]),
+                read_commands,
+            ),
             Ok(None)
         ));
+    }
+
+    fn stand_in(extra: &[&str]) -> std::process::Child {
+        use std::os::windows::process::CommandExt as _;
+        Command::new("cmd")
+            .args(["/d", "/c", "set /p x="])
+            .args(extra)
+            .creation_flags(0x0800_0000)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn finds_exact_arguments_with_spaces_quotes_and_accents() {
+        let tag = format!("rcd-find-{}", std::process::id());
+        let path = format!(r"C:\café naïve\Δέλτα 河川\{tag}\results.partial");
+        let longer = format!("{path}.longer");
+        let deeper = format!(r"{path}\child");
+        let quoted = format!(r#"arg with "quotes" and {tag}"#);
+        let mut target = stand_in(&["--out", &path, &quoted]);
+        let mut with_longer = stand_in(&["--out", &longer]);
+        let mut with_deeper = stand_in(&["--out", &deeper]);
+        let cmd_exe = identify(target.id()).unwrap().program;
+
+        let start = std::time::Instant::now();
+        let pair = find(&[OsStr::new("--out"), OsStr::new(&path)], Some(&cmd_exe));
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "took {elapsed:?}"
+        );
+        assert_eq!(pair.unwrap().unwrap().pid, target.id());
+
+        let single = find(&[OsStr::new(&path)], None);
+        assert_eq!(single.unwrap().unwrap().pid, target.id());
+
+        let by_quote = find(&[OsStr::new(&quoted)], Some(&cmd_exe));
+        assert_eq!(by_quote.unwrap().unwrap().pid, target.id());
+
+        let prefix = format!(r"C:\café naïve\Δέλτα 河川\{tag}\results");
+        assert_eq!(find(&[OsStr::new(&prefix)], Some(&cmd_exe)), Ok(None));
+        assert_eq!(
+            find(&[OsStr::new("--out"), OsStr::new(&prefix)], Some(&cmd_exe)),
+            Ok(None)
+        );
+        let wrong_exe = std::env::current_exe().unwrap();
+        assert_eq!(
+            find(&[OsStr::new("--out"), OsStr::new(&path)], Some(&wrong_exe)),
+            Ok(None)
+        );
+
+        let _ = target.kill();
+        let _ = target.wait();
+        // Only the longer/deeper paths remain: searching for the shorter path must not take them.
+        assert_eq!(find(&[OsStr::new(&path)], Some(&cmd_exe)), Ok(None));
+        assert_eq!(
+            find(&[OsStr::new("--out"), OsStr::new(&path)], Some(&cmd_exe)),
+            Ok(None)
+        );
+        let _ = with_longer.kill();
+        let _ = with_longer.wait();
+        let _ = with_deeper.kill();
+        let _ = with_deeper.wait();
+    }
+
+    #[test]
+    fn ends_while_looked_at_and_holds_handle_during_read() {
+        let tag = format!("rcd-end-{}", std::process::id());
+        let mut child = Some(stand_in(&["--out", &tag]));
+        let pid = child.as_ref().unwrap().id();
+        let exe = identify(pid).unwrap().program;
+        let result = find_with(
+            &[OsStr::new("--out"), OsStr::new(&tag)],
+            Some(&exe),
+            || Ok(vec![pid]),
+            |pids| {
+                assert_eq!(pids, &[pid]);
+                let mut child = child.take().unwrap();
+                child.kill().unwrap();
+                child.wait().unwrap();
+                drop(child);
+                // Only `find_with`'s own handle still keeps the process number taken.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                assert!(
+                    open(pid).is_ok(),
+                    "handle was not held: {:?}",
+                    open(pid).err()
+                );
+                read_commands(pids)
+            },
+        );
+        assert_eq!(result, Ok(None));
+    }
+
+    #[test]
+    fn unreadable_target_program_is_error_not_gone() {
+        let tag = format!("rcd-unread-{}", std::process::id());
+        let mut child = stand_in(&["--out", &tag]);
+        let pid = child.id();
+        let exe = identify(pid).unwrap().program;
+        let other_exe = std::env::current_exe().unwrap();
+
+        // Enumeration or command-reading failure is an error, never "nothing found".
+        assert_eq!(
+            find_with(&[OsStr::new(&tag)], Some(&exe), || Err(()), read_commands),
+            Err(())
+        );
+        assert_eq!(
+            find_with(
+                &[OsStr::new(&tag)],
+                Some(&exe),
+                || Ok(vec![pid]),
+                |_| Err(()),
+            ),
+            Err(())
+        );
+        // Live process of the very program we look for whose command line cannot be read: error.
+        assert_eq!(
+            find_with(
+                &[OsStr::new(&tag)],
+                Some(&exe),
+                || Ok(vec![pid]),
+                |pids| Ok(vec![Vec::new(); pids.len()]),
+            ),
+            Err(())
+        );
+        // Live process of another program whose command line cannot be read: passed over.
+        assert_eq!(
+            find_with(
+                &[OsStr::new(&tag)],
+                Some(&other_exe),
+                || Ok(vec![pid]),
+                |pids| Ok(vec![Vec::new(); pids.len()]),
+            ),
+            Ok(None)
+        );
+        // Without a known program, unreadable processes are passed over.
+        assert_eq!(
+            find_with(
+                &[OsStr::new(&tag)],
+                None,
+                || Ok(vec![pid]),
+                |pids| Ok(vec![Vec::new(); pids.len()]),
+            ),
+            Ok(None)
+        );
+        // If another instance of the same program IS readable and matches, it is still found.
+        let mut matching = stand_in(&["--out", &tag]);
+        let matching_pid = matching.id();
+        let found = find_with(
+            &[OsStr::new("--out"), OsStr::new(&tag)],
+            Some(&exe),
+            || Ok(vec![pid, matching_pid]),
+            |pids| {
+                let mut cmds = read_commands(pids)?;
+                cmds[0].clear();
+                Ok(cmds)
+            },
+        );
+        assert_eq!(found.unwrap().unwrap().pid, matching_pid);
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = matching.kill();
+        let _ = matching.wait();
     }
 }
