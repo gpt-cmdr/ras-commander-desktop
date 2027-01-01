@@ -325,6 +325,7 @@ impl Outlines {
 pub struct Map {
     /// The lines around the place whose tables are shown.
     pub mark: Vec<Vec<Coord>>,
+    pub pin: Option<Coord>,
     /// Whether what is drawn stays where it is in the window when the map next changes its size.
     pub keep_still: bool,
     /// Where it was clicked last. In a tilted view only this point can stay exactly.
@@ -394,6 +395,7 @@ impl Default for Map {
     fn default() -> Self {
         Self {
             mark: Vec::new(),
+            pin: None,
             keep_still: false,
             clicked: egui::Pos2::ZERO,
             #[cfg(test)]
@@ -1254,6 +1256,85 @@ impl Map {
         !self.rows.iter().any(Row::draws)
     }
 
+    /// A fresh canvas has no previous texture that RustGIS could reuse while drawing.
+    pub fn difference(
+        layer: Layer,
+        unit: &str,
+        camera: Option<Camera>,
+        point: Option<[f64; 2]>,
+    ) -> Self {
+        let mut map = Self {
+            // RustGIS gives degrees here. Give a single straight section a nonzero width.
+            model: layer.extent().padded(0., 1e-10),
+            fit: EMPTY_FRAMES,
+            ..Default::default()
+        };
+        map.place.unit = unit.into();
+        let scale = if unit == "ft" { METRES_PER_FOOT } else { 1. };
+        map.pin = point.map(|p| Coord::new(p[0] * scale, p[1] * scale));
+        map.gis.ui.measurement_imperial = unit == "ft";
+        if let Some(camera) = camera {
+            map.stays = true;
+            map.gis.session.map_mut().camera = camera;
+        }
+        map.rows.push(Row {
+            on: true,
+            layers: vec![layer],
+            ..Default::default()
+        });
+        map
+    }
+
+    /// A click selects just the shape under it, or the nearest line within reach.
+    pub fn difference_view(&mut self, ui: &mut egui::Ui, jump: bool) -> Option<usize> {
+        let at = ui
+            .ctx()
+            .read_response(ui.next_auto_id())
+            .filter(egui::Response::clicked)
+            .and_then(|r| r.interact_pointer_pos());
+        if at.is_some() {
+            self.gis.session.tool = Tool::MoveLabel;
+        }
+        let landing = self.fit == 1;
+        self.view(ui);
+        if let Some(point) = self.pin {
+            if landing && jump {
+                let camera = &mut self.gis.session.map_mut().camera;
+                camera.center = point;
+                camera.res /= 2.;
+                ui.ctx().request_repaint();
+            }
+            if let Some(view) = self.view_from(|r| r.min)
+                && let Some(p) = view.seen(&[point, point]).first()
+            {
+                let painter = ui.painter_at(view.rect);
+                for (width, color) in [(5., egui::Color32::WHITE), (2.5, MARK)] {
+                    painter.circle_stroke(view.at + p[0], 10., (width, color));
+                }
+            }
+        }
+        let at = at?;
+        let view = self.view_from(|_| at)?;
+        let here = view.on_map(0.)?;
+        let up = view.on_map(REACH)?;
+        let reach = (up.x - here.x).hypot(up.y - here.y);
+        let map = self.gis.session.map_mut();
+        let hits = map.hits_at(here, reach, map.scale(), |_| true, false, 1000);
+        let layer = map.layers.first()?;
+        let candidates = hits.into_iter().filter_map(|(_, i)| {
+            let shape = layer.projected_cache().get(i)?;
+            let distance = match &*shape {
+                Geometry::Polygon(_) if shape.hit(here, 0.) => 0.,
+                Geometry::Line(lines) => view.distance(lines),
+                _ => return None,
+            };
+            (distance <= REACH).then_some((i, distance))
+        });
+        let (i, _) = candidates.min_by(|a, b| a.1.total_cmp(&b.1))?;
+        self.pin = Some(here);
+        Some(i)
+    }
+
     /// Draws the map, and returns how it was clicked.
     pub fn view(&mut self, ui: &mut egui::Ui) -> Option<Click> {
         // This is known before the map is drawn.
@@ -1426,7 +1507,6 @@ impl Map {
     }
 
     /// Where the user is on the map.
-    #[cfg(test)]
     pub(crate) fn camera(&self) -> Camera {
         self.gis.session.map().camera
     }

@@ -208,6 +208,102 @@ impl MapReader {
         })
     }
 
+    /// Outlines from the first result, in the order of this frame. Never shift values
+    /// onto neighbouring places when an outline was omitted.
+    pub fn outlines(
+        &self,
+        index: usize,
+        frame: &Frame,
+        cancel: &AtomicBool,
+    ) -> Result<Option<crate::layers::Shapes>, Refused> {
+        use crate::layers::{Shapes, close};
+        use ras_commander_fast_hdf::{hdf::xs_geometry::OneDLineFamily, mesh::GeometryPolicy};
+        self.comparison.read_map(cancel, &|_| {}, |job| {
+            let kind = &self.comparison.map_row(index)?.kind;
+            let file = job.files[0];
+            let damaged = || Not::from(format!("Missing or incomplete outlines for {kind}."));
+            let bad = |detail: String| Not {
+                detail: Some(detail),
+                ..damaged()
+            };
+            let mut shapes = Shapes::default();
+            match kind {
+                Kind::Cells(area) | Kind::Faces(area) => {
+                    let mesh = file
+                        .s
+                        .read_topology_bounded(area, crate::VALUE_BYTES)
+                        .map_err(|e| bad(e.to_string()))?
+                        .topology;
+                    job.go_on()?;
+                    let cells = matches!(kind, Kind::Cells(_));
+                    let (ids, ends, xy) = if cells {
+                        let p = mesh
+                            .assemble(GeometryPolicy::QuarantineInvalid, 2)
+                            .map_err(|e| bad(e.to_string()))?;
+                        (p.cell_ids, p.offsets, p.coordinates)
+                    } else {
+                        let p = mesh.face_lines().map_err(|e| bad(e.to_string()))?;
+                        (p.face_ids, p.offsets, p.coordinates)
+                    };
+                    for (id, span) in ids.iter().zip(ends.windows(2)) {
+                        job.go_on()?;
+                        if frame
+                            .samples
+                            .get(shapes.len())
+                            .is_none_or(|s| s.place != Place::Number(*id as usize))
+                        {
+                            return Err(damaged());
+                        }
+                        let line = &xy[span[0] as usize..span[1] as usize];
+                        if cells {
+                            shapes.push([close(line)]);
+                        } else {
+                            shapes.push([line.iter().copied()]);
+                        }
+                    }
+                }
+                Kind::CrossSections => {
+                    let cuts = file
+                        .s
+                        .one_d_line_family(OneDLineFamily::CrossSectionCutLines, crate::VALUE_BYTES)
+                        .map_err(|e| bad(e.to_string()))?;
+                    let lines = cuts.value().ok_or_else(damaged)?;
+                    let names = job.names(0, kind)?;
+                    let mut by_name = std::collections::BTreeMap::new();
+                    for f in &lines.features {
+                        let (name, _) = names.get(f.id.row as usize).ok_or_else(damaged)?;
+                        by_name.insert(name, f.parts.as_slice());
+                    }
+                    let parts = frame
+                        .samples
+                        .iter()
+                        .map(|s| by_name.get(&s.place).copied().ok_or_else(damaged))
+                        .collect::<Got<Vec<_>>>()?;
+                    shapes = crate::layers::lines(
+                        "Cross Sections",
+                        vec![],
+                        &lines.points,
+                        parts.into_iter(),
+                    )
+                    .map_err(bad)?
+                    .shapes;
+                }
+                _ => return Err(unsupported()),
+            }
+            if shapes.len() != frame.samples.len()
+                || shapes
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .flatten()
+                    .any(|n| !n.is_finite())
+            {
+                return Err(damaged());
+            }
+            Ok(shapes)
+        })
+    }
+
     /// Locates the row's largest difference in the first model, giving a reason if absent, or None on Stop.
     pub fn point(&self, index: usize, cancel: &AtomicBool) -> Result<Option<[f64; 2]>, Refused> {
         self.comparison.read_map(cancel, &|_| {}, |job| {

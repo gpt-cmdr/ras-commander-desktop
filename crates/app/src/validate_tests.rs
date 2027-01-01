@@ -68,7 +68,7 @@ fn validate_starts_with_only_the_results_that_exist() {
 
 #[allow(dead_code)]
 #[path = "../../core/tests/data/hdf.rs"]
-mod hdf;
+pub(crate) mod hdf;
 
 // One cross section, two times. The solver is inside the repeat range only at peak stage.
 pub(super) fn result(path: &Path, rise: f64, solver: bool) {

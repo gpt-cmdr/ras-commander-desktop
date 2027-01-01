@@ -140,11 +140,14 @@ pub fn classes_for(stops: &Colors) -> Colors {
 
 /// Draws a layer's `field` in these colours. Values above the last have its colour too.
 pub fn renderer(field: &str, stops: &Colors) -> Renderer {
-    let classes = classes_for(stops);
+    classified(field, stops[0].0, &classes_for(stops), OUTLINE)
+}
+
+pub fn classified(field: &str, min: f64, classes: &Colors, stroke_width: f32) -> Renderer {
     let symbol = |(_, c): &(f64, Color)| Symbol {
         fill: Rgba(*c),
         stroke: Rgba(*c),
-        stroke_width: OUTLINE,
+        stroke_width,
         size: 0.0,
         marker: Marker::Circle,
     };
@@ -154,7 +157,7 @@ pub fn renderer(field: &str, stops: &Colors) -> Renderer {
         breaks: classes.iter().map(|c| c.0).collect(),
         ramp: Default::default(),
         method: Default::default(),
-        min: stops[0].0,
+        min,
         classes: classes.len(),
         class_labels: BTreeMap::new(),
         class_strokes: BTreeMap::new(),

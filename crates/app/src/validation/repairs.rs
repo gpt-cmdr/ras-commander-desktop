@@ -22,7 +22,8 @@ fn table(h: &mut Window) -> &mut v::Comparison {
 }
 
 fn enter(h: &mut Window, text: &str) {
-    h.get_all_by_label("Water surface (ft)")
+    let unit = h.state().validation.table.as_ref().unwrap().unit;
+    h.get_all_by_label(&format!("Water surface ({unit})"))
         .last()
         .unwrap()
         .focus();
@@ -770,3 +771,6 @@ fn signed_zero_is_zero() {
 
 #[path = "last_tests.rs"]
 mod last_tests;
+
+#[path = "map_tests.rs"]
+mod map_tests;

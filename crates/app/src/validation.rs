@@ -4,6 +4,7 @@ use ras_gui_core::validate::{self as v, Fact, Fact::Known, Numbers, Row, Setting
 use std::sync::atomic::AtomicBool;
 
 mod copy;
+mod difference;
 mod table;
 use table::*;
 
@@ -51,6 +52,7 @@ pub(super) struct Page {
     pub(super) table: Option<Arc<v::Comparison>>,
     error: Option<v::Refused>,
     row: Option<usize>,
+    diff: difference::Difference,
     old: bool,
     limits: Option<Limits>,
     next: Option<Instant>,
@@ -187,6 +189,7 @@ impl Page {
     }
 
     pub(super) fn stop(&self) {
+        self.diff.cancel();
         self.cancel.store(true, Ordering::Relaxed);
     }
 
@@ -200,7 +203,9 @@ impl Page {
     }
 
     pub(super) fn progress(&self) -> Option<String> {
-        self.work.as_ref()?;
+        if self.work.is_none() {
+            return self.diff.progress();
+        }
         let what = if self.checking {
             "Checking files"
         } else {
@@ -211,6 +216,7 @@ impl Page {
     }
 
     pub(super) fn poll(&mut self, ctx: &egui::Context) {
+        self.old |= self.diff.poll(ctx);
         if let Some(job) = &mut self.automatic {
             job.poll_or(|| Err(unavailable(std::io::Error::other("Check interrupted"))));
             if let Some(Job::Ready(result)) = self.automatic.take_if(|j| j.ready().is_some()) {
@@ -284,8 +290,18 @@ impl Page {
                     self.runs_old |= e.old;
                 }
                 self.old = old || self.runs_old;
-                self.table = Some(c);
+                let row = self
+                    .table
+                    .as_ref()
+                    .and_then(|before| before.rows.get(self.diff.index?));
                 self.row = None;
+                self.diff = Default::default();
+                self.diff.index = row.and_then(|r| {
+                    c.rows
+                        .iter()
+                        .position(|new| new.kind == r.kind && new.quantity == r.quantity)
+                });
+                self.table = Some(c);
                 self.limits = None;
             }
             Ok(None) => (),
@@ -300,6 +316,11 @@ impl Page {
         self.cancel = Arc::default();
         self.percent = Arc::default();
         self.checking = check;
+        if !check {
+            let index = self.diff.index;
+            self.diff = Default::default();
+            self.diff.index = index;
+        }
         let cancel = self.cancel.clone();
         let percent = self.percent.clone();
         let recount = limits.is_some();
@@ -626,6 +647,7 @@ impl Page {
                 self.notice = Some("Comparison cleared because the selection changed.");
             }
             self.error = None;
+            self.diff = Default::default();
             self.row = None;
             self.limits = None;
         }
@@ -786,6 +808,7 @@ impl App {
             });
         if let Some(c) = page.table.clone()
             && let Some(i) = page.row
+            && !(page.diff.expanded && ui.available_height() < 650.)
         {
             egui::Panel::right("row")
                 .default_size(238.)
