@@ -1,0 +1,294 @@
+{
+  "schema": 1,
+  "pull_request": 155,
+  "reviewed_commit": "feb7e69eca951dc71b80fc81c6575af4d1557312",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "numbers, privacy and files",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "a reader of its own over 211 rows: overview, details and JSON against the comparison, for ten kinds of models, in each round",
+        "47 core tests on the last state but one, and those for saving on the last",
+        "the hash of 10 GB files: time, memory and how fast Stop is heard"
+      ],
+      "tried_to_break": [
+        "savers stopped at every step, two windows with one name, a forced end, files held by others for reading and for writing",
+        "folders, users and computers in attributes, records and titles, as variables, encoded and in odd spellings",
+        "names that hold markup, the end of a script, control characters and lone surrogates",
+        "results that change before, while and after the map is drawn"
+      ]
+    },
+    {
+      "lane": "page, print and tests",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the example and ten reports of its own in Edge, light and dark, from 390 to 1280 points, and printed on Letter and A4",
+        "the overview by keyboard, and the line of Python in SKILL.md"
+      ],
+      "tried_to_break": [
+        "13 guards taken out in each round, one at a time: those that no test noticed in round 1 have one now",
+        "large counts, long names, models without any comparable number, and repeats"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "numbers, privacy and files",
+      "severity": "blocker",
+      "summary": "A result that changed could supply the map for the numbers of before.",
+      "at": "crates/app/src/validation/report.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers, privacy and files",
+      "severity": "blocker",
+      "summary": "Two saves at once could leave a page and numbers that do not belong together.",
+      "at": "crates/core/src/validate/report.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers, privacy and files",
+      "severity": "blocker",
+      "summary": "A failed replacement could leave mixed files.",
+      "at": "crates/core/src/validate/report.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers, privacy and files",
+      "severity": "blocker",
+      "summary": "A file could be replaced that nobody had agreed to.",
+      "at": "crates/app/src/validation/report.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers, privacy and files",
+      "severity": "blocker",
+      "summary": "The names of the user and the computer could stay in the report.",
+      "at": "crates/core/src/validate/report.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers, privacy and files",
+      "severity": "major",
+      "summary": "A fact missing at one result was said of both.",
+      "at": "crates/core/src/validate/report/html.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers, privacy and files",
+      "severity": "minor",
+      "summary": "A name of 250 characters failed with an error of Windows.",
+      "at": "crates/core/src/validate/report/save.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers, privacy and files",
+      "severity": "minor",
+      "summary": "The example file named a repeat that is not there.",
+      "at": "crates/core/tests/validate/report.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers, privacy and files",
+      "severity": "blocker",
+      "summary": "A file that came at the last moment could still be replaced.",
+      "at": "crates/core/src/validate/report/save.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers, privacy and files",
+      "severity": "blocker",
+      "summary": "Saving deleted a file of somebody else that had the name of its lock.",
+      "at": "crates/core/src/attempt/windows.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers, privacy and files",
+      "severity": "blocker",
+      "summary": "Folders as variables or encoded, and names between underscores, stayed in the report.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers, privacy and files",
+      "severity": "blocker",
+      "summary": "A result that is overwritten while the map is drawn and then put back could supply the picture.",
+      "at": "crates/core/src/validate/map.rs",
+      "outcome": "withdrawn",
+      "why": "It needs the same bytes and the same date again within seconds. Holding the file against writing could break a HEC-RAS run. The reviewer accepts it as a known limit, and the text names it."
+    },
+    {
+      "lane": "numbers, privacy and files",
+      "severity": "major",
+      "summary": "After a failed save a readable copy could stay behind without a word.",
+      "at": "crates/core/src/validate/report/save.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers, privacy and files",
+      "severity": "minor",
+      "summary": "Some web addresses in titles were cut out.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers, privacy and files",
+      "severity": "minor",
+      "summary": "A result that can't be read isn't called \"Out of date\".",
+      "at": "crates/app/src/validation/report.rs",
+      "outcome": "withdrawn",
+      "why": "It is a state of its own: nobody knows whether it changed."
+    },
+    {
+      "lane": "numbers, privacy and files",
+      "severity": "blocker",
+      "summary": "What another program still wrote in the old page was lost when the page was replaced.",
+      "at": "crates/core/src/validate/report/save.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "numbers, privacy and files",
+      "severity": "minor",
+      "summary": "A relative folder in a text that a program wrote stays if it does not look like one.",
+      "at": "crates/core/src/snapshots.rs",
+      "outcome": "later",
+      "why": "No program is known to write such a text, and names of places have the same form.",
+      "issue": 165
+    },
+    {
+      "lane": "page, print and tests",
+      "severity": "major",
+      "summary": "At 768 points a word broke and large counts ran over their neighbours.",
+      "at": "crates/core/src/validate/report/report.css",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "page, print and tests",
+      "severity": "major",
+      "summary": "The map was left out with an untrue reason when there was no highest water surface.",
+      "at": "crates/app/src/validation/report.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "page, print and tests",
+      "severity": "major",
+      "summary": "No test noticed when the check for the comparison of the click was taken out.",
+      "at": "crates/app/src/validation/report_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "page, print and tests",
+      "severity": "minor",
+      "summary": "A test failed around midnight.",
+      "at": "crates/app/src/validation/report_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "page, print and tests",
+      "severity": "minor",
+      "summary": "Words were explained that do not occur.",
+      "at": "crates/core/src/validate/report.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "page, print and tests",
+      "severity": "minor",
+      "summary": "Terms could lose their explanation at the end of a printed page.",
+      "at": "crates/core/src/validate/report/report.css",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "page, print and tests",
+      "severity": "minor",
+      "summary": "A tolerance stood twice, times had no unit, and a line that came pushed the page down.",
+      "at": "crates/core/src/validate/report/html.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "page, print and tests",
+      "severity": "minor",
+      "summary": "Large numbers of missing values ran out of their column between 721 and 900 points.",
+      "at": "crates/core/src/validate/report/report.css",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "page, print and tests",
+      "severity": "minor",
+      "summary": "Links of the overview had the same name for a screen reader.",
+      "at": "crates/core/src/validate/report/html.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "page, print and tests",
+      "severity": "minor",
+      "summary": "A largest difference that is not known left an empty place.",
+      "at": "crates/core/src/validate/report/html.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "page, print and tests",
+      "severity": "minor",
+      "summary": "The scale bar of the picture is in metres, also for models in feet.",
+      "at": "crates/core/src/validate/map.rs",
+      "outcome": "later",
+      "why": "RustGIS draws it. The text says so.",
+      "issue": 165
+    }
+  ],
+  "files_reviewed": [
+    "README.md",
+    "changelog.d/155.md",
+    "crates/app/src/about.rs",
+    "crates/app/src/frame.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/map.rs",
+    "crates/app/src/map_tests.rs",
+    "crates/app/src/shapes.rs",
+    "crates/app/src/validate_tests.rs",
+    "crates/app/src/validation.rs",
+    "crates/app/src/validation/copy.rs",
+    "crates/app/src/validation/difference.rs",
+    "crates/app/src/validation/last_tests.rs",
+    "crates/app/src/validation/map_tests.rs",
+    "crates/app/src/validation/missing.rs",
+    "crates/app/src/validation/missing_tests.rs",
+    "crates/app/src/validation/repairs.rs",
+    "crates/app/src/validation/report.rs",
+    "crates/app/src/validation/report_tests.rs",
+    "crates/app/src/validation/table.rs",
+    "crates/core/src/attempt.rs",
+    "crates/core/src/attempt/other.rs",
+    "crates/core/src/attempt/windows.rs",
+    "crates/core/src/layers.rs",
+    "crates/core/src/snapshots.rs",
+    "crates/core/src/snapshots/tests.rs",
+    "crates/core/src/validate.rs",
+    "crates/core/src/validate/origin.rs",
+    "crates/core/src/validate/report.rs",
+    "crates/core/src/validate/report/html.rs",
+    "crates/core/src/validate/report/report.css",
+    "crates/core/src/validate/report/save.rs",
+    "crates/core/src/validate/report/save_tests.rs",
+    "crates/core/src/validate/words.rs",
+    "crates/core/tests/data/models.rs",
+    "crates/core/tests/data/origins.rs",
+    "crates/core/tests/data/report.json",
+    "crates/core/tests/data/saved.rs",
+    "crates/core/tests/validate.rs",
+    "crates/core/tests/validate/report.rs",
+    "docs/rules.md",
+    "skills/ras-commander-desktop/SKILL.md"
+  ],
+  "not_checked": "A really full drive, a drive that is not NTFS, other browsers than Edge, a printer, and the window by hand."
+}
