@@ -1,7 +1,7 @@
 use super::*;
 use crate::small_window_tests::wheel;
 
-fn minute(h: &mut Window) {
+pub(super) fn minute(h: &mut Window) {
     assert!(
         h.state().validation.table.is_some(),
         "{:?}",

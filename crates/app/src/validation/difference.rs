@@ -73,6 +73,7 @@ struct Picture {
     key: Vec<(usize, String)>,
     at: Option<usize>,
     jump: Option<[f64; 2]>,
+    largest_missing: bool,
 }
 
 type Read = Result<Option<Picture>, v::Refused>;
@@ -177,6 +178,7 @@ fn read(
         }
     }
     let mut jump = None;
+    let mut largest_missing = false;
     let mut at = None;
     if let Some(l) = most
         && r.word != Some(v::Word::Identical)
@@ -186,6 +188,7 @@ fn read(
         if at.is_some_and(|i| omitted == 0 || !layer.projected_extents()[i].is_empty()) {
             jump = reader.point(index, stop)?;
         } else {
+            largest_missing = at.is_some();
             at = None;
         }
     }
@@ -202,6 +205,7 @@ fn read(
         key,
         at,
         jump,
+        largest_missing,
     }))
 }
 
@@ -373,7 +377,12 @@ impl Difference {
         let r = &c.rows[i];
         let mut time = self.time;
         let h = ui.available_height();
-        let panel = egui::Panel::top("difference").frame(egui::Frame::NONE);
+        let id = if small {
+            "difference_small"
+        } else {
+            "difference"
+        };
+        let panel = egui::Panel::top(id).frame(egui::Frame::NONE);
         let panel = if small {
             panel.resizable(false).exact_size(h)
         } else {
@@ -511,8 +520,14 @@ impl Difference {
             });
             match p.geometry.omitted {
                 0 => (),
+                1 if p.largest_missing => {
+                    ui.label("The cell with the largest difference has no valid outline.");
+                }
                 1 => {
                     ui.label("1 cell has no valid outline in the file and isn't drawn.");
+                }
+                n if p.largest_missing => {
+                    ui.label(format!("{n} cells have no valid outline, including the one with the largest difference."));
                 }
                 n => {
                     ui.label(format!(
@@ -540,7 +555,10 @@ impl Difference {
                     let [a, b] = s.values.map(|v| v.map_or_else(|| "missing".into(), value));
                     let delta = match s.state {
                         Inside | Higher | Lower => {
-                            format!("Δ {} {unit}", decimal(s.difference.unwrap()))
+                            format!(
+                                "Δ {}",
+                                delta(s.difference.unwrap(), p.frame.tolerance, unit)
+                            )
                         }
                         MissingFirst | MissingSecond | MissingBoth => "Missing".into(),
                         OnlyFirst { .. } => "First only".into(),

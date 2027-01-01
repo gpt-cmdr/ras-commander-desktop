@@ -51,7 +51,7 @@ pub(super) struct Page {
     hash_changed: bool,
     different: bool,
     compact: bool,
-    origins_height: f32,
+    header_height: f32,
     notice: Option<&'static str>,
     pub(super) work: Option<Job<Result<Option<Answer>, v::Refused>>>,
     pub(super) cancel: Arc<AtomicBool>,
@@ -64,6 +64,8 @@ pub(super) struct Page {
     limits: Option<Limits>,
     next: Option<Instant>,
     checking: bool,
+    recounting: bool,
+    recount_failed: bool,
 }
 
 fn hec(file: &v::ResultFile) -> bool {
@@ -217,9 +219,17 @@ impl Page {
         Some(format!("{what}  {percent}%"))
     }
 
+    fn can_map(&self) -> bool {
+        !self.different
+            && !self.recount_failed
+            && self.limits.is_none()
+            && (self.work.is_none() || self.checking)
+    }
+
     fn checked(&mut self, stale: bool, different: bool, hashed: bool) {
         // A date check cannot undo a mismatch it could never have seen.
         if hashed {
+            self.recount_failed = false;
             self.hash_changed = different;
         }
         self.different = different || self.hash_changed;
@@ -271,6 +281,7 @@ impl Page {
         self.error = None;
         match answer {
             Err(e) => {
+                self.recount_failed |= self.recounting;
                 self.old |= self.table.is_some() && e.reason.starts_with("Out of date.");
                 self.error = Some(e);
             }
@@ -290,6 +301,7 @@ impl Page {
             Ok(Some(Answer::Compared(c, inputs, old))) => {
                 self.compared_inputs = inputs;
                 self.edited_since_read = old;
+                self.recount_failed = false;
                 self.hash_changed = false;
                 self.different = false;
                 self.runs_old = false;
@@ -347,6 +359,7 @@ impl Page {
         let cancel = self.cancel.clone();
         let percent = self.percent.clone();
         let recount = limits.is_some();
+        self.recounting = recount;
         let inputs = if check || recount {
             &self.compared_inputs
         } else {
@@ -833,7 +846,7 @@ impl App {
             });
         if let Some(c) = page.table.clone()
             && let Some(i) = page.row
-            && !(page.diff.expanded && page.compact && page.limits.is_none())
+            && !(page.diff.expanded && page.compact && page.can_map())
         {
             egui::Panel::right("row")
                 .default_size(238.)

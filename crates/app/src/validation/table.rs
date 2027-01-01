@@ -297,20 +297,19 @@ fn number(x: f64, unit: &str) -> String {
     with_unit(&rounded(x), unit)
 }
 
-fn difference(l: &v::Largest, unit: &str) -> String {
-    let x = l.difference;
-    let side = x.abs().total_cmp(&l.tolerance);
+pub(super) fn delta(x: f64, tolerance: f64, unit: &str) -> String {
+    let side = x.abs().total_cmp(&tolerance);
     for value in [rounded(x), size(x), decimal(x)] {
         if value.len() <= 12
             && value
                 .parse::<f64>()
-                .is_ok_and(|n| n.abs().total_cmp(&l.tolerance) == side)
+                .is_ok_and(|n| n.abs().total_cmp(&tolerance) == side)
         {
             return with_unit(&value, unit);
         }
     }
     // The exact value is in the details. Keep a very close call on the correct side.
-    let edge = l.tolerance.copysign(x);
+    let edge = tolerance.copysign(x);
     let bound = rounded(edge);
     if bound.parse::<f64>() == Ok(edge) {
         let sign = if x > edge { ">" } else { "<" };
@@ -406,7 +405,7 @@ impl Columns {
         match &r.numbers {
             Some(Numbers::Differences(d)) => {
                 if let Some(l) = &d.largest {
-                    cells[2] = difference(l, r.unit);
+                    cells[2] = delta(l.difference, l.tolerance, r.unit);
                     cells[3] = location(r, l);
                 }
                 cells[4] = format!("{} / {}", d.inside, d.outside);
@@ -808,6 +807,7 @@ impl Page {
     pub(super) fn center(&mut self, ui: &mut Ui) {
         let table = self.table.clone();
         let small = self.compact;
+        let height = ui.available_height();
         let against = table.as_ref().is_some_and(|c| hec(&c.files[0]));
         ui.horizontal_wrapped(|ui| {
             ui.heading(if against {
@@ -821,14 +821,16 @@ impl Page {
         });
         if let Some(c) = &table {
             ui.horizontal(|ui| {
-                if small || self.different {
-                    let enabled = !self.different && self.limits.is_none() && self.work.is_none();
+                if small || self.different || self.recount_failed {
+                    let enabled = self.can_map();
                     let button = egui::Button::new(if self.diff.expanded && enabled {
                         "Table"
                     } else {
                         "Map"
                     });
-                    let why = if self.different {
+                    let why = if self.recount_failed {
+                        "Recount failed. Check files or compare again."
+                    } else if self.different {
                         "Results changed. Compare again."
                     } else if self.limits.is_some() {
                         "Close Tolerances to see the map."
@@ -912,9 +914,7 @@ impl Page {
                 }
             }
         });
-        let show =
-            self.limits.is_none() && (self.work.is_none() || self.checking) && !self.different;
-        let height = ui.available_height();
+        let show = self.can_map();
         if !(small && self.diff.expanded && show) {
             egui::ScrollArea::vertical()
                 .id_salt("origins")
@@ -927,11 +927,13 @@ impl Page {
                     }
                 });
             if show {
-                self.origins_height = height - ui.available_height();
+                // Remember the whole header with the table visible. Hiding the details
+                // can unwrap the warning, but must not reverse the layout decision.
+                self.header_height = height - ui.available_height();
             }
         }
         if show {
-            self.compact = height - self.origins_height < 410.;
+            self.compact = height - self.header_height < 410.;
             if self.compact != small {
                 ui.ctx().request_discard("room for the map");
                 return;

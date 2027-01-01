@@ -96,7 +96,7 @@ fn difference_map_positions_colours_and_values() {
             let unit = if metric { "m" } else { "ft" };
             let xy = |x: f64| if metric { [x, 5.] } else { [95., 20. + x] };
             let cells = [5., 15., 25.].map(xy);
-            h.get_by_label(&format!("cell 0 · First 11 · Second 13 · Δ 2 {unit}"));
+            h.get_by_label(&format!("cell 0 · First 11 · Second 13 · Δ 2.000 {unit}"));
             picture(
                 h,
                 if metric {
@@ -108,10 +108,12 @@ fn difference_map_positions_colours_and_values() {
             assert!((30.0..300.0).contains(&at(h, cells[0]).distance(at(h, cells[1]))));
             pixels(h, cells, SHADES);
             click(h, at(h, cells[1]));
-            h.get_by_label(&format!("cell 1 · First 12 · Second 10.5 · Δ -1.5 {unit}"));
+            h.get_by_label(&format!(
+                "cell 1 · First 12 · Second 10.5 · Δ -1.500 {unit}"
+            ));
             press(h, "Highest velocity");
             ready(h);
-            h.get_by_label(&format!("face 0 · First 1 · Second -3 · Δ 2 {unit}/s"));
+            h.get_by_label(&format!("face 0 · First 1 · Second -3 · Δ 2.000 {unit}/s"));
             let faces = [0., 10., 20.].map(xy);
             let view = h
                 .state()
@@ -128,7 +130,9 @@ fn difference_map_positions_colours_and_values() {
             h.run_steps(8);
             pixels(h, faces, SHADES);
             click(h, at(h, faces[1]));
-            h.get_by_label(&format!("face 1 · First -3 · Second 1.5 · Δ -1.5 {unit}/s"));
+            h.get_by_label(&format!(
+                "face 1 · First -3 · Second 1.5 · Δ -1.500 {unit}/s"
+            ));
             picture(
                 h,
                 if metric {
@@ -148,7 +152,9 @@ fn difference_map_positions_colours_and_values() {
             h.run_steps(8);
             pixels(h, cells, [SHADES[0], SHADES[2], SHADES[2]]);
             click(h, at(h, cells[1]));
-            h.get_by_label(&format!("cell 1 · First 12 · Second 10.5 · Δ -1.5 {unit}"));
+            h.get_by_label(&format!(
+                "cell 1 · First 12 · Second 10.5 · Δ -1.500 {unit}"
+            ));
         });
     }
 }
@@ -369,7 +375,7 @@ fn difference_map_sections_are_matched_by_name() {
         ready(h);
         pixels(h, [[0., 5.], [10., 5.], [20., 5.]], SHADES);
         click(h, at(h, [10., 5.]));
-        h.get_by_label("River, Upper, 900 · First 12 · Second 10.5 · Δ -1.5 m");
+        h.get_by_label("River, Upper, 900 · First 12 · Second 10.5 · Δ -1.500 m");
         picture(h, "difference-sections");
     });
 }
@@ -394,7 +400,7 @@ fn difference_map_click_agrees_with_the_table() {
         };
         let l = d.largest.as_ref().unwrap();
         h.get_by_label(&format!(
-            "cell {} · First {} · Second {} · Δ {} {}",
+            "cell {} · First {} · Second {} · Δ {:.3} {}",
             l.place, l.values[0], l.values[1], l.difference, row.unit
         ));
         press(h, "Volume error");
@@ -448,21 +454,7 @@ fn arrows(h: &mut Window, n: usize) {
 #[test]
 fn difference_map_count_again_catches_a_disguised_change() {
     with_page("same date", |h, m| {
-        squares(&m.project, true, false);
-        squares(&m.solver, true, true);
-        compare_now(h);
-        ready(h);
-        let old = m.solver.metadata().unwrap();
-        let mut f = squares::squares(true, true);
-        f.set("Results/Unsteady/Output/Output Blocks/Base Output/Summary Output/2D Flow Areas/A/Maximum Water Surface",[0,0],99.);
-        fs::write(&m.solver, f.bytes()).unwrap();
-        fs::File::options()
-            .write(true)
-            .open(&m.solver)
-            .unwrap()
-            .set_modified(old.modified().unwrap())
-            .unwrap();
-        assert_eq!(old.len(), m.solver.metadata().unwrap().len());
+        replace_result(h, m, false);
         press(h, "Tolerances");
         press(h, "Count again");
         wait(h, "check hashes", |a| a.validation.work.is_none());
@@ -801,5 +793,234 @@ fn difference_map_quick_steps_reuse_geometry() {
         h.state_mut().validation.diff.paused = false;
         ready(h);
         assert!(original.ptr_eq(&h.state().validation.diff.geometry()));
+    });
+}
+
+const MAX_WATER: &str = "Results/Unsteady/Output/Output Blocks/Base Output/Summary Output/2D Flow Areas/A/Maximum Water Surface";
+
+fn replace_result(h: &mut Window, m: &Made, unreadable_units: bool) {
+    squares(&m.project, false, false);
+    squares(&m.solver, false, true);
+    compare_now(h);
+    ready(h);
+    let old = m.solver.metadata().unwrap();
+    let mut f = squares::squares(false, true);
+    f.set(MAX_WATER, [0, 0], 99.);
+    if unreadable_units {
+        f.say(
+            "",
+            "Units System",
+            &[],
+            hdf::Values::Text(hdf::texts(&["XX Customary"])),
+        );
+    }
+    fs::write(&m.solver, f.bytes()).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&m.solver)
+        .unwrap()
+        .set_modified(old.modified().unwrap())
+        .unwrap();
+    assert_eq!(old.len(), m.solver.metadata().unwrap().len());
+}
+
+fn check_files_now(h: &mut Window) {
+    press(h, "Check files");
+    wait(h, "check files", |a| a.validation.work.is_none());
+}
+
+#[test]
+fn map_row_details_after_change() {
+    with_page("details after change", |h, m| {
+        replace_result(h, m, false);
+        h.set_size([900., 560.].into());
+        h.run_steps(6);
+        check_files_now(h);
+        h.get_by_label("Out of date");
+        for (size, row) in [
+            ([900., 560.], "Highest water surface"),
+            (SIZE, "Highest velocity"),
+        ] {
+            h.set_size(size.into());
+            h.run_steps(6);
+            press(h, row);
+            h.run_steps(5);
+            assert!(h.query_by_label("Full extent").is_none());
+            h.get_by_label("Close details");
+            picture(
+                h,
+                if size == SIZE {
+                    "details-wide"
+                } else {
+                    "details-small"
+                },
+            );
+            press(h, "Close details");
+        }
+    });
+}
+
+#[test]
+fn map_failed_recount_needs_a_check() {
+    with_page("failed recount", |h, m| {
+        replace_result(h, m, true);
+        press(h, "Tolerances");
+        press(h, "Count again");
+        wait(h, "recount", |a| a.validation.work.is_none());
+        h.get_by_label_contains("feet or in metres");
+        press(h, "Tolerances");
+        h.run_steps(8);
+        assert!(h.query_by_label("Full extent").is_none());
+        last_tests::minute(h);
+        assert!(h.query_by_label("Full extent").is_none());
+        let original = m.solver.metadata().unwrap().modified().unwrap();
+        squares(&m.solver, false, true);
+        fs::File::options()
+            .write(true)
+            .open(&m.solver)
+            .unwrap()
+            .set_modified(original)
+            .unwrap();
+        check_files_now(h);
+        ready(h);
+        h.get_by_label_contains("cell 0 · First 11 · Second 13");
+    });
+}
+
+#[test]
+fn map_toggle_during_file_check() {
+    with_page("check with map", |h, m| {
+        series(h, m);
+        h.set_size([900., 560.].into());
+        h.run_steps(6);
+        press(h, "Map");
+        let (tx, rx) = channel();
+        let p = &mut h.state_mut().validation;
+        p.work = Some(Job::Working(rx));
+        p.checking = true;
+        h.run_steps(4);
+        h.get_by_label("Full extent");
+        assert!(!h.get_by_label("Table").accesskit_node().is_disabled());
+        press(h, "Table");
+        h.get_by_label("What");
+        tx.send(Ok(None)).unwrap();
+    });
+}
+
+#[test]
+fn map_date_check_keeps_hash_mismatch() {
+    with_page("date after hash", |h, m| {
+        replace_result(h, m, false);
+        check_files_now(h);
+        assert!(h.query_by_label("Full extent").is_none());
+        last_tests::minute(h);
+        assert!(h.query_by_label("Full extent").is_none());
+        h.get_by_label("Out of date");
+        compare_now(h);
+        ready(h);
+        h.get_by_label_contains("cell 0 · First 11 · Second 99");
+    });
+}
+
+#[test]
+fn map_largest_in_gap() {
+    with_page("largest in gap", |h, m| {
+        for (path, second) in [(&m.project, false), (&m.solver, true)] {
+            let mut f = squares::crossing(second);
+            if second {
+                f.set(MAX_WATER, [0, 1], 20.);
+            }
+            fs::write(path, f.bytes()).unwrap();
+        }
+        compare_now(h);
+        ready(h);
+        h.get_by_label("The cell with the largest difference has no valid outline.");
+        assert!(
+            h.state()
+                .validation
+                .diff
+                .map
+                .as_ref()
+                .unwrap()
+                .pin
+                .is_none()
+        );
+        picture(h, "largest-gap");
+    });
+}
+
+#[test]
+fn map_height_after_small_window() {
+    with_page("map height", |h, m| {
+        series(h, m);
+        let panel = |h: &Window| {
+            h.state()
+                .validation
+                .diff
+                .map
+                .as_ref()
+                .unwrap()
+                .drawn_at()
+                .unwrap()
+                .0
+        };
+        let before = panel(h);
+        let edge = before.center_bottom();
+        h.hover_at(edge);
+        h.step();
+        h.drag_at(edge);
+        h.step();
+        let end = edge + egui::vec2(0., 40.);
+        h.hover_at(end);
+        h.step();
+        h.drop_at(end);
+        h.run_steps(5);
+        let chosen = panel(h).height();
+        assert!(chosen > before.height() + 20.);
+        h.set_size([900., 560.].into());
+        h.run_steps(8);
+        press(h, "Map");
+        h.run_steps(6);
+        h.get_by_label("Full extent");
+        h.set_size(SIZE.into());
+        h.run_steps(8);
+        assert_eq!(panel(h).height(), chosen);
+    });
+}
+
+#[test]
+fn map_wrapped_warning_keeps_content() {
+    with_page("wrapped warning", |h, m| {
+        series(h, m);
+        date(&m.prj.with_extension("p01"), 100);
+        for size in [[1040., 650.], [1120., 636.]] {
+            h.set_size(size.into());
+            h.run_steps(5);
+            compare_now(h);
+            h.get_by_label_contains("The plan was edited");
+            press(h, "Highest water surface");
+            h.run_steps(8);
+            if h.query_by_label("Map").is_some() {
+                press(h, "Map");
+                h.run_steps(8);
+            }
+            assert!(
+                h.query_by_label("Full extent").is_some() || h.query_by_label("What").is_some(),
+                "{size:?}"
+            );
+            picture(h, "map-warning");
+        }
+    });
+}
+
+#[test]
+fn map_delta_uses_table_precision() {
+    with_page("map precision", |h, m| {
+        squares(&m.project, true, false);
+        squares(&m.solver, true, true);
+        compare_now(h);
+        ready(h);
+        click(h, at(h, [25., 5.]));
+        h.get_by_label("cell 2 · First 13 · Second 13.001 · Δ 0.001 m");
     });
 }
