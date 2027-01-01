@@ -1012,3 +1012,26 @@ fn a_recovered_solver_reserves_the_slot_until_it_ends() {
     assert!(locked);
     file.try_lock().unwrap();
 }
+
+#[test]
+fn engine_072_reports_execution_in_the_comparison() {
+    let cases: Vec<(serde_json::Value, Option<String>, Option<String>)> =
+        serde_json::from_str(include_str!("../data/execution.json")).unwrap();
+    for (report, what, card) in cases {
+        let mut t = setup(&report.to_string());
+        t.1.solvers = vec![GpuAmg];
+        let c = t.go();
+        assert_eq!(c.graphics_card, card, "{report}");
+        assert_eq!(c.attempts[0].threads, Some(2));
+        assert_eq!(
+            c.attempts[0].execution_backend.as_deref(),
+            report["execution_backend"].as_str()
+        );
+        let text = Comparison::read(&c.path).unwrap().text();
+        if let Some(what) = what {
+            assert!(text.contains(&what), "{text}");
+        } else {
+            assert!(!text.contains(" solved "), "{text}");
+        }
+    }
+}

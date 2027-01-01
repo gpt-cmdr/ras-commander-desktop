@@ -107,6 +107,7 @@ pub struct Attempt {
     pub permissions: Vec<String>,
     pub threads: Option<u64>,
     pub mkl_threads: Option<u64>,
+    pub execution_backend: Option<String>,
     pub status: Status,
     pub computing: Option<f64>,
     pub total: Option<f64>,
@@ -261,7 +262,9 @@ impl Comparison {
         let a = self.attempts.last_mut().unwrap();
         a.status = record.status;
         let report = &record.report["engine_report"];
-        a.threads = report["threads"].as_u64();
+        a.threads = record.threads();
+        let backend = record.report["execution_backend"].as_str();
+        a.execution_backend = backend.map(str::to_owned);
         a.mkl_threads = report["mkl_threads"].as_u64();
         if changed {
             row.note(CHANGED.into());
@@ -288,10 +291,14 @@ impl Comparison {
         {
             row.note(format!("The engine used {}.", private_paths(label(actual))));
         }
+        if let Some(what) = record.execution() {
+            row.note(what);
+        }
         if record.solver().is_some_and(|s| s.starts_with("gpu-")) && self.graphics_card.is_none() {
             self.graphics_card = Some(
-                report["gpu_name"]
+                report["gpu_amg"]["device_name"]
                     .as_str()
+                    .or_else(|| record.report["device"].as_str())
                     .map(String::from)
                     .or_else(|| {
                         hardware("nvidia-smi", &["--query-gpu=name", "--format=csv,noheader"])
@@ -458,6 +465,7 @@ pub fn run(
                         total: None,
                         threads: None,
                         mkl_threads: None,
+                        execution_backend: None,
                     });
                     c.checkpoint(&mut live, &mut show);
                     Ok(())

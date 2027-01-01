@@ -372,6 +372,55 @@ fn opening_elsewhere_does_not_end_a_running_list() {
 }
 
 #[test]
+fn engine_072_execution_in_runs_snapshots_and_agent_answers() {
+    use egui_kittest::kittest::Queryable as _;
+    let _window = one_window();
+    let mut app = project("execution");
+    app.runs.retain(|r| r.folder.ends_with("turned"));
+    app.below = Some(crate::Tab::Runs);
+    let mut h = crate::tests::harness(app);
+    let cases: Vec<(Value, Option<String>, Option<String>)> =
+        serde_json::from_str(include_str!("../../core/tests/data/execution.json")).unwrap();
+    for (report, what, _) in cases {
+        let r = &mut h.state_mut().runs[0];
+        r.report = report;
+        r.arguments = vec!["--solver".into(), "gpu-amg".into()];
+        let r = r.clone();
+        let run = name(&r.folder);
+        let name = r.solver_text().unwrap();
+        assert!(!name.contains("solved"), "{name}");
+        h.run_steps(4);
+        h.get_by_label(&results_panel::run_name(&r));
+        let ctx = h.ctx.clone();
+        let mut ask = |command| h.state_mut().perform(command, &ctx).unwrap().value;
+        let status = ask(Command::RunStatus { run: Some(run) });
+        let state = ask(Command::ProjectState);
+        assert_eq!(status["execution"], json!(what));
+        assert_eq!(state["runs"][0]["execution"], json!(what));
+        let (tx, rx) = channel();
+        h.state()
+            .agent
+            .snapshots
+            .send(move |w| tx.send(w.engine_facts(&r)).unwrap());
+        let f = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(f.solver, name);
+        assert_eq!(
+            f.notes
+                .iter()
+                .filter(|s| s.contains("solved"))
+                .collect::<Vec<_>>(),
+            what.iter().collect::<Vec<_>>()
+        );
+        if let Some(what) = what {
+            assert_eq!(h.query_all_by_label(&what).count(), 1);
+            if what.contains("all 7") {
+                crate::tests::picture(&mut h, "processor only");
+            }
+        }
+    }
+}
+
+#[test]
 fn refusal_reasons_keep_their_order() {
     let _window = one_window();
     let app = project("snapshot-refused");

@@ -539,9 +539,12 @@ fn a_few_looks_go_at_once_and_none_for_plans_gone_past() {
     wait(&mut h, "engine", |a| a.description().is_some());
     for plan in [0, 2, 1] {
         choose(&mut h, plan);
-        h.run_steps(2);
+        // Poll once to give up the previous look, with all the turns still held.
+        h.step();
+        let app = h.state();
+        assert!(app.checks.contains_key(&app.key().unwrap()));
+        assert_eq!(app.checks.len(), 1, "a plan gone past still waits");
     }
-    assert_eq!(h.state().checks.len(), 1, "a plan gone past still waits");
     h.state_mut().ticked = ["p01".to_owned()].into();
     // What the map says moves the button.
     wait(&mut h, "map", |a| a.map_job.is_none());
@@ -555,13 +558,19 @@ fn a_few_looks_go_at_once_and_none_for_plans_gone_past() {
     wait(&mut h, "looks and the run", |a| {
         checked(a) && a.before.is_none() && !a.busy()
     });
+    let app = h.state();
+    let key = app.key().unwrap();
+    assert_eq!(key.input, prj.with_file_name("M.p02.tmp.hdf"));
+    for (solver, said) in app.answers(&key).unwrap() {
+        assert!(said.is_ok(), "{solver:?}: {said:?}");
+    }
+    // Every writer must be done before the log is read.
+    super::early_tests::looked(&mut h);
     let looks = looks();
     // The one before a run goes first, and a 2D solver is not asked about a 1D plan.
     let of_prepared = looks.lines().filter(|l| !l.ends_with(" early"));
     let looks: Vec<&str> = of_prepared.collect();
     assert_eq!(looks, ["M.p01.tmp.hdf faer", "M.p02.tmp.hdf faer"]);
-    // Windows does not remove a program that still looks at a plan.
-    super::early_tests::looked(&mut h);
     drop(h);
     remove(prj.parent().unwrap());
 }
@@ -778,6 +787,82 @@ fn at_most_one_button_stands_out_on_a_plans_page() {
     wait(&mut h, "assessment", checked);
     h.get_by_label("Large storm Needs permission");
     assert_eq!(leading(&mut h), ["Run, Compute"]);
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn engine_072_limits_leave_the_list_in_place() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("limits");
+    let mut h = super::small_window_tests::sized(app, [900.0, 560.0], 2.0);
+    choose(&mut h, 0);
+    wait(&mut h, "assessment", checked);
+    let row = |h: &Harness<'_, App>| h.get_by_label("Tick Large storm after").rect();
+    let before = row(&h);
+    let app = h.state_mut();
+    let key = app.key().unwrap();
+    let mut answer = app.answer(&key, app.solver).unwrap().clone().unwrap();
+    answer.max_threads = Some(1);
+    app.keep(key, app.solver, checks::Look::done(Ok(answer), usize::MAX));
+    let one = "This plan runs on one thread with this solver.";
+    h.run_steps(5);
+    assert_eq!(row(&h), before);
+    assert!(h.query_by_label_contains(one).is_none());
+    chosen(&mut h, Chosen::Threads(2));
+    h.run_steps(5);
+    assert_eq!(row(&h), before);
+    h.get_by_label(one);
+    // Thirty plans sharing the same prepared input and the same limit.
+    let app = h.state_mut();
+    let plans = &mut Arc::make_mut(app.project.as_mut().unwrap()).plans;
+    for i in 10..39 {
+        let mut plan = plans[0].clone();
+        plan.number = format!("p{i}");
+        app.ticked.insert(plan.number.clone());
+        plans.push(plan);
+    }
+    h.run_steps(5);
+    let field = h.get_by_label("Threads each").rect();
+    h.get_by_label("Threads each").hover();
+    h.run_steps(35);
+    let tip = h.get_by_label("One thread: p01, p10 and 28 more").rect();
+    assert!(h.ctx.content_rect().contains_rect(tip) && !field.intersects(tip));
+    picture(&mut h, "thread limits by plan");
+    chosen(&mut h, Chosen::HecRas);
+    h.run_steps(6);
+    assert!(h.query_by_label(one).is_none());
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn engine_072_agent_shows_requested_threads_and_the_limit() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("agent-limits");
+    does(&dir, "02", "one thread");
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    let ask = Command::StartRun(StartRun {
+        plan: Some("p02".into()),
+        threads: Some(8),
+        ..Default::default()
+    });
+    let ctx = h.ctx.clone();
+    h.state_mut().perform(ask, &ctx).unwrap();
+    h.run_steps(6);
+    h.get_by_label("Solver: Pure Rust, threads: 8");
+    h.get_by_label("This plan runs on one thread with this solver.");
+    picture(&mut h, "agent thread limit");
+    press(&mut h, "Allow this run");
+    wait(&mut h, "run", |a| !a.runs.is_empty());
+    assert!(
+        h.state().runs[0]
+            .arguments
+            .windows(2)
+            .any(|a| a == ["--threads", "8"])
+    );
     drop(h);
     remove(dir);
 }

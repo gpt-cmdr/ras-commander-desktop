@@ -1,9 +1,9 @@
 {
   "fast-unsteady": {
-    "version": "0.7.0",
-    "url": "https://github.com/gpt-cmdr/ras-commander-fast-unsteady/releases/download/v0.7.0/fast-unsteady-0.7.0-x86_64-pc-windows-msvc.zip",
-    "size": 157302778,
-    "sha256": "f80f563eb56c48a2713a33c2e10b18f1d4d7d15ee27c26b3a319329020f5ce26"
+    "version": "0.7.2",
+    "url": "https://github.com/gpt-cmdr/ras-commander-fast-unsteady/releases/download/v0.7.2/fast-unsteady-0.7.2-x86_64-pc-windows-msvc.zip",
+    "size": 157649692,
+    "sha256": "8fb9f0a60eb160c8f9f40c4825e158ba7e0c6954c53fd6b88b1aa60b5262863c"
   },
   "fast-precompute": {
     "version": "0.1.0",

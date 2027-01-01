@@ -842,15 +842,10 @@ impl App {
                             ui.label(format!("HEC-RAS · {} · Running", plan.number));
                         }
                     });
-                if primary(
-                    ui,
-                    page.entries.len() >= 2
-                        && page.work.is_none()
-                        && (page.limits.is_none() || page.edit.valid()),
-                    "Compare",
-                )
-                .clicked()
-                {
+                let can_compare = page.entries.len() >= 2
+                    && page.work.is_none()
+                    && (page.limits.is_none() || page.edit.valid());
+                if primary(ui, can_compare, "Compare").clicked() {
                     page.start(ui.ctx(), None, false)
                 }
             });

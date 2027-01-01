@@ -6,7 +6,7 @@ use ras_gui_core::engine::{Feature, Omission};
 use ras_gui_core::native::Task;
 use ras_gui_core::project::Companions;
 use ras_gui_core::refusals;
-use ras_gui_core::stage::{LOOK, contents};
+use ras_gui_core::stage::contents;
 use ras_gui_core::turns;
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -344,14 +344,6 @@ impl App {
             ..
         } = key.clone();
         Some(Look::start(ctx, move |wanted| {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let mut dirs = std::iter::repeat_with(|| {
-                let n = NEXT.fetch_add(1, Ordering::Relaxed);
-                runs.with_file_name(format!("{LOOK}{}-{n}", std::process::id()))
-            });
-            // Windows gives the number of a program that was ended to another one, which finds here
-            // what the first one left.
-            let dir = dirs.find(|d| !d.exists()).unwrap();
             let stage = OnceLock::new();
             let answer = answer(&|solver| {
                 let _turn = turns::LOOKS
@@ -360,7 +352,7 @@ impl App {
                 // First, so that no answer is about later contents than these.
                 let (seen, stage) = stage.get_or_init(|| {
                     let seen = contents(&input, &companions);
-                    (seen, Stage::new(&input, &companions, &dir))
+                    (seen, Stage::for_look(&input, &companions, &runs))
                 });
                 let input = stage.as_ref().map_err(Clone::clone)?.input();
                 let wanted = || wanted.strong_count() > 0;
@@ -724,7 +716,7 @@ pub(super) fn left_out(ui: &mut Ui, how: &str, omitted: &[Omission]) {
 
 /// What the engine said, in its own words.
 pub(super) fn details(ui: &mut Ui, said: &[&Feature]) {
-    ui.collapsing("Details", |ui| {
+    ui.collapsing("Why?", |ui| {
         for f in said {
             ui.label(format!("{}: {}", f.key, f.detail));
         }

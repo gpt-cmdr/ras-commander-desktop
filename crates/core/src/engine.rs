@@ -229,6 +229,7 @@ impl Engine {
         let (blocking, cleared_too) = blockers(&features, hint);
         Ok(Assessment {
             supported,
+            max_threads: thread_limit(&report),
             features,
             blocking,
             cleared_too,
@@ -266,6 +267,13 @@ impl Engine {
             follow_ras: false,
         };
         self.assess(input, &choice, wanted)
+    }
+}
+
+fn thread_limit(row: &Value) -> Option<u64> {
+    match row["threading"].as_str()? {
+        "single" | "multi" => row["max_threads"].as_u64().filter(|&n| n > 0),
+        _ => None,
     }
 }
 
@@ -389,6 +397,7 @@ pub struct Description {
     pub progress: bool,
     /// The kinds of model with which it then says something. Versions before 0.7.2 don't name them.
     routes: Option<Vec<String>>,
+    all_routes: bool,
     /// The HEC-RAS versions any plan can be run as. Empty for an engine without `--ruleset`.
     pub versions: Vec<Version>,
     /// Whether a plan can be looked at before it is prepared ([`Engine::early_check`]).
@@ -450,6 +459,7 @@ impl Description {
                 detail.unwrap_or("the CUDA plugin does not load").into()
             }),
             progress: report["progress_schema"] == progress::SCHEMA,
+            all_routes: report["benchmark_primitives"]["progress_all_routes"] == true,
             routes: report["progress_routes"]
                 .is_array()
                 .then(|| strings(&report["progress_routes"])),
@@ -505,6 +515,10 @@ impl Description {
     pub fn reports(&self, features: &[Feature]) -> Option<bool> {
         if !self.progress {
             return Some(false);
+        }
+        // Some 1D plans have no engine.* feature.
+        if self.all_routes {
+            return Some(true);
         }
         let routes = features
             .iter()
@@ -645,6 +659,8 @@ pub struct Early {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Assessment {
     pub supported: bool,
+    /// The limit for this solver on this plan. Missing on older engines and uncapped routes.
+    pub max_threads: Option<u64>,
     pub features: Vec<Feature>,
     /// What stops the plan: with a permission in `opt_in`, what that permission is for; without
     /// one, what no permission lifts.
@@ -665,6 +681,10 @@ pub struct Assessment {
 }
 
 impl Assessment {
+    pub fn thread_limit(&self, requested: usize) -> Option<u64> {
+        self.max_threads.filter(|&n| n < requested as u64)
+    }
+
     /// One that no permission lifts.
     pub fn refused(why: Feature) -> Self {
         Self {
@@ -964,6 +984,43 @@ impl Record {
         self.arguments.get(at + 1).map(String::as_str)
     }
 
+    pub fn threads(&self) -> Option<u64> {
+        let nested = &self.report["engine_report"]["threads"];
+        let n = self.report.get("threads").unwrap_or(nested);
+        n.as_u64().filter(|&n| n > 0)
+    }
+
+    pub(crate) fn solves(&self, key: &str) -> Option<u64> {
+        self.report["gpu_delegation"][key]
+            .as_u64()
+            .or_else(|| self.report["engine_report"]["gpu_amg"][key].as_u64())
+    }
+
+    /// Hybrid means at least one solve reached the card. It can mean all of them.
+    pub fn execution(&self) -> Option<String> {
+        let cpu = self.solves("cpu_delegated_solves");
+        let gpu = self.solves("gpu_solves");
+        Some(match self.report["execution_backend"].as_str()? {
+            "cpu_delegated" => match cpu {
+                Some(0) => "No linear systems were solved.".into(),
+                Some(1) => "The processor solved the only system.".into(),
+                Some(n) => format!("The processor solved all {n} systems."),
+                None => "The processor solved every system.".into(),
+            },
+            "hybrid" => match (cpu, gpu) {
+                (Some(0), Some(1)) => "The graphics card solved the only system.".into(),
+                (Some(0), Some(n)) => format!("The graphics card solved all {n} systems."),
+                (Some(c), Some(g)) => {
+                    let s = if c == 1 { "" } else { "s" };
+                    format!("The processor solved {c} system{s} and the graphics card solved {g}.")
+                }
+                _ => "The graphics card solved systems.".into(),
+            },
+            "gpu" => "The graphics card solved the systems.".into(),
+            _ => return None,
+        })
+    }
+
     /// The name of the solver that ran, and of the one asked for when that is another. The
     /// engine's 1D finite-difference solver is its own, and small systems of a GPU solver are
     /// solved on the CPU.
@@ -1031,6 +1088,30 @@ impl Record {
     /// What this run left out, with what every run does.
     pub fn omissions(&self) -> Vec<Omission> {
         omissions(&self.report).collect()
+    }
+
+    /// Short warning and the engine's exact description, including every cell number.
+    pub fn warnings(&self) -> Vec<(&'static str, Vec<&str>)> {
+        let mut warnings: Vec<(&str, Vec<&str>)> = Vec::new();
+        let lines = self.report["warnings"].as_array().into_iter().flatten();
+        for detail in lines.filter_map(Value::as_str) {
+            if self.steps_redone() > 0
+                && detail.contains("computation step(s) did not converge and were taken again")
+            {
+                continue;
+            }
+            let what = if detail.contains("same cell") && detail.contains("barrel") {
+                "One or more culvert barrels carry no water because both ends lie in the same cell."
+            } else {
+                "The engine reported a warning."
+            };
+            match warnings.iter_mut().find(|(s, _)| *s == what) {
+                Some((_, lines)) if !lines.contains(&detail) => lines.push(detail),
+                None => warnings.push((what, vec![detail])),
+                _ => {}
+            }
+        }
+        warnings
     }
 
     /// What the engine refused.
@@ -1943,6 +2024,17 @@ mod tests {
         );
         assert_eq!(about(old, &["engine.fd1d"]), Some(false));
         assert_eq!(about(json!({}), &["engine.2d_diffusion_wave"]), Some(false));
+    }
+
+    #[test]
+    fn engine_072_progress_without_an_engine_feature() {
+        // Excerpts from describe. Neither 1D capabilities report had an engine.* feature.
+        let old = json!({"version":"0.7.0","progress_schema":"fast-unsteady-progress/v1"});
+        let new = json!({"version":"0.7.2","progress_schema":"fast-unsteady-progress/v1",
+            "progress_routes":["fd1d","fv1d","2d_diffusion_wave"],
+            "benchmark_primitives":{"progress_all_routes":true}});
+        assert_eq!(Description::read(&old).reports(&[]), None);
+        assert_eq!(Description::read(&new).reports(&[]), Some(true));
     }
 
     #[test]

@@ -989,12 +989,14 @@ fn quiet(app: &App) -> bool {
 }
 
 /// Presses a button, and a text comes in the line at the bottom before it is released.
-fn slow_click(h: &mut Harness<'static, App>, name: &str) {
+fn slow_click(h: &mut Harness<'static, App>, name: &str, change: impl FnOnce(&mut App)) {
     const TEXT: &str = "Searching the folder…";
     // The clock of the tests goes by drawings, and this is not about how long a click takes.
     h.ctx
         .options_mut(|o| o.input_options.max_click_duration = 60.0);
     let place = |h: &Harness<'static, App>| h.get_by_label(name).rect();
+    h.get_by_label(name).hover();
+    h.step();
     let was = place(h);
     let button = |pressed| egui::Event::PointerButton {
         pos: was.center(),
@@ -1003,13 +1005,13 @@ fn slow_click(h: &mut Harness<'static, App>, name: &str) {
         modifiers: Default::default(),
     };
     let (_held, never) = std::sync::mpsc::channel();
-    h.event(egui::Event::PointerMoved(was.center()));
     h.event(button(true));
     h.step();
     // Another text in that place would hide that one comes.
     assert!(quiet(h.state()) && h.query_by_label(TEXT).is_none());
     // As if it had gone on for a while. So it is said at once.
     h.state_mut().waits = [Some(0.0); 6];
+    change(h.state_mut());
     h.state_mut().offer = Some(Job::Working(never));
     h.step();
     assert!(h.query_by_label(TEXT).is_some());
@@ -1040,8 +1042,8 @@ fn a_click_on_the_line_at_the_bottom_counts_when_a_text_comes_at_that_moment() {
     press(&mut h, "Run, Pre-compute");
     wait(&mut h, "work", |a| a.make.stage("p06") == Some(true));
     wait(&mut h, "rest", quiet);
-    slow_click(&mut h, ABOUT);
-    slow_click(&mut h, "Stop the work of HEC-RAS");
+    slow_click(&mut h, ABOUT, |_| {});
+    slow_click(&mut h, "Stop the work of HEC-RAS", |_| {});
     wait(&mut h, "stop", |a| !a.make.working());
     assert!(h.state().about_window.shown);
     drop(h);
@@ -1069,9 +1071,20 @@ fn the_first_of_two_buttons_counts_too_when_a_text_comes_at_that_moment() {
     wait(&mut h, "run", |a| a.running.len() == 1);
     h.set_size([900.0, 560.0].into());
     h.state_mut().map.streets = true;
-    h.run_steps(3);
-    wait(&mut h, "rest", quiet);
-    slow_click(&mut h, "Stop the runs");
+    // Cover the map so resizing cannot start a second, unrelated wait for a drawing.
+    h.state_mut().below = Some(Tab::Runs);
+    h.state_mut().enlarged = true;
+    h.step();
+    wait(&mut h, "word of the second job", |a| {
+        a.make.doing.stuck.is_some() && quiet(a)
+    });
+    // Its first news can come between press and release. Replay that change every time.
+    let news = std::mem::replace(
+        &mut h.state_mut().make.doing,
+        ras_gui_core::native::Doing::plain("Starting"),
+    );
+    h.step();
+    slow_click(&mut h, "Stop the runs", |a| a.make.doing = news);
     wait(&mut h, "stop", |a| !a.busy());
     press(&mut h, "Stop the work of HEC-RAS");
     wait(&mut h, "stop", |a| !a.make.working());

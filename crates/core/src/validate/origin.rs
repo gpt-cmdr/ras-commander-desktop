@@ -202,8 +202,14 @@ fn identifier(part: &str) -> bool {
 fn permissions<'a>(keys: impl Iterator<Item = &'a str>) -> Fact<Vec<String>> {
     let mut seen = std::collections::HashSet::new();
     let mut names = Vec::new();
-    for key in keys.filter(|k| !k.starts_with("solver.") && seen.insert(*k)) {
+    for key in
+        keys.filter(|k| !matches!(*k, "solver.gpu_swe" | "solver.gpu_dw_vram") && seen.insert(*k))
+    {
         let name = match key {
+            "solver.faer_fv_stage" => {
+                "Pure Rust with a downstream stage on a 1D finite-volume reach"
+            }
+            "solver.amg_swe_elm" => "Multigrid with SWE-ELM",
             "bc.2d_internal_line" => "Internal 2D boundary line",
             "bc.2d_normal_depth.swe_elm" => "2D normal depth with SWE-ELM",
             "bc.2d_precipitation_hydrograph" => "2D precipitation hydrograph",
