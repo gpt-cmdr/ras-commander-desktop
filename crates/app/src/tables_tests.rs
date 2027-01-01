@@ -883,8 +883,9 @@ fn enter_does_not_count_later_than_a_person_expects() {
     answered(&mut h);
     h.run_steps(5);
     assert_eq!(answered(&mut h), [cell]);
-    let typed = |h: &Harness<'static, App>| h.state().tables.as_ref().unwrap().typed.clone();
-    assert_eq!(typed(&h), "lake");
+    let typed =
+        |h: &Harness<'static, App>| h.get_by_role_and_label(Role::TextInput, "Find").value();
+    assert_eq!(typed(&h).as_deref(), Some("lake"));
     // Nothing was being read, because the file can't be read.
     cut_off(&geometry);
     press(&mut h, "Read again");
@@ -896,7 +897,7 @@ fn enter_does_not_count_later_than_a_person_expects() {
     answered(&mut h);
     h.run_steps(5);
     assert_eq!(answered(&mut h), [cell]);
-    assert_eq!(typed(&h).trim(), "lake");
+    assert_eq!(typed(&h).as_deref(), Some("lake "));
     drop(h);
     remove(&dir);
 }
