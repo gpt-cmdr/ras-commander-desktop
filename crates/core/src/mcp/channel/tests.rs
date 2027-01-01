@@ -314,7 +314,15 @@ fn a_frozen_window_does_not_hide_an_enabled_one() {
     let (mut b, _) = t.window("frozen");
     let pinned = h.call();
     assert!(!t.0.join("accepted").exists());
-    let fresh = t.helper().call();
+    let mut other = t.helper();
+    other.send(r#"{"id":1,"method":"initialize"}"#);
+    other.read();
+    let start = Instant::now();
+    let fresh = other.call();
+    assert!(
+        start.elapsed() < QUICK,
+        "a frozen window used the entire deadline"
+    );
     assert!(t.0.join("accepted").exists());
     for w in [&mut a, &mut b] {
         w.kill().unwrap();
