@@ -5173,3 +5173,6 @@ fn progress_moves_after_sections_and_again_after_ponds() {
         "{progress:?}"
     );
 }
+
+#[path = "validate/map.rs"]
+mod map;

@@ -280,8 +280,12 @@ impl App {
     /// checked, or is not yet, may still run it.
     pub(super) fn none_runs(&self, key: &Key) -> bool {
         let refuses = |said: &Said| said.is_ok() && runs(said).is_none();
-        let mut fit = self.fitting(key).into_iter();
-        fit.all(|s| self.answer(key, s).is_some_and(refuses))
+        let fit = self.fitting(key);
+        // Where none fits, none was asked.
+        !fit.is_empty()
+            && fit
+                .iter()
+                .all(|s| self.answer(key, *s).is_some_and(refuses))
     }
 
     /// Whether no solver takes a plan because of the HEC-RAS version that made its files, as far as
@@ -478,21 +482,6 @@ impl App {
         Some(format!("The CUDA plugin does not load: {problem}"))
     }
 
-    /// Goes back to the engine's default when the chosen solver cannot run the selected plan.
-    pub(super) fn fit_solver(&mut self) {
-        if self.unfit(self.solver, self.plan()).is_some()
-            && let Some(solver) = self.description().and_then(Description::default_solver)
-        {
-            self.solver = solver;
-        }
-        if self
-            .version
-            .is_some_and(|v| self.not_as(v, self.plan()).is_some())
-        {
-            self.version = None;
-        }
-    }
-
     /// Whether a run of the plan can depart from HEC-RAS where a step does not converge, and be told
     /// not to. Only the steps of 2D areas are taken again.
     pub(super) fn can_follow(&self, p: &PlanRow) -> bool {
@@ -565,11 +554,14 @@ impl App {
         let Some(key) = self.key() else { return };
         let about = self.description().cloned();
         // The engine is not asked about a solver that is known not to apply.
-        let unfit = self.unfit(self.solver, self.plan()).map(Err);
-        let answer = unfit.or_else(|| self.answer(&key, self.solver).cloned());
-        self.answer_detail(ui, &key, answer.as_ref(), ctx);
+        let [gone, _] = self.gone();
         // None is marked while HEC-RAS is what runs plans.
-        let mut solver = (!self.hec_ras).then_some(self.solver);
+        let marked = !self.hec_ras && gone.is_none();
+        let unfit = gone.or_else(|| self.unfit(self.solver, self.plan()));
+        let answer = unfit.map(Err);
+        let answer = answer.or_else(|| self.answer(&key, self.solver).cloned());
+        self.answer_detail(ui, &key, answer.as_ref(), ctx);
+        let mut picked = None;
         ui.collapsing("Solvers", |ui| {
             egui::Grid::new("solvers")
                 .num_columns(3)
@@ -584,9 +576,13 @@ impl App {
                         let info = about.as_ref().map(|d| d.solver(s)).unwrap_or_default();
                         let unfit = self.unfit(s, self.plan());
                         ui.add_enabled_ui(unfit.is_none(), |ui| {
-                            ui.radio_value(&mut solver, Some(s), s.label())
+                            let item = ui
+                                .radio(marked && self.solver == s, s.label())
                                 .on_hover_text(s.about())
                                 .on_disabled_hover_text(unfit.as_deref().unwrap_or_default());
+                            if item.clicked() {
+                                picked = Some(Chosen::Solver(s));
+                            }
                         });
                         let mut notes = Vec::new();
                         if info.default {
@@ -627,9 +623,8 @@ impl App {
                     }
                 });
         });
-        if let Some(solver) = solver {
-            self.solver = solver;
-            self.hec_ras = false;
+        if let Some(choice) = picked {
+            self.choose(choice, ctx);
         }
     }
 
@@ -687,7 +682,9 @@ impl App {
                     Some(gone) => format!("Only HEC-RAS can run it. {gone}."),
                     None => "HEC-RAS can run it.".into(),
                 });
-                self.hec_ras = button(ui, true, "Use HEC-RAS", leads).clicked();
+                if button(ui, true, "Use HEC-RAS", leads).clicked() {
+                    self.choose(Chosen::HecRas, ctx);
+                }
             }
             Some(Some(why)) => {
                 ui.label(format!("Only HEC-RAS can run it. {why}."));

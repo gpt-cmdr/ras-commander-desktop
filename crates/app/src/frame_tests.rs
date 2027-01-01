@@ -22,8 +22,9 @@ const ABOUT: &str = "CLB Engineering, about this program";
 const SIGNS: &str = "✔▲✖●◆○⏷🗖🗗🗙🌙";
 
 /// The bar at the top after the project, from left to right.
-const BAR: [&str; 8] = [
+const BAR: [&str; 9] = [
     "Plans",
+    "Validate",
     "Engine not found",
     "Agent access: off",
     "Plan",
@@ -130,7 +131,10 @@ fn the_top_bar_and_the_bottom_line_are_one_line_each() {
         // Only a mode that does something is there.
         let plans = h.get_by_label("Plans");
         assert_eq!(plans.accesskit_node().toggled(), Some(Toggled::True));
-        assert!(h.query_by_label("Validate").is_none());
+        assert_eq!(
+            h.get_by_label("Validate").accesskit_node().toggled(),
+            Some(Toggled::False)
+        );
     }
     end(h, &prj);
 }
@@ -530,7 +534,7 @@ fn the_top_bar_names_what_runs_the_plans() {
             h.set_size(egui::vec2(*width, 0.56 * *width + 56.0));
             h.run_steps(4);
             let mut names = BAR;
-            names[1] = word;
+            names[2] = word;
             in_one_line(h, &names);
             let project = h.get_by_label("Project: Small").rect();
             assert!(project.width() > 60.0, "{word}: {project}");
@@ -942,16 +946,24 @@ fn the_line_at_the_bottom_says_what_goes_on_and_stops_it() {
     press(&mut h, "Run 3 ticked plans");
     wait(&mut h, "start", |a| a.before.is_none());
     wait(&mut h, "news", |a| a.overall().share.is_some());
-    let going = "Engine: 0 of 3 plans, 50 % computed";
+    let going =
+        |h: &Harness<'static, App>| h.get_by_label("Engine: 0 of 3 plans, 50 % computed").rect();
     in_one_line(&h, &["Stop the runs", ABOUT]);
-    let (words, stop) = (h.get_by_label(going), h.get_by_label("Stop the runs"));
-    assert!(words.rect().right() <= stop.rect().left());
-    assert!((words.rect().center().y - stop.rect().center().y).abs() < 2.0);
+    let (words, stop) = (going(&h), h.get_by_label("Stop the runs").rect());
+    assert!(words.right() <= stop.left());
+    assert!((words.center().y - stop.center().y).abs() < 2.0);
     picture(&mut h, "bottom line, runs");
     h.set_size([900.0, 560.0].into());
     h.run_steps(3);
     picture(&mut h, "bottom line, runs, small");
     in_one_line(&h, &["Stop the runs", ABOUT]);
+    h.state_mut().map.streets = true;
+    h.run_steps(3);
+    picture(&mut h, "bottom line, runs, street map, small");
+    in_one_line(&h, &["Stop the runs", "Street map: on", ABOUT]);
+    let warning = h.get_by_label(EXPERIMENTAL).rect();
+    assert!(warning.right() <= going(&h).left());
+    h.state_mut().map.streets = false;
     press(&mut h, "Stop the runs");
     wait(&mut h, "stop", |a| !a.busy());
     h.run_steps(2);
@@ -1049,7 +1061,7 @@ fn a_snapshot_that_cannot_be_saved_is_said_where_it_can_be_read() {
 }
 
 /// What the button copies.
-fn copied(h: &mut Harness<'static, App>) -> String {
+pub(super) fn copied(h: &mut Harness<'static, App>) -> String {
     // The window can have more lines than before.
     h.run_steps(3);
     h.get_by_label("Copy").click();

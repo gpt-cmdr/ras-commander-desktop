@@ -109,7 +109,7 @@ fn a_run_says_its_stage_wherever_it_is_shown() {
     let _window = one_window();
     let mut told = going("stages", &[("02", "told")], SIZE, 1.0);
     let ctx = told.h.ctx.clone();
-    told.h.state_mut().set_agent_access(true, &ctx);
+    told.h.state_mut().set_agent_access(true, &ctx).unwrap();
     told.h.state_mut().below = Some(Tab::Runs);
     told.h.run_steps(5);
     let everywhere = |told: &Told, words: &str| {

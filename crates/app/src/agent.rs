@@ -9,6 +9,7 @@ use super::look::{self, Tone};
 use super::{App, Job, Key, Writes};
 use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
+use ras_gui_core::consents::Consent;
 use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
 use ras_gui_core::native::{NativeRun, Texts};
@@ -26,6 +27,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 type Answer = Result<Reply, String>;
 const LOG_ENTRIES: usize = 200;
 const REPLACED: &str = "another map was asked for before this one was drawn; ask for it again";
+const LOOKED_AT: &str = "not now: The solver is still being looked at. Ask again in a moment.";
 /// Log lines a status answer carries.
 const LOG_TAIL: usize = 15;
 /// The permission name for a plan's HEC-RAS version, which has a switch of its own in the engine.
@@ -191,15 +193,16 @@ fn hec_ras_json(r: &NativeRun) -> Value {
 }
 
 impl App {
-    pub(super) fn set_agent_access(&mut self, on: bool, ctx: &egui::Context) {
+    pub(super) fn set_agent_access(&mut self, on: bool, ctx: &egui::Context) -> Result<(), String> {
         if on == self.agent.server.is_some() {
-            return;
+            return Ok(());
         }
+        let mut done = Ok(());
         if on {
             let ctx = ctx.clone();
             match Server::routed(move || ctx.request_repaint(), self.agent.snapshots.route()) {
                 Ok(server) => self.agent.server = Some(server),
-                Err(e) => self.report(super::Notice::General, e),
+                Err(e) => done = Err(e),
             }
         } else if let Some(server) = self.agent.server.take() {
             self.stop_server(server);
@@ -210,7 +213,8 @@ impl App {
         } else {
             "access switched off"
         };
-        self.agent.record(ctx, what.into(), &Ok(()));
+        self.agent.record(ctx, what.into(), &done);
+        done
     }
 
     /// Lets go of the calls that still wait for an answer.
@@ -226,10 +230,9 @@ impl App {
             // It ended without being switched off.
             self.agent.server = None;
             self.forget_calls();
-            self.report(
-                super::Notice::General,
-                "Agent access stopped unexpectedly. Switch it on again to retry.".into(),
-            );
+            let said = "Agent access stopped unexpectedly. Switch it on again to retry.";
+            let kind = super::Notice::Consent(Some(Consent::AgentAccess), String::new(), true);
+            self.report(kind, said.into());
             return;
         }
         if let Some(e) = Writes::error(&mut self.agent.writing) {
@@ -364,13 +367,27 @@ impl App {
         }
         let looked = self.tools(ctx).is_some();
         let hec_ras = looked.then(|| self.native_problem());
-        let solver = match &run.solver {
-            None => self.solver,
-            Some(name) => {
-                Solver::from_flag(name).ok_or_else(|| format!("no solver named {name}"))?
+        let known =
+            |name: &str| Solver::from_flag(name).ok_or_else(|| format!("no solver named {name}"));
+        let named = run.solver.as_deref().map(known).transpose()?;
+        let plan = self.plan_index(run.plan.as_deref())?;
+        // Before that, nobody can say which solver the plan gets, or whether it can follow HEC-RAS.
+        self.ask_about(ctx);
+        match self.about.as_ref().map(Job::ready) {
+            None => return Err("the Fast Unsteady Engine was not found".into()),
+            Some(None) => return Err(LOOKED_AT.into()),
+            Some(Some(Err(e))) => {
+                return Err(format!("the engine did not say what it can do: {e}"));
             }
-        };
-        self.select(self.plan_index(run.plan.as_deref())?, ctx);
+            Some(Some(Ok(_))) => {}
+        }
+        self.select(plan, ctx);
+        // The window can show another solver for this plan than for the one before.
+        let solver = named.unwrap_or(self.solver);
+        let [no_solver, no_version] = self.gone();
+        if let Some(why) = no_solver.filter(|_| named.is_none()).or(no_version) {
+            return Err(format!("{why} in the window"));
+        }
         let plan = self.plan().ok_or("this project lists no plans")?;
         if let Some(why) = self.not_now(&[plan]) {
             return Err(format!("not now: {why}"));
@@ -578,6 +595,12 @@ impl App {
         let about = self.description();
         let tools = self.make.tools.as_ref().and_then(Job::ready);
         let hec_ras = tools.map(|_| self.native_problem());
+        let [no_solver, no_version] = self.gone();
+        let why = |why| format!("{}: {why}", self.solver.label());
+        let no_solver = no_solver.or_else(|| self.unfit(self.solver, []).map(why));
+        let solver = no_solver.is_none().then_some(self.solver);
+        let version = key.as_ref().filter(|_| no_version.is_none());
+        let version = version.and_then(|k| k.version);
         // Those that keep a plan from being started come first, and those that wait for a person.
         let mut hec_ras_runs: Vec<_> = project.hec_ras_runs.iter().collect();
         hec_ras_runs.sort_by_key(|r| !(r.unresolved() || r.waits));
@@ -598,10 +621,12 @@ impl App {
             "checking": (self.engine.is_some() && key.is_some() && answers.is_none())
                 || project.plans.iter().any(|p| self.early_waits(p)),
             "solvers": solvers,
-            "selected_solver": self.solver.flag(),
-            "selected_solver_name": self.solver.label(),
+            "selected_solver": solver.map(Solver::flag),
+            "selected_solver_name": solver.map(Solver::label),
+            "selected_solver_unavailable_because": no_solver,
             "follow_hec_ras_exactly": self.follow_ras,
-            "solved_as_hec_ras": key.as_ref().and_then(|k| k.version).map(Version::release),
+            "solved_as_hec_ras": version.map(Version::release),
+            "solve_as_unavailable_because": no_version,
             "hec_ras_now": self.make.now(),
             "hec_ras_ready": hec_ras.as_ref().map(Option::is_none),
             "hec_ras_not_ready_because": hec_ras.flatten(),
@@ -708,10 +733,11 @@ impl App {
         let Some(ask) = &self.agent.ask else { return };
         let mut plans = self.project.iter().flat_map(|p| &p.plans);
         let plan = plans.find(|p| p.number == ask.plan);
-        // The engine may not have said what it can do yet when the run was asked for.
         // HEC-RAS may have got the plan since.
         let not_now = plan.and_then(|p| self.not_now(&[p]));
-        let unfit = not_now.or_else(|| self.unfit(ask.solver, plan)).map(Err);
+        let [_, no_version] = self.gone();
+        let unfit = not_now.or(no_version);
+        let unfit = unfit.or_else(|| self.unfit(ask.solver, plan)).map(Err);
         let answer = unfit.as_ref().or_else(|| self.answer(&ask.key, ask.solver));
         let plan = plan.map(|p| format!("{}  {}", p.number, p.title));
         let plan = plan.unwrap_or_default();
@@ -815,7 +841,9 @@ impl App {
             .default_width(560.0)
             .show(ctx, |ui| self.agent_panel(ui, &mut on));
         self.agent.shown = shown;
-        self.set_agent_access(on, ctx);
+        if on != self.agent.server.is_some() {
+            self.switch(Consent::AgentAccess, on, ctx);
+        }
     }
 
     fn agent_panel(&self, ui: &mut Ui, on: &mut bool) {
@@ -826,7 +854,8 @@ impl App {
         );
         ui.checkbox(on, "Allow an agent to use this window");
         ui.small(
-            "Off each time the program starts. A new token is made each time it is switched on.",
+            "Stays on until you turn it off, normally also after a restart. The token is new at each \
+             start.",
         );
         if let Some(server) = &self.agent.server {
             ui.separator();

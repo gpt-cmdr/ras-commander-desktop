@@ -533,7 +533,7 @@ fn results_buttons(
     });
 }
 
-fn status(status: Status) -> (Tone, &'static str) {
+pub(super) fn status(status: Status) -> (Tone, &'static str) {
     match status {
         Status::Unknown | Status::Starting | Status::Running => (Tone::Warn, "Unknown"),
         Status::Written => (Tone::Good, "Completed"),
@@ -554,7 +554,7 @@ fn settle_button(ui: &mut Ui, free: bool, what: &str) -> bool {
         .clicked()
 }
 
-fn hec_ras_run_name(r: &NativeRun) -> String {
+pub(super) fn hec_ras_run_name(r: &NativeRun) -> String {
     let hec_ras = format!("HEC-RAS {}", r.hec_ras);
     let what = match r.task {
         // By the Rust pre-compute program, on a computer without HEC-RAS.

@@ -28,7 +28,13 @@ most PCs with HEC-RAS have it.
 - **Plans**: the project's plans in a list beside the map, grouped by geometry. Tick the ones to run
   and press **Run ticked plans**: several run at the same time, and each shows whether it waits, runs
   or is done.
-- **Comparison**: when a run ends, its maximum water surfaces are compared with the HEC-RAS results of
+- **Validate** shows two existing results of a plan, second minus first. Choose the pair, tick only
+  HEC-RAS repeats with the same inputs and press **Compare**. Select a row for both values and what
+  was left out. **Count again** applies edited tolerances without running a plan. **Compare** keeps those
+  settings until you choose **Usual tolerances** or other results. The page checks file sizes and dates
+  every minute. **Check files** reads the full results. **Copy** gives a spreadsheet table with file
+  hashes, units, tolerances and the reasons for omissions.
+- **Comparison in Plans**: when a run ends, its maximum water surfaces are compared with the HEC-RAS results of
   the same plan. **Matches** means no cross section or cell differs by more than 0.01 ft (0.003 m);
   otherwise the list shows the largest difference. Flows and hydrographs are not compared, and neither
   are results on another mesh or other cross sections; the plan's details say so. A run made before the
@@ -81,6 +87,12 @@ most PCs with HEC-RAS have it.
   close **Plan**, **Runs and results**, **Layers** and **Tables**, and dragging an edge resizes them. The
   project's name at the top holds **Open project…** and **Reload**, and the moon at the end of that line
   switches to dark colours. The line at the bottom says what is going on, with its **Stop**.
+- **Kept for the next start**: the solver or HEC-RAS and its version, **Follow HEC-RAS exactly**, how many
+  plans run at once, the threads, whether **Plan**, **Layers** and **Runs and results** are open, and the
+  size of the window. **Agent access** and the street map start as your last click in any window left
+  them, for your Windows user on this computer only. Clicks in two windows at the same moment count in the
+  order in which they were saved. Windows that are already open keep their state. The permission for a run
+  is not kept.
 - **Map**: opens on the project's current plan. It is drawn by an embedded
   [RustGIS](https://github.com/opengeos/RustGIS). The scale bar is in feet for US customary models.
 - **Layers**: the project's layers as RAS Mapper lists them, with its names, order and colours:
@@ -119,14 +131,14 @@ with the engine's message.
 
 ## Agents
 
-**Agent access** lets an MCP client, such as Claude Code, work in the open window. It is off each time
-the program starts. It has five tools: `project_state`, `select_plan`, `start_run`, `run_status` and
-`view_map`.
+**Agent access** lets an MCP client, such as Claude Code, work in the open window. It is off until
+you turn it on, and then stays on until you turn it off, also after a restart. It has six tools:
+`project_state`, `select_plan`, `start_run`, `run_status`, `snapshot` and `view_map`.
 
 - Every run an agent asks for waits for **Allow this run** in the window.
-- The server listens on this computer only, on a random port, and needs a new token each time.
+- The server listens on this computer only, on any free port, and makes a new token at each start.
 - The window shows that access is on. Each call is written to `agent-log.jsonl` in the settings folder.
-- No tool opens another project, changes a file or runs code.
+- No tool opens another project, changes a file of the model or runs code. `snapshot` writes its own.
 
 [The skill](skills/ras-commander-desktop/SKILL.md) tells an agent how to use them.
 
@@ -206,8 +218,9 @@ them.
   with 6.6 and 7.0.2 in English. What isn't recognized there is left out.
 - Cell faces and computation points are drawn once the map is close enough to tell them apart. The
   layer list says **zoom in to see** until then.
-- The street map is off at every start. Tick **Street map** to turn it on for this window. Its tiles
-  come from openstreetmap.org, which then sees the area on your screen.
+- The street map is off until you tick **Street map**, and then stays on until you turn it off. Its tiles
+  come from openstreetmap.org, which sees the area on your screen. While it is on, the line at the bottom
+  says so and turns it off.
 - Terrain modifications are not drawn: the terrain is shown as it was before them.
 - Event conditions and web maps are listed but not drawn. Of a plan's results, only the highest values
   are mapped.

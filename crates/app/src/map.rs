@@ -1032,13 +1032,15 @@ impl Map {
     /// Street tiles come from openstreetmap.org: the requests show that server which area is
     /// being looked at.
     pub fn set_streets(&mut self, on: bool) -> Result<(), String> {
-        if on {
+        // There are none while the layers have no real position.
+        let there = self.tile_sources() > 0;
+        if on && !there {
             self.run(
                 "map.addTiles",
                 json!({"url": STREETS, "kind": "raster", "name": STREETS_NAME, "maxZoom": 19,
                        "attribution": "© OpenStreetMap contributors"}),
             )?;
-        } else {
+        } else if !on && there {
             self.run("map.removeTiles", json!({"name": STREETS_NAME}))?;
         }
         self.fetch.store(on, Ordering::Relaxed);
@@ -1412,7 +1414,6 @@ impl Map {
     }
 
     /// How many places the map gets tiles from.
-    #[cfg(test)]
     pub(crate) fn tile_sources(&self) -> usize {
         self.gis.session.project.map().tiles.len()
     }
