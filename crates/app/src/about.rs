@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) const MARK: &[u8] = include_bytes!("../assets/mark.png");
-const CLB: &[u8] = include_bytes!("../assets/clb.png");
+pub(super) const CLB: &[u8] = include_bytes!("../assets/clb.png");
 
 const NOT_HEC: &str = "This is not HEC software. Neither the program nor the Fast Unsteady Engine is \
                        produced, reviewed or endorsed by the U.S. Army Corps of Engineers Hydrologic \
@@ -21,7 +21,7 @@ pub(super) struct About {
 }
 
 /// The version and the commit that a package was made of.
-fn package() -> Option<String> {
+pub(super) fn package() -> Option<String> {
     let file = std::env::current_exe()
         .ok()?
         .with_file_name("versions.json");

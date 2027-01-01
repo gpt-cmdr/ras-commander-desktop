@@ -830,3 +830,6 @@ mod last_tests;
 
 #[path = "map_tests.rs"]
 mod map_tests;
+
+#[path = "report_tests.rs"]
+mod report_tests;

@@ -114,24 +114,29 @@ fn dataset(layer: layers::Layer, crs: Crs) -> Dataset {
 
 /// A comparison has one colour per place. Replacing the column for a time
 /// shares geometry and projection. Each layer builds its own hit index.
-pub fn differences(shapes: layers::Shapes, cells: bool, feet: bool, colors: &[Color32]) -> Layer {
+pub fn differences(
+    shapes: layers::Shapes,
+    cells: bool,
+    place: &Place,
+    colors: &[Color32],
+) -> Result<Layer, String> {
     let kind = if cells {
         LayerKind::Cells
     } else {
         LayerKind::Lines
     };
-    let mut read = layers::Layer {
+    let mut read = Layers::default();
+    read.layers.push(layers::Layer {
         name: "Differences".into(),
         kind,
         shapes,
         columns: vec![],
-    };
-    if feet {
-        read.shapes.scale(METRES_PER_FOOT);
-    }
+    });
+    to_metres(&mut read, place);
+    let mut read = read.layers.remove(0);
     let n = read.shapes.len();
     read.columns.push(("shade".into(), Column::Row(vec![0; n])));
-    let mut layer = projected(Layer::new(0, dataset(read, Crs::Engineering)));
+    let mut layer = projected(Layer::new(0, dataset(read, place.system()?)));
     let classes = colors
         .iter()
         .enumerate()
@@ -140,7 +145,7 @@ pub fn differences(shapes: layers::Shapes, cells: bool, feet: bool, colors: &[Co
     layer.renderer = legend::classified("shade", 0., &classes, if cells { 1. } else { 4. });
     // Warm the extent cache here, before the window clones the layer.
     layer.extent();
-    layer
+    Ok(layer)
 }
 
 /// The middle width of a mesh's cells, from a thousand of them.

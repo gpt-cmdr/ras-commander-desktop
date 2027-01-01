@@ -40,6 +40,10 @@ most PCs with HEC-RAS have it.
   every minute. **Check files** reads the full results. **Copy** gives a spreadsheet table with file
   hashes, units, tolerances and the reasons for omissions. Select a water surface or velocity row
   to locate its largest difference, or **Flooded cells** to see where each result is wet.
+  **Save report…** writes the comparison as one page for any browser, which needs no internet. The same
+  numbers are inside it as JSON for other programs. Folder names are left out unless you tick **Include
+  folder names**. If the program is ended by force while it saves, the page that was to be replaced can stand
+  in the folder as "replaced report …" and the new one as "unfinished report …".
 - **Comparison in Plans**: when a run ends, its maximum water surfaces are compared with the HEC-RAS results of
   the same plan. **Matches** means no cross section or cell differs by more than 0.01 ft (0.003 m);
   otherwise the list shows the largest difference. Flows and hydrographs are not compared, and neither

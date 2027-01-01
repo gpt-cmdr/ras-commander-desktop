@@ -76,7 +76,7 @@ fn mapped(name: &str) -> PathBuf {
 }
 
 /// A plan's results: a cross section, and a mesh with its highest depths.
-fn results(depths: [f64; 3]) -> Layers {
+pub(super) fn results(depths: [f64; 3]) -> Layers {
     let line = [[405950.0, 1799950.0], [406150.0, 1800150.0]];
     let mut cells = layers::Shapes::default();
     for x in [405950.0, 406000.0, 406050.0] {

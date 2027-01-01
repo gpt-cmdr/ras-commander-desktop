@@ -10,6 +10,7 @@ pub(super) const STOPPED: &str = "Stopped. Nothing else was started.";
 const ENGINE: &str = "Fast Unsteady Engine";
 const CHANGED: &str = "The files changed. Check the results before comparing.";
 const WAITING: &str = "The solver is waiting for your permission.";
+pub(super) const BY_DATE: &str = "Inputs compared by date only.";
 const AUTO: &str = "The comparison opens here when both results are ready.";
 const MANUAL: &str = "Choose the results and press Compare when ready.";
 pub(super) const OMITTED: &str = "The solver was not run.";
@@ -53,6 +54,7 @@ impl Line {
         // With no input record, keep the date assessment made by Page::choose.
         r.date = e.date;
         r.unknown = same.is_none();
+        e.by_date = r.unknown;
         e.note = if let Some(check) = same {
             e.old = check.is_err();
             check.err()
@@ -85,7 +87,7 @@ impl Line {
             if !text.ends_with('.') {
                 text.push('.')
             }
-            text += " Inputs compared by date only."
+            text += &format!(" {BY_DATE}")
         }
         if let Some(t) = self.time {
             let t = t.max(1.);
