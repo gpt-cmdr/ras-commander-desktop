@@ -1744,6 +1744,7 @@ fn geometry_inputs_and_project_file_are_independent() {
         "M.p04.tmp.hdf",
         "M.p04.hdf",
         "run.log",
+        "Map.dss",
     ] {
         fs::write(root.join(file), "old").unwrap();
     }
@@ -1754,6 +1755,13 @@ fn geometry_inputs_and_project_file_are_independent() {
         "M.q03.hdf",
         "Results\\PostProcessing.hdf",
         "M.rasmap",
+        "M.rasmap.backup",
+        "M.dsc",
+        "M.p04.rst",
+        "M.p04.blf",
+        "M.g02.bak",
+        "M.g03.tmp.hdf",
+        "m.unlisted",
     ];
     for file in excluded {
         fs::write(root.join(file), "old").unwrap();
@@ -1793,7 +1801,8 @@ fn geometry_inputs_and_project_file_are_independent() {
         assert!(!inputs.contains_key(file), "{file} should be excluded");
         fs::write(root.join(file), "rewritten").unwrap();
     }
-    assert_eq!(inputs.len(), 7, "{inputs:?}");
+    assert!(inputs.contains_key("run.log") && inputs.contains_key("Map.dss"));
+    assert_eq!(inputs.len(), 9, "{inputs:?}");
     let list = || GeometryFiles::new(&dir).for_plan(&plan).unwrap();
     let date = project.metadata().unwrap().modified().unwrap();
     let earlier = date - Duration::from_secs(2);
@@ -1989,4 +1998,156 @@ fn geometry_relative_plan() {
         .unwrap();
     assert_eq!(choices.len(), 1);
     assert!(choices[0].description.contains("As found"));
+}
+
+#[test]
+fn geometry_listing_hashes_once_after_cheap_checks() {
+    let m = terrain_model("list changes");
+    let order = m.order("geometry 04");
+    let dir = order.runs_dir.clone();
+    let plan = order.plans[0].clone();
+    ended(Work::start(order, || ())).0.unwrap();
+    let first = m.folder("p04");
+    for i in 1..50 {
+        let folder = first.with_file_name(format!("copy-{i}"));
+        fs::create_dir(&folder).unwrap();
+        for file in ["run.json", "M.g02.hdf"] {
+            fs::hard_link(first.join(file), folder.join(file)).unwrap();
+        }
+    }
+    let g = plan.with_extension("g02");
+    let earlier = g.metadata().unwrap().modified().unwrap() - Duration::from_secs(2);
+    let hashes = |changed| {
+        geometry::HASHES.set(0);
+        let files = GeometryFiles::new(&dir).for_plan(&plan).unwrap();
+        assert_eq!(files.len(), 50);
+        assert!(files.iter().all(|f| f.changed == changed));
+        geometry::HASHES.get()
+    };
+    set_time(&g, earlier);
+    let touched = hashes(false);
+    fs::write(&g, "longer geometry").unwrap();
+    let longer = hashes(true);
+    fs::write(&g, "Geom Title=G\n").unwrap();
+    set_time(&g, earlier);
+    fs::write(g.with_file_name("cover.tif"), "changed").unwrap();
+    assert_eq!((touched, longer, hashes(true)), (1, 0, 0));
+}
+
+#[test]
+fn geometry_names_ignore_windows_case() {
+    let m = terrain_model("case of geometry");
+    let order = m.order("geometry 04");
+    let dir = order.runs_dir.clone();
+    let plan = order.plans[0].with_file_name("m.P04");
+    ended(Work::start(order, || ())).0.unwrap();
+    assert_eq!(GeometryFiles::new(&dir).for_plan(&plan).unwrap().len(), 1);
+}
+
+#[test]
+fn geometry_a_blank_version_cannot_match() {
+    let m = terrain_model("blank version");
+    let x = m.project().with_extension("x02");
+    fs::write(&x, "\nFirst\nSecond\n").unwrap();
+    assert!(prepared::execution(&x, "").is_err());
+}
+
+#[test]
+fn geometry_keeps_only_new_companions() {
+    let m = terrain_model("old companion");
+    let copy = m.0.join("copy");
+    fs::create_dir(&copy).unwrap();
+    let c = copy.join("M.c02");
+    fs::write(&c, "old").unwrap();
+    let date = c.metadata().unwrap().modified().unwrap();
+    let plan = m.project().with_extension("p04");
+    let source = geometry::Source::begin(&plan, &copy, &Default::default()).unwrap();
+    assert_eq!(fs::read(&c).unwrap(), b"old");
+    fs::write(
+        copy.join("M.g02.hdf"),
+        include_bytes!("../../tests/data/tables.hdf"),
+    )
+    .unwrap();
+    fs::write(copy.join("M.x02"), "HEC-RAS 6.6\nSection\n").unwrap();
+    let extras = extras::Extras::new(&copy, Default::default());
+    for case in ["old", "date", "size"] {
+        let to = m.0.join("a/b").join(case);
+        fs::create_dir_all(&to).unwrap();
+        if case == "date" {
+            set_time(&c, date - Duration::from_secs(2));
+        }
+        if case == "size" {
+            fs::write(&c, "longer").unwrap();
+            set_time(&c, date);
+        }
+        source.publish(&plan, &to, &extras).unwrap();
+        assert_eq!(to.join("M.c02").exists(), case != "old");
+    }
+}
+
+fn missing_tables(label: &str, bytes: &[u8], reason: &str) {
+    let m = terrain_model(label);
+    let copy = m.0.join("copy");
+    let to = m.0.join("a/b/kept");
+    fs::create_dir(&copy).unwrap();
+    fs::create_dir_all(&to).unwrap();
+    let plan = m.project().with_extension("p04");
+    let source = geometry::Source::begin(&plan, &copy, &Default::default()).unwrap();
+    fs::write(copy.join("M.g02.hdf"), bytes).unwrap();
+    fs::write(copy.join("M.x02"), "HEC-RAS 6.6\nSection\n").unwrap();
+    let extras = extras::Extras::new(&copy, Default::default());
+    let result = source.publish(&plan, &to, &extras);
+    assert!(
+        matches!(&result,Err(NotKept::Useless(why)) if why.contains(reason)),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn geometry_requires_cells_and_faces() {
+    for key in ["Faces Area Elevation Info", "Cells Volume Elevation Values"] {
+        let mut bytes = include_bytes!("../../tests/data/tables.hdf").to_vec();
+        let i = bytes
+            .windows(key.len())
+            .position(|s| s == key.as_bytes())
+            .unwrap();
+        bytes[i + key.len() - 1] = b'x';
+        missing_tables(key, &bytes, "Pool");
+    }
+}
+
+#[test]
+fn geometry_requires_section_tables_to_match() {
+    missing_tables(
+        "section count",
+        include_bytes!("../../tests/data/short.hdf"),
+        "1 tables for 2 cross sections",
+    );
+}
+
+fn locked_geometry(file: &str) {
+    let model = terrain_model(&format!("locked {file}"));
+    model.go();
+    model.ended_at("geometry 07", "ended");
+    wait("the script", || !runs_on(&model.script()));
+    let path = model.copies()[0].join(file);
+    let held = File::open(&path).unwrap();
+    held.lock().unwrap();
+    let (job, runs) = model.open();
+    assert!(job.is_none());
+    assert!(runs[0].waits, "{:?}", runs[0].why());
+    assert!(path.exists());
+    drop(held);
+    model.open();
+    assert_eq!(model.records(), ["p07 written"]);
+    assert!(model.folder("p07").join(file).is_file());
+}
+
+#[test]
+fn geometry_retries_locked_tables() {
+    locked_geometry("M.g02.hdf");
+}
+#[test]
+fn geometry_retries_locked_execution() {
+    locked_geometry("M.x02");
 }

@@ -65,30 +65,13 @@ pub(super) fn text_hash(ext: &str, bytes: &[u8]) -> [u8; 32] {
     digest.finalize().into()
 }
 
-fn numbered(ext: &str, kinds: &str) -> bool {
-    matches!(ext.as_bytes(),[k,b'0'..=b'9',b'0'..=b'9'] if kinds.as_bytes().contains(k))
-}
-
 pub(super) fn note(
     inputs: &mut Inputs,
     p: &Path,
     m: &fs::Metadata,
     sha256: Option<[u8; 32]>,
 ) -> Result<(), String> {
-    let file = name(p).to_ascii_lowercase();
-    let ext = plan_number(p);
-    let log = file.ends_with(".txt") && file.split('.').any(|s| numbered(s, "p"));
-    let flow_hdf = file
-        .strip_suffix(".hdf")
-        .is_some_and(|base| numbered(&plan_number(Path::new(base)), "ufq"));
-    if log
-        || flow_hdf
-        || file == "postprocessing.hdf"
-        || ext.starts_with("bco")
-        || matches!(ext.as_str(), "log" | "dss" | "rasmap")
-        || super::is_plan_result(&file)
-        || numbered(&ext, "pufqborxc")
-    {
+    if name(p).eq_ignore_ascii_case("PostProcessing.hdf") {
         return Ok(());
     }
     let input = Input {
@@ -105,6 +88,7 @@ pub(super) struct Source {
     geometry: PathBuf,
     inputs: Inputs,
     before: Option<(u64, SystemTime)>,
+    companion: Option<(u64, SystemTime)>,
 }
 
 fn stamp(p: &Path) -> Option<(u64, SystemTime)> {
@@ -124,6 +108,9 @@ fn safe(p: &Path) -> std::io::Result<()> {
         _ => attempt::inside(p),
     }
 }
+
+#[cfg(all(test, windows))]
+thread_local! {pub(super) static HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
 
 impl Source {
     pub(super) fn begin(plan: &Path, copy: &Path, all: &Inputs) -> Result<Self, String> {
@@ -146,37 +133,62 @@ impl Source {
                 fs::remove_file(&path).map_err(problem)?
             }
         }
+        // Only the project and this geometry count among files with the project's stem.
+        let stem = name(&geometry.with_extension("")).to_lowercase();
+        let prefix = format!("{stem}.");
+        let own = [
+            geometry.with_extension("prj"),
+            geometry.clone(),
+            geometry.with_added_extension("hdf"),
+        ]
+        .map(|p| outside::one_case(&p));
         let mut inputs = all.clone();
         inputs.retain(|path, _| {
-            let s = name(path).to_ascii_lowercase();
-            let base = s.strip_suffix(".hdf").unwrap_or(&s);
-            !numbered(&plan_number(Path::new(base)), "g") || base.eq_ignore_ascii_case(&name(&g))
+            !name(path).to_lowercase().starts_with(&prefix)
+                || own.contains(&outside::one_case(path))
         });
         let before = stamp(&hdf);
         Ok(Self {
             geometry,
             inputs,
             before,
+            companion: stamp(&c),
         })
     }
 
-    fn changed(&self, root: &Path) -> bool {
-        self.inputs.iter().any(|(key, was)| {
+    fn changed(&self, root: &Path, hashes: &mut HashMap<PathBuf, Option<[u8; 32]>>) -> bool {
+        let mut texts = Vec::new();
+        for (key, was) in &self.inputs {
             let path = root.join(key);
-            if stamp(&path) == Some((was.length, was.modified)) {
-                return false;
+            let Some((length, date)) = stamp(&path) else {
+                return true;
+            };
+            if (length, date) == (was.length, was.modified) {
+                continue;
             }
             let Some(expected) = was.sha256 else {
                 return true;
             };
-            let now = if plan_number(key) == "prj" {
-                fs::read(&path).map(|bytes| text_hash("prj", &bytes))
-            } else {
-                fs::File::open(&path).and_then(|file| {
-                    crate::validate::hash(file, &AtomicBool::new(false), None, &|_| {})
-                })
-            };
-            now.ok() != Some(expected)
+            let project = plan_number(key) == "prj";
+            // Only the project has a line whose length need not stay the same.
+            if !project && length != was.length {
+                return true;
+            }
+            texts.push((project, path, expected));
+        }
+        // Leave the potentially large geometry until all cheaper checks have passed.
+        texts.sort_by_key(|(project, ..)| !project);
+        texts.into_iter().any(|(project, path, expected)| {
+            let now = hashes.entry(outside::one_case(&path)).or_insert_with(|| {
+                if project {
+                    return fs::read(&path).ok().map(|bytes| text_hash("prj", &bytes));
+                }
+                #[cfg(all(test, windows))]
+                HASHES.set(HASHES.get() + 1);
+                let file = fs::File::open(&path).ok()?;
+                crate::validate::hash(file, &AtomicBool::new(false), None, &|_| {}).ok()
+            });
+            *now != Some(expected)
         })
     }
 
@@ -191,7 +203,7 @@ impl Source {
         let later = |e| NotYet(attempt::reason(e));
         attempt::inside(copy).map_err(later)?;
         attempt::way(to, DEEP).map_err(later)?;
-        if self.changed(plan.parent().unwrap()) {
+        if self.changed(plan.parent().unwrap(), &mut HashMap::new()) {
             return Err(Useless(super::CHANGED.into()));
         }
         let g = copy.join(&self.geometry);
@@ -199,27 +211,36 @@ impl Source {
         let hdf = g.with_added_extension("hdf");
         let x = g.with_extension(format!("x{n}"));
         let c = g.with_extension(format!("c{n}"));
-        let files = [&x, &c, &hdf]
-            .into_iter()
-            .filter(|p| *p != &c || p.exists());
-        for p in files.clone() {
+        for p in [&x, &c, &hdf] {
             safe(p).map_err(later)?;
-            fs::File::open(p).map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => {
-                    Useless(format!("HEC-RAS did not write {}.", name(p)))
-                }
-                _ => later(e),
-            })?;
         }
-        if stamp(&hdf) == self.before {
-            return Err(Useless(format!("HEC-RAS left {} unchanged.", name(&hdf))));
+        let made_c = c.try_exists().map_err(later)? && stamp(&c) != self.companion;
+        let files = [&x, &c, &hdf].into_iter().filter(|p| *p != &c || made_c);
+        let check = || {
+            let file = name(&hdf);
+            if self.before.is_some() && stamp(&hdf) == self.before {
+                return Err(format!("HEC-RAS left {file} unchanged."));
+            }
+            let cat = tables::open(&hdf).map_err(|_| format!("{file} cannot be read."))?;
+            if cat.kind != tables::Kind::Geometry {
+                return Err(format!("{file} is not a geometry file."));
+            }
+            if let Some(why) = cat.incomplete() {
+                return Err(format!("{file}: {why}."));
+            }
+            prepared::execution(&x, cat.version.as_deref().unwrap_or_default())
+        };
+        if check().is_err() {
+            for p in [&x, &hdf] {
+                super::patient_read(p).map_err(|e| match e.kind() {
+                    std::io::ErrorKind::NotFound => {
+                        Useless(format!("HEC-RAS did not write {}.", name(p)))
+                    }
+                    _ => NotYet(format!("{}: {}", name(p), attempt::reason(e))),
+                })?;
+            }
+            check().map_err(Useless)?;
         }
-        let cat =
-            tables::open(&hdf).map_err(|_| Useless(format!("{} cannot be read.", name(&hdf))))?;
-        if cat.kind != tables::Kind::Geometry || cat.no_tables().is_some() {
-            return Err(Useless(format!("{} has no geometry tables.", name(&hdf))));
-        }
-        prepared::execution(&x, cat.version.as_deref().unwrap_or_default()).map_err(Useless)?;
         for p in files {
             let dest = to.join(name(p));
             safe(&dest).map_err(later)?;
@@ -273,19 +294,21 @@ impl GeometryFiles {
     /// Newest first, then the project's own file. An empty list means no tables.
     pub fn for_plan(&mut self, plan: &Path) -> Result<Vec<GeometryFile>, String> {
         let g = text(plan)?;
-        if let Some(files) = self.cache.get(&g) {
+        let key = outside::one_case(&g);
+        if let Some(files) = self.cache.get(&key) {
             return Ok(files.clone());
         }
+        let mut hashes = HashMap::new();
         let mut files = Vec::new();
         for (run, source) in &self.made {
-            if g.file_name() != Some(source.geometry.as_os_str()) {
+            if key.file_name() != Some(outside::one_case(&source.geometry).as_os_str()) {
                 continue;
             }
             let path = run.folder.join(source.geometry.with_added_extension("hdf"));
             if attempt::inside(&path).is_err() || !path.is_file() {
                 continue;
             }
-            let changed = source.changed(g.parent().unwrap());
+            let changed = source.changed(g.parent().unwrap(), &mut hashes);
             let state = if changed {
                 "Inputs have changed since"
             } else {
@@ -335,7 +358,7 @@ impl GeometryFiles {
                 });
             }
         }
-        self.cache.insert(g, files.clone());
+        self.cache.insert(key, files.clone());
         Ok(files)
     }
 }

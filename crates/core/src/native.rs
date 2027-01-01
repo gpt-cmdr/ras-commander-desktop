@@ -642,6 +642,16 @@ enum NotKept {
     NotYet(String),
 }
 
+/// After a failed check, only a file we could read to its end is known to be broken.
+fn patient_read(path: &Path) -> std::io::Result<u64> {
+    let mut file = None;
+    extras::patient(|| {
+        // Another try goes on where the last one had to stop.
+        let from = file.take().map_or_else(|| File::open(path), Ok)?;
+        std::io::copy(file.insert(from), &mut std::io::sink())
+    })
+}
+
 /// Checks what was made for a plan and moves it out of the copy into the folder of its record, with what
 /// else HEC-RAS wrote and whether this was the last plan. Returns what went wrong although the results
 /// are kept. After a window was ended by force on the way, the next one does the rest.
@@ -666,17 +676,9 @@ fn keep(
         std::fs::create_dir_all(dir).map_err(|e| not_yet(dir, e))?;
         inside(dir).map_err(leads)?;
     }
-    let read = |p: &Path| {
-        // Another try goes on where the last one had to stop.
-        let mut file = None;
-        let once = || {
-            let from = file.take().map_or_else(|| File::open(p), Ok)?;
-            std::io::copy(file.insert(from), &mut std::io::sink())
-        };
-        match extras::patient(once) {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(not_yet(p, e)),
-            _ => Ok(()),
-        }
+    let read = |p: &Path| match patient_read(p) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(not_yet(p, e)),
+        _ => Ok(()),
     };
     let name = plan.file_name().unwrap_or_default().to_string_lossy();
     read(&copy.join(&*name))?;
