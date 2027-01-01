@@ -39,7 +39,8 @@ struct Row {
     title: String,
     written_by: String,
     solver: Solver,
-    key: Key,
+    key: Option<Key>,
+    version: Option<Version>,
     companions: Companions,
     /// Why the solver does not fit the plan, so that the engine is not asked about it.
     unfit: Option<String>,
@@ -53,6 +54,10 @@ struct Row {
     changed: bool,
     /// Why it could not be preprocessed just now.
     stopped: Option<String>,
+    /// The default for this plan when the question offers Pre-compute.
+    prepare: Option<Version>,
+    /// An alternative to the page's release, or a choice in the list, must be used exactly.
+    exact: Option<Version>,
     /// The release that was to preprocess it, when that is not installed.
     absent: Option<Version>,
 }
@@ -77,7 +82,7 @@ impl Row {
     fn old(&self) -> bool {
         let said = self.answer.iter().flatten().map(|(_, said)| said);
         let again = self.stopped.is_none() || self.absent.is_some();
-        again && of_version(&self.written_by, said)
+        again && (self.key.is_none() || of_version(&self.written_by, said))
     }
 
     /// Has the engine look at it again.
@@ -91,7 +96,10 @@ impl Row {
             return format!("HEC-RAS {} is not installed", release.release());
         }
         if let Some(why) = self.stopped.as_ref().filter(|_| !self.ready()) {
-            return format!("preprocessing stopped: {}", first_reason(why));
+            return format!("Pre-compute stopped: {}", first_reason(why));
+        }
+        if self.key.is_none() {
+            return "not prepared yet".into();
         }
         if self.old() {
             return format!("preprocessed with {}", self.written_by);
@@ -111,7 +119,7 @@ impl Row {
     }
 
     fn version(&self) -> String {
-        let version = self.key.version.map(|v| format!(" as {}", v.release()));
+        let version = self.version.map(|v| format!(" as {}", v.release()));
         version.unwrap_or_default()
     }
 
@@ -150,7 +158,7 @@ pub(super) struct Before {
     with: With,
     /// Whether HEC-RAS can be used here.
     native: bool,
-    /// The version that preprocesses the plans which need that, if one is there.
+    /// A version picked in the question overrides the defaults of all plans being prepared.
     version: Option<Version>,
     /// The height of what is below the part that is scrolled.
     below: f32,
@@ -172,7 +180,7 @@ impl Before {
     }
 
     fn preprocessed(&self, row: &Row) -> bool {
-        self.version.is_some() && row.old()
+        row.prepare.is_some() && row.old()
     }
 
     /// The plans that something else than the chosen solver may run.
@@ -205,7 +213,11 @@ impl Before {
 
     /// Whether a plan is run once it is preprocessed.
     pub(super) fn runs_later(&self, plan: &str) -> bool {
-        self.agreed && self.rows.iter().any(|r| r.plan == plan)
+        self.agreed && self.contains(plan)
+    }
+
+    pub(super) fn contains(&self, plan: &str) -> bool {
+        self.rows.iter().any(|r| r.plan == plan)
     }
 
     /// Whether one of these plans is among it.
@@ -246,9 +258,12 @@ impl App {
             let Some(p) = self.project.as_ref().and_then(|p| p.plans.get(i)) else {
                 continue;
             };
-            let Some(key) = self.key_of(p) else { continue };
+            let key = self.key_of(p);
+            if key.is_none() && !super::make::lacks_files(p) {
+                continue;
+            }
             for &solver in solvers {
-                let known = self.answer(&key, solver);
+                let known = key.as_ref().and_then(|k| self.answer(k, solver));
                 // A refusal is looked at again, for a solver that can run it.
                 let known = known.and_then(|a| a.as_ref().ok()).filter(|a| a.supported);
                 rows.push(Row {
@@ -257,6 +272,7 @@ impl App {
                     written_by: p.written_by.clone(),
                     solver,
                     key: key.clone(),
+                    version: self.version_for(p),
                     companions: companions(p),
                     unfit: self.unfit(solver, [p]),
                     known: known.cloned(),
@@ -265,6 +281,8 @@ impl App {
                     texts: Texts::default(),
                     changed: false,
                     stopped: None,
+                    prepare: None,
+                    exact: None,
                     absent: None,
                 });
             }
@@ -305,14 +323,28 @@ impl App {
         let (mut others, mut gone) = (false, Vec::new());
         rows.retain_mut(|row| {
             let p = all.iter().find(|p| p.number == row.plan);
-            let Some((p, now)) = p.and_then(|p| Some((p, self.key_of(p)?))) else {
+            let Some(p) = p else {
                 gone.push(row.plan.clone());
                 return false;
             };
+            let mut now = self.key_of(p);
+            if now.is_none() && (row.key.is_some() || !super::make::lacks_files(p)) {
+                gone.push(row.plan.clone());
+                return false;
+            }
             (row.title, row.written_by) = (p.title.clone(), p.written_by.clone());
             row.unfit = self.unfit(row.solver, [*p]);
-            if !now.same_files(&row.key) || companions(p) != row.companions {
-                (row.key.input, row.key.read) = (now.input, now.read);
+            if let Some(k) = &mut now {
+                k.version = row.version;
+            }
+            if now
+                .as_ref()
+                .zip(row.key.as_ref())
+                .is_some_and(|(a, b)| !a.same_files(b))
+                || now.is_some() != row.key.is_some()
+                || companions(p) != row.companions
+            {
+                row.key = now;
                 row.companions = companions(p);
                 row.look_again();
                 others = true;
@@ -370,8 +402,8 @@ impl App {
             let tools = self.make.tools.as_ref().and_then(Job::ready);
             let here = |v: &Version| tools.is_some_and(|t| t.has(v.release()));
             for row in &mut later.rows {
-                let stopped = self.make.stopped.get(&row.plan).cloned();
-                let missing = later.version.filter(|v| !here(v));
+                let stopped = self.make.problem_for(&row.plan).cloned();
+                let missing = row.exact.filter(|v| !here(v));
                 row.absent = missing.filter(|_| stopped.is_some());
                 // Another one, also of another window, says nothing about this preparation.
                 let job = self.make.jobs.get(&row.plan).map_or("", String::as_str);
@@ -424,9 +456,11 @@ impl App {
                 continue;
             };
             // The list says it from now on, whatever becomes of the run.
-            for (solver, said) in &answer {
-                let look = Look::done(said.clone(), look.asked);
-                self.keep(row.key.clone(), *solver, look);
+            if let Some(key) = &row.key {
+                for (solver, said) in &answer {
+                    let look = Look::done(said.clone(), look.asked);
+                    self.keep(key.clone(), *solver, look);
+                }
             }
             (row.answer, row.texts) = (Some(answer), texts);
         }
@@ -472,14 +506,19 @@ impl App {
         ctx: &egui::Context,
     ) -> Option<Look<(Answer, Texts)>> {
         let (solver, unfit) = (row.solver, row.unfit.clone());
-        let mut fit = self.fitting(&row.key);
-        fit.retain(|s| or_others && *s != solver);
-        let (known, companions) = (row.known.clone(), row.companions.clone());
-        let input = row.key.input.clone();
         let project = self.project.as_ref()?;
         let plan = project.plans.iter().find(|p| p.number == row.plan)?;
         let (project, plan) = (project.path.clone(), plan.path.clone());
-        self.look(&row.key, true, ctx, move |ask| {
+        let Some(key) = &row.key else {
+            return Some(Look::start(ctx, move |_| {
+                (vec![], Texts::of(&project, &plan))
+            }));
+        };
+        let mut fit = self.fitting(key);
+        fit.retain(|s| or_others && *s != solver);
+        let (known, companions) = (row.known.clone(), row.companions.clone());
+        let input = key.input.clone();
+        self.look(key, true, ctx, move |ask| {
             let texts = Texts::of(&project, &plan);
             let same = |a: &Assessment| a.looked_at == Some(contents(&input, &companions));
             if let Some(known) = known.filter(same) {
@@ -527,7 +566,9 @@ impl App {
             let Some(i) = index(row) else { continue };
             match before.way(row) {
                 Some(Way::Run(solver, a)) => {
-                    let mut key = row.key.clone();
+                    let Some(mut key) = row.key.clone() else {
+                        continue;
+                    };
                     // For this run of these files with this solver and version, and no other.
                     if let Some(need) = needs(a) {
                         key.allowed.add(need);
@@ -546,16 +587,26 @@ impl App {
         let (mut to_preprocess, rest): (Vec<Row>, Vec<Row>) =
             rows.partition(|r| is_of(&preprocess, r));
         let to_compute: Vec<Row> = rest.into_iter().filter(|r| is_of(&natives, r)).collect();
-        if let Some(version) = before.version.filter(|_| !preprocess.is_empty()) {
-            // They go on from there with the solver that was chosen.
+        if !preprocess.is_empty() {
+            // Keep the same version for the order, the new assessment and the engine run.
             for row in &mut to_preprocess {
-                row.key.version = Some(version);
+                row.exact = before.version.or(row.exact);
+                row.version = row.exact.or(row.prepare.take());
+                if let Some(key) = &mut row.key {
+                    key.version = row.version;
+                }
                 row.look_again();
             }
             let mut later = before.of(to_preprocess);
             later.agreed = true;
             let texts = later.texts();
-            self.order(&preprocess, Task::Prepare, Some(version), &texts, ctx);
+            for exact in std::iter::once(None).chain(Version::ALL.map(Some)) {
+                let own = later.rows.iter().filter(|r| r.exact == exact);
+                let group: Vec<_> = own.filter_map(|r| index(r).map(|i| &plans[i])).collect();
+                if !group.is_empty() {
+                    self.order(&group, Task::Prepare, exact, &texts, ctx);
+                }
+            }
             self.later.push(later);
         }
         let later = before.of(to_compute);
@@ -612,17 +663,52 @@ impl App {
             return;
         };
         let project = self.project.clone();
-        let plans = |of: &dyn Fn(&Row) -> bool| {
+        let plans = |before: &Before, of: &dyn Fn(&Row) -> bool| {
             let all = project.iter().flat_map(|p| &p.plans);
             let mine = |p: &&PlanRow| before.rows.iter().any(|r| r.plan == p.number && of(r));
             all.filter(mine).collect::<Vec<_>>()
         };
         let absent = before.rows.iter().any(|r| r.absent.is_some());
-        let old = plans(&|r| !before.several && r.old());
-        let versions = self.preprocesses(&old, absent, ctx);
-        let picked = before.version.filter(|v| versions.contains(v));
-        before.version = picked.or(versions.first().copied());
-        let others = plans(&|r| !r.ready() && !before.preprocessed(r));
+        let old = plans(&before, &|r| !before.several && r.old());
+        let mut versions = self.preprocesses(absent, ctx);
+        let mut prepared_with = std::collections::HashMap::new();
+        for row in &mut before.rows {
+            let plan = old.iter().find(|p| p.number == row.plan);
+            row.exact = None;
+            row.prepare = plan.and_then(|p| {
+                let fits = |v: &Version| self.not_as(*v, [*p]).is_none();
+                if let Some(v) = self.version_for(p).filter(fits)
+                    && (row.absent.is_none() || versions.contains(&v))
+                {
+                    match self.runner(p, Task::Prepare, None).0 {
+                        // Preparing with the writer of the refused files would ask the same question again.
+                        Ok(h) if row.key.is_some() && h.release.name == row.written_by => {}
+                        Ok(h) => {
+                            if h.release.name != v.release() {
+                                prepared_with
+                                    .insert(row.plan.clone(), self.with_step(p, Task::Prepare));
+                            }
+                            return Some(v);
+                        }
+                        Err(_) if self.rust_first(p, Task::Prepare, None) => return Some(v),
+                        Err(_) => {}
+                    }
+                }
+                row.exact = versions.iter().copied().find(fits);
+                row.exact
+            });
+        }
+        versions.retain(|v| self.not_as(*v, old.iter().copied()).is_none());
+        before.version = before.version.filter(|v| versions.contains(v));
+        let mut own: Vec<_> = before
+            .rows
+            .iter()
+            .filter_map(|r| r.prepare.map(Version::release))
+            .collect();
+        own.sort_unstable();
+        own.dedup();
+        let mixed = own.len() > 1 && before.version.is_none();
+        let others = plans(&before, &|r| !r.ready() && !before.preprocessed(r));
         let (native, problem) = self.native_name(&others, ctx);
         before.native = problem.is_none();
         let reading = self.being_read();
@@ -655,10 +741,27 @@ impl App {
                 .show(ui, |ui| {
                     let mut lines = Vec::new();
                     for r in &before.rows {
-                        group(&mut lines, r.state(several), name(r));
+                        let mut state = r.state(several);
+                        if before.version.is_none()
+                            && let Some(v) = r.prepare
+                        {
+                            let with = prepared_with.get(&r.plan);
+                            if mixed || with.is_some() {
+                                state.push_str(&format!(", as {}", v.release()));
+                            }
+                            if let Some(with) = with {
+                                state.push_str(&format!(", prepared with {with}"));
+                            }
+                        }
+                        group(&mut lines, state, name(r));
                     }
                     for (text, of) in lines {
                         ui.label(format!("{}: {text}", names(&of)));
+                    }
+                    for p in &old {
+                        if let Some(why) = self.step_warning(p, Task::Prepare) {
+                            look::says(ui, Tone::Warn, format!("{}: {why}", p.number));
+                        }
                     }
                     let mut titles = Vec::new();
                     let mut said = Vec::new();
@@ -681,6 +784,7 @@ impl App {
                 });
             ui.add_space(4.0);
             let others = before.others().count();
+            let both = others > 0 && !own.is_empty();
             if others > 0 {
                 let offered = before.offered();
                 let text = |s: Solver| {
@@ -692,7 +796,13 @@ impl App {
                 };
                 let mut with = before.with;
                 ui.horizontal_wrapped(|ui| {
-                    let it = if others == 1 { "it" } else { "them" };
+                    let it = if both {
+                        names(&before.others().map(|r| r.plan.clone()).collect::<Vec<_>>())
+                    } else if others == 1 {
+                        "it".into()
+                    } else {
+                        "them".into()
+                    };
                     let what = ui.label(format!("Run {it} with"));
                     egui::ComboBox::from_id_salt("run with")
                         .selected_text(match with {
@@ -722,13 +832,28 @@ impl App {
                 });
                 before.with = with;
             }
-            if let Some(version) = before.version {
+            if !own.is_empty() {
                 ui.horizontal_wrapped(|ui| {
-                    let what = ui.label("Preprocess and run as");
+                    let label = if both {
+                        let prepared = before.rows.iter().filter(|r| before.preprocessed(r));
+                        let plans = names(&prepared.map(|r| r.plan.clone()).collect::<Vec<_>>());
+                        format!("Pre-compute and run {plans} as")
+                    } else {
+                        "Pre-compute and run as".into()
+                    };
+                    let what = ui.label(label);
+                    let defaults = own.join(" and ");
+                    let shown = match before.version {
+                        Some(v) => v.release(),
+                        None => &defaults,
+                    };
                     egui::ComboBox::from_id_salt("preprocess as")
-                        .width(70.0)
-                        .selected_text(version.release())
+                        .width(if mixed { 120.0 } else { 70.0 })
+                        .selected_text(shown)
                         .show_ui(ui, |ui| {
+                            if !versions.iter().any(|v| v.release() == defaults) {
+                                look::choose(ui, &mut before.version, None, defaults);
+                            }
                             for v in versions {
                                 look::choose(ui, &mut before.version, Some(v), v.release());
                             }

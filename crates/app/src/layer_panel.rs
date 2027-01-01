@@ -125,17 +125,8 @@ impl App {
             return vec![format!("This plan could not be drawn: {e}")];
         }
         let mut lines = vec!["There is no map for this plan yet.".to_owned()];
-        if let Some(p) = self.plan().filter(|p| make::lacks_files(p)) {
-            let files = "The files that hold its geometry and inputs are";
-            lines.push(if self.make.stage(&p.number).is_some() {
-                format!("{files} being created.")
-            } else if self.plan_shown() {
-                format!("{files} not there yet. The button that creates them is on the right.")
-            } else {
-                format!(
-                    "{files} not there yet. Press Plan at the top for the button that creates them."
-                )
-            });
+        if self.plan().is_some_and(make::lacks_files) {
+            lines.push("Pre-compute prepares the inputs for the map.".into());
         }
         lines
     }

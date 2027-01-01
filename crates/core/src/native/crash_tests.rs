@@ -2481,8 +2481,8 @@ fn geometry_inputs_and_project_file_are_independent() {
         assert!(!inputs.contains_key(file), "{file} should be excluded");
         fs::write(root.join(file), "rewritten").unwrap();
     }
-    assert!(inputs.contains_key("run.log") && inputs.contains_key("Map.dss"));
-    assert_eq!(inputs.len(), 9, "{inputs:?}");
+    assert!(!inputs.contains_key("run.log") && !inputs.contains_key("Map.dss"));
+    assert_eq!(inputs.len(), 7, "{inputs:?}");
     let list = || {
         GeometryFiles::new(&dir, &m.notes())
             .for_plan(&plan)
@@ -3354,4 +3354,21 @@ fn a_file_is_moved_only_to_a_name_that_is_free() {
     fs::remove_file(&to).unwrap();
     attempt::move_new(&from, &to).unwrap();
     assert!(fs::read(&to).unwrap() == b"new" && !from.exists());
+}
+
+#[test]
+fn old_commander_before_copy() {
+    let model = Model::new("old commander");
+    let mut order = model.order("geometry 04");
+    let old = model.0.join("old-python.exe");
+    fs::copy(stand_in(), &old).unwrap();
+    order.hec_ras.as_mut().unwrap().python = old;
+    let (end, news) = ended(Work::start(order, || ()));
+    assert!(
+        !news
+            .iter()
+            .any(|s| matches!(s,Said::Doing(d) if d.text().contains("Copying"))),
+        "{news:?}"
+    );
+    assert!(end.unwrap_err().contains("0.96.2"));
 }

@@ -182,9 +182,9 @@ fn nothing_moves_while_the_numbers_change() {
             assert!(told.h.ctx.content_rect().contains_rect(words), "{words:?}");
             words
         };
-        let reading = ["Reading the model", "Stop this plan"].map(|w| page(&told, w));
+        let reading = ["Reading the model", "Stop, Compute"].map(|w| page(&told, w));
         told.at("02", 0.11, "");
-        let now = ["Computing 10 %", "Stop this plan"].map(|w| page(&told, w));
+        let now = ["Computing 10 %", "Stop, Compute"].map(|w| page(&told, w));
         assert_eq!(now, reading);
         let before = places(&told.h);
         // Long enough for a time left, with steps that differ.
@@ -205,7 +205,7 @@ fn nothing_moves_while_the_numbers_change() {
         );
         picture(&mut told.h, &format!("progress, small {pixels}"));
         told.at("02", 1.0, r#","done":true"#);
-        let now = ["Writing the results", "Stop this plan"].map(|w| page(&told, w));
+        let now = ["Writing the results", "Stop, Compute"].map(|w| page(&told, w));
         assert_eq!(now, reading);
         told.end();
     }
@@ -474,7 +474,7 @@ fn the_stage_is_that_of_the_plan_that_is_worked_on() {
     let plans: Vec<_> = project.plans[4..].iter().collect();
     let none = Texts::default();
     h.state_mut()
-        .order(&plans, Task::Prepare, None, &none, &ctx);
+        .order(&plans, Task::Prepare, Some(Version::V70), &none, &ctx);
     wait(&mut h, "the second", |a| a.make.stage("p06") == Some(true));
     assert_eq!(h.state().make.stage("p05"), Some(false));
     assert!(h.state().make.standing("p05").is_none());

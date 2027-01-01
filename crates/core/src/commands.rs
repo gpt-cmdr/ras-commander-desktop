@@ -40,6 +40,8 @@ pub const COMMANDS: [Spec; 6] = [
         properties: || {
             json!({
                 "plan": plan_schema(),
+                "step": {"type":"string","enum":["geometry","pre-compute","compute"],
+                         "description":"Geometry preprocessor or Pre-compute, or Compute with the solver selected in the window. Omit for Compute with the engine. Solver options apply only to an engine run."},
                 "solver": {"type": "string", "enum": crate::engine::Solver::ALL.map(|s| s.flag()),
                            "description": "Omit for the one selected in the window."},
                 "threads": {"type": "integer", "minimum": 1, "maximum": MAX_THREADS},
@@ -60,14 +62,13 @@ pub const COMMANDS: [Spec; 6] = [
     },
     Spec {
         name: "run_status",
-        summary: "The current run's stage, progress and log, or how a finished run ended: result file, \
+        summary: "Follow a step by plan and see what it made. Engine runs give progress and log, result file, \
                   solver, accuracy tier, omitted outputs and unqualified features. Read the result \
                   file itself with code.",
         read_only: true,
         properties: || {
             json!({"run": {"type": "string",
-                           "description": "A run's name in project_state. Omit for the latest run of \
-                                           the engine."}})
+                           "description": "A run's name in project_state. Omit to follow approved steps and engine runs."}})
         },
     },
     Spec {
@@ -108,6 +109,7 @@ impl Spec {
 #[serde(default, deny_unknown_fields)]
 pub struct StartRun {
     pub plan: Option<String>,
+    pub step: Option<String>,
     pub solver: Option<String>,
     pub threads: Option<usize>,
     pub follow_hec_ras_exactly: Option<bool>,
@@ -168,6 +170,12 @@ impl Command {
                 if run.threads.is_some_and(|t| !(1..=MAX_THREADS).contains(&t)) {
                     return Err(format!("start_run: threads must be 1 to {MAX_THREADS}"));
                 }
+                if !matches!(
+                    run.step.as_deref(),
+                    None | Some("geometry" | "pre-compute" | "compute")
+                ) {
+                    return Err("Choose geometry, pre-compute or compute".into());
+                }
                 Self::StartRun(run)
             }
             "run_status" => Self::RunStatus {
@@ -204,6 +212,7 @@ mod tests {
                     _ => json!("faer"),
                 };
                 let call = match (spec.name, key.as_str()) {
+                    ("start_run", "step") => json!({"step":"geometry"}),
                     ("snapshot", "number") => json!({"kind":"get","number":2}),
                     ("snapshot", "before") => json!({"kind":"list","before":2}),
                     ("snapshot", "place") => json!({"place":{"cell":1}}),

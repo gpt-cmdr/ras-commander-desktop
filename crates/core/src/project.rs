@@ -97,6 +97,8 @@ pub struct PlanRow {
     pub input_messages: Option<String>,
     /// The geometry HDF, when there is one.
     pub geometry_hdf: Option<PathBuf>,
+    pub tables: Result<std::sync::Arc<[crate::native::GeometryFile]>, String>,
+    pub prepared_by: Option<String>,
     /// Why the plan file could not be read.
     pub error: Option<String>,
     /// Whether the geometry has a 2D flow area. `None` when its text cannot be read.
@@ -114,6 +116,8 @@ pub struct PlanRow {
     /// When these were last written, in milliseconds since 1970: the latest of the plan, geometry
     /// and flow files, the engine's input, and `native_results`.
     pub edited_ms: Option<u64>,
+    /// Name of the latest source, for explaining a date comparison.
+    pub latest_source: Option<String>,
     pub input_ms: Option<u64>,
     pub results_ms: Option<u64>,
 }
@@ -131,10 +135,15 @@ pub struct Project {
 
 impl Project {
     pub fn open(path: &Path) -> Result<Self, String> {
+        Self::open_with_notes(path, Path::new(""))
+    }
+
+    /// Use this computer's record of files that could not yet be kept.
+    pub fn open_with_notes(path: &Path, notes: &Path) -> Result<Self, String> {
         let catalog = ProjectCatalog::open(path).map_err(|e| e.to_string())?;
         let current = catalog.current_plan.as_ref().map(|p| p.path.clone());
         let mut reader = Reader::default();
-        let plans = catalog
+        let mut plans: Vec<_> = catalog
             .plans
             .iter()
             .map(|entry| {
@@ -149,6 +158,55 @@ impl Project {
             })
             .collect();
         let folder = catalog.source.path.parent().unwrap_or(Path::new("."));
+        let mut hec_ras_runs = crate::native::runs(&runs_dir(folder), &catalog.source.path);
+        if !notes.as_os_str().is_empty() {
+            crate::native::look(&mut hec_ras_runs, notes);
+        }
+        // A completed run in this program also made the prepared input and geometry.
+        let mut computed = Vec::new();
+        for p in &mut plans {
+            let Some(file) = &p.native_results else {
+                continue;
+            };
+            let Some(r) = hec_ras_runs
+                .iter()
+                .find(|r| r.output.as_ref() == Some(file) && !r.hec_ras.is_empty())
+            else {
+                continue;
+            };
+            let maker = format!("HEC-RAS {}", r.hec_ras);
+            if matches!(&p.input, Input::Ready { path, .. } if path == file) {
+                p.prepared_by = Some(maker.clone());
+            }
+            let newer = written_ms(&folder.join(&p.geometry)) > p.results_ms;
+            let note = if newer {
+                format!("{} is newer (by date only).", p.geometry)
+            } else {
+                "Geometry compared by date only.".into()
+            };
+            computed.push((
+                p.geometry.clone(),
+                crate::native::GeometryFile {
+                    path: file.clone(),
+                    modified_ms: p.results_ms,
+                    started_ms: Some(r.started_ms),
+                    version: Some(r.hec_ras.clone()),
+                    changed: newer,
+                    description: format!("Made by {maker}. {note}"),
+                    ..Default::default()
+                },
+            ));
+        }
+        let mut files = crate::native::GeometryFiles::new(&runs_dir(folder), notes);
+        for p in plans.iter_mut().filter(|p| p.error.is_none()) {
+            p.tables = files.for_plan(&p.path).map(|mut tables| {
+                let same = computed
+                    .iter()
+                    .filter(|(g, _)| g.eq_ignore_ascii_case(&p.geometry));
+                tables.extend(same.map(|(_, f)| f.clone()));
+                tables.into()
+            });
+        }
         Ok(Self {
             path: catalog.source.path.clone(),
             title: catalog.title.clone(),
@@ -163,7 +221,7 @@ impl Project {
                 .iter()
                 .map(|d| format!("{d:?}"))
                 .collect(),
-            hec_ras_runs: crate::native::runs(&runs_dir(folder), &catalog.source.path),
+            hec_ras_runs,
         })
     }
 
@@ -259,6 +317,8 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
         messages: None,
         input_messages: None,
         geometry_hdf: None,
+        tables: Ok(Default::default()),
+        prepared_by: None,
         error: Some(error),
         two_d: None,
         authored_in: String::new(),
@@ -267,6 +327,7 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
         not_as_66: None,
         problems: Vec::new(),
         edited_ms: None,
+        latest_source: None,
         input_ms: None,
         results_ms: None,
     }
@@ -358,7 +419,14 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
             hdf: None,
         }
     };
-    let edited_ms = sources.iter().filter_map(|s| written_ms(s)).max();
+    let latest = sources
+        .iter()
+        .filter_map(|s| Some((written_ms(s)?, s)))
+        .max_by_key(|s| s.0);
+    let edited_ms = latest.map(|s| s.0);
+    let latest_source = latest
+        .and_then(|(_, s)| s.file_name())
+        .map(|n| n.to_string_lossy().into_owned());
     let input_ms = match &input {
         Input::Ready { path, .. } => written_ms(path),
         Input::Missing { .. } => None,
@@ -377,6 +445,7 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
     };
     let own_input = own_input.filter(|p| p.starts_with(&runs) && own_results != Some(*p));
     let input_messages = own_input.and_then(crate::native::messages);
+    let prepared_by = own_input.and_then(crate::native::prepared_by);
     let authored_in = text_version(&program_version);
     let written_by = written_by.unwrap_or_else(|| authored_in.clone());
     PlanRow {
@@ -431,7 +500,10 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         native_results,
         results_not_read,
         edited_ms,
+        latest_source,
         input_ms,
+        tables: Ok(Default::default()),
+        prepared_by,
         geometry_hdf: plan
             .geometry
             .as_ref()

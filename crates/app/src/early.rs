@@ -165,6 +165,20 @@ impl App {
             _ => "Preparing this plan would not help. No solver of the engine can run it:".into(),
         };
         look::says(ui, Tone::Bad, text);
+        if let Some(other) = other {
+            ui.horizontal_wrapped(|ui| {
+                let name = other.release();
+                ui.label(format!("Nothing was found against running it as {name}."));
+                let leads = self.lead(p) == Lead::Another;
+                let button = button(ui, true, &format!("Run as {name}"), leads);
+                let hint = "The engine then solves every plan by the rules of that HEC-RAS version";
+                if button.on_hover_text(hint).clicked() {
+                    self.choose(Chosen::SolveAs(Some(other)), ctx);
+                }
+            });
+        } else {
+            self.other_ways(ui, true, ctx);
+        }
         for reason in refusals::reasons(&early.refusals) {
             ui.label(format!("• {reason}"));
         }
@@ -179,20 +193,6 @@ impl App {
                  looked at. Open the geometry in RAS Mapper and press F5 to have it looked at as \
                  it is now.",
             );
-        }
-        if let Some(other) = other {
-            ui.horizontal_wrapped(|ui| {
-                let name = other.release();
-                ui.label(format!("Nothing was found against running it as {name}."));
-                let leads = self.lead(p) == Lead::Another;
-                let button = button(ui, true, &format!("Run as {name}"), leads);
-                let hint = "The engine then solves every plan by the rules of that HEC-RAS version";
-                if button.on_hover_text(hint).clicked() {
-                    self.choose(Chosen::SolveAs(Some(other)), ctx);
-                }
-            });
-        } else {
-            self.other_ways(ui, true, ctx);
         }
         true
     }

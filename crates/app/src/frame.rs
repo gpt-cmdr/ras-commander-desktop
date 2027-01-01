@@ -98,7 +98,11 @@ fn push_right(ui: &mut Ui, name: &str) {
 
 /// Keeps what is drawn here the same when something before it comes or goes. Otherwise a button becomes
 /// another one between press and release, and the click is lost.
-fn steady<R>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn steady<R>(
+    ui: &mut Ui,
+    name: impl std::hash::Hash + std::fmt::Debug,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
     let same = egui::UiBuilder::new().scope_id(egui::Id::unique(name));
     ui.scope_builder(same, add).inner
 }

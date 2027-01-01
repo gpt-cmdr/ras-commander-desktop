@@ -10,7 +10,7 @@
 
 use super::*;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{By, Queryable as _};
+use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
 use ras_gui_core::layers::Layers;
 use ras_gui_core::mapper::{Item, Mapper, What};
 use ras_gui_core::native::{Release, Tools};
@@ -77,7 +77,7 @@ pub(super) fn checked(app: &App) -> bool {
 pub(super) fn read_again(h: &mut Harness<'static, App>) {
     let ctx = h.ctx.clone();
     let project = &h.state().project.as_ref().unwrap().path;
-    let project = Project::open(project).unwrap();
+    let project = Project::open_with_notes(project, &h.state().settings.attempts()).unwrap();
     h.state_mut().refreshed(project, None, &ctx);
 }
 
@@ -117,6 +117,15 @@ pub(super) fn wait(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App
 }
 
 /// Fails unless the whole button is inside the window, where a user can press it.
+pub(super) fn prepare_ticked(h: &mut Harness<'static, App>, plans: &[&str], count: usize) {
+    h.state_mut().ticked = plans.iter().map(|s| s.to_string()).collect();
+    h.run_steps(4);
+    press(h, "Steps");
+    let label = format!("Pre-compute: {count} plan");
+    h.get_by_label_contains(&label).click();
+    h.run_steps(4);
+}
+
 pub(super) fn press(h: &mut Harness<'static, App>, label: &str) {
     let node = h.get_all_by_label(label).next().unwrap();
     let rect = node.rect();
@@ -653,7 +662,7 @@ fn a_plan_is_opened_run_compared_and_mapped() {
     if several {
         press(&mut h, &format!("Run with all {} solvers", able.len()));
     } else {
-        press(&mut h, "Run plan");
+        press(&mut h, "Run, Compute");
     }
     wait(&mut h, "answers", |a| !looking(a));
     if h.state().question().is_some() {
@@ -948,7 +957,7 @@ fn a_refused_plan_runs_only_with_a_permission_and_can_be_inspected() {
         able.contains(&Solver::Mkl) && able.contains(&Solver::Faer),
         "{able:?}"
     );
-    press(&mut h, "Run plan");
+    press(&mut h, "Run again, Compute");
     wait(&mut h, "question", |a| a.before.is_some());
     wait(&mut h, "answer", |a| !looking(a));
     picture(&mut h, "before");
@@ -1214,6 +1223,7 @@ fn closing_while_plans_run_asks_and_then_stops_them() {
     let mut h = harness(app);
     wait(&mut h, "assessment", checked);
     press(&mut h, "All");
+    press(&mut h, "Tick Never computed");
     press(&mut h, "Run 3 ticked plans");
     wait(&mut h, "start", |a| a.before.is_none());
     assert!(!closes(&mut h), "closed without asking");
@@ -1307,7 +1317,7 @@ fn stopping_to_close_draws_stopping_and_then_closes_without_a_child() {
     h.state_mut().select(5, &ctx);
     h.run_steps(3);
     super::early_tests::looked(&mut h);
-    press(&mut h, "Create them");
+    press(&mut h, "Run, Pre-compute");
     wait(&mut h, "HEC-RAS on plan 06", |a| {
         a.make.stage("p06") == Some(true) && copies()
     });
@@ -1520,7 +1530,7 @@ fn solvers_that_cannot_apply_are_off_and_missing_inputs_are_listed() {
     assert_eq!(release(&h), "7.0.2");
     h.state_mut().check_selected(&ctx);
     wait(&mut h, "assessment as 7.0.2", checked);
-    h.get_by_label("Model was authored in HEC-RAS 6.4.1");
+    h.get_by_label_contains("•  HEC-RAS 6.4.1");
     drop(h);
     remove(&dir);
 }
@@ -1655,13 +1665,17 @@ fn ticked_plans_run_together_and_each_shows_how_it_ended() {
     press(&mut h, "All");
     assert_eq!(
         h.state().ticked.len(),
-        3,
-        "a plan without input is not ticked"
+        4,
+        "even a plan without input can be ticked"
     );
     press(&mut h, "Before");
-    assert_eq!(h.state().ticked, HashSet::from(["p03".to_owned()]));
+    assert_eq!(
+        h.state().ticked,
+        HashSet::from(["p03".to_owned(), "p04".to_owned()])
+    );
     press(&mut h, "Tick Small storm");
     press(&mut h, "All");
+    press(&mut h, "Tick Never computed");
     picture(&mut h, "ticked");
     press(&mut h, "Run 3 ticked plans");
     wait(&mut h, "start", |a| a.before.is_none());
@@ -1701,6 +1715,7 @@ fn stop_ends_what_runs_and_what_waits() {
     let mut h = harness(app);
     wait(&mut h, "assessment", checked);
     press(&mut h, "All");
+    press(&mut h, "Tick Never computed");
     press(&mut h, "Run 3 ticked plans");
     wait(&mut h, "start", |a| a.before.is_none());
     assert_eq!((h.state().running.len(), h.state().queue.len()), (1, 2));
@@ -1818,7 +1833,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     h.run_steps(3);
     h.get_by_label("Not prepared");
     picture(&mut h, "not prepared");
-    press(&mut h, "Create them");
+    press(&mut h, "Run, Pre-compute");
     wait(&mut h, "files", |a| {
         !a.make.working() && matches!(a.plan().unwrap().input, Input::Ready { .. })
     });
@@ -1831,7 +1846,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     });
     let app = h.state();
     assert_eq!(app.plan().unwrap().number, "p04");
-    assert!(app.ticked.contains("p04"));
+    assert!(!app.ticked.contains("p04"));
     let Input::Ready { path, .. } = &app.plan().unwrap().input else {
         unreachable!()
     };
@@ -1845,8 +1860,8 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
         let text = h.get_by_label_contains(text).rect();
         assert!(text.top() >= button.bottom(), "{text} at {button}");
     };
-    below(&h, "Run plan", "While HEC-RAS made the plan's files");
-    press(&mut h, "Run plan");
+    below(&h, "Run, Compute", "While HEC-RAS made the plan's files");
+    press(&mut h, "Run, Compute");
     wait(&mut h, "start", |a| a.before.is_none());
     wait(&mut h, "run", |a| !a.busy());
     assert_eq!(h.state().runs[0].status, Status::Written);
@@ -1857,7 +1872,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     std::fs::write(dir.join("M.p04"), text + "DSS File=..\\Out.dss\n").unwrap();
     h.state_mut().hec_ras = true;
     h.run_steps(2);
-    press(&mut h, "Run plan");
+    press(&mut h, "Run again, Compute");
     h.run_steps(2);
     h.get_by_label("HEC-RAS is working");
     wait(&mut h, "HEC-RAS", |a| {
@@ -1866,8 +1881,8 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     h.run_steps(5);
     h.get_by_label_contains("HEC-RAS also wrote M.p04.02JAN2000 0000.rst and Out.dss.");
     h.get_by_label_contains("RAS: Warning in p04");
-    below(&h, "Run plan", "HEC-RAS also wrote M.p04");
-    below(&h, "Run plan", "While HEC-RAS computed the plan");
+    below(&h, "Run again, Compute", "HEC-RAS also wrote M.p04");
+    below(&h, "Run again, Compute", "While HEC-RAS computed the plan");
     assert!(!dir.with_file_name("Out.dss").exists());
     picture(&mut h, "made");
 
@@ -1903,7 +1918,7 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     h.state_mut().select(4, &ctx);
     h.run_steps(3);
     super::early_tests::looked(&mut h);
-    press(&mut h, "Create the files of 3 plans");
+    prepare_ticked(&mut h, &["p04", "p05", "p06"], 3);
     wait(&mut h, "failure", |a| a.make.failed.contains_key("p05"));
     let why = &h.state().make.failed["p05"];
     assert!(
@@ -1919,8 +1934,8 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     });
     h.run_steps(3);
     let quiet = "working on p06, but nothing has moved since 14:32";
-    // Above the list, on the plan's page and in the line at the bottom.
-    assert_eq!(h.query_all_by_label_contains(quiet).count(), 3);
+    // The plan has the shorter line.
+    assert_eq!(h.query_all_by_label_contains(quiet).count(), 2);
     let whole = h.query_all_by_label_contains("If you stop it, your project stays as it is.");
     assert_eq!(whole.count(), 1, "said once in full");
     // A message can have several sentences, and all of them are HEC-RAS's.
@@ -1935,7 +1950,7 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     let help = format!("{asks} Answer it in its window, or stop it.");
     assert_eq!(h.query_all_by_label_contains(&help).count(), 1);
     picture(&mut h, "in HEC-RAS");
-    h.get_all_by_label("Stop preprocessing")
+    h.get_all_by_label("Stop Pre-compute")
         .next()
         .unwrap()
         .click();
@@ -1957,7 +1972,10 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     std::fs::write(&plan, text.replace("Plan Title=", "Plan Title=Renamed ")).unwrap();
     h.state_mut().select(4, &ctx);
     h.run_steps(3);
-    h.get_all_by_label("Create them").next().unwrap().click();
+    h.get_all_by_label("Run, Pre-compute")
+        .next()
+        .unwrap()
+        .click();
     wait(&mut h, "news of a plan that failed", |a| {
         let plans = &a.project.as_ref().unwrap().plans;
         plans[4].title.starts_with("Renamed ")
@@ -1988,7 +2006,7 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     // The engine has nothing to read for the last plans.
     let row =
         |h: &Harness<'static, App>, i: usize| h.state().project.as_ref().unwrap().plans[i].clone();
-    assert!(!h.state().can_tick(&row(&h, 3)));
+    assert!(h.state().can_tick(&row(&h, 3)));
     pick(&mut h, "Pure Rust", "HEC-RAS");
     assert!(h.state().hec_ras && h.state().can_tick(&row(&h, 3)));
     // The installed versions, with the one the plans were authored in picked beforehand.
@@ -2058,6 +2076,8 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     // Picking a solver of the engine under the plan does the same.
     h.state_mut().hec_ras = true;
     h.run_steps(2);
+    h.get_by_label("Solvers").scroll_to_me();
+    h.run_steps(5);
     press(&mut h, "Solvers");
     let radio = By::new().role(egui::accesskit::Role::RadioButton);
     let faer = radio.label("Pure Rust");
@@ -2107,7 +2127,7 @@ fn a_run_of_hec_ras_that_was_stopped_is_in_the_list_at_once() {
     // The one that never ends.
     h.state_mut().select(5, &egui::Context::default());
     h.run_steps(3);
-    press(&mut h, "Run plan");
+    press(&mut h, "Run, Compute");
     wait(&mut h, "HEC-RAS", |a| {
         a.make.now().is_some_and(|now| now.contains("nothing"))
     });
@@ -2262,6 +2282,10 @@ fn a_hec_ras_failure_shows_until_the_engine_runs_the_plan() {
     let mut h = harness(app);
     wait(&mut h, "assessment", checked);
     h.state_mut().make.failed.insert("p02".into(), "no".into());
+    h.state_mut()
+        .make
+        .failed_step
+        .insert("p02".into(), native::Task::Compute);
     h.state_mut().ticked = ["p01", "p02"].map(Into::into).into();
     h.run_steps(2);
     press(&mut h, "Run 2 ticked plans");
@@ -2270,8 +2294,10 @@ fn a_hec_ras_failure_shows_until_the_engine_runs_the_plan() {
     press(&mut h, "Stop");
     wait(&mut h, "stop", |a| !a.busy());
     let shown = |h: &Harness<'static, App>| {
-        h.query_all_by_label_contains("It could not be done")
-            .count()
+        h.get_by_label_contains("details of compute")
+            .accesskit_node()
+            .description()
+            .is_some_and(|d| d.contains("Failed")) as usize
     };
     assert!(shown(&h) > 0);
     h.state_mut().ticked = ["p02".to_owned()].into();

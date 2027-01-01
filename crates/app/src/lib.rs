@@ -27,6 +27,7 @@ mod snapshot_picture;
 #[cfg(test)]
 mod snapshot_tests;
 mod snapshots;
+mod steps;
 mod tables_panel;
 mod tree;
 mod validation;
@@ -442,8 +443,8 @@ impl Stopping {
             Self::Run(r) => format!("The run of plan {}", r.plan),
             Self::Work(w) => {
                 let what = match w.task {
-                    native::Task::Geometry => "Making geometry tables",
-                    native::Task::Prepare => "Preparing the plans",
+                    native::Task::Geometry => "Geometry preprocessor",
+                    native::Task::Prepare => "Pre-compute",
                     native::Task::Compute => "HEC-RAS",
                 };
                 format!("{what}, and clearing away the copy of the project")
@@ -628,10 +629,11 @@ impl App {
                 self.watch_runs(ctx);
                 if !same {
                     // Another project's plans have the same numbers.
+                    self.agent.another_project();
+                    self.make.failed_step.clear();
                     self.make.failed.clear();
                     self.make.stopped.clear();
                     self.make.changed.clear();
-                    self.make.all_the_same = false;
                 }
                 self.look_after(&mut p, left, ctx);
                 self.make.look_again_if_missing();
@@ -639,6 +641,7 @@ impl App {
                 self.project = Some(Arc::new(p));
                 self.fit_solver();
                 self.forget_answers();
+                self.agent.step = None;
                 self.agent.ask = None;
                 self.forget_before();
                 self.viewed = None;
@@ -978,11 +981,6 @@ impl App {
         egui::Panel::top("top")
             .frame(look::line(ui, 4))
             .show(ui, |ui| self.top_bar(ui, &ctx));
-        if !self.notices.is_empty() {
-            egui::Panel::top("notices")
-                .frame(look::line(ui, 4))
-                .show(ui, |ui| self.notices(ui));
-        }
         self.agent_window(&ctx);
         self.engine_window(&ctx);
         self.properties_window(&ctx);
@@ -990,6 +988,17 @@ impl App {
         egui::Panel::bottom("line")
             .frame(look::line(ui, 1))
             .show(ui, |ui| self.bottom_line(ui, &ctx));
+        if !self.notices.is_empty() {
+            // A notice must not push Run down or Stop up. Size the panel for this frame's messages
+            // so even a second click straight after dismissing the first hits the right notice.
+            let rows = self.notices.len().min(4) as f32;
+            let gap = ui.spacing().item_spacing.y;
+            let height = 8. + rows * ui.spacing().interact_size.y + (rows - 1.) * gap;
+            egui::Panel::bottom("notices")
+                .exact_size(height)
+                .frame(look::line(ui, 4))
+                .show(ui, |ui| self.notices(ui));
+        }
         if self.project.is_none() {
             egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, &ctx));
             self.offer_question(&ctx);
@@ -1009,7 +1018,7 @@ impl App {
             self.stopping_notice(&ctx);
         } else if self.confirm_close {
             self.close_question(&ctx);
-        } else if self.agent.ask.is_some() {
+        } else if self.agent.asking() {
             self.approval(&ctx);
         } else if self.before.is_some() {
             self.before_question(&ctx);
@@ -1105,8 +1114,8 @@ impl App {
                 .resizable(true)
                 .default_size(height * part)
                 .min_size(90.0)
-                // The plan's state and the button for it stay in view.
-                .max_size((height - 260.0).max(90.0))
+                // Leave room for the indented progress lines on a narrow plan.
+                .max_size((height - 320.0).max(90.0))
                 .frame(look::panel(ui))
                 .show(ui, |ui| self.layer_list(ui));
         }
@@ -1142,13 +1151,13 @@ impl App {
         if egui::Popup::is_any_open(ctx) {
             return;
         }
-        if self.confirm_close || self.agent.ask.is_some() || self.question().is_some() {
+        if self.confirm_close || self.agent.asking() || self.question().is_some() {
             if !escape() {
                 return;
             }
             if self.confirm_close {
                 self.confirm_close = false;
-            } else if self.agent.ask.is_some() {
+            } else if self.agent.asking() {
                 self.decline_run(ctx);
             } else {
                 self.before = None;
@@ -1397,7 +1406,7 @@ impl App {
         }
         let blocked = working
             || self.offer_is_shown()
-            || self.agent.ask.is_some()
+            || self.agent.asking()
             || self.confirm_close
             || self.before.is_some();
         let tell = "That file was not taken, because other work is going. Choose it again \
@@ -1724,6 +1733,8 @@ mod progress_tests;
 mod runs_tests;
 #[cfg(test)]
 mod small_window_tests;
+#[cfg(all(test, windows))]
+mod steps_tests;
 #[cfg(test)]
 mod tables_tests;
 #[cfg(test)]

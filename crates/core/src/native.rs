@@ -323,21 +323,21 @@ fn check_python_within(p: &Path, limit: Duration) -> PythonCheck {
     ask(c, limit)
 }
 
-/// What a program prints, held to the two words. One that takes longer than `limit` is stopped.
-fn ask(mut c: Command, limit: Duration) -> PythonCheck {
+/// Keep both Python checks within the same time and output limits.
+fn python_output(mut c: Command, limit: Duration) -> Result<Vec<u8>, PythonCheck> {
     // It prints into a file. With a pipe, one that prints much waits for its reader, and the reader
     // waits for every program that the first one leaves behind.
     let Ok(dir) = Temporary::new(&std::env::temp_dir(), "ras-commander-python") else {
-        return PythonCheck::NoAnswer;
+        return Err(PythonCheck::NoAnswer);
     };
     let said = dir.0.join("said.txt");
     let Ok(file) = std::fs::File::create(&said) else {
-        return PythonCheck::NoAnswer;
+        return Err(PythonCheck::NoAnswer);
     };
     let child = c.stdout(file).stderr(Stdio::null()).spawn();
     drop(c);
     let Ok(mut child) = child else {
-        return PythonCheck::NoAnswer;
+        return Err(PythonCheck::NoAnswer);
     };
     let start = Instant::now();
     while !matches!(child.try_wait(), Ok(Some(_))) {
@@ -346,13 +346,20 @@ fn ask(mut c: Command, limit: Duration) -> PythonCheck {
             let _ = child.kill();
             let _ = child.wait();
             if late {
-                return PythonCheck::TooSlow;
+                return Err(PythonCheck::TooSlow);
             }
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let text = std::fs::read(&said).unwrap_or_default();
+    std::fs::read(said).map_err(|_| PythonCheck::NoAnswer)
+}
+
+fn ask(c: Command, limit: Duration) -> PythonCheck {
+    let text = match python_output(c, limit) {
+        Ok(text) => text,
+        Err(why) => return why,
+    };
     let has = |word: &str| {
         let mut lines = text.split(|b| *b == b'\n');
         lines.any(|line| line.trim_ascii() == word.as_bytes())
@@ -482,6 +489,8 @@ pub struct Doing {
     what: String,
     /// When it began with the plan, where it says so.
     began: Option<Instant>,
+    /// Last activity, when the watcher also sent its timestamp.
+    quiet_at: Option<Instant>,
     /// The same in milliseconds since 1970.
     pub since: Option<u64>,
     course: Option<Box<Course>>,
@@ -534,6 +543,28 @@ impl Doing {
         ])
     }
 
+    /// A step whose title and plan already stand beside it.
+    pub fn step_word(&self) -> String {
+        if self.asks() {
+            return "Waiting for an answer".into();
+        }
+        let elapsed = |at: Instant| match at.elapsed().as_secs() {
+            s @ 0..60 => format!("{s} s"),
+            s @ 60..7200 => format!("{} min", s / 60),
+            s => format!("{} h", s / 3600),
+        };
+        if let Some((why, _)) = &self.stuck {
+            return match self.quiet_at {
+                Some(at) => format!("Working · nothing new for {}", elapsed(at)),
+                None => why.clone(),
+            };
+        }
+        match self.began {
+            Some(at) => format!("Working · {}", elapsed(at)),
+            None => "Working".into(),
+        }
+    }
+
     /// Whether it waits for a person's answer.
     pub fn asks(&self) -> bool {
         self.stuck.as_ref().is_some_and(|s| s.1 == ANSWER_BOX)
@@ -567,6 +598,11 @@ fn plan_number(plan: &Path) -> String {
 
 /// How many folders below the project's the one of an attempt is.
 const DEEP: usize = 3;
+
+pub(crate) fn prepared_by(input: &Path) -> Option<String> {
+    let r = runs::record(input.parent()?)?;
+    r.extra.get("prepared_by")?.as_str().map(String::from)
+}
 
 /// Folder of what HEC-RAS made for a project's plans.
 fn made_dir(runs_dir: &Path) -> PathBuf {

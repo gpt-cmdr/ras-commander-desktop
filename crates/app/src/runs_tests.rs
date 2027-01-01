@@ -587,6 +587,7 @@ fn the_list_says_what_the_engine_said_and_nothing_before_that() {
     picture(&mut h, "nobody has asked");
 
     press(&mut h, "All");
+    press(&mut h, "Tick Never computed");
     let known = |a: &App| a.looks.values().filter(|l| l.job.ready().is_some()).count();
     wait(&mut h, "looks at the ticked plans", |a| known(a) == 2);
     h.run_steps(3);
@@ -687,11 +688,13 @@ fn a_map_nobody_waits_for_any_more_is_not_read() {
 pub(super) fn leading(h: &mut Harness<'static, App>) -> Vec<String> {
     h.run_steps(3);
     let names = [
-        "Run plan",
-        "Run it anyway",
+        "Run, Compute",
+        "Run again, Compute",
+        "Run again, Pre-compute",
+        "Run anyway, Compute",
         "Run with all 2 solvers",
-        "Create them",
-        "Prepare it anyway",
+        "Run, Pre-compute",
+        "Run anyway, Pre-compute",
         "Use HEC-RAS",
         "Run as 7.0.2",
         "Look for HEC-RAS again",
@@ -747,12 +750,12 @@ fn at_most_one_button_stands_out_on_a_plans_page() {
     // Which plan, whether HEC-RAS is chosen, and what leads on with HEC-RAS here and without it.
     for (plan, hec_ras, here, without) in [
         (0, false, &["Use HEC-RAS"][..], &[][..]),
-        (0, true, &["Run plan"], &[]),
-        (1, false, &["Run plan"], &["Run plan"]),
-        (1, true, &["Run plan"], &[]),
-        (2, false, &["Run plan"], &["Run plan"]),
-        (3, false, &["Create them"], &[]),
-        (3, true, &["Run plan"], &[]),
+        (0, true, &["Run, Compute"], &[]),
+        (1, false, &["Run, Compute"], &["Run, Compute"]),
+        (1, true, &["Run, Compute"], &[]),
+        (2, false, &["Run, Compute"], &["Run, Compute"]),
+        (3, false, &["Run, Pre-compute"], &[]),
+        (3, true, &["Run, Compute"], &[]),
     ] {
         for (tools, leads) in [(&found, here), (&missing, without)] {
             h.state_mut().make.tools = Some(Job::Ready(tools.clone()));
@@ -774,7 +777,7 @@ fn at_most_one_button_stands_out_on_a_plans_page() {
     h.state_mut().hec_ras = false;
     wait(&mut h, "assessment", checked);
     h.get_by_label("Large storm Needs permission");
-    assert_eq!(leading(&mut h), ["Run plan"]);
+    assert_eq!(leading(&mut h), ["Run, Compute"]);
     drop(h);
     remove(dir);
 }
@@ -819,7 +822,7 @@ fn a_refusal_is_said_in_words_with_what_to_do_about_it() {
     choose(&mut h, 2);
     wait(&mut h, "assessment", checked);
     h.get_by_label("Large storm after Preprocessed with 6.1");
-    press(&mut h, "Run plan");
+    press(&mut h, "Run, Compute");
     wait(&mut h, "question", |a| a.question().is_some());
     h.get_by_label("p03: preprocessed with 6.1");
     press(&mut h, "Run 1 plan");
@@ -838,15 +841,28 @@ fn a_refusal_is_said_in_words_with_what_to_do_about_it() {
 fn plans_are_prepared_without_hec_ras_or_it_says_what_is_needed() {
     let _window = one_window();
     let (mut app, dir) = with_hec_ras("rust");
+    let rust = dir.join("fast-precompute.exe");
+    std::fs::copy(&app.engine.as_ref().unwrap().exe, &rust).unwrap();
     app.make.tools = Some(Job::Ready(Tools {
-        precompute: app.engine.as_ref().map(|e| e.exe.clone()),
+        precompute: Some(rust),
         ..Tools::default()
     }));
     let mut h = harness(app);
+    choose(&mut h, 3);
+    super::early_tests::looked(&mut h);
+    assert!(
+        !h.state()
+            .rust_first(h.state().plan().unwrap(), native::Task::Prepare, None)
+    );
+    chosen(&mut h, Chosen::SolveAs(Some(Version::V70)));
+    h.run_steps(4);
     let create = |h: &mut Harness<'static, App>, plan: usize| {
         choose(h, plan);
         h.run_steps(3);
-        h.get_all_by_label("Create them").next().unwrap().click();
+        h.get_all_by_label("Run, Pre-compute")
+            .next()
+            .unwrap()
+            .click();
         h.run_steps(2);
         wait(h, "files", |a| !a.make.working());
     };
@@ -892,15 +908,15 @@ fn files_a_plan_names_and_lacks_are_said_before_anything_is_copied() {
     let mut h = harness(app);
     choose(&mut h, 4);
     h.run_steps(3);
-    h.get_all_by_label_contains("are not there: start.rst")
+    h.get_by_label("Missing: start.rst, details of pre-compute");
+    assert!(h.query_by_label("Run, Pre-compute").is_none());
+    assert!(h.query_all_by_label("Run anyway, Pre-compute").count() > 0);
+    h.get_all_by_label_contains("Missing: start.rst")
         .next()
         .unwrap();
-    assert!(h.query_by_label("Create them").is_none());
-    assert!(h.query_all_by_label("Try it anyway").count() > 0);
-    h.get_by_label("p05 names files that are not there. Select it to see them.");
     picture(&mut h, "files that are not there");
     super::early_tests::looked(&mut h);
-    press(&mut h, "Create the files of 2 plans");
+    prepare_ticked(&mut h, &["p04", "p05", "p06"], 2);
     wait(&mut h, "the first", |a| a.make.stage("p06") == Some(true));
     assert_eq!(h.state().make.stage("p05"), None);
     h.state_mut().make.stop();
@@ -925,13 +941,15 @@ fn hec_ras_does_not_compute_a_plan_that_lacks_files_unless_asked_to() {
     h.run_steps(3);
     let row = |h: &Harness<'static, App>| h.state().plan().unwrap().clone();
     assert!(h.state().can_tick(&row(&h)));
+    h.get_by_label("Run 2 ticked plans");
     h.state_mut().hec_ras = true;
     h.run_steps(3);
-    assert!(!h.state().can_tick(&row(&h)));
+    assert!(h.state().can_tick(&row(&h)));
     h.get_by_label("Run 1 ticked plan");
-    assert!(h.query_by_label("Run plan").is_none());
-    picture(&mut h, "HEC-RAS lacks files");
-    press(&mut h, "Run it anyway");
+    h.get_by_label("1 plan left out: Missing: start.rst");
+    assert!(h.query_by_label("Run, Compute").is_none());
+    picture(&mut h, "steps left out");
+    press(&mut h, "Run anyway, Compute");
     wait(&mut h, "HEC-RAS", |a| {
         !a.make.working() && a.plan().unwrap().native_results.is_some()
     });
@@ -961,13 +979,13 @@ fn a_plan_is_worked_on_in_one_place_at_a_time() {
     let enabled = |h: &Harness<'static, App>, label: &str| {
         !h.get_by_label(label).accesskit_node().is_disabled()
     };
-    assert!(!enabled(&h, "Run plan"));
+    assert!(!enabled(&h, "Run, Compute"));
     let why = h.state_mut().perform(ask(), &ctx).err().unwrap();
     assert!(why.contains("p01 already waits for HEC-RAS"), "{why}");
     // Another plan can run meanwhile.
     choose(&mut h, 1);
     h.run_steps(3);
-    assert!(enabled(&h, "Run plan"));
+    assert!(enabled(&h, "Run, Compute"));
     choose(&mut h, 5);
     let p06 = h.state().plan().unwrap().clone();
     let why = h.state().not_now(&[&p06]).unwrap();
@@ -995,7 +1013,7 @@ fn a_plan_is_worked_on_in_one_place_at_a_time() {
     press(&mut h, "Decline");
     choose(&mut h, 1);
     wait(&mut h, "assessment", checked);
-    press(&mut h, "Run plan");
+    press(&mut h, "Run, Compute");
     wait(&mut h, "p02", |a| !a.running.is_empty());
     let status = |h: &mut Harness<'static, App>| {
         let command = Command::RunStatus { run: None };
@@ -1171,7 +1189,7 @@ fn what_was_about_the_old_files_is_refreshed_and_nothing_starts_by_itself() {
     let mut h = harness(app);
     choose(&mut h, 1);
     wait(&mut h, "assessment", checked);
-    press(&mut h, "Run plan");
+    press(&mut h, "Run, Compute");
     wait(&mut h, "question", |a| a.question().is_some());
     press(&mut h, "Run 1 plan");
     wait(&mut h, "run", |a| a.before.is_none() && !a.busy());
@@ -1259,7 +1277,7 @@ fn closing_lets_go_of_agents_and_maps() {
     // The notice says what is still being stopped.
     let plan = h.state().project.as_ref().unwrap().plans[3].clone();
     for (task, what) in [
-        (native::Task::Prepare, "Preparing the plans"),
+        (native::Task::Prepare, "Pre-compute"),
         (native::Task::Compute, "HEC-RAS"),
     ] {
         let app = h.state_mut();
@@ -1465,7 +1483,11 @@ fn only_the_person_can_free_an_unresolved_plan() {
     wait(&mut h, "assessment", checked);
     h.run_steps(3);
     assert!(h.state().not_now(&[h.state().plan().unwrap()]).is_some());
-    assert!(h.get_by_label("Run plan").accesskit_node().is_disabled());
+    assert!(
+        h.get_by_label("Run again, Compute")
+            .accesskit_node()
+            .is_disabled()
+    );
     let ask = Command::StartRun(StartRun {
         plan: Some("p02".into()),
         ..Default::default()
@@ -1503,11 +1525,13 @@ fn prepare_all_checks_each_plan() {
     choose(&mut h, 4);
     super::early_tests::looked(&mut h);
     h.run_steps(3);
-    assert!(
-        h.get_by_label("Create the files of 3 plans")
-            .accesskit_node()
-            .is_disabled()
-    );
+    h.state_mut().ticked = ["p04", "p05", "p06"].map(String::from).into();
+    h.run_steps(4);
+    press(&mut h, "Steps");
+    h.get_by_label_contains("Pre-compute: 2 plans");
+    h.get_all_by_label_contains("1 plan left out")
+        .next()
+        .unwrap();
 }
 
 #[test]
