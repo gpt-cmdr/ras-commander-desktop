@@ -187,6 +187,42 @@ fn a_part_says_that_moving_had_begun() {
     }
 }
 
+/// The DSS file has the name that a part has otherwise.
+#[test]
+fn a_file_that_was_just_moved_is_not_taken_for_a_part() {
+    let model = Model::new("left, named like a part");
+    let plan = model.0.join("model").join("M.p07");
+    fs::write(&plan, text(&plan).replace(DSS, "Out.part")).unwrap();
+    model.go();
+    let mut window = model.window("compute 07", "results");
+    fs::write(model.0.join("release"), "").unwrap();
+    window.wait().unwrap();
+    model.open();
+    assert_eq!(model.records(), ["p07 written"]);
+    assert_eq!(text(&model.folder("p07").join("Out.part")), "plan 07\n");
+    model.assert_clean("named like a part");
+}
+
+/// A virus scanner reads the part of a file before that gets its name.
+#[test]
+fn a_part_that_is_read_for_a_moment_stops_nothing() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let model = Model::new("left, a part is read");
+    let mut window = model.window("compute 04 07", "part of M.b04");
+    let part = model.folder("p04").join("M.part");
+    let reads = fs::File::options().read(true).share_mode(3).open(part);
+    fs::write(model.0.join("release"), "").unwrap();
+    std::thread::sleep(Duration::from_millis(550));
+    drop(reads.unwrap());
+    model.go();
+    window.wait().unwrap();
+    assert_eq!(model.records(), ["p07 written", "p04 written"]);
+    let runs = model.list();
+    model.assert_results(&runs, "p04", "plan 04\n");
+    model.assert_results(&runs, "p07", "plan 04\nplan 07\n");
+    model.assert_clean("a part is read");
+}
+
 /// The window was ended between two files. What is still in the copy stays there.
 #[test]
 fn what_was_begun_before_a_crash_is_not_gone_on_with() {
@@ -285,10 +321,11 @@ fn a_restart_file_is_not_put_beside_another_plan() {
     }
 }
 
-/// The restart file of the first plan is with it already and is written once more.
+/// The restart file of the first plan is with it already and is written once more, in one case with what the
+/// other plan's has in it.
 #[test]
 fn a_restart_file_that_is_written_again_stays_with_its_plan() {
-    for now in ["07", "70"] {
+    for now in ["07", "70", "04"] {
         let model = Model::new(&format!("left, and written again {now}"));
         model.go();
         let mut window = model.window("compute 07 04", "taken");

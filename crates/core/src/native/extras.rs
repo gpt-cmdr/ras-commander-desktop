@@ -68,7 +68,11 @@ pub(super) fn patient<T>(mut once: impl FnMut() -> Result<T>) -> Result<T> {
 
 /// Copies a file under a name that is made new. What has that name can be a link to another file.
 pub(super) fn copy_new(from: &Path, to: &Path) -> Result<()> {
-    let _ = fs::remove_file(to);
+    fs::remove_file(to).or_else(|e| match e.kind() {
+        ErrorKind::NotFound => Ok(()),
+        // Somebody can still read what was copied at the last try.
+        _ => Err(e),
+    })?;
     fs::File::create_new(to)?;
     fs::copy(from, to)?;
     // The first one is removed soon, and the computer can lose its power.
@@ -89,6 +93,8 @@ pub(super) fn take(
             return Ok(());
         }
         copy_new(from, &part)?;
+        #[cfg(all(test, windows))]
+        super::crash_tests::pause(&format!("part of {}", name(from)), from);
         put(&part, to)
     })
     .inspect_err(|_| {
@@ -151,7 +157,9 @@ impl Extras {
             (Err(e), _) => e.kind() == ErrorKind::NotFound,
             (Ok(_), Some(began)) => {
                 let mut wrote = self.wrote(now, began).into_iter();
-                wrote.all(|p| runs.iter().any(|r| holds(&r.folder, &p)))
+                // One plan's restart file is no proof for that of another.
+                let of = |r: &NativeRun, p: &Path| number(p).is_none_or(|n| n == r.plan);
+                wrote.all(|p| runs.iter().any(|r| of(r, &p) && holds(&r.folder, &p)))
             }
             (Ok(_), None) => false,
         }
@@ -187,7 +195,7 @@ impl Extras {
         let copy = one_case(&self.copy);
         let mut new = self.wrote(&now, &self.known);
         // One of another plan was written once more since that had ended. It stays where it is.
-        new.retain(|p| !is(p, "rst") || number(p).is_none_or(|n| n == plan_number(plan)));
+        new.retain(|p| number(p).is_none_or(|n| n == plan_number(plan)));
         let rest = again && new.iter().any(|p| !holds(to, p));
         if again {
             new.clear();
@@ -243,13 +251,16 @@ impl Extras {
 fn number(restart: &Path) -> Option<String> {
     let name = name(restart).to_ascii_lowercase();
     let plan = |s: &&str| s.len() == 3 && s.starts_with('p') && s[1..].parse::<u8>().is_ok();
-    name.rsplit('.').find(plan).map(str::to_owned)
+    let plan = name.rsplit('.').find(plan).filter(|_| is(restart, "rst"));
+    plan.map(str::to_owned)
 }
 
-/// Whether a file with the same in it is in a folder. A link can lead back to that very file.
+/// Whether a file with the same in it is in a folder, and a plan's restart file under its own name. A link
+/// can lead back to that very file.
 fn holds(folder: &Path, file: &Path) -> bool {
     let files = fs::read_dir(folder).into_iter().flatten().flatten();
-    let mut files = files.filter(|f| f.file_type().is_ok_and(|t| t.is_file()));
+    let named = |p: &Path| number(file).is_none() || one_case(p).file_name() == file.file_name();
+    let mut files = files.filter(|f| f.file_type().is_ok_and(|t| t.is_file()) && named(&f.path()));
     way(folder, DEEP).is_ok() && files.any(|f| same(file, &f.path()))
 }
 
