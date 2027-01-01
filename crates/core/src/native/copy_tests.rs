@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 fn copy(from: &Path, to: &Path, plans: &[&str]) -> Result<(), String> {
     fs::create_dir(to).unwrap();
     let order = Order {
+        mesh: Default::default(),
         project: from.join("M.prj"),
         runs_dir: from.join("runs"),
         plans: plans.iter().map(|p| from.join(p)).collect(),
@@ -51,6 +52,7 @@ fn a_text_that_was_looked_at_is_copied_as_it_was_or_not_at_all() {
     // The other plan of the same question is in an order of its own.
     let looks = [plan, another].map(|p| Texts::of(project, p));
     let order = Order {
+        mesh: Default::default(),
         project: project.clone(),
         runs_dir: from.join("runs"),
         plans: vec![plan.clone()],
@@ -242,6 +244,7 @@ fn a_copy_can_be_stopped_before_each_file() {
         fs::write(from.join("M.prj"), project).unwrap();
         fs::write(from.join("M.u01"), names).unwrap();
         let order = Order {
+            mesh: Default::default(),
             project: from.join("M.prj"),
             runs_dir: from.join("runs"),
             plans: (1..=plans).map(|n| from.join(format!("M.p0{n}"))).collect(),
@@ -406,6 +409,7 @@ fn a_copy_error_keeps_its_reason_in_the_snapshot() {
     fs::create_dir(&to).unwrap();
     fs::write(to.join("terrain"), "in the way").unwrap();
     let order = Order {
+        mesh: Default::default(),
         project: from.join("M.prj"),
         runs_dir: from.join("runs"),
         plans: vec![],
@@ -706,6 +710,7 @@ fn the_copy_can_be_stopped_and_is_never_half_of_a_changed_file() {
         let to = model.dir.0.join(to);
         fs::create_dir(&to).unwrap();
         let order = Order {
+            mesh: Default::default(),
             project: from.join("M.prj"),
             runs_dir: from.join("runs"),
             plans: vec![from.join("M.p01")],
@@ -828,6 +833,7 @@ fn started(name: &str, dss: &str) -> (Model, Order, Extras) {
     let [from, to] = ["model", "copy"].map(|n| model.dir.0.join(n));
     fs::create_dir(&to).unwrap();
     let order = Order {
+        mesh: Default::default(),
         project: from.join("M.prj"),
         runs_dir: from.join("runs"),
         plans: vec![from.join("M.p02")],

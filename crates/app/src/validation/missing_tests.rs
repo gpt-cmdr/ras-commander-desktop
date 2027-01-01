@@ -521,7 +521,8 @@ fn keep_mesh_for_both_jobs_in_validate() {
     assert!(!h.state().make.working());
     press(&mut h, "Start runs");
     settled(&mut h);
-    let runs = &h.state().project.as_ref().unwrap().hec_ras_runs;
+    let project = h.state().project.as_ref().unwrap();
+    let runs = native::runs(&project.runs_dir(), &project.path);
     assert_eq!(runs.len(), 2);
     for run in runs {
         let data = fs::read(run.folder.join("run.json")).unwrap();
@@ -859,7 +860,7 @@ fn missing_a9_records_of_two_plans_do_not_mix() {
     let two = [&p.plans[0], &p.plans[1]];
     let texts = two.map(|x| native::Texts::of(&p.path, &x.path));
     h.state_mut()
-        .enqueue([], &two, &native::Texts::all(&texts), &ctx);
+        .enqueue([], &two, &native::Texts::all(&texts), false, &ctx);
     wait(&mut h, "both", |a| counts(a).0 == 2 && !a.make.working());
     let a = h.state();
     let p = a.project.as_ref().unwrap();
@@ -911,6 +912,7 @@ fn missing_b2_does_not_prepare_what_was_just_prepared() {
         native::Task::Prepare,
         None,
         &native::Texts::default(),
+        false,
         &ctx,
     );
     wait(&mut h, "prepared", |a| !a.make.working());

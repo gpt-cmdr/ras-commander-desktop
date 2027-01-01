@@ -134,8 +134,16 @@ impl Row {
     }
 }
 
+pub(super) struct Direct {
+    task: Task,
+    plans: Vec<String>,
+    read: Job<Texts>,
+}
+
 /// Runs that were asked for and have not started.
 pub(super) struct Before {
+    direct: Option<Direct>,
+    keep_mesh: Option<bool>,
     pub(super) compare: Option<Box<super::validation::Batch>>,
     rows: Vec<Row>,
     threads: usize,
@@ -236,6 +244,7 @@ impl Before {
         Self {
             rows,
             compare: None,
+            direct: None,
             pressed: None,
             approved: Vec::new(),
             ..*self
@@ -255,7 +264,92 @@ impl Before {
 impl App {
     /// Runs plans with each of these solvers, once the engine has said that it can.
     pub(super) fn ask_runs(&mut self, plans: &[usize], solvers: &[Solver], ctx: &egui::Context) {
-        self.ask_before(plans, solvers, None, ctx);
+        self.ask_before(plans, solvers, None, None, ctx);
+    }
+
+    pub(super) fn mesh_applies(&self, p: &PlanRow, task: Task, v: Option<Version>) -> bool {
+        p.two_d == Some(true) && self.runner(p, task, v).0.is_ok()
+    }
+
+    pub(super) fn mesh_problem(&self) -> Option<&str> {
+        self.make.tools.as_ref()?.ready()?.mesh_problem.as_deref()
+    }
+
+    pub(super) fn mesh_box(
+        &self,
+        ui: &mut Ui,
+        plans: &[&PlanRow],
+        prepare: bool,
+        keep: &mut Option<bool>,
+    ) {
+        let mut areas = plans.iter().filter(|p| p.two_d == Some(true)).peekable();
+        if areas.peek().is_none() {
+            *keep = None;
+            return;
+        }
+        let prior: Vec<_> = areas
+            .filter(|p| p.kept_mesh())
+            .map(|p| p.number.as_str())
+            .collect();
+        let issue = self.mesh_problem();
+        let on = keep.get_or_insert(!prior.is_empty());
+        *on &= issue.is_none();
+        ui.add_enabled(issue.is_none(), egui::Checkbox::new(on, "Keep the 2D mesh"));
+        if let Some(why) = issue {
+            ui.small(why);
+        } else {
+            ui.small("HEC-RAS otherwise builds the mesh again when another version stored it.");
+            if plans.len() > 1 && !prior.is_empty() {
+                ui.small(format!("Already kept for {}.", prior.join(", ")));
+            }
+            if prepare
+                && plans
+                    .iter()
+                    .any(|p| self.rust_first(p, Task::Prepare, None))
+            {
+                ui.small(
+                    "This applies only if HEC-RAS runs. Rust Pre-compute does not lock the mesh.",
+                );
+            }
+        }
+    }
+
+    pub(super) fn ask_step(
+        &mut self,
+        plans: &[&PlanRow],
+        task: Task,
+        retry: bool,
+        ctx: &egui::Context,
+    ) {
+        if !plans.iter().any(|p| self.mesh_applies(p, task, None)) {
+            return self.start_step(plans, task, &Texts::default(), false, ctx);
+        }
+        let Some(project) = self.project.clone() else {
+            return;
+        };
+        let paths: Vec<_> = plans.iter().map(|p| p.path.clone()).collect();
+        let read = Job::start(ctx, move || {
+            let all: Vec<_> = paths.iter().map(|p| Texts::of(&project.path, p)).collect();
+            Texts::all(&all)
+        });
+        let plans = plans.iter().map(|p| p.number.clone()).collect();
+        self.ask_before(&[], &[], None, Some(Direct { task, plans, read }), ctx);
+        self.before.as_mut().unwrap().keep_mesh = retry.then_some(true);
+    }
+
+    pub(super) fn start_step(
+        &mut self,
+        plans: &[&PlanRow],
+        task: Task,
+        texts: &Texts,
+        keep: bool,
+        ctx: &egui::Context,
+    ) {
+        if task == Task::Compute {
+            self.enqueue([], plans, texts, keep, ctx);
+        } else {
+            self.order(plans, task, None, texts, keep, ctx);
+        }
     }
 
     pub(super) fn ask_before(
@@ -263,6 +357,7 @@ impl App {
         plans: &[usize],
         solvers: &[Solver],
         compare: Option<Box<super::validation::Batch>>,
+        direct: Option<Direct>,
         ctx: &egui::Context,
     ) {
         let mut rows = Vec::new();
@@ -299,9 +394,11 @@ impl App {
                 });
             }
         }
-        if !rows.is_empty() || compare.is_some() {
+        if !rows.is_empty() || compare.is_some() || direct.is_some() {
             self.before = Some(Before {
-                open: compare.is_some(),
+                open: compare.is_some() || direct.is_some(),
+                direct,
+                keep_mesh: None,
                 compare,
                 rows,
                 threads: self.threads,
@@ -608,6 +705,7 @@ impl App {
         let (mut to_preprocess, rest): (Vec<Row>, Vec<Row>) =
             rows.partition(|r| is_of(&preprocess, r));
         let to_compute: Vec<Row> = rest.into_iter().filter(|r| is_of(&natives, r)).collect();
+        let keep = before.keep_mesh == Some(true);
         if !preprocess.is_empty() {
             // Keep the same version for the order, the new assessment and the engine run.
             for row in &mut to_preprocess {
@@ -625,13 +723,13 @@ impl App {
                 let own = later.rows.iter().filter(|r| r.exact == exact);
                 let group: Vec<_> = own.filter_map(|r| index(r).map(|i| &plans[i])).collect();
                 if !group.is_empty() {
-                    self.order(&group, Task::Prepare, exact, &texts, ctx);
+                    self.order(&group, Task::Prepare, exact, &texts, keep, ctx);
                 }
             }
             self.later.push(later);
         }
         let later = before.of(to_compute);
-        self.enqueue(requests, &natives, &later.texts(), ctx);
+        self.enqueue(requests, &natives, &later.texts(), keep, ctx);
         if !natives.is_empty() {
             self.later.push(later);
         }
@@ -684,6 +782,45 @@ impl App {
             return;
         };
         let project = self.project.clone();
+        if let Some(d) = &mut before.direct {
+            let plans: Vec<_> = project
+                .iter()
+                .flat_map(|p| &p.plans)
+                .filter(|p| d.plans.contains(&p.number))
+                .collect();
+            if plans.len() != d.plans.len() || d.read.poll_gone() {
+                return;
+            }
+            let mut start = false;
+            let mut cancel = false;
+            look::question(ctx, "step").show(ctx, |ui| {
+                ui.set_width(440.);
+                let title = if d.task == Task::Compute {
+                    "Compute with HEC-RAS"
+                } else {
+                    super::make::work_name(d.task)
+                };
+                ui.heading(format!("{title}?"));
+                ui.label(names(&d.plans));
+                self.mesh_box(ui, &plans, d.task == Task::Prepare, &mut before.keep_mesh);
+                ui.horizontal(|ui| {
+                    start = primary(
+                        ui,
+                        d.read.ready().is_some() && self.not_now(&plans).is_none(),
+                        "Start job",
+                    )
+                    .clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+            if start {
+                let keep = before.keep_mesh == Some(true);
+                self.start_step(&plans, d.task, d.read.ready().unwrap(), keep, ctx);
+            } else if !cancel {
+                self.before = Some(before);
+            }
+            return;
+        }
         let plans = |before: &Before, of: &dyn Fn(&Row) -> bool| {
             let all = project.iter().flat_map(|p| &p.plans);
             let mine = |p: &&PlanRow| before.rows.iter().any(|r| r.plan == p.number && of(r));
@@ -738,8 +875,8 @@ impl App {
         let screen = ctx.content_rect();
         look::question(ctx, "before").show(ctx, |ui| {
             ui.set_width((screen.width() - 60.0).min(560.0));
-            if let Some(b) = &before.compare {
-                b.explain(ui);
+            if let Some(b) = &mut before.compare {
+                b.explain(ui, self);
                 ui.horizontal(|ui| {
                     run = primary(ui, reading.is_none(), "Start runs").clicked();
                     cancel = ui.button("Cancel").on_hover_text("Esc").clicked();
@@ -892,6 +1029,19 @@ impl App {
                 });
             }
 
+            let mesh = plans(&before, &|r| {
+                let Some(p) = self.plan_named(&r.plan) else {
+                    return false;
+                };
+                match before.way(r) {
+                    Some(Way::Preprocess) => {
+                        self.mesh_applies(p, Task::Prepare, before.version.or(r.exact))
+                    }
+                    Some(Way::HecRas) => p.two_d == Some(true),
+                    _ => false,
+                }
+            });
+            self.mesh_box(ui, &mesh, !own.is_empty(), &mut before.keep_mesh);
             // Nothing is picked from here on: what is said now is what the button does.
             let (mut n, mut out, mut risks) = (0, Vec::new(), Vec::new());
             for r in &before.rows {

@@ -57,6 +57,7 @@ pub(super) struct Agent {
     #[cfg(windows)]
     channel: Option<ras_gui_core::mcp::channel::Channel>,
     pub ask: Option<Ask>,
+    keep_mesh: bool,
     pub step: Option<(String, super::steps::Step, Job<Texts>)>,
     // Native steps from either the window or an agent, including those still queued.
     native: Vec<Approved>,
@@ -489,10 +490,23 @@ impl App {
                 return Err(format!("not now: {why}"));
             }
             let (prj, path) = (project.path.clone(), p.path.clone());
+            let applies = self.mesh_applies(p, task, None);
+            if run.keep_mesh == Some(true) && !applies {
+                return Err("Keeping a mesh needs a HEC-RAS step with a 2D area.".into());
+            }
+            self.agent.keep_mesh = applies && run.keep_mesh.unwrap_or_else(|| p.kept_mesh());
+            if self.agent.keep_mesh
+                && let Some(why) = self.mesh_problem()
+            {
+                return Err(why.into());
+            }
             self.agent.declined = false;
             let read = Job::start(ctx, move || Texts::of(&prj, &path));
             self.agent.step = Some((p.number.clone(), step, read));
             return Ok(json!({"state":"awaiting_approval","step":run.step}).into());
+        }
+        if run.keep_mesh.is_some() {
+            return Err("keep_mesh is for HEC-RAS steps only.".into());
         }
         let looked = self.tools(ctx).is_some();
         let hec_ras = looked.then(|| self.native_problem());
@@ -665,6 +679,15 @@ impl App {
                 };
                 json!({"plan":a.plan,"status":end,"message":why})
             });
+            if let Some(p) = p.filter(|p| p.two_d == Some(true)) {
+                result["mesh_kept"] = json!(match (latest, task) {
+                    (Some(r), _) => r.mesh_kept,
+                    (None, Task::Geometry) if file.is_some() =>
+                        super::steps::tables(p).and_then(|f| f.mesh_kept),
+                    (None, Task::Prepare) if file.is_some() => p.input_mesh,
+                    _ => None,
+                });
+            }
             result["step"] = json!(key);
             result["made"] = json!(file);
             a.finished = Some(result);
@@ -1016,6 +1039,13 @@ impl App {
                 ui.label(format!("{}  {}", p.number, p.title));
                 ui.strong(format!("{title} · {}", self.with_step(p, task)));
                 ui.small("The run gets a new folder. HEC-RAS files are not changed.");
+                if self.mesh_applies(p, task, None) {
+                    let choice = if self.agent.keep_mesh { "yes" } else { "no" };
+                    ui.label(format!("Keep the 2D mesh: {choice}"));
+                    if self.rust_first(p, task, None) {
+                        ui.small("Only HEC-RAS locks the mesh. Rust Pre-compute does not.");
+                    }
+                }
                 if let Some(why) = &why {
                     ui.label(why);
                 }
@@ -1040,11 +1070,7 @@ impl App {
                     .record(ctx, "step approved in the window".into(), &Ok(()));
                 self.agent.native.retain(|a| a.finished.is_none());
                 let next = self.agent.native.len();
-                if task == Task::Compute {
-                    self.enqueue([], &[p], texts, ctx);
-                } else {
-                    self.order(&[p], task, None, texts, ctx);
-                }
+                self.start_step(&[p], task, texts, self.agent.keep_mesh, ctx);
                 if let Some(order) = self.agent.native.get_mut(next) {
                     order.by_agent = true;
                 }
@@ -1133,7 +1159,7 @@ impl App {
             let started = match request {
                 Some(request) => {
                     self.agent.native.retain(|a| a.finished.is_none());
-                    self.enqueue([request], &[], &Texts::default(), ctx);
+                    self.enqueue([request], &[], &Texts::default(), false, ctx);
                     Ok(())
                 }
                 None => {

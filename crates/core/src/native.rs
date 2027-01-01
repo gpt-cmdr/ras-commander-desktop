@@ -71,6 +71,7 @@ pub struct Tools {
     pub python: Option<PathBuf>,
     /// Whether none was found and one of them did not answer in time, as on a busy computer.
     pub python_too_slow: bool,
+    pub mesh_problem: Option<String>,
     /// One that is there and ended without an answer, when none can be used and none that works
     /// only lacks RAS Commander.
     pub python_broken: Option<PathBuf>,
@@ -128,7 +129,9 @@ impl Tools {
         candidates: impl Iterator<Item = (PathBuf, PythonCheck)>,
     ) -> Self {
         let (mut slow, mut lacks, mut broken) = (false, false, None);
+        let mut mesh_problem = None;
         let mut look = |(path, answer): &(PathBuf, PythonCheck)| match answer {
+            PythonCheck::Limited(why) => mesh_problem = Some(why.clone()),
             PythonCheck::TooSlow => slow = true,
             PythonCheck::NoRas => lacks = true,
             PythonCheck::NoAnswer if broken.is_none() && is_a_place(path) => {
@@ -141,6 +144,7 @@ impl Tools {
         }
         let (python, chosen_python_problem) = resolve_from(chosen, candidates.inspect(look));
         Self {
+            mesh_problem,
             python_too_slow: slow && python.is_none(),
             python_broken: broken.filter(|_| python.is_none() && !lacks),
             python,
@@ -260,9 +264,10 @@ fn python_candidates() -> Vec<PathBuf> {
 
 /// What a program said when asked whether it has RAS Commander. Only its printed word is
 /// believed; ending well alone proves nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum PythonCheck {
     Has,
+    Limited(String),
     NoRas,
     NotPython,
     NotThere,
@@ -311,14 +316,7 @@ fn check_python_within(p: &Path, limit: Duration) -> PythonCheck {
     let mut c = quiet(p);
     // Without a Python, the `python` of the Python install manager would install one now.
     c.env("PYTHON_MANAGER_AUTOMATIC_INSTALL", "false");
-    c.args([
-        "-c",
-        concat!(
-            "import importlib.util as u; ",
-            "print('RAS_COMMANDER_FOUND' if u.find_spec('ras_commander') and u.find_spec('psutil') ",
-            "else 'RAS_COMMANDER_MISSING')"
-        ),
-    ]);
+    c.args(["-c", include_str!("python_check.py")]);
     c.current_dir(std::env::temp_dir());
     ask(c, limit)
 }
@@ -365,7 +363,16 @@ fn ask(c: Command, limit: Duration) -> PythonCheck {
         lines.any(|line| line.trim_ascii() == word.as_bytes())
     };
     if has(PYTHON_HAS) {
-        PythonCheck::Has
+        let text = String::from_utf8_lossy(&text);
+        let issues: Vec<_> = text
+            .lines()
+            .filter(|s| s.starts_with("Keeping the mesh needs "))
+            .collect();
+        if issues.is_empty() {
+            PythonCheck::Has
+        } else {
+            PythonCheck::Limited(issues.join(" "))
+        }
     } else if has(PYTHON_LACKS) {
         PythonCheck::NoRas
     } else {
@@ -381,12 +388,14 @@ fn resolve_from(
 ) -> (Option<PathBuf>, Option<String>) {
     let auto = |skip: Option<&Path>| {
         let mut candidates = candidates.into_iter();
-        let found = candidates.find(|(p, v)| *v == PythonCheck::Has && Some(p.as_path()) != skip);
+        let found = candidates.find(|(p, v)| {
+            matches!(v, PythonCheck::Has | PythonCheck::Limited(_)) && Some(p.as_path()) != skip
+        });
         found.map(|(p, _)| p)
     };
     match chosen {
         None => (auto(None), None),
-        Some((path, PythonCheck::Has)) => (Some(path), None),
+        Some((path, PythonCheck::Has | PythonCheck::Limited(_))) => (Some(path), None),
         Some((path, verdict)) => {
             let found = auto(Some(&path));
             let why = match verdict {
@@ -445,6 +454,8 @@ pub struct Order {
     pub notes: PathBuf,
     /// The plan files, such as `Model.p02`.
     pub plans: Vec<PathBuf>,
+    /// Plan numbers with 2D areas and the choice for HEC-RAS.
+    pub mesh: HashMap<String, bool>,
     pub task: Task,
     /// What does it, or what is missing for that.
     pub hec_ras: Result<HecRas, String>,
@@ -599,9 +610,9 @@ fn plan_number(plan: &Path) -> String {
 /// How many folders below the project's the one of an attempt is.
 const DEEP: usize = 3;
 
-pub(crate) fn prepared_by(input: &Path) -> Option<String> {
+pub(crate) fn prepared_by(input: &Path) -> Option<(String, Option<bool>)> {
     let r = runs::record(input.parent()?)?;
-    r.extra.get("prepared_by")?.as_str().map(String::from)
+    Some((r.extra.get("prepared_by")?.as_str()?.into(), r.mesh_kept))
 }
 
 /// Folder of what HEC-RAS made for a project's plans.
@@ -1387,7 +1398,8 @@ mod tests {
         use PythonCheck::{Has, NoAnswer, NoRas, TooSlow};
         let answers = |chosen: Option<PythonCheck>, others: &[PythonCheck]| {
             let named = |a| (PathBuf::from(format!("{a:?}")), a);
-            let mut tools = Tools::with_python(chosen.map(named), others.iter().map(|a| named(*a)));
+            let mut tools =
+                Tools::with_python(chosen.map(named), others.iter().map(|a| named(a.clone())));
             tools.releases = vec![Release {
                 name: "6.6".into(),
                 exe: PathBuf::new(),
@@ -1408,7 +1420,7 @@ mod tests {
         let place = std::env::temp_dir().join("Python314").join("python.exe");
         let shop = std::env::temp_dir().join("windowsapps").join("python.exe");
         let why = |checks: &[(&Path, PythonCheck)]| {
-            let checks = checks.iter().map(|(p, a)| (p.to_path_buf(), *a));
+            let checks = checks.iter().map(|(p, a)| (p.to_path_buf(), a.clone()));
             let mut tools = Tools::with_python(None, checks);
             tools.releases = answers(None, &[]).releases;
             tools.hec_ras("6.6").unwrap_err()
@@ -1650,6 +1662,7 @@ mod tests {
         let to = dir.0.join("copy");
         std::fs::create_dir(&to).unwrap();
         let order = Order {
+            mesh: Default::default(),
             project: from.join("M.prj"),
             runs_dir: from.join("fast-unsteady-runs"),
             plans: vec![from.join("M.p02")],

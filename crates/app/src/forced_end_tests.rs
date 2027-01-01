@@ -45,6 +45,7 @@ fn order(prj: &Path, plans: &[&str]) -> Order {
     let target = exe.parent().unwrap().parent().unwrap();
     let stand_in = target.join("examples/fake_engine.exe");
     Order {
+        mesh: Default::default(),
         runs_dir: prj.with_file_name("fast-unsteady-runs"),
         notes: beside(prj).join("settings/attempts"),
         plans: plans.iter().map(|p| prj.with_extension(p)).collect(),
@@ -873,6 +874,7 @@ fn the_card_of_the_work_says_how_much_is_left_and_who_does_it() {
         Task::Prepare,
         Some(Version::V70),
         &Texts::default(),
+        false,
         &ctx,
     );
     says(&mut h, "Rust program");

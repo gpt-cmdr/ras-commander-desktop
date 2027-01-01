@@ -728,6 +728,7 @@ fn the_rust_pre_compute_engine_can_be_stopped() {
     std::fs::write(&plan, "Plan Title=Storm\nGeom File=g01\n").unwrap();
     let mut work = Work::start(
         Order {
+            mesh: Default::default(),
             project: folder.join("M.prj"),
             runs_dir: req.runs_dir.clone(),
             notes: beside.join("notes"),
@@ -775,6 +776,7 @@ fn to_prepare(test: &str, more: &str) -> Order {
     write("M.u01", "Flow Title=F\n");
     let (project, plan) = (folder.join("M.prj"), folder.join("M.p04"));
     Order {
+        mesh: Default::default(),
         texts: Texts::of(&project, &plan),
         project,
         runs_dir: folder.join("fast-unsteady-runs"),
@@ -1185,6 +1187,7 @@ fn what_hec_ras_writes_beside_the_results_is_kept_with_them() {
     let runs_dir = folder.join("fast-unsteady-runs");
     let mut work = Work::start(
         Order {
+            mesh: Default::default(),
             project: folder.join("M.prj"),
             runs_dir: runs_dir.clone(),
             notes: beside.join("notes"),
@@ -1318,6 +1321,7 @@ fn computed(name: &str, plans: &[&str], stop: bool) -> Computed {
         exe: fake(),
     };
     let order = Order {
+        mesh: Default::default(),
         project: project.clone(),
         runs_dir: folder.join("fast-unsteady-runs"),
         notes: folder.with_file_name("notes"),

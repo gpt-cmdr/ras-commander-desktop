@@ -122,13 +122,39 @@ def script(processes):
 
 
 class KeepMesh(unittest.TestCase):
+    def test_versions_before_asking(self):
+        import importlib.metadata as metadata
+        import runpy
+        for version, shapely, issue in [
+            ("0.130.0", "2.0.0", ""),
+            ("0.129.1", "2.1.0", "RAS Commander 0.130.0"),
+            ("0.130.0", "1.8.4", "Shapely 2"),
+            ("0.130.0", None, "not installed"),
+        ]:
+            def installed(name):
+                if name == "ras-commander":
+                    return version
+                if shapely:
+                    return shapely
+                raise metadata.PackageNotFoundError(name)
+
+            with mock.patch.object(metadata, "version", installed), mock.patch.object(
+                    importlib.util, "find_spec", return_value=True), contextlib.redirect_stdout(io.StringIO()) as out:
+                runpy.run_path(str(SCRIPT.with_name("python_check.py")))
+            self.assertIn("RAS_COMMANDER_FOUND", out.getvalue())
+            if issue:
+                self.assertIn(issue, out.getvalue())
+                self.assertIn(version if version.startswith("0.129") else shapely or "not installed", out.getvalue())
+            else:
+                self.assertEqual("RAS_COMMANDER_FOUND", out.getvalue().strip())
+
     def run_job(self, task, keep, refuse=False):
         native = script([])
         calls = []
         ras = types.ModuleType("ras_commander")
         ras.__version__ = "0.130.0"
         ras.RasPrj = object
-        ras.init_ras_project = lambda *_, **__: calls.append("read")
+        ras.init_ras_project = lambda *_, **__: calls.append("read") or ras
         native.end_at_solver = lambda *_: None
 
         def launch(plan, **_):
@@ -143,7 +169,8 @@ class KeepMesh(unittest.TestCase):
 
         ras.GeomPreprocessor = types.SimpleNamespace(run_geometry_preprocessor=launch)
         ras.RasCmdr = types.SimpleNamespace(compute_plan=launch)
-        ras.RasPreprocess = types.SimpleNamespace(preprocess_plan=launch)
+        ras.RasPreprocess = types.SimpleNamespace(preprocess_plan=launch,
+                                                 _extract_geometry_number=lambda p: p.read_text().strip()[-2:])
         geom = types.ModuleType("ras_commander.geom")
         geom.GeomStorage = types.SimpleNamespace(lock_2d_mesh=lock)
         modules = {"ras_commander": ras, "ras_commander.geom": geom}

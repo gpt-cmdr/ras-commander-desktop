@@ -424,6 +424,7 @@ impl Job {
         let project = copy.join(order.project.file_name().unwrap_or_default());
         command.arg(std::path::absolute(&project).unwrap_or(project));
         command.arg(&release.exe);
+        command.env("RCD_MESH", json!(order.mesh).to_string());
         command.arg(match order.task {
             Task::Geometry => "geometry",
             Task::Prepare => "prepare",
@@ -744,6 +745,8 @@ impl Job {
         say: &dyn Fn(Said),
     ) {
         let Attempt { plan, folder, .. } = self.left[at].clone();
+        // Only the script can confirm the lock, including when an attempt is recovered.
+        let mesh = said["mesh_kept"].as_bool();
         let messages = said["messages"].as_array().into_iter().flatten();
         let messages = messages.filter_map(Value::as_str).map(str::to_owned);
         self.extras.messages = messages.collect();
@@ -800,6 +803,7 @@ impl Job {
                     .with_added_extension("hdf");
                 let hash = stop.map(|stop| result_hash(&results, stop)).transpose();
                 self.end_as(at, |r| {
+                    r.mesh_kept = mesh;
                     r.end(Status::Written, None, Some(ms));
                     if r.task == Task::Prepare {
                         r.extra.insert(
@@ -812,7 +816,10 @@ impl Job {
             }
             Err(why) => {
                 self.extras.skip();
-                self.end(at, Status::Failed, Some(why), Some(ms));
+                self.end_as(at, |r| {
+                    r.mesh_kept = mesh;
+                    r.end(Status::Failed, Some(why), Some(ms));
+                });
             }
         }
         say(Said::Ended(plan_number(&plan), kept.unwrap_or_else(Some)));

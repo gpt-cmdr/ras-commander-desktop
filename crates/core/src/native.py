@@ -7,6 +7,7 @@ import ctypes
 import functools
 import inspect
 import json
+import os
 import re
 import sys
 import threading
@@ -533,7 +534,8 @@ def work(project, exe, task, plans, taken):
 
     from ras_commander import RasCmdr, RasPreprocess, RasPrj, init_ras_project
 
-    ras = init_ras_project(project, exe, ras_object=RasPrj(), load_results_summary=False)
+    mesh = json.loads(os.environ.get("RCD_MESH", "{}"))
+    ras = None
 
     def alone(function):
         """Newer versions answer message boxes too, and keep what they say to themselves."""
@@ -541,6 +543,28 @@ def work(project, exe, task, plans, taken):
         return {"dialog_watchdog": False} if own else {}
 
     for n, plan in enumerate(plans, 1):
+        keep = mesh.get(plan)
+        if keep:
+            try:
+                from ras_commander.geom import GeomStorage
+
+                # Recheck shared geometry before each launch. The previous job may have rewritten it.
+                number = RasPreprocess._extract_geometry_number(Path(project).with_suffix(f".p{plan}"))
+                if not re.fullmatch("[0-9]{2}", number or ""):
+                    raise ValueError("The plan does not name a geometry")
+                GeomStorage.lock_2d_mesh(Path(project).with_suffix(f".g{number}"))
+            except Exception as exc:
+                why = ("No stored mesh was found." if isinstance(exc, FileNotFoundError) else
+                       "The stored mesh is incomplete or does not match the geometry." if isinstance(exc, ValueError)
+                       else "The stored mesh could not be checked or locked.")
+                error = (f"The mesh can't be kept. {why} Open the geometry in RAS Mapper and save it, "
+                         f"or run without keeping the mesh.\nWhy?\n{exc}")
+                say(ended=plan, error=error, at=now())
+                if n < len(plans):
+                    taken(plan)
+                continue
+        if ras is None or keep:
+            ras = init_ras_project(project, exe, ras_object=RasPrj(), load_results_summary=False)
         say(started=plan, at=now())
         error = None
         notes = []
@@ -601,7 +625,7 @@ def work(project, exe, task, plans, taken):
         if (error or task == "geometry") and (wrong := watch.errors()):
             about = "HEC-RAS found errors in the model's data and did not go on"
             error = f"{about if watch.stopped or not error else error}:\n{wrong}"
-        say(ended=plan, error=error, messages=watch.messages() + notes, at=now())
+        say(ended=plan, error=error, messages=watch.messages() + notes, at=now(), mesh_kept=keep)
         if n < len(plans):
             taken(plan)
 

@@ -70,7 +70,7 @@ impl App {
             .is_some_and(|(n, _)| Some(&n) != selected)
     }
 
-    fn plan_named(&self, number: &str) -> Option<&PlanRow> {
+    pub(super) fn plan_named(&self, number: &str) -> Option<&PlanRow> {
         let mut plans = self.project.iter().flat_map(|p| &p.plans);
         plans.find(|p| p.number == number)
     }
@@ -402,6 +402,12 @@ impl App {
                     ui.label(format!("{s:.1} s in total"));
                 }
             });
+            if self
+                .plan_named(&r.plan)
+                .is_some_and(|p| p.two_d == Some(true))
+            {
+                ui.small(super::steps::mesh_line(r.mesh_kept));
+            }
             if r.output.is_some() && self.edited_since(r) {
                 look::says(ui, Tone::Warn, EDITED_SINCE);
             }

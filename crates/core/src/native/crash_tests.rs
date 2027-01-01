@@ -89,6 +89,7 @@ impl Model {
         let texts = plans.iter().filter(|_| task == "asked");
         let texts: Vec<_> = texts.map(|p| Texts::of(&self.project(), p)).collect();
         Order {
+            mesh: Default::default(),
             project: self.project(),
             runs_dir: self.0.join("model").join("fast-unsteady-runs"),
             notes: self.notes(),

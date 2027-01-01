@@ -1187,6 +1187,29 @@ fn keeping(h: &Window) -> bool {
 }
 
 #[test]
+fn keep_mesh_old_version() {
+    let _window = one_window();
+    for (name, size, scale) in [("small", [900., 560.], 2.), ("wide", [1280., 720.], 1.)] {
+        let (mut app, dir) = mesh_project(name, false);
+        let Some(Job::Ready(tools)) = &mut app.make.tools else {
+            panic!()
+        };
+        tools.mesh_problem = Some(
+            "Keeping the mesh needs RAS Commander 0.130.0 or newer, 0.96.2 is installed.".into(),
+        );
+        let mut h = sized(app, size, scale);
+        select(&mut h, 3);
+        press(&mut h, PRE);
+        h.get_by_label_contains("0.96.2");
+        assert!(h.get_by_label(KEEP).accesskit_node().is_disabled());
+        assert!(!keeping(&h));
+        picture(&mut h, &format!("mesh old {name}"));
+        drop(h);
+        remove(dir);
+    }
+}
+
+#[test]
 fn keep_mesh_retry_asks_first() {
     let _window = one_window();
     for (name, size, scale) in [("small", [900., 560.], 2.), ("wide", [1280., 720.], 1.)] {

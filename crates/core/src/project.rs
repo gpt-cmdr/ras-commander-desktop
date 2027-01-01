@@ -99,6 +99,8 @@ pub struct PlanRow {
     pub geometry_hdf: Option<PathBuf>,
     pub tables: Result<std::sync::Arc<[crate::native::GeometryFile]>, String>,
     pub prepared_by: Option<String>,
+    pub input_mesh: Option<bool>,
+    pub result_mesh: Option<bool>,
     /// Why the plan file could not be read.
     pub error: Option<String>,
     /// Whether the geometry has a 2D flow area. `None` when its text cannot be read.
@@ -174,8 +176,10 @@ impl Project {
             else {
                 continue;
             };
+            p.result_mesh = r.mesh_kept;
             let maker = format!("HEC-RAS {}", r.hec_ras);
             if matches!(&p.input, Input::Ready { path, .. } if path == file) {
+                p.input_mesh = r.mesh_kept;
                 p.prepared_by = Some(maker.clone());
             }
             let newer = written_ms(&folder.join(&p.geometry)) > p.results_ms;
@@ -187,6 +191,7 @@ impl Project {
             computed.push((
                 p.geometry.clone(),
                 crate::native::GeometryFile {
+                    mesh_kept: r.mesh_kept,
                     path: file.clone(),
                     modified_ms: p.results_ms,
                     started_ms: Some(r.started_ms),
@@ -319,6 +324,8 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
         geometry_hdf: None,
         tables: Ok(Default::default()),
         prepared_by: None,
+        input_mesh: None,
+        result_mesh: None,
         error: Some(error),
         two_d: None,
         authored_in: String::new(),
@@ -503,7 +510,9 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         latest_source,
         input_ms,
         tables: Ok(Default::default()),
-        prepared_by,
+        input_mesh: prepared_by.as_ref().and_then(|(_, kept)| *kept),
+        result_mesh: None,
+        prepared_by: prepared_by.map(|(name, _)| name),
         geometry_hdf: plan
             .geometry
             .as_ref()
@@ -524,6 +533,10 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
 }
 
 impl PlanRow {
+    pub fn kept_mesh(&self) -> bool {
+        self.input_mesh == Some(true) || self.result_mesh == Some(true)
+    }
+
     pub fn edits(&self) -> Option<String> {
         let Input::Ready { newer_sources, .. } = &self.input else {
             return None;

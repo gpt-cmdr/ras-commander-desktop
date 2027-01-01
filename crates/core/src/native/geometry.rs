@@ -373,6 +373,7 @@ impl Source {
 pub struct GeometryFile {
     pub path: PathBuf,
     pub description: String,
+    pub mesh_kept: Option<bool>,
     pub messages: Option<String>,
     pub attempt: Option<String>,
     pub version: Option<String>,
@@ -439,6 +440,7 @@ impl GeometryFiles {
             let by = format!("Made by HEC-RAS {}", run.hec_ras);
             files.push(GeometryFile {
                 description: format!("{by}. {state} (matching size and date count as unchanged)."),
+                mesh_kept: run.mesh_kept,
                 version: Some(run.hec_ras.clone()),
                 started_ms: Some(run.started_ms),
                 modified_ms: crate::engine::written_ms(&path),
