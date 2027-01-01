@@ -252,13 +252,13 @@ impl Source {
     }
 
     /// Checks what HEC-RAS made and copies it into the folder of the run. When this is done, all of it
-    /// has arrived.
+    /// has arrived. Returns the files as they are there.
     pub(super) fn publish(
         &self,
         plan: &Path,
         to: &Path,
         extras: &extras::Extras,
-    ) -> Result<(), NotKept> {
+    ) -> Result<Vec<(String, extras::State)>, NotKept> {
         use NotKept::Useless;
         let copy = &extras.copy;
         make_way(copy, to)?;
@@ -289,7 +289,10 @@ impl Source {
             for p in [x, hdf] {
                 super::patient_read(p).map_err(|e| match copy.try_exists() {
                     _ if e.kind() != std::io::ErrorKind::NotFound => not_yet(p, e),
-                    Ok(true) => Useless(format!("HEC-RAS did not write {}.", name(p))),
+                    Ok(true) => Useless(format!(
+                        "{} is not in the copy of the project that HEC-RAS worked in.",
+                        name(p)
+                    )),
                     Ok(false) => Useless(format!(
                         "HEC-RAS has finished this plan, but not all of its files are known to have \
                          arrived. {}",
@@ -305,12 +308,16 @@ impl Source {
             extras::patient(|| fs::write(messages, extras.messages.join("\n")))
                 .map_err(|e| not_yet(messages, e))?;
         }
+        let mut arrived = Vec::new();
         for (from, name) in &files {
             if (from != c || made_c) && (from != messages || shown) {
-                arrive(from, &to.join(name))?;
+                let to = to.join(name);
+                arrive(from, &to)?;
+                let gone = || NotKept::NotYet(format!("{} went away.", outside::shown(&to)));
+                arrived.push((name.clone(), extras::state(&to).ok_or_else(gone)?));
             }
         }
-        Ok(())
+        Ok(arrived)
     }
 
     /// Where the files are that HEC-RAS made, for a person. Those in the folder of the run are known to be

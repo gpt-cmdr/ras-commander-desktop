@@ -2682,7 +2682,7 @@ fn tables_count_when_all_of_them_have_arrived() {
         let why = run.why().unwrap();
         assert!(why.contains("not there any more"), "{why}");
         assert!(why.contains(&*outside::shown(&copy)), "{why}");
-        assert!(!why.contains("did not write"), "{why}");
+        assert!(!why.contains("is not in the copy"), "{why}");
         let named = why.contains(&*outside::shown(&folder)) && why.contains("M.g02.hdf");
         assert_eq!(named, what != "nothing", "{why}");
         assert!(fs::read(&place).ok() == before && offered(&model) == 0);
@@ -2725,6 +2725,108 @@ fn tables_count_when_all_of_them_have_arrived() {
             model.assert_clean(what);
         }
     }
+}
+
+/// Somebody takes the files away, or puts another one there, after they have arrived and before the program
+/// has finished the run. The copy has them still.
+fn went(what: &str, how: impl Fn(&Model, &Path)) {
+    for at in ["arrived", "written"] {
+        let model = tables(&format!("{what} after {at}"), at);
+        let source = model.copies()[0].join("M.g02.hdf");
+        let made = fs::read(&source).unwrap();
+        let folder = model.folder("p07");
+        let place = folder.join("M.g02.hdf");
+        how(&model, &folder);
+        let (_, runs) = model.open();
+        if what == "replaced" {
+            let why = runs[0].why().unwrap();
+            assert!(
+                runs[0].waits && why.contains(&*outside::shown(&place)),
+                "{why}"
+            );
+            assert_eq!(fs::read(&place).unwrap(), b"twelve bytes");
+            assert!(fs::read(&source).unwrap() == made && offered(&model) == 0);
+            if at == "written" {
+                let run = model.list().remove(0).leave(&model.notes());
+                assert_eq!(run.outcome(), Outcome::NotKept, "{run:?}");
+                assert!(model.open().1[0].left && offered(&model) == 0);
+                assert_eq!(fs::read(&place).unwrap(), b"twelve bytes");
+                assert!(fs::read(&source).unwrap() == made);
+                continue;
+            }
+            fs::remove_file(&place).unwrap();
+            model.open();
+        }
+        assert!(fs::read(&place).is_ok_and(|now| now == made), "{at}");
+        assert!(folder.join("M.x02").is_file(), "{at}");
+        assert_eq!(
+            (model.records(), offered(&model)),
+            (vec!["p07 written".into()], 1)
+        );
+        model.assert_clean(at);
+    }
+}
+
+#[test]
+fn tables_that_went_come_again() {
+    went("removed", |_, folder| {
+        fs::remove_file(folder.join("M.g02.hdf")).unwrap();
+    });
+}
+
+#[test]
+fn tables_that_were_replaced_are_in_the_way() {
+    went("replaced", |_, folder| {
+        fs::write(folder.join("M.g02.hdf"), "twelve bytes").unwrap();
+    });
+}
+
+#[test]
+fn tables_come_again_with_their_folder() {
+    went("folder moved", |model, folder| {
+        fs::rename(folder, model.0.join("elsewhere")).unwrap();
+    });
+}
+
+#[test]
+fn tables_come_again_into_an_empty_folder() {
+    went("folder empty", |model, folder| {
+        fs::rename(folder, model.0.join("elsewhere")).unwrap();
+        fs::create_dir(folder).unwrap();
+    });
+}
+
+/// Without the copy nobody can bring it again.
+#[test]
+fn tables_without_their_execution_file_do_not_count() {
+    for at in ["arrived", "written"] {
+        let model = tables(&format!("no execution file after {at}"), at);
+        fs::remove_file(model.folder("p07").join("M.x02")).unwrap();
+        fs::remove_dir_all(&model.copies()[0]).unwrap();
+        let (_, runs) = model.open();
+        assert_eq!(
+            (model.records(), offered(&model)),
+            (vec!["p07 failed".into()], 0)
+        );
+        let why = runs[0].why().unwrap();
+        assert!(why.contains("not there any more"), "{why}");
+        assert!(model.folder("p07").join("M.g02.hdf").is_file());
+        model.assert_clean(at);
+    }
+}
+
+/// A file is gone from the copy, and nobody knows whether HEC-RAS ever wrote it.
+#[test]
+fn a_file_that_is_not_in_the_copy() {
+    let model = tables("one file is gone", "ended");
+    fs::remove_file(model.copies()[0].join("M.x02")).unwrap();
+    let run = model.open().1.remove(0);
+    assert_eq!(run.outcome(), Status::Failed.into());
+    let why = run.why().unwrap();
+    assert!(
+        why.starts_with("M.x02 is not in the copy of the project that HEC-RAS worked in."),
+        "{why}"
+    );
 }
 
 /// The record can say that a run is done while the note of its job still has it waiting.
@@ -2848,6 +2950,16 @@ fn a_run_without_its_folder_can_be_left() {
         let run = model.open().1.remove(0);
         assert!(run.waits);
         drop(held);
+        // The drive with the project is away.
+        let (project, away) = (model.0.join("model"), model.0.join("away"));
+        fs::rename(&project, &away).unwrap();
+        let run = run.leave(&model.notes());
+        assert!(run.waits && !run.left, "{run:?}");
+        let why = run.unsaved.as_deref().unwrap();
+        assert!(why.contains("Nothing was decided"), "{why}");
+        assert!(why.contains(&*outside::shown(&project)), "{why}");
+        assert!(!project.exists());
+        fs::rename(&away, &project).unwrap();
         fs::rename(&folder, model.0.join("elsewhere")).unwrap();
         // It can't be made again as long as something has its name.
         fs::write(&folder, "").unwrap();

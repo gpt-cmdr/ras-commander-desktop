@@ -85,14 +85,21 @@ struct Attempt {
     /// The file with its results, as it was before it was moved there.
     #[serde(default)]
     made: Option<State>,
-    /// Whether all files of a geometry step are in the folder. From then on nobody needs the copy.
+    /// The files of a geometry step as they are in the folder, from when all of them have arrived.
     #[serde(default)]
-    arrived: bool,
+    arrived: Vec<(String, State)>,
 }
 
 impl Attempt {
     fn number(&self) -> String {
         plan_number(&self.plan)
+    }
+
+    /// Whether all files of a geometry step are in the folder as they arrived. Then nobody needs the copy.
+    fn arrived(&self) -> bool {
+        let there =
+            |(name, was): &(String, State)| known(&self.folder.join(name)).as_ref() == Some(was);
+        !self.arrived.is_empty() && self.arrived.iter().all(there)
     }
 }
 
@@ -157,7 +164,7 @@ impl Job {
             geometry: None,
             folder: new_name(&order.runs_dir, plan),
             made: None,
-            arrived: false,
+            arrived: Vec::new(),
         });
         self.left = attempts.collect();
         fs::create_dir(&self.place).map_err(attempt::not_noted)?;
@@ -552,7 +559,6 @@ impl Job {
     /// Notes what the file with the results of a plan is like, before it is moved. Once it is gone, this tells
     /// whether the one in its place is the one that was moved there.
     fn moved(&mut self, at: usize, made: &Path) -> bool {
-        let known = |p: &Path| state(p).filter(|(_, time)| time.is_some());
         let a = &mut self.left[at];
         if let Some(made) = known(made) {
             a.made = Some(made);
@@ -562,17 +568,16 @@ impl Job {
         a.made.is_some() && a.made == known(&a.folder.join(made.file_name().unwrap_or_default()))
     }
 
-    /// Keeps what HEC-RAS made in a geometry step, and notes that all of it has arrived. Nothing else shows
-    /// that, neither the files nor their size and time.
+    /// Keeps what HEC-RAS made in a geometry step, and notes the files when all of them have arrived. Without
+    /// that note nothing shows that they have.
     fn publish(&mut self, at: usize) -> Result<(), NotKept> {
         let a = &self.left[at];
-        if a.arrived {
+        if a.arrived() {
             return Ok(());
         }
         let missing = || NotKept::Useless("The geometry record is missing.".into());
         let source = a.geometry.as_ref().ok_or_else(missing)?;
-        source.publish(&a.plan, &a.folder, &self.extras)?;
-        self.left[at].arrived = true;
+        self.left[at].arrived = source.publish(&a.plan, &a.folder, &self.extras)?;
         self.save().map_err(NotKept::NotYet)?;
         self.pause("arrived");
         Ok(())
@@ -818,7 +823,7 @@ impl Job {
         let copy = &self.extras.copy;
         let hdf = hdf_name(&a.plan, self.task);
         let places = match &a.geometry {
-            Some(g) if !a.arrived => g.places(copy, &a.folder),
+            Some(g) if !a.arrived() => g.places(copy, &a.folder),
             None if copy.join(&hdf).is_file() && !a.folder.join(&hdf).is_file() => {
                 let (made, others) = self.places();
                 format!("{made} {DELETE}{others}")
@@ -923,6 +928,11 @@ impl Words {
         let text = String::from_utf8_lossy(&whole);
         text.lines().map(str::to_owned).collect()
     }
+}
+
+/// What a file is like, when that is enough to know it again.
+fn known(p: &Path) -> Option<State> {
+    state(p).filter(|(_, time)| time.is_some())
 }
 
 fn needs_hec_ras(missing: &str, why: &str) -> String {
@@ -1093,7 +1103,17 @@ impl NativeRun {
     }
 
     /// Has the files that wait stay where they are, and doesn't wait for them any more.
-    pub fn leave(self, notes: &Path) -> Self {
+    pub fn leave(mut self, notes: &Path) -> Self {
+        // Nothing is made on a drive that is away.
+        if let Some(project) = self.folder.ancestors().nth(DEEP)
+            && !project.is_dir()
+        {
+            self.unsaved = Some(format!(
+                "Nothing was decided, because the project can't be reached: {}",
+                outside::shown(project)
+            ));
+            return self;
+        }
         let ours = |j: &Job| here(&j.computer) && j.has(&self.folder) && j.waits.is_some();
         if let Some(job) = place(&self, notes).and_then(|p| Job::hold(&p, ours)) {
             let left = job.leave();
