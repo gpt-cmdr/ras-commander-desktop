@@ -10,7 +10,7 @@
 
 use super::*;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{By, Queryable as _};
+use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
 use ras_gui_core::layers::Layers;
 use ras_gui_core::mapper::{Item, Mapper, What};
 use ras_gui_core::native::{Release, Tools};
@@ -1272,7 +1272,7 @@ fn stopping_to_close_draws_stopping_and_then_closes_without_a_child() {
     h.state_mut().select(5, &ctx);
     h.run_steps(3);
     super::early_tests::looked(&mut h);
-    press(&mut h, "Create them");
+    press(&mut h, "Run Pre-compute");
     wait(&mut h, "HEC-RAS on plan 06", |a| {
         a.make.stage("p06") == Some(true) && copies()
     });
@@ -1483,7 +1483,7 @@ fn solvers_that_cannot_apply_are_off_and_missing_inputs_are_listed() {
     assert_eq!(release(&h), "7.0.2");
     h.state_mut().check_selected(&ctx);
     wait(&mut h, "assessment as 7.0.2", checked);
-    h.get_by_label("Model was authored in HEC-RAS 6.4.1");
+    h.get_by_label_contains("•  HEC-RAS 6.4.1");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -1781,7 +1781,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     h.run_steps(3);
     h.get_by_label("Not prepared");
     picture(&mut h, "not prepared");
-    press(&mut h, "Create them");
+    press(&mut h, "Run Pre-compute");
     wait(&mut h, "files", |a| {
         !a.make.working() && matches!(a.plan().unwrap().input, Input::Ready { .. })
     });
@@ -1863,7 +1863,7 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     h.state_mut().select(4, &ctx);
     h.run_steps(3);
     super::early_tests::looked(&mut h);
-    press(&mut h, "Create the files of 3 plans");
+    press(&mut h, "Pre-compute 3 plans");
     wait(&mut h, "failure", |a| a.make.failed.contains_key("p05"));
     let why = &h.state().make.failed["p05"];
     assert!(
@@ -1917,7 +1917,10 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     std::fs::write(&plan, text.replace("Plan Title=", "Plan Title=Renamed ")).unwrap();
     h.state_mut().select(4, &ctx);
     h.run_steps(3);
-    h.get_all_by_label("Create them").next().unwrap().click();
+    h.get_all_by_label("Run Pre-compute")
+        .next()
+        .unwrap()
+        .click();
     wait(&mut h, "news of a plan that failed", |a| {
         let plans = &a.project.as_ref().unwrap().plans;
         plans[4].title.starts_with("Renamed ")
@@ -2230,8 +2233,10 @@ fn a_hec_ras_failure_shows_until_the_engine_runs_the_plan() {
     press(&mut h, "Stop");
     wait(&mut h, "stop", |a| !a.busy());
     let shown = |h: &Harness<'static, App>| {
-        h.query_all_by_label_contains("It could not be done")
-            .count()
+        h.get_by_label("Details of compute")
+            .accesskit_node()
+            .description()
+            .is_some_and(|d| d.contains("Failed")) as usize
     };
     assert!(shown(&h) > 0);
     h.state_mut().ticked = ["p02".to_owned()].into();

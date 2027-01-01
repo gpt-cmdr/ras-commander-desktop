@@ -108,6 +108,9 @@ fn script(args: &[String]) {
     };
     for n in plans {
         let text = std::fs::read_to_string(folder.join(format!("M.p{n}"))).unwrap_or_default();
+        if let Some(expected) = text.lines().find_map(|l| l.strip_prefix("Expect=")) {
+            assert_eq!(task, expected);
+        }
         let on = text.contains("Fake=computes on");
         if n != "10" {
             let since = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis();
@@ -188,7 +191,22 @@ fn hec_ras(project: &str, exe: &str, task: &str, n: &str) {
         wait_for_go(beside);
     }
     if task == "geometry" {
-        return geometry(folder);
+        geometry(folder);
+        let text = std::fs::read_to_string(folder.join(format!("M.p{n}"))).unwrap();
+        if text.contains("Fake=several") {
+            let g = text
+                .lines()
+                .find_map(|l| l.strip_prefix("Geom File=g"))
+                .unwrap();
+            for ext in ["g", "x"] {
+                let suffix = if ext == "g" { ".hdf" } else { "" };
+                let file = |id: &str| folder.join(format!("M.{ext}{id}{suffix}"));
+                if g != "02" {
+                    std::fs::rename(file("02"), file(g)).unwrap();
+                }
+            }
+        }
+        return;
     }
     made(folder, n, task == "prepare", exe);
     if task == "compute" {

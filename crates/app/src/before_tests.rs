@@ -906,7 +906,12 @@ fn preprocessing_that_stops_says_why_and_offers_the_rest() {
     choose(&mut h, 4);
     wait(&mut h, "assessment", checked);
     h.run_steps(3);
-    h.get_by_label("Preprocessing stopped: RAS: Warning in p05");
+    press(&mut h, "Details of pre-compute");
+    h.get_all_by_label_contains("RAS: Warning in p05")
+        .next()
+        .unwrap();
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
     let row = "Never computed Preprocessed with 6.4.1";
     assert!(h.query_all_by_label(row).count() > 0);
     none(&h, "Never computed Failed");

@@ -216,6 +216,16 @@ pub(super) fn primary(ui: &mut Ui, enabled: bool, label: &str) -> Response {
     ui.add_enabled(enabled, button.min_size(vec2(96.0, CONTROL)))
 }
 
+pub(super) fn step_button(ui: &mut Ui, enabled: bool, label: &str, leads: bool) -> Response {
+    let c = of(ui);
+    let button = if enabled && leads {
+        egui::Button::new(RichText::new(label).color(c.on_primary)).fill(c.primary)
+    } else {
+        egui::Button::new(label)
+    };
+    ui.add_enabled(enabled, button.min_size(vec2(68., 22.)))
+}
+
 /// A button that stands out if it is the one that leads on.
 pub(super) fn button(ui: &mut Ui, enabled: bool, label: &str, leads: bool) -> Response {
     match leads {

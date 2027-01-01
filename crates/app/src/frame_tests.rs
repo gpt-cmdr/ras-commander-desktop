@@ -983,20 +983,24 @@ fn the_line_at_the_bottom_stops_hec_ras_too() {
     h.state_mut().select(5, &ctx);
     h.state_mut().map_job = None;
     h.run_steps(3);
-    press(&mut h, "Create them");
+    press(&mut h, "Run Pre-compute");
     wait(&mut h, "work", |a| a.make.stage("p06") == Some(true));
     wait(&mut h, "news", |a| {
         a.make.now().is_some_and(|now| now.contains("nothing"))
     });
     // What is in the way, and not the stage it was in.
-    let quiet = "HEC-RAS 6.6 is preparing p06, but nothing has moved since 14:32";
+    let quiet = "HEC-RAS 6.4.1 is preparing p06, but nothing has moved since 14:32";
     let bottom = h.ctx.content_rect().bottom() - 40.0;
     let said = |h: &Harness<'static, App>| {
         let mut said = h.get_all_by_label(quiet);
         said.any(|label| label.rect().top() > bottom)
     };
     assert!(said(&h));
-    assert!(h.query_by_label_contains("Geometry preprocessor").is_none());
+    // The step's name stays on the page, but is not what the bottom line says.
+    assert!(
+        h.query_all_by_label_contains("Geometry preprocessor")
+            .all(|n| n.rect().top() < bottom)
+    );
     press(&mut h, "Stop the work of HEC-RAS");
     wait(&mut h, "stop", |a| !a.make.working());
     drop(h);

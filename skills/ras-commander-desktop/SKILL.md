@@ -25,7 +25,9 @@ another one.
    `hec_ras_not_ready_because` what is missing. When the whole field is null once `checking` is false, nothing was found, or the engine is too old
    to look: the plan can still be refused once it is prepared.
 2. `select_plan` to look at another plan, then `project_state` again.
-3. `start_run` asks the person for approval. It returns at once. Follow `run_status` every few seconds:
+3. In `start_run` use `step` with `geometry`, `pre-compute` or `compute` for one step of an unsteady plan.
+   Follow that plan’s `steps` in `project_state`. For Compute, omitting `step` always asks for the engine.
+   `start_run` asks the person for approval. It returns at once. Follow `run_status` every few seconds:
    `awaiting_approval`, `declined`, `running`, then `finished`. While plans run, `runs` lists each of
    them, also with `awaiting_approval`; the person may have started others. `doing` is what the window says of a
    run: its stage, how far it is and, when that can be told, about how long it still takes. `progress` is the

@@ -690,8 +690,8 @@ pub(super) fn leading(h: &mut Harness<'static, App>) -> Vec<String> {
         "Run plan",
         "Run it anyway",
         "Run with all 2 solvers",
-        "Create them",
-        "Prepare it anyway",
+        "Run Pre-compute",
+        "Run Pre-compute anyway",
         "Use HEC-RAS",
         "Run as 7.0.2",
         "Look for HEC-RAS again",
@@ -751,7 +751,7 @@ fn at_most_one_button_stands_out_on_a_plans_page() {
         (1, false, &["Run plan"], &["Run plan"]),
         (1, true, &["Run plan"], &[]),
         (2, false, &["Run plan"], &["Run plan"]),
-        (3, false, &["Create them"], &[]),
+        (3, false, &["Run Pre-compute"], &[]),
         (3, true, &["Run plan"], &[]),
     ] {
         for (tools, leads) in [(&found, here), (&missing, without)] {
@@ -846,7 +846,10 @@ fn plans_are_prepared_without_hec_ras_or_it_says_what_is_needed() {
     let create = |h: &mut Harness<'static, App>, plan: usize| {
         choose(h, plan);
         h.run_steps(3);
-        h.get_all_by_label("Create them").next().unwrap().click();
+        h.get_all_by_label("Run Pre-compute")
+            .next()
+            .unwrap()
+            .click();
         h.run_steps(2);
         wait(h, "files", |a| !a.make.working());
     };
@@ -895,12 +898,12 @@ fn files_a_plan_names_and_lacks_are_said_before_anything_is_copied() {
     h.get_all_by_label_contains("are not there: start.rst")
         .next()
         .unwrap();
-    assert!(h.query_by_label("Create them").is_none());
-    assert!(h.query_all_by_label("Try it anyway").count() > 0);
+    assert!(h.query_by_label("Run Pre-compute").is_none());
+    assert!(h.query_all_by_label("Try Pre-compute anyway").count() > 0);
     h.get_by_label("p05 names files that are not there. Select it to see them.");
     picture(&mut h, "files that are not there");
     super::early_tests::looked(&mut h);
-    press(&mut h, "Create the files of 2 plans");
+    press(&mut h, "Pre-compute 2 plans");
     wait(&mut h, "the first", |a| a.make.stage("p06") == Some(true));
     assert_eq!(h.state().make.stage("p05"), None);
     h.state_mut().make.stop();
@@ -1497,7 +1500,7 @@ fn prepare_all_checks_each_plan() {
     super::early_tests::looked(&mut h);
     h.run_steps(3);
     assert!(
-        h.get_by_label("Create the files of 3 plans")
+        h.get_by_label("Pre-compute 3 plans")
             .accesskit_node()
             .is_disabled()
     );

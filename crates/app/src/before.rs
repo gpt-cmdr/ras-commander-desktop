@@ -280,6 +280,7 @@ impl App {
     pub(super) fn forget_before(&mut self) {
         self.before = None;
         self.later.clear();
+        self.make.after = None;
     }
 
     /// Gives the plans to be run the files they have by now, and has the engine look at those that

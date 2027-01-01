@@ -267,6 +267,7 @@ pub struct GeometryFile {
     pub attempt: Option<String>,
     pub version: Option<String>,
     pub computed: Option<String>,
+    pub started_ms: Option<u64>,
     pub changed: bool,
 }
 
@@ -323,6 +324,7 @@ impl GeometryFiles {
             files.push(GeometryFile {
                 description: format!("{by}. {state} (matching size and date count as unchanged)."),
                 version: Some(run.hec_ras.clone()),
+                started_ms: Some(run.started_ms),
                 computed: Some(crate::engine::stamp(run.started_ms / 1000)),
                 attempt: run.attempt().map(String::from),
                 messages: extras::messages(&path),

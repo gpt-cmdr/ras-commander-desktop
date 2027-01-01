@@ -97,6 +97,8 @@ pub struct PlanRow {
     pub input_messages: Option<String>,
     /// The geometry HDF, when there is one.
     pub geometry_hdf: Option<PathBuf>,
+    pub tables: Result<std::sync::Arc<[crate::native::GeometryFile]>, String>,
+    pub prepared_by: Option<String>,
     /// Why the plan file could not be read.
     pub error: Option<String>,
     /// Whether the geometry has a 2D flow area. `None` when its text cannot be read.
@@ -134,7 +136,7 @@ impl Project {
         let catalog = ProjectCatalog::open(path).map_err(|e| e.to_string())?;
         let current = catalog.current_plan.as_ref().map(|p| p.path.clone());
         let mut reader = Reader::default();
-        let plans = catalog
+        let mut plans: Vec<_> = catalog
             .plans
             .iter()
             .map(|entry| {
@@ -149,6 +151,12 @@ impl Project {
             })
             .collect();
         let folder = catalog.source.path.parent().unwrap_or(Path::new("."));
+        let mut files = crate::native::GeometryFiles::new(&runs_dir(folder));
+        for p in &mut plans {
+            if p.error.is_none() {
+                p.tables = files.for_plan(&p.path).map(Into::into);
+            }
+        }
         Ok(Self {
             path: catalog.source.path.clone(),
             title: catalog.title.clone(),
@@ -259,6 +267,8 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
         messages: None,
         input_messages: None,
         geometry_hdf: None,
+        tables: Ok(Default::default()),
+        prepared_by: None,
         error: Some(error),
         two_d: None,
         authored_in: String::new(),
@@ -377,6 +387,7 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
     };
     let own_input = own_input.filter(|p| p.starts_with(&runs) && own_results != Some(*p));
     let input_messages = own_input.and_then(crate::native::messages);
+    let prepared_by = own_input.and_then(crate::native::prepared_by);
     let authored_in = text_version(&program_version);
     let written_by = written_by.unwrap_or_else(|| authored_in.clone());
     PlanRow {
@@ -432,6 +443,8 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         results_not_read,
         edited_ms,
         input_ms,
+        tables: Ok(Default::default()),
+        prepared_by,
         geometry_hdf: plan
             .geometry
             .as_ref()

@@ -60,7 +60,7 @@ fn start_in_another_process() {
 
 /// A window that computes plan p07 in HEC-RAS, which goes on until a file `go` is beside the project,
 /// and a project that isn't open in this window yet.
-fn elsewhere(name: &str) -> (Child, App, PathBuf) {
+pub(super) fn elsewhere(name: &str) -> (Child, App, PathBuf) {
     let beside = std::env::temp_dir().join(format!("ras-gui-{name}"));
     let _ = std::fs::remove_dir_all(&beside);
     let (mut app, dir) = with_hec_ras(&format!("{name}/model"));
@@ -85,7 +85,7 @@ fn elsewhere(name: &str) -> (Child, App, PathBuf) {
 }
 
 /// Opens the project, and selects the plan that is being computed.
-fn look_at(mut app: App, prj: &Path) -> Harness<'static, App> {
+pub(super) fn look_at(mut app: App, prj: &Path) -> Harness<'static, App> {
     open(&mut app, prj);
     app.below = Some(Tab::Runs);
     let mut h = harness(app);
@@ -132,7 +132,7 @@ fn assert_nothing_beside(prj: &Path) {
 }
 
 /// Until the window that had it is gone, and this one looks after it.
-fn taken_over(h: &mut Harness<'static, App>) {
+pub(super) fn taken_over(h: &mut Harness<'static, App>) {
     let start = Instant::now();
     wait(h, "automatic takeover", |a| {
         assert!(start.elapsed().as_secs() < 20, "no automatic takeover");
@@ -579,7 +579,8 @@ fn a_plan_that_hec_ras_did_not_begin_does_not_have_the_error_of_another() {
     let why = &app.make.failed["p04"];
     assert!(why.contains("did not begin with this plan"), "{why}");
     assert!(!why.contains("memory"), "{why}");
-    h.get_by_label_contains("It could not be done. HEC-RAS did not begin");
+    press(&mut h, "Details of compute");
+    h.get_by_label_contains("HEC-RAS did not begin");
     picture(&mut h, "plan that HEC-RAS did not begin");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();

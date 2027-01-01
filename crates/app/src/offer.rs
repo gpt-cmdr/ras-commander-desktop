@@ -40,8 +40,7 @@ impl App {
     /// questions about the open project come first.
     pub(super) fn offer_is_shown(&self) -> bool {
         let closes = self.closing || self.confirm_close;
-        let behind =
-            self.copy.is_some() || closes || self.agent.ask.is_some() || self.before.is_some();
+        let behind = self.copy.is_some() || closes || self.agent.asking() || self.before.is_some();
         !behind && self.offer.as_ref().is_some_and(|j| j.ready().is_some())
     }
 

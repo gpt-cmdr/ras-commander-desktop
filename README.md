@@ -67,14 +67,17 @@ most PCs with HEC-RAS have it.
   for plans with 2D areas, on an engine from 0.7.
 - **HEC-RAS as the solver**: HEC-RAS is the last entry in the list of solvers. The list beside it then
   has the installed versions, with the one the plans were authored in, or the nearest to it, picked. It
-  also runs plans the engine has no input for. Where **Run plan** would use another version than the
+  also runs plans the engine has no input for. Where **Compute** would use another version than the
   ticked plans, that version is beside it. When the version you picked is not found any more, no plan runs
   in HEC-RAS until you pick another one.
-- **Create them**: makes the files the engine reads for a plan that lacks them, with the Rust pre-compute
-  program or HEC-RAS. It first says which files the plan names are not there.
+- On an unsteady plan, **Geometry preprocessor** makes the tables in a copy. **Show tables** and
+  **Messages** open what it made and what HEC-RAS said. **Pre-compute** makes the files the engine
+  reads. **Compute** runs the plan. HEC-RAS as solver handles all three itself. Click a state for details.
+  Use **Steps** beside **Run ticked plans** for the first two steps alone. For shared geometry, the
+  first ticked plan in project order sets the HEC-RAS version unless you picked one for all plans.
 - **Early check**: HEC-RAS can take hours to prepare a large plan. Before that, the engine looks at each
   plan that is not prepared. One that no solver could run even then is marked **Can't run**, with the
-  reason, and is left out of **Create the files of N plans** unless you ask for it. When another HEC-RAS
+  reason, and is left out of **Pre-compute N plans** unless you ask for it. When another HEC-RAS
   version would run it, that is offered. It needs an engine that has the `early-check` command.
 - **Runs**: every run so far with the solver that actually ran, its time and its log. **Run with all
   solvers** runs one plan with each solver that accepts it, one after another.
@@ -165,7 +168,7 @@ under `prepared`. The project's own file is not touched.
 
 ## HEC-RAS
 
-When `fast-precompute` is beside this program, **Create them** tries it first. It needs neither HEC-RAS
+When `fast-precompute` is beside this program, **Pre-compute** tries it first. It needs neither HEC-RAS
 nor Python, and takes only the plans it is qualified for. Other plans, and running plans in HEC-RAS, need
 Windows, HEC-RAS and Python with [RAS Commander](https://github.com/gpt-cmdr/ras-commander)
 (`pip install "ras-commander[compute]"`; set `RAS_COMMANDER_PYTHON` when `python` is not the one that has it).
@@ -203,7 +206,7 @@ them.
 ## Limits
 
 - The engine needs a plan HDF (`.p##.tmp.hdf` or a completed `.p##.hdf`) and the `.b##` and `.x##`
-  files beside it, whole and from the same preparation. **Create them** makes them. This program does not
+  files beside it, whole and from the same preparation. **Pre-compute** makes them. This program does not
   edit plans.
 - Which plans run is up to the engine; its `docs/known-gaps.md` lists what it refuses.
 - The early check finds what is certain to be refused. A plan it says nothing about can still be refused

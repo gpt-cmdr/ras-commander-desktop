@@ -684,6 +684,12 @@ impl Job {
                 let hash = stop.map(|stop| result_hash(&results, stop)).transpose();
                 self.end_as(at, |r| {
                     r.end(Status::Written, None, Some(ms));
+                    if r.task == Task::Prepare {
+                        r.extra.insert(
+                            "prepared_by".into(),
+                            json!(format!("HEC-RAS {}", r.hec_ras)),
+                        );
+                    }
                     (r.result_hash_issue, r.result_sha256) = (hash.err(), hash.ok().flatten());
                 });
             }
@@ -732,7 +738,11 @@ impl Job {
         {
             return Some(why);
         }
-        self.end(at, Status::Written, None, Some(now_ms()));
+        self.end_as(at, |r| {
+            r.end(Status::Written, None, Some(now_ms()));
+            r.extra
+                .insert("prepared_by".into(), json!("fast-precompute"));
+        });
         None
     }
 

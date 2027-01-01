@@ -63,7 +63,7 @@ fn a_plan_no_solver_runs_says_so_before_it_is_prepared() {
     shows(&h, "Preparing this plan would not help");
     shows(&h, "An SA/2D connection has a weir, gate or culvert setup");
     shows(&h, "The geometry was edited after RAS Mapper");
-    shows(&h, "Prepare it anyway");
+    shows(&h, "Run Pre-compute anyway");
     assert!(h.query_by_label_contains("Run as").is_none());
     let app = h.state();
     let plans = app.project.as_ref().unwrap().plans.clone();
@@ -142,8 +142,8 @@ fn a_plan_no_solver_runs_says_so_before_it_is_prepared() {
     h.run_steps(3);
     // One nothing was found against is offered as before.
     select(&mut h, 4);
-    shows(&h, "Create them");
-    assert!(h.query_by_label("Prepare it anyway").is_none());
+    shows(&h, "Run Pre-compute");
+    assert!(h.query_by_label("Run Pre-compute anyway").is_none());
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -189,7 +189,7 @@ fn a_plan_another_version_may_run_is_offered_that_version() {
     assert_eq!(h.state().version, Some(Version::V70));
     let kept = h.state().settings.choices.solve_as();
     assert_eq!(kept, Some(Version::V70), "it is no choice");
-    shows(&h, "Create them");
+    shows(&h, "Run Pre-compute");
     assert!(
         h.query_by_label_contains("No solver of the engine")
             .is_none()
@@ -226,7 +226,7 @@ fn a_project_without_a_prepared_plan_is_looked_at_too() {
     let found = plans.iter().filter(|p| app.early(p).is_some());
     let found: Vec<&str> = found.map(|p| p.number.as_str()).collect();
     assert_eq!(found, ["p05"]);
-    shows(&h, "Create the files of 2 plans");
+    shows(&h, "Pre-compute 2 plans");
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -237,7 +237,7 @@ fn a_plan_prepared_all_the_same_is_left_to_the_full_check() {
     let _window = one_window();
     let (mut h, dir) = unprepared("early-anyway", &[("04", "Fake=never runs")]);
     select(&mut h, 3);
-    h.get_all_by_label("Prepare it anyway")
+    h.get_all_by_label("Run Pre-compute anyway")
         .next()
         .unwrap()
         .click();
@@ -262,11 +262,11 @@ fn plans_no_solver_runs_are_left_out_when_all_are_prepared() {
     let never = "Fake=never runs";
     let (mut h, dir) = unprepared("early-all", &[("04", never), ("06", never)]);
     shows(&h, "No solver of the engine can run 2 of the plans");
-    shows(&h, "Create the files of 1 plan");
+    shows(&h, "Pre-compute 1 plan");
     press(&mut h, "Prepare those 2 all the same");
-    shows(&h, "Create the files of 3 plans");
+    shows(&h, "Pre-compute 3 plans");
     press(&mut h, "Prepare those 2 all the same");
-    press(&mut h, "Create the files of 1 plan");
+    press(&mut h, "Pre-compute 1 plan");
     wait(&mut h, "files", |a| !a.make.working());
     // Plan 05 is the one the stand-in for HEC-RAS cannot do. The others were not tried.
     let failed: Vec<_> = h.state().make.failed.keys().cloned().collect();
@@ -292,7 +292,7 @@ fn an_engine_without_the_early_check_is_not_asked() {
     select(&mut h, 3);
     let plan = h.state().plan().unwrap().clone();
     assert!(!h.state().early_waits(&plan) && h.state().early(&plan).is_none());
-    shows(&h, "Create them");
+    shows(&h, "Run Pre-compute");
     assert!(!h.state().can_follow(&plan));
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();

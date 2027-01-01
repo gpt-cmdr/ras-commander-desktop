@@ -12,7 +12,7 @@ use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::consents::Consent;
 use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
-use ras_gui_core::native::{NativeRun, Texts};
+use ras_gui_core::native::{NativeRun, Task, Texts};
 use ras_gui_core::project::Input;
 use ras_gui_core::refusals;
 use serde_json::{Value, json};
@@ -55,6 +55,7 @@ pub(super) struct Agent {
     pub snapshots: super::snapshots::Service,
     pub server: Option<Server>,
     pub ask: Option<Ask>,
+    pub step: Option<(String, Task, Job<Texts>)>,
     pub shown: bool,
     /// The last run asked for was declined.
     declined: bool,
@@ -71,6 +72,10 @@ pub(super) struct Agent {
 }
 
 impl Agent {
+    pub fn asking(&self) -> bool {
+        self.ask.is_some() || self.step.is_some()
+    }
+
     pub fn new(log_file: Option<PathBuf>) -> Self {
         Self {
             log_file,
@@ -221,6 +226,7 @@ impl App {
     pub(super) fn forget_calls(&mut self) {
         self.agent.snapshots.disconnect();
         self.agent.ask = None;
+        self.agent.step = None;
         self.agent.map = None;
         self.agent.loaded = None;
     }
@@ -362,8 +368,38 @@ impl App {
     }
 
     fn ask_to_run(&mut self, run: &StartRun, ctx: &egui::Context) -> Answer {
-        if self.agent.ask.is_some() {
+        if self.agent.asking() {
             return Err("an earlier run is still waiting for approval".into());
+        }
+        let task = match run.step.as_deref() {
+            Some("geometry") => Some(Task::Geometry),
+            Some("pre-compute") => Some(Task::Prepare),
+            Some("compute") if self.hec_ras => Some(Task::Compute),
+            _ => None,
+        };
+        if let Some(task) = task {
+            if run.solver.is_some()
+                || run.threads.is_some()
+                || run.follow_hec_ras_exactly.is_some()
+                || !run.allow_unqualified.is_empty()
+            {
+                return Err("Only engine runs take solver options".into());
+            }
+            self.tools(ctx);
+            let i = self.plan_index(run.plan.as_deref())?;
+            let project = self.project.as_ref().unwrap();
+            let p = project.plans.get(i).ok_or("No plan selected")?;
+            if let Some(why) = self.step_block(p, task) {
+                return Err(format!("not now: {why}"));
+            }
+            let (prj, path) = (project.path.clone(), p.path.clone());
+            self.agent.declined = false;
+            self.agent.step = Some((
+                p.number.clone(),
+                task,
+                Job::start(ctx, move || Texts::of(&prj, &path)),
+            ));
+            return Ok(json!({"state":"awaiting_approval","step":run.step}).into());
         }
         let looked = self.tools(ctx).is_some();
         let hec_ras = looked.then(|| self.native_problem());
@@ -499,7 +535,7 @@ impl App {
                 })
             });
             // The person can start others while an agent waits for a yes.
-            let asked = self.agent.ask.is_some();
+            let asked = self.agent.asking();
             let all = self.overall();
             return json!({
                 "state": if asked { "awaiting_approval" } else { "running" },
@@ -511,7 +547,7 @@ impl App {
                 "overall": all.text(),
             });
         }
-        if self.agent.ask.is_some() {
+        if self.agent.asking() {
             return json!({"state": "awaiting_approval"});
         }
         if self.agent.declined {
@@ -543,6 +579,7 @@ impl App {
                     Input::Missing { reason, .. } => (None, Some(reason), None, &[][..]),
                 };
                 json!({"plan": p.number, "title": p.title, "flow": p.flow_kind,
+                       "steps":self.steps_json(p),
                        "current": p.current, "window": p.window, "authored_in_hec_ras": p.authored_in, "input": input,
                        "no_input_because": missing, "newer_input_not_used_because": passed_over,
                        "edited_since_input": edited, "hec_ras_results": p.native_results,
@@ -729,6 +766,59 @@ impl App {
 
     /// Asks the user about a run the agent wants.
     pub(super) fn approval(&mut self, ctx: &egui::Context) {
+        if let Some((number, task, mut read)) = self.agent.step.take() {
+            read.poll();
+            let project = self.project.clone();
+            let Some(p) = project
+                .iter()
+                .flat_map(|p| &p.plans)
+                .find(|p| p.number == number)
+            else {
+                return self.decline_run(ctx);
+            };
+            let step = match task {
+                Task::Geometry => "Geometry preprocessor",
+                Task::Prepare => "Pre-compute",
+                Task::Compute => "Compute",
+            };
+            let why = self.step_block(p, task);
+            let (mut allow, mut decline) = (false, false);
+            look::question(ctx, "agent step").show(ctx, |ui| {
+                ui.set_width(400.);
+                ui.heading("An agent asks to run a step");
+                ui.label(format!("{}  {}", p.number, p.title));
+                ui.strong(format!("{step} · {}", self.with_step(p, task)));
+                if let Some(why) = &why {
+                    ui.label(why);
+                }
+                if !p.missing_files().is_empty() {
+                    ui.label(format!("Missing: {}", p.missing_files().join(", ")));
+                }
+                ui.horizontal(|ui| {
+                    allow = ui
+                        .add_enabled(
+                            why.is_none() && read.ready().is_some(),
+                            egui::Button::new("Allow this run"),
+                        )
+                        .clicked();
+                    decline = ui.button("Decline").clicked();
+                });
+            });
+            if decline || read.poll_gone() {
+                self.decline_run(ctx);
+            } else if allow && let Some(texts) = read.ready() {
+                self.agent
+                    .record(ctx, "step approved in the window".into(), &Ok(()));
+                if task == Task::Compute {
+                    self.enqueue([], &[p], texts, ctx);
+                } else {
+                    self.order(&[p], task, None, texts, ctx);
+                }
+            } else {
+                self.agent.step = Some((number, task, read));
+            }
+            return;
+        }
         self.look_again_for_agent(ctx);
         let Some(ask) = &self.agent.ask else { return };
         let mut plans = self.project.iter().flat_map(|p| &p.plans);
@@ -826,6 +916,7 @@ impl App {
 
     pub(super) fn decline_run(&mut self, ctx: &egui::Context) {
         self.agent.ask = None;
+        self.agent.step = None;
         self.agent.declined = true;
         let no = Err("declined in the window".into());
         self.agent.record(ctx, "run".into(), &no);

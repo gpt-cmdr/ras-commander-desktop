@@ -566,6 +566,11 @@ fn plan_number(plan: &Path) -> String {
 /// How many folders below the project's the one of an attempt is.
 const DEEP: usize = 3;
 
+pub(crate) fn prepared_by(input: &Path) -> Option<String> {
+    let r = runs::record(input.parent()?)?;
+    r.extra.get("prepared_by")?.as_str().map(String::from)
+}
+
 /// Folder of what HEC-RAS made for a project's plans.
 fn made_dir(runs_dir: &Path) -> PathBuf {
     runs_dir.join("hec-ras")

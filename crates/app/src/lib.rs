@@ -27,6 +27,7 @@ mod snapshot_picture;
 #[cfg(test)]
 mod snapshot_tests;
 mod snapshots;
+mod steps;
 mod tables_panel;
 mod tree;
 mod validation;
@@ -626,6 +627,7 @@ impl App {
                 self.watch_runs(ctx);
                 if !same {
                     // Another project's plans have the same numbers.
+                    self.make.failed_step.clear();
                     self.make.failed.clear();
                     self.make.stopped.clear();
                     self.make.changed.clear();
@@ -637,6 +639,7 @@ impl App {
                 self.project = Some(Arc::new(p));
                 self.fit_solver();
                 self.forget_answers();
+                self.agent.step = None;
                 self.agent.ask = None;
                 self.forget_before();
                 self.viewed = None;
@@ -973,7 +976,7 @@ impl App {
             .frame(look::line(ui, 4))
             .show(ui, |ui| self.top_bar(ui, &ctx));
         if !self.notices.is_empty() {
-            egui::Panel::top("notices")
+            egui::Panel::bottom("notices")
                 .frame(look::line(ui, 4))
                 .show(ui, |ui| self.notices(ui));
         }
@@ -1003,7 +1006,7 @@ impl App {
             self.stopping_notice(&ctx);
         } else if self.confirm_close {
             self.close_question(&ctx);
-        } else if self.agent.ask.is_some() {
+        } else if self.agent.asking() {
             self.approval(&ctx);
         } else if self.before.is_some() {
             self.before_question(&ctx);
@@ -1136,13 +1139,13 @@ impl App {
         if egui::Popup::is_any_open(ctx) {
             return;
         }
-        if self.confirm_close || self.agent.ask.is_some() || self.question().is_some() {
+        if self.confirm_close || self.agent.asking() || self.question().is_some() {
             if !escape() {
                 return;
             }
             if self.confirm_close {
                 self.confirm_close = false;
-            } else if self.agent.ask.is_some() {
+            } else if self.agent.asking() {
                 self.decline_run(ctx);
             } else {
                 self.before = None;
@@ -1391,7 +1394,7 @@ impl App {
         }
         let blocked = working
             || self.offer_is_shown()
-            || self.agent.ask.is_some()
+            || self.agent.asking()
             || self.confirm_close
             || self.before.is_some();
         let tell = "That file was not taken, because other work is going. Choose it again \
@@ -1718,6 +1721,8 @@ mod progress_tests;
 mod runs_tests;
 #[cfg(test)]
 mod small_window_tests;
+#[cfg(all(test, windows))]
+mod steps_tests;
 #[cfg(test)]
 mod tables_tests;
 #[cfg(test)]

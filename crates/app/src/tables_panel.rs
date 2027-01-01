@@ -266,10 +266,24 @@ impl App {
         let runs = runs.filter_map(|r| r.output.clone());
         let others = self.other_hec_ras_results(plan).into_iter().map(|r| r.1);
         let files = input.into_iter().chain(plan.geometry_hdf.clone());
+        let made = plan
+            .tables
+            .iter()
+            .flat_map(|v| v.iter())
+            .map(|f| f.path.clone());
+        let files = files.chain(made);
         let files = files.chain(unfinished).chain(plan.native_results.clone());
         let mut seen = HashSet::new();
         let files = files.chain(runs).chain(others);
         files.filter(|f| seen.insert(f.clone())).collect()
+    }
+
+    pub(super) fn show_tables(&mut self, path: &Path, ctx: &egui::Context) {
+        self.tables = Some(Tables {
+            file: Some(path.to_owned()),
+            ..Default::default()
+        });
+        self.ask_tables(Ask::File, ctx);
     }
 
     /// Opens the panel to type a place, or closes it.
@@ -478,6 +492,15 @@ impl App {
                 if finds {
                     t.fitting(ui, entered, &mut ask);
                 } else if let Some(a) = &t.answer {
+                    if let Some(f) = self.plan().and_then(|p| {
+                        p.tables
+                            .as_ref()
+                            .ok()?
+                            .iter()
+                            .find(|f| f.path == a.catalog.path && f.started_ms.is_some())
+                    }) {
+                        ui.small(format!("{}\n{}", steps::origin(f), f.description));
+                    }
                     a.show(ui, &mut t.column, &mut ask);
                 }
             });
@@ -497,6 +520,21 @@ impl App {
     /// The file the tables come from.
     fn table_file(&self, ui: &mut Ui, t: &mut Tables, files: &[PathBuf], ask: &mut Option<Ask>) {
         let name = |file: &Path| {
+            if let Some(f) = self.plan().and_then(|p| {
+                p.tables
+                    .as_ref()
+                    .ok()?
+                    .iter()
+                    .find(|f| f.path == file && f.started_ms.is_some())
+            }) {
+                return format!("{}, {}", steps::origin(f), tree::file_name(file));
+            }
+            if self
+                .plan()
+                .is_some_and(|p| p.geometry_hdf.as_deref() == Some(file))
+            {
+                return format!("Project geometry, {}", tree::file_name(file));
+            }
             let what = self.what_is(file).map(|(_, what)| what + ", ");
             what.unwrap_or_default() + &tree::file_name(file)
         };

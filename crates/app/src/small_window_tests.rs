@@ -393,7 +393,11 @@ fn a_height_the_user_chose_comes_back_when_the_window_grows() {
 
 /// The buttons that have a plan's files made, whatever they say.
 fn starts(h: &Harness<'static, App>) -> Vec<bool> {
-    let names = ["Create them", "Prepare it anyway", "Try it anyway"];
+    let names = [
+        "Run Pre-compute",
+        "Run Pre-compute anyway",
+        "Try Pre-compute anyway",
+    ];
     let found = names.iter().flat_map(|n| h.query_all_by_label(n));
     found.map(|n| !n.accesskit_node().is_disabled()).collect()
 }
@@ -419,7 +423,7 @@ fn a_plan_that_is_not_prepared_has_one_button_for_that() {
     h.set_size([900.0, 560.0].into());
     h.run_steps(5);
     picture(&mut h, "one button, small window");
-    let button = h.get_by_label("Create them").rect();
+    let button = h.get_by_label("Run Pre-compute").rect();
     let layers = h.get_by_label("Features").rect();
     assert!(button.bottom() <= layers.top(), "{button:?}, {layers:?}");
     h.set_size([1360.0, 860.0].into());
@@ -432,21 +436,22 @@ fn a_plan_that_is_not_prepared_has_one_button_for_that() {
     h.state_mut().plan_panel = true;
     h.run_steps(3);
     // The stand-in for HEC-RAS cannot do this plan.
-    press(&mut h, "Create them");
+    press(&mut h, "Run Pre-compute");
     wait(&mut h, "failure", |a| a.make.failed.contains_key("p05"));
     wait(&mut h, "the end", |a| !a.make.working());
     picture(&mut h, "one button, failed");
     assert_eq!(starts(&h), [true], "failed");
-    assert_eq!(
-        h.get_all_by_label_contains("It could not be done.").count(),
-        1
-    );
+    press(&mut h, "Details of pre-compute");
+    h.get_by_label_contains("no files");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
     // It never ends with this one.
     select(&mut h, 5);
-    press(&mut h, "Create them");
+    press(&mut h, "Run Pre-compute");
     wait(&mut h, "work", |a| a.make.stage("p06") == Some(true));
     picture(&mut h, "one button, working");
-    assert_eq!(starts(&h), [false], "it cannot be started twice");
+    assert!(starts(&h).is_empty(), "it cannot be started twice");
+    h.get_by_label("Stop Pre-compute");
     h.state_mut().make.stop();
     wait(&mut h, "stop", |a| !a.make.working());
     drop(h);
