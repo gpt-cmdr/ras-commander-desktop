@@ -496,3 +496,487 @@ fn missing_prepares_once_before_the_first_solver_run() {
     drop(h);
     remove(dir);
 }
+
+/// Everything that can be read on the page: plain text is the value of its node and not its label.
+fn words(h: &Window) -> String {
+    let all = h.query_all(egui_kittest::kittest::by());
+    let all = all.filter_map(|n| {
+        let n = n.accesskit_node();
+        n.label().filter(|l| !l.is_empty()).or_else(|| n.value())
+    });
+    all.collect::<Vec<_>>().join("\n")
+}
+
+/// Lines go in before the files of the plan are made, so these are newer than the plan.
+fn with_lines(name: &str, mode: &str, lines: &str) -> (App, PathBuf) {
+    let (mut app, dir) = project(name, mode);
+    let plan = dir.join("M.p02");
+    let text = fs::read_to_string(&plan).unwrap();
+    fs::write(&plan, text + lines).unwrap();
+    does(&dir, "02", mode);
+    open(&mut app, &dir.join("M.prj"));
+    (app, dir)
+}
+
+fn run(h: &mut Window) -> String {
+    question(h);
+    let said = words(h);
+    press(h, "Start runs");
+    said
+}
+
+/// The roughness was edited after Pre-compute. The page Plans says so.
+#[test]
+fn missing_a1_old_prepared_files_are_not_compared_with_a_new_hec_ras_run() {
+    let _window = one_window();
+    let (mut app, dir) = project("repair-a1", "compare");
+    let g = dir.join("M.g01");
+    fs::write(&g, "Geom Title=Edited\nMann=0.09\n").unwrap();
+    let ago = |file: &std::path::Path, minutes: u64| {
+        let f = fs::File::options().write(true).open(file).unwrap();
+        let then = std::time::SystemTime::now() - Duration::from_secs(60 * minutes);
+        f.set_modified(then).unwrap();
+    };
+    for e in fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().is_file())
+    {
+        ago(&e.path(), 60);
+    }
+    ago(&g, 10);
+    open(&mut app, &dir.join("M.prj"));
+    let Input::Ready { newer_sources, .. } = &app.project.as_ref().unwrap().plans[1].input else {
+        panic!("not prepared")
+    };
+    assert!(!newer_sources.is_empty());
+    let mut h = page(app);
+    ready(&mut h);
+    let said = run(&mut h);
+    settled(&mut h);
+    let table = h.state().validation.table.is_some();
+    assert!(
+        said.contains("Pre-compute with") || said.contains("dited since") || !table,
+        "results of different inputs were compared by themselves, and nothing said so"
+    );
+}
+
+/// Stop on the page Plans: "Stops the runs that are going and those that wait".
+#[test]
+fn missing_a3_stop_on_plans_starts_nothing_afterwards() {
+    let _window = one_window();
+    let (app, log) = logged("repair-a3", "");
+    let dir = app
+        .project
+        .as_ref()
+        .unwrap()
+        .path
+        .parent()
+        .unwrap()
+        .to_owned();
+    does(&dir, "02", "hold pair");
+    let mut h = page(app);
+    run(&mut h);
+    let _ = solver_folder(&mut h);
+    press(&mut h, "Plans");
+    h.run_steps(5);
+    press(&mut h, "Stop");
+    settled(&mut h);
+    assert!(starts(&log).is_empty(), "HEC-RAS was started after Stop");
+}
+
+fn asked(name: &str, authored: &str, prepared: bool, installed: &[&str]) -> (String, String) {
+    let (mut app, dir) = with_hec_ras(name);
+    let plan = dir.join("M.p02");
+    let text = fs::read_to_string(&plan).unwrap();
+    fs::write(&plan, text.replace("6.41", authored) + "Then=compare\n").unwrap();
+    does(&dir, "02", "compare");
+    if !prepared {
+        fs::remove_file(dir.join("M.p02.tmp.hdf")).unwrap();
+    }
+    if let Some(Job::Ready(t)) = &mut app.make.tools {
+        t.releases.retain(|r| installed.contains(&r.name.as_str()));
+        if installed.contains(&"6.0") {
+            let mut r = t.releases[0].clone();
+            r.name = "6.0".into();
+            t.releases.insert(0, r);
+        }
+        for r in &mut t.releases {
+            r.exe = PathBuf::from(&r.name);
+        }
+    }
+    app.hold_maps = true;
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    ready(&mut h);
+    let a = h.state();
+    let p = &a.project.as_ref().unwrap().plans[1];
+    let plans = a
+        .runner(p, native::Task::Prepare, None)
+        .1
+        .unwrap_or_default();
+    question(&mut h);
+    let said = words(&h);
+    let said = said
+        .lines()
+        .filter(|l| {
+            ["Run F", "Run H", "Pre-c", "Use t", "left "]
+                .iter()
+                .any(|s| l.contains(s))
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
+    (said, plans)
+}
+
+/// Both sides in one version, unless the question says that they differ.
+#[test]
+fn missing_a4_versions_without_a_choice() {
+    let _window = one_window();
+    let all = ["6.4.1", "6.6", "7.0.2"];
+    let mut wrong = Vec::new();
+    for (n, (authored, prepared, installed)) in [
+        ("6.60", true, &all[..]),
+        ("6.41", true, &all[..]),
+        ("7.02", true, &all[..]),
+        ("6.60", true, &["7.0.2"][..]),
+        ("5.10", true, &["6.0", "6.6", "7.0.2"][..]),
+        ("6.60", false, &all[..]),
+        ("6.41", false, &all[..]),
+        ("7.02", false, &all[..]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (said, plans) = asked(&format!("repair-a4-{n}"), authored, prepared, installed);
+        if !prepared && !said.contains(&format!("{plans} first")) {
+            wrong.push(format!(
+                "{n}: prepares as another version than the page Plans ({plans})"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A model with a list of layers, as every real one has. HEC-RAS was started on the page Plans.
+fn waits_for_plans(name: &str, layers: bool) {
+    let _window = one_window();
+    let (mut app, dir) = with_lines(name, "compare", "Fake=slow\n");
+    if layers {
+        fs::write(
+            dir.join("M.rasmap"),
+            "<RASMapper><Version>2.0.0</Version></RASMapper>",
+        )
+        .unwrap();
+    }
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    ready(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().run_in_hec_ras(&[1], &ctx);
+    wait(&mut h, "HEC-RAS computes", |a| a.make.work.is_some());
+    h.run_steps(5);
+    run(&mut h);
+    settled(&mut h);
+    let after = words(&h);
+    assert!(
+        h.state()
+            .project
+            .as_ref()
+            .unwrap()
+            .hec_ras_runs
+            .iter()
+            .any(|r| r.status() == Status::Written),
+        "the run itself was good"
+    );
+    assert!(
+        !after.contains("did not write the requested result"),
+        "says that HEC-RAS wrote no result, although it did"
+    );
+    assert!(h.state().validation.table.is_some(), "not compared");
+}
+
+#[test]
+fn missing_a5_waits_for_hec_ras_of_the_page_plans_with_a_list_of_layers() {
+    waits_for_plans("repair-a5", true);
+}
+
+/// The same without that list, as a control.
+#[test]
+fn missing_a5_waits_for_hec_ras_of_the_page_plans_without_one() {
+    waits_for_plans("repair-a5-control", false);
+}
+
+/// RAS Mapper saves its list with the part of the map in view, and HEC-RAS the open plan in the project.
+#[test]
+fn missing_a6_a_look_into_hec_ras_does_not_change_the_plan() {
+    let _window = one_window();
+    let mut wrong = Vec::new();
+    for what in ["view", "open plan", "nothing"] {
+        let (mut app, dir) = project(&format!("repair-a6-{what}"), "compare");
+        let map = dir.join("M.rasmap");
+        let view = |x: u32| {
+            format!(
+                "<RASMapper><Version>2.0.0</Version><CurrentView><MaxX>{x}</MaxX></CurrentView></RASMapper>"
+            )
+        };
+        fs::write(&map, view(1)).unwrap();
+        open(&mut app, &dir.join("M.prj"));
+        let mut h = page(app);
+        run(&mut h);
+        settled(&mut h);
+        assert!(h.state().validation.table.is_some());
+        let prj = dir.join("M.prj");
+        match what {
+            "view" => fs::write(&map, view(2)).unwrap(),
+            "open plan" => {
+                let text = fs::read_to_string(&prj).unwrap();
+                fs::write(&prj, text.replace("Current Plan=p02", "Current Plan=p01")).unwrap();
+            }
+            _ => {}
+        }
+        read_again(&mut h);
+        until(&mut h, "checked", |a| a.validation.missing.checked());
+        let n = h
+            .query_all_by_label_contains("The plan has changed since")
+            .count();
+        if n > 0 {
+            wrong.push((what, n));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// The list of layers names a terrain that isn't on this computer. The page Plans runs such a plan.
+#[test]
+fn missing_a7_a_missing_layer_does_not_stop_what_can_run() {
+    let _window = one_window();
+    let (mut app, dir) = project("repair-a7", "compare");
+    fs::write(
+        dir.join("M.rasmap"),
+        r#"<RASMapper><Terrains><Layer Name="T" Type="TerrainLayer" Filename=".\Terrain\t.hdf" /></Terrains></RASMapper>"#,
+    )
+    .unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    assert!(
+        app.not_now(&[&app.project.as_ref().unwrap().plans[1]])
+            .is_none()
+    );
+    let mut h = page(app);
+    ready(&mut h);
+    assert!(
+        !h.get_by_label("Run and compare")
+            .accesskit_node()
+            .is_disabled(),
+        "nothing can be run"
+    );
+}
+
+/// Two plans of different versions were sent to HEC-RAS with one yes.
+#[test]
+fn missing_a9_records_of_two_plans_do_not_mix() {
+    let _window = one_window();
+    let (mut app, _dir) = project("repair-a9", "compare");
+    app.make.release = None;
+    let mut h = harness(app);
+    let ctx = h.ctx.clone();
+    let p = h.state().project.clone().unwrap();
+    let two = [&p.plans[0], &p.plans[1]];
+    let texts = two.map(|x| native::Texts::of(&p.path, &x.path));
+    h.state_mut()
+        .enqueue([], &two, &native::Texts::all(&texts), &ctx);
+    wait(&mut h, "both", |a| counts(a).0 == 2 && !a.make.working());
+    let a = h.state();
+    let p = a.project.as_ref().unwrap();
+    for r in &p.hec_ras_runs {
+        let plan = p.plans.iter().find(|x| x.number == r.plan).unwrap();
+        let same = r.same_model(&native::Texts::of(&p.path, &plan.path));
+        assert_ne!(same, Some(false), "{}: nothing was changed", r.plan);
+    }
+}
+
+/// HEC-RAS 6.6 computes the plan, and 7.0.2 is chosen.
+#[test]
+fn missing_b1_does_not_wait_for_another_version() {
+    let _window = one_window();
+    let (mut app, _dir) = with_lines("repair-b1", "compare", "Fake=slow\n");
+    app.make.release = Some("6.6".into());
+    let mut h = page(app);
+    ready(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().run_in_hec_ras(&[1], &ctx);
+    wait(&mut h, "HEC-RAS computes", |a| a.make.work.is_some());
+    h.state_mut().make.release = Some("7.0.2".into());
+    h.run_steps(5);
+    let said = run(&mut h);
+    let wait = said
+        .lines()
+        .filter(|l| l.contains("Wait for"))
+        .collect::<Vec<_>>();
+    settled(&mut h);
+    assert!(
+        wait.is_empty() || wait[0].contains("6.6"),
+        "waits for 6.6 and says 7.0.2"
+    );
+}
+
+/// The plan was edited, and prepared again on the page Plans.
+#[test]
+fn missing_b2_does_not_prepare_what_was_just_prepared() {
+    let _window = one_window();
+    let (app, dir) = project("repair-b2", "compare");
+    let mut h = page(app);
+    run(&mut h);
+    settled(&mut h);
+    fs::write(dir.join("M.g01"), "Geom Title=Edited\nMann=0.045\n").unwrap();
+    read_again(&mut h);
+    let ctx = h.ctx.clone();
+    let p = h.state().project.clone().unwrap();
+    h.state_mut().order(
+        &[&p.plans[1]],
+        native::Task::Prepare,
+        None,
+        &native::Texts::default(),
+        &ctx,
+    );
+    wait(&mut h, "prepared", |a| !a.make.working());
+    let said = run(&mut h);
+    assert!(!said.contains("Pre-compute with"), "prepared twice");
+}
+
+/// Rule 2.7a: the first of HEC-RAS's runs is the one that is compared.
+#[test]
+fn missing_b3_the_repeat_does_not_become_the_first() {
+    let _window = one_window();
+    let (app, _dir) = project("repair-b3", "compare");
+    let mut h = page(app);
+    ready(&mut h);
+    press(&mut h, "HEC-RAS once more");
+    run(&mut h);
+    settled(&mut h);
+    let first = h.state().validation.table.as_ref().unwrap().files[0]
+        .path
+        .clone();
+    until(&mut h, "checked", |a| a.validation.missing.checked());
+    press(&mut h, "Fast Unsteady Engine");
+    run(&mut h);
+    settled(&mut h);
+    let table = h.state().validation.table.clone().unwrap();
+    assert_eq!(table.files[0].path, first, "compared with the repeat");
+}
+
+/// A result of HEC-RAS 6.6 lies in the project, and 7.0.2 is chosen.
+#[test]
+fn missing_b4_says_the_version_of_a_found_result() {
+    let _window = one_window();
+    let (mut app, dir) = project("repair-b4", "compare");
+    crate::validate_tests::result(&dir.join("M.p02.hdf"), 0., false);
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    let said = run(&mut h);
+    settled(&mut h);
+    assert!(h.state().validation.table.is_some());
+    assert!(said.contains("Use the existing HEC-RAS 7.0.2"));
+}
+
+fn logged(name: &str, lines: &str) -> (App, PathBuf) {
+    let log = std::env::temp_dir().join(format!("{name}-{}.starts", std::process::id()));
+    let _ = fs::remove_file(&log);
+    let (app, _) = with_lines(
+        name,
+        "compare",
+        &format!("{lines}Fake log={}\n", log.display()),
+    );
+    (app, log)
+}
+
+fn starts(log: &std::path::Path) -> Vec<String> {
+    let text = fs::read_to_string(log).unwrap_or_default();
+    text.lines().map(String::from).collect()
+}
+
+/// Counts what the stand-in was really started with, and not the records.
+#[test]
+fn missing_d1_stop_hec_ras_with_once_more() {
+    let _window = one_window();
+    let (app, log) = logged("repair-d1", "Fake=slow\n");
+    let mut h = page(app);
+    ready(&mut h);
+    press(&mut h, "HEC-RAS once more");
+    let said = run(&mut h);
+    assert!(said.contains("once more"), "{said}");
+    wait(&mut h, "HEC-RAS computes", |a| {
+        a.make.computes() && a.make.work.is_some() && !starts(&log).is_empty()
+    });
+    h.run_steps(10);
+    let before = starts(&log);
+    press(&mut h, "Stop HEC-RAS");
+    settled(&mut h);
+    let after = starts(&log);
+    assert_eq!(before, after, "HEC-RAS was started again after Stop");
+}
+
+#[test]
+fn missing_d2_hec_ras_fails_with_once_more() {
+    let _window = one_window();
+    let (app, log) = logged("repair-d2", "Fake=fails\n");
+    let mut h = page(app);
+    ready(&mut h);
+    press(&mut h, "HEC-RAS once more");
+    let said = run(&mut h);
+    assert!(said.contains("once more"), "{said}");
+    settled(&mut h);
+    let all = starts(&log);
+    assert_eq!(all.len(), 1, "a run that failed was repeated");
+}
+
+fn again(name: &str, lines: &str) {
+    let _window = one_window();
+    let (app, _log) = logged(name, lines);
+    let mut h = page(app);
+    run(&mut h);
+    settled(&mut h);
+    assert!(h.state().validation.table.is_some(), "{}", words(&h));
+    until(&mut h, "checked", |a| a.validation.missing.checked());
+    h.run_steps(5);
+    let page = words(&h);
+    let missing = page.contains("No result yet");
+    let can = !h
+        .get_by_label("Run and compare")
+        .accesskit_node()
+        .is_disabled();
+    if can {
+        run(&mut h);
+        settled(&mut h);
+    }
+    assert!(!missing, "says that the run just compared isn't there");
+}
+
+/// The result of HEC-RAS is whole, as a real one is, so the engine can start from it.
+#[test]
+fn missing_d3_the_run_just_compared_is_there() {
+    again("repair-d3", "Fake=whole\n");
+}
+
+#[test]
+fn missing_d4_the_run_just_compared_is_there_control() {
+    again("repair-d4", "");
+}
+
+/// The same, where HEC-RAS and the engine go by one version.
+#[test]
+fn missing_d5_the_run_just_compared_is_there_in_one_version() {
+    let _window = one_window();
+    let (mut app, _log) = logged("repair-d5", "Fake=whole\n");
+    app.make.release = Some("6.6".into());
+    let mut h = page(app);
+    run(&mut h);
+    settled(&mut h);
+    assert!(h.state().validation.table.is_some(), "{}", words(&h));
+    until(&mut h, "checked", |a| a.validation.missing.checked());
+    h.run_steps(5);
+
+    let page = words(&h);
+    assert!(!page.contains("The plan has changed since"), "changed");
+    assert!(!page.contains("No result yet"), "missing");
+}

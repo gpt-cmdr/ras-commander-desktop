@@ -20,8 +20,12 @@ fn comparison(solver: bool, release: &str) -> Vec<u8> {
     say("", "Units System", "US Customary");
     let plan = "Plan Data/Plan Information";
     let times = ["01Jan2024 22:00:00", "01Jan2024 23:00:00"];
-    say(plan, "Simulation Start Time", times[0]);
-    say(plan, "Simulation End Time", times[1]);
+    say(plan, "Simulation Start Time", "01Jan2024 00:00:00");
+    say(plan, "Simulation End Time", "02Jan2024 12:00:00");
+    say("", "File Version", "HEC-RAS 6.6 September 2024");
+    say("Geometry", "Complete Geometry", "True");
+    say("Geometry/GeomPreprocess", "Made", "up");
+    say("Event Conditions", "Completed Successfully", "True");
     let r = "Results/Unsteady";
     say(r, "Program Version", &format!("HEC-RAS {release}"));
     if !solver {
@@ -108,7 +112,17 @@ fn made(folder: &std::path::Path, n: &str, prepared: bool, release: &str) {
     write(
         format!("M.p{n}{pre_solve}.hdf"),
         &if !prepared && then == Some("compare") {
-            comparison(false, release)
+            let mut bytes = comparison(false, release);
+            if text.contains("Fake=whole") {
+                bytes.extend(b"\ncompare");
+            } else {
+                let at = bytes
+                    .windows(17)
+                    .position(|w| w == b"Complete Geometry")
+                    .unwrap();
+                bytes[at] = b'X';
+            }
+            bytes
         } else {
             prepared::hdf(n, then.unwrap_or("ok"))
         },
@@ -182,6 +196,18 @@ fn script(args: &[String]) {
         let text = std::fs::read_to_string(folder.join(format!("M.p{n}"))).unwrap_or_default();
         if let Some(expected) = text.lines().find_map(|l| l.strip_prefix("Expect=")) {
             assert_eq!(task, expected);
+        }
+        if let Some(log) = text.lines().find_map(|l| l.strip_prefix("Fake log=")) {
+            let mut log = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log)
+                .unwrap();
+            writeln!(log, "{task} {n}").unwrap();
+        }
+        if text.contains("Fake=fails") && task == "compute" {
+            ended(n, r#""no files""#);
+            continue;
         }
         let on = text.contains("Fake=computes on");
         if n != "10" {
@@ -280,6 +306,10 @@ fn hec_ras(project: &str, exe: &str, task: &str, n: &str) {
             }
         }
         return;
+    }
+    let text = std::fs::read_to_string(folder.join(format!("M.p{n}"))).unwrap_or_default();
+    if text.contains("Fake=slow") && task == "compute" {
+        std::thread::sleep(std::time::Duration::from_secs(6));
     }
     made(folder, n, task == "prepare", exe);
     if task == "compute" {
