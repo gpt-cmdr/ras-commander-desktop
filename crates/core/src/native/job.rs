@@ -5,13 +5,13 @@
 //! The script reports through files in the folder of the note, so it needs no window: it writes what it
 //! says into `said`, and `04.taken` tells it that the results of plan 04 are out of its way.
 
-use super::extras::{Extras, State, has_files, patient, state};
+use super::extras::{Extras, Late, State, has_files, patient, state, write_down};
 use super::geometry;
-use super::runs::{NativeRun, now_ms, record};
+use super::runs::{NativeRun, now_ms, record, runs};
 use super::{
     ANSWER_BOX, DEEP, DELETE, Doing, HecRas, NotKept, Order, SCRIPT, STOPPED, Said, Task,
-    copy_project, declined, hdf_name, keep, made_dir, make_folder, new_name, of_another_release,
-    outside, plan_number, quiet, with_messages,
+    copy_project, declined, hdf_name, keep, made_dir, make_folder, new_name, not_yet,
+    of_another_release, outside, plan_number, quiet, with_messages,
 };
 use crate::attempt::{self, Control, EndState, Identity, inside, lock, way};
 use crate::engine::Status;
@@ -141,7 +141,7 @@ impl Job {
             unsaved: Vec::new(),
             copies: Vec::new(),
             process: None,
-            extras: Extras::default(),
+            extras: Extras::new(Path::new(""), Default::default()),
             owner: Some(lock(&place).map_err(|_| attempt::NO_LOCK)?),
             place,
             taken_over: false,
@@ -232,6 +232,18 @@ impl Job {
     fn has(&self, folder: &Path) -> bool {
         let same = |a: &Attempt| same_run(&a.folder, folder);
         self.left.iter().any(same)
+    }
+
+    /// What HEC-RAS wrote with the results of a run and is not beside them yet.
+    fn late(&self, folder: &Path) -> Vec<&Late> {
+        let of = |l: &&Late| l.to.parent().is_some_and(|run| same_run(run, folder));
+        self.extras.late.iter().filter(of).collect()
+    }
+
+    /// Whether only another try is missing, which can take seconds.
+    fn only_waits(&self) -> bool {
+        let late = !self.extras.noted || !self.extras.late.is_empty();
+        self.waits.is_some() || late && self.left.is_empty()
     }
 
     fn at(&self, plan: &str) -> Option<usize> {
@@ -700,6 +712,11 @@ impl Job {
             None => {
                 let hdf = copy.join(hdf_name(&plan, self.task));
                 let geometry = self.task == Task::Geometry;
+                if self.task == Task::Compute {
+                    // As HEC-RAS left it, before anything is moved.
+                    self.extras.note(&folder);
+                    let _ = self.save();
+                }
                 let kept = if geometry {
                     self.publish(at).map(|()| None)
                 } else {
@@ -746,7 +763,7 @@ impl Job {
                 });
             }
             Err(why) => {
-                self.extras.skip();
+                self.extras.skip(&folder);
                 self.end(at, Status::Failed, Some(why), Some(ms));
             }
         }
@@ -883,17 +900,47 @@ impl Job {
         }
         self.unsaved
             .retain(|(folder, run, _)| attempt::save(folder, DEEP, run).is_err());
+        if !self.extras.noted
+            && let Some(folder) = self.project.parent()
+        {
+            let mut runs = runs(&crate::project::runs_dir(folder), &self.project);
+            runs.retain(|r| r.is_of(self.number()));
+            self.extras.look(folder, &runs);
+        }
+        // Each try can take seconds.
+        if !self.extras.tried {
+            let waits = self.waits.as_ref().and_then(|_| self.left.first());
+            let waits = waits.map(|a| a.folder.clone());
+            let _ = self.extras.bring(false, waits.as_deref());
+        }
         let _ = self.save();
         self.pause("clearing");
-        if self.waits.is_none() {
+        let waits = self.waits.is_some() || !self.extras.noted || !self.extras.late.is_empty();
+        if !waits {
             self.copies.retain(|c| !cleared(c, tries));
         }
         self.pause("cleared");
-        if self.unsaved.is_empty() && self.copies.is_empty() {
+        if self.unsaved.is_empty() && self.copies.is_empty() && !waits {
             forget(&self.place, self.owner.take(), tries);
         } else {
             let _ = self.save();
         }
+    }
+
+    /// Says of a run whose results have arrived what else is late, and what can be done.
+    fn what_is_late(&self, late: &[&Late], how: &str, hint: &str) -> String {
+        let files: Vec<_> = late.iter().map(|l| l.text()).collect();
+        let there = late.iter().filter(|l| l.from.is_file());
+        let there: Vec<_> = there.map(|l| l.name()).collect();
+        let copy = outside::shown(&self.extras.copy);
+        let there = match there.join(", ") {
+            none if none.is_empty() => none,
+            names => format!(" {names} stayed in {copy}. {hint}"),
+        };
+        format!(
+            "HEC-RAS has finished this plan and its results are here, but {} {how}{there}",
+            files.join(", ")
+        )
     }
 
     /// Where the files of the first plan are: the results, and what was moved before something was in the
@@ -901,17 +948,58 @@ impl Job {
     fn places(&self) -> (String, String) {
         let a = &self.left[0];
         let copy = outside::shown(&self.extras.copy);
+        let late = self.late(&a.folder).into_iter();
+        let late = late.filter(|l| l.from.is_file()).map(|l| l.name());
+        let made: Vec<_> = std::iter::once(hdf_name(&a.plan, self.task))
+            .chain(late)
+            .collect();
         let others = has_files(&a.folder).then(|| outside::shown(&a.folder));
         let others = others.map(|folder| format!(" Other files of this run are in {folder}."));
         (
-            format!("{} stayed in {copy}.", hdf_name(&a.plan, self.task)),
+            format!("{} stayed in {copy}.", made.join(", ")),
             others.unwrap_or_default(),
         )
     }
 
+    /// The same for a run whose results have arrived, and only other files wait.
+    fn leave_late(mut self, folder: &Path) -> Result<(), NotKept> {
+        let mut late = self.late(folder);
+        late.retain(|l| !l.there());
+        let Some(folder) = late.first().and_then(|l| l.to.parent()).map(Path::to_owned) else {
+            self.conclude(false);
+            return Ok(());
+        };
+        let why = self.what_is_late(&late, "could not be kept.", DELETE);
+        // The record counts only with this beside it.
+        write_down(&folder, late.into_iter()).map_err(|e| not_yet(&folder, e))?;
+        let unread = || NotKept::NotYet("The record of this run can't be read.".into());
+        let mut run = record(&folder).ok_or_else(unread)?;
+        (run.left, run.error) = (true, Some(why));
+        attempt::save(&folder, DEEP, &run).map_err(NotKept::NotYet)?;
+        self.pause("written");
+        self.extras.late.retain(|l| l.to.parent() != Some(&folder));
+        self.stays();
+        let _ = self.save();
+        self.pause("settled");
+        // HEC-RAS can still be at a plan after it.
+        if self.left.is_empty() {
+            self.close(1);
+        }
+        Ok(())
+    }
+
+    /// The copy is a person's from now on, who was told that files are in it.
+    fn stays(&mut self) {
+        self.copies.retain(|c| *c != self.extras.copy);
+        (self.extras.left, self.extras.noted) = (true, true);
+    }
+
     /// Ends a plan whose files wait, because a person doesn't want to wait for that. They stay where they
     /// are.
-    fn leave(mut self) -> Result<(), NotKept> {
+    fn leave(mut self, folder: &Path) -> Result<(), NotKept> {
+        if self.waits.is_none() || !self.has(folder) {
+            return self.leave_late(folder);
+        }
         let a = &self.left[0];
         // For its record.
         make_folder(&a.folder)?;
@@ -932,8 +1020,9 @@ impl Job {
         let why = format!(
             "HEC-RAS has finished this plan, but the files it made were not kept. {places}"
         );
-        let copy = std::mem::take(&mut self.extras.copy);
-        self.copies.retain(|c| *c != copy);
+        let run = a.folder.clone();
+        self.extras.skip(&run);
+        self.stays();
         self.waits = None;
         self.end_as(0, |r| {
             r.end(Status::Failed, Some(&why), None);
@@ -1117,7 +1206,7 @@ pub fn recover(project: &Path, notes: &Path, again: bool) -> Option<Job> {
                 job.last = job.last_words();
                 going = Some(job);
             }
-            Some(false) if again || job.waits.is_none() => job.conclude(false),
+            Some(false) if again || !job.only_waits() => job.conclude(false),
             _ => {}
         }
     }
@@ -1157,13 +1246,19 @@ pub(super) fn look_at(run: &mut NativeRun, notes: &Path) {
         ask(run, notes);
     }
     // They do so too when a person said that the run was over.
-    let ours = |j: &Job| here(&j.computer) && j.has(&run.folder);
+    let ours = |j: &Job| here(&j.computer);
     if !run.other_window
         && let Some(job) = place(run, notes).and_then(|p| Job::read(&p)).filter(ours)
-        && job.waits.is_some()
     {
-        // Whole results may be there by now, but nobody has finished the run with them.
-        (run.error, run.waits, run.output) = (job.waits, true, None);
+        if job.waits.is_some() && job.has(&run.folder) {
+            // Whole results may be there by now, but nobody has finished the run with them.
+            (run.error, run.waits, run.output) = (job.waits, true, None);
+        } else if let late = job.late(&run.folder)
+            && !late.is_empty()
+        {
+            let why = job.what_is_late(&late, "could not be kept yet.", "Press F5 to try again.");
+            (run.error, run.waits) = (Some(why), true);
+        }
     }
 }
 
@@ -1226,9 +1321,10 @@ impl NativeRun {
             ));
             return self;
         }
-        let ours = |j: &Job| here(&j.computer) && j.has(&self.folder) && j.waits.is_some();
+        let waits = |j: &Job| j.waits.is_some() && j.has(&self.folder);
+        let ours = |j: &Job| here(&j.computer) && (waits(j) || !j.late(&self.folder).is_empty());
         if let Some(job) = place(&self, notes).and_then(|p| Job::hold(&p, ours)) {
-            let left = job.leave();
+            let left = job.leave(&self.folder);
             let mut run = self.now(notes);
             if let Err(NotKept::NotYet(why) | NotKept::Useless(why)) = left {
                 run.unsaved = Some(format!(
@@ -1237,7 +1333,12 @@ impl NativeRun {
             }
             return run;
         }
-        self.now(notes)
+        let mut run = self.now(notes);
+        if run.waits {
+            let why = "Nothing was decided, because HEC-RAS or another window still works with these files.";
+            run.unsaved = Some(why.into());
+        }
+        run
     }
 
     /// The same as it is by now.

@@ -7,6 +7,8 @@ use crate::project::Project;
 use serde_json::json;
 use std::fs;
 
+mod late;
+
 /// Holds the window at a step until it is ended by force, or a file `release` is beside the project.
 pub(super) fn pause(at: &str, project: &Path) {
     if std::env::var("JOB_TEST").as_deref() == Ok(at) {
@@ -1226,9 +1228,14 @@ fn links_in_the_copy() {
     let (_, runs) = model.open();
     assert_eq!(own_files(&model), before);
     assert_eq!(runs[0].status(), Status::Written, "{runs:?}");
-    let lost = runs[0].not_kept.as_ref().expect("nobody says it");
+    assert_eq!(runs[0].outcome(), Outcome::NotKeptYet);
+    let lost = runs[0].why().expect("nobody says it");
     assert!(lost.contains("M.dss") && lost.contains("leads to another folder"));
-    model.assert_clean("links in the copy");
+    // Nor does anything go where it leads when the person gives up.
+    let left = model.list().remove(0).leave(&model.notes());
+    assert_eq!(left.outcome(), Outcome::NotKept);
+    model.open();
+    assert_eq!(own_files(&model), before);
 }
 
 /// The same where the Rust pre-compute program wrote.

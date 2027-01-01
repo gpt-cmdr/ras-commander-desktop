@@ -553,6 +553,75 @@ fn results_that_wait_can_be_left_where_they_are() {
     remove(beside(&prj));
 }
 
+/// The results are there, but not the restart file, because another one has its name. The run says so in
+/// the same words as of results that wait, everywhere.
+#[test]
+fn a_file_beside_the_results_waits_like_results() {
+    let _window = one_window();
+    let (app, prj) = with_p07("hec-ras-late-file");
+    let plan = prj.with_extension("p07");
+    let text = std::fs::read_to_string(&plan).unwrap();
+    std::fs::write(&plan, text + "DSS File=Out.dss\n").unwrap();
+    let mut h = look_at(app, &prj);
+    h.state_mut().make.work = Some(Work::start(order(&prj, &["p07"]), || ()));
+    begun(&prj);
+    let made = prj.with_file_name("fast-unsteady-runs").join("hec-ras");
+    let run = std::fs::read_dir(made).unwrap().next().unwrap().unwrap();
+    let in_the_way = run.path().join("M.p07.02JAN2000 0000.rst");
+    // A snapshot draws the results, and those of the stand-in have no mesh.
+    let results = run.path().join("M.p07.hdf");
+    let snapshot = |h: &Harness<App>| {
+        let own = std::fs::read(&results).unwrap();
+        std::fs::copy("../core/tests/data/turned.hdf", &results).unwrap();
+        let says = h.state().agent.snapshots.of_plan("p07");
+        std::fs::write(&results, own).unwrap();
+        says
+    };
+    std::fs::write(&in_the_way, "another one").unwrap();
+    std::fs::write(beside(&prj).join("go"), "").unwrap();
+    wait(&mut h, "its end", |a| {
+        !a.make.working() && hec_ras_run(a).output.is_some()
+    });
+    h.run_steps(3);
+    let why = hec_ras_run(h.state()).why().unwrap().to_owned();
+    assert!(why.contains("its results are here, but M.p07.02JAN2000 0000.rst"));
+    h.get_by_label("Not kept yet: p07");
+    assert_eq!(h.query_all_by_label(&why).count(), 1);
+    assert!(h.query_by_label_contains("Could not be kept:").is_none());
+    assert!(h.query_by_label("View results").is_some());
+    let app = h.state();
+    assert_eq!(app.not_now(&[app.plan().unwrap()]), None);
+    let told = state(&mut h)["hec_ras_runs"][0].clone();
+    assert!(told["message"] == why && told["status"] == "not_kept_yet");
+    assert_eq!(told["has_results"], true);
+    let says = snapshot(&h);
+    let (file, reason) = ("but M.p07.02JAN2000 0000.rst", "It is another file than");
+    assert!(says.contains(file) && says.contains(reason), "{says}");
+    assert!(says.contains("could not be kept yet."), "{says}");
+    pictures(&mut h, "a restart file waits");
+    in_size(&mut h, SIZE, 1.0);
+    press(&mut h, LEAVE);
+    wait(&mut h, "the end of the waiting", |a| {
+        !a.make.working() && a.make.settling.is_none() && !hec_ras_run(a).waits
+    });
+    h.run_steps(3);
+    assert!(h.query_by_label(LEAVE).is_none() && h.query_by_label("View results").is_some());
+    let told = state(&mut h)["hec_ras_runs"][0].clone();
+    assert!(told["status"] == "not_kept" && told["has_results"] == true);
+    let says = snapshot(&h);
+    assert!(
+        says.contains(file) && says.contains("could not be kept."),
+        "{says}"
+    );
+    pictures(&mut h, "a restart file was left there");
+    assert_eq!(std::fs::read(&in_the_way).unwrap(), b"another one");
+    let copies = std::fs::read_dir(beside(&prj)).unwrap().flatten();
+    let stays = copies.filter(|e| e.path().join(in_the_way.file_name().unwrap()).is_file());
+    assert_eq!(stays.count(), 1);
+    drop(h);
+    remove(beside(&prj));
+}
+
 /// The folder of the run is gone by then and can't be made again, or the whole project is.
 #[test]
 fn a_run_that_cannot_be_left_says_so() {

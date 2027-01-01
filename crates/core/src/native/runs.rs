@@ -107,7 +107,7 @@ impl NativeRun {
     pub(crate) fn parse(bytes: &[u8]) -> Option<Self> {
         let mut run: Self = serde_json::from_slice(bytes).ok()?;
         // An earlier version of this program can have finished the run since, and kept this.
-        run.left &= run.status() == Status::Failed;
+        run.left &= run.status() == Status::Failed || run.error.is_some();
         (run.schema == Self::SCHEMA).then_some(run)
     }
 
@@ -293,6 +293,10 @@ impl NativeRun {
         if let Some(results) = &output {
             run.messages = extras::messages(results);
             run.not_kept = extras::not_kept(results);
+        }
+        // They have arrived after all.
+        if run.status() == Status::Written && run.not_kept.is_none() {
+            (run.left, run.error) = (false, None);
         }
         // What the files are named after counts, whatever the record says.
         run.plan = plan_number(Path::new(plan));

@@ -203,6 +203,10 @@ ends the waiting: the run then says **Not kept**, and the copy stays until you d
 has reached the project by then is checked once more instead, and the run is finished if the file is whole and
 is the one that HEC-RAS made.
 
+A DSS or restart file that can't be kept yet waits in the copy in the same way. The results are there and can be
+used, and HEC-RAS goes on with the next plan. A file of that name that is with the run already is never replaced,
+and one that was changed after HEC-RAS had finished is not moved.
+
 A plan is worked on in one place at a time: while the engine or HEC-RAS has it, or it waits for one of
 them, the buttons that would start it again say so.
 

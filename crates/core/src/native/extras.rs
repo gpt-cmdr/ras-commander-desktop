@@ -1,7 +1,10 @@
 //! DSS and restart files that HEC-RAS writes into its copy of the project, beside the results.
 
-use super::outside::one_case;
-use crate::attempt::way;
+use super::geometry::arrive;
+use super::outside::{one_case, shown};
+use super::{DEEP, NativeRun, NotKept, Task, make_folder, not_yet, same};
+use crate::attempt::{reason, way};
+use crate::engine::Status;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -28,9 +31,109 @@ pub(super) struct Extras {
     /// The files the plans say they write: where in the copy, and the names they have in the project.
     written: HashMap<PathBuf, String>,
     known: HashMap<PathBuf, State>,
+    /// What is not beside the results of its plan yet, of all plans so far.
+    #[serde(default)]
+    pub late: Vec<Late>,
+    /// Whether everything else has arrived. The notes of earlier versions don't say that.
+    #[serde(default)]
+    pub noted: bool,
+    /// Whether a person was told that files stay in the copy. Nothing is taken out of it then.
+    #[serde(default)]
+    pub left: bool,
+    /// Whether this window has just tried to keep what is late.
+    #[serde(skip)]
+    pub tried: bool,
     /// What HEC-RAS showed while it worked on the plan that just ended.
     #[serde(skip)]
     pub messages: Vec<String>,
+}
+
+/// A file that HEC-RAS wrote with the results of a plan.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Late {
+    pub from: PathBuf,
+    /// Its place in the folder of the run.
+    pub to: PathBuf,
+    /// As it was when HEC-RAS had finished the plan. Nothing when nobody noted that.
+    made: Option<State>,
+    /// Why it is not in its place.
+    pub why: String,
+}
+
+impl Late {
+    pub fn name(&self) -> String {
+        name(&self.to)
+    }
+
+    /// The same, with the reason.
+    pub fn text(&self) -> String {
+        format!("{} ({})", self.name(), self.why.trim_end_matches('.'))
+    }
+
+    /// Whether it is in its place already.
+    pub fn there(&self) -> bool {
+        match (self.made, self.from.try_exists()) {
+            // A window that was ended on the way moved it.
+            (Some((_, time)), Ok(false)) => time.is_some() && state(&self.to) == self.made,
+            (Some(_), _) => same(&self.from, &self.to),
+            (None, _) => self.to.parent().is_some_and(|f| holds(f, &self.from)),
+        }
+    }
+
+    /// Puts it there. Nothing is replaced, and only what HEC-RAS left is moved.
+    fn bring(&self, copy: &Path, stays: bool) -> std::result::Result<(), NotKept> {
+        make_folder(self.to.parent().unwrap_or(&self.to))?;
+        if self.there() {
+            return Ok(());
+        }
+        let from = shown(&self.from);
+        if matches!(self.from.try_exists(), Ok(false)) {
+            return Err(NotKept::NotYet(format!(
+                "{from}: it is not there any more."
+            )));
+        }
+        if self.made.is_none() {
+            return Err(NotKept::NotYet(format!(
+                "{from}: an earlier version of this program did not note whether it was kept."
+            )));
+        }
+        // HEC-RAS can still have it open at the first try, and its time is set when that is over.
+        if state(&self.from) != self.made && !(self.why.is_empty() && self.as_long()) {
+            return Err(NotKept::NotYet(format!(
+                "{from}: it was changed after HEC-RAS had finished the plan."
+            )));
+        }
+        // A link can have come into the copy since, and lead even into the project.
+        let below = self.from.strip_prefix(copy);
+        let deep = below.map_or(usize::MAX, |p| p.components().count() + 1);
+        way(&self.from, deep).map_err(|e| not_yet(&self.from, e))?;
+        arrive(&self.from, &self.to, stays)
+    }
+
+    fn as_long(&self) -> bool {
+        let size = |s: Option<State>| s.map(|(size, _)| size);
+        size(state(&self.from)) == size(self.made)
+    }
+}
+
+/// Writes beside the results what of them is late.
+pub(super) fn write_down<'a>(folder: &Path, late: impl Iterator<Item = &'a Late>) -> Result<()> {
+    let text: String = late.map(|l| l.text() + "\n").collect();
+    let note = folder.join(NOT_KEPT);
+    if text.is_empty() && !note.exists() {
+        return Ok(());
+    }
+    way(folder, DEEP)?;
+    match text.as_str() {
+        "" => patient(|| fs::remove_file(&note)),
+        text => fs::write(note, text),
+    }
+}
+
+/// Whether a file with the same in it is in a folder.
+fn holds(folder: &Path, file: &Path) -> bool {
+    let mut files = fs::read_dir(folder).into_iter().flatten().flatten();
+    files.any(|f| same(file, &f.path()))
 }
 
 fn is(path: &Path, extension: &str) -> bool {
@@ -91,8 +194,8 @@ impl Extras {
         let mut extras = Self {
             copy: copy.to_owned(),
             written: written.map(|(p, name)| (one_case(&p), name)).collect(),
-            known: HashMap::new(),
-            messages: Vec::new(),
+            noted: true,
+            ..Self::default()
         };
         extras.known = extras.now();
         extras
@@ -108,16 +211,14 @@ impl Extras {
     }
 
     /// Leaves out what a plan wrote that failed. It is not a result, and not one of the next plan.
-    pub fn skip(&mut self) {
+    pub fn skip(&mut self, to: &Path) {
         self.known = self.now();
+        self.late.retain(|l| l.to.parent() != Some(to));
     }
 
-    /// Keeps what HEC-RAS wrote since the plan before this one. A plan to come may read it, so only
-    /// the last one takes it out of the copy. What can't be kept is written down beside the rest:
-    /// the results count without it.
-    pub fn keep(&mut self, to: &Path, last: bool) -> Result<()> {
+    /// Notes what HEC-RAS wrote since the plan before this one, and where that goes.
+    pub fn note(&mut self, to: &Path) {
         let now = self.now();
-        let copy = one_case(&self.copy);
         let mut new: Vec<&PathBuf> = now
             .iter()
             // HEC-RAS also touches DSS files it only reads.
@@ -130,8 +231,7 @@ impl Extras {
             .map(|(path, _)| path)
             .collect();
         new.sort();
-        let mut lost = String::new();
-        let mut used = Vec::new();
+        let mut used: Vec<_> = self.late.iter().map(|l| one_case(&l.to)).collect();
         for path in new {
             // As written on disk, not in one case.
             let real = path
@@ -144,29 +244,107 @@ impl Extras {
             // These are written last.
             let taken = |p: &Path| {
                 let same = |own: &str| name(p).eq_ignore_ascii_case(own);
-                // A window that was ended on the way can have kept this one, or another of that name.
-                let other = state(p).is_some_and(|there| there != now[path]);
-                other
-                    || used.contains(&one_case(p))
-                    || same(NOT_KEPT)
-                    || same(MESSAGES)
-                    || same(RUN)
+                used.contains(&one_case(p)) || same(NOT_KEPT) || same(MESSAGES) || same(RUN)
             };
             let new = names.find(|p| !taken(p)).unwrap_or_default();
             used.push(one_case(&new));
-            // A link can have come into the copy since, and lead even into the project.
-            let below = path.strip_prefix(&copy);
-            let deep = below.map_or(usize::MAX, |p| p.components().count() + 1);
-            if let Err(e) = way(path, deep).and_then(|()| take(path, &new, !last)) {
-                lost.push_str(&format!("{wanted} ({e})\n"));
-            }
+            self.late.push(Late {
+                from: self.named(path),
+                to: new,
+                made: Some(now[path]),
+                why: String::new(),
+            });
         }
         self.known = now;
-        let noted = match lost.as_str() {
-            "" => Ok(()),
-            lost => fs::write(to.join(NOT_KEPT), lost),
+    }
+
+    /// A file of the copy as a person knows it, not in one case.
+    fn named(&self, path: &Path) -> PathBuf {
+        let below = path.strip_prefix(one_case(&self.copy));
+        let named = below.map_or_else(|_| path.to_owned(), |p| self.copy.join(p));
+        let real = path.canonicalize().map(|p| name(&p));
+        let real = real.ok().filter(|n| n.eq_ignore_ascii_case(&name(path)));
+        real.map_or(named.clone(), |n| named.with_file_name(n))
+    }
+
+    /// Notes what may be late of the runs of a job from an earlier version, which did not say what had
+    /// arrived. The newest run is the first. What belongs to a plan that failed is no result.
+    pub fn look(&mut self, project: &Path, runs: &[NativeRun]) {
+        let mut found: Vec<_> = self.now().into_keys().map(|p| self.named(&p)).collect();
+        // The project's own were only copied.
+        found.retain(|p| {
+            let own = p.strip_prefix(&self.copy).map(|p| project.join(p));
+            !own.is_ok_and(|own| same(p, &own)) && self.late.iter().all(|l| l.from != *p)
+        });
+        found.sort();
+        if runs.is_empty() && !found.is_empty() {
+            // Nobody knows what they are.
+            return;
+        }
+        (self.noted, self.tried) = (true, false);
+        let good = |r: &&NativeRun| r.status() == Status::Written && r.task == Task::Compute;
+        let good: Vec<&Path> = runs.iter().filter(good).map(|r| &*r.folder).collect();
+        let Some((last, others)) = good.split_first() else {
+            return;
         };
+        found.retain(|p| !others.iter().any(|f| holds(f, p)));
+        self.late.extend(found.into_iter().map(|from| Late {
+            to: last.join(from.file_name().unwrap_or_default()),
+            from,
+            made: None,
+            why: String::new(),
+        }));
+    }
+
+    /// Keeps what HEC-RAS wrote since the plan before this one. A plan to come may read it, so only
+    /// the last one takes it out of the copy. The results count without what can't be kept yet.
+    pub fn keep(&mut self, to: &Path, last: bool) -> Result<()> {
+        self.note(to);
+        let noted = self.bring(!last, None);
         self.keep_messages(to)?;
+        noted
+    }
+
+    /// Puts what is late in its place, and writes down beside the results what still isn't there. What
+    /// belongs to results that wait themselves comes with them.
+    pub fn bring(&mut self, stays: bool, waits: Option<&Path>) -> Result<()> {
+        self.tried = true;
+        let late = std::mem::take(&mut self.late).into_iter();
+        let (with_results, before): (Vec<_>, Vec<_>) =
+            late.partition(|l| waits.is_some() && l.to.parent() == waits);
+        self.late = with_results;
+        for l in &before {
+            // Of two plans that wrote into one file, only the later one can have it.
+            let shared = before.iter().filter(|o| o.from == l.from).count() > 1;
+            if let Err(NotKept::NotYet(why) | NotKept::Useless(why)) =
+                l.bring(&self.copy, stays || shared || self.left)
+            {
+                let mut late = l.clone();
+                if l.why.is_empty() && l.as_long() {
+                    late.made = state(&l.from);
+                }
+                late.why = why;
+                self.late.push(late);
+            }
+        }
+        let mut noted = Ok(());
+        let mut folders: Vec<_> = before.iter().filter_map(|l| l.to.parent()).collect();
+        folders.dedup();
+        for folder in folders {
+            let of = |l: &&Late| l.to.parent() == Some(folder);
+            if let Err(e) = write_down(folder, self.late.iter().filter(of)) {
+                let why = format!("{}: {}", shown(&folder.join(NOT_KEPT)), reason(e));
+                // It would go on saying that they are missing.
+                if !self.late.iter().any(|l| of(&l)) {
+                    let of = before.iter().filter(of).cloned();
+                    self.late.extend(of.map(|l| Late {
+                        why: why.clone(),
+                        ..l
+                    }));
+                }
+                noted = Err(std::io::Error::other(why));
+            }
+        }
         noted
     }
 

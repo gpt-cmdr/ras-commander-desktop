@@ -998,9 +998,10 @@ fn files_of_one_name_are_both_kept_after_a_forced_end() {
     let [first, second] = ["New.dss", "outside-1/New.dss"].map(|f| copy.join(f));
     fs::write(&first, "first").unwrap();
     fs::write(&second, "the second").unwrap();
-    let noted = serde_json::to_value(&extras).unwrap();
     let to = model.dir.0.join("to");
     fs::create_dir(&to).unwrap();
+    extras.note(&to);
+    let noted = serde_json::to_value(&extras).unwrap();
     extras.keep(&to, true).unwrap();
     fs::rename(to.join("2-New.dss"), &second).unwrap();
     let mut extras: Extras = serde_json::from_value(noted).unwrap();
@@ -1010,6 +1011,37 @@ fn files_of_one_name_are_both_kept_after_a_forced_end() {
         [kept("New.dss"), kept("2-New.dss")],
         ["first", "the second"]
     );
+}
+
+/// The plan after it writes into the DSS file that could not be moved. Both have its name.
+#[cfg(windows)]
+#[test]
+fn a_late_file_that_the_next_plan_writes_into_stays_as_it_is() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let (model, _, mut extras) = started("ras-gui-late-and-next", "dss");
+    let copy = model.dir.0.join("copy");
+    let [first, second] = ["first", "second"].map(|f| model.dir.0.join(f));
+    for folder in [&first, &second] {
+        fs::create_dir(folder).unwrap();
+    }
+    let dss = copy.join("M.dss");
+    fs::write(&dss, "one").unwrap();
+    let held = fs::File::options().read(true).share_mode(0).open(&dss);
+    extras.keep(&first, false).unwrap();
+    drop(held.unwrap());
+    fs::write(&dss, "one and two").unwrap();
+    extras.keep(&second, true).unwrap();
+    assert_eq!(fs::read(second.join("M.dss")).unwrap(), b"one and two");
+    assert!(!first.join("M.dss").exists(), "it is not of the first plan");
+    assert_eq!(
+        fs::read(&dss).unwrap(),
+        b"one and two",
+        "it was the only copy"
+    );
+    let lost = extras::not_kept(&first.join("M.p02.hdf")).unwrap();
+    assert!(lost.contains("was changed after HEC-RAS had"), "{lost}");
+    assert_eq!(extras::not_kept(&second.join("M.p02.hdf")), None);
 }
 
 /// Git and other programs save texts with other ends of lines. HEC-RAS then finds nothing in them and

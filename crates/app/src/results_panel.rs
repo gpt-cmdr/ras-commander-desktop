@@ -395,7 +395,8 @@ impl App {
             if let Some(why) = &r.snapshot_error {
                 look::says(ui, Tone::Warn, why);
             }
-            if let Some(files) = &r.not_kept {
+            // Of files that wait or were left, the run has said so above.
+            if let (Some(files), Outcome::Ended(_)) = (&r.not_kept, r.outcome()) {
                 look::says(ui, Tone::Warn, format!("Could not be kept:\n{files}"));
             }
             if let Some(why) = &r.unsaved {

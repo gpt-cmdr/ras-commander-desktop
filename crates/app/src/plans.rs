@@ -1430,7 +1430,7 @@ fn what_hec_ras_said(ui: &mut Ui, p: &PlanRow) {
     if let Some(files) = &p.not_kept {
         say(format!(
             "HEC-RAS also wrote these files, but they could not be kept. Another program may have \
-             had them open. If you need them, compute the plan again.\n{files}"
+             had them open. If Runs names no folder where they are, compute the plan again.\n{files}"
         ));
     }
     if let Some(folder) = p.also_written.first().and_then(|f| f.parent()) {
