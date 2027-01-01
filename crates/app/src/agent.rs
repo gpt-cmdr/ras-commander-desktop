@@ -238,7 +238,7 @@ fn hec_ras_json(r: &NativeRun) -> Value {
         "task": r.task,
         "computed_by_hec_ras": r.hec_ras,
         "results": r.output,
-        "message": r.why(),
+        "message": r.why().or(r.not_kept.as_deref()),
         "hec_ras_messages": r.messages,
         "snapshot_error": r.snapshot_error,
         "hec_ras_wrote_but_not_kept": r.not_kept,
@@ -631,11 +631,8 @@ impl App {
                 continue;
             }
             let file = match (task, p) {
-                _ if latest
-                    .is_some_and(|r| !matches!(r.outcome(), Outcome::Ended(Status::Written))) =>
-                {
-                    None
-                }
+                // One without its DSS file still has its results.
+                _ if latest.is_some_and(|r| r.waits || r.status() != Status::Written) => None,
                 (Task::Compute, _) => latest.and_then(|r| r.output.as_ref()),
                 (Task::Geometry, Some(p)) => p
                     .tables
@@ -911,7 +908,8 @@ impl App {
             "hec_ras_runs": hec_ras_runs.iter().take(20).map(|r| json!({
                 "run": hec_ras_name(r), "status": hec_ras_status(r), "plan": r.plan,
                 "task": r.task, "hec_ras": r.hec_ras,
-                "has_results": r.output.is_some(), "message": r.why(),
+                "has_results": r.output.is_some(),
+                "message": r.why().or(r.not_kept.as_deref()),
             })).collect::<Vec<_>>(),
         })
     }

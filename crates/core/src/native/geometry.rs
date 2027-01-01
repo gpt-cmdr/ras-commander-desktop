@@ -125,11 +125,7 @@ fn arrive(from: &Path, to: &Path) -> Result<(), NotKept> {
         };
     }
     // Under its name it is always whole.
-    let copied = extras::patient(|| {
-        fs::copy(from, &part)?;
-        // The copy is removed soon, and the computer can lose its power.
-        fs::File::options().write(true).open(&part)?.sync_all()
-    });
+    let copied = extras::patient(|| extras::copy_new(from, &part));
     let moved = match copied {
         Ok(()) => extras::patient(|| attempt::move_new(&part, to)).map_err(|e| not_yet(to, e)),
         Err(e) => Err(not_yet(from, e)),

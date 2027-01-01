@@ -96,7 +96,9 @@ doing now is in `hec_ras_now`, also after an unexpected close. `runs` and `hec_r
 each. Reconnected solver runs, and HEC-RAS runs whose end isn't known or whose files could not be kept yet,
 come first. `not_kept_yet` means that HEC-RAS finished but something is in the way of its files: `message`
 says what, and the person can press F5 when that is gone or choose **Leave them there** under **Runs**.
-`not_kept` means that the person chose to leave them, in the folder that `message` names. `run_status` and
+`not_kept` means that files HEC-RAS made are still in the folder that `message` names. Quote `message`. Don't say
+that somebody decided to leave them, nor that a file is missing when only a folder is named. With `has_results`
+true, or a file in `made`, the results are there and count. `run_status` and
 `view_map` take these names too; `run_status` says why one failed. HEC-RAS needs approval in the window too. A plan that
 HEC-RAS computes again keeps its earlier results, so check the time of the results you compare with.
 

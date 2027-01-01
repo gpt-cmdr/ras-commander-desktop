@@ -685,7 +685,10 @@ fn carry_out(
     order.unchanged()?;
     let mut job = Job::begin(order, number)?;
     let result = job.work(order, control, say);
-    job.close(job::PATIENT);
+    // What nobody knows the end of stays as it is until the project is opened again.
+    if !matches!(&result, Err(e) if e == crate::attempt::LOST) {
+        job.close(job::PATIENT);
+    }
     result
 }
 
@@ -850,30 +853,33 @@ fn keep(
         Err(e) if e.kind() != ErrorKind::NotFound => Err(not_yet(p, e)),
         _ => Ok(()),
     };
-    read(&copy.join(plan.file_name().unwrap_or_default()))?;
+    let text = read(&copy.join(plan.file_name().unwrap_or_default()));
+    let named = text.and_then(|()| companions(copy, plan).map_err(NotKept::Useless));
     let hdf = hdf_name(plan, task);
-    let companions = companions(copy, plan).map_err(NotKept::Useless)?;
-    let companions = [companions.boundary, companions.execution];
-    let companions = companions.map(|p| p.file_name().unwrap_or_default().to_owned());
+    let companions = named.iter().flat_map(|c| [&c.boundary, &c.execution]);
+    let companions: Vec<_> = companions.filter_map(|p| p.file_name()).collect();
     // What is wrong with the files in one of the two folders.
     let wrong = |folder: &Path| -> Result<Option<String>, NotKept> {
         let hdf = folder.join(&hdf);
-        let [boundary, execution] = companions.each_ref().map(|name| folder.join(name));
-        let files = [hdf.clone(), boundary.clone(), execution.clone()];
+        let mut files: Vec<_> = companions.iter().map(|name| folder.join(name)).collect();
+        let its_own = match &files[..] {
+            [b, x] if task == Task::Prepare => Some(Companions {
+                boundary: b.clone(),
+                execution: x.clone(),
+            }),
+            _ => None,
+        };
+        files.push(hdf.clone());
         for file in files.iter().filter(|f| f.symlink_metadata().is_ok()) {
             inside(file).map_err(|e| not_yet(file, e))?;
         }
-        let its_own = Companions {
-            boundary,
-            execution,
-        };
         let look = || {
             if !hdf.exists() {
                 return Some("No plan HDF was written".to_owned());
             }
-            let e = match task {
-                Task::Prepare => prepared::problem(&hdf, &its_own),
-                _ => prepared::whole(&hdf).err(),
+            let e = match &its_own {
+                Some(its_own) => prepared::problem(&hdf, its_own),
+                None => prepared::whole(&hdf).err(),
             };
             e.map(|e| format!("What was made cannot be used: {e}"))
         };
@@ -886,27 +892,36 @@ fn keep(
     };
     // An earlier window can have brought them. Nothing has to replace them then.
     let source = copy.join(&hdf);
-    let there = wrong(to)?.is_none()
+    // Results came after what belongs to them, so nobody needs the plan's text to name that any more.
+    let there = (named.is_ok() || task == Task::Compute)
+        && wrong(to)?.is_none()
         && match source.try_exists() {
             Ok(false) => moved,
             _ => same(&source, &to.join(&hdf)),
         };
+    if !there && let Err(e) = named {
+        return Err(e);
+    }
     let broken = if there { None } else { wrong(copy)? };
     let mut more = Ok(());
     if broken.is_none() {
+        // The results come after the other files. A part that is left of one also says that this had begun.
+        let begun = there || !extras::beside(&to.join(&hdf)).is_empty();
+        let begun = begun || extras::not_kept(&to.join(&hdf)).is_some();
         for half in std::fs::read_dir(to).into_iter().flatten().flatten() {
             if half.path().extension().is_some_and(|e| e == "part") {
                 let _ = std::fs::remove_file(half.path());
             }
         }
         more = match (extras, task) {
-            (Some((extras, last)), Task::Compute) => extras.keep(to, last),
+            (Some((extras, last)), Task::Compute) => extras.keep(plan, to, last, begun),
             (Some((extras, _)), _) => extras.keep_messages(to),
             (None, _) => Ok(()),
         };
         let take = |name: &Path, stays| {
             let new = to.join(name);
-            extras::take(&copy.join(name), &new, stays).map_err(|e| not_yet(&new, e))
+            let taken = extras::take(&copy.join(name), &new, stays, |a, b| std::fs::rename(a, b));
+            taken.map_err(|e| not_yet(&new, e))
         };
         if !there {
             for name in companions.iter().filter(|f| copy.join(f).is_file()) {
