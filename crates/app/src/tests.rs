@@ -118,7 +118,7 @@ pub(super) fn wait(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App
     let start = Instant::now();
     while !done(h.state()) {
         assert!(
-            start.elapsed() < Duration::from_secs(300),
+            start.elapsed() < Duration::from_secs(120),
             "timed out: {what}"
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -1793,6 +1793,12 @@ fn every_plan_of_a_project_runs_and_is_compared() {
 
 /// An app whose HEC-RAS is the stand-in, with two more plans that were never computed.
 pub(super) fn with_hec_ras(name: &str) -> (App, PathBuf) {
+    let (mut app, dir) = before_opening(name);
+    open(&mut app, &dir.join("M.prj"));
+    (app, dir)
+}
+
+fn before_opening(name: &str) -> (App, PathBuf) {
     let (prj, engine) = small_project(name);
     let dir = prj.parent().unwrap().to_owned();
     let listed = std::fs::read_to_string(&prj).unwrap();
@@ -1804,7 +1810,6 @@ pub(super) fn with_hec_ras(name: &str) -> (App, PathBuf) {
     let mut app = App::new(Settings::default());
     app.make.tools = Some(Job::Ready(stand_in_tools(&engine)));
     app.engine = Some(engine);
-    open(&mut app, &prj);
     (app, dir)
 }
 
@@ -1841,10 +1846,16 @@ fn copies() -> bool {
 #[test]
 fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     let _window = one_window();
-    let (app, dir) = with_hec_ras("make");
+    let (mut app, dir) = before_opening("make");
+    let project_files = || {
+        let mut files = names(&dir);
+        files.retain(|n| !n.starts_with(ras_gui_core::stage::LOOK));
+        files
+    };
+    let before = project_files();
+    open(&mut app, &dir.join("M.prj"));
     let mut h = harness(app);
     wait(&mut h, "first assessment", checked);
-    let before = names(&dir);
     let ctx = egui::Context::default();
     h.state_mut().select(3, &ctx);
     h.run_steps(3);
@@ -1858,16 +1869,16 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
         checked(a) && a.looks.values().all(|look| look.job.ready().is_some())
     });
     // A cancelled look can still be clearing up, even after it left the list.
-    let mut after = soon(|| {
-        let files = names(&dir);
-        match files
+    soon(|| {
+        match names(&dir)
             .iter()
             .find(|n| n.starts_with(ras_gui_core::stage::LOOK))
         {
             Some(dir) => Err(std::io::Error::other(format!("look left {dir}"))),
-            None => Ok(files),
+            None => Ok(()),
         }
     });
+    let mut after = project_files();
     after.retain(|n| n != "fast-unsteady-runs");
     assert_eq!(after, before);
     let app = h.state();

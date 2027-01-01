@@ -485,10 +485,17 @@ impl App {
         for (i, (text, read, name, stop)) in going.into_iter().enumerate() {
             within(ui, each - 50.0, |ui| {
                 // The line ends on the right. A change of stage must not move an earlier Stop.
-                if i > 0 {
+                let label = egui::Label::new(Tone::Going.text(ui, &text)).truncate();
+                let label = if i == 0 {
+                    ui.add(label)
+                } else {
+                    // Leave spare room before the text so it stays next to its own Stop.
                     ui.set_min_width(ui.available_width());
-                }
-                let label = ui.add(egui::Label::new(Tone::Going.text(ui, &text)).truncate());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(label)
+                    })
+                    .inner
+                };
                 look::read_as(&label, &read);
             });
             let button = steady(ui, name, |ui| ui.button("Stop"));

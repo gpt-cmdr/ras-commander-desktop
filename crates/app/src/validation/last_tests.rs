@@ -469,20 +469,7 @@ fn edited_and_computed_outside_then_run_here() {
     // Deliver the snapshot notice during the click, even when the worker was quick.
     let late = std::mem::take(&mut h.state_mut().notices);
     h.step();
-    h.get_by_label("Compare").hover();
-    h.step();
-    let pos = h.get_by_label("Compare").rect().center();
-    let button = |pressed| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: Default::default(),
-    };
-    h.event(button(true));
-    h.step();
-    h.state_mut().notices = late;
-    h.event(button(false));
-    h.step();
+    click_during(&mut h, "Compare", |a| a.notices = late);
     compared(&mut h);
     let warning = "The plan was edited since the project was read. Press F5, then Compare.";
     h.get_by_label(warning);
