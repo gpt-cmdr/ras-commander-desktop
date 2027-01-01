@@ -1,342 +1,316 @@
-//! What a person allowed for the next starts too, of what lets something out of this computer.
+//! How a person left agent access and the street map, which let something out of this computer.
 //!
-//! Each yes is a small file in this user's folder for this computer only, which is neither copied to
-//! other computers nor among the settings. It says which computer and which user it is from, so one that
-//! came from elsewhere means nothing here. Only a click makes one: nothing that is saved, merged or
-//! repaired can.
+//! One small file for both, in this user's folder for this computer only. It is not among the settings,
+//! so nothing that is saved, merged or repaired there turns one on. It names the computer and the user:
+//! a copy of it means nothing where the names are others. The folder itself is trusted.
 
-use serde_json::{Value, json};
-use std::fs::{self, File};
-use std::io::{Error, ErrorKind, Read as _, Result, Write as _};
+use crate::attempt::{lock, replace};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, TryLockError};
+use std::io::{ErrorKind, Result};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-/// The folders of the files, one in the other.
-const FOLDERS: [&str; 2] = ["ras-commander-desktop", "allowed"];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Consent {
+    AgentAccess,
+    StreetMap,
+}
 
-/// What could not be done, and with which file or folder.
-pub type Failed = (PathBuf, Error);
-
-/// What this user of this computer allowed.
-#[derive(Debug, Clone)]
-pub struct Consents {
-    /// Where programs keep what belongs to this user on this computer only.
-    local: PathBuf,
+/// What the file says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Left {
     computer: String,
     user: String,
+    pub agent_access: bool,
+    pub street_map: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Consents {
+    pub file: PathBuf,
+    /// Both off, with the names of this computer and user.
+    off: Left,
 }
 
 impl Consents {
     /// `None` where there is no such folder, or no name to tell this computer or user by.
-    #[cfg(windows)]
     pub fn of_this_user() -> Option<Self> {
-        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-        let computer = winsafe::GetComputerName().ok()?;
-        let user = winsafe::GetUserName().ok()?;
-        local
-            .is_absolute()
-            .then(|| Self::new(local, &computer, &user))
+        let names = ["LOCALAPPDATA", "COMPUTERNAME", "USERNAME"];
+        let [local, computer, user] = names.map(|name| std::env::var(name).ok());
+        Some(Self::new(Path::new(&local?), &computer?, &user?))
     }
 
-    #[cfg(not(windows))]
-    pub fn of_this_user() -> Option<Self> {
-        None
-    }
-
-    pub fn new(local: PathBuf, computer: &str, user: &str) -> Self {
-        // Windows doesn't tell them apart by their capitals.
-        let (computer, user) = (computer.to_lowercase(), user.to_lowercase());
+    pub fn new(local: &Path, computer: &str, user: &str) -> Self {
         Self {
-            local,
-            computer,
-            user,
+            file: local.join("ras-commander-desktop").join("allowed.json"),
+            off: Left {
+                // Windows doesn't tell them apart by their capitals.
+                computer: computer.to_lowercase(),
+                user: user.to_lowercase(),
+                agent_access: false,
+                street_map: false,
+            },
         }
     }
 
-    fn yes(&self, what: &str) -> Value {
-        json!({"allows": what, "computer": self.computer, "user": self.user})
-    }
-
-    fn folders(&self) -> [PathBuf; 2] {
-        let program = self.local.join(FOLDERS[0]);
-        let files = program.join(FOLDERS[1]);
-        [program, files]
-    }
-
-    /// The files about something, whoever they are from. There are none behind a link, and a link is
-    /// none.
-    fn files(&self, what: &str) -> std::result::Result<Vec<PathBuf>, Failed> {
-        let folders = self.folders();
-        for folder in &folders {
-            match fs::symlink_metadata(folder) {
-                Ok(m) if m.is_dir() => {}
-                Err(e) if e.kind() != ErrorKind::NotFound => return Err((folder.clone(), e)),
-                _ => return Ok(vec![]),
-            }
-        }
-        let [_, folder] = folders;
-        let about = |name: &str| name.split('.').next() == Some(what);
-        let entries = fs::read_dir(&folder).and_then(Iterator::collect::<Result<Vec<_>>>);
-        let entries = entries.map_err(|e| (folder, e))?;
-        let files = entries.iter().filter(|e| {
-            e.file_name().to_str().is_some_and(about) && e.file_type().is_ok_and(|t| t.is_file())
-        });
-        Ok(files.map(fs::DirEntry::path).collect())
-    }
-
-    /// Whether it was allowed here by this user, and not taken back since.
-    pub fn is_on(&self, what: &str) -> bool {
-        let yes = self.yes(what);
-        let files = self.files(what).unwrap_or_default();
-        files
-            .iter()
-            .any(|f| alone(f) && read(f).is_ok_and(|said| said == yes))
-    }
-
-    /// Keeps a yes in a file of its own, which it returns.
-    pub fn give(&self, what: &str) -> std::result::Result<PathBuf, Failed> {
-        let at = |path: &Path| {
-            let path = path.to_owned();
-            move |e| (path, e)
+    /// How the last click on each left it. Both are off without a file, or with one from elsewhere.
+    pub fn left(&self) -> Result<Left> {
+        let text = match fs::read(&self.file) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(self.off.clone()),
+            text => text?,
         };
-        let folders = self.folders();
-        for folder in &folders {
-            match fs::create_dir(folder) {
-                Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err((folder.clone(), e)),
-                _ => {}
+        let left: Left = serde_json::from_slice(&text)?;
+        let own = left.computer == self.off.computer && left.user == self.off.user;
+        Ok(if own { left } else { self.off.clone() })
+    }
+
+    /// Writes a click on one of the two, one window after the other. The file is the old or the new one
+    /// at any moment. One that can't be read is written anew, with the other switch off.
+    pub fn set(&self, what: Consent, on: bool) -> Result<()> {
+        #[cfg(test)]
+        tests::pause("clicked", &self.file);
+        fs::create_dir_all(self.file.parent().unwrap_or(&self.file))?;
+        // As long as a person can wait for a click.
+        let end = Instant::now() + Duration::from_secs(2);
+        let _turn = loop {
+            match lock(&self.file) {
+                Err(TryLockError::WouldBlock) if Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                turn => break turn?,
             }
-            let real = fs::symlink_metadata(folder).map_err(at(folder))?.is_dir();
-            if !real {
-                let e = Error::other("this is not a folder, or a link to another one");
-                return Err((folder.clone(), e));
-            }
+        };
+        let mut left = self.left().unwrap_or_else(|_| self.off.clone());
+        match what {
+            Consent::AgentAccess => left.agent_access = on,
+            Consent::StreetMap => left.street_map = on,
         }
-        let mut id = [0; 16];
-        getrandom::fill(&mut id).map_err(|e| (folders[1].clone(), Error::other(e)))?;
-        let id = u128::from_le_bytes(id);
-        let file = folders[1].join(format!("{what}.{id:032x}.json"));
-        let text = self.yes(what).to_string();
-        let written = File::create_new(&file).and_then(|mut f| {
-            f.write_all(text.as_bytes())?;
-            f.sync_all()
-        });
-        written.map_err(|e| {
-            let _ = fs::remove_file(&file);
-            (file.clone(), e)
-        })?;
-        Ok(file)
+        replace(&self.file, &left)
     }
-
-    /// Takes back every yes to it from this user here, also from other windows.
-    pub fn withdraw(&self, what: &str) -> std::result::Result<(), Failed> {
-        let mut done = Ok(());
-        for file in self.files(what)? {
-            // What is damaged or from elsewhere means nothing here. What can't be read may.
-            let own = |said: Value| said["computer"] == self.computer && said["user"] == self.user;
-            if read(&file).map_or(true, own) {
-                done = done.and(take_back(&file));
-            }
-        }
-        done
-    }
-}
-
-/// Takes back one yes: the click it is from came to nothing. Any other click has another file.
-pub fn take_back(file: &Path) -> std::result::Result<(), Failed> {
-    match fs::remove_file(file) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Err((file.to_owned(), e)),
-        _ => Ok(()),
-    }
-}
-
-/// What a file says, or nothing when it is damaged.
-fn read(file: &Path) -> Result<Value> {
-    let mut text = Vec::new();
-    File::open(file)?.take(4096).read_to_end(&mut text)?;
-    Ok(serde_json::from_slice(&text).unwrap_or_default())
-}
-
-/// Whether the file has no other name anywhere else.
-#[cfg(windows)]
-fn alone(file: &Path) -> bool {
-    use winsafe::{HFILE, co};
-    let share = co::FILE_SHARE::READ | co::FILE_SHARE::WRITE | co::FILE_SHARE::DELETE;
-    let normal = co::FILE_ATTRIBUTE::NORMAL;
-    let there = co::DISPOSITION::OPEN_EXISTING;
-    let read = co::GENERIC::READ;
-    let open = |f| HFILE::CreateFile(f, read, Some(share), None, there, normal, None, None, None);
-    let open = file.to_str().and_then(|f| open(f).ok());
-    open.and_then(|(f, _)| f.GetFileInformationByHandle().ok())
-        .is_some_and(|i| i.nNumberOfLinks == 1)
-}
-
-#[cfg(not(windows))]
-fn alone(file: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    fs::metadata(file).is_ok_and(|m| m.nlink() == 1)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::process::{Child, Command};
 
-    const MAP: &str = "street-map";
+    const STEPS: [&str; 4] = ["clicked", "begun", "flushed", "renamed"];
+    const BOTH: [Consent; 2] = [Consent::AgentAccess, Consent::StreetMap];
 
-    /// A new folder of a user, and what "user" allowed on "PC" there.
+    /// Holds a process that was started for that at a step, until it is ended or released.
+    pub(crate) fn pause(step: &str, file: &Path) {
+        if std::env::var("CONSENT_STOPS").as_deref() == Ok(step)
+            && file.file_name().is_some_and(|n| n == "allowed.json")
+        {
+            fs::write(file.with_file_name("ready"), step).unwrap();
+            wait("release", || file.with_file_name("release").exists());
+        }
+    }
+
+    fn wait(what: &str, done: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(40);
+        while !done() {
+            assert!(Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A new folder of a user, and what is kept there for "user" on "PC".
     fn root(name: &str) -> (PathBuf, Consents) {
-        let dir = std::env::temp_dir().join(format!("ras-gui-yes-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ras-gui-left-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        (dir.clone(), Consents::new(dir, "PC", "user"))
+        (dir.clone(), Consents::new(&dir, "PC", "user"))
+    }
+
+    fn on(kept: &Consents) -> [bool; 2] {
+        let left = kept.left().unwrap();
+        [left.agent_access, left.street_map]
+    }
+
+    /// The click of another process, which stops at a step if one is named.
+    fn click(dir: &Path, what: usize, on: bool, stop: &str) -> Child {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.args([
+            "--exact",
+            "consents::tests::a_click_in_a_process_of_its_own",
+        ])
+        .env("CONSENT_CLICK", dir)
+        .env("CONSENT_WHAT", format!("{what} {on}"))
+        .env("CONSENT_STOPS", stop)
+        .stdout(std::process::Stdio::null());
+        c.spawn().unwrap()
+    }
+
+    /// Does nothing in an ordinary run.
+    #[test]
+    fn a_click_in_a_process_of_its_own() {
+        let Some(dir) = std::env::var_os("CONSENT_CLICK") else {
+            return;
+        };
+        let what = std::env::var("CONSENT_WHAT").unwrap();
+        let (what, on) = what.split_once(' ').unwrap();
+        let kept = Consents::new(Path::new(&dir), "PC", "user");
+        let what = BOTH[what.parse::<usize>().unwrap()];
+        kept.set(what, on == "true").unwrap();
+    }
+
+    /// Clicks with each of these at the same time, in folders of their own.
+    fn each<T: Sync>(name: &str, all: &[T], test: impl Fn(&T, &Path, &Consents) + Sync) {
+        for (n, some) in all.chunks(6).enumerate() {
+            std::thread::scope(|s| {
+                for (i, one) in some.iter().enumerate() {
+                    let (dir, kept) = root(&format!("{name}-{n}-{i}"));
+                    let test = &test;
+                    s.spawn(move || {
+                        test(one, &dir, &kept);
+                        fs::remove_dir_all(&dir).unwrap();
+                    });
+                }
+            });
+        }
     }
 
     #[test]
-    fn a_yes_counts_for_the_user_and_computer_it_is_from_until_it_is_taken_back() {
-        let (dir, here) = root("one");
-        let (other_dir, elsewhere) = root("two");
-        assert!(!here.is_on(MAP));
-        here.withdraw(MAP).unwrap();
-        let file = here.give(MAP).unwrap();
-        assert!(here.is_on(MAP) && Consents::new(dir.clone(), "pc", "USER").is_on(MAP));
-        assert!(!here.is_on("street") && !here.is_on("agent-access"));
-        assert!(!elsewhere.is_on(MAP), "another folder of the user");
+    fn of_two_processes_the_one_that_comes_to_the_lock_last_counts() {
+        let bools = [false, true];
+        let mut all = Vec::new();
+        for step in STEPS {
+            for (first, second) in bools.into_iter().flat_map(|a| bools.map(|b| (a, b))) {
+                all.extend([0, 1].map(|other| (step, first, second, other)));
+            }
+        }
+        each("order", &all, |&(step, first, second, other), dir, kept| {
+            let case = format!("{step}: {first}, then {second} on {other}");
+            // Both are the other way round before.
+            kept.set(BOTH[0], !first).unwrap();
+            kept.set(BOTH[1], !second).unwrap();
+            let beside = |name| kept.file.with_file_name(name);
+            let mut a = click(dir, 0, first, step);
+            wait(&case, || beside("ready").exists());
+            let mut b = click(dir, other, second, "");
+            let before = step == "clicked";
+            if before {
+                assert!(b.wait().unwrap().success(), "{case}");
+            } else {
+                std::thread::sleep(Duration::from_millis(150));
+                assert!(b.try_wait().unwrap().is_none(), "{case}: it did not wait");
+            }
+            fs::write(beside("release"), "").unwrap();
+            assert!(a.wait().unwrap().success(), "{case}");
+            assert!(b.wait().unwrap().success(), "{case}");
+            let now = match (other, before) {
+                (0, true) => [first, !second],
+                (0, false) => [second, !second],
+                _ => [first, second],
+            };
+            assert_eq!(on(kept), now, "{case}");
+        });
+    }
 
-        // The file or the whole folder, copied to another computer or user, and any other text.
-        let there = elsewhere.give("agent-access").unwrap();
-        let copy = there.with_file_name(file.file_name().unwrap());
-        fs::copy(&file, &copy).unwrap();
-        assert!(elsewhere.is_on(MAP), "the same user and computer");
+    #[test]
+    fn a_process_that_ends_at_any_step_leaves_the_old_or_the_new_state() {
+        let all: Vec<_> = STEPS
+            .iter()
+            .flat_map(|s| [(*s, false), (*s, true)])
+            .collect();
+        each("end", &all, |&(step, to), dir, kept| {
+            kept.set(BOTH[0], !to).unwrap();
+            kept.set(BOTH[1], true).unwrap();
+            let mut a = click(dir, 0, to, step);
+            wait(step, || kept.file.with_file_name("ready").exists());
+            a.kill().unwrap();
+            a.wait().unwrap();
+            let now = if step == "renamed" { to } else { !to };
+            assert_eq!(on(kept), [now, true], "{step}");
+            // It is in nobody's way.
+            kept.set(BOTH[0], to).unwrap();
+            assert_eq!(on(kept), [to, true], "{step}");
+        });
+    }
+
+    #[test]
+    fn both_are_off_until_a_click_and_where_the_names_are_others() {
+        let (dir, kept) = root("names");
+        // What an earlier trial of this program left.
+        let old = kept.file.with_file_name("allowed");
+        fs::create_dir_all(&old).unwrap();
+        for what in ["agent-access", "street-map"] {
+            let yes = format!(r#"{{"allows":"{what}","computer":"pc","user":"user"}}"#);
+            fs::write(old.join(format!("{what}.0.json")), yes).unwrap();
+        }
+        assert_eq!(on(&kept), [false; 2]);
+        for (n, what) in BOTH.into_iter().enumerate() {
+            kept.set(what, true).unwrap();
+            assert_eq!(on(&kept), [true, n == 1]);
+        }
+        assert_eq!(on(&Consents::new(&dir, "pc", "USER")), [true; 2]);
         for (computer, user) in [("PC2", "user"), ("PC", "user2")] {
-            let other = Consents::new(other_dir.clone(), computer, user);
-            assert!(!other.is_on(MAP), "{computer}, {user}");
-            other.withdraw(MAP).unwrap();
-            assert!(copy.exists(), "a file from elsewhere was removed");
-            // It is no obstacle either.
-            let own = other.give(MAP).unwrap();
-            assert!(other.is_on(MAP));
-            other.withdraw(MAP).unwrap();
-            assert!(copy.exists() && !own.exists() && !other.is_on(MAP));
+            let (there, _) = root("copy");
+            let other = Consents::new(&there, computer, user);
+            fs::create_dir_all(other.file.parent().unwrap()).unwrap();
+            fs::copy(&kept.file, &other.file).unwrap();
+            assert_eq!(on(&other), [false; 2], "{computer}, {user}");
+            other.set(Consent::StreetMap, true).unwrap();
+            assert_eq!(on(&other), [false, true], "{computer}, {user}");
+            fs::remove_dir_all(there).unwrap();
         }
-        let whole = fs::read_to_string(&file).unwrap();
-        let more = whole.replace('}', r#","only":"p01"}"#);
-        let agent = whole.replace(MAP, "agent-access");
-        for text in ["", "{}", "true", &whole[..whole.len() - 1], &more, &agent] {
-            fs::write(&copy, text).unwrap();
-            assert!(!elsewhere.is_on(MAP), "{text}");
-        }
-        fs::remove_file(&copy).unwrap();
-        fs::create_dir(&copy).unwrap();
-        assert!(!elsewhere.is_on(MAP));
-        elsewhere.withdraw(MAP).unwrap();
-        assert!(copy.exists());
-
-        here.withdraw(MAP).unwrap();
-        assert!(!here.is_on(MAP) && !file.exists());
-        for dir in [dir, other_dir] {
-            fs::remove_dir_all(dir).unwrap();
-        }
-    }
-
-    #[test]
-    fn a_click_that_came_to_nothing_takes_back_its_own_yes_only() {
-        let (dir, here) = root("clicks");
-        let first = here.give(MAP).unwrap();
-        let second = here.give(MAP).unwrap();
-        take_back(&first).unwrap();
-        assert!(here.is_on(MAP) && second.exists());
-        // An off is for all windows. The first click has nothing left to take back after it.
-        here.give(MAP).unwrap();
-        here.withdraw(MAP).unwrap();
-        assert!(!here.is_on(MAP));
-        let third = here.give(MAP).unwrap();
-        take_back(&second).unwrap();
-        assert!(here.is_on(MAP) && third.exists());
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    fn link_folder(link: &Path, to: &Path) {
-        #[cfg(windows)]
-        {
-            // A junction needs no rights.
-            let mut cmd = std::process::Command::new("cmd");
-            let done = cmd.args(["/d", "/c", "mklink", "/J"]).args([link, to]);
-            assert!(done.output().unwrap().status.success());
-        }
-        #[cfg(not(windows))]
-        std::os::unix::fs::symlink(to, link).unwrap();
-    }
-
-    #[test]
-    fn a_link_says_nothing_and_nothing_is_made_or_removed_behind_one() {
-        let (dir, here) = root("links");
-        let file = here.give(MAP).unwrap();
-        // Another name of the same file.
-        let kept = dir.join("kept");
-        fs::hard_link(&file, &kept).unwrap();
-        assert!(!here.is_on(MAP));
-        here.withdraw(MAP).unwrap();
-        assert!(kept.exists() && !file.exists());
-        #[cfg(windows)]
-        let linked = std::os::windows::fs::symlink_file(&kept, &file);
-        #[cfg(not(windows))]
-        let linked = std::os::unix::fs::symlink(&kept, &file);
-        // Not every user of Windows may make one.
-        if linked.is_ok() {
-            assert!(!here.is_on(MAP));
-            here.withdraw(MAP).unwrap();
-            assert!(file.symlink_metadata().is_ok());
-            fs::remove_file(&file).unwrap();
-        }
-
-        let given = here.give(MAP).unwrap();
-        for folder in here.folders().iter().rev() {
-            assert!(here.is_on(MAP));
-            let away = dir.join("away");
-            fs::rename(folder, &away).unwrap();
-            link_folder(folder, &away);
-            assert!(given.exists() && !here.is_on(MAP));
-            here.withdraw(MAP).unwrap();
-            assert!(given.exists());
-            let (at, _) = here.give(MAP).unwrap_err();
-            assert_eq!(&at, folder);
-            #[cfg(windows)]
-            fs::remove_dir(folder).unwrap();
-            #[cfg(not(windows))]
-            fs::remove_file(folder).unwrap();
-            fs::rename(&away, folder).unwrap();
-        }
-        assert!(here.is_on(MAP));
+        kept.set(Consent::AgentAccess, false).unwrap();
+        assert_eq!(on(&kept), [false, true]);
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn a_yes_that_cannot_be_kept_or_taken_back_is_told_with_its_place() {
-        let (dir, here) = root("no folder");
-        let [program, _] = here.folders();
-        fs::write(&program, "").unwrap();
-        assert_eq!(here.give(MAP).unwrap_err().0, program);
-        assert!(!here.is_on(MAP));
-        here.withdraw(MAP).unwrap();
-        fs::remove_file(&program).unwrap();
+    fn a_file_that_cannot_be_read_says_so_and_the_next_click_writes_it_anew() {
+        let (dir, kept) = root("damaged");
+        kept.set(Consent::AgentAccess, true).unwrap();
+        let whole = fs::read_to_string(&kept.file).unwrap();
+        let no_user = whole.replace("user", "other");
+        for text in ["", "{}", "true", &whole[..whole.len() - 2], &no_user] {
+            fs::write(&kept.file, text).unwrap();
+            assert!(kept.left().is_err(), "{text}");
+            kept.set(Consent::StreetMap, true).unwrap();
+            assert_eq!(on(&kept), [false, true], "{text}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_click_that_cannot_be_written_changes_nothing() {
+        let (dir, kept) = root("held");
+        let folder = kept.file.parent().unwrap();
+        fs::write(folder, "").unwrap();
+        assert!(kept.set(Consent::StreetMap, true).is_err());
+        fs::remove_file(folder).unwrap();
+
+        kept.set(Consent::StreetMap, true).unwrap();
+        let turn = lock(&kept.file).unwrap();
+        let start = Instant::now();
+        let e = kept.set(Consent::StreetMap, false).unwrap_err();
+        let waited = start.elapsed().as_secs_f32();
+        assert_eq!(e.kind(), ErrorKind::WouldBlock);
+        assert!((2.0..3.0).contains(&waited), "{waited} s");
+        assert_eq!(on(&kept), [false, true]);
+        drop(turn);
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt as _;
-            let file = here.give(MAP).unwrap();
-            // Held by another program: it can be read or not, and not removed.
+            // Held by another program, which lets others read it or not.
             for share in [1, 0] {
-                let mut held = File::options();
-                let held = held.read(true).share_mode(share).open(&file).unwrap();
-                assert_eq!(here.withdraw(MAP).unwrap_err().0, file);
-                assert_eq!(take_back(&file).unwrap_err().0, file);
+                let mut held = fs::File::options();
+                let held = held.read(true).share_mode(share).open(&kept.file).unwrap();
+                assert!(kept.set(Consent::StreetMap, false).is_err());
+                assert_eq!(kept.left().is_ok(), share == 1);
                 drop(held);
-                assert!(here.is_on(MAP));
+                assert_eq!(on(&kept), [false, true]);
             }
-            // Some drives keep a file that is marked as read-only, and this one does not.
-            let mut marks = fs::metadata(&file).unwrap().permissions();
-            marks.set_readonly(true);
-            fs::set_permissions(&file, marks).unwrap();
-            here.withdraw(MAP).unwrap();
-            assert!(!file.exists());
+            let names = fs::read_dir(folder).unwrap().flatten();
+            let names: Vec<_> = names.map(|e| e.file_name()).collect();
+            assert_eq!(names, ["allowed.json", "allowed.lock"]);
         }
+        kept.set(Consent::StreetMap, false).unwrap();
+        assert_eq!(on(&kept), [false; 2]);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -344,8 +318,9 @@ mod tests {
     #[test]
     fn this_user_has_a_folder_for_this_computer_only() {
         let here = Consents::of_this_user().unwrap();
-        let roaming = PathBuf::from(std::env::var_os("APPDATA").unwrap());
-        assert!(here.local.is_dir() && here.local != roaming);
-        assert!(!here.computer.is_empty() && !here.user.is_empty());
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        assert!(here.file.starts_with(&local));
+        assert_ne!(Some(local.into()), std::env::var_os("APPDATA"));
+        assert!(!here.off.computer.is_empty() && !here.off.user.is_empty());
     }
 }

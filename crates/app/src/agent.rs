@@ -4,12 +4,12 @@
 //! allows it in the window, and every call is shown and logged.
 
 use super::checks::{OFFERED, needs, refusal_list, runs};
-use super::consent::Consent;
 use super::frame;
 use super::look::{self, Tone};
 use super::{App, Job, Key, Writes};
 use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
+use ras_gui_core::consents::Consent;
 use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
 use ras_gui_core::native::{NativeRun, Texts};
@@ -230,7 +230,8 @@ impl App {
             self.agent.server = None;
             self.forget_calls();
             let said = "Agent access stopped unexpectedly. Switch it on again to retry.";
-            self.say_of(Consent::AgentAccess, said.into(), None);
+            let kind = super::Notice::Consent(Some(Consent::AgentAccess), String::new(), false);
+            self.report(kind, said.into());
             return;
         }
         if let Some(e) = Writes::error(&mut self.agent.writing) {
@@ -832,9 +833,7 @@ impl App {
             .show(ctx, |ui| self.agent_panel(ui, &mut on));
         self.agent.shown = shown;
         if on != self.agent.server.is_some() {
-            self.decide(Consent::AgentAccess, on, |app| {
-                app.set_agent_access(on, ctx)
-            });
+            self.switch(Consent::AgentAccess, on, ctx);
         }
     }
 
@@ -846,8 +845,8 @@ impl App {
         );
         ui.checkbox(on, "Allow an agent to use this window");
         ui.small(
-            "Stays on until you turn it off, also after a restart. The address and the token are new \
-             each time.",
+            "Stays on until you turn it off, normally also after a restart. The token is new at each \
+             start.",
         );
         if let Some(server) = &self.agent.server {
             ui.separator();

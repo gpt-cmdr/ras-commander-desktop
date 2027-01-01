@@ -83,8 +83,9 @@ most PCs with HEC-RAS have it.
   switches to dark colours. The line at the bottom says what is going on, with its **Stop**.
 - **Kept for the next start**: the solver or HEC-RAS and its version, **Follow HEC-RAS exactly**, how many
   plans run at once, the threads, whether **Plan**, **Layers** and **Runs and results** are open, and the
-  size of the window. **Agent access** and the street map stay as you leave them, for your Windows user on
-  this computer only. The permission for a run is not kept.
+  size of the window. **Agent access** and the street map start as your last click in any window left
+  them, for your Windows user on this computer only. Windows that are already open keep their state. The
+  permission for a run is not kept.
 - **Map**: opens on the project's current plan. It is drawn by an embedded
   [RustGIS](https://github.com/opengeos/RustGIS). The scale bar is in feet for US customary models.
 - **Layers**: the project's layers as RAS Mapper lists them, with its names, order and colours:
@@ -124,13 +125,13 @@ with the engine's message.
 ## Agents
 
 **Agent access** lets an MCP client, such as Claude Code, work in the open window. It is off until
-you turn it on, and then stays on until you turn it off, also after a restart. It has five tools:
-`project_state`, `select_plan`, `start_run`, `run_status` and `view_map`.
+you turn it on, and then stays on until you turn it off, also after a restart. It has six tools:
+`project_state`, `select_plan`, `start_run`, `run_status`, `snapshot` and `view_map`.
 
 - Every run an agent asks for waits for **Allow this run** in the window.
-- The server listens on this computer only, on a random port, and needs a new token at each start.
+- The server listens on this computer only, on any free port, and makes a new token at each start.
 - The window shows that access is on. Each call is written to `agent-log.jsonl` in the settings folder.
-- No tool opens another project, changes a file or runs code.
+- No tool opens another project, changes a file of the model or runs code. `snapshot` writes its own.
 
 [The skill](skills/ras-commander-desktop/SKILL.md) tells an agent how to use them.
 

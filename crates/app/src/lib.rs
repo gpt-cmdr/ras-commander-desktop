@@ -33,12 +33,12 @@ mod tree;
 use checks::{Answers, Key, Look};
 use choices::Chosen;
 pub use choices::viewport;
-use consent::Consent;
 use eframe::egui::{self, Color32, RichText, Ui};
 use eframe::egui_wgpu::RenderState;
 use frame::{Mode, Tab};
 use look::{Tone, button, primary};
 use map::{Map, Prepared};
+use ras_gui_core::consents::Consent;
 use ras_gui_core::engine::{
     self, Assessment, Choice, Description, Engine, OptIn, Record, Request, Solver, Status, Version,
 };
@@ -315,8 +315,9 @@ enum Notice {
     Rereading,
     Project,
     Map,
-    /// The last click on one of the two switches, with what is under **Details**.
-    Consent(Consent, String),
+    /// The last click on one of the two switches, or how both were left. With what is under
+    /// **Details**, which agents don't see, and whether to offer Off again, which could not be written.
+    Consent(Option<Consent>, String, bool),
 }
 
 pub struct App {
@@ -466,12 +467,11 @@ impl App {
         let log = settings.file.as_ref();
         let agent = agent::Agent::new(log.map(|f| f.with_file_name("agent-log.jsonl")));
         let below = settings.drawer.as_deref().and_then(Tab::named);
-        let (mut make, mut map) = (make::Make::default(), Map::default());
+        let mut make = make::Make::default();
         let chosen = &settings.choices;
         let (solver, version) = (chosen.solver().unwrap_or_default(), chosen.solve_as());
         let (at_once, threads) = choices::cores(chosen);
         make.release = chosen.hec_ras_version.clone();
-        map.streets = Consent::StreetMap.is_on(&settings);
         Self {
             plan_panel: !chosen.no_plan,
             layer_panel: !chosen.no_layers,
@@ -517,7 +517,7 @@ impl App {
             check_owners: None,
             settled_here: Vec::new(),
             viewed: None,
-            map,
+            map: Map::default(),
             map_job: None,
             map_wanted: Arc::default(),
             #[cfg(test)]

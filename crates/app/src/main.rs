@@ -37,7 +37,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let mut app = App::new(settings);
-            app.start_agent_access(&cc.egui_ctx);
+            app.as_left(&cc.egui_ctx);
             if let Some(p) = project {
                 // Dropped on the program's icon, a folder arrives here too.
                 if p.is_dir() {

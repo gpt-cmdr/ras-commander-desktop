@@ -17,18 +17,16 @@ const NONE: (bool, bool) = (false, false);
 /// What a program that starts now reads: the settings from one folder and what was left on from another.
 pub(super) fn settings_in(dir: &Path) -> Settings {
     let local = dir.join("local");
-    std::fs::create_dir_all(&local).unwrap();
     Settings {
-        consents: Some(Consents::new(local, "PC", "user")),
+        consents: Some(Consents::new(&local, "PC", "user")),
         ..settings::load_from(Some(dir.join("choices")))
     }
 }
 
 /// What is on at the next start.
 fn next(dir: &Path) -> (bool, bool) {
-    let settings = settings_in(dir);
-    let is_on = |what: Consent| what.is_on(&settings);
-    (is_on(Consent::StreetMap), is_on(Consent::AgentAccess))
+    let left = settings_in(dir).consents.unwrap().left().unwrap();
+    (left.street_map, left.agent_access)
 }
 
 fn now(h: &Harness<'static, App>) -> (bool, bool) {
@@ -131,35 +129,25 @@ fn copy_folder(from: &Path, to: &Path) {
 }
 
 #[test]
-fn the_last_click_counts_whichever_window_takes_longer_to_do_it() {
+fn a_click_is_written_before_it_is_done_and_one_that_fails_leaves_the_switch_off() {
     let _window = one_window();
     let _asked = Asked::new();
     let dir = folder("two windows");
     let (mut a, mut b) = (started(&dir), started(&dir));
     let streets = || next(&dir).0;
-    // Off in the other window, while this one is still turning it on.
-    let off = |b: &mut Harness<'static, App>| {
-        assert!(streets(), "a yes counts from the click on");
-        slowly(b, false, || (), Ok(()));
-        assert!(!streets());
-    };
-    slowly(&mut a, true, || off(&mut b), Ok(()));
-    assert_eq!((now(&a).0, now(&b).0, streets()), (true, false, false));
-    // On in the other window, while this one is still turning it off.
-    let on = |b: &mut Harness<'static, App>| {
-        assert!(!streets(), "an off counts from the click on");
-        slowly(b, true, || (), Ok(()));
-    };
-    slowly(&mut a, false, || on(&mut b), Ok(()));
-    assert_eq!((now(&a).0, now(&b).0, streets()), (false, true, true));
-    // One that comes to nothing takes back what it said itself, and not what the other window did.
-    let no = || Err("no map".to_owned());
-    slowly(&mut a, true, || (), no());
-    assert_eq!((now(&a).0, streets()), (false, true));
-    slowly(&mut b, false, || (), Ok(()));
-    slowly(&mut a, true, || assert!(streets()), no());
+    // The other window clicks while this one is still busy with its own click.
+    for on in [true, false] {
+        let other = |b: &mut Harness<'static, App>| {
+            assert_eq!(streets(), on, "it is written first");
+            slowly(b, !on, || (), Ok(()));
+        };
+        slowly(&mut a, on, || other(&mut b), Ok(()));
+        assert_eq!((now(&a).0, now(&b).0, streets()), (on, !on, !on));
+    }
+    // What can't be turned on is off at the next start too.
+    slowly(&mut a, true, || assert!(streets()), Err("no map".into()));
     assert_eq!((now(&a).0, streets()), (false, false));
-    assert_eq!(said(&a), ["The street map could not be turned on: no map"]);
+    assert_eq!(said(&a), ["The street map could not be turned on: no map."]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -200,10 +188,11 @@ fn without_a_project_the_window_says_that_the_street_map_is_on_and_turns_it_off(
     let _window = one_window();
     let asked = Asked::new();
     let dir = folder("street sign alone");
-    let settings = settings_in(&dir);
-    settings.consents.unwrap().give("street-map").unwrap();
+    let kept = settings_in(&dir).consents.unwrap();
+    kept.set(Consent::StreetMap, true).unwrap();
     let mut app = App::new(settings_in(&dir));
     app.engine = None;
+    app.as_left(&egui::Context::default());
     let mut h = harness(app);
     let ((), tiles) = asked.during(|| {
         for size in [[900.0, 560.0], SIZE] {
@@ -241,21 +230,36 @@ fn turn_off(h: &mut Harness<'static, App>, keys: bool) {
     assert!(!h.state().map.streets);
 }
 
+const SESSION: &str = "is on for this session only, because that could not be saved.";
+
+/// Opens what is under **Details**, which has to name the file, and closes it again.
+fn details(h: &mut Harness<'static, App>, dir: &Path, name: &str) {
+    press(h, "Details");
+    h.run_steps(2);
+    let file = settings_in(dir).consents.unwrap().file;
+    h.get_by_label_contains(&file.display().to_string());
+    picture(h, name);
+    h.key_press(K::Escape);
+    h.run_steps(2);
+    // An agent reads what the window says, and not where the user's folders are.
+    let ctx = h.ctx.clone();
+    let state = h.state_mut().perform(Command::ProjectState, &ctx);
+    let errors = state.unwrap().value["errors"].to_string();
+    assert!(errors.contains(&said(h)[0]), "{errors}");
+    assert!(!errors.contains("allowed"), "{errors}");
+}
+
 #[test]
-fn one_notice_of_each_is_there_until_the_next_click_on_it() {
+fn what_cannot_be_saved_is_on_for_this_session_with_one_notice_of_each() {
     let _window = one_window();
     let _asked = Asked::new();
-    let dir = folder("notices");
+    let dir = folder("session");
     let mut h = started_in(Harness::builder().wgpu(), &dir);
     // Nowhere to keep it.
     let kept = h.state_mut().settings.consents.take();
     click(&mut h);
     assert_eq!(now(&h), BOTH);
-    let session = "is on for this session only. It could not be kept for the next start.";
-    let two = [
-        format!("Agent access {session}"),
-        format!("The street map {session}"),
-    ];
+    let two = ["Agent access", "The street map"].map(|name| format!("{name} {SESSION}"));
     assert_eq!(said(&h), two);
     assert!(h.query_by_label("Details").is_none());
     click(&mut h);
@@ -264,52 +268,88 @@ fn one_notice_of_each_is_there_until_the_next_click_on_it() {
 
     // A file where the folder should be.
     let folder = dir.join("local").join("ras-commander-desktop");
-    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(dir.join("local")).unwrap();
     std::fs::write(&folder, "").unwrap();
     for _ in 0..2 {
         slowly(&mut h, true, || (), Ok(()));
     }
     assert_eq!(said(&h), two[1..]);
-    press(&mut h, "Details");
-    h.run_steps(2);
-    h.get_by_label_contains(&folder.display().to_string());
-    picture(&mut h, "street map on, not kept");
-    h.key_press(K::Escape);
-    h.run_steps(2);
-    // An agent reads what the window says, and not where the user's folders are.
-    let ctx = h.ctx.clone();
-    let state = h.state_mut().perform(Command::ProjectState, &ctx);
-    let errors = state.unwrap().value["errors"].to_string();
-    assert!(
-        errors.contains(session) && !errors.contains("local"),
-        "{errors}"
-    );
+    assert!(h.query_by_label(AGAIN).is_none());
+    details(&mut h, &dir, "street map on, not kept");
     std::fs::remove_file(&folder).unwrap();
     slowly(&mut h, true, || (), Ok(()));
     assert!(said(&h).is_empty() && next(&dir).0);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        let file = folder.join("allowed");
-        let file = std::fs::read_dir(file).unwrap().next().unwrap().unwrap();
-        let mut held = std::fs::File::options();
-        let held = held.read(true).share_mode(1).open(file.path()).unwrap();
-        for _ in 0..2 {
-            slowly(&mut h, false, || (), Ok(()));
-            let said = said(&h);
-            let stays = "The street map is off in this window. It will be on at the next start";
-            assert!(said.len() == 1 && said[0].starts_with(stays), "{said:?}");
-        }
-        assert!(next(&dir).0, "it said so");
-        press(&mut h, "Details");
-        h.run_steps(2);
-        h.get_by_label_contains(&file.path().display().to_string());
-        picture(&mut h, "street map off, not removed");
-        h.key_press(K::Escape);
-        h.run_steps(2);
-        drop(held);
-    }
-    slowly(&mut h, false, || (), Ok(()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+const AGAIN: &str = "Turn off again";
+
+/// The file, held by another program that lets others read it or not.
+#[cfg(windows)]
+fn hold(dir: &Path, read: bool) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let file = settings_in(dir).consents.unwrap().file;
+    let mut held = std::fs::File::options();
+    let held = held.read(true).share_mode(read.into());
+    held.open(file).unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn an_off_that_cannot_be_written_says_so_and_can_be_clicked_again() {
+    let _window = one_window();
+    let _asked = Asked::new();
+    let dir = folder("off again");
+    let mut h = started_in(Harness::builder().wgpu(), &dir);
+    click(&mut h);
+    let held = hold(&dir, true);
+    click(&mut h);
+    assert_eq!((now(&h), next(&dir)), (NONE, BOTH));
+    let two = ["Agent access", "The street map"]
+        .map(|name| format!("{name} is off in this window. It may be on again at the next start."));
+    assert_eq!(said(&h), two);
+    // The newest is on top.
+    press(&mut h, AGAIN);
+    assert_eq!(said(&h), two);
+    details(&mut h, &dir, "off, not written");
+    drop(held);
+    press(&mut h, AGAIN);
+    assert_eq!((said(&h), next(&dir)), (two[1..].to_vec(), (true, false)));
+    press(&mut h, AGAIN);
+    assert!(said(&h).is_empty() && now(&h) == NONE && next(&dir) == NONE);
+
+    // One that could not be turned on, and the file is held once that is written.
+    let mut held = None;
+    let hold = || held = Some(hold(&dir, true));
+    slowly(&mut h, true, hold, Err("no map".into()));
+    let why =
+        "The street map could not be turned on: no map. It may be on again at the next start.";
+    assert_eq!(said(&h), [why]);
+    assert!(!now(&h).0 && next(&dir).0);
+    drop(held);
+    press(&mut h, AGAIN);
     assert!(said(&h).is_empty() && next(&dir) == NONE);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_that_cannot_be_read_at_the_start_is_off_and_says_so_once() {
+    let _window = one_window();
+    let asked = Asked::new();
+    let dir = folder("unreadable");
+    let mut h = started(&dir);
+    click(&mut h);
+    drop(h);
+    let held = hold(&dir, false);
+    let (mut h, tiles) = asked.during(|| started_in(Harness::builder().wgpu(), &dir));
+    assert_eq!((tiles, now(&h)), (0, NONE));
+    let why = "Agent access and the street map are off. How they were left could not be read.";
+    assert_eq!(said(&h), [why]);
+    details(&mut h, &dir, "not read at the start");
+    drop(held);
+    // A click on either is the next word.
+    slowly(&mut h, true, || (), Ok(()));
+    assert!(said(&h).is_empty() && next(&dir) == BOTH);
     std::fs::remove_dir_all(&dir).unwrap();
 }

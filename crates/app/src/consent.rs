@@ -1,91 +1,76 @@
 //! The two switches that let something out of this computer: agent access and the street map. Each is
-//! off until a click here turns it on. It is on at the next start too, until a click turns it off.
+//! off until a click here turns it on, and at the next start as the last click in any window left it.
 
-use super::look::Tone;
-use super::{App, Notice};
+use super::{App, Notice, look::Tone};
 use eframe::egui::{Context, Ui, containers::menu::MenuButton};
-use ras_gui_core::consents::{Failed, take_back};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Consent {
-    AgentAccess,
-    StreetMap,
-}
-
-impl Consent {
-    /// What it is called in its files, and in the window.
-    fn names(self) -> [&'static str; 2] {
-        match self {
-            Self::AgentAccess => ["agent-access", "Agent access"],
-            Self::StreetMap => ["street-map", "The street map"],
-        }
-    }
-
-    /// Whether a person left it on.
-    pub(super) fn is_on(self, settings: &super::settings::Settings) -> bool {
-        let [file, _] = self.names();
-        settings.consents.as_ref().is_some_and(|c| c.is_on(file))
-    }
-}
+use ras_gui_core::consents::{Consent, Consents};
 
 impl App {
-    /// A click on one of the two. `act` does it in this window. What counts at the next start is
-    /// settled before that: meanwhile another window can be told otherwise, and that is the later word.
+    /// A click on one of the two.
+    pub(super) fn switch(&mut self, what: Consent, on: bool, ctx: &Context) {
+        self.decide(what, on, |app| match what {
+            Consent::AgentAccess => app.set_agent_access(on, ctx),
+            Consent::StreetMap => app.map.set_streets(on),
+        });
+    }
+
+    /// Writes how a click leaves it, and then has `act` do it in this window.
     pub(super) fn decide(
         &mut self,
         what: Consent,
         on: bool,
         act: impl FnOnce(&mut Self) -> Result<(), String>,
     ) {
-        self.notices
-            .retain(|(kind, _)| !matches!(kind, Notice::Consent(of, _) if *of == what));
-        let [file, name] = what.names();
+        let old = |n: &Notice| matches!(n, Notice::Consent(of, ..) if of.is_none_or(|w| w == what));
+        self.notices.retain(|(kind, _)| !old(kind));
         let kept = self.settings.consents.clone();
-        let (said, failed) = if on {
-            let yes = kept.map(|c| c.give(file));
-            match (act(self), yes) {
-                (Ok(()), Some(Ok(_))) => return,
-                (Ok(()), yes) => {
-                    let said = format!(
-                        "{name} is on for this session only. It could not be kept for the next start."
-                    );
-                    (said, yes.and_then(Result::err))
-                }
-                (Err(e), yes) => {
-                    let back = yes.and_then(Result::ok).map(|yes| take_back(&yes));
-                    let failed = back.and_then(Result::err);
-                    let next = failed.as_ref().map_or("", |_| STAYS);
-                    (format!("{name} could not be turned on: {e}{next}"), failed)
-                }
+        let write = |on| kept.as_ref().map(|k| k.set(what, on).map_err(at(k)));
+        let mut written = write(on);
+        let done = act(self);
+        if on && done.is_err() && written == Some(Ok(())) {
+            // What could not be turned on is not left on.
+            written = write(false);
+        }
+        let name = match what {
+            Consent::AgentAccess => "Agent access",
+            Consent::StreetMap => "The street map",
+        };
+        let failed = matches!(written, Some(Err(_)));
+        let next = [".", ". It may be on again at the next start."][usize::from(failed)];
+        let again = failed && !(on && done.is_ok());
+        let said = match done {
+            Ok(()) if on && (failed || written.is_none()) => {
+                format!("{name} is on for this session only, because that could not be saved.")
             }
-        } else {
-            let failed = kept.and_then(|c| c.withdraw(file).err());
-            match (act(self), &failed) {
-                (Ok(()), None) => return,
-                (Ok(()), Some(_)) => (format!("{name} is off in this window.{STAYS}"), failed),
-                (Err(e), _) => {
-                    let next = failed.as_ref().map_or("", |_| STAYS);
-                    (format!("{name} could not be turned off: {e}{next}"), failed)
-                }
+            Ok(()) if failed => format!("{name} is off in this window{next}"),
+            Ok(()) => return,
+            Err(e) if on => format!("{name} could not be turned on: {e}{next}"),
+            Err(e) => format!("{name} could not be turned off: {e}{next}"),
+        };
+        let details = written.and_then(Result::err).unwrap_or_default();
+        self.report(Notice::Consent(Some(what), details, again), said);
+    }
+
+    /// At the start, each of the two is as it was left.
+    pub fn as_left(&mut self, ctx: &Context) {
+        let Some(kept) = self.settings.consents.clone() else {
+            return;
+        };
+        let (kind, said) = match kept.left().map_err(at(&kept)) {
+            Ok(left) => {
+                self.map.streets = left.street_map;
+                let done = self.set_agent_access(left.agent_access, ctx);
+                let Err(e) = done else { return };
+                let kind = Notice::Consent(Some(Consent::AgentAccess), String::new(), false);
+                (kind, format!("Agent access could not be turned on: {e}."))
+            }
+            Err(details) => {
+                let said = "Agent access and the street map are off. How they were left could not \
+                            be read.";
+                (Notice::Consent(None, details, false), said.into())
             }
         };
-        self.say_of(what, said, failed);
-    }
-
-    /// Says something of one of the two, until the next click on it.
-    pub(super) fn say_of(&mut self, what: Consent, said: String, failed: Option<Failed>) {
-        let details = failed.map(|(path, e)| format!("{}\n{e}", path.display()));
-        self.report(Notice::Consent(what, details.unwrap_or_default()), said);
-    }
-
-    /// Agent access is on again if it was left on.
-    pub fn start_agent_access(&mut self, ctx: &Context) {
-        if Consent::AgentAccess.is_on(&self.settings)
-            && let Err(e) = self.set_agent_access(true, ctx)
-        {
-            let said = format!("Agent access could not be turned on: {e}");
-            self.say_of(Consent::AgentAccess, said, None);
-        }
+        self.report(kind, said);
     }
 
     /// Says that the street map is on, wherever its own box is out of sight, and turns it off.
@@ -96,7 +81,7 @@ impl App {
             ui.set_max_width(260.0);
             ui.label(STREETS);
             if ui.button("Turn the street map off").clicked() {
-                self.decide(Consent::StreetMap, false, |app| app.map.set_streets(false));
+                self.switch(Consent::StreetMap, false, &ui.ctx().clone());
                 // A click does that by itself, a key does not.
                 ui.close();
             }
@@ -105,9 +90,11 @@ impl App {
     }
 }
 
-/// What is said where a yes could not be taken back.
-const STAYS: &str = " It will be on at the next start, because the file that says so could not be \
-                     removed. Remove it yourself, or turn this on and off again.";
+/// What **Details** says of a failure.
+fn at(kept: &Consents) -> impl Fn(std::io::Error) -> String {
+    move |e| format!("{}\n{e}", kept.file.display())
+}
+
 /// What the street map shows to whom.
 const STREETS: &str = "Its tiles come from openstreetmap.org, which sees the area on your screen. It \
-                       stays on at the next start until you turn it off.";
+                       normally stays on at the next start, until you turn it off.";

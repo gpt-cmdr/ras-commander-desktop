@@ -151,13 +151,20 @@ pub(crate) fn replace_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         random().map_err(|e| std::io::Error::other(e.to_string()))?
     ));
     let mut file = fs::File::create_new(&part)?;
+    #[cfg(test)]
+    crate::consents::tests::pause("begun", path);
     let result = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    result
+    #[cfg(test)]
+    crate::consents::tests::pause("flushed", path);
+    let result = result
         .and_then(|_| fs::rename(&part, path))
         .inspect_err(|_| {
             let _ = fs::remove_file(part);
-        })
+        });
+    #[cfg(test)]
+    crate::consents::tests::pause("renamed", path);
+    result
 }
 
 /// Saves the record in an attempt's folder, which is `deep` folders below the project's.

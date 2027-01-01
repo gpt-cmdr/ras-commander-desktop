@@ -42,7 +42,7 @@ pub struct Settings {
     /// Where these are kept; `None` keeps them in memory only.
     #[serde(skip)]
     pub file: Option<PathBuf>,
-    /// What the user left on, which is kept elsewhere. `None` where it can't be kept.
+    /// How agent access and the street map were left. `None` where that can't be kept.
     #[serde(skip)]
     pub consents: Option<Consents>,
     /// Why the saved choices could not be read, in words for the window.

@@ -1722,7 +1722,7 @@ pub(super) fn started_in(window: HarnessBuilder<App>, dir: &Path) -> Harness<'st
         hec_ras_runs: vec![],
     };
     let ctx = egui::Context::default();
-    app.start_agent_access(&ctx);
+    app.as_left(&ctx);
     app.opened(&dir.join("a.prj"), Ok((project, vec![], None)), &ctx);
     app.map_job = None;
     let model = Some(results([1.0, 2.0, 3.0]));
