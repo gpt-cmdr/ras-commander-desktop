@@ -17,7 +17,7 @@ use std::io::{ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -33,8 +33,8 @@ mod texts;
 use extras::Extras;
 pub(crate) use extras::{beside, messages, not_kept};
 pub use job::{Job, look, recover};
-pub use runs::NativeRun;
 pub use runs::runs;
+pub use runs::{NativeRun, Outcome};
 pub use texts::Texts;
 
 const SCRIPT: &str = include_str!("native.py");
@@ -634,6 +634,9 @@ impl Drop for Temporary {
 
 pub const STOPPED: &str = "stopped";
 
+/// What a person can do with the copy of the project, after its name.
+const DELETE: &str = "Delete that folder when you no longer need it.";
+
 /// The end of an order whose [`Order::texts`] hold something else by now.
 pub const CHANGED: &str = "The model was changed meanwhile";
 
@@ -737,6 +740,53 @@ enum NotKept {
     NotYet(String),
 }
 
+/// Something is in the way of a file, or of a folder.
+fn not_yet(p: &Path, e: std::io::Error) -> NotKept {
+    let of_windows = e.raw_os_error().is_some();
+    let why = attempt::reason(e);
+    let why = why.trim_end_matches('.');
+    // What this program itself says about a link names the file.
+    NotKept::NotYet(match of_windows {
+        true => format!("{}: {why}.", outside::shown(p)),
+        false => format!("{why}."),
+    })
+}
+
+/// Makes the folder for the files of a plan. Neither it nor the copy may lead elsewhere.
+fn make_way(copy: &Path, to: &Path) -> Result<(), NotKept> {
+    if copy.symlink_metadata().is_ok() {
+        inside(copy).map_err(|e| not_yet(copy, e))?;
+    }
+    make_folder(to)
+}
+
+/// Makes the folder of a run, which can be gone since.
+fn make_folder(to: &Path) -> Result<(), NotKept> {
+    // Each before the one in it.
+    let folders: Vec<&Path> = to.ancestors().take(DEEP).collect();
+    for dir in folders.into_iter().rev() {
+        std::fs::create_dir_all(dir).map_err(|e| not_yet(dir, e))?;
+        inside(dir).map_err(|e| not_yet(dir, e))?;
+    }
+    Ok(())
+}
+
+/// The file with the results of a plan, or with what was prepared for it.
+fn hdf_name(plan: &Path, task: Task) -> String {
+    let name = plan.file_name().unwrap_or_default().to_string_lossy();
+    match task {
+        Task::Prepare => format!("{name}.tmp.hdf"),
+        _ => format!("{name}.hdf"),
+    }
+}
+
+/// Whether two files have the same in them. Not when one of them can't be read.
+fn same(a: &Path, b: &Path) -> bool {
+    let size = |p: &Path| p.metadata().map(|m| m.len()).ok();
+    let hash = |p| crate::validate::result_hash(p, &AtomicBool::new(false)).ok();
+    size(a) == size(b) && hash(a).is_some_and(|a| hash(b) == Some(a))
+}
+
 /// After a failed check, only a file we could read to its end is known to be broken.
 fn patient_read(path: &Path) -> std::io::Result<u64> {
     let mut file = None;
@@ -749,39 +799,23 @@ fn patient_read(path: &Path) -> std::io::Result<u64> {
 
 /// Checks what was made for a plan and moves it out of the copy into the folder of its record, with what
 /// else HEC-RAS wrote and whether this was the last plan. Returns what went wrong although the results
-/// are kept. After a window was ended by force on the way, the next one does the rest.
+/// are kept. After a window was ended by force on the way, the next one does the rest. `moved` says that the
+/// results in their place, if there are any, were moved there from the copy.
 fn keep(
     copy: &Path,
     plan: &Path,
     to: &Path,
     task: Task,
+    moved: bool,
     extras: Option<(&mut Extras, bool)>,
 ) -> Result<Option<String>, NotKept> {
-    let leads = |e| NotKept::NotYet(format!("{}.", attempt::reason(e).trim_end_matches('.')));
-    let not_yet = |p: &Path, e: std::io::Error| {
-        let (file, why) = (outside::shown(p), attempt::reason(e));
-        NotKept::NotYet(format!("{file}: {}.", why.trim_end_matches('.')))
-    };
-    if copy.symlink_metadata().is_ok() {
-        inside(copy).map_err(leads)?;
-    }
-    // Each before the one in it.
-    let folders: Vec<&Path> = to.ancestors().take(DEEP).collect();
-    for dir in folders.into_iter().rev() {
-        std::fs::create_dir_all(dir).map_err(|e| not_yet(dir, e))?;
-        inside(dir).map_err(leads)?;
-    }
+    make_way(copy, to)?;
     let read = |p: &Path| match patient_read(p) {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(not_yet(p, e)),
         _ => Ok(()),
     };
-    let name = plan.file_name().unwrap_or_default().to_string_lossy();
-    read(&copy.join(&*name))?;
-    let hdf = match task {
-        Task::Geometry => unreachable!("geometry files are kept separately"),
-        Task::Prepare => format!("{name}.tmp.hdf"),
-        Task::Compute => format!("{name}.hdf"),
-    };
+    read(&copy.join(plan.file_name().unwrap_or_default()))?;
+    let hdf = hdf_name(plan, task);
     let companions = companions(copy, plan).map_err(NotKept::Useless)?;
     let companions = [companions.boundary, companions.execution];
     let companions = companions.map(|p| p.file_name().unwrap_or_default().to_owned());
@@ -791,11 +825,7 @@ fn keep(
         let [boundary, execution] = companions.each_ref().map(|name| folder.join(name));
         let files = [hdf.clone(), boundary.clone(), execution.clone()];
         for file in files.iter().filter(|f| f.symlink_metadata().is_ok()) {
-            // Only what this program itself says about a link names the file.
-            inside(file).map_err(|e| match e.raw_os_error() {
-                Some(_) => not_yet(file, e),
-                None => leads(e),
-            })?;
+            inside(file).map_err(|e| not_yet(file, e))?;
         }
         let its_own = Companions {
             boundary,
@@ -818,7 +848,14 @@ fn keep(
         files.iter().try_for_each(|f| read(f))?;
         Ok(look())
     };
-    let broken = wrong(copy)?;
+    // An earlier window can have brought them. Nothing has to replace them then.
+    let source = copy.join(&hdf);
+    let there = wrong(to)?.is_none()
+        && match source.try_exists() {
+            Ok(false) => moved,
+            _ => same(&source, &to.join(&hdf)),
+        };
+    let broken = if there { None } else { wrong(copy)? };
     let mut more = Ok(());
     if broken.is_none() {
         for half in std::fs::read_dir(to).into_iter().flatten().flatten() {
@@ -835,27 +872,35 @@ fn keep(
             let new = to.join(name);
             extras::take(&copy.join(name), &new, stays).map_err(|e| not_yet(&new, e))
         };
-        for name in companions.iter().filter(|f| copy.join(f).is_file()) {
-            take(name.as_ref(), true)?;
+        if !there {
+            for name in companions.iter().filter(|f| copy.join(f).is_file()) {
+                take(name.as_ref(), true)?;
+            }
+            #[cfg(all(test, windows))]
+            crash_tests::pause("extras", plan);
+            // It comes after them: once it is there, so is what belongs to it.
+            take(hdf.as_ref(), false)?;
         }
-        #[cfg(all(test, windows))]
-        crash_tests::pause("extras", plan);
-        // It comes after them: once it is there, so is what belongs to it.
-        take(hdf.as_ref(), false)?;
     } else if let Some((extras, _)) = extras {
         extras.skip();
     }
     #[cfg(all(test, windows))]
     crash_tests::pause("results", plan);
-    // What lies there counts, also when an earlier window brought it.
-    if let Some(there) = wrong(to)? {
-        return Err(match broken {
-            None => NotKept::NotYet(there),
-            Some(e) => {
-                let e = if copy.join(&hdf).exists() { e } else { there };
-                NotKept::Useless(with_messages(&e, copy, plan))
-            }
-        });
+    match (broken, wrong(to)?) {
+        (None, None) => {}
+        (None, Some(there)) => return Err(NotKept::NotYet(there)),
+        (Some(made), there) => {
+            let e = match there {
+                _ if source.exists() => made,
+                Some(there) => there,
+                None => format!(
+                    "The results that HEC-RAS made are gone. There is a file with their name in {}, but \
+                     nothing says that it is of this run.",
+                    outside::shown(to)
+                ),
+            };
+            return Err(NotKept::Useless(with_messages(&e, copy, plan)));
+        }
     }
     // HEC-RAS makes its own for the next plan.
     for name in &companions {
@@ -1022,55 +1067,59 @@ pub struct Work {
 
 impl Work {
     pub fn start(order: Order, wake: impl Fn() + Clone + Send + 'static) -> Self {
-        Self::observed(order, wake, |_| {}, |_| {})
+        Self::observed(order, wake, |_, _| {}, |_, _| {})
     }
 
+    /// `report` and `ended` get the number of the job too.
     pub fn observed(
         mut order: Order,
         wake: impl Fn() + Clone + Send + 'static,
-        report: impl Fn(&Said) + Send + 'static,
-        ended: impl FnOnce(&Result<(), String>) + Send + 'static,
+        report: impl Fn(&str, &Said) + Send + 'static,
+        ended: impl FnOnce(&str, &Result<(), String>) + Send + 'static,
     ) -> Self {
         let selected = geometry::select(&mut order);
         let left = order.plans.iter().map(|p| plan_number(p)).collect();
         let number = attempt::new_key();
         let own = number.clone().unwrap_or_default();
+        let job = own.clone();
         let (task, now) = (order.task, Instant::now());
         Self::with(own, task, left, now, wake, move |control, say| {
             let result = crate::solvers::ordinary_job().and_then(|_job| {
                 selected?;
                 carry_out(&order, &number?, control, &|s| {
-                    report(&s);
+                    report(&job, &s);
                     say(s);
                 })
             });
-            ended(&result);
+            ended(&job, &result);
             result
         })
     }
 
     /// Looks after a job that goes on without its window, and starts nothing.
     pub fn resume(job: Job, wake: impl Fn() + Clone + Send + 'static) -> Self {
-        Self::resume_observed(job, wake, |_| {}, |_| {})
+        Self::resume_observed(job, wake, |_, _| {}, |_, _| {})
     }
 
+    /// `report` and `ended` as in [`Work::observed`].
     pub fn resume_observed(
         job: Job,
         wake: impl Fn() + Clone + Send + 'static,
-        report: impl Fn(&Said) + Send + 'static,
-        ended: impl FnOnce(&Result<(), String>) + Send + 'static,
+        report: impl Fn(&str, &Said) + Send + 'static,
+        ended: impl FnOnce(&str, &Result<(), String>) + Send + 'static,
     ) -> Self {
         let began = job.doing().began;
         let started = began.unwrap_or_else(|| then(job.started_ms()));
         let (number, task, left) = (job.number().to_owned(), job.task, job.left());
+        let own = number.clone();
         Self::with(number, task, left, started, wake, move |control, say| {
             // HEC-RAS is already running. Never delay its watcher or Stop.
             let _job = crate::solvers::ordinary_job().ok();
             let result = job.go_on(control, &|s| {
-                report(&s);
+                report(&own, &s);
                 say(s);
             });
-            ended(&result);
+            ended(&own, &result);
             result
         })
     }
@@ -1109,10 +1158,9 @@ impl Work {
         }
     }
 
-    /// Whether a run is one of this job.
-    pub fn has(&self, run: &NativeRun) -> bool {
-        let attempt = run.attempt().filter(|_| !self.number.is_empty());
-        attempt.is_some_and(|a| a.starts_with(&self.number))
+    /// The number of the job ([`NativeRun::is_of`]).
+    pub fn number(&self) -> &str {
+        &self.number
     }
 
     pub fn news(&mut self) -> Vec<Said> {
@@ -1582,15 +1630,16 @@ mod tests {
         write("M.p02.tmp.hdf", &made_up::hdf("02", ""));
         write("M.x04", made_up::execution("02").as_bytes());
         write("M.b02", b"HEC-RAS 6.6 Sept");
-        let useless = |to_keep: &Path, task| match keep(&to, &order.plans[0], to_keep, task, None) {
-            Err(NotKept::Useless(e)) => e,
-            other => panic!("{other:?}"),
-        };
+        let useless =
+            |to_keep: &Path, task| match keep(&to, &order.plans[0], to_keep, task, false, None) {
+                Err(NotKept::Useless(e)) => e,
+                other => panic!("{other:?}"),
+            };
         let e = useless(&kept, order.task);
         assert!(e.contains("cannot be used: M.b02 is cut off"), "{e}");
         assert!(made(&order.runs_dir, &order.plans[0]).is_empty());
         write("M.b02", made_up::boundary("02").as_bytes());
-        keep(&to, &order.plans[0], &kept, order.task, None).unwrap();
+        keep(&to, &order.plans[0], &kept, order.task, false, None).unwrap();
         let found = made(&order.runs_dir, &order.plans[0]);
         assert_eq!(found.len(), 1);
         for name in ["M.b02", "M.x04"] {

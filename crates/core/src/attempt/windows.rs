@@ -10,6 +10,20 @@ pub(crate) fn host() -> Option<String> {
     winsafe::GetComputerName().ok()
 }
 
+/// Moves a file to a name that nothing has yet.
+pub(crate) fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind::InvalidInput};
+    // With the real folder in this form, a path can be longer than 260 characters.
+    let real = |p: &Path| {
+        let folder = p.parent().ok_or(InvalidInput)?.canonicalize()?;
+        let p = folder.join(p.file_name().ok_or(InvalidInput)?);
+        let p = p.into_os_string().into_string();
+        p.map_err(|_| Error::from(InvalidInput))
+    };
+    winsafe::MoveFile(&real(from)?, &real(to)?)
+        .map_err(|e| Error::from_raw_os_error(e.raw() as i32))
+}
+
 fn open(pid: u32) -> Result<winsafe::guard::CloseHandleGuard<HPROCESS>, co::ERROR> {
     HPROCESS::OpenProcess(
         co::PROCESS::QUERY_LIMITED_INFORMATION | co::PROCESS::SYNCHRONIZE,

@@ -30,13 +30,21 @@ pub(super) fn one_window() -> MutexGuard<'static, ()> {
     ONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Removes what a test made. Windows refuses for a moment after a program in it has ended.
-pub(super) fn remove(dir: impl AsRef<Path>) {
-    let (dir, start) = (dir.as_ref(), Instant::now());
-    while let Err(e) = std::fs::remove_dir_all(dir) {
-        assert!(start.elapsed() < Duration::from_secs(20), "{dir:?}: {e}");
+/// Tries this again while Windows refuses. It does for a moment after a program in a folder has ended, or
+/// while the window still reads there.
+#[track_caller]
+pub(super) fn soon(what: impl Fn() -> std::io::Result<()>) {
+    let start = Instant::now();
+    while let Err(e) = what() {
+        assert!(start.elapsed() < Duration::from_secs(20), "{e}");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Removes what a test made.
+#[track_caller]
+pub(super) fn remove(dir: impl AsRef<Path>) {
+    soon(|| std::fs::remove_dir_all(dir.as_ref()));
 }
 
 pub(super) fn open(app: &mut App, path: &Path) {

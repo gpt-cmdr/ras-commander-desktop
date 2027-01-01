@@ -1,0 +1,296 @@
+{
+  "schema": 1,
+  "pull_request": 131,
+  "reviewed_commit": "01222f6dad36689df6452c8d5c79aea5a6b041d3",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the 124 tests of crashes and waiting files, and the core tests of the joined state",
+        "its own sequences with real locks: source held, destination held, both held, each released again",
+        "the window tests of the button at 900 x 560 and at 200 %"
+      ],
+      "tried_to_break": [
+        "files of someone else in the place of results, tables and messages, before and after a wait",
+        "a program that ends at every step of the keeping, and an older version that reads the notes",
+        "the folder of the run, the copy and the whole project taken away between the look and the click",
+        "two windows at work on the same plan"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A run whose only results had already arrived could still be left.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "An older version could leave a run that succeeded marked as not kept.",
+      "at": "crates/core/src/native/runs.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The snapshot of several runs counted a known wait as unknown.",
+      "at": "crates/app/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The open question went round the rule that nothing starts while the project is read.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The test at 200 % drew an ordinary layout.",
+      "at": "crates/app/src/tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A DSS file that was held was deleted after it was free again.",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "withdrawn",
+      "why": "That part was cut out. DSS and restart files are treated as in main, and a second pull request takes them up (issue 124)."
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Leaving the files named only a part of them.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A whole results file in its place could still wait without end.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "With two windows, the success of one run was given to another that waits.",
+      "at": "crates/app/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A question that was read again could start a plan that another window runs.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "An earlier results file was recorded as the new one, and the new one was deleted.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "After an update, an outstanding DSS file could still be deleted.",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "withdrawn",
+      "why": "That part was cut out. DSS and restart files are treated as in main, and a second pull request takes them up (issue 124)."
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A second try could replace a whole DSS file by a shorter one.",
+      "at": "crates/core/src/native/extras.rs",
+      "outcome": "withdrawn",
+      "why": "That part was cut out. DSS and restart files are treated as in main, and a second pull request takes them up (issue 124)."
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The plan's own text file, held by another program, blocked whole results.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "Leaving the files of a geometry step replaced a file of someone else.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A file that can't be read became a geometry to choose.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A job that waits disappeared from Runs.",
+      "at": "crates/core/src/native/runs.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A wait for the messages of a geometry step couldn't be ended.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The decision was lost when the folder of the run was gone.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "After a crash the only good tables could be thrown away for a file of someone else.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A waiting job whose record has no number couldn't be found.",
+      "at": "crates/core/src/native/runs.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "When the whole project was gone, the decision was dropped without a word.",
+      "at": "crates/core/src/native.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A note with a yes or no in the place of the arrived files was refused.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "withdrawn",
+      "why": "Only an earlier commit of this branch wrote that form. Main never did, so nobody has such a note."
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Leaving could finish a geometry run and delete its copy.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A preparation could disappear while its note still waits.",
+      "at": "crates/core/src/native/runs.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The text of the pull request promised too much.",
+      "at": "changelog.d/131.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Leaving the files named one that has nothing to do with the run.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A file that went from the copy was called an omission of HEC-RAS.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The text promised the progress and the explanation in more cases than is true.",
+      "at": "changelog.d/131.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A test for notes of earlier versions leaves a field in them that those versions never wrote.",
+      "at": "crates/core/src/native/crash_tests.rs",
+      "outcome": "later",
+      "why": "Tried by the reviewer without it: the run fails with an explanation and the file stays, as the text says.",
+      "issue": 139
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A geometry step without messages can show those of another run that somebody put there.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "later",
+      "why": "Somebody has to put them there by hand, and only the shown text is wrong.",
+      "issue": 139
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "When only the record of a waiting run was deleted, its button is missing until the project is read again.",
+      "at": "crates/core/src/native/runs.rs",
+      "outcome": "later",
+      "why": "Reading the project again brings it back.",
+      "issue": 139
+    }
+  ],
+  "files_reviewed": [
+    "README.md",
+    "changelog.d/131.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/before.rs",
+    "crates/app/src/before_tests.rs",
+    "crates/app/src/forced_end_tests.rs",
+    "crates/app/src/frame.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/app/src/snapshot_worker_tests.rs",
+    "crates/app/src/snapshots.rs",
+    "crates/app/src/tests.rs",
+    "crates/core/src/attempt.rs",
+    "crates/core/src/attempt/other.rs",
+    "crates/core/src/attempt/windows.rs",
+    "crates/core/src/native.rs",
+    "crates/core/src/native/copy_tests.rs",
+    "crates/core/src/native/crash_tests.rs",
+    "crates/core/src/native/extras.rs",
+    "crates/core/src/native/geometry.rs",
+    "crates/core/src/native/job.rs",
+    "crates/core/src/native/runs.rs",
+    "crates/core/src/snapshots.rs",
+    "crates/core/src/snapshots/tests.rs",
+    "crates/core/tests/engine.rs",
+    "skills/ras-commander-desktop/SKILL.md"
+  ],
+  "not_checked": "A drive that is really full, a project folder that leads to another drive, and a stop that Windows refuses."
+}

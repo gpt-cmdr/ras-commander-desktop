@@ -37,6 +37,10 @@ pub struct NativeRun {
     pub result_hash_issue: Option<crate::validate::HashIssue>,
     /// Why there are no results.
     pub(super) error: Option<String>,
+    /// Whether HEC-RAS finished it and a person left its files where they were made. Its status says
+    /// failed, which earlier versions of this program know.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) left: bool,
     /// The attempt, its computer and its process, and what a later version of this program wrote.
     #[serde(flatten)]
     pub(super) extra: Map<String, Value>,
@@ -81,11 +85,29 @@ pub(super) fn record(folder: &Path) -> Option<NativeRun> {
     Some(run)
 }
 
+/// How it stands with a run, for all that tell a person or an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// HEC-RAS has finished it, and something is in the way of its files.
+    NotKeptYet,
+    /// HEC-RAS has finished it, and a person left its files where they were made.
+    NotKept,
+    Ended(Status),
+}
+
+impl From<Status> for Outcome {
+    fn from(status: Status) -> Self {
+        Self::Ended(status)
+    }
+}
+
 impl NativeRun {
     pub(crate) const SCHEMA: &str = "ras-commander-desktop-hec-ras-run/v1";
 
     pub(crate) fn parse(bytes: &[u8]) -> Option<Self> {
-        let run: Self = serde_json::from_slice(bytes).ok()?;
+        let mut run: Self = serde_json::from_slice(bytes).ok()?;
+        // An earlier version of this program can have finished the run since, and kept this.
+        run.left &= run.status() == Status::Failed;
         (run.schema == Self::SCHEMA).then_some(run)
     }
 
@@ -102,6 +124,7 @@ impl NativeRun {
             result_sha256: None,
             result_hash_issue: None,
             error: None,
+            left: false,
             extra: Map::new(),
             output: None,
             not_read: None,
@@ -147,6 +170,7 @@ impl NativeRun {
     pub(super) fn end(&mut self, status: Status, why: Option<&str>, ms: Option<u64>) {
         self.status = Some(status);
         self.error = why.map(Into::into);
+        self.left = false;
         self.seconds = ms.map(|ms| ms.saturating_sub(self.started_ms) as f64 / 1000.0);
         self.extra.insert("ended".into(), json!(true));
     }
@@ -160,6 +184,11 @@ impl NativeRun {
 
     pub(super) fn attempt(&self) -> Option<&str> {
         self.extra.get("attempt")?.as_str()
+    }
+
+    /// Whether it is of the job with this number.
+    pub fn is_of(&self, job: &str) -> bool {
+        !job.is_empty() && self.attempt().is_some_and(|a| a.starts_with(job))
     }
 
     pub(super) fn computer(&self) -> Option<&str> {
@@ -194,6 +223,14 @@ impl NativeRun {
         }
     }
 
+    pub fn outcome(&self) -> Outcome {
+        match self.status() {
+            _ if self.waits => Outcome::NotKeptYet,
+            _ if self.left => Outcome::NotKept,
+            status => status.into(),
+        }
+    }
+
     /// Why there are no results to look at.
     pub fn why(&self) -> Option<&str> {
         let gone = "Its results file is not there any more.";
@@ -221,37 +258,36 @@ impl NativeRun {
         }
         let there = |e: &str| Some(folder.join(format!("{plan}{e}"))).filter(|p| p.is_file());
         let output = there(".hdf");
+        let not_read = output.as_deref().and_then(|p| prepared::whole(p).err());
+        let whole = output.is_some() && not_read.is_none();
         let mut run = match record(&folder) {
             Some(run) => run,
             // Results from before this was kept, or a record that can't be read. Prepared files are no run.
             None if output.is_some() || folder.join(FILE).exists() => {
-                let unknown = "Its run.json can't be read, so nobody knows how it ended.";
-                Self {
-                    error: output.is_none().then(|| unknown.into()),
-                    ..Self::new(Path::new(plan), "", Task::Compute, ms.parse().ok()?)
+                let mut run = Self::new(Path::new(plan), "", Task::Compute, ms.parse().ok()?);
+                if folder.join(FILE).exists() && !whole {
+                    let why = "The record of this run can't be read, so nobody knows how it ended.";
+                    (run.status, run.error) = (Some(Status::Unknown), Some(why.into()));
                 }
+                run
             }
             None => return None,
         };
         if matches!(run.status, Some(Status::Starting | Status::Running)) {
             // The results come last, so they count although the record doesn't say it yet.
-            let made = match run.task {
+            let good = match run.task {
                 // Only the complete record can tie a geometry file to its inputs.
-                Task::Geometry => None,
-                Task::Prepare => there(".tmp.hdf"),
-                Task::Compute => output.clone(),
-            };
-            let good = |made: &PathBuf| match run.task {
-                Task::Prepare => {
+                Task::Geometry => false,
+                Task::Prepare => there(".tmp.hdf").is_some_and(|made| {
                     let project = folder.ancestors().nth(DEEP);
                     companions(&folder, &project.unwrap_or(&folder).join(plan))
-                        .is_ok_and(|c| prepared::problem(made, &c).is_none())
-                }
-                _ => prepared::whole(made).is_ok(),
+                        .is_ok_and(|c| prepared::problem(&made, &c).is_none())
+                }),
+                Task::Compute => whole,
             };
-            (run.status, run.error) = match made.filter(good) {
-                Some(_) => (Some(Status::Written), None),
-                None => (Some(Status::Unknown), Some(attempt::UNKNOWN.into())),
+            (run.status, run.error) = match good {
+                true => (Some(Status::Written), None),
+                false => (Some(Status::Unknown), Some(attempt::UNKNOWN.into())),
             };
         }
         if let Some(results) = &output {
@@ -260,22 +296,22 @@ impl NativeRun {
         }
         // What the files are named after counts, whatever the record says.
         run.plan = plan_number(Path::new(plan));
-        run.not_read = output.as_deref().and_then(|p| prepared::whole(p).err());
-        run.output = output.filter(|_| run.not_read.is_none());
+        // A file that was put there is not the results of a run that has none.
+        run.output = output.filter(|_| whole && run.status() != Status::Failed);
+        run.not_read = not_read;
         run.snapshot_error = crate::snapshots::Store::problem_in(&folder);
         run.folder = folder;
         Some(run)
     }
 }
 
-/// What HEC-RAS did for a project through this program, newest first. Prepared files are no run.
+/// What HEC-RAS did for a project through this program, newest first. Prepared files and geometry tables
+/// are among them: only [`super::look`] knows whether they wait for something.
 pub fn runs(runs_dir: &Path, project: &Path) -> Vec<NativeRun> {
     let stem = project.file_stem().unwrap_or_default();
     let folders = std::fs::read_dir(made_dir(runs_dir)).into_iter().flatten();
     let folders = folders.flatten().map(|e| e.path());
-    let runs = folders.filter_map(|f| NativeRun::read(f, stem));
-    let prepared = |r: &NativeRun| r.task != Task::Compute && r.status() == Status::Written;
-    let mut runs: Vec<NativeRun> = runs.filter(|r| !prepared(r)).collect();
+    let mut runs: Vec<_> = folders.filter_map(|f| NativeRun::read(f, stem)).collect();
     runs.sort_by(|a, b| b.folder.cmp(&a.folder));
     runs.sort_by_key(|r| std::cmp::Reverse(r.started_ms));
     runs

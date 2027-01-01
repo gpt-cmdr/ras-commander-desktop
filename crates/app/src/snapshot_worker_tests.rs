@@ -96,12 +96,16 @@ fn end_of(mut work: native::Work) -> Result<(), String> {
 fn a_plan_whose_files_wait_is_told_once_and_with_the_reason() {
     let _window = one_window();
     for (plans, told) in [
-        (&["p07"][..], &["could not be kept yet"][..]),
+        (
+            &["p07"][..],
+            &["The files of the run could not be kept yet."][..],
+        ),
         (
             &["p07", "p04", "p05"],
             &[
                 "did not begin",
-                "3 runs ended. 0 completed, 2 failed, 0 refused, 0 stopped, 1 unknown.",
+                "3 runs ended. 0 completed, 2 failed, 0 refused, 0 stopped, 0 unknown, 1 not kept yet. \
+                 HEC-RAS showed 0 message boxes. Files that are not kept yet need attention: see Runs.",
             ],
         ),
     ] {
@@ -114,13 +118,26 @@ fn a_plan_whose_files_wait_is_told_once_and_with_the_reason() {
         service.group(plans.iter().map(|p| native_key(p)).collect());
         let mut order = order(&app, &dir, plans);
         order.texts = Texts::default();
-        let made = order.runs_dir.join("hec-ras");
+        let (runs_dir, project) = (order.runs_dir.clone(), order.project.clone());
+        let notes = order.notes.clone();
+        let made = runs_dir.join("hec-ras");
         let work = service.native(order, &egui::Context::default());
         wait("HEC-RAS", || beside.join("hec-ras.pid").exists());
-        let mut folders = std::fs::read_dir(made).unwrap().flatten();
+        let mut folders = std::fs::read_dir(&made).unwrap().flatten();
         let first = |name: &std::ffi::OsStr| name.to_string_lossy().starts_with("M.p07-");
         let folder = folders.find(|e| first(&e.file_name())).unwrap().path();
         std::fs::create_dir(folder.join("M.p07.hdf")).unwrap();
+        // Another window computes the plan too, begins later and is done before.
+        let record = std::fs::read(folder.join("run.json")).unwrap();
+        let mut other: Value = serde_json::from_slice(&record).unwrap();
+        let job = other["attempt"].as_str().unwrap()[..32].to_owned();
+        other["attempt"] = format!("{}-p07", "b".repeat(32)).into();
+        other["started_ms"] = 9_999_999_999_999_u64.into();
+        (other["status"], other["ended"], other["error"]) =
+            ("written".into(), true.into(), Value::Null);
+        let its = made.join("M.p07-9999999999999");
+        std::fs::create_dir(&its).unwrap();
+        std::fs::write(its.join("run.json"), other.to_string()).unwrap();
         std::fs::write(beside.join("go"), "").unwrap();
         assert_eq!(end_of(work), Ok(()));
         let texts = service.texts();
@@ -128,6 +145,32 @@ fn a_plan_whose_files_wait_is_told_once_and_with_the_reason() {
         for (text, words) in texts.iter().zip(told) {
             assert!(text.contains(words), "{text}");
         }
+        // The way is free at the very end, but nobody has finished the run.
+        let place = folder.join("M.p07.hdf");
+        std::fs::remove_dir(&place).unwrap();
+        let copies = std::fs::read_dir(&beside).unwrap().flatten();
+        let mut made = copies.map(|e| e.path().join("M.p07.hdf"));
+        let made = made.find(|p| p.is_file()).unwrap();
+        std::fs::copy(made, &place).unwrap();
+        let runs = listed(&runs_dir, &project, &notes);
+        service.group([native_key("p07")].into());
+        service.send(move |w| w.native_end("p07", &job, None, runs));
+        let texts = service.texts();
+        assert_eq!(texts.len(), told.len() + 1);
+        let last = texts.last().unwrap();
+        assert!(
+            last.contains("The files of the run could not be kept yet."),
+            "{last}"
+        );
+        std::fs::remove_file(place).unwrap();
+        // A person doesn't want to wait for them.
+        let mut runs = listed(&runs_dir, &project, &notes);
+        let left = runs.remove(runs.iter().position(|r| r.waits).unwrap());
+        let left = left.leave(&notes);
+        let (tx, rx) = channel();
+        service.send(move |w| tx.send(w.hec(&left).outcome).unwrap());
+        let outcome = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(outcome, "The files of the run were not kept.");
         drop(app);
         crate::tests::remove(beside);
     }

@@ -44,8 +44,9 @@ minimised. The tools act on the open project. There is no tool to open another o
    on when no plan runs any more and the state is `finished`: ask again until `comparing` is 0. Give no time
    of your own when there is none. You can ask while others run; `declined` is true then when the answer
    was no. Do not ask again after a no. An answer that starts with "not now" is no refusal: the plan is
-   being run, HEC-RAS is working on it, or just after the start the solver is still being looked at. Ask
-   again when that has ended. After an unexpected close, `unknown`
+   being run, HEC-RAS is working on it, the project is being read again, or just after the start the solver
+   is still being looked at. Ask again when that has ended. The other tools say "not now" too while a
+   project is being opened. After an unexpected close, `unknown`
    means the outcome could not be established. Tell the person what the message says. There are no
    results to map or compare while it is unknown.
    A run in another window updates automatically. Only the person can choose **It isn't running
@@ -84,7 +85,9 @@ What HEC-RAS itself did here is under `hec_ras_runs`, with the HEC-RAS version a
 only when they did not succeed. What HEC-RAS is
 doing now is in `hec_ras_now`, also after an unexpected close. `runs` and `hec_ras_runs` list up to 20
 each. Reconnected solver runs, and HEC-RAS runs whose end isn't known or whose files could not be kept yet,
-come first. `run_status` and
+come first. `not_kept_yet` means that HEC-RAS finished but something is in the way of its files: `message`
+says what, and the person can press F5 when that is gone or choose **Leave them there** under **Runs**.
+`not_kept` means that the person chose to leave them, in the folder that `message` names. `run_status` and
 `view_map` take these names too; `run_status` says why one failed. You cannot start HEC-RAS; the person can, in the window. A plan that
 HEC-RAS computes again keeps its earlier results, so check the time of the results you compare with.
 

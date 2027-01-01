@@ -1,5 +1,5 @@
 //! A snapshot is an immutable account of one run. Only the renderer needs window libraries.
-use crate::{engine::Status, mcp::Reply};
+use crate::{engine::Status, mcp::Reply, native::Outcome};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -113,6 +113,9 @@ pub struct Counts {
     pub failed: usize,
     pub stopped: usize,
     pub unknown: usize,
+    /// Runs that HEC-RAS has finished, but whose files wait. Earlier versions counted them as unknown.
+    #[serde(default)]
+    pub not_kept_yet: usize,
     pub completed: usize,
     pub refused: usize,
     #[serde(rename = "message_boxes", alias = "boxes")]
@@ -125,13 +128,14 @@ pub struct List {
     seen: BTreeSet<String>,
 }
 impl List {
-    pub fn finish(&mut self, status: Status, why: &str) -> bool {
+    pub fn finish(&mut self, outcome: impl Into<Outcome>, why: &str) -> bool {
         self.counts.done += 1;
-        match status {
-            Status::Written => self.counts.completed += 1,
-            Status::Cancelled => self.counts.stopped += 1,
-            Status::Failed | Status::Refused => {
-                if status == Status::Refused {
+        match outcome.into() {
+            Outcome::NotKeptYet => self.counts.not_kept_yet += 1,
+            Outcome::Ended(Status::Written) => self.counts.completed += 1,
+            Outcome::Ended(Status::Cancelled) => self.counts.stopped += 1,
+            outcome @ (Outcome::NotKept | Outcome::Ended(Status::Failed | Status::Refused)) => {
+                if outcome == Status::Refused.into() {
                     self.counts.refused += 1;
                 } else {
                     self.counts.failed += 1;
@@ -151,8 +155,15 @@ impl List {
         self.counts.boxes == 1
     }
     pub fn summary(&self) -> String {
+        let (waiting, attention) = match self.counts.not_kept_yet {
+            0 => (String::new(), ""),
+            n => (
+                format!(", {n} not kept yet"),
+                " Files that are not kept yet need attention: see Runs.",
+            ),
+        };
         format!(
-            "{} runs ended. {} completed, {} failed, {} refused, {} stopped, {} unknown. HEC-RAS showed {} message boxes.",
+            "{} runs ended. {} completed, {} failed, {} refused, {} stopped, {} unknown{waiting}. HEC-RAS showed {} message boxes.{attention}",
             self.counts.done,
             self.counts.completed,
             self.counts.failed,
@@ -453,11 +464,16 @@ impl Jobs {
         let first = g.totals.waiting(&format!("{key}/{}/{id}", g.episode));
         first || (!g.list && before != g.totals.counts.boxes)
     }
-    pub fn finish(&mut self, key: &str, status: Status, reason: &str) -> (bool, Option<List>) {
+    pub fn finish(
+        &mut self,
+        key: &str,
+        outcome: impl Into<Outcome>,
+        reason: &str,
+    ) -> (bool, Option<List>) {
         let Some(group) = self.groups.iter_mut().find(|g| g.left.contains(key)) else {
             return (false, None);
         };
-        let make = group.totals.finish(status, reason) || !group.list;
+        let make = group.totals.finish(outcome, reason) || !group.list;
         (make, self.leave(key))
     }
     /// Takes out a plan that is over, or that was not begun and so is not counted. Returns the list if

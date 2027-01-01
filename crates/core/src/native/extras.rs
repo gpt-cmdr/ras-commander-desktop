@@ -19,7 +19,7 @@ pub(super) const MESSAGES: &str = "messages of HEC-RAS.txt";
 pub(super) const RUN: &str = "run.json";
 
 /// The size and the time.
-type State = (u64, Option<Duration>);
+pub(super) type State = (u64, Option<Duration>);
 
 /// Noted with the job, so that a later window can go on with it.
 #[derive(Default, Serialize, Deserialize)]
@@ -77,7 +77,7 @@ pub(super) fn take(from: &Path, to: &Path, stays: bool) -> Result<()> {
 }
 
 /// Nothing when there is no such file.
-fn state(path: &Path) -> Option<State> {
+pub(super) fn state(path: &Path) -> Option<State> {
     let about = fs::metadata(path).ok().filter(|a| a.is_file())?;
     let time = about.modified().ok();
     let time = time.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
@@ -193,6 +193,14 @@ pub(crate) fn beside(results: &Path) -> Vec<PathBuf> {
     let mut files: Vec<_> = files.filter(|p| !ours(p)).collect();
     files.sort();
     files
+}
+
+/// Whether the folder of a run holds more than the notes of this program.
+pub(super) fn has_files(folder: &Path) -> bool {
+    let files = fs::read_dir(folder).into_iter().flatten().flatten();
+    let notes = [NOT_KEPT, RUN, crate::snapshots::ERROR_FILE];
+    let mut files = files.map(|e| e.path()).filter(|p| p.is_file());
+    files.any(|p| !is(&p, "part") && !notes.contains(&name(&p).as_str()))
 }
 
 /// What HEC-RAS wrote with results and could not be kept, with the reason, one in a line.

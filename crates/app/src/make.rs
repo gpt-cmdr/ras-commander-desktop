@@ -22,6 +22,10 @@ use std::time::{Duration, Instant};
 pub(super) struct Make {
     pub tools: Option<Job<Tools>>,
     pub work: Option<Work>,
+    /// The plans that `work` began with, also those that have ended since.
+    plans: Vec<String>,
+    /// The number of the job that was last begun for a plan, by plan number.
+    pub jobs: HashMap<String, String>,
     /// What is being done in it, and for which plan.
     pub doing: Doing,
     orders: VecDeque<Order>,
@@ -160,18 +164,67 @@ impl Make {
         self.tools.take_if(|t| t.ready().is_some_and(lacks));
     }
 
-    /// Ends the work, and HEC-RAS with it.
-    pub fn stop(&mut self) {
-        for order in self.orders.drain(..).filter(|o| o.task == Task::Compute) {
+    /// How the work goes, above the list of plans and under Runs.
+    pub fn how_far(&self, ui: &mut Ui) {
+        let Some(work) = &self.work else { return };
+        if work.stop_denied() {
+            let denied = "Windows did not allow it to stop. It is still running.";
+            look::says(ui, Tone::Warn, denied);
+        }
+        match self.doing.standing() {
+            Some(now) => {
+                ui.scope(|ui| {
+                    // The time would stand far from the stage in a wide window.
+                    ui.set_max_width(ui.available_width().min(420.0));
+                    look::standing(ui, &now);
+                });
+            }
+            None => {
+                ui.small(self.doing.text());
+            }
+        }
+        let waiting: usize = self.orders.iter().map(|o| o.plans.len()).sum();
+        let left = work.left.len() + waiting;
+        if left > 1 {
+            ui.small(format!("{left} plans left"));
+        }
+    }
+
+    fn begin(&mut self, work: Work, doing: Doing) {
+        self.doing = doing;
+        self.plans.clone_from(&work.left);
+        let job = |p: &String| (p.clone(), work.number().to_owned());
+        self.jobs.extend(self.plans.iter().map(job));
+        self.work = Some(work);
+    }
+
+    /// Ends the work, and HEC-RAS with it. Returns the plans that it was ordered for.
+    pub fn stop(&mut self) -> Vec<String> {
+        let mut stopped = Vec::new();
+        for order in self.orders.drain(..) {
             for n in order.plans.iter().filter_map(|p| p.extension()) {
-                self.snapshots.stopped(super::snapshots::native_key(
-                    &n.to_string_lossy().to_lowercase(),
-                ));
+                let n = n.to_string_lossy().to_lowercase();
+                if order.task == Task::Compute {
+                    let key = super::snapshots::native_key(&n);
+                    self.snapshots.stopped(key);
+                }
+                stopped.push(n);
             }
         }
         if let Some(w) = &self.work {
             w.cancel();
+            stopped.extend(self.plans.iter().cloned());
         }
+        stopped
+    }
+}
+
+/// What the work is called where no plan is named.
+pub(super) fn work_name(task: Task) -> &'static str {
+    match task {
+        Task::Geometry => "Making geometry tables",
+        Task::Prepare => "Preprocessing plans",
+        Task::Compute => "HEC-RAS is working",
     }
 }
 
@@ -354,18 +407,11 @@ impl App {
         let Some(work) = &self.make.work else {
             return;
         };
-        let waiting = self
-            .make
-            .orders
-            .iter()
-            .map(|o| o.plans.len())
-            .sum::<usize>();
-        let left = work.left.len() + waiting;
         let seconds = work.started.elapsed().as_secs();
-        let (what, stop) = match work.task {
-            Task::Geometry => ("Making geometry tables", "Stop HEC-RAS"),
-            Task::Prepare => ("Preprocessing plans", "Stop preprocessing"),
-            Task::Compute => ("HEC-RAS is working", "Stop HEC-RAS"),
+        let what = work_name(work.task);
+        let stop = match work.task {
+            Task::Prepare => "Stop preprocessing",
+            Task::Geometry | Task::Compute => "Stop HEC-RAS",
         };
         look::card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -375,28 +421,22 @@ impl App {
                 // A screen reader would have something new to say every second.
                 look::read_as(&time, &format!("{} min", seconds / 60));
                 if ui.button(stop).clicked() {
-                    self.make.stop();
-                    self.later.clear();
+                    self.stop_hec_ras();
                 }
             });
-            if self.make.work.as_ref().is_some_and(Work::stop_denied) {
-                let denied = "Windows did not allow it to stop. It is still running.";
-                look::says(ui, Tone::Warn, denied);
-            }
+            // Under Runs the plan stands above it.
             let doing = &self.make.doing;
-            match (doing.standing(), &doing.plan) {
-                (Some(now), Some(plan)) => {
-                    ui.small(format!("{}, {plan}", doing.who));
-                    look::standing(ui, &now);
-                }
-                _ => {
-                    ui.small(doing.text());
-                }
+            if let (Some(_), Some(plan)) = (doing.standing(), &doing.plan) {
+                ui.small(format!("{}, {plan}", doing.who));
             }
-            if left > 1 {
-                ui.small(format!("{left} plans left"));
-            }
+            self.make.how_far(ui);
         });
+    }
+
+    /// Ends the work of HEC-RAS, and what was to follow it. What follows an earlier order stays.
+    pub(super) fn stop_hec_ras(&mut self) {
+        let stopped = self.make.stop();
+        self.later.retain(|b| !b.is_about(&stopped));
     }
 
     /// Has HEC-RAS prepare or compute plans, as `version` and no other, or else as the one that goes
@@ -434,6 +474,7 @@ impl App {
             self.make.failed.remove(&plan.number);
             self.make.stopped.remove(&plan.number);
             self.make.changed.remove(&plan.number);
+            self.make.jobs.remove(&plan.number);
             match orders.iter_mut().find(|o| o.hec_ras == hec_ras) {
                 Some(o) => o.plans.push(plan.path.clone()),
                 None => orders.push(Order {
@@ -460,8 +501,8 @@ impl App {
         if self.make.work.is_none()
             && let Some(order) = self.make.orders.pop_front()
         {
-            self.make.doing = Doing::plain("Starting");
-            self.make.work = Some(self.agent.snapshots.native(order, ctx));
+            let work = self.agent.snapshots.native(order, ctx);
+            self.make.begin(work, Doing::plain("Starting"));
         }
     }
 
@@ -485,9 +526,12 @@ impl App {
                     Said::Doing(doing) => self.make.doing = doing,
                     Said::Ended(plan, why) => {
                         made = true;
-                        let last = work.left.is_empty();
-                        let what = if last { "Clearing up" } else { "Starting" };
-                        self.make.doing = Doing::plain(what);
+                        // Those after one whose files can't be kept yet end too, without having begun.
+                        let doing = &mut self.make.doing;
+                        if doing.plan.as_ref().is_none_or(|p| *p == plan) {
+                            let last = work.left.is_empty();
+                            *doing = Doing::plain(if last { "Clearing up" } else { "Starting" });
+                        }
                         if let Some(why) = why {
                             fail(plan, why);
                         }
@@ -519,8 +563,14 @@ impl App {
             .take_if(|j| !matches!(j, Job::Working(_)))
         {
             match job {
-                Job::Ready(run) if run.unsaved.is_some() => self.make.settled_here.push(run),
-                Job::Ready(_) => {}
+                Job::Ready(run) => match run.unsaved.clone() {
+                    // Without its folder it has no row that could say so.
+                    Some(why) if run.waits => {
+                        self.report(super::Notice::Project, format!("{}: {why}", run.plan))
+                    }
+                    Some(_) => self.make.settled_here.push(run),
+                    None => {}
+                },
                 _ => self.report(super::Notice::Project, super::NOT_UPDATED.into()),
             }
             self.make.more = true;
@@ -534,6 +584,8 @@ impl App {
             let path = p.path.clone();
             let notes = self.settings.attempts();
             let busy = self.make.work.is_some();
+            // Whoever has a run is looked for again once the project could be read.
+            self.make.others = None;
             self.make.refresh = Some(Job::start(ctx, move || read(&path, &notes, busy, false)));
         }
         if let Some(job) = &mut self.make.refresh {
@@ -565,14 +617,14 @@ impl App {
             && let Some(job) = left
         {
             // From the first look on, and not only when it says something new.
-            self.make.doing = job.doing().clone();
+            let doing = job.doing().clone();
             let notes = self.settings.attempts();
-            let snapshots = &self.agent.snapshots;
-            self.make.work = Some(snapshots.resume(job, project, notes, ctx));
+            let work = self.agent.snapshots.resume(job, project, notes, ctx);
+            self.make.begin(work, doing);
         }
         let runs = &mut project.hec_ras_runs;
         // Those that go on in this window are above the list of plans.
-        let own = |r: &NativeRun| self.make.work.as_ref().is_some_and(|w| w.has(r));
+        let own = |r: &NativeRun| self.make.work.as_ref().is_some_and(|w| r.is_of(w.number()));
         runs.retain(|r| !r.unresolved() || !own(r));
         for run in runs.iter_mut().filter(|r| r.unresolved()) {
             let mut settled = self.make.settled_here.iter();
@@ -586,7 +638,8 @@ impl App {
 
     /// Reads the project again when the window is gone that has one of its runs.
     fn look_at_others(&mut self, ctx: &egui::Context) {
-        let Some(at) = self.make.others else { return };
+        let at = self.make.others.filter(|_| self.being_read().is_none());
+        let Some(at) = at else { return };
         let left = at.saturating_duration_since(Instant::now());
         if !left.is_zero() {
             return ctx.request_repaint_after(left);

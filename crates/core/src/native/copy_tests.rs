@@ -856,7 +856,7 @@ fn kept(order: &Order) -> Vec<String> {
 fn keep_all(copy: &Path, order: &Order, extras: &mut Extras) -> Result<Option<String>, NotKept> {
     let to = made_dir(&order.runs_dir).join("M.p02-1");
     let extras = Some((extras, true));
-    keep(copy, &order.plans[0], &to, order.task, extras)
+    keep(copy, &order.plans[0], &to, order.task, false, extras)
 }
 
 /// A run can take a day. A DSS file that another program holds must not cost its results.

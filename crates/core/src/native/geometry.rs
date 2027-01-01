@@ -1,6 +1,7 @@
 //! Geometry tables are made once for all the plans that share a geometry.
 use super::{
-    DEEP, NotKept, Order, Task, extras, geometry_number, made_dir, outside, plan_number, runs,
+    DEEP, DELETE, NotKept, Order, Task, extras, geometry_number, job::look_at, made_dir, make_way,
+    not_yet, outside, plan_number, runs, same,
 };
 use crate::{
     attempt,
@@ -102,6 +103,42 @@ pub(super) fn check_parent(copy: &Path, p: &Path) -> Result<(), String> {
     attempt::way(p.parent().unwrap(), depth).map_err(|_| format!("Cannot safely copy {}.", name(p)))
 }
 
+/// What HEC-RAS showed while it made the tables of a geometry, in the copy.
+fn messages(geometry: &Path) -> PathBuf {
+    geometry.with_added_extension("messages.txt")
+}
+
+/// Puts a file in its place. Nothing that is there is replaced: it is the same file or in the way.
+fn arrive(from: &Path, to: &Path) -> Result<(), NotKept> {
+    let part = from.with_added_extension("part");
+    for p in [from, &part, to] {
+        safe(p).map_err(|e| not_yet(p, e))?;
+    }
+    if to.try_exists().map_err(|e| not_yet(to, e))? {
+        return match same(from, to) {
+            true => Ok(()),
+            false => Err(NotKept::NotYet(format!(
+                "{} is there already. It is another file than the one HEC-RAS made, or one of the two \
+                 can't be read.",
+                outside::shown(to)
+            ))),
+        };
+    }
+    // Under its name it is always whole.
+    let copied = extras::patient(|| {
+        fs::copy(from, &part)?;
+        // The copy is removed soon, and the computer can lose its power.
+        fs::File::options().write(true).open(&part)?.sync_all()
+    });
+    let moved = match copied {
+        Ok(()) => extras::patient(|| attempt::move_new(&part, to)).map_err(|e| not_yet(to, e)),
+        Err(e) => Err(not_yet(from, e)),
+    };
+    moved.inspect_err(|_| {
+        let _ = fs::remove_file(&part);
+    })
+}
+
 fn safe(p: &Path) -> std::io::Result<()> {
     match p.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -127,7 +164,8 @@ impl Source {
             safe(path).map_err(problem)?
         }
         let data = |ext| plan.with_added_extension(ext);
-        for path in [x, data("data_errors.txt"), data("data_warnings.txt")] {
+        let data_files = [data("data_errors.txt"), data("data_warnings.txt")];
+        for path in data_files.into_iter().chain([x, messages(&g)]) {
             safe(&path).map_err(problem)?;
             if path.exists() {
                 fs::remove_file(&path).map_err(problem)?
@@ -197,64 +235,118 @@ impl Source {
         })
     }
 
+    /// What HEC-RAS makes: where, and the name it gets in the folder of the run.
+    fn files(&self, copy: &Path) -> [(PathBuf, String); 4] {
+        let g = copy.join(&self.geometry);
+        let n = &plan_number(&g)[1..];
+        let own = |p: PathBuf| {
+            let name = name(&p);
+            (p, name)
+        };
+        [
+            own(g.with_extension(format!("x{n}"))),
+            own(g.with_extension(format!("c{n}"))),
+            own(g.with_added_extension("hdf")),
+            (messages(&g), extras::MESSAGES.into()),
+        ]
+    }
+
+    /// Checks what HEC-RAS made and copies it into the folder of the run. When this is done, all of it
+    /// has arrived. Returns the files as they are there.
     pub(super) fn publish(
         &self,
         plan: &Path,
         to: &Path,
         extras: &extras::Extras,
-    ) -> Result<Option<String>, NotKept> {
-        use NotKept::{NotYet, Useless};
+    ) -> Result<Vec<(String, extras::State)>, NotKept> {
+        use NotKept::Useless;
         let copy = &extras.copy;
-        let later = |e| NotYet(attempt::reason(e));
-        attempt::inside(copy).map_err(later)?;
-        attempt::way(to, DEEP).map_err(later)?;
+        make_way(copy, to)?;
         if self.changed(plan.parent().unwrap(), &mut HashMap::new()) {
             return Err(Useless(super::CHANGED.into()));
         }
-        let g = copy.join(&self.geometry);
-        let n = &plan_number(&g)[1..];
-        let hdf = g.with_added_extension("hdf");
-        let x = g.with_extension(format!("x{n}"));
-        let c = g.with_extension(format!("c{n}"));
-        for p in [&x, &c, &hdf] {
-            safe(p).map_err(later)?;
+        let files = self.files(copy);
+        let [x, c, hdf, messages] = files.each_ref().map(|(p, _)| p);
+        for p in [x, c, hdf, messages] {
+            safe(p).map_err(|e| not_yet(p, e))?;
         }
-        let made_c = c.try_exists().map_err(later)? && stamp(&c) != self.companion;
-        let files = [&x, &c, &hdf].into_iter().filter(|p| *p != &c || made_c);
+        let made_c = c.try_exists().map_err(|e| not_yet(c, e))? && stamp(c) != self.companion;
         let check = || {
-            let file = name(&hdf);
-            if self.before.is_some() && stamp(&hdf) == self.before {
+            let file = name(hdf);
+            if self.before.is_some() && stamp(hdf) == self.before {
                 return Err(format!("HEC-RAS left {file} unchanged."));
             }
-            let cat = tables::open(&hdf).map_err(|_| format!("{file} cannot be read."))?;
+            let cat = tables::open(hdf).map_err(|_| format!("{file} cannot be read."))?;
             if cat.kind != tables::Kind::Geometry {
                 return Err(format!("{file} is not a geometry file."));
             }
             if let Some(why) = cat.incomplete() {
                 return Err(format!("{file}: {why}."));
             }
-            prepared::execution(&x, cat.version.as_deref().unwrap_or_default())
+            prepared::execution(x, cat.version.as_deref().unwrap_or_default())
         };
         if check().is_err() {
-            for p in [&x, &hdf] {
-                super::patient_read(p).map_err(|e| match e.kind() {
-                    std::io::ErrorKind::NotFound => {
-                        Useless(format!("HEC-RAS did not write {}.", name(p)))
-                    }
-                    _ => NotYet(format!("{}: {}", name(p), attempt::reason(e))),
+            for p in [x, hdf] {
+                super::patient_read(p).map_err(|e| match copy.try_exists() {
+                    _ if e.kind() != std::io::ErrorKind::NotFound => not_yet(p, e),
+                    Ok(true) => Useless(format!(
+                        "{} is not in the copy of the project that HEC-RAS worked in.",
+                        name(p)
+                    )),
+                    Ok(false) => Useless(format!(
+                        "HEC-RAS has finished this plan, but not all of its files are known to have \
+                         arrived. {}",
+                        self.places(copy, to)
+                    )),
+                    Err(e) => not_yet(copy, e),
                 })?;
             }
             check().map_err(Useless)?;
         }
-        for p in files {
-            let dest = to.join(name(p));
-            safe(&dest).map_err(later)?;
-            safe(&dest.with_extension("part")).map_err(later)?;
-            extras::take(p, &dest, true).map_err(later)?;
+        let shown = !extras.messages.is_empty();
+        if shown {
+            extras::patient(|| fs::write(messages, extras.messages.join("\n")))
+                .map_err(|e| not_yet(messages, e))?;
         }
-        safe(&to.join(extras::MESSAGES)).map_err(later)?;
-        extras.keep_messages(to).map_err(later)?;
-        Ok(None)
+        let mut arrived = Vec::new();
+        for (from, name) in &files {
+            if (from != c || made_c) && (from != messages || shown) {
+                let to = to.join(name);
+                arrive(from, &to)?;
+                let gone = || NotKept::NotYet(format!("{} went away.", outside::shown(&to)));
+                arrived.push((name.clone(), extras::state(&to).ok_or_else(gone)?));
+            }
+        }
+        Ok(arrived)
+    }
+
+    /// Where the files are that HEC-RAS made, for a person. Those in the folder of the run are known to be
+    /// its own only when the copy has the same.
+    pub(super) fn places(&self, copy: &Path, to: &Path) -> String {
+        let files = self.files(copy);
+        let list = |names: Vec<String>, before: &str| match names.join(", ") {
+            none if none.is_empty() => none,
+            names => format!(" {}{before}{names}.", outside::shown(to)),
+        };
+        let at = outside::shown(copy);
+        if !copy.is_dir() {
+            let there = files.into_iter().filter(|(_, n)| to.join(n).is_file());
+            let there = list(there.map(|(_, n)| n).collect(), " has ");
+            return format!(
+                "The copy of the project that it worked in is not there any more: {at}.{there}"
+            );
+        }
+        let made: Vec<_> = (files.iter())
+            .filter(|(p, _)| p.is_file() && (*p != files[1].0 || stamp(p) != self.companion))
+            .collect();
+        let names: Vec<_> = made.iter().map(|(p, _)| name(p)).collect();
+        let names = match &names[..] {
+            [] => "none of its files any more".to_owned(),
+            names => names.join(", "),
+        };
+        let arrived = made.iter().filter(|(p, n)| same(p, &to.join(n)));
+        let arrived = list(arrived.map(|(_, n)| n.clone()).collect(), " has the same ");
+        format!("{at} has {names}. {DELETE}{arrived}")
     }
 }
 
@@ -277,7 +369,7 @@ pub struct GeometryFiles {
 }
 
 impl GeometryFiles {
-    pub fn new(runs_dir: &Path) -> Self {
+    pub fn new(runs_dir: &Path, notes: &Path) -> Self {
         let dirs = fs::read_dir(made_dir(runs_dir)).into_iter().flatten();
         let mut made: Vec<_> = dirs
             .flatten()
@@ -285,6 +377,10 @@ impl GeometryFiles {
                 attempt::way(&e.path(), DEEP).ok()?;
                 let mut r = runs::record(&e.path())?;
                 if r.task != Task::Geometry || r.status() != Status::Written {
+                    return None;
+                }
+                look_at(&mut r, notes);
+                if r.waits {
                     return None;
                 }
                 let source = serde_json::from_value(r.extra.remove("geometry")?).ok()?;
