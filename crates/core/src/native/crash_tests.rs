@@ -2815,6 +2815,84 @@ fn tables_without_their_execution_file_do_not_count() {
     }
 }
 
+/// A note without the list of files that have arrived, or with a yes or no in its place, is read all the same.
+fn noted_earlier(what: &str, steps: [&str; 2]) {
+    for at in steps {
+        for arrived in [None, Some(false), Some(true)] {
+            let model = terrain_model(&format!("noted earlier, {what}, {at}, {arrived:?}"));
+            model.go();
+            model.ended_at(what, at);
+            wait("the script", || !runs_on(&model.script()));
+            change(&model.note(), |job| {
+                let attempt = job["left"][0].as_object_mut().unwrap();
+                attempt.remove("arrived");
+                attempt.extend(arrived.map(|was| ("arrived".to_owned(), json!(was))));
+            });
+            assert!(model.open().0.is_none());
+            assert_eq!(model.records(), ["p07 written"], "{at}, {arrived:?}");
+            model.assert_clean(&format!("{at}, {arrived:?}"));
+        }
+    }
+}
+
+#[test]
+fn a_geometry_step_noted_earlier() {
+    noted_earlier("geometry 07", ["ended", "arrived"]);
+}
+
+/// Without a list of files there is no step "arrived".
+#[test]
+fn a_prepared_plan_noted_earlier() {
+    noted_earlier("prepare 07", ["ended", "written"]);
+}
+
+#[test]
+fn a_computed_plan_noted_earlier() {
+    noted_earlier("compute 07", ["ended", "written"]);
+}
+
+/// A yes says nothing of the files that are there now, also when the record says that the run is done.
+#[test]
+fn an_earlier_note_does_not_speak_for_other_tables() {
+    let model = tables("noted earlier", "written");
+    assert_eq!(model.records(), ["p07 written"]);
+    let source = model.copies()[0].join("M.g02.hdf");
+    let made = fs::read(&source).unwrap();
+    let place = model.folder("p07").join("M.g02.hdf");
+    fs::write(&place, "twelve bytes").unwrap();
+    change(&model.note(), |job| job["left"][0]["arrived"] = json!(true));
+    let (_, runs) = model.open();
+    assert_eq!(offered(&model), 0);
+    assert!(runs[0].waits, "{runs:?}");
+    assert_eq!(fs::read(&place).unwrap(), b"twelve bytes");
+    assert!(fs::read(&source).unwrap() == made);
+}
+
+/// The file that was in the way is gone and the right one is back, but the person decided first.
+#[test]
+fn tables_that_are_all_back_are_left_too() {
+    let model = tables("all back", "arrived");
+    let copy = model.copies().remove(0);
+    let (place, aside) = (model.folder("p07").join("M.x02"), model.0.join("aside"));
+    fs::rename(&place, &aside).unwrap();
+    fs::write(&place, "of someone else").unwrap();
+    let run = model.open().1.remove(0);
+    assert!(run.waits);
+    fs::remove_file(&place).unwrap();
+    fs::rename(&aside, &place).unwrap();
+    let before = contents(&copy);
+    let run = run.leave(&model.notes());
+    assert_eq!(run.outcome(), Outcome::NotKept, "{run:?}");
+    let why = run.why().unwrap();
+    assert!(
+        why.contains("has the same M.x02, M.c02, M.g02.hdf"),
+        "{why}"
+    );
+    assert_eq!(model.open().1[0].outcome(), Outcome::NotKept);
+    assert!(contents(&copy) == before && offered(&model) == 0);
+    assert!(fs::read_dir(model.notes()).unwrap().next().is_none());
+}
+
 /// A file is gone from the copy, and nobody knows whether HEC-RAS ever wrote it.
 #[test]
 fn a_file_that_is_not_in_the_copy() {
