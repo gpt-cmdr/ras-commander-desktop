@@ -1587,7 +1587,7 @@ fn keep_mesh_edits_and_run_card() {
     open(&mut app, &dir.join("M.prj"));
     let mut h = harness(app);
     select(&mut h, 3);
-    press(&mut h, PRE);
+    press(&mut h, "Run, Compute");
     h.run_steps(4);
     let warning = "Edits since then that reshape the mesh are not used.";
     assert!(h.query_by_label(warning).is_none());
