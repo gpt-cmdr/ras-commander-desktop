@@ -493,7 +493,7 @@ impl App {
                 frame.show(ui, |ui| {
                     ui.set_max_width((on.width() * 0.5).clamp(80.0, 260.0));
                     // An area keeps the height of the legend it showed before.
-                    ui.set_max_height(on.height() - 32.0);
+                    ui.set_max_height((on.height() - 32.0).max(0.0));
                     let name = |unit: &str| format!("{}, {unit}", row.name);
                     if let Some(plan) = &plan {
                         ui.small(plan);

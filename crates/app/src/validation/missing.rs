@@ -198,25 +198,29 @@ impl Batch {
         self.permission.as_mut()
     }
     fn permission_identity(&self) -> Option<impl std::hash::Hash + '_> {
-        let s = self;
-        let a = s.permission.as_ref()?.as_ref().ok()?;
+        let a = self.permission.as_ref()?.as_ref().ok()?;
         let need = checks::needs(a)?;
-        let e = s
+        let e = self
             .engine
             .as_ref()
             .map(|e| (&e.exe, &e.mkl_dir, &e.gpu_plugin));
-        let input = s.request.as_ref().map(|r| &r.input);
-        let run = (&s.plan, s.solver, s.threads, s.follow, s.rules, &s.version);
+        let input = self.request.as_ref().map(|r| &r.input);
+        let run = (
+            (&self.plan, self.solver),
+            (self.threads, self.follow),
+            (self.rules, &self.version),
+        );
         Some((run, (e, a.looked_at, &need.keys, need.ruleset, input)))
     }
     pub(crate) fn start_identity(&self) -> impl std::hash::Hash + '_ {
-        let s = self;
-        let looked = s
+        let looked = self
             .permission
             .as_ref()
             .and_then(|p| p.as_ref().ok()?.looked_at);
-        let who = (&s.plan, s.solver, &s.release, s.rules, s.threads, s.follow);
-        (who, (s.prepare, s.todo, s.keep_mesh, &s.text, looked))
+        let a = (&self.plan, self.solver, &self.release);
+        let b = (self.rules, self.threads, self.follow);
+        let c = (self.prepare, self.todo, self.keep_mesh);
+        ((a, b), (c, &self.text, looked))
     }
     fn permission(&self, ui: &mut Ui, buttons: impl FnOnce(&mut Ui)) {
         if let Some(said @ Ok(a)) = &self.permission

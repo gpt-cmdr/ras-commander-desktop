@@ -562,6 +562,119 @@ fn agent_allow_on_kept_answer_after_file_change_refuses_to_start() {
 }
 
 #[test]
+fn agent_allow_blocks_when_follow_ras_is_lost_during_recheck() {
+    let _window = one_window();
+    for held in [true, false] {
+        let (mut app, dir) = with_hec_ras(&format!("follow-lost-{held}"));
+        std::fs::write(
+            dir.join("M.g01"),
+            "Geom Title=Before\nStorage Area Is2D=-1\n",
+        )
+        .unwrap();
+        app.hold_maps = true;
+        open(&mut app, &dir.join("M.prj"));
+        let mut h = harness(app);
+        allow_slow_clicks(&mut h);
+        wait(&mut h, "assessment", checked);
+        let plan = h.state().plan().unwrap();
+        assert!(h.state().can_follow(plan), "fixture must allow Follow");
+        let number = plan.number.clone();
+        let key = h.state().key().unwrap();
+        h.state_mut().agent.ask = Some(super::agent::Ask {
+            plan: number,
+            solver: Solver::Faer,
+            threads: 1,
+            follow_ras: true,
+            key,
+            shown: None,
+        });
+        h.run_steps(4);
+        assert!(h.state().agent.ask.as_ref().unwrap().shown.is_some());
+        let at = h.get_by_label("Allow this run").rect().center();
+        if held {
+            h.event(egui::Event::PointerMoved(at));
+            h.event(pointer(at, true));
+            h.step();
+        }
+
+        // Remove the 2D declaration, refresh, and hold the new assessment.
+        std::fs::write(dir.join("M.g01"), "Geom Title=Before\n").unwrap();
+        read_again(&mut h);
+        let (_hold_tx, hold_rx) = std::sync::mpsc::channel::<Answers>();
+        let ask_key = h.state().agent.ask.as_ref().unwrap().key.clone();
+        h.state_mut().checks.get_mut(&ask_key).unwrap().job = Job::Working(hold_rx);
+        h.step();
+
+        h.get_by_label("This plan can no longer follow HEC-RAS exactly. Ask for the run again.");
+        assert!(
+            h.get_by_label("Allow this run")
+                .accesskit_node()
+                .is_disabled(),
+            "held={held}: Allow this run stayed on after Follow became impossible"
+        );
+        assert!(
+            h.state().agent.ask.as_ref().unwrap().shown.is_none(),
+            "held={held}: kept answer was not cleared when Follow became impossible"
+        );
+        if held {
+            h.event(pointer(at, false));
+            h.run_steps(3);
+        } else {
+            h.event(egui::Event::PointerMoved(at));
+            h.event(pointer(at, true));
+            h.step();
+            h.event(pointer(at, false));
+            h.run_steps(3);
+        }
+        assert!(
+            !h.state().busy() && h.state().runs.is_empty(),
+            "held={held}: a run started without Follow after 2D was removed"
+        );
+        drop(h);
+        remove(dir);
+    }
+}
+
+#[test]
+fn step_card_binds_hec_ras_release() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("step-release-bind");
+    app.hold_maps = true;
+    if let Some(Job::Ready(t)) = &mut app.make.tools {
+        t.releases = ["6.6", "7.0.2"]
+            .into_iter()
+            .map(|name| ras_gui_core::native::Release {
+                name: name.into(),
+                exe: PathBuf::new(),
+            })
+            .collect();
+    }
+    let prj = dir.join("M.prj");
+    let texts = ras_gui_core::native::Texts::of(&prj, &dir.join("M.p04"));
+    app.agent.step = Some(("p04".into(), super::steps::STEPS[0], Job::Ready(texts)));
+    let mut h = harness(app);
+    allow_slow_clicks(&mut h);
+    h.run_steps(4);
+    h.get_by_label("Geometry preprocessor · HEC-RAS 6.6");
+    let at = h.get_by_label("Allow this run").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.event(pointer(at, true));
+    h.step();
+    // Change the plan so the runner switches to HEC-RAS 7.0.2 while Allow this run is held.
+    Arc::make_mut(h.state_mut().project.as_mut().unwrap()).plans[3].not_as_66 = Some("7.0.2 only");
+    h.step();
+    h.get_by_label("Geometry preprocessor · HEC-RAS 7.0.2");
+    h.event(pointer(at, false));
+    h.run_steps(3);
+    assert!(
+        h.state().agent.step.is_some() && h.state().make.work.is_none(),
+        "releasing a press started on HEC-RAS 6.6 started a HEC-RAS 7.0.2 step"
+    );
+    drop(h);
+    remove(dir);
+}
+
+#[test]
 fn disabled_accesskit_click_dropped_on_all_four_approval_buttons() {
     let _window = one_window();
     let (mut app, dir) = with_hec_ras("a11y-disabled-all-four");
@@ -943,6 +1056,36 @@ fn notices_keep_map_drawer_legend_and_arrow_in_place() {
         h.query_by_label("2 more").is_none(),
         "floating map notices should scroll inside instead of using '2 more'"
     );
+
+    // 1b. Clicking Range… on the legend must not lift the legend above the notice bar, and
+    //     shrinking the window to 320 and 260 heights must not panic on legend max height.
+    let notices_layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("map notices"));
+    let bar = h
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::unique("map notices")))
+        .expect("map notices area");
+    let legend_rect = h
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::unique("legend")))
+        .expect("legend area");
+    let overlap = bar.intersect(legend_rect);
+    assert!(
+        overlap.is_positive(),
+        "expected notice bar and legend to overlap"
+    );
+    press(&mut h, "Range…");
+    h.run_steps(2);
+    assert_eq!(
+        h.ctx.layer_id_at(overlap.center()),
+        Some(notices_layer),
+        "clicking Range… lifted legend above the notice bar"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    for height in [320.0, 560.0, 260.0, 560.0] {
+        h.set_size([900.0, height].into());
+        h.run_steps(4);
+    }
 
     // 2. Dismissing all notices keeps map, drawer, legend Range… and north arrow in place.
     h.state_mut().notices.clear();

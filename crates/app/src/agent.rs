@@ -1050,7 +1050,7 @@ impl App {
                 .is_none()
                 .then(|| read.ready())
                 .flatten()
-                .map(|texts| (&p.number, task, mesh, texts));
+                .map(|texts| (&p.number, task, &with_step, mesh, texts));
             let (mut allow, mut decline) = (false, false);
             look::question(ctx, "agent step").show(ctx, |ui| {
                 ui.set_width(400.);
@@ -1108,15 +1108,20 @@ impl App {
         // HEC-RAS may have got the plan since.
         let not_now = plan.and_then(|p| self.not_now(&[p]));
         let [_, no_version] = self.gone();
-        let unfit = not_now.or(no_version);
+        let no_follow = ask.follow_ras && !plan.is_some_and(|p| self.can_follow(p));
+        let follow_msg = "This plan can no longer follow HEC-RAS exactly. Ask for the run again.";
+        let unfit = not_now
+            .or(no_version)
+            .or_else(|| no_follow.then(|| follow_msg.into()));
         let unfit = unfit.or_else(|| self.unfit(ask.solver, plan)).map(Err);
         let live = self.answer(&ask.key, ask.solver).cloned();
-        let has_check = plan.is_some_and(|p| matches!(p.input, Input::Ready { .. }))
+        let has_check = !no_follow
+            && plan.is_some_and(|p| matches!(p.input, Input::Ready { .. }))
             && self.checks.contains_key(&ask.key);
-        if let Some(said) = &live {
-            ask.shown = said.as_ref().ok().filter(|a| a.supported).cloned();
-        } else if !has_check {
+        if no_follow || (!has_check && live.is_none()) {
             ask.shown = None;
+        } else if let Some(said) = &live {
+            ask.shown = said.as_ref().ok().filter(|a| a.supported).cloned();
         }
         let rechecking = unfit.is_none() && has_check && live.is_none() && ask.shown.is_some();
         let answer = unfit

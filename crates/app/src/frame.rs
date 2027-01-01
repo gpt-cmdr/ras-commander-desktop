@@ -350,7 +350,7 @@ impl App {
     /// with further notices scrolling inside, absorbing click, drag and wheel over the whole bar.
     pub(super) fn map_notices(&mut self, ctx: &egui::Context, on: egui::Rect) {
         let (mut dismissed, mut off) = (None, None);
-        egui::Area::new(egui::Id::unique("map notices"))
+        let area = egui::Area::new(egui::Id::unique("map notices"))
             .order(egui::Order::Middle)
             .sense(egui::Sense::click_and_drag())
             .movable(false)
@@ -392,6 +392,7 @@ impl App {
                     ui.visuals().widgets.noninteractive.bg_stroke,
                 );
             });
+        ctx.move_to_top(area.response.layer_id);
         if let Some(i) = dismissed {
             self.notices.remove(i);
         }
