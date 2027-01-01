@@ -1030,7 +1030,10 @@ fn what_a_person_was_asked_about() {
             wait("the program", || !runs_on(&program));
         }
         let (job, runs) = model.open();
-        assert!(job.is_none() && runs.is_empty(), "{runs:?}");
+        assert!(
+            job.is_none() && runs.iter().all(|r| r.why() == Some(CHANGED)),
+            "{runs:?}"
+        );
         assert!(
             made(&order.runs_dir, &order.plans[0]).is_empty(),
             "{taken_over}"

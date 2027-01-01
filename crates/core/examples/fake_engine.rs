@@ -174,7 +174,8 @@ fn script(args: &[String]) {
     let mesh: serde_json::Value =
         serde_json::from_str(&std::env::var("RCD_MESH").unwrap_or_default()).unwrap_or_default();
     let ended = |n: &str, error: &str| {
-        let kept = &mesh[n];
+        let kept = (!mesh[n].is_null()).then(|| mesh[n].is_string());
+        let kept = serde_json::json!(kept);
         println!(
             r#"RAS-GUI {{"ended": "{n}", "mesh_kept": {kept}, "error": {error}, "messages": ["RAS: Warning in p{n}"]}}"#
         );

@@ -687,10 +687,11 @@ fn origins(ui: &mut Ui, c: &v::Comparison) {
                         ui.label(format!("{} to {}", w.start, w.end));
                     }
                     origin(ui, run);
-                    if hec(f) && run.cell_error != Fact::NotApplicable {
-                        ui.label(steps::mesh_line(
-                            f.origin.record.as_ref().ok().and_then(|r| r.mesh_kept),
-                        ));
+                    if hec(f)
+                        && run.cell_error != Fact::NotApplicable
+                        && let Some(on) = f.origin.record.as_ref().ok().and_then(|r| r.mesh_kept)
+                    {
+                        ui.label(steps::mesh_line(on));
                     }
                     match &f.origin.record {
                         Ok(r) => {

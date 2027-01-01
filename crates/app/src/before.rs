@@ -302,6 +302,17 @@ impl App {
             if plans.len() > 1 && !prior.is_empty() {
                 ui.small(format!("Already kept for {}.", prior.join(", ")));
             }
+            if *on
+                && plans.iter().any(|p| {
+                    p.two_d == Some(true)
+                        && p.tables
+                            .iter()
+                            .flat_map(|v| v.iter())
+                            .any(|f| f.changed && Some(&f.path) == p.geometry_hdf.as_ref())
+                })
+            {
+                ui.small("Edits since then that reshape the mesh are not used.");
+            }
             if rust_first {
                 ui.small(
                     "This applies only if HEC-RAS runs. Rust Pre-compute does not lock the mesh.",

@@ -2212,7 +2212,7 @@ fn missing_round3_stop_just_one() {
     let request = b.request.take().unwrap();
     let ctx = h.ctx.clone();
     h.state_mut()
-        .enqueue([request.clone(), request], &[], b.model(), &ctx);
+        .enqueue([request.clone(), request], &[], b.model(), false, &ctx);
     solver_folder(&mut h);
     press(&mut h, "Plans");
     h.state_mut().below = Some(crate::Tab::Runs);

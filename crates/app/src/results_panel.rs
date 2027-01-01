@@ -409,8 +409,9 @@ impl App {
             if self
                 .plan_named(&r.plan)
                 .is_some_and(|p| p.two_d == Some(true))
+                && let Some(on) = r.mesh_kept
             {
-                ui.small(super::steps::mesh_line(r.mesh_kept));
+                ui.small(super::steps::mesh_line(on));
             }
             if r.output.is_some() && self.edited_since(r) {
                 look::says(ui, Tone::Warn, EDITED_SINCE);

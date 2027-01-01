@@ -232,7 +232,8 @@ fn hec_ras_status(r: &NativeRun) -> &'static str {
 }
 
 fn hec_ras_json(r: &NativeRun) -> Value {
-    let mut answer = json!({
+    json!({
+        "keep_mesh": r.mesh_kept,
         "run": hec_ras_name(r),
         "status": hec_ras_status(r),
         "plan": r.plan,
@@ -245,11 +246,7 @@ fn hec_ras_json(r: &NativeRun) -> Value {
         "hec_ras_wrote_but_not_kept": r.not_kept,
         "wall_seconds": r.seconds,
         "folder": r.folder,
-    });
-    if let Some(kept) = r.mesh_kept {
-        answer["mesh_kept"] = json!(kept);
-    }
-    answer
+    })
 }
 
 impl App {
@@ -498,16 +495,20 @@ impl App {
             if run.keep_mesh == Some(true) && !applies {
                 return Err("Keeping a mesh needs a HEC-RAS step with a 2D area.".into());
             }
-            self.agent.keep_mesh = applies && run.keep_mesh.unwrap_or_else(|| p.kept_mesh());
-            if self.agent.keep_mesh
-                && let Some(why) = self.mesh_problem()
+            let problem = self.mesh_problem().filter(|_| applies).map(str::to_owned);
+            if run.keep_mesh == Some(true)
+                && let Some(why) = &problem
             {
-                return Err(why.into());
+                return Err(why.clone());
             }
+            self.agent.keep_mesh =
+                applies && problem.is_none() && run.keep_mesh.unwrap_or_else(|| p.kept_mesh());
             self.agent.declined = false;
             let read = Job::start(ctx, move || Texts::of(&prj, &path));
             self.agent.step = Some((p.number.clone(), step, read));
-            return Ok(json!({"state":"awaiting_approval","step":run.step}).into());
+            return Ok(json!({"state":"awaiting_approval","step":run.step,
+                "keep_mesh":applies.then_some(self.agent.keep_mesh), "reason":problem})
+            .into());
         }
         if run.keep_mesh.is_some() {
             return Err("keep_mesh is for HEC-RAS steps only.".into());
@@ -684,7 +685,7 @@ impl App {
                 json!({"plan":a.plan,"status":end,"message":why})
             });
             if let Some(p) = p.filter(|p| p.two_d == Some(true)) {
-                result["mesh_kept"] = json!(match (latest, task) {
+                result["keep_mesh"] = json!(match (latest, task) {
                     (Some(r), _) => r.mesh_kept,
                     (None, Task::Geometry) if file.is_some() =>
                         super::steps::tables(p).and_then(|f| f.mesh_kept),
@@ -1044,8 +1045,10 @@ impl App {
                 ui.strong(format!("{title} · {}", self.with_step(p, task)));
                 ui.small("The run gets a new folder. HEC-RAS files are not changed.");
                 if self.mesh_applies(p, task, None) {
-                    let choice = if self.agent.keep_mesh { "yes" } else { "no" };
-                    ui.label(format!("Keep the 2D mesh: {choice}"));
+                    ui.label(super::steps::mesh_line(self.agent.keep_mesh));
+                    if let Some(why) = self.mesh_problem() {
+                        ui.small(why);
+                    }
                     if self.rust_first(p, task, None) {
                         ui.small("Only HEC-RAS locks the mesh. Rust Pre-compute does not.");
                     }

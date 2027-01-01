@@ -192,11 +192,11 @@ fn under_title(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-pub(super) fn mesh_line(kept: Option<bool>) -> &'static str {
-    match kept {
-        Some(true) => "2D mesh kept: yes",
-        Some(false) => "2D mesh kept: no",
-        None => "2D mesh kept: not known",
+pub(super) fn mesh_line(on: bool) -> &'static str {
+    if on {
+        "Keep the 2D mesh: on"
+    } else {
+        "Keep the 2D mesh: off"
     }
 }
 
@@ -218,9 +218,9 @@ impl App {
     }
 
     fn step_state(&self, p: &PlanRow, task: Task) -> State {
-        let mesh = |mut s: State, kept| {
-            if p.two_d == Some(true) {
-                s.detail.push_str(&format!("\n{}", mesh_line(kept)));
+        let mesh = |mut s: State, kept: Option<bool>| {
+            if let Some(on) = kept.filter(|_| p.two_d == Some(true)) {
+                s.detail.push_str(&format!("\n{}", mesh_line(on)));
             }
             s
         };
@@ -275,7 +275,7 @@ impl App {
                     && p.two_d == Some(true)
                     && r.mesh_kept == Some(false)
                     && s.detail.to_ascii_lowercase().contains("more than 8 sides");
-                return s;
+                return mesh(s, r.mesh_kept);
             }
             let (tone, word) = results_panel::hec_ras_status(r);
             return detailed(word.into(), tone, r.why().unwrap_or_default().into());
@@ -655,9 +655,12 @@ impl App {
                         })
                         .inner;
                     let retry = state.retry;
+                    if state.detail.starts_with("The mesh can't be kept:") {
+                        ui.small(state.detail.lines().next().unwrap_or_default());
+                    }
                     self.show_state(ui, p, step, state, warning.as_deref());
                     if retry {
-                        ui.small("HEC-RAS found a cell with more than 8 sides.");
+                        ui.small("HEC-RAS stopped at the mesh (more than 8 sides).");
                     }
                     let retry_button = egui::Button::new("Try again, keeping the mesh");
                     if retry

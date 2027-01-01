@@ -525,6 +525,18 @@ def geometry_problem():
     return None
 
 
+def lock_mesh(project, plan, number):
+    from ras_commander.geom import GeomStorage
+
+    text = project.with_suffix(f".p{plan}").read_text(errors="replace")
+    names = re.findall(r"^\s*Geom File\s*=\s*([^\r\n]*)", text, re.I | re.M)
+    if not re.fullmatch("[0-9]{2}", number) or [s.strip().lower() for s in names] != ["g" + number]:
+        raise ValueError("The geometry number does not match the copied plan.")
+    geometry = project.with_suffix(f".g{number}")
+    GeomStorage.lock_2d_mesh(geometry)
+    return geometry.with_suffix(f".g{number}.hdf")
+
+
 def work(project, exe, task, plans, taken):
     """Does the plans. `taken` waits until what a plan wrote is out of the way of the next one."""
     if task == "geometry" and (why := geometry_problem()):
@@ -543,25 +555,22 @@ def work(project, exe, task, plans, taken):
         return {"dialog_watchdog": False} if own else {}
 
     for n, plan in enumerate(plans, 1):
-        keep = mesh.get(plan)
+        # A geometry number asks for the lock, False leaves it off, no entry means no 2D area.
+        number = mesh.get(plan)
+        keep = isinstance(number, str) if number is not None else None
         if keep:
             try:
-                from ras_commander.geom import GeomStorage
-
-                # Recheck shared geometry before each launch. The previous job may have rewritten it.
-                number = RasPreprocess._extract_geometry_number(Path(project).with_suffix(f".p{plan}"))
-                if not re.fullmatch("[0-9]{2}", number or ""):
-                    raise ValueError("The plan does not name a geometry")
-                GeomStorage.lock_2d_mesh(Path(project).with_suffix(f".g{number}"))
+                hdf = lock_mesh(Path(project), plan, number)
+                if task == "geometry":
+                    before = hdf.stat()
             except Exception as exc:
-                why = ("No stored mesh was found." if isinstance(exc, FileNotFoundError) else
-                       "The stored mesh is incomplete or does not match the geometry." if isinstance(exc, ValueError)
-                       else "The stored mesh could not be checked or locked.")
-                error = (f"The mesh can't be kept. {why} Open the geometry in RAS Mapper and save it, "
+                why = ("no stored mesh was found" if isinstance(exc, FileNotFoundError) else
+                       "the stored mesh is incomplete or does not match the geometry" if isinstance(exc, ValueError)
+                       else "the stored mesh could not be checked or locked")
+                error = (f"The mesh can't be kept: {why}. HEC-RAS was not started. "
+                         "Open the geometry in RAS Mapper and save it, "
                          f"or run without keeping the mesh.\nWhy?\n{exc}")
                 say(ended=plan, error=error, at=now())
-                if n < len(plans):
-                    taken(plan)
                 continue
         if ras is None or keep:
             ras = init_ras_project(project, exe, ras_object=RasPrj(), load_results_summary=False)
@@ -579,6 +588,10 @@ def work(project, exe, task, plans, taken):
                         plan, ras_object=ras, geometry_only=True,
                         max_wait=7 * 86400, **alone(run),
                     )
+                    if keep and result:
+                        after = hdf.stat()
+                        if (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns):
+                            error = f"HEC-RAS left {hdf.name} unchanged."
                     notes.extend(map(str, getattr(result, "warnings", None) or []))
                     # Older releases give a count and the files, without the warning text.
                     for path in getattr(result, "compute_message_paths", None) or []:

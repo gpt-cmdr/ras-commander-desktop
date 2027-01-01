@@ -1014,6 +1014,22 @@ fn copy_project(
             if name.to_string_lossy().starts_with(crate::stage::LOOK) {
                 continue;
             }
+            // HEC-RAS messages from an earlier run must never describe this job.
+            if dir == from
+                && name.to_str().is_some_and(|s| {
+                    let s = s.to_ascii_lowercase();
+                    [
+                        ".computemsgs.txt",
+                        ".comp_msgs.txt",
+                        ".data_warnings.txt",
+                        ".data_errors.txt",
+                    ]
+                    .iter()
+                    .any(|suffix| s.ends_with(suffix))
+                })
+            {
+                continue;
+            }
             let about = std::fs::metadata(&path).map_err(|e| failed(&path, e))?;
             let new = new.join(name);
             if about.is_dir() {

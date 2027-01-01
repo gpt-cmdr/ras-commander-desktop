@@ -59,6 +59,9 @@ pub struct Job {
     /// What was started last.
     process: Option<Process>,
     pub(super) extras: Extras,
+    // Another window may have to finish checking what Rust read in place.
+    #[serde(default, skip_serializing_if = "super::Texts::is_empty")]
+    approved: super::Texts,
     /// The folder of this note, named by the number of the job.
     #[serde(skip)]
     place: PathBuf,
@@ -150,6 +153,7 @@ impl Job {
             copies: Vec::new(),
             process: None,
             extras: Extras::default(),
+            approved: super::Texts::default(),
             owner: Some(lock(&place).map_err(|_| attempt::NO_LOCK)?),
             place,
             taken_over: false,
@@ -351,10 +355,8 @@ impl Job {
         };
         let rust = order.precompute.as_ref();
         let rust = rust.filter(|_| order.task == Task::Prepare);
-        // It does not write into the project's folder, so it works there when nobody was asked.
-        let asked = rust.is_some() && !order.texts.is_empty();
-        let copy = asked.then(|| copied(self)).transpose()?;
         if let Some(exe) = rust {
+            self.approved = order.texts.clone();
             for plan in &order.plans {
                 let n = plan_number(plan);
                 say(Said::Doing(by_rust(&n)));
@@ -362,8 +364,9 @@ impl Job {
                     self.new_copy(beside, &format!(".pre-compute-of-{stem}"), &format!("-{n}"))?;
                 let out = made.join("files");
                 let mut c = quiet(exe);
-                c.arg("build").arg(self.read_by_rust(plan));
+                c.arg("build").arg(plan);
                 c.arg("--out").arg(&out);
+                order.unchanged()?;
                 let why = match self.launch(c, &out, Some(&n)) {
                     Err(e) => Some(format!("it did not start: {e}")),
                     Ok(child) => {
@@ -376,6 +379,9 @@ impl Job {
                 };
                 self.process = None;
                 self.copies.retain(|c| *c != made || !cleared(c, PATIENT));
+                if why.as_deref() == Some(super::CHANGED) {
+                    return Err(super::CHANGED.into());
+                }
                 match (why, &order.hec_ras) {
                     (None, _) => say(Said::Ended(n, None)),
                     // HEC-RAS does it below.
@@ -419,12 +425,19 @@ impl Job {
             }
         }
         let mut command = script();
-        let copy = copy.map_or_else(|| copied(self), Ok)?;
+        let copy = copied(self)?;
         command.arg(self.project.parent().unwrap_or(&self.project));
         let project = copy.join(order.project.file_name().unwrap_or_default());
-        command.arg(std::path::absolute(&project).unwrap_or(project));
+        command.arg(std::path::absolute(&project).unwrap_or_else(|_| project.clone()));
         command.arg(&release.exe);
-        command.env("RCD_MESH", json!(order.mesh).to_string());
+        let mut mesh = json!(order.mesh);
+        for (plan, keep) in &order.mesh {
+            if *keep {
+                let path = project.with_extension(format!("p{plan}"));
+                mesh[plan] = json!(super::geometry_number(&path).unwrap_or_default());
+            }
+        }
+        command.env("RCD_MESH", mesh.to_string());
         command.arg(match order.task {
             Task::Geometry => "geometry",
             Task::Prepare => "prepare",
@@ -755,6 +768,7 @@ impl Job {
         let copy = self.extras.copy.clone();
         self.waits = None;
         let kept = match said["error"].as_str() {
+            Some(e) if said["messages"].is_null() => Err(e.to_owned()),
             Some(e) => Err(with_messages(&format!("{e}{shown}"), &copy, &plan)),
             None => {
                 let hdf = copy.join(hdf_name(&plan, self.task));
@@ -840,6 +854,9 @@ impl Job {
     /// Keeps what the Rust pre-compute program made for a plan, or says why there is nothing.
     fn precomputed(&mut self, plan: &str, end: &EndState) -> Option<String> {
         let (at, out) = (self.at(plan)?, self.process.as_ref()?.path.clone());
+        if self.approved.changed() {
+            return Some(super::CHANGED.into());
+        }
         if let EndState::Exited(code, _) = end
             && *code != 0
         {
@@ -918,6 +935,7 @@ impl Job {
         let last = log.lines().rev().find(error);
         let last = last.filter(|_| declined.is_none());
         match (end, declined) {
+            (_, Some(why)) if why == super::CHANGED => (Status::Failed, why),
             (EndState::Exited(..), Some(why)) => (Status::Failed, needs_hec_ras(NOT_BEGUN, &why)),
             (_, Some(_)) if let Some(why) = self.declined() => {
                 (Status::Failed, needs_hec_ras(NOT_BEGUN, &why))
