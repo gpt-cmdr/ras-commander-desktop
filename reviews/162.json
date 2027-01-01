@@ -1,0 +1,248 @@
+{
+  "schema": 1,
+  "pull_request": 162,
+  "reviewed_commit": "c11c090f0b9aa57553f0f88e2fbdb2b84da88853",
+  "builder": {
+    "family": "google",
+    "model": "gemini-4-neon"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "window tests of its own on GitHub in the last round and in both confirmations, some of them on main too",
+        "the 13 new tests, and the runs in which each was seen failing",
+        "formatting, the public scan and the Python tests"
+      ],
+      "tried_to_break": [
+        "a press held while the files, the geometry, the engine or the plan change",
+        "Enter, Space and the actions of a screen reader on a button that is off",
+        "drag, wheel and clicks at the edges of the notices, and very low windows",
+        "the join with the change for Run and compare"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A held press approved files that had changed.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A screen reader could press the approval while it was off.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "Named data and restart files are not part of what an approval stands for.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "withdrawn",
+      "why": "It was so before and has its own issue, 164."
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Decline showed an old answer again.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A tall drawer moved when a notice came.",
+      "at": "crates/app/src/layer_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A press on the map hit another place after a notice had come.",
+      "at": "crates/app/src/layer_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Two tests could pass without a run.",
+      "at": "crates/app/src/lost_press_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A missing input leaves the check without an end.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "withdrawn",
+      "why": "It was so before and has its own issue, 164."
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Reopen can be out of sight in a window 320 points high.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "later",
+      "why": "It was so before.",
+      "issue": 164
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "Start runs accepted an action aimed at it while it was off.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A rule for held keys could turn a release elsewhere into an approval.",
+      "at": "crates/app/src/frame.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "An engine program replaced at the same path runs with the old approval.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "withdrawn",
+      "why": "It was so before and has its own issue, 164. The part of this change that touched it was taken out."
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A valid plan could stay at checking.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "An ordinary press was lost when the check ended unchanged during it.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Notices moved the button Range and let drag and wheel through to the map.",
+      "at": "crates/app/src/frame.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The change was much larger than its purpose: 683 lines became about 250.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "An approved run could start without Follow HEC-RAS exactly after the geometry had changed.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The release that runs a step was not part of the approval on the card of an agent.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The legend rose above a notice after a click on Range.",
+      "at": "crates/app/src/frame.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The height of the legend could get negative in a very low window.",
+      "at": "crates/app/src/layer_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The text of the pull request and the changelog said more than is true.",
+      "at": "changelog.d/162.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The card said that a plan can no longer follow HEC-RAS while the engine was still being looked at.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The same request asked again at once has the same button for a screen reader.",
+      "at": "crates/app/src/frame.rs",
+      "outcome": "later",
+      "why": "It was so before and is rare.",
+      "issue": 164
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A key held down after coming back to the button counts.",
+      "at": "crates/app/src/frame.rs",
+      "outcome": "later",
+      "why": "It was so before and is rare.",
+      "issue": 164
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A project that is read again during a press makes the press count for nothing.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "later",
+      "why": "Decided that way: press again.",
+      "issue": 164
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Some tests wait or count in a roundabout way.",
+      "at": "crates/app/src/lost_press_tests.rs",
+      "outcome": "later",
+      "why": "They can fail, and were seen failing.",
+      "issue": 164
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/153.md",
+    "changelog.d/162.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/before.rs",
+    "crates/app/src/frame.rs",
+    "crates/app/src/frame_tests.rs",
+    "crates/app/src/layer_panel.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/lost_press_tests.rs",
+    "crates/app/src/map.rs",
+    "crates/app/src/small_window_tests.rs",
+    "crates/app/src/snapshot_worker_tests.rs",
+    "crates/app/src/snapshots.rs",
+    "crates/app/src/steps_tests.rs",
+    "crates/app/src/tests.rs",
+    "crates/app/src/validation.rs",
+    "crates/app/src/validation/missing.rs",
+    "crates/core/src/native/texts.rs"
+  ],
+  "not_checked": "Real HEC-RAS, GPU solvers, large models, a screen reader and a full disk."
+}
