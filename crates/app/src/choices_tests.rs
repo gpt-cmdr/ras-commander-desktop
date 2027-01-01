@@ -358,11 +358,8 @@ fn a_look_goes_round_folders_that_another_program_left() {
     for n in 0..20 {
         std::fs::create_dir(left(n)).unwrap();
     }
-    let mut app = App::new(Settings::default());
-    app.engine = Some(engine);
-    open(&mut app, &prj);
-    let mut h = harness(app);
-    wait(&mut h, "assessment", checked);
+    let mut h = start(dir, &(engine, Tools::default()));
+    opens(&mut h, dir);
     let app = h.state();
     for (solver, said) in app.answers(&app.key().unwrap()).unwrap() {
         assert!(said.is_ok(), "{solver:?}: {said:?}");
