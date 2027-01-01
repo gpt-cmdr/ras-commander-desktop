@@ -12,6 +12,36 @@ pub(super) const STEPS: [Step; 3] = [
     (Task::Compute, "compute", "Compute"),
 ];
 
+/// Group the same reason once, even when both steps leave out the same plan.
+#[derive(Default)]
+pub(super) struct LeftOut<'a>(std::collections::BTreeMap<String, HashSet<&'a str>>);
+
+impl<'a> LeftOut<'a> {
+    pub(super) fn skips(&mut self, app: &App, p: &'a PlanRow, task: Task) -> bool {
+        let why = match task {
+            Task::Compute if !app.hec_ras && !super::make::lacks_files(p) => None,
+            Task::Compute => app.step_warning(p, task),
+            _ => app
+                .step_block(p, task)
+                .or_else(|| app.step_warning(p, task)),
+        };
+        if let Some(why) = why {
+            self.0.entry(why).or_default().insert(&p.number);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn show(self, ui: &mut Ui) {
+        for (why, left) in self.0 {
+            ui.small(format!(
+                "{} left out: {why}",
+                plans::count(left.len(), "plan")
+            ));
+        }
+    }
+}
+
 struct State {
     word: String,
     detail: String,
@@ -117,6 +147,10 @@ fn product(who: &str, ms: Option<u64>, change: Option<String>) -> State {
         made: ms,
         ..state(who, Tone::Good)
     }
+}
+
+fn newer(files: &[String]) -> Option<String> {
+    (!files.is_empty()).then(|| format!("Newer inputs (by date only): {}.", files.join(", ")))
 }
 
 fn changed(p: &PlanRow, age: Age) -> Option<String> {
@@ -254,8 +288,7 @@ impl App {
                 let Input::Ready { newer_sources, .. } = &p.input else {
                     return state("Not made", Idle);
                 };
-                let change = (!newer_sources.is_empty())
-                    .then(|| format!("Newer inputs (by date only): {}.", newer_sources.join(", ")));
+                let change = newer(newer_sources);
                 if let Some(who) = &p.prepared_by {
                     return product(who, made, change);
                 }
@@ -283,8 +316,13 @@ impl App {
                         || "In the project".to_owned(),
                         |r| format!("HEC-RAS {}", r.hec_ras),
                     );
-                    let change = match p.age_of_results() {
-                        Age::Edited => changed(p, Age::Edited),
+                    let change = match &p.input {
+                        Input::Ready {
+                            path,
+                            newer_sources,
+                            ..
+                        } if Some(path) == p.native_results.as_ref() => newer(newer_sources),
+                        _ if p.age_of_results() == Age::Edited => changed(p, Age::Edited),
                         _ => None,
                     };
                     return product(&who, known.and(made), change);
@@ -310,18 +348,25 @@ impl App {
         all
     }
 
-    pub(super) fn rust_first(&self, task: Task) -> bool {
-        task == Task::Prepare
-            && self
+    /// The bundled fast-precompute writes 7.0.2 files.
+    pub(super) fn rust_first(&self, p: &PlanRow, task: Task, version: Option<Version>) -> bool {
+        if task != Task::Prepare
+            || self
                 .make
                 .tools
                 .as_ref()
                 .and_then(Job::ready)
-                .is_some_and(|t| t.precompute.is_some())
+                .is_none_or(|t| t.precompute.is_none())
+        {
+            return false;
+        }
+        let (hec, named) = self.runner(p, task, version);
+        let target = named.or_else(|| hec.ok().map(|h| h.release.name));
+        target.as_deref() == Some(Version::V70.release())
     }
 
     pub(super) fn with_step(&self, p: &PlanRow, task: Task) -> String {
-        match (self.runner(p, task, None).0, self.rust_first(task)) {
+        match (self.runner(p, task, None).0, self.rust_first(p, task, None)) {
             (Ok(h), false) => format!("HEC-RAS {}", h.release.name),
             (Ok(h), true) => format!("Rust or HEC-RAS {}", h.release.name),
             (Err(_), true) => "Rust".into(),
@@ -362,20 +407,13 @@ impl App {
                     .flat_map(|a| &a.plans)
                     .filter(|p| p.flow_kind == "steady" && self.ticked.contains(&p.number))
                     .count();
-                let mut omissions = std::collections::BTreeMap::new();
+                let mut omissions = LeftOut::default();
                 for (task, _, title) in STEPS[..2].iter().copied() {
                     let mut seen = HashSet::new();
                     let mut group = Vec::new();
                     let mut versions = std::collections::BTreeMap::new();
                     for &p in plans {
-                        if let Some(why) = self
-                            .step_block(p, task)
-                            .or_else(|| self.step_warning(p, task))
-                        {
-                            omissions
-                                .entry(why)
-                                .or_insert_with(HashSet::new)
-                                .insert(&p.number);
+                        if omissions.skips(self, p, task) {
                             continue;
                         }
                         if task == Task::Geometry && !seen.insert(p.geometry.to_lowercase()) {
@@ -413,12 +451,7 @@ impl App {
                 if steady > 0 {
                     ui.small(format!("{} left out", plans::count(steady, "steady plan")));
                 }
-                for (why, left) in omissions {
-                    ui.small(format!(
-                        "{} left out: {why}",
-                        plans::count(left.len(), "plan")
-                    ));
-                }
+                omissions.show(ui);
             })
         });
     }
@@ -434,7 +467,7 @@ impl App {
             self.runner(p, task, None)
                 .0
                 .err()
-                .filter(|_| !self.rust_first(task))
+                .filter(|_| !self.rust_first(p, task, None))
         })
     }
 
@@ -506,7 +539,7 @@ impl App {
                 Err(why) => why,
                 Ok(h) => {
                     let v = h.release.name;
-                    if self.rust_first(Task::Prepare) {
+                    if self.rust_first(p, Task::Prepare, None) {
                         format!("HEC-RAS {v} · Pre-compute tries Rust first")
                     } else if self.hec_ras {
                         format!("All three steps run in HEC-RAS {v}")

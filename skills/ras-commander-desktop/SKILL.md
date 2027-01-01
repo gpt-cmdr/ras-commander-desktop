@@ -35,8 +35,11 @@ minimised. The tools act on the open project. There is no tool to open another o
 3. In `start_run` use `step` with `geometry`, `pre-compute` or `compute` for one step of an unsteady plan.
    Geometry preprocessor and Pre-compute use the version shown above the steps. Compute uses the
    solver selected in the window. Omit `step` to ask specifically for the engine.
-   After a step, match its plan and step in `run_status` and check its status and the file in `made`
-   for HEC-RAS, or the engine’s results file for Compute.
+   Geometry requires RAS Commander 0.97.0 or newer. Pre-compute tries fast-precompute only for
+   7.0.2 files. A step leaves the window’s ticks unchanged.
+   In `run_status`, `latest` can be a later run started by the person. Match the plan and step in
+   `steps` for an approved HEC-RAS step. Check its status and the file in `made`, or the engine’s
+   results file for Compute. Opening another project clears the remembered steps.
    `start_run` asks the person for approval. It returns at once. Follow `run_status` every few seconds:
    `awaiting_approval`, `declined`, `running`, then `finished`. While plans run, `runs` lists each of
    them, also with `awaiting_approval`; the person may have started others. `doing` is what the window says of a

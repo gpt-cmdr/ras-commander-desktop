@@ -447,3 +447,20 @@ fn plans_are_looked_at_a_few_at_a_time_and_only_while_somebody_wants_to_know() {
     drop(h);
     remove(&dir);
 }
+
+#[test]
+fn steps_early_refusal_left_out() {
+    let _window = one_window();
+    let (mut h, dir) = unprepared("early out", &[("04", "Fake=never runs")]);
+    h.state_mut().ticked = ["p04"].map(String::from).into();
+    h.run_steps(4);
+    h.get_by_label_contains("1 plan left out:");
+    use egui_kittest::kittest::NodeT as _;
+    assert!(
+        h.get_by_label("Run ticked plans")
+            .accesskit_node()
+            .is_disabled()
+    );
+    drop(h);
+    remove(dir);
+}

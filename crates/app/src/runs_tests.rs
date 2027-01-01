@@ -841,11 +841,21 @@ fn a_refusal_is_said_in_words_with_what_to_do_about_it() {
 fn plans_are_prepared_without_hec_ras_or_it_says_what_is_needed() {
     let _window = one_window();
     let (mut app, dir) = with_hec_ras("rust");
+    let rust = dir.join("fast-precompute.exe");
+    std::fs::copy(&app.engine.as_ref().unwrap().exe, &rust).unwrap();
     app.make.tools = Some(Job::Ready(Tools {
-        precompute: app.engine.as_ref().map(|e| e.exe.clone()),
+        precompute: Some(rust),
         ..Tools::default()
     }));
     let mut h = harness(app);
+    choose(&mut h, 3);
+    super::early_tests::looked(&mut h);
+    assert!(
+        !h.state()
+            .rust_first(h.state().plan().unwrap(), native::Task::Prepare, None)
+    );
+    chosen(&mut h, Chosen::SolveAs(Some(Version::V70)));
+    h.run_steps(4);
     let create = |h: &mut Harness<'static, App>, plan: usize| {
         choose(h, plan);
         h.run_steps(3);
@@ -931,12 +941,14 @@ fn hec_ras_does_not_compute_a_plan_that_lacks_files_unless_asked_to() {
     h.run_steps(3);
     let row = |h: &Harness<'static, App>| h.state().plan().unwrap().clone();
     assert!(h.state().can_tick(&row(&h)));
+    h.get_by_label("Run 2 ticked plans");
     h.state_mut().hec_ras = true;
     h.run_steps(3);
     assert!(h.state().can_tick(&row(&h)));
-    h.get_by_label("Run 2 ticked plans");
+    h.get_by_label("Run 1 ticked plan");
+    h.get_by_label("1 plan left out: Missing: start.rst");
     assert!(h.query_by_label("Run, Compute").is_none());
-    picture(&mut h, "HEC-RAS lacks files");
+    picture(&mut h, "steps left out");
     press(&mut h, "Run anyway, Compute");
     wait(&mut h, "HEC-RAS", |a| {
         !a.make.working() && a.plan().unwrap().native_results.is_some()

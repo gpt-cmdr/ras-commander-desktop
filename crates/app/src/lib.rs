@@ -629,6 +629,7 @@ impl App {
                 self.watch_runs(ctx);
                 if !same {
                     // Another project's plans have the same numbers.
+                    self.agent.another_project();
                     self.make.failed_step.clear();
                     self.make.failed.clear();
                     self.make.stopped.clear();

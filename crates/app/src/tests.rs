@@ -1846,7 +1846,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     });
     let app = h.state();
     assert_eq!(app.plan().unwrap().number, "p04");
-    assert!(app.ticked.contains("p04"));
+    assert!(!app.ticked.contains("p04"));
     let Input::Ready { path, .. } = &app.plan().unwrap().input else {
         unreachable!()
     };

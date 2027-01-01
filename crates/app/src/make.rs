@@ -295,26 +295,20 @@ impl App {
         (name.trim_end().into(), problem)
     }
 
-    /// The HEC-RAS versions that can preprocess these plans here and that the engine has rules for,
+    /// The HEC-RAS versions that can prepare files here and that the engine has rules for,
     /// the one chosen to solve as first. `installed` leaves out those that only the pre-compute program
     /// may do.
-    pub(super) fn preprocesses(
-        &mut self,
-        plans: &[&PlanRow],
-        installed: bool,
-        ctx: &egui::Context,
-    ) -> Vec<Version> {
+    pub(super) fn preprocesses(&mut self, installed: bool, ctx: &egui::Context) -> Vec<Version> {
         let tools = self.tools(ctx).cloned().unwrap_or_default();
-        if plans.is_empty() || tools.problem(Task::Prepare).is_some() {
+        if tools.problem(Task::Prepare).is_some() {
             return Vec::new();
         }
         let rust = tools.precompute.is_some() && !installed;
-        let here = |v: &Version| rust || tools.has(v.release());
+        let here = |v: &Version| (rust && *v == Version::V70) || tools.has(v.release());
         let known = self.description().map(|d| &d.versions);
         let known = |v: &Version| known.is_some_and(|k| k.contains(v));
-        let fits = |v: &Version| self.not_as(*v, plans.iter().copied()).is_none();
         let mut all = vec![Version::V70, Version::V66];
-        all.retain(|v| here(v) && known(v) && fits(v));
+        all.retain(|v| here(v) && known(v));
         all.sort_by_key(|v| Some(*v) != self.version);
         all
     }
@@ -428,12 +422,10 @@ impl App {
         task: Task,
         version: Option<Version>,
     ) -> (Result<native::HecRas, String>, Option<String>) {
-        let version = if task == Task::Compute || self.hec_ras {
-            version
-        } else {
-            version.or_else(|| self.version_for(p))
-        };
-        let named = version.map(|v| v.release().to_owned());
+        let engine = !self.hec_ras && task != Task::Compute;
+        let target =
+            version.or_else(|| engine.then(|| self.version_for(p).unwrap_or_else(|| p.nearest())));
+        let named = target.map(|v| v.release().to_owned());
         let run = || {
             let tools = self
                 .make
@@ -444,8 +436,20 @@ impl App {
             if let Some(v) = version {
                 return tools.exactly(v.release());
             }
-            if !self.hec_ras && task != Task::Compute {
-                return Err("Choose an engine version".into());
+            if let Some(v) = target {
+                let line = match v {
+                    Version::V66 => "6.",
+                    Version::V70 => "7.",
+                };
+                let same = tools
+                    .releases
+                    .iter()
+                    .rev()
+                    .find(|r| r.name.starts_with(line));
+                let wanted = same
+                    .filter(|_| !tools.has(v.release()))
+                    .map_or(v.release(), |r| &r.name);
+                return tools.hec_ras(wanted);
             }
             if let Some(why) = self.native_problem() {
                 return Err(why);
@@ -495,7 +499,10 @@ impl App {
                     plans: vec![plan.path.clone()],
                     task,
                     hec_ras,
-                    precompute: tools.precompute.clone(),
+                    precompute: tools
+                        .precompute
+                        .clone()
+                        .filter(|_| self.rust_first(plan, task, version)),
                     named,
                     texts: texts.clone(),
                 }),
@@ -504,6 +511,7 @@ impl App {
         if task == Task::Compute {
             self.make.snapshots = self.agent.snapshots.clone();
         }
+        self.agent.remember_steps(plans, task);
         self.make.orders.extend(orders);
         self.next_order(ctx);
     }
@@ -687,12 +695,7 @@ impl App {
         self.look_after(&mut new, left, ctx);
         self.properties = None;
         self.folder_job = None;
-        let ready = |p: &PlanRow| matches!(p.input, Input::Ready { .. });
         let before = |p: &PlanRow| old.plans.iter().find(|o| o.number == p.number);
-        // They were made to be run.
-        let made = new.plans.iter().filter(|p| ready(p));
-        let made = made.filter(|p| !before(p).is_some_and(ready));
-        self.ticked.extend(made.map(|p| p.number.clone()));
         for p in &new.plans {
             if self.make.failed_step.get(&p.number) == Some(&Task::Geometry)
                 && let Some(file) = super::steps::tables(p)

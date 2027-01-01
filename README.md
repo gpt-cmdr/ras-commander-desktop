@@ -56,9 +56,9 @@ most PCs with HEC-RAS have it.
   question was open, or before HEC-RAS began with a plan that had to wait, the question comes again and
   says so.
 - **Preprocessed with 6.4.1**: the engine does not take the files that this HEC-RAS version made for the
-  plan. The question then offers to preprocess the plan as 7.0.2 or 6.6, and goes on to run it. The
-  release that is named does the work, and no other: `fast-precompute` only when its files are of that
-  release. If it is not installed, the question says so and offers those that are.
+  plan. In the run question, **Pre-compute and run as** shows the version each plan will use.
+  When the versions differ, the list names each plan’s version. Picking one version applies it to
+  every plan that needs Pre-compute. Only versions that work for all those plans are offered.
 - **HEC-RAS version**: the list beside the solver picks the version to solve as, 6.6 or 7.0.2, whatever
   version wrote the plan. Until one is picked, each plan is solved as its own version or the nearest to
   it. Plans with cross sections and 2D areas, and finite-volume 1D plans, are solved as 7.0.2 only.
@@ -68,17 +68,20 @@ most PCs with HEC-RAS have it.
   for plans with 2D areas, on an engine from 0.7.
 - **HEC-RAS as the solver**: HEC-RAS is the last entry in the list of solvers. The list beside it then
   has the installed versions, with the one the plans were authored in, or the nearest to it, picked. It
-  also runs plans the engine has no input for. Where **Compute** would use another version than the
-  ticked plans, that version is beside it. When the version you picked is not found any more, no plan runs
-  in HEC-RAS until you pick another one.
+  also runs plans the engine has no input for. The line above the steps names the release for the
+  selected plan. If a release you chose disappears, choose another before running HEC-RAS.
 - On an unsteady plan, **Geometry preprocessor** makes the tables in a copy. **Show tables** and
   **Messages** open what it made and what HEC-RAS said. **Pre-compute** makes the files the engine
   reads. **Compute** runs the plan. HEC-RAS as solver handles all three itself. Click a state for details.
-  With the engine, the **as** version sets the HEC-RAS version for the first two steps. With
-  HEC-RAS, the selected release does all three. Geometry preprocessor needs RAS Commander 0.97.0 or newer.
+  With the engine, the first two steps use the **as** version or an installed release of its line.
+  Without an engine they use the nearest release for the plan. Geometry preprocessor checks for
+  RAS Commander 0.97.0 or newer before copying the project.
 - Tick plans and open **Steps** to see how many plans or geometries will run with each version.
   Choosing a step starts it. Shared geometry runs once, using the first ticked plan in project order.
-  For **Compute** with the engine, choose how to prepare plans under **Not prepared yet**.
+  With HEC-RAS, **Run ticked plans** leaves out plans with missing files. With the engine it
+  leaves out unprepared plans with missing files or an early refusal. The reason appears below
+  the button. To try one anyway, use **Run anyway** on its page. Running a step leaves your
+  ticks as they were.
 - **Early check** looks for plans the engine cannot run before HEC-RAS spends time on them.
   **Run anyway** means files are missing or the check found a problem. Click the reason for details.
   The check needs an engine with the `early-check` command.
@@ -184,7 +187,7 @@ under `prepared`. The project's own file is not touched.
 
 ## HEC-RAS
 
-When `fast-precompute` is beside this program, **Pre-compute** tries it first. It needs neither HEC-RAS
+When `fast-precompute` is beside this program, **Pre-compute** tries it first for 7.0.2 files. It needs neither HEC-RAS
 nor Python, and takes only the plans it is qualified for. Other plans, and running plans in HEC-RAS, need
 Windows, HEC-RAS and Python with [RAS Commander](https://github.com/gpt-cmdr/ras-commander)
 (`pip install "ras-commander[compute]"`; set `RAS_COMMANDER_PYTHON` when `python` is not the one that has it).

@@ -790,7 +790,13 @@ fn the_card_of_the_work_says_how_much_is_left_and_who_does_it() {
     };
     tools.precompute = rust;
     let plan = app.project.as_ref().unwrap().plans[5].clone();
-    app.order(&[&plan], Task::Prepare, None, &Texts::default(), &ctx);
+    app.order(
+        &[&plan],
+        Task::Prepare,
+        Some(Version::V70),
+        &Texts::default(),
+        &ctx,
+    );
     says(&mut h, "Rust program");
     assert!(h.query_by_label("p06 in HEC-RAS").is_none());
     h.get_by_label("p06 in the Rust program");

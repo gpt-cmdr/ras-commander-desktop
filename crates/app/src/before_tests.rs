@@ -853,7 +853,7 @@ fn plans_of_another_version_are_preprocessed_and_go_on_to_run() {
     h.get_by_label("p02: ready with the GPU-assisted solver as 6.6");
     h.get_by_label("p03: preprocessed with 6.4.1");
     h.get_by_label("Pre-compute and run as");
-    h.get(list_that_shows("7.0.2"));
+    h.get(list_that_shows("6.6"));
     none(&h, "Run it with");
     none(&h, ": left out");
     picture(&mut h, "question 5 preprocess");
@@ -876,7 +876,7 @@ fn plans_of_another_version_are_preprocessed_and_go_on_to_run() {
         runs.find(|r| r.plan == plan).unwrap().solved_as()
     };
     assert_eq!(version(&h, "p02"), Some(Version::V66));
-    assert_eq!(version(&h, "p03"), Some(Version::V70));
+    assert_eq!(version(&h, "p03"), Some(Version::V66));
     assert!(std::fs::read(&file).unwrap() == own, "the model changed");
     end(h, &dir);
 }
@@ -1032,11 +1032,11 @@ fn preprocessing_that_stops_says_why_and_offers_the_rest() {
     ask(&mut h, &["p05"]);
     press(&mut h, "Run 1 plan");
     question(&mut h);
-    h.get_by_label("p05: preprocessing stopped: RAS: Warning in p05");
+    h.get_by_label("p05: Pre-compute stopped: RAS: Warning in p05");
     h.get(list_that_shows("HEC-RAS 6.4.1"));
     none(&h, "Pre-compute and run as");
     none(&h, "p05: can't run");
-    picture(&mut h, "question 6 preprocessing stopped");
+    picture(&mut h, "question 6 Pre-compute stopped");
     press(&mut h, "Cancel");
     assert!(h.state().runs.is_empty() && !h.state().busy());
     choose(&mut h, 4);
@@ -1113,7 +1113,7 @@ fn preprocessed_files_that_wait_are_named_in_the_question() {
     std::fs::create_dir(folder.join("M.p07.tmp.hdf")).unwrap();
     std::fs::write(beside.join("go"), "").unwrap();
     question(&mut h);
-    h.get_by_label_contains("p07: preprocessing stopped: HEC-RAS has finished this plan, but");
+    h.get_by_label_contains("p07: Pre-compute stopped: HEC-RAS has finished this plan, but");
     assert!(h.state().runs.is_empty());
     press(&mut h, "Cancel");
     h.run_steps(3);
@@ -1136,7 +1136,7 @@ fn preprocessed_files_that_wait_are_named_in_the_question() {
     ask(&mut h, &["p07"]);
     press(&mut h, "Run 1 plan");
     question(&mut h);
-    none(&h, "preprocessing stopped");
+    none(&h, "Pre-compute stopped");
     h.get_by_label("p07: needs your permission with the GPU-assisted solver");
     press(&mut h, "Cancel");
     super::early_tests::looked(&mut h);
@@ -1272,7 +1272,7 @@ fn a_model_that_changes_while_the_question_is_open_is_asked_about_again() {
         });
         match what {
             "refuse" => assert_eq!(computed(&dir), [pair("p03", "6.4.1")]),
-            _ => assert_eq!(versions(&h, 2), ("7.0.2".into(), Some(Version::V70))),
+            _ => assert_eq!(versions(&h, 2), ("6.6".into(), Some(Version::V66))),
         }
         end(h, &dir);
     }
@@ -1367,7 +1367,7 @@ fn what_waits_for_hec_ras_is_asked_about_again_when_the_model_changes() {
 #[test]
 fn a_release_that_is_named_is_used_exactly_or_not_at_all() {
     let _window = one_window();
-    // The Rust program makes only files of 6.6, and 7.0 is not 7.0.2.
+    // This stand-in deliberately makes files of 6.6, and 7.0 is not 7.0.2.
     for (name, releases, rust, first, then) in [
         (
             "not-7.0.2",
@@ -1385,6 +1385,9 @@ fn a_release_that_is_named_is_used_exactly_or_not_at_all() {
         let mut h = harness(app);
         on_the_card(&mut h);
         ask(&mut h, &["p03"]);
+        if name == "no-7.0.2" {
+            pick(&mut h, "6.6", "7.0.2");
+        }
         h.get(list_that_shows(first));
         if name == "not-7.0.2" {
             h.get(list_that_shows(first)).click();
@@ -1526,7 +1529,9 @@ fn a_list_closes_after_a_choice_however_it_was_made() {
     let (faer, amg) = (hinted(Solver::Faer), hinted(Solver::Amg));
     choose(&mut h, "GPU-assisted", &faer, "Pure Rust");
     choose(&mut h, "as 6.6", "HEC-RAS 7.0.2", "as 7.0.2");
-    ask(&mut h, &["p01", "p03"]);
+    ask(&mut h, &["p01", "p03", "p04"]);
+    h.get_by_label("Run p01 with");
+    h.get_by_label("Pre-compute and run p03, p04 as");
     choose(&mut h, "Pure Rust", &amg, "Multigrid");
     choose(&mut h, "6.6", "7.0.2", "7.0.2");
     press(&mut h, "Cancel");

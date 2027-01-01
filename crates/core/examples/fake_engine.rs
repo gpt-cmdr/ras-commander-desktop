@@ -255,7 +255,8 @@ fn pre_compute(plan: &str, out: &str) {
     if n == "07" {
         wait_for_go(out.parent().unwrap().parent().unwrap());
     }
-    made(out, n, true, "");
+    let bundled = std::env::current_exe().unwrap().file_stem().unwrap() == "fast-precompute";
+    made(out, n, true, if bundled { "7.0.2" } else { "" });
     if n == "06" {
         std::thread::sleep(std::time::Duration::from_secs(60));
     }
@@ -283,6 +284,16 @@ fn main() {
         return;
     }
     let has = |a: &str| args.iter().any(|x| x == a);
+    if args[0].ends_with("run.py") && args[1] == "check-geometry" {
+        if std::env::current_exe().unwrap().file_stem().unwrap() == "old-python" {
+            println!(
+                "Geometry preprocessor needs RAS Commander 0.97.0 or newer, 0.96.2 is installed."
+            );
+        } else {
+            println!("RAS_COMMANDER_FOUND");
+        }
+        return;
+    }
     if args[0] == "bridge.py" {
         return project_copy();
     }

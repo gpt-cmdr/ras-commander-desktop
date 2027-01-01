@@ -323,21 +323,21 @@ fn check_python_within(p: &Path, limit: Duration) -> PythonCheck {
     ask(c, limit)
 }
 
-/// What a program prints, held to the two words. One that takes longer than `limit` is stopped.
-fn ask(mut c: Command, limit: Duration) -> PythonCheck {
+/// Keep both Python checks within the same time and output limits.
+fn python_output(mut c: Command, limit: Duration) -> Result<Vec<u8>, PythonCheck> {
     // It prints into a file. With a pipe, one that prints much waits for its reader, and the reader
     // waits for every program that the first one leaves behind.
     let Ok(dir) = Temporary::new(&std::env::temp_dir(), "ras-commander-python") else {
-        return PythonCheck::NoAnswer;
+        return Err(PythonCheck::NoAnswer);
     };
     let said = dir.0.join("said.txt");
     let Ok(file) = std::fs::File::create(&said) else {
-        return PythonCheck::NoAnswer;
+        return Err(PythonCheck::NoAnswer);
     };
     let child = c.stdout(file).stderr(Stdio::null()).spawn();
     drop(c);
     let Ok(mut child) = child else {
-        return PythonCheck::NoAnswer;
+        return Err(PythonCheck::NoAnswer);
     };
     let start = Instant::now();
     while !matches!(child.try_wait(), Ok(Some(_))) {
@@ -346,13 +346,20 @@ fn ask(mut c: Command, limit: Duration) -> PythonCheck {
             let _ = child.kill();
             let _ = child.wait();
             if late {
-                return PythonCheck::TooSlow;
+                return Err(PythonCheck::TooSlow);
             }
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let text = std::fs::read(&said).unwrap_or_default();
+    std::fs::read(said).map_err(|_| PythonCheck::NoAnswer)
+}
+
+fn ask(c: Command, limit: Duration) -> PythonCheck {
+    let text = match python_output(c, limit) {
+        Ok(text) => text,
+        Err(why) => return why,
+    };
     let has = |word: &str| {
         let mut lines = text.split(|b| *b == b'\n');
         lines.any(|line| line.trim_ascii() == word.as_bytes())

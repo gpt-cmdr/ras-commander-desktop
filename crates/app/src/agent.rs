@@ -13,7 +13,7 @@ use ras_gui_core::consents::Consent;
 use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
 use ras_gui_core::native::{NativeRun, Outcome, Task, Texts};
-use ras_gui_core::project::Input;
+use ras_gui_core::project::{Input, PlanRow};
 use ras_gui_core::refusals;
 use serde_json::{Value, json};
 use std::io::Write as _;
@@ -58,8 +58,10 @@ pub(super) struct Agent {
     channel: Option<ras_gui_core::mcp::channel::Channel>,
     pub ask: Option<Ask>,
     pub step: Option<(String, super::steps::Step, Job<Texts>)>,
-    // Approved native steps, including those queued behind another plan.
+    // Native steps from either the window or an agent, including those still queued.
     native: Vec<Approved>,
+    // Engine records have only whole seconds. Keep the order of starts in this window as well.
+    pub(super) engine_ms: u64,
     pub shown: bool,
     /// The last run asked for was declined.
     declined: bool,
@@ -85,6 +87,29 @@ struct Approved {
 }
 
 impl Agent {
+    // Successful preparation and geometry steps leave files but are omitted from the Runs list.
+    pub(super) fn remember_steps(&mut self, plans: &[&PlanRow], task: Task) {
+        let step = super::steps::STEPS
+            .into_iter()
+            .find(|s| s.0 == task)
+            .unwrap();
+        let since = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
+        self.native
+            .retain(|a| a.finished.is_none() || a.waiting.is_some());
+        self.native.extend(plans.iter().map(|p| Approved {
+            plan: p.number.clone(),
+            step,
+            since,
+            finished: None,
+            waiting: None,
+        }));
+    }
+
+    pub(super) fn another_project(&mut self) {
+        self.native.clear();
+        self.engine_ms = 0;
+        self.declined = false;
+    }
     pub fn asking(&self) -> bool {
         self.ask.is_some() || self.step.is_some()
     }
@@ -659,9 +684,6 @@ impl App {
             result["plan"] = json!(plan);
             result["step"] = json!(step);
         }
-        if agent.native.is_empty() {
-            return result;
-        }
         let mut steps = Vec::new();
         for a in &self.agent.native {
             let now = self.make.stage(&a.plan);
@@ -674,8 +696,41 @@ impl App {
             }));
         }
         let pending = agent.native.iter().rposition(|a| a.finished.is_none());
-        let last = &steps[pending.unwrap_or(steps.len() - 1)];
-        if asking.is_none() && (pending.is_some() || (!agent.declined && !self.busy())) {
+        if !steps.is_empty() {
+            result["steps"] = json!(steps);
+        }
+        if asking.is_some() || (pending.is_none() && (agent.declined || self.busy())) {
+            return result;
+        }
+        let mut last = steps.last();
+        let mut native;
+        if let Some(i) = pending {
+            last = Some(&steps[i]);
+        } else {
+            let engine = self
+                .runs
+                .first()
+                .map(|r| agent.engine_ms.max(r.started_unix.saturating_mul(1000)));
+            let approved = agent.native.last().map(|a| a.since);
+            if let Some(r) = self.project.as_ref().and_then(|p| p.hec_ras_runs.first())
+                && Some(r.started_ms) > engine.max(approved)
+            {
+                native = hec_ras_json(r);
+                native["step"] = json!(
+                    super::steps::STEPS
+                        .iter()
+                        .find(|s| s.0 == r.task)
+                        .map(|s| s.1)
+                );
+                last = steps
+                    .iter()
+                    .find(|s| s["run"] == native["run"])
+                    .or(Some(&native));
+            } else if engine > approved {
+                return result;
+            }
+        }
+        if let Some(last) = last {
             result["plan"] = last["plan"].clone();
             result["step"] = last["step"].clone();
             if pending.is_some() {
@@ -690,7 +745,6 @@ impl App {
                 result["latest"] = last.clone();
             }
         }
-        result["steps"] = json!(steps);
         result
     }
 
@@ -984,14 +1038,6 @@ impl App {
             } else if allow && let Some(texts) = read.ready() {
                 self.agent
                     .record(ctx, "step approved in the window".into(), &Ok(()));
-                self.agent.native.retain(|a| a.finished.is_none());
-                self.agent.native.push(Approved {
-                    plan: number,
-                    step,
-                    since: UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64,
-                    finished: None,
-                    waiting: None,
-                });
                 if task == Task::Compute {
                     self.enqueue([], &[p], texts, ctx);
                 } else {

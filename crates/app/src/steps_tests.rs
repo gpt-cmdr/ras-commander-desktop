@@ -725,6 +725,10 @@ fn steps_warn_visibly_before_using_a_missing_file() {
     let mut h = harness(app);
     select(&mut h, 3);
     h.get_by_label("Run anyway, Pre-compute");
+    h.state_mut().ticked = ["p02", "p04"].map(String::from).into();
+    h.run_steps(3);
+    h.get_by_label("Run 1 ticked plan");
+    h.get_by_label("1 plan left out: Missing: start.rst");
     picture(&mut h, "steps missing");
     press(&mut h, "Missing: start.rst, details of pre-compute");
     h.get_by_label_contains("Run anyway?");
@@ -739,7 +743,7 @@ fn steps_cancel_before_preparing() {
     press(&mut h, "Run, Compute");
     wait(&mut h, "question", |a| a.question().is_some());
     h.run_steps(5);
-    h.get_by_label_contains("Not prepared yet");
+    h.get_by_label_contains("not prepared yet");
     press(&mut h, "Cancel");
     done(&mut h);
     assert!(records(&dir).is_empty() && h.state().runs.is_empty());
@@ -837,7 +841,7 @@ fn steps_run_prepared_and_unprepared_together() {
     press(&mut h, "Run 2 ticked plans");
     wait(&mut h, "one question", |a| a.question().is_some());
     h.get_by_label_contains("p02: ready");
-    h.get_by_label("p04: Not prepared yet");
+    h.get_by_label("p04: not prepared yet");
     picture(&mut h, "steps together");
     press(&mut h, "Run 2 plans");
     done(&mut h);
@@ -868,4 +872,193 @@ fn steps_leave_out_only_the_steady_plan() {
     assert_eq!(records(&dir), ["p04 prepare 6.6 written"]);
     drop(h);
     remove(dir);
+}
+
+fn agents_geometry(h: &mut Window) {
+    call(h, "start_run", json!({"step":"geometry","plan":"p04"})).unwrap();
+    wait(h, "approval", |a| {
+        a.agent
+            .step
+            .as_ref()
+            .is_some_and(|(_, _, j)| j.ready().is_some())
+    });
+    press(h, "Allow this run");
+    done(h);
+}
+
+#[test]
+fn steps_status_after_a_persons_later_run() {
+    let _window = one_window();
+    let (mut h, dir) = start("steps later", 1);
+    wait(&mut h, "assessment", checked);
+    agents_geometry(&mut h);
+    press(&mut h, "Run, Compute");
+    done(&mut h);
+    let status = call(&mut h, "run_status", json!({})).unwrap();
+    assert_eq!(status["latest"]["plan"], "p02", "{status}");
+    assert_eq!(status["steps"][0]["plan"], "p04", "{status}");
+    select(&mut h, 3);
+    press(&mut h, PRE);
+    done(&mut h);
+    let status = call(&mut h, "run_status", json!({})).unwrap();
+    drop(h);
+    remove(dir);
+    assert_eq!(status["latest"]["step"], "pre-compute", "{status}");
+}
+
+#[test]
+fn steps_status_in_another_project() {
+    let _window = one_window();
+    let (mut h, dir) = start("steps one", 1);
+    agents_geometry(&mut h);
+    let (other, _) = small_project("steps two");
+    let ctx = h.ctx.clone();
+    h.state_mut().open_project(&other, &ctx);
+    wait(&mut h, "other project", |a| {
+        a.project.as_ref().is_some_and(|p| p.path == other) && a.opening.is_none()
+    });
+    let status = call(&mut h, "run_status", json!({})).unwrap();
+    drop(h);
+    remove(dir);
+    remove(other.parent().unwrap());
+    assert_eq!(status["state"], "idle", "{status}");
+}
+
+#[test]
+fn steps_a_step_ticks_no_plan() {
+    let _window = one_window();
+    let (mut h, dir) = start("steps tick", 3);
+    press(&mut h, "None");
+    press(&mut h, "Run, Pre-compute");
+    done(&mut h);
+    let ticked = h.state().ticked.clone();
+    drop(h);
+    remove(dir);
+    assert!(ticked.is_empty(), "{ticked:?}");
+}
+
+fn mixed_versions(first: &str, second: &str, choose: bool) {
+    let (mut app, dir) = with_hec_ras("steps mixed");
+    fs::remove_file(dir.join("M.p03.tmp.hdf")).unwrap();
+    for (n, v) in [("03", first), ("04", second)] {
+        let p = dir.join(format!("M.p{n}"));
+        let text = fs::read_to_string(&p).unwrap();
+        let version = if v == "6.6" { "6.60" } else { "7.02" };
+        fs::write(
+            p,
+            text.replace(
+                "Program Version=6.41",
+                &format!("Program Version={version}"),
+            ),
+        )
+        .unwrap();
+    }
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    select(&mut h, 3);
+    super::early_tests::looked(&mut h);
+    h.state_mut().ticked = ["p03", "p04"].map(String::from).into();
+    h.run_steps(4);
+    press(&mut h, "Run 2 ticked plans");
+    wait(&mut h, "question", |a| a.question().is_some());
+    h.run_steps(4);
+    for (n, v) in [("03", first), ("04", second)] {
+        h.get_by_label(&format!("p{n}: not prepared yet, as {v}"));
+    }
+    let both = list_that_shows("6.6 and 7.0.2");
+    h.get(both);
+    if choose {
+        pick(&mut h, "6.6 and 7.0.2", "6.6");
+    } else if first == "6.6" {
+        picture(&mut h, "steps two versions");
+    }
+    press(&mut h, "Run 2 plans");
+    done(&mut h);
+    let [a, b] = if choose { ["6.6"; 2] } else { [first, second] };
+    assert_eq!(
+        records(&dir),
+        [
+            format!("p03 prepare {a} written"),
+            format!("p04 prepare {b} written")
+        ]
+    );
+    for (n, v) in [("p03", a), ("p04", b)] {
+        let run = h.state().runs.iter().find(|r| r.plan == n).unwrap();
+        assert_eq!(run.solved_as().unwrap().release(), v);
+    }
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn steps_two_versions() {
+    let _window = one_window();
+    mixed_versions("6.6", "7.0.2", false);
+    mixed_versions("7.0.2", "6.6", false);
+    mixed_versions("7.0.2", "6.6", true);
+}
+
+fn only_installed(release: &str, version: Option<Version>) {
+    let (mut app, dir) = with_hec_ras("steps only");
+    let Some(Job::Ready(t)) = &mut app.make.tools else {
+        panic!()
+    };
+    t.releases = vec![ras_gui_core::native::Release {
+        name: release.into(),
+        exe: PathBuf::new(),
+    }];
+    if version.is_none() {
+        app.engine = None;
+        app.about = None;
+    }
+    let mut h = harness(app);
+    select(&mut h, 3);
+    if version.is_some() {
+        chosen(&mut h, Chosen::SolveAs(version));
+        super::early_tests::looked(&mut h);
+    }
+    h.run_steps(5);
+    h.get_by_label_contains(&format!("Steps 1 and 2 run in HEC-RAS {release}"));
+    if release == "7.0.1" {
+        picture(&mut h, "steps 701");
+    }
+    press(&mut h, PRE);
+    done(&mut h);
+    assert_eq!(records(&dir), [format!("p04 prepare {release} written")]);
+    drop(h);
+    remove(dir);
+}
+#[test]
+fn steps_only_701() {
+    let _window = one_window();
+    only_installed("7.0.1", Some(Version::V70));
+}
+#[test]
+fn steps_only_65() {
+    let _window = one_window();
+    only_installed("6.5", Some(Version::V66));
+}
+#[test]
+fn steps_without_engine() {
+    let _window = one_window();
+    only_installed("6.4.1", None);
+}
+
+#[test]
+fn steps_one_file_one_age() {
+    let _window = one_window();
+    let (mut h, dir) = start("steps age", 3);
+    h.state_mut().hec_ras = true;
+    h.run_steps(3);
+    press(&mut h, "Run, Compute");
+    done(&mut h);
+    std::thread::sleep(Duration::from_millis(1500));
+    fs::write(dir.join("M.g02"), "Geom Title=Edited\n").unwrap();
+    read_again(&mut h);
+    h.run_steps(5);
+    let now = at(&mut h, 3);
+    drop(h);
+    remove(dir);
+    assert_eq!(now["pre-compute"], "Inputs changed", "{now}");
+    assert_eq!(now["compute"], "Inputs changed", "{now}");
 }

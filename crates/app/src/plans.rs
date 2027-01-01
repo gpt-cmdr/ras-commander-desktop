@@ -201,14 +201,6 @@ impl App {
         }
     }
 
-    /// Runs every ticked plan.
-    fn run_ticked(&mut self, ctx: &egui::Context) {
-        let plans = self.project.iter().flat_map(|p| p.plans.iter().enumerate());
-        let ticked = plans.filter(|(_, p)| self.can_tick(p) && self.ticked.contains(&p.number));
-        let ticked: Vec<usize> = ticked.map(|(i, _)| i).collect();
-        self.run_chosen(&ticked, ctx);
-    }
-
     /// One action can feed both queues. Count the jobs that will actually start.
     pub(super) fn enqueue(
         &mut self,
@@ -267,6 +259,10 @@ impl App {
                 .description()
                 .map(|d| d.version.clone())
                 .unwrap_or_default();
+            self.agent.engine_ms = std::time::UNIX_EPOCH
+                .elapsed()
+                .unwrap_or_default()
+                .as_millis() as u64;
             self.running.push(Active {
                 run: self.agent.snapshots.engine(request, version, ctx),
                 log: VecDeque::new(),
@@ -849,14 +845,23 @@ impl App {
     }
 
     fn ticked_buttons(&mut self, ui: &mut Ui, plans: &[PlanRow], ctx: &egui::Context) {
-        let ready: Vec<&PlanRow> = plans.iter().filter(|p| self.can_tick(p)).collect();
-        let ticked: Vec<&PlanRow> = ready
+        let mut left = super::steps::LeftOut::default();
+        let mut ticked = Vec::new();
+        let mut indices = Vec::new();
+        let mut run = Vec::new();
+        for (i, p) in plans
             .iter()
-            .copied()
-            .filter(|p| self.ticked.contains(&p.number))
-            .collect();
-        let n = ticked.len();
-        let unfit = self.why_not_now(&ticked, ctx);
+            .enumerate()
+            .filter(|(_, p)| self.can_tick(p) && self.ticked.contains(&p.number))
+        {
+            ticked.push(p);
+            if !left.skips(self, p, Task::Compute) {
+                indices.push(i);
+                run.push(p);
+            }
+        }
+        let n = run.len();
+        let unfit = self.why_not_now(&run, ctx);
         look::dense(ui);
         ui.spacing_mut().item_spacing.x = 3.;
         ui.spacing_mut().button_padding.x = 4.;
@@ -872,16 +877,21 @@ impl App {
                 None => run,
             };
             if run.clicked() {
-                self.run_ticked(ctx);
+                self.run_chosen(&indices, ctx);
             }
             self.step_menu(ui, &ticked, ctx);
             if ui.button("All").clicked() {
-                self.ticked = ready.iter().map(|p| p.number.clone()).collect();
+                self.ticked = plans
+                    .iter()
+                    .filter(|p| self.can_tick(p))
+                    .map(|p| p.number.clone())
+                    .collect();
             }
             if ui.button("None").clicked() {
                 self.ticked.clear();
             }
         });
+        left.show(ui);
     }
 
     /// The button that runs the ticked plans, how they run, and how far they are.
@@ -1123,7 +1133,7 @@ impl App {
                     .runner(p, Task::Prepare, None)
                     .0
                     .err()
-                    .filter(|_| failed || !self.rust_first(Task::Prepare))
+                    .filter(|_| failed || !self.rust_first(p, Task::Prepare, None))
                 {
                     ui.small(why);
                     if (!useless || self.early_other(p).is_some())
@@ -1264,7 +1274,7 @@ impl App {
         plans.iter().find_map(|p| {
             let n = &p.number;
             if self.later.iter().any(|b| b.runs_later(n)) {
-                return Some(format!("{n} is run once it is preprocessed"));
+                return Some(format!("{n} runs after Pre-compute"));
             }
             if let Some(r) = self.unresolved_in_hec_ras(n) {
                 return Some(format!("{n}: {}", unresolved(r)));

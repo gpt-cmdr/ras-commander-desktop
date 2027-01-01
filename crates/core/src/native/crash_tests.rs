@@ -3339,3 +3339,20 @@ fn a_file_is_moved_only_to_a_name_that_is_free() {
     attempt::move_new(&from, &to).unwrap();
     assert!(fs::read(&to).unwrap() == b"new" && !from.exists());
 }
+
+#[test]
+fn old_commander_before_copy() {
+    let model = Model::new("old commander");
+    let mut order = model.order("geometry 04");
+    let old = model.0.join("old-python.exe");
+    fs::copy(stand_in(), &old).unwrap();
+    order.hec_ras.as_mut().unwrap().python = old;
+    let (end, news) = ended(Work::start(order, || ()));
+    assert!(
+        !news
+            .iter()
+            .any(|s| matches!(s,Said::Doing(d) if d.text().contains("Copying"))),
+        "{news:?}"
+    );
+    assert!(end.unwrap_err().contains("0.96.2"));
+}

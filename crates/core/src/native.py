@@ -512,16 +512,21 @@ def now():
     return time.time_ns() // 1_000_000
 
 
-def work(project, exe, task, plans, taken):
-    """Does the plans. `taken` waits until what a plan wrote is out of the way of the next one."""
+def geometry_problem():
     import ras_commander as ras_module
 
     # Earlier geometry launches did not quote both paths. HEC-RAS 6.6 can
     # wait forever at a message in its hidden window.
     version = getattr(ras_module, "__version__", "unknown")
     release = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
-    if task == "geometry" and (not release or tuple(map(int, release.groups())) < (0, 97, 0)):
-        why = f"Geometry preprocessor needs RAS Commander 0.97.0 or newer, {version} is installed."
+    if not release or tuple(map(int, release.groups())) < (0, 97, 0):
+        return f"Geometry preprocessor needs RAS Commander 0.97.0 or newer, {version} is installed."
+    return None
+
+
+def work(project, exe, task, plans, taken):
+    """Does the plans. `taken` waits until what a plan wrote is out of the way of the next one."""
+    if task == "geometry" and (why := geometry_problem()):
         for plan in plans:
             say(ended=plan, error=why, at=now())
         return
@@ -614,5 +619,8 @@ def wait_until_taken(project, plan):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["check-geometry"]:
+        print(geometry_problem() or "RAS_COMMANDER_FOUND")
+        sys.exit()
     hold_together()
     work(*sys.argv[2:5], sys.argv[5:], functools.partial(wait_until_taken, sys.argv[1]))
