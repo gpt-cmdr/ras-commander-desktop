@@ -8,6 +8,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::native::Tools;
+use ras_gui_core::turns;
 use serde_json::Value;
 use std::sync::mpsc::Sender;
 
@@ -311,6 +312,34 @@ fn a_kept_choice_that_nobody_knows_stops_every_run_until_there_is_another() {
             super::early_tests::looked(&mut h);
         }
     }
+    remove(&dir);
+}
+
+/// Something else can begin to use that folder while a look goes on.
+#[test]
+fn a_look_at_a_plan_leaves_the_folder_for_runs_alone() {
+    let _window = one_window();
+    let (runs, dir) = with_2d("look beside runs");
+    let own = dir.join("fast-unsteady-runs");
+    assert!(!own.exists());
+    let count = std::sync::Arc::new(());
+    let turn = |_| turns::LOOKS.turn(false, &std::sync::Arc::downgrade(&count));
+    let held: Vec<_> = (0..turns::LOOKS.at_once).map(turn).collect();
+    let mut h = start(&dir, &runs);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_project(&dir.join("M.prj"), &ctx);
+    wait(&mut h, "a look", |a| !a.checks.is_empty());
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::create_dir(&own).unwrap();
+    drop(held);
+    wait(&mut h, "assessment", checked);
+    super::early_tests::looked(&mut h);
+    assert!(own.is_dir());
+    let names = std::fs::read_dir(&dir).unwrap();
+    let mut names = names.map(|e| e.unwrap().file_name().into_string().unwrap());
+    let look = names.find(|n| n.starts_with(ras_gui_core::stage::LOOK));
+    assert_eq!(look, None);
+    drop(h);
     remove(&dir);
 }
 
