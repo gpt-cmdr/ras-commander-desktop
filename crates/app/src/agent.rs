@@ -1106,13 +1106,16 @@ impl App {
         let mut plans = self.project.iter().flat_map(|p| &p.plans);
         let plan = plans.find(|p| p.number == ask.plan);
         // HEC-RAS may have got the plan since.
-        let not_now = plan.and_then(|p| self.not_now(&[p]));
+        let not_now = self.not_now(plan.as_slice());
         let [_, no_version] = self.gone();
         let no_follow = ask.follow_ras && !plan.is_some_and(|p| self.can_follow(p));
-        let follow_msg = "This plan can no longer follow HEC-RAS exactly. Ask for the run again.";
-        let unfit = not_now
-            .or(no_version)
-            .or_else(|| no_follow.then(|| follow_msg.into()));
+        let off = match (plan, self.description()) {
+            (None, _) => Some("The plan is not in the project any more."),
+            _ if !no_follow => None,
+            (_, None) => Some("The engine has not said whether it can follow HEC-RAS exactly."),
+            _ => Some("This plan can no longer follow HEC-RAS exactly. Ask for the run again."),
+        };
+        let unfit = not_now.or(no_version).or(off.map(Into::into));
         let unfit = unfit.or_else(|| self.unfit(ask.solver, plan)).map(Err);
         let live = self.answer(&ask.key, ask.solver).cloned();
         let has_check = !no_follow

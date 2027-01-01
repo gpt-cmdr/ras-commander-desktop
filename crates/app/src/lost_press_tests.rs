@@ -597,6 +597,30 @@ fn agent_allow_blocks_when_follow_ras_is_lost_during_recheck() {
             h.step();
         }
 
+        if !held {
+            // No engine description or no plan is no loss of Follow, and the card says which.
+            let off = |h: &Harness<'static, App>, why: &str| {
+                h.get_by_label(why);
+                assert!(h.query_by_label_contains("can no longer follow").is_none());
+                let allow = h.get_by_label("Allow this run");
+                assert!(allow.accesskit_node().is_disabled(), "{why}");
+            };
+            let (_hold, later) = std::sync::mpsc::channel();
+            let about = h.state_mut().about.replace(Job::Working(later));
+            h.step();
+            let why = "The engine has not said whether it can follow HEC-RAS exactly.";
+            off(&h, why);
+            h.state_mut().about = about;
+            let ask = h.state_mut().agent.ask.as_mut().unwrap();
+            let plan = std::mem::replace(&mut ask.plan, "p99".into());
+            h.step();
+            off(&h, "The plan is not in the project any more.");
+            h.state_mut().agent.ask.as_mut().unwrap().plan = plan;
+            h.run_steps(2);
+            let allow = h.get_by_label("Allow this run");
+            assert!(!allow.accesskit_node().is_disabled());
+        }
+
         // Remove the 2D declaration, refresh, and hold the new assessment.
         std::fs::write(dir.join("M.g01"), "Geom Title=Before\n").unwrap();
         read_again(&mut h);
