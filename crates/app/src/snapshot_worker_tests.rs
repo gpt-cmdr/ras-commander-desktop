@@ -377,7 +377,7 @@ fn engine_072_execution_in_runs_snapshots_and_agent_answers() {
     let _window = one_window();
     let mut app = project("execution");
     app.runs.retain(|r| r.folder.ends_with("turned"));
-    app.below = Some(crate::Tab::Results);
+    app.below = Some(crate::Tab::Runs);
     let mut h = crate::tests::harness(app);
     let cases: Vec<(Value, Option<String>, Option<String>)> =
         serde_json::from_str(include_str!("../../core/tests/data/execution.json")).unwrap();
@@ -386,22 +386,15 @@ fn engine_072_execution_in_runs_snapshots_and_agent_answers() {
         r.report = report;
         r.arguments = vec!["--solver".into(), "gpu-amg".into()];
         let r = r.clone();
-        let run = r.folder.file_name().unwrap().to_str().unwrap().to_owned();
+        let run = name(&r.folder);
         let name = r.solver_text().unwrap();
         assert!(!name.contains("solved"), "{name}");
         h.run_steps(4);
         h.get_by_label(&results_panel::run_name(&r));
         let ctx = h.ctx.clone();
-        let status = h
-            .state_mut()
-            .perform(Command::RunStatus { run: Some(run) }, &ctx)
-            .unwrap()
-            .value;
-        let state = h
-            .state_mut()
-            .perform(Command::ProjectState, &ctx)
-            .unwrap()
-            .value;
+        let mut ask = |command| h.state_mut().perform(command, &ctx).unwrap().value;
+        let status = ask(Command::RunStatus { run: Some(run) });
+        let state = ask(Command::ProjectState);
         assert_eq!(status["execution"], json!(what));
         assert_eq!(state["runs"][0]["execution"], json!(what));
         let (tx, rx) = channel();
