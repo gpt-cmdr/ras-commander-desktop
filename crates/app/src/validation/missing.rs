@@ -472,15 +472,23 @@ impl App {
                 q.choice == r.choice && q.threads == r.threads && q.input == r.input
             })
         });
-        let blocked = self
-            .not_now(&[p])
-            .filter(|_| self.batch.is_none() && !waiting_engine && computing.is_none());
+        let blocked = self.not_now(&[p]).filter(|_| {
+            self.before.is_none() && self.batch.is_none() && !waiting_engine && computing.is_none()
+        });
         let pending = scan.is_none()
             || self.make.tools.as_ref().and_then(Job::ready).is_none()
             || self.engine.is_some()
                 && (self.about.as_ref().and_then(Job::ready).is_none()
                     || engine.is_none() && answer.is_none() && prepare.is_none());
-        let problem = scan.and_then(|r| r.as_ref().err()).cloned().or(blocked);
+        let problem = scan
+            .and_then(|r| r.as_ref().err())
+            .cloned()
+            .or(blocked)
+            .or_else(|| {
+                (waiting_engine && !same_engine && !pending && self.batch.is_none()).then(|| {
+                    "Another solver or other settings are in use. Wait for that run to end.".into()
+                })
+            });
         let batch = self.batch.as_ref().filter(|b| b.plan == *n);
         let native_side = if batch.is_some_and(|b| matches!(b.waiting, Waiting::Native(AGAIN))) {
             AGAIN
@@ -511,8 +519,8 @@ impl App {
 
         let before_release = self.make.release.clone();
         ui.separator();
-        ui.strong("Run what is missing");
-        let available = (ui.available_height() - 59.).max(40.);
+        ui.heading("Run what is missing");
+        let available = (ui.available_height() - 31.).max(40.);
         egui::ScrollArea::vertical()
             .id_salt("missing")
             .max_height(available)
@@ -541,6 +549,7 @@ impl App {
                     }
                     ui.push_id(j, |ui| {
                         ui.horizontal(|ui| {
+                            let left = ui.cursor().left();
                             if ui
                                 .add_enabled(
                                     !pending && batch.is_none() && can && !watching,
@@ -551,6 +560,7 @@ impl App {
                                 panel.ticks[j] = Some(tick);
                                 changed = true;
                             }
+                            ui.add_space((left + 138. - ui.cursor().left()).max(0.));
                             if j == H {
                                 self.release_choice(ui, &ctx, &[p]);
                             }
@@ -610,7 +620,7 @@ impl App {
                             }
                         }
                         if j == E {
-                            ui.small(solver.hint());
+                            ui.label(RichText::new(solver.hint()).small().weak());
                         }
                     });
                 }
@@ -651,9 +661,28 @@ impl App {
             && self.validation.work.is_none()
             && self.being_read().is_none()
             && (!waiting_engine || same_engine);
-        if primary(ui, can, "Run and compare").clicked()
-            && let Some(Ok(scan)) = panel.scan.as_ref().and_then(Job::ready)
-        {
+        ui.spacing_mut().item_spacing.x = 8.;
+        let launch = ui
+            .horizontal(|ui| {
+                let launch = primary(ui, can, "Run and compare").clicked();
+                let page = &mut self.validation;
+                if primary(
+                    ui,
+                    page.entries.len() >= 2
+                        && page.work.is_none()
+                        && (page.limits.is_none() || page.edit.valid()),
+                    "Compare",
+                )
+                .clicked()
+                {
+                    panel.disarm();
+                    page.start(ui.ctx(), None, false)
+                }
+
+                launch
+            })
+            .inner;
+        if launch && let Some(Ok(scan)) = panel.scan.as_ref().and_then(Job::ready) {
             let mut remaining = ticks;
             let mut waiting = Waiting::None;
             if waiting_engine {
@@ -714,6 +743,15 @@ impl App {
                         why[j] = Some(reason);
                     }
                 }
+            }
+            if ticks[E] && !waiting_engine && self.threads > 1 {
+                text.push(format!("Solver threads · {}", self.threads));
+            }
+            if request
+                .as_ref()
+                .is_some_and(|r| ticks[E] && r.choice.follow_ras)
+            {
+                text.push("Follow HEC-RAS exactly".into());
             }
             panel.failed = Default::default();
             let batch = Batch {
@@ -898,7 +936,7 @@ impl App {
             return;
         }
         b.waiting = Waiting::None;
-        if self.make.changed.contains(&b.plan) {
+        if self.make.changed.contains(&b.plan) && !b.remaining.contains(&true) {
             if self.validation.number == b.plan {
                 self.validation.notice = Some(CHANGED);
             }

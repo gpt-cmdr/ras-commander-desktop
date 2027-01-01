@@ -11,6 +11,12 @@ fn project(name: &str, mode: &str) -> (App, PathBuf) {
     let text = fs::read_to_string(&plan).unwrap();
     fs::write(plan, text.replace("6.41", "7.0.2") + "Then=compare\n").unwrap();
     does(&dir, "02", mode);
+    // The stand-in reads the version from the argument for the HEC-RAS executable.
+    if let Some(Job::Ready(t)) = &mut app.make.tools {
+        for r in &mut t.releases {
+            r.exe = PathBuf::from(&r.name);
+        }
+    }
     app.make.release = Some("7.0.2".into());
     app.hold_maps = true;
     open(&mut app, &dir.join("M.prj"));
@@ -38,9 +44,8 @@ fn counts(a: &App) -> (usize, usize) {
     )
 }
 
-fn question(h: &mut Window) {
-    let before = counts(h.state());
-    for _ in 0..100 {
+fn ready(h: &mut Window) {
+    for _ in 0..150 {
         if !h
             .get_by_label("Run and compare")
             .accesskit_node()
@@ -51,7 +56,13 @@ fn question(h: &mut Window) {
         std::thread::sleep(Duration::from_millis(20));
         h.step();
     }
+}
+
+fn question(h: &mut Window) {
+    let before = counts(h.state());
+    ready(h);
     let run = h.get_by_label("Run and compare");
+    assert!(!run.accesskit_node().is_disabled());
     assert!(h.ctx.content_rect().contains_rect(run.rect()));
     run.focus();
     h.step();
@@ -77,6 +88,7 @@ fn missing_first_run_repeat_and_restart() {
     let _window = one_window();
     let (app, dir) = project("missing-pair", "compare");
     let mut h = page(app);
+    ready(&mut h);
     for dark in [false, true] {
         h.state_mut().settings.dark = dark;
         h.run_steps(5);
@@ -88,20 +100,20 @@ fn missing_first_run_repeat_and_restart() {
     press(&mut h, "HEC-RAS once more");
     question(&mut h);
     press(&mut h, "Start runs");
-    for _ in 0..400 {
-        h.step();
-        if h.state().validation.table.is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    settled(&mut h);
+    if h.query_all_by_label("Dismiss").next().is_some() {
+        press(&mut h, "Dismiss");
     }
-    h.run_steps(5);
+    h.run_steps(8);
     picture(&mut h, "missing-complete");
     assert_eq!(counts(h.state()), (2, 1));
     let p = &h.state().validation;
     assert!(p.entries[p.pair[0]].hec && !p.entries[p.pair[1]].hec);
     assert_eq!(p.entries.iter().filter(|e| e.repeat).count(), 1);
-    let table = p.table.clone().expect("automatic comparison");
+    let table = p
+        .table
+        .clone()
+        .unwrap_or_else(|| panic!("automatic comparison {:?} {:?}", p.error, p.notice));
     h.run_steps(10);
     assert!(Arc::ptr_eq(
         &table,
@@ -284,6 +296,7 @@ fn missing_waits_for_the_same_request_only() {
     let _window = one_window();
     let (app, dir) = project("missing-wait", "hold pair");
     let mut h = page(app);
+    ready(&mut h);
     let ctx = h.ctx.clone();
     h.state_mut().ask_runs(&[1], &[Solver::Faer], &ctx);
     until(&mut h, "plans run", |a| a.active("p02").is_some());
@@ -295,6 +308,7 @@ fn missing_waits_for_the_same_request_only() {
             .is_disabled()
     );
     h.state_mut().threads -= 1;
+    h.run_steps(5);
     question(&mut h);
     h.get_by_label_contains("Wait for Fast Unsteady Engine");
     press(&mut h, "Start runs");
@@ -326,9 +340,11 @@ fn missing_inputs_and_choices_stay_bound_to_the_question() {
                 fs::write(dir.join("M.g01"), "Geom Title=Edited\n").unwrap();
             }
             "plan" => press(&mut h, "p01  Small storm"),
-            _ => {
-                h.state_mut().validation.missing.disarm();
-            }
+            _ => pick(
+                &mut h,
+                "Pure Rust",
+                &crate::before_tests::hinted(Solver::Amg),
+            ),
         }
         release_solver(&mut h);
         settled(&mut h);
@@ -368,7 +384,7 @@ fn missing_changed_source_needs_new_runs_but_a_date_does_not() {
     f.set_modified(was).unwrap();
     drop(f);
     read_again(&mut h);
-    h.run_steps(12);
+    ready(&mut h);
     assert_eq!(
         h.query_all_by_label_contains("The plan has changed since")
             .count(),

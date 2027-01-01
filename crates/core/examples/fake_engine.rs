@@ -23,6 +23,9 @@ fn comparison(solver: bool, release: &str) -> Vec<u8> {
     say(plan, "Simulation End Time", "01Jan2024 23:00:00");
     let r = "Results/Unsteady";
     say(r, "Program Version", &format!("HEC-RAS {release}"));
+    if !solver {
+        say(r, "Program Name", "HEC-RAS");
+    }
     say(
         "Results/Unsteady/Summary",
         "Solution",

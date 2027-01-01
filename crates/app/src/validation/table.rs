@@ -872,6 +872,9 @@ impl Page {
             self.refusal(ui, e);
         }
         let Some(c) = table else {
+            if self.entries.len() < 2 && self.notice.is_none() && self.error.is_none() {
+                ui.label("Choose a plan and run what is missing to compare two results.");
+            }
             for (i, &index) in self.pair.iter().enumerate() {
                 if let Some(e) = self.entries.get(index) {
                     short(ui, format!("{}   {} · {}", CHOICES[i].0, e.name, e.when));
@@ -899,6 +902,7 @@ impl Page {
                 ui.horizontal(|ui| {
                     ui.strong("Tolerances changed");
                     if ui.button("Usual tolerances").clicked() {
+                        self.missing.disarm();
                         self.start(ui.ctx(), Some(Limits::of(c.unit)), false);
                     }
                 });

@@ -735,9 +735,10 @@ impl App {
             .show(ui, |ui| {
                 let page = &mut self.validation;
                 ui.heading("Choose a plan");
+                look::dense(ui);
                 egui::ScrollArea::vertical()
                     .id_salt("plans")
-                    .max_height(ui.available_height() * 0.21)
+                    .max_height(ui.available_height() * 0.24)
                     .show(ui, |ui| {
                         for (i, p) in project.plans.iter().enumerate() {
                             let name = format!("{}  {}", p.number, p.title);
@@ -761,7 +762,6 @@ impl App {
                     });
                 ui.separator();
                 ui.heading("Results");
-                look::dense(ui);
                 ui.spacing_mut().item_spacing.x = 2.;
                 if !page.entries.is_empty() {
                     ui.horizontal(|ui| {
@@ -776,7 +776,8 @@ impl App {
                 egui::ScrollArea::vertical()
                     .id_salt("files")
                     .animated(false)
-                    .max_height((ui.available_height() - 245.).max(40.))
+                    .auto_shrink([false, false])
+                    .max_height((ui.available_height() - 211.).max(40.))
                     .min_scrolled_height(40.)
                     .show_viewport(ui, |ui, viewport| {
                         ui.add_enabled_ui(page.work.is_none(), |ui| page.pick(ui, viewport));
@@ -844,19 +845,6 @@ impl App {
                         }
                     });
                 self.missing(ui);
-                let page = &mut self.validation;
-                if primary(
-                    ui,
-                    page.entries.len() >= 2
-                        && page.work.is_none()
-                        && (page.limits.is_none() || page.edit.valid()),
-                    "Compare",
-                )
-                .clicked()
-                {
-                    page.missing.disarm();
-                    page.start(ui.ctx(), None, false)
-                }
             });
         let page = &mut self.validation;
         if let Some(c) = page.table.clone()
