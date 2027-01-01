@@ -1010,7 +1010,7 @@ impl Record {
         self.report["engine_report"]["run_s"].as_f64()
     }
 
-    /// How long its parts took, in words. Engines before 0.7.2 don't say.
+    /// How long its parts took, in words.
     pub fn took(&self) -> Option<String> {
         progress::took(&self.report)
     }
@@ -1700,14 +1700,14 @@ pub struct Running {
 impl Running {
     /// Starts a run; `wake` is called when there is something new to show.
     pub fn start(req: Request, wake: impl Fn() + Clone + Send + 'static) -> Self {
-        Self::observed(req, String::new(), wake, |_, _| {}, |_| {})
+        Self::observed(req, String::new(), wake, |_| {}, |_| {})
     }
 
     pub fn observed(
         req: Request,
         version: String,
         wake: impl Fn() + Clone + Send + 'static,
-        said: impl Fn(&Event, &Standing) + Send + 'static,
+        said: impl Fn(&Event) + Send + 'static,
         ended: impl FnOnce(&Record) + Send + 'static,
     ) -> Self {
         let started = Instant::now();
@@ -1724,20 +1724,26 @@ impl Running {
         let follows = course.clone();
         let thread = std::thread::spawn(move || {
             let on_line = wake.clone();
-            follows.lock().unwrap().starts = crate::prepared::starts(&req.input);
+            let input = Mutex::new(Some(req.input.clone()));
             let work = || {
                 let record = run_versioned(
                     &req,
                     &flag.stop,
                     move |e| {
-                        let now = Instant::now();
-                        let mut course = follows.lock().unwrap();
                         if let Event::Progress(p) = &e {
-                            course.hear(p, now);
+                            follows.lock().unwrap().hear(p, Instant::now());
+                            // Only once the engine runs, and beside it: this is for a label, and
+                            // nothing that is wrong with it may hold up or end the run.
+                            if let Some(input) = input.lock().unwrap().take() {
+                                let (course, show) = (follows.clone(), on_line.clone());
+                                std::thread::spawn(move || {
+                                    let starts = crate::prepared::starts(&input);
+                                    course.lock().unwrap().starts = starts;
+                                    show();
+                                });
+                            }
                         }
-                        let standing = course.standing(now);
-                        drop(course);
-                        said(&e, &standing);
+                        said(&e);
                         told.lock().unwrap().add(e);
                         on_line();
                     },
@@ -1829,7 +1835,12 @@ impl Running {
     }
     /// What it is doing now, and how far it is.
     pub fn standing(&self) -> Standing {
-        self.course.lock().unwrap().standing(Instant::now())
+        self.watch()()
+    }
+    /// The same for whoever looks later and from another thread.
+    pub fn watch(&self) -> impl Fn() -> Standing + Send + use<> {
+        let course = self.course.clone();
+        move || course.lock().unwrap().standing(Instant::now())
     }
 
     /// How it ended. That is said once.

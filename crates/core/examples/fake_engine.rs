@@ -99,23 +99,32 @@ fn script(args: &[String]) {
         }
         std::process::exit(1);
     };
+    // What it computes, how much of all is computed, and how long ago that was, in milliseconds.
+    let stage = |name: &str, moment: &str, share: &str, ago: u128| {
+        let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() - ago;
+        println!(
+            r#"RAS-GUI {{"stage": "{name}", "moment": "{moment}", "share": {share}, "at": {at}}}"#
+        );
+    };
     for n in plans {
+        let text = std::fs::read_to_string(folder.join(format!("M.p{n}"))).unwrap_or_default();
+        let on = text.contains("Fake=computes on");
         if n != "10" {
             let since = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis();
             println!(r#"RAS-GUI {{"started": "{n}", "at": {since}}}"#);
-            let stage = |name: &str, moment: &str| {
-                println!(r#"RAS-GUI {{"stage": "{name}", "moment": "{moment}", "at": {since}}}"#);
-            };
-            stage("pre-compute", "");
-            stage("geometry", "");
-            stage("computing", "31DEC1999 2400");
-            if n == "12" {
-                stage("writing", "");
+            stage("pre-compute", "", "null", 0);
+            stage("geometry", "", "null", 0);
+            // As the window of HEC-RAS 6.6 showed them for plan 03 of Muncie.
+            if on {
+                stage("computing", "02JAN1900 01:27:00", "0.0604167", 8000);
+                stage("computing", "02JAN1900 02:18:00", "0.0958333", 6000);
+                stage("computing", "02JAN1900 03:20:50", "0.1309028", 0);
+                std::thread::sleep(std::time::Duration::from_secs(60));
             }
-        }
-        let text = std::fs::read_to_string(folder.join(format!("M.p{n}"))).unwrap_or_default();
-        if text.contains("Fake=computes on") {
-            std::thread::sleep(std::time::Duration::from_secs(60));
+            stage("computing", "31DEC1999 24:00:00", "0.1309028", 0);
+            if n == "12" {
+                stage("writing", "", "null", 0);
+            }
         }
         match n.as_str() {
             "05" => {
@@ -134,9 +143,10 @@ fn script(args: &[String]) {
                 println!(r#"RAS-GUI {{"quiet": "14:32"}}"#);
                 std::thread::sleep(std::time::Duration::from_secs(60));
             }
-            // Somebody answers it, and it goes on.
+            // It computes on while it asks. Then somebody answers it.
             "11" => {
                 println!(r#"RAS-GUI {{"asks": "RAS: Which one?"}}"#);
+                stage("computing", "01JAN2000 00:14:30", "0.1409722", 0);
                 println!(r#"RAS-GUI {{"moving": true}}"#);
             }
             "09" | "10" => {
@@ -261,6 +271,12 @@ fn main() {
     let equal = mode == "breach, equal everywhere";
     let off = if on_gpu && !equal { "0.89" } else { "0.10" };
     let and_more = ", and so on".repeat(if mode == "breach at length" { 80 } else { 0 });
+    // Needs a permission, and says then what a test has it say.
+    let (told, mode) = match mode {
+        "breach, told" if has("plan.breach") => ("told", "told"),
+        "breach, told" => ("told", "breach"),
+        _ => (mode, mode),
+    };
     // What only some of the solvers run.
     let mode = match (mode, on_gpu) {
         ("not on the gpu" | "not on the gpu, breach", true) => "refuse",
@@ -360,7 +376,7 @@ fn main() {
             std::process::exit(3);
         }
         let support = if refused { "refused" } else { "supported" };
-        let route = match mode {
+        let route = match told {
             "told" => r#"{"key":"engine.2d_diffusion_wave","support":"supported"},"#,
             "told in 1D" => r#"{"key":"engine.fd1d","support":"supported"},"#,
             _ => "",
@@ -440,7 +456,7 @@ fn main() {
                     if line == "end\n" {
                         std::fs::write(out, "results").unwrap();
                         println!(
-                            r#"{{"verdict":"written","engine_report":{{"solver":"faer"}},"timings":{{"read_s":1.2,"setup_s":0.3,"solve_s":31,"write_s":6,"total_s":38.5}}}}"#
+                            r#"{{"verdict":"written","engine_report":{{"solver":"faer"}},"timings":{{"read_s":0.11,"setup_s":0.02,"solve_s":0.3,"write_s":0.1,"total_s":0.53}}}}"#
                         );
                         return;
                     }

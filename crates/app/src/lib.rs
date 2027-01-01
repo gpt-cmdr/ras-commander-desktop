@@ -645,19 +645,13 @@ impl App {
     fn watch_runs(&mut self, _ctx: &egui::Context) {
         #[cfg(windows)]
         for record in self.runs.extract_if(.., |r| r.status == Status::Running) {
-            let wake = _ctx.clone();
             if !record.other_window {
                 self.agent
                     .snapshots
                     .group([snapshots::record_key(&record)].into());
             }
             self.running.push(plans::Active {
-                run: engine::Running::resume_observed(
-                    record,
-                    self.settings.attempts(),
-                    move || wake.request_repaint(),
-                    self.agent.snapshots.ended(),
-                ),
+                run: (self.agent.snapshots).found(record, _ctx, self.settings.attempts()),
                 log: VecDeque::new(),
             });
         }

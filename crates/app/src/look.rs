@@ -239,48 +239,36 @@ pub(super) fn mode(ui: &mut Ui, on: bool, name: &str) -> Response {
 
 const PROGRESS: f32 = 6.0;
 
-/// How far something is, from 0 to 1. What it means stands beside it in words, also for a screen
-/// reader.
-pub(super) fn progress(ui: &mut Ui, part: f32) {
+/// How far something is, from 0 to 1, or only the room for that. What it means stands beside it in
+/// words, also for a screen reader.
+pub(super) fn progress(ui: &mut Ui, part: Option<f64>) {
     let size = vec2(ui.available_width(), PROGRESS);
     let (_, bar) = ui.allocate_space(size);
     paint_progress(ui, bar, part);
 }
 
-fn paint_progress(ui: &Ui, bar: egui::Rect, part: f32) {
+fn paint_progress(ui: &Ui, bar: egui::Rect, part: Option<f64>) {
+    let Some(part) = part else { return };
     let c = of(ui);
     let mut done = bar;
-    done.set_width(bar.width() * part.clamp(0.0, 1.0));
+    done.set_width(bar.width() * part.clamp(0.0, 1.0) as f32);
     let round = PROGRESS / 2.0;
     ui.painter().rect_filled(bar, round, c.line);
     ui.painter().rect_filled(done, round, c.primary);
 }
 
-/// What a run is doing: a line with its stage, a bar if it says how far it is, and a small line. The
-/// numbers change in places of their own, so nothing moves.
+/// What a run is doing: a line with its stage, a bar while it says how far it is, and a small line. Each
+/// has its room from the start, so nothing moves.
 pub(super) fn standing(ui: &mut Ui, now: &Standing) {
     let (body, small) = (TextStyle::Body, TextStyle::Small);
     let gap = 3.0;
     let stage = ui.text_style_height(&body) + gap;
-    let bar = now.bar().map_or(0.0, |_| PROGRESS + gap);
-    let rest = match now.reports {
-        // There is nothing that it could say in the small line.
-        Some(false) => 0.0,
-        _ => ui.text_style_height(&small),
+    let (bar, rest) = match now.reports {
+        // There is nothing that it could say there.
+        Some(false) => (0.0, 0.0),
+        _ => (PROGRESS + gap, ui.text_style_height(&small)),
     };
-    let short = now.simulated.clone().unwrap_or_else(|| now.moment());
-    let wide = |text: &str| {
-        let text = egui::WidgetText::from(RichText::new(text).text_style(small.clone()));
-        let wrap = Some(egui::TextWrapMode::Extend);
-        text.into_galley(ui, wrap, f32::INFINITY, small.clone())
-            .size()
-            .x
-    };
-    // A long silence gets a line of its own where it would take the moment's room.
-    let both = wide(&short) + 8.0 + wide(&now.outlook());
-    let apart = now.silent.is_some() && !short.is_empty() && both > ui.available_width();
-    let more = if apart { rest } else { 0.0 };
-    let size = vec2(ui.available_width(), stage + bar + rest + more);
+    let size = vec2(ui.available_width(), stage + bar + rest);
     let (all, response) = ui.allocate_exact_size(size, egui::Sense::hover());
     let at = |down: f32| all.left_top() + vec2(0.0, down);
     // Takes the second text on the left where the first has no room.
@@ -290,28 +278,35 @@ pub(super) fn standing(ui: &mut Ui, now: &Standing) {
             text.into_galley(ui, Some(wrap), room, style.clone())
         };
         let color = ui.visuals().text_color();
-        let right = laid(right.into(), egui::TextWrapMode::Extend, f32::INFINITY);
+        // The plan's page can be narrower than the longest of these.
+        let brief = right.replace(" in its window", "");
+        let whole = egui::TextWrapMode::Extend;
+        let right = [right, brief].map(|r| laid(r.into(), whole, f32::INFINITY));
+        let mut fits = right.iter().filter(|r| r.size().x <= all.width());
+        let right = fits.next().unwrap_or(&right[1]);
         let room = (all.width() - right.size().x).max(0.0);
         let left = left.map(|l| laid(l, egui::TextWrapMode::Truncate, room - 8.0));
         let left = left.iter().find(|l| !l.elided).unwrap_or(&left[1]);
         ui.painter().galley(at(down), left.clone(), color);
         let end = at(down) + vec2(room, 0.0);
-        ui.painter().galley(end, right, color);
+        ui.painter().galley(end, right.clone(), color);
     };
     let words = Tone::Going.text(ui, &now.headline()).strong();
     line(0.0, &body, [words.clone(), words], now.time());
-    if let Some(part) = now.bar() {
-        let groove = egui::Rect::from_min_size(at(stage), vec2(all.width(), PROGRESS));
-        paint_progress(ui, groove, part as f32);
-    }
-    let moment = [now.moment(), short].map(RichText::new);
-    if apart {
-        line(stage + bar, &small, moment, String::new());
-        let none = [""; 2].map(RichText::new);
-        line(stage + bar + rest, &small, none, now.outlook());
-    } else {
-        line(stage + bar, &small, moment, now.outlook());
-    }
+    let groove = egui::Rect::from_min_size(at(stage), vec2(all.width(), PROGRESS));
+    paint_progress(ui, groove, now.bar());
+    let short = now.simulated.clone().unwrap_or_else(|| now.moment());
+    let moment = match now.silent {
+        // That is worth more than the moment where both have no room.
+        Some(_) => [short, String::new()],
+        None => [now.moment(), short],
+    };
+    line(
+        stage + bar,
+        &small,
+        moment.map(RichText::new),
+        now.outlook(),
+    );
     read_as(&response, &now.read());
     response.on_hover_text(now.text());
 }

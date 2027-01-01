@@ -11,8 +11,12 @@ use std::process::Child;
 use std::time::{Duration, Instant};
 
 const SETTLE: &str = "It isn't running any more";
+/// What an agent hears of plan p07.
+const STAGE: &str = "HEC-RAS 6.6, p07: Computing 13 %";
+/// For how long nothing has changed after [`an_hour_ago`].
+const OLD: &str = "Last change in its window 12 min ago";
 /// What the line at the bottom says of plan p07.
-const STAGE: &str = "HEC-RAS 6.6, p07: Computing";
+const BOTTOM: &str = "p07: Computing 10 %, HEC-RAS 6.6";
 
 /// The folder with the project's folder.
 fn beside(prj: &Path) -> &Path {
@@ -148,15 +152,24 @@ fn an_hour_ago(prj: &Path) {
     let file = folder.path().join("run.json");
     let mut record: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    record["started_ms"] = json!(now - 3_600_000);
+    // That is an hour before the script says that HEC-RAS began.
+    record["started_ms"] = json!(now - 2 * 3_600_000);
     std::fs::write(file, record.to_string()).unwrap();
     let notes = std::fs::read_dir(beside(prj).join("settings/attempts")).unwrap();
     let mut said = notes.flatten().map(|e| e.path().join("said"));
     let said = said.find(|p| p.is_file()).unwrap();
     let text = std::fs::read_to_string(&said).unwrap();
-    let at = text.rsplit_once(r#""at": "#).unwrap().1.trim_end();
-    let at = at.trim_end_matches('}');
-    let old = text.replace(at, &(now - 12 * 60_000 - 5_000).to_string());
+    let lines = text.lines().map(|line| {
+        let Some((before, _)) = line.rsplit_once(r#""at": "#) else {
+            return line.to_owned();
+        };
+        let ago = match before.contains("started") {
+            true => 3_600_000,
+            false => 12 * 60_000 + 5_000,
+        };
+        format!(r#"{before}"at": {}}}"#, now - ago)
+    });
+    let old = lines.collect::<Vec<_>>().join("\n");
     // The script still has it open and goes on behind this.
     let mut file = std::fs::File::options().write(true).open(said).unwrap();
     std::io::Write::write_all(&mut file, old.as_bytes()).unwrap();
@@ -198,33 +211,41 @@ fn hec_ras_goes_on_in_a_new_window_and_its_results_are_kept() {
     h.get_by_label("HEC-RAS is working");
     h.get_by_label("Stop HEC-RAS");
     // Since HEC-RAS began, and not since this window looks after it.
-    assert!(h.query_all_by_label_contains("60:").count() > 0);
-    // Above the list and on the plan's page.
+    h.get_by_label("60 min");
+    // Above the list, on the plan's page and under Runs.
     h.run_steps(2);
-    assert_eq!(h.query_all_by_label("Computing").count(), 2);
-    let in_full = |h: &Harness<'static, App>| {
-        for words in ["01JAN2000 00:00", "No news for 12 min"] {
-            assert_eq!(super::progress_tests::drawn(h, words), 2, "{words}");
-        }
+    assert_eq!(h.query_all_by_label("Computing 10 %").count(), 3);
+    let in_full = |h: &Harness<'static, App>, brief| {
+        let drawn = |words| super::progress_tests::drawn(h, words);
+        let times = (drawn(OLD), drawn("Last change 12 min ago"));
+        assert_eq!(times, (3 - brief, brief));
+        assert!(drawn("01JAN2000 00:00") > 0);
     };
-    in_full(&h);
-    // In the line at the bottom, and under Runs.
-    h.get_by_label(STAGE);
+    in_full(&h, 0);
+    h.get_by_label(BOTTOM);
     h.get_by_label("Running");
     h.get_by_label("p07 in HEC-RAS");
-    h.get_by_label(&format!("{STAGE}, 01JAN2000 00:00, No news for 12 min"));
+    let whole = format!("{STAGE}, 01JAN2000 00:00, {OLD}");
+    assert_eq!(h.state().make.now().unwrap(), whole);
+    // A snapshot has it although nothing new was said in this window.
+    let snapshot = h.state().agent.snapshots.of_plan("p07");
+    assert!(snapshot.contains(&whole), "{snapshot}");
     assert!(h.query_by_label(SETTLE).is_none());
     assert_eq!(h.state().make.stage("p07"), Some(true));
     let now = state(&mut h)["hec_ras_now"].clone();
     assert!(now.as_str().unwrap().starts_with(STAGE), "{now}");
     assert_busy(&mut h, "p07");
     pictures(&mut h, "leftover job, it runs");
-    // The plan's page stays as narrow as the small window made it.
-    in_full(&h);
+    // The plan's page stays as narrow as the small window made it, and has no room for all of that.
+    in_full(&h, 1);
     std::fs::write(beside(&prj).join("go"), "").unwrap();
     wait(&mut h, "its end", |a| !a.make.working());
-    assert_eq!(h.state().error(), None);
     assert_finished(&h, &prj);
+    // Its end gets a snapshot too, as that of a job that this window began. That fails here, because the
+    // stand-in's results hold nothing to draw.
+    wait(&mut h, "the snapshot", |a| a.error().is_some());
+    let error = h.state().error().unwrap();
+    assert!(error.starts_with("Snapshot: The results"), "{error}");
     picture(&mut h, "HEC-RAS finished in a reopened window");
     drop(h);
     std::fs::remove_dir_all(beside(&prj)).unwrap();
@@ -354,7 +375,7 @@ fn a_leftover_job_of_a_version_that_is_gone_is_followed_stopped_and_kept() {
         h.run_steps(5);
         let why = h.state().native_problem().unwrap();
         assert!(why.contains("6.6 is not found any more"), "{why}");
-        h.get_by_label(STAGE);
+        h.get_by_label(BOTTOM);
         picture(&mut h, "leftover job, its version is gone");
         match stop {
             true => press(&mut h, "Stop HEC-RAS"),

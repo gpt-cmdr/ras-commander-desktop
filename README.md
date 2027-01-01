@@ -201,8 +201,9 @@ them.
 - Geometry tables are those of the HEC-RAS version that prepared the plan. Solving as another version does
   not compute them again.
 - How far a run is comes from the engine. Versions 0.7.0 and 0.7.1 report it only for 2D diffusion-wave plans
-  without 1D parts, and older ones may not at all; the window then shows the time so far. HEC-RAS shows its stage and
-  the moment it computes, but no percentage.
+  without 1D parts, and older ones may not at all; the window then shows the time so far. What HEC-RAS is
+  doing, which moment it computes and how far it is are read from the window in which it shows that. Tried
+  with 6.6 and 7.0.2 in English. What isn't recognized there is left out.
 - Cell faces and computation points are drawn once the map is close enough to tell them apart. The
   layer list says **zoom in to see** until then.
 - The street map is off at every start. Tick **Street map** to turn it on for this window. Its tiles

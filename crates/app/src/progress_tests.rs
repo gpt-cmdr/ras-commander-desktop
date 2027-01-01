@@ -7,7 +7,8 @@ use super::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, Queryable as _};
 use ras_gui_core::commands::Command;
-use ras_gui_core::progress::UNREPORTED;
+use ras_gui_core::native::{Task, Texts};
+use ras_gui_core::progress::{Stage, UNREPORTED};
 use serde_json::json;
 use std::io::Write as _;
 
@@ -69,7 +70,8 @@ impl Told {
         writeln!(file.unwrap(), "{line}").unwrap();
     }
 
-    /// Has the engine be at this share of the plan's 36 hours, and waits until the window knows it.
+    /// Has the engine be at this share of the plan's 36 hours, and waits until the window knows it, and
+    /// when the plan begins.
     fn at(&mut self, plan: &str, share: f64, more: &str) {
         let hours = 36.0 * share;
         self.say(
@@ -79,12 +81,11 @@ impl Told {
             ),
         );
         let number = format!("p{plan}");
-        let done = more.contains("true");
         wait(&mut self.h, "news", |a| {
             let run = a.running.iter().find(|r| r.run.plan == number).unwrap();
             let now = run.run.standing();
-            now.share
-                .map_or(done && now.bar() == Some(1.0), |s| (s - share).abs() < 1e-6)
+            let there = now.share.is_some_and(|s| (s - share).abs() < 1e-6);
+            there && (now.simulated.is_some() || now.stage != Stage::Computing)
         });
     }
 
@@ -134,7 +135,8 @@ fn a_run_says_its_stage_wherever_it_is_shown() {
     assert_eq!(status["runs"][0]["stage"], "Computing");
     assert_eq!(status["runs"][0]["progress"], 0.34);
     assert_eq!(status["runs"][0]["doing"], doing);
-    assert_eq!(status["overall"], "0 of 1 done, 34 % of all");
+    assert_eq!(status["runs"][0]["written"], json!(null));
+    assert_eq!(status["overall"], "Engine: 0 of 1 plan, 34 % computed");
     let server = told.h.state().agent.server.as_ref().unwrap();
     let (url, token) = (server.url(), server.token().to_owned());
     let asked = json!({"kind": "run", "plan": "p02"}).to_string();
@@ -142,13 +144,19 @@ fn a_run_says_its_stage_wherever_it_is_shown() {
     let reply = said(&reply.join().unwrap()).0;
     assert!(reply.contains(doing), "{reply}");
 
-    told.at("02", 1.0, r#","done":true"#);
-    everywhere(&told, "Writing the results");
+    told.at("02", 1.0, r#","phase":"write","write_fraction":0.4"#);
+    everywhere(&told, "Writing the results 40 %");
+    let status = told.h.state_mut();
+    let status = status.perform(Command::RunStatus { run: None }, &ctx);
+    let status = &status.unwrap().value["runs"][0];
+    // All of the time is computed.
+    assert_eq!(status["progress"], 1.0);
+    assert_eq!(status["written"], 0.4);
     picture(&mut told.h, "progress, writing");
     told.say("02", "end");
     wait(&mut told.h, "end", |a| !a.busy());
     told.h
-        .get_by_label("reading 1.5 s, computing 31.0 s, writing 6.0 s");
+        .get_by_label("reading 0.1 s, setup 0.0 s, computing 0.3 s, writing 0.1 s");
     picture(&mut told.h, "progress, done");
     told.end();
 }
@@ -174,9 +182,10 @@ fn nothing_moves_while_the_numbers_change() {
             assert!(told.h.ctx.content_rect().contains_rect(words), "{words:?}");
             words
         };
-        let reading = page(&told, "Reading the model");
+        let reading = ["Reading the model", "Stop this plan"].map(|w| page(&told, w));
         told.at("02", 0.11, "");
-        assert_eq!(page(&told, "Computing 10 %"), reading);
+        let now = ["Computing 10 %", "Stop this plan"].map(|w| page(&told, w));
+        assert_eq!(now, reading);
         let before = places(&told.h);
         // Long enough for a time left, with steps that differ.
         for i in 0..14 {
@@ -196,7 +205,8 @@ fn nothing_moves_while_the_numbers_change() {
         );
         picture(&mut told.h, &format!("progress, small {pixels}"));
         told.at("02", 1.0, r#","done":true"#);
-        assert_eq!(page(&told, "Writing the results"), reading);
+        let now = ["Writing the results", "Stop this plan"].map(|w| page(&told, w));
+        assert_eq!(now, reading);
         told.end();
     }
 }
@@ -235,10 +245,10 @@ fn several_plans_say_how_far_they_are_together() {
     h.get_by_label("Small storm Computing 60 %");
     h.get_by_label("Large storm Computing 30 %");
     h.get_by_label("Large storm after Waiting to start");
-    h.get_by_label("0 of 3 done, 30 % of all");
-    h.get_by_label("0 of 3 done");
+    h.get_by_label("Engine: 0 of 3 plans, 30 % computed");
+    h.get_by_label("Engine: 0 of 3 plans");
     h.get_by_label("2 running, 1 waiting");
-    assert_eq!(drawn(&told.h, "2 running, 1 waiting, 30 % of all"), 1);
+    assert_eq!(drawn(&told.h, "2 running, 1 waiting, 30 % computed"), 1);
     picture(&mut told.h, "progress, several");
     told.h.state_mut().settings.dark = true;
     told.h.run_steps(5);
@@ -247,7 +257,25 @@ fn several_plans_say_how_far_they_are_together() {
     told.say("01", "end");
     wait(&mut told.h, "the first", |a| a.finished == 1);
     told.at("03", 0.0, "");
-    told.h.get_by_label("1 of 3 done, 40 % of all");
+    told.h.get_by_label("Engine: 1 of 3 plans, 40 % computed");
+
+    // It only counts once it has been compared with HEC-RAS.
+    let ctx = told.h.ctx.clone();
+    let (go, held) = std::sync::mpsc::channel::<()>();
+    let app = told.h.state_mut();
+    let run = app.runs[0].output.clone().unwrap();
+    let compares = Job::start(&ctx, move || {
+        let _ = held.recv();
+        Err("not read".into())
+    });
+    app.compared.insert(run, compares);
+    told.h.run_steps(3);
+    told.h.get_by_label("Engine: 0 of 3 plans, 40 % computed");
+    told.h.get_by_label("2 running, 1 being compared");
+    told.h.get_by_label("Small storm Comparing with HEC-RAS");
+    go.send(()).unwrap();
+    wait(&mut told.h, "the comparison", |a| a.comparing() == 0);
+    told.h.get_by_label("Engine: 1 of 3 plans");
     told.end();
 }
 
@@ -269,20 +297,56 @@ fn hec_ras_says_its_stage_in_the_same_places() {
         h.state_mut().run_in_hec_ras(&[3], &ctx);
         wait(&mut h, "computing", |a| {
             let now = a.make.standing("p04");
-            now.is_some_and(|now| now.simulated.is_some())
+            now.is_some_and(|now| now.left.is_some())
         });
-        h.get_by_label("Never computed Computing");
+        h.get_by_label("Never computed Computing 10 %");
         // Above the list and on the plan's page.
-        assert_eq!(h.get_all_by_label("Computing").count(), 2);
-        assert_eq!(drawn(&h, "01JAN2000 00:00"), 2);
-        let words = "HEC-RAS 6.4.1, p04: Computing";
-        h.get_by_label(words);
-        let now = h.state().make.now().unwrap();
-        assert_eq!(now, format!("{words}, 01JAN2000 00:00"));
+        assert_eq!(h.get_all_by_label("Computing 10 %").count(), 2);
+        for words in ["● Computing 13 %", "02JAN1900 03:20", "about 2 min left"] {
+            // The list may have to be scrolled to the plan.
+            assert!(drawn(&h, words) >= 2, "{words}");
+        }
+        h.get_by_label("p04: Computing 10 %, HEC-RAS 6.4.1");
+        assert_eq!(
+            h.state().make.now().unwrap(),
+            "HEC-RAS 6.4.1, p04: Computing 13 %, 02JAN1900 03:20, about 2 min left"
+        );
         picture(&mut h, &format!("progress, HEC-RAS {pixels}"));
         h.state_mut().make.stop();
         wait(&mut h, "stop", |a| !a.make.working());
         drop(h);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// The Rust program refused the first plan, which waits for HEC-RAS then, and works on the second.
+#[test]
+fn the_stage_is_that_of_the_plan_that_is_worked_on() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("stage of the second");
+    app.hold_maps = true;
+    app.below = Some(Tab::Runs);
+    let Some(Job::Ready(tools)) = &mut app.make.tools else {
+        panic!("no tools")
+    };
+    tools.precompute = tools.python.clone();
+    let mut h = sized(app, SIZE, 1.0);
+    let ctx = h.ctx.clone();
+    let project = h.state().project.clone().unwrap();
+    let plans: Vec<_> = project.plans[4..].iter().collect();
+    let none = Texts::default();
+    h.state_mut()
+        .order(&plans, Task::Prepare, None, &none, &ctx);
+    wait(&mut h, "the second", |a| a.make.stage("p06") == Some(true));
+    assert_eq!(h.state().make.stage("p05"), Some(false));
+    assert!(h.state().make.standing("p05").is_none());
+    h.run_steps(2);
+    h.get_by_label("Never computed Waiting to start");
+    h.get_by_label("Never computed Pre-compute");
+    h.get_by_label("p06 in the Rust program");
+    h.get_by_label("p06: Pre-compute, Rust program");
+    h.state_mut().make.stop();
+    wait(&mut h, "stop", |a| !a.make.working());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

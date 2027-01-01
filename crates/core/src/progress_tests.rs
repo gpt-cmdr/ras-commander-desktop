@@ -21,7 +21,7 @@ fn line(mut said: Value) -> Progress {
 fn course() -> (Course, Instant) {
     let began = Instant::now();
     let mut course = Course::new(began, Some(true));
-    course.starts = crate::prepared::minutes("01Jan1900 2400");
+    course.starts = moment("01Jan1900 24:00:00");
     (course, began)
 }
 
@@ -37,7 +37,7 @@ fn each_stage_has_its_words() {
     let (mut run, t) = course();
     let now = |run: &Course, s: f64| run.standing(at(t, s));
     assert_eq!(now(&run, 3.0).text(), "Reading the model");
-    assert_eq!(now(&run, 3.0).bar(), Some(0.0));
+    assert_eq!((now(&run, 3.0).bar(), now(&run, 3.0).share), (None, None));
     run.hear(&plain(0.0, 24.0), at(t, 4.0));
     assert_eq!(now(&run, 4.0).text(), "Computing 0 %, 02JAN1900 00:00");
     run.hear(&plain(8.08, 24.0), at(t, 5.0));
@@ -47,12 +47,79 @@ fn each_stage_has_its_words() {
         &line(json!({"sim_hours": 24, "total_hours": 24, "done": true})),
         at(t, 6.0),
     );
-    let writes = now(&run, 60.0);
+    // All is computed, and nobody knows how much is written.
+    let writes = now(&run, 7.0);
     assert_eq!(writes.text(), "Writing the results");
-    assert_eq!((writes.bar(), writes.share), (Some(1.0), None));
+    assert_eq!((writes.bar(), writes.share), (None, Some(1.0)));
     // It goes on after its last line, and says something that was meant for before it.
     run.hear(&plain(23.0, 24.0), at(t, 61.0));
-    assert_eq!(now(&run, 61.0).text(), "Writing the results");
+    let late = now(&run, 61.0);
+    assert_eq!(
+        (&*late.text(), late.share),
+        ("Writing the results", Some(1.0))
+    );
+    // A later engine knows, and that is another number.
+    let writes = |share: f64| {
+        let said =
+            json!({"sim_hours": 24, "total_hours": 24, "phase": "write", "write_fraction": share});
+        line(said)
+    };
+    for (share, words) in [(0.4, "40 %"), (0.3, "40 %"), (0.9, "90 %"), (7.0, "")] {
+        run.hear(&writes(share), at(t, 62.0));
+        let now = now(&run, 62.0);
+        assert_eq!(
+            now.text(),
+            format!("Writing the results {words}").trim_end()
+        );
+        assert_eq!(now.share, Some(1.0));
+    }
+}
+
+/// As the engine after 0.7.1 says it for the example Muncie.
+#[test]
+fn what_an_engine_really_says_is_followed() {
+    let (mut run, t) = course();
+    for (i, (said, words)) in [
+        (
+            r#""phase":"read","sim_hours":0,"total_hours":0,"step_seconds":0,"done":false"#,
+            "Reading the model",
+        ),
+        (
+            r#""phase":"setup","sim_hours":0,"total_hours":24,"step_seconds":0,"done":false"#,
+            "Reading the model",
+        ),
+        (
+            r#""phase":"setup","warmup":true,"sim_hours":0,"total_hours":24,"step_seconds":0,"done":false"#,
+            "Warm-up",
+        ),
+        (
+            r#""phase":"solve","sim_hours":0,"total_hours":24,"step_seconds":0,"done":false"#,
+            "Computing 0 %, 02JAN1900 00:00",
+        ),
+        (
+            r#""phase":"solve","sim_hours":4.375000000000045,"total_hours":24,"step_seconds":10,"done":false"#,
+            "Computing 18 %, 02JAN1900 04:22",
+        ),
+        (
+            r#""phase":"solve","sim_hours":23.999999999997996,"total_hours":24,"step_seconds":10,"done":false"#,
+            "Computing 100 %, 03JAN1900 00:00",
+        ),
+        (
+            r#""phase":"write","sim_hours":23.999999999997996,"total_hours":24,"step_seconds":10,"done":false"#,
+            "Writing the results",
+        ),
+        (
+            r#""phase":"write","sim_hours":23.999999999997996,"total_hours":24,"write_fraction":1.0000,"done":true"#,
+            "Writing the results 100 %",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let said = Progress::parse(&format!(r#"{{"schema":"{SCHEMA}",{said}}}"#));
+        run.hear(&said.unwrap(), at(t, i as f64));
+        assert_eq!(run.standing(at(t, i as f64)).text(), words);
+    }
 }
 
 #[test]
@@ -115,6 +182,10 @@ fn a_phase_is_taken_where_it_is_known() {
             );
         }
     }
+    // One that nobody knows, without a word of how far it is, says nothing of computing.
+    let (mut run, t) = course();
+    run.hear(&line(json!({"phase": "dance"})), at(t, 1.0));
+    assert_eq!(run.standing(at(t, 1.0)).text(), "Reading the model");
     // An unknown word is as good as none, and is not shown.
     for phase in [json!("dance"), json!(7), json!(null)] {
         let (mut run, t) = course();
@@ -130,18 +201,13 @@ fn a_warm_up_is_no_part_of_the_plan() {
     let marked = [
         json!({"sim_hours": 5, "total_hours": 24, "phase": "warmup"}),
         json!({"sim_hours": 5, "total_hours": 24, "phase": "solve", "warm_up": true}),
-        json!({"sim_hours": -2, "total_hours": 24}),
+        json!({"sim_hours": 0, "total_hours": 0, "phase": "setup", "warmup": true}),
     ];
     for said in marked {
         let (mut run, t) = course();
         run.hear(&line(said.clone()), at(t, 1.0));
         let warm = run.standing(at(t, 1.0));
-        assert_eq!(
-            warm.text(),
-            "Computing, Warm-up before the simulated time",
-            "{said}"
-        );
-        assert_eq!((warm.share, warm.bar()), (None, Some(0.0)));
+        assert_eq!((&*warm.text(), warm.bar()), ("Warm-up", None), "{said}");
         run.hear(&plain(0.0, 24.0), at(t, 2.0));
         // One that comes late changes nothing.
         run.hear(&line(said), at(t, 3.0));
@@ -150,10 +216,9 @@ fn a_warm_up_is_no_part_of_the_plan() {
     }
 }
 
+/// What is shown together was said together. A line that can't be true is passed over as a whole.
 #[test]
-fn numbers_that_make_no_sense_are_not_shown() {
-    let (mut run, t) = course();
-    let now = |run: &Course| run.standing(at(t, 1.0)).text();
+fn a_line_counts_as_a_whole_or_not_at_all() {
     // Neither a number that JSON doesn't have nor another program's line is progress.
     for text in [
         format!(r#"{{"schema":"{SCHEMA}","sim_hours":NaN,"total_hours":24}}"#),
@@ -162,19 +227,68 @@ fn numbers_that_make_no_sense_are_not_shown() {
     ] {
         assert_eq!(Progress::parse(&text), None);
     }
-    run.hear(&line(json!({"sim_hours": null, "total_hours": 24})), t);
-    assert_eq!(now(&run), "Computing");
-    run.hear(&plain(3.0, 0.0), t);
-    assert_eq!(now(&run), "Computing, 02JAN1900 03:00");
-    run.hear(&plain(12.0, 24.0), t);
-    assert_eq!(now(&run), "Computing 50 %, 02JAN1900 12:00");
-    // An older line came later.
-    run.hear(&plain(6.0, 24.0), t);
-    assert_eq!(now(&run), "Computing 50 %, 02JAN1900 12:00");
-    run.hear(&plain(30.0, 24.0), t);
-    assert_eq!(now(&run), "Computing 100 %, 03JAN1900 00:00");
+    let (mut run, t) = course();
+    let mut heard = |said: Progress| {
+        run.hear(&said, t);
+        run.standing(t).text()
+    };
+    // Before the first good one.
+    for bad in [
+        plain(3.0, 0.0),
+        plain(-2.0, 24.0),
+        plain(250.0, 24.0),
+        plain(1.0, -24.0),
+    ] {
+        assert_eq!(heard(bad), "Reading the model");
+    }
+    assert_eq!(heard(line(json!({"sim_hours": 3}))), "Reading the model");
+    let half = "Computing 50 %, 02JAN1900 12:00";
+    assert_eq!(heard(plain(12.0, 24.0)), half);
+    for bad in [
+        // Another total, none, more than all of it, and an older one.
+        plain(13.0, 48.0),
+        plain(14.0, 0.0),
+        line(json!({"sim_hours": 15})),
+        plain(15.0, 6.0),
+        plain(30.0, 24.0),
+        plain(6.0, 24.0),
+        plain(-1.0, 24.0),
+    ] {
+        assert_eq!(heard(bad), half, "{bad:?}");
+    }
+    assert_eq!(heard(plain(16.0, 24.0)), "Computing 66 %, 02JAN1900 16:00");
+    // The last digits are rounded.
+    let all = "Computing 100 %, 03JAN1900 00:00";
+    assert_eq!(heard(plain(24.000000000000004, 24.0)), all);
+    assert_eq!(heard(plain(23.999999999997996, 24.0)), all);
+    assert_eq!(run.standing(t).share, Some(1.0));
     // 0.29 times 100 is less than 29.
     assert_eq!([0.29, 0.999].map(|s| percent(s, 1)), ["29 %", "99 %"]);
+}
+
+/// The calendar is that of the library that reads the result files.
+#[test]
+fn a_moment_is_exact_or_missing() {
+    let after = |start: &str, seconds: f64| {
+        let (mut run, t) = course();
+        run.starts = moment(start);
+        run.hear(&plain(seconds / 3600.0, 1e6), t);
+        run.standing(t).moment()
+    };
+    assert_eq!(after("31Dec2023 23:59:50", 0.0), "31DEC2023 23:59");
+    assert_eq!(after("31Dec2023 23:59:50", 20.0), "01JAN2024 00:00");
+    assert_eq!(after("28Feb2024 24:00:00", 60.0), "29FEB2024 00:01");
+    // No day, no such zone, a year with too many digits, and the end of all years.
+    for start in [
+        "29Feb1900 00:00:00",
+        "01Jan2024 00:00:00 UTC",
+        "01Jan99999999999999999 0000",
+        "31Dec9999 23:00:00",
+        ",,,",
+        "",
+    ] {
+        assert_eq!(after(start, 7200.0), "", "{start}");
+    }
 }
 
 #[test]
@@ -189,6 +303,9 @@ fn the_time_step_is_said_where_it_changes() {
     // 8.2 times 60 is a little less than 492.
     run.hear(&step(8.2, 2.5), t);
     assert_eq!(run.standing(t).moment(), "02JAN1900 08:12, time step 2.5 s");
+    run.hear(&step(8.2, 0.00390625), t);
+    let small = "02JAN1900 08:12, time step 0.003906 s";
+    assert_eq!(run.standing(t).moment(), small);
 }
 
 /// It starts fast, as a plan whose floodplain is still dry does, and is then steady.
@@ -265,25 +382,104 @@ fn a_time_is_only_as_exact_as_it_can_be() {
 }
 
 #[test]
-fn silence_is_said_while_it_computes_and_not_after() {
+fn silence_is_said_at_every_stage() {
     let (mut run, t) = course();
-    hears(&mut run, t, 0, (0..12).map(|s| 0.03 * f64::from(s)));
     let outlook = |run: &Course, s: f64| run.standing(at(t, s)).outlook();
-    assert_eq!(outlook(&run, 11.0), "about 20 s left");
-    assert_eq!(outlook(&run, 30.9), "about 5 s left");
-    assert_eq!(outlook(&run, 31.0), "No news for 20 s");
-    let left = run.standing(at(t, 31.0)).left;
+    // It promised a first word.
+    assert_eq!(outlook(&run, 19.0), "");
+    assert_eq!(outlook(&run, 20.0), "No news for 20 s");
+    run.hear(&line(json!({"phase": "read"})), at(t, 30.0));
+    assert_eq!(outlook(&run, 49.0), "");
+    assert_eq!(outlook(&run, 50.0), "No news for 20 s");
+    hears(&mut run, t, 50, (0..12).map(|s| 0.03 * f64::from(s)));
+    assert_eq!(outlook(&run, 61.0), "about 20 s left");
+    assert_eq!(outlook(&run, 80.9), "about 5 s left");
+    assert_eq!(outlook(&run, 81.0), "No news for 20 s");
+    let left = run.standing(at(t, 81.0)).left;
     assert_eq!(left, None, "several plans would still count it");
-    assert_eq!(outlook(&run, 100.0), "No news for 1 min");
-    // It speaks again.
-    hears(&mut run, t, 101, [0.34]);
-    assert!(!outlook(&run, 101.0).contains("No news"));
-    run.hear(&line(json!({"done": true})), at(t, 102.0));
+    assert_eq!(outlook(&run, 150.0), "No news for 1 min");
+    // It speaks again, and that little took all this time.
+    hears(&mut run, t, 151, [0.34]);
+    assert_eq!(outlook(&run, 151.0), "about 99 min left");
+    run.hear(&line(json!({"done": true})), at(t, 152.0));
+    assert_eq!(outlook(&run, 171.0), "");
+    assert_eq!(outlook(&run, 172.0), "No news for 20 s");
+    // One that promised nothing owes nothing.
+    for reports in [Some(false), None] {
+        assert_eq!(outlook(&Course::new(t, reports), 999.0), "");
+    }
+}
+
+/// It still speaks every second, and is no further.
+#[test]
+fn no_time_is_left_of_a_forecast_that_was_wrong() {
+    let (mut run, t) = course();
+    hears(&mut run, t, 0, (0..10).map(|s| 0.1 * f64::from(s)));
+    hears(&mut run, t, 10, [0.9; 90]);
+    let outlook = |run: &Course, s: f64| run.standing(at(t, s)).outlook();
+    assert_eq!(outlook(&run, 9.5), "about 5 s left");
+    for s in [10.0, 15.0, 20.0, 30.0, 99.0] {
+        assert_eq!(outlook(&run, s), "", "after {s} s");
+    }
+    // The forecast is far away, and nothing moves.
+    let (mut run, _) = course();
+    hears(&mut run, t, 0, (0..12).map(|s| 0.01 * f64::from(s)));
+    hears(&mut run, t, 12, [0.11; 60]);
+    assert_eq!(outlook(&run, 39.0), "about 1 min left");
+    assert_eq!(outlook(&run, 41.0), "");
+    assert_eq!(outlook(&run, 71.0), "");
+    // It goes on, and much slower.
+    hears(&mut run, t, 72, [0.12]);
+    assert!(outlook(&run, 72.0).ends_with("min left"));
+}
+
+/// The window of HEC-RAS counts in steps of 1 %, and shows a moment of its own.
+#[test]
+fn what_hec_ras_shows_is_followed_the_same_way() {
+    let t = Instant::now();
+    let mut run = Course::watched(t, Stage::Running);
+    let shows = |run: &mut Course, s: f64, share: Option<f64>, clock: &str| {
+        let moment = moment(&format!("02JAN1900 {clock}"));
+        run.see(Stage::Computing, share, moment, at(t, s));
+        run.standing(at(t, s))
+    };
+    run.see(Stage::Geometry, None, None, at(t, 1.0));
+    assert_eq!(run.standing(at(t, 2.0)).text(), "Geometry preprocessor");
+    shows(&mut run, 2.0, Some(0.0604), "01:27:00");
+    shows(&mut run, 4.0, Some(0.0957), "02:17:50");
+    let now = shows(&mut run, 10.0, Some(0.1309028), "03:20:50");
     assert_eq!(
-        outlook(&run, 200.0),
-        "",
-        "writing takes as long as it takes"
+        now.text(),
+        "Computing 13 %, 02JAN1900 03:20, about 2 min left"
     );
+    assert_eq!(now.bar(), Some(0.1309028));
+    // What is missing in the window is left out.
+    let now = shows(&mut run, 11.0, None, "24:00:00");
+    assert!(now.text().starts_with("Computing, 03JAN1900 00:00"));
+    assert_eq!(shows(&mut run, 12.0, Some(7.0), "").headline(), "Computing");
+    // A long run takes minutes for 1 %.
+    let mut run = Course::watched(t, Stage::Running);
+    for i in 0..6 {
+        let share = 0.1 + 0.01 * f64::from(i);
+        shows(&mut run, 110.0 * f64::from(i), Some(share), "01:00:00");
+    }
+    let outlook = |s: f64| run.standing(at(t, s)).outlook();
+    assert_eq!(outlook(550.0), "about 2 h left");
+    assert_eq!(outlook(849.0), "about 2 h left");
+    assert_eq!(outlook(851.0), "Last change in its window 5 min ago");
+    run.see(Stage::Keeping, None, None, at(t, 552.0));
+    assert_eq!(run.standing(at(t, 999.0)).text(), "Keeping the results");
+}
+
+/// A burst of lines is no reason to remember each.
+#[test]
+fn few_marks_are_kept_of_many_lines() {
+    let (mut run, t) = course();
+    for i in 0..100_000 {
+        let share = f64::from(i) / 100_000.0;
+        run.hear(&plain(24.0 * share, 24.0), at(t, 10.0 * share));
+    }
+    assert!(run.marks.len() < 50, "{}", run.marks.len());
 }
 
 #[test]
@@ -295,28 +491,34 @@ fn several_plans_are_counted_together() {
         left: Some(Duration::from_secs(left)),
         ..Standing::default()
     };
-    let words = |done, going: &[Standing], waiting| Overall::of(done, going, waiting).text();
+    let words = |done, going: &[Standing], waiting| Overall::of(done, going, waiting, false).text();
     let two = [known(0.5, 40), known(0.6, 90)];
-    assert_eq!(words(2, &two, 1), "2 of 5 done, 62 % of all");
+    assert_eq!(words(2, &two, 1), "Engine: 2 of 5 plans, 62 % computed");
+    let all = "Engine: 2 of 4 plans, 77 % computed";
+    assert_eq!(words(2, &two, 0), format!("{all}, about 1 min 30 s left"));
     assert_eq!(
-        words(2, &two, 0),
-        "2 of 4 done, 77 % of all, about 1 min 30 s left"
+        Overall::of(2, &two, 0, false).read(),
+        "Engine: 2 of 4 plans, 70 % computed"
     );
-    assert_eq!(Overall::of(2, &two, 0).read(), "2 of 4 done, 70 % of all");
-    // One that still reads has all before it, and one that writes has computed all.
-    let mut reads = known(0.0, 0);
-    (reads.stage, reads.share, reads.left) = (Stage::Reading, None, None);
-    assert_eq!(words(0, &[reads.clone()], 1), "0 of 2 done, 0 % of all");
-    reads.stage = Stage::Writing;
-    assert_eq!(words(0, &[reads.clone()], 1), "0 of 2 done, 50 % of all");
-    assert_eq!(words(0, &[reads], 0), "0 of 1 done, 99 % of all");
-    // A share of all would leave out the one that says nothing.
-    let silent = Standing {
-        stage: Stage::Computing,
-        reports: Some(false),
-        ..Standing::default()
-    };
-    assert_eq!(words(1, &[known(0.5, 40), silent], 0), "1 of 3 done");
+    // HEC-RAS computes others, and nobody knows how long that takes.
+    assert_eq!(Overall::of(2, &two, 0, true).text(), all);
+    // One that writes has computed all, and how long it writes is not known.
+    let mut writes = known(1.0, 0);
+    (writes.stage, writes.left) = (Stage::Writing, None);
+    let all = "Engine: 0 of 2 plans, 75 % computed";
+    assert_eq!(words(0, &[writes, known(0.5, 9)], 0), all);
+    // How much of all is computed isn't known where that is not known of one.
+    for (stage, reports) in [(Stage::Reading, true), (Stage::Computing, false)] {
+        let silent = Standing {
+            stage,
+            reports: Some(reports),
+            ..Standing::default()
+        };
+        assert_eq!(
+            words(1, &[known(0.5, 40), silent], 0),
+            "Engine: 1 of 3 plans"
+        );
+    }
 }
 
 #[test]
@@ -326,10 +528,12 @@ fn a_finished_run_says_what_took_how_long() {
         json!({"read_s": 0.14, "setup_s": 0.16, "solve_s": 59.83, "write_s": 6, "total_s": 66});
     assert_eq!(
         took(all).unwrap(),
-        "reading 0.3 s, computing 59.8 s, writing 6.0 s"
+        "reading 0.1 s, setup 0.2 s, computing 59.8 s, writing 6.0 s"
     );
-    let some = json!({"read_s": 2, "setup_s": null, "solve_s": null});
-    assert_eq!(took(some).unwrap(), "reading 2.0 s");
+    let some = json!({"read_s": null, "setup_s": 2, "solve_s": null});
+    assert_eq!(took(some).unwrap(), "setup 2.0 s");
     assert_eq!(took(json!(null)), None);
     assert_eq!(took(json!({"solve_s": "fast"})), None);
+    let old = super::took(&json!({"engine_report": {"run_s": 31.25}}));
+    assert_eq!(old.unwrap(), "computing 31.2 s");
 }

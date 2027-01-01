@@ -475,15 +475,15 @@ impl App {
             going.push((text, read, "Stop the runs", Self::stop_all));
         }
         if let Some(work) = &self.make.work {
-            let text = match (self.make.stands(), work.task) {
-                (Some((who, now)), _) => format!("{who}: {}", now.word()),
-                // What is in the way is worth more than that something goes on.
-                _ if !self.make.help.is_empty() => self.make.doing.clone(),
-                (None, Task::Prepare) => "Plans are being prepared".into(),
-                (None, Task::Compute) => "HEC-RAS is computing".into(),
-            };
+            let [text, read] = self.make.doing.line().unwrap_or_else(|| {
+                let what = match work.task {
+                    Task::Prepare => "Plans are being prepared",
+                    Task::Compute => "HEC-RAS is computing",
+                };
+                [what, what].map(String::from)
+            });
             let stop: Act = |app| app.make.stop();
-            going.push((text.clone(), text, "Stop the work of HEC-RAS", stop));
+            going.push((text, read, "Stop the work of HEC-RAS", stop));
         }
         if self.copying() && self.copy.as_ref().is_some_and(|d| d.hidden) {
             let stop: Act = |app| app.stop_copy();

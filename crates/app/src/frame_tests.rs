@@ -942,7 +942,7 @@ fn the_line_at_the_bottom_says_what_goes_on_and_stops_it() {
     press(&mut h, "Run 3 ticked plans");
     wait(&mut h, "start", |a| a.before.is_none());
     wait(&mut h, "news", |a| a.overall().share.is_some());
-    let going = "0 of 3 done, 50 % of all";
+    let going = "Engine: 0 of 3 plans, 50 % computed";
     in_one_line(&h, &["Stop the runs", ABOUT]);
     let (words, stop) = (h.get_by_label(going), h.get_by_label("Stop the runs"));
     assert!(words.rect().right() <= stop.rect().left());

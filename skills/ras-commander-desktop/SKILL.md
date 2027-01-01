@@ -25,8 +25,11 @@ another one.
 3. `start_run` asks the person for approval. It returns at once. Follow `run_status` every few seconds:
    `awaiting_approval`, `declined`, `running`, then `finished`. While plans run, `runs` lists each of
    them, also with `awaiting_approval`; the person may have started others. `doing` is what the window says of a
-   run: its stage, how far it is and, when that can be told, about how long it still takes. `overall` says it for
-   all of them. Give no time of your own when there is none. You can ask while others run;
+   run: its stage, how far it is and, when that can be told, about how long it still takes. `progress` is the
+   share of the simulated time that is computed. It stays 1.0 while the results are written, and `written` is
+   then the share of those, if known. `overall` is about the plans that the engine runs, not those of HEC-RAS:
+   look at `hec_ras_now` in `project_state` for these. A plan that is still being compared with HEC-RAS counts
+   under `comparing`, not yet under `finished`. Give no time of your own when there is none. You can ask while others run;
    `declined` is true then when the answer was no. Do not ask again after a no. An answer that starts with
    "not now" is no refusal: the plan is being run, or HEC-RAS is working on it. Ask again when that has
    ended. After an unexpected close, `unknown` means the outcome could not be established. Tell the
@@ -44,8 +47,8 @@ another one.
    Prefer `snapshot` when the person is away or the window is minimized. Use `view_map` to change the window.
    Fetch automatic snapshots of job endings, list summaries and HEC-RAS questions before making a duplicate.
    Only the window that started a list makes its summary when it ends. After a restart, check the individual
-   runs and request their snapshots, also those of HEC-RAS: a run that went on after a crash gets no automatic one.
-   Neither does a plan that HEC-RAS did not begin because the model had been changed: the window asks the
+   runs: one that went on after a crash gets an automatic snapshot when it ends, but no summary.
+   A plan that HEC-RAS did not begin because the model had been changed gets none: the window asks the
    person about it again.
    Opening the project elsewhere does not end the list.
    **Always send the text with the picture.** If pictures cannot be shown, send the complete text.

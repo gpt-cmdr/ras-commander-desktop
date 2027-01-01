@@ -8,13 +8,13 @@
 use super::extras::{Extras, patient};
 use super::runs::{NativeRun, now_ms, record};
 use super::{
-    ANSWER_BOX, DEEP, HecRas, NotKept, Order, SCRIPT, STOPPED, Said, Task, copy_project, declined,
-    keep, made_dir, new_name, of_another_release, outside, plan_number, quiet, with_messages,
+    ANSWER_BOX, DEEP, Doing, HecRas, NotKept, Order, SCRIPT, STOPPED, Said, Task, copy_project,
+    declined, keep, made_dir, new_name, of_another_release, outside, plan_number, quiet,
+    with_messages,
 };
 use crate::attempt::{self, Control, EndState, Identity, inside, lock, way};
 use crate::engine::Status;
-use crate::prepared;
-use crate::progress::{Stage, Standing};
+use crate::progress::{self, Course, Stage};
 use crate::validate::result_hash;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MARK: &str = "RAS-GUI ";
 const NOTE: &str = "job.json";
@@ -42,7 +42,7 @@ pub struct Job {
     computer: String,
     /// Its real place.
     project: PathBuf,
-    pub(super) task: Task,
+    pub task: Task,
     /// The version.
     hec_ras: String,
     /// [`Order::named`].
@@ -75,7 +75,7 @@ pub struct Job {
     stuck: Option<String>,
     /// What was being done when this window took it over.
     #[serde(skip)]
-    last: Option<Said>,
+    last: Doing,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -131,7 +131,7 @@ impl Job {
             taken_over: false,
             between: false,
             stuck: None,
-            last: None,
+            last: Doing::default(),
         };
         match job.note(order) {
             Ok(()) => Ok(job),
@@ -186,14 +186,27 @@ impl Job {
         name.to_str().unwrap_or_default()
     }
 
-    pub(super) fn left(&self) -> Vec<String> {
+    pub fn version(&self) -> &str {
+        &self.hec_ras
+    }
+
+    /// The plans that have not ended.
+    pub fn left(&self) -> Vec<String> {
         self.left.iter().map(Attempt::number).collect()
     }
 
-    /// When HEC-RAS began with the plan it is at.
+    /// When the plan was begun that is worked on, by its record.
     pub(super) fn started_ms(&self) -> u64 {
-        let run = self.left.first().and_then(|a| record(&a.folder));
+        let at = self.last.plan.as_ref().and_then(|p| self.at(p));
+        let run = self.left.get(at.unwrap_or_default());
+        let run = run.and_then(|a| record(&a.folder));
         run.map_or_else(now_ms, |r| r.started_ms)
+    }
+
+    /// When the first of their records was made, in milliseconds since 1970.
+    pub fn since(&self) -> u64 {
+        let records = self.left.iter().filter_map(|a| record(&a.folder));
+        records.map(|r| r.started_ms).min().unwrap_or_else(now_ms)
     }
 
     /// Whether a folder is the one of a plan that has not ended.
@@ -284,7 +297,7 @@ impl Job {
         if let Some(exe) = rust {
             for plan in &order.plans {
                 let n = plan_number(plan);
-                say(by_rust(&n));
+                say(Said::Doing(by_rust(&n)));
                 let made =
                     self.new_copy(beside, &format!(".pre-compute-of-{stem}"), &format!("-{n}"))?;
                 let out = made.join("files");
@@ -348,9 +361,7 @@ impl Job {
 
     /// Looks after what another window started, until it ends.
     pub(super) fn go_on(mut self, control: &Control, say: &dyn Fn(Said)) -> Result<(), String> {
-        if let Some(said) = self.last.take() {
-            say(said);
-        }
+        say(Said::Doing(self.last.clone()));
         let Some(end) = self.follow(None, control, say) else {
             return Err(attempt::LOST.into());
         };
@@ -478,68 +489,83 @@ impl Job {
         })
     }
 
-    /// What is being done after a line of the script, if it says anything about that. Nothing for a plan
+    /// Takes in what a line of the script says of what is being done, if anything. Nothing for a plan
     /// whose end an earlier window took in.
-    fn state(&self, said: &Value, now: &mut Now) -> Option<Said> {
+    fn state(&self, said: &Value, now: &mut Doing) -> Option<Said> {
+        let at = said["at"].as_u64().map_or_else(Instant::now, super::then);
         if let Some(n) = said["started"].as_str() {
-            *now = Now::default();
-            self.at(&format!("p{n}"))?;
+            *now = Doing::default();
+            let (plan, who) = (format!("p{n}"), format!("HEC-RAS {}", self.hec_ras));
+            self.at(&plan)?;
             let doing = match self.task {
                 Task::Prepare => "preparing",
                 Task::Compute => "computing",
             };
-            now.who = format!("HEC-RAS {}, p{n}", self.hec_ras);
-            now.doing = format!("HEC-RAS {} is {doing} p{n}", self.hec_ras);
-            return Some(Said::Doing(now.doing.clone()));
-        }
-        let doing = Some(&now.doing).filter(|d| !d.is_empty())?;
-        let stage = serde_json::from_value::<Stage>(said["stage"].clone()).ok();
-        // It is ended once its solver starts, when it only prepares a plan.
-        let stage = stage.filter(|s| self.task == Task::Compute || *s < Stage::Computing);
-        if let Some(stage) = stage {
-            let moment = said["moment"].as_str().and_then(prepared::minutes);
-            let standing = Standing {
-                stage,
-                simulated: moment.map(prepared::moment),
-                ..Standing::default()
+            *now = Doing {
+                what: format!("{who} is {doing} {plan}"),
+                began: Some(at),
+                course: Some(Course::watched(at, Stage::Running).into()),
+                plan: Some(plan),
+                who,
+                stuck: None,
             };
-            now.at = Some(Said::At(now.who.clone(), standing, said["at"].as_u64()));
-            return now.at.clone();
+            return Some(Said::Doing(now.clone()));
         }
-        if let Some(since) = said["quiet"].as_str() {
-            return Some(Said::Stuck(
-                format!("{doing}, but nothing has moved since {since}"),
+        let course = now.course.as_mut()?;
+        if said["ended"].is_string() {
+            now.stuck = None;
+            match self.task {
+                Task::Compute => course.see(Stage::Keeping, None, None, at),
+                Task::Prepare => {
+                    let plan = now.plan.as_deref().unwrap_or_default();
+                    now.what = format!("Keeping the files that {} made for {plan}", now.who);
+                    now.course = None;
+                }
+            }
+        } else if let Ok(stage) = serde_json::from_value::<Stage>(said["stage"].clone()) {
+            // It is ended once its solver starts, when it only prepares a plan.
+            if self.task == Task::Prepare && stage >= Stage::Computing {
+                return None;
+            }
+            let moment = said["moment"].as_str().and_then(progress::moment);
+            course.see(stage, said["share"].as_f64(), moment, at);
+        } else if let Some(since) = said["quiet"].as_str() {
+            now.stuck = Some((
+                format!("nothing has moved since {since}"),
                 "It may be waiting for something that nobody sees. If you stop it, your project \
                  stays as it is.",
             ));
+        } else if let Some(what) = said["asks"].as_str() {
+            let why = format!("it shows a message that this program can't answer: {what}");
+            now.stuck = Some((why, ANSWER_BOX));
+        } else if said["moving"] == true {
+            now.stuck = None;
+        } else {
+            return None;
         }
-        if let Some(what) = said["asks"].as_str() {
-            return Some(Said::Stuck(
-                format!("{doing}, but it shows a message that this program can't answer: {what}"),
-                ANSWER_BOX,
-            ));
-        }
-        let before = || now.at.clone().unwrap_or_else(|| Said::Doing(doing.clone()));
-        (said["moving"] == true).then(before)
+        Some(Said::Doing(now.clone()))
     }
 
     /// What is being done by the last words of what was started. Its end is not taken in here.
-    fn last_words(&self) -> Option<Said> {
+    fn last_words(&self) -> Doing {
         if let Some(n) = self.process.as_ref().and_then(|p| p.rust.as_ref()) {
-            return Some(by_rust(n));
+            return by_rust(n);
         }
-        let mut said = Words::new(&self.place).ok()?;
-        let mut last = None;
+        let Ok(mut said) = Words::new(&self.place) else {
+            return Doing::plain("Starting");
+        };
         for line in said.lines() {
-            let new = parsed(&line).and_then(|line| self.state(&line, &mut said.now));
-            last = new.or(last);
+            parsed(&line).and_then(|line| self.state(&line, &mut said.now));
         }
-        last
+        match said.now.plan {
+            Some(_) => said.now,
+            None => Doing::plain("Starting"),
+        }
     }
 
     /// What a job that goes on without its window is doing, for the first look at it.
-    pub fn doing(&self) -> Option<&Said> {
-        self.last.as_ref()
+    pub fn doing(&self) -> &Doing {
+        &self.last
     }
 
     /// Takes in a line of the script. What was taken in by an earlier window is passed over. `stop` when
@@ -547,7 +573,7 @@ impl Job {
     pub(super) fn hear(
         &mut self,
         line: &str,
-        now: &mut Now,
+        now: &mut Doing,
         stop: Option<&AtomicBool>,
         say: &dyn Fn(Said),
     ) {
@@ -839,18 +865,8 @@ impl Job {
 struct Words {
     file: File,
     rest: Vec<u8>,
-    now: Now,
-}
-
-/// What HEC-RAS is doing by the words so far. Empty until it begins with a plan that has not ended.
-#[derive(Default)]
-pub(super) struct Now {
-    /// `HEC-RAS 6.6, p07`
-    who: String,
-    /// `HEC-RAS 6.6 is computing p07`
-    doing: String,
-    /// The stage it said last.
-    at: Option<Said>,
+    /// What is being done by the words so far. Empty until a plan is begun that has not ended.
+    now: Doing,
 }
 
 /// What the script says in a line, if that is one of its own.
@@ -859,12 +875,14 @@ fn parsed(line: &str) -> Option<Value> {
 }
 
 /// The Rust pre-compute program works on a plan. It doesn't say more.
-fn by_rust(plan: &str) -> Said {
-    let standing = Standing {
-        stage: Stage::PreCompute,
-        ..Standing::default()
-    };
-    Said::At(format!("Rust program, {plan}"), standing, None)
+fn by_rust(plan: &str) -> Doing {
+    Doing {
+        plan: Some(plan.into()),
+        who: "Rust program".into(),
+        what: format!("The Rust program is preparing {plan}"),
+        course: Some(Course::watched(Instant::now(), Stage::PreCompute).into()),
+        ..Doing::default()
+    }
 }
 
 impl Words {
@@ -872,7 +890,7 @@ impl Words {
         Ok(Self {
             file: patient(|| File::open(place.join("said")))?,
             rest: Vec::new(),
-            now: Now::default(),
+            now: Doing::default(),
         })
     }
 

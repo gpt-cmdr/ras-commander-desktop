@@ -6,7 +6,6 @@ use ras_gui_core::{
     engine::{self, Event, Record, Status},
     mcp::{Message, Reply},
     native::{self, NativeRun, Order, Said, Task},
-    progress::Course,
     project::{Age, Project},
     snapshots::{
         Facts, Jobs, List, Map, Request, Store, clean, clean_lines, now, started, unchanged,
@@ -26,6 +25,8 @@ use std::{
 
 type Report = (String, Result<(), String>);
 type Work = Box<dyn FnOnce(&mut Worker) + Send>;
+/// Says what a run is doing when it is asked.
+type Says = Box<dyn Fn() -> String + Send>;
 #[derive(Default)]
 struct Shared {
     queue: Option<Sender<Work>>,
@@ -93,6 +94,7 @@ impl Service {
                 jobs: Jobs::default(),
                 selected,
                 active: BTreeMap::new(),
+                doing: BTreeMap::new(),
                 notice: None,
             };
             let update = |w: &mut Worker| {
@@ -230,42 +232,57 @@ impl Service {
         let (plan, solver) = (req.plan.clone(), req.choice.solver.label());
         let id = key.clone();
         let release = version.clone();
-        let first = Course::new(std::time::Instant::now(), req.reports);
-        let first = first.standing(std::time::Instant::now()).read();
         self.send(move |w| {
-            w.start(&id, &plan, &format!("Requested {solver}"), &release);
-            w.progress(&id, &first, false);
+            let solver = format!("Requested {solver}");
+            w.start(&id, &plan, &solver, &release, now());
         });
         let service = self.clone();
+        let id = key.clone();
         let exe = req.engine.exe.clone();
         let ctx = ctx.clone();
-        engine::Running::observed(
+        let run = engine::Running::observed(
             req,
             version,
             move || ctx.request_repaint(),
-            move |event, standing| {
-                let key = key.clone();
-                let event = event.clone();
-                let doing = standing.text();
-                let exe = exe.clone();
+            move |event| {
+                let Event::Line(line) = event else { return };
+                let (key, line, exe) = (key.clone(), line.clone(), exe.clone());
                 service.send(move |w| {
                     let Some(f) = w.active.get_mut(&key) else {
                         return;
                     };
-                    match event {
-                        Event::Line(line) => {
-                            let roots = [w.notes.as_path(), exe.parent().unwrap_or(Path::new(""))];
-                            f.lines.extend(clean_lines(w.project.dir(), &roots, &line));
-                            if f.lines.len() > 8 {
-                                f.lines.remove(0);
-                            }
-                        }
-                        Event::Progress(_) => f.reason = doing,
+                    let roots = [w.notes.as_path(), exe.parent().unwrap_or(Path::new(""))];
+                    f.lines.extend(clean_lines(w.project.dir(), &roots, &line));
+                    if f.lines.len() > 8 {
+                        f.lines.remove(0);
                     }
                 });
             },
             self.ended(),
-        )
+        );
+        self.follow(id, &run);
+        run
+    }
+    /// Has snapshots of this run say what it is doing when they are made.
+    fn follow(&self, key: String, run: &engine::Running) {
+        let now = run.watch();
+        self.send(move |w| w.progress(&key, move || now().text(), false));
+    }
+    /// A run that goes on although the window that started it is gone.
+    #[cfg(windows)]
+    pub fn found(&self, record: Record, ctx: &egui::Context, notes: PathBuf) -> engine::Running {
+        let key = record_key(&record);
+        let id = key.clone();
+        let begun = record.clone();
+        self.send(move |w| {
+            let facts = w.engine_facts(&begun);
+            w.active.insert(id, facts);
+        });
+        let ctx = ctx.clone();
+        let wake = move || ctx.request_repaint();
+        let run = engine::Running::resume_observed(record, notes, wake, self.ended());
+        self.follow(key, &run);
+        run
     }
     pub fn ended(&self) -> impl FnOnce(&Record) + Send + 'static + use<> {
         let service = self.clone();
@@ -290,34 +307,72 @@ impl Service {
             .as_ref()
             .map(|h| h.release.name.clone())
             .unwrap_or_default();
-        let (runs_dir, project, notes) = (
-            order.runs_dir.clone(),
-            order.project.clone(),
-            order.notes.clone(),
-        );
         let start = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
+        let (report, ended) = self.watch(
+            plans,
+            version,
+            start,
+            order.runs_dir.clone(),
+            order.project.clone(),
+            order.notes.clone(),
+        );
+        native::Work::observed(order, move || ctx.request_repaint(), report, ended)
+    }
+    /// A job of HEC-RAS that goes on although the window that started it is gone.
+    pub fn resume(
+        &self,
+        job: native::Job,
+        project: &Project,
+        notes: PathBuf,
+        ctx: &egui::Context,
+    ) -> native::Work {
+        let ctx = ctx.clone();
+        let wake = move || ctx.request_repaint();
+        if job.task != Task::Compute {
+            return native::Work::resume(job, wake);
+        }
+        let (plans, version) = (job.left(), job.version().to_owned());
+        // Only the window that began a list knows all of it, and sums it up.
+        for plan in &plans {
+            self.group([native_key(plan)].into());
+        }
+        let (runs_dir, project) = (project.runs_dir(), project.path.clone());
+        let (report, ended) = self.watch(plans, version, job.since(), runs_dir, project, notes);
+        native::Work::resume_observed(job, wake, report, ended)
+    }
+    /// What to do with the news of a job of HEC-RAS that began at `start` and has these plans left, and
+    /// with its end.
+    fn watch(
+        &self,
+        plans: Vec<String>,
+        version: String,
+        start: u64,
+        runs_dir: PathBuf,
+        project: PathBuf,
+        notes: PathBuf,
+    ) -> (
+        impl Fn(&Said) + Send + 'static + use<>,
+        impl FnOnce(&Result<(), String>) + Send + 'static + use<>,
+    ) {
         let progress = self.clone();
         let done = self.clone();
         if let Some(plan) = plans.first().cloned() {
             let v = version.clone();
-            self.send(move |w| w.start(&native_key(&plan), &plan, "HEC-RAS", &v));
+            self.send(move |w| w.start(&native_key(&plan), &plan, "HEC-RAS", &v, start / 1000));
         }
         // The plans that have not ended.
         let left = Arc::new(Mutex::new(plans));
         let waiting = left.clone();
-        native::Work::observed(
-            order,
-            move || ctx.request_repaint(),
-            move |said| {
+        (
+            move |said: &Said| {
                 let mut left = waiting.lock().unwrap();
                 let Some(plan) = left.first().cloned() else {
                     return;
                 };
                 let said = said.clone();
-                let doing = said.doing().unwrap_or_default();
                 if let Said::Ended(n, _) = &said {
                     left.retain(|p| p != n);
                 }
@@ -325,23 +380,28 @@ impl Service {
                 let next = left.first().filter(|n| **n != plan).cloned();
                 let v = version.clone();
                 progress.send(move |w| {
-                    let key = native_key(&plan);
                     match said {
                         Said::Ended(n, why) => {
                             let runs = listed(&w.project.runs_dir(), &w.project.path, &w.notes);
                             w.native_end(&n, start, why.as_deref(), runs);
                             if let Some(n) = next {
-                                w.start(&native_key(&n), &n, "HEC-RAS", &v);
+                                w.start(&native_key(&n), &n, "HEC-RAS", &v, now());
                             }
                         }
-                        Said::Doing(_) | Said::At(..) => w.progress(&key, &doing, false),
-                        Said::Stuck(_, help) => {
-                            w.progress(&key, &format!("{doing} {help}"), help == native::ANSWER_BOX)
+                        Said::Doing(doing) => {
+                            let plan = doing.plan.clone().unwrap_or(plan);
+                            let key = native_key(&plan);
+                            // One before it can still wait for its files.
+                            if !w.active.contains_key(&key) {
+                                w.start(&key, &plan, "HEC-RAS", &v, now());
+                            }
+                            let asks = doing.asks();
+                            w.progress(&key, move || doing.text(), asks);
                         }
                     }
                 });
             },
-            move |result| {
+            move |result: &Result<(), String>| {
                 let left = std::mem::take(&mut *left.lock().unwrap());
                 let why = result.clone().err();
                 // Before the window hears of the end, reads the project again and looks at the same notes.
@@ -426,6 +486,8 @@ struct Worker {
     jobs: Jobs,
     selected: usize,
     active: BTreeMap<String, Facts>,
+    /// What those are doing.
+    doing: BTreeMap<String, Says>,
     notice: Option<String>,
 }
 impl Worker {
@@ -581,8 +643,13 @@ impl Worker {
                 |v| v == n,
             )
         };
-        if let Some(f) = self.active.values().find(|f| matches(&f.run, &f.plan)) {
-            return self.make(f.clone(), None, r);
+        let mut active = self.active.iter();
+        if let Some((key, f)) = active.find(|(_, f)| matches(&f.run, &f.plan)) {
+            let mut f = f.clone();
+            if let Some(says) = self.doing.get(key) {
+                f.reason = clean(self.project.dir(), &says());
+            }
+            return self.make(f, None, r);
         }
         let run = self
             .runs
@@ -670,29 +737,32 @@ impl Worker {
         }
     }
 
-    fn start(&mut self, key: &str, plan: &str, solver: &str, version: &str) {
+    fn start(&mut self, key: &str, plan: &str, solver: &str, version: &str, unix: u64) {
+        self.doing.remove(key);
         self.active.insert(
             key.into(),
-            self.base(plan, key.into(), solver, version, now(), Status::Running),
+            self.base(plan, key.into(), solver, version, unix, Status::Running),
         );
     }
-    fn progress(&mut self, key: &str, text: &str, waiting: bool) {
+    fn progress(&mut self, key: &str, doing: impl Fn() -> String + Send + 'static, waiting: bool) {
         let Some(f) = self.active.get_mut(key) else {
             return;
         };
         if !waiting {
             self.jobs.moving(key);
         }
-        f.reason = clean(self.project.dir(), text);
+        let text = doing();
+        f.reason = clean(self.project.dir(), &text);
         f.outcome = if waiting {
             "HEC-RAS is waiting for an answer.".into()
         } else {
             outcome(Status::Running).into()
         };
-        if waiting && self.jobs.waiting(key, text) {
+        if waiting && self.jobs.waiting(key, &text) {
             let f = f.clone();
             self.auto(f, None, None);
         }
+        self.doing.insert(key.into(), Box::new(doing));
     }
     fn auto(&mut self, f: Facts, path: Option<PathBuf>, folder: Option<&Path>) {
         let result = self.make(f, path, &Request::default());

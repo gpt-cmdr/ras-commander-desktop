@@ -113,10 +113,27 @@ impl App {
         !self.running.is_empty() || !self.queue.is_empty()
     }
 
-    /// How far all the runs are that were asked for together.
+    /// How far all the runs of the engine are that were asked for together.
     pub(super) fn overall(&self) -> Overall {
-        let going: Vec<Standing> = self.running.iter().map(|a| a.run.standing()).collect();
-        Overall::of(self.finished, &going, self.queue.len())
+        let comparing = Standing {
+            stage: Stage::Comparing,
+            share: Some(1.0),
+            ..Standing::default()
+        };
+        let comparing = vec![comparing; self.comparing()];
+        let going = self.running.iter().map(|a| a.run.standing());
+        let going: Vec<_> = going.chain(comparing).collect();
+        let done = self.finished - self.comparing();
+        Overall::of(done, &going, self.queue.len(), self.make.computes())
+    }
+
+    /// How many of them have ended and are still being compared with HEC-RAS.
+    pub(super) fn comparing(&self) -> usize {
+        let ended = self.runs.iter().take(self.finished);
+        let ended = ended.filter_map(|r| r.output.as_deref());
+        ended
+            .filter(|o| matches!(self.verdict(o), Verdict::Working))
+            .count()
     }
 
     fn active(&self, plan: &str) -> Option<&Active> {
@@ -795,10 +812,11 @@ impl App {
                         }
                     });
                 });
-                let done = self.finished as f64 / all.total.max(1) as f64;
-                look::progress(ui, all.share.unwrap_or(done) as f32);
-                let waits = (waiting > 0).then(|| format!(", {waiting} waiting"));
-                let count = format!("{going} running") + &waits.unwrap_or_default();
+                look::progress(ui, all.share);
+                let more = [(self.comparing(), "being compared"), (waiting, "waiting")];
+                let more = more.iter().filter(|(n, _)| *n > 0);
+                let more: String = more.map(|(n, what)| format!(", {n} {what}")).collect();
+                let count = format!("{going} running{more}");
                 let far = [count.clone(), all.outlook()].join(", ");
                 let far = RichText::new(far.trim_end_matches(", ")).small();
                 let far = ui.add(egui::Label::new(far).truncate());

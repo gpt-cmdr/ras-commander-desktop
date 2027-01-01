@@ -204,6 +204,25 @@ fn the_question_keeps_what_was_picked_in_it() {
     end(h, &dir);
 }
 
+/// What the engine said of the plan counts, although it said so before the yes.
+#[test]
+fn a_run_that_needs_a_permission_is_known_to_report() {
+    let _window = one_window();
+    let (mut h, dir) = window("permission-reports", &[("01", "breach, told")]);
+    ask(&mut h, &["p01"]);
+    press(&mut h, "Run 1 plan");
+    wait(&mut h, "the start", |a| a.before.is_none() && a.busy());
+    let now = h.state().running[0].run.standing();
+    assert_eq!(
+        (now.reports, &*now.headline()),
+        (Some(true), "Reading the model")
+    );
+    h.state_mut().stop_all();
+    wait(&mut h, "stop", |a| !a.busy());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// How far the results are off differs from solver to solver.
 #[test]
 fn a_permission_is_for_one_run_with_one_solver() {
@@ -824,6 +843,7 @@ fn plans_of_another_version_are_preprocessed_and_go_on_to_run() {
     // The one that is ready does not wait for the other.
     wait(&mut h, "the start", |a| a.before.is_none());
     assert!(h.state().busy() && h.state().make.working());
+    assert!(!h.state().make.computes(), "it only prepares a plan");
     let p03 = h.state().project.as_ref().unwrap().plans[2].clone();
     let not_now = h.state().not_now(&[&p03]);
     assert!(not_now.is_some(), "it can be started twice");

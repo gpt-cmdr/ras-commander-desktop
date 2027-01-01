@@ -476,19 +476,22 @@ impl App {
                     "seconds": a.run.started.elapsed().as_secs(),
                     "stage": now.stage.words(),
                     "progress": now.share,
+                    "written": now.written,
                     "doing": now.text(),
                     "log": a.log.range(tail..).collect::<Vec<_>>(),
                 })
             });
             // The person can start others while an agent waits for a yes.
             let asked = self.agent.ask.is_some();
+            let all = self.overall();
             return json!({
                 "state": if asked { "awaiting_approval" } else { "running" },
                 "declined": self.agent.declined,
                 "runs": runs.collect::<Vec<_>>(),
-                "finished": self.finished,
+                "finished": all.done,
+                "comparing": self.comparing(),
                 "waiting": self.queue.len(),
-                "overall": self.overall().text(),
+                "overall": all.text(),
             });
         }
         if self.agent.ask.is_some() {
@@ -713,7 +716,7 @@ impl App {
         let plan = plan.map(|p| format!("{}  {}", p.number, p.title));
         let plan = plan.unwrap_or_default();
         let ready = matches!(answer, Some(Ok(a)) if a.supported);
-        let seen = answer.and_then(|a| a.as_ref().ok()?.looked_at);
+        let seen = answer.and_then(|a| a.as_ref().ok()).cloned();
         let (mut allow, mut decline) = (false, false);
         look::question(ctx, "approve run").show(ctx, |ui| {
             ui.set_max_width(520.0);
@@ -771,7 +774,8 @@ impl App {
         } else if allow && let Some(ask) = self.agent.ask.take() {
             let request = self.plan_index(Some(&ask.plan)).ok();
             let request = request.and_then(|i| {
-                self.request(i, ask.solver, ask.threads, ask.follow_ras, &ask.key, seen)
+                let (key, seen) = (&ask.key, seen.as_ref());
+                self.request(i, ask.solver, ask.threads, ask.follow_ras, key, seen)
             });
             let started = match request {
                 Some(request) => {
