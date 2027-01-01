@@ -1,0 +1,416 @@
+{
+  "schema": 1,
+  "pull_request": 154,
+  "reviewed_commit": "df6860c522e382493cd0a781c0a28c6a7d4e0751",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra"
+  },
+  "reviewers": [
+    {
+      "lane": "runs, files and truth",
+      "family": "anthropic",
+      "model": "claude-opus-5-6",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "its own window tests on GitHub in each round, about 90 in all, with the started programs counted",
+        "core tests with a terrain of 1.1 GB and a result of 1.2 GB: what is read, when, and how long",
+        "some of the tests on main too, to tell old faults from new ones"
+      ],
+      "tried_to_break": [
+        "Stop at every stage, on Validate, on Plans and under Runs",
+        "files edited before, during and after each step, also taken back, with an older date or with the same size and date",
+        "results of other versions of HEC-RAS, failed runs, runs from Plans and two solvers waiting",
+        "a permission that comes after Pre-compute: pressed twice, late, never, after Stop, after a change, for another plan"
+      ]
+    },
+    {
+      "lane": "window, words and tests",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the page at 900 x 560, 1280 x 720 and 1920 x 1080, at 100 and 200 %, light and dark, with 0 to 30 results",
+        "the keyboard from the list of results to both buttons, and the names a screen reader gets"
+      ],
+      "tried_to_break": [
+        "twelve guards taken out in round 1 and five more in round 2, one at a time: those that no test noticed have one now",
+        "computers without Python, without HEC-RAS and with a single version",
+        "notices that come and go while somebody presses or types"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "runs, files and truth",
+      "severity": "blocker",
+      "summary": "Results made from different inputs were compared, and nothing said so.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "blocker",
+      "summary": "HEC-RAS started after Stop, in round 2 still in three places.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "major",
+      "summary": "A HEC-RAS run that failed was run again as a repeat.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "major",
+      "summary": "Right after the comparison the page said something false about the solver's run.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "major",
+      "summary": "The two sides ran as different versions by default, and the table did not say so.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "major",
+      "summary": "A HEC-RAS run started on Plans was waited for and then called missing.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "major",
+      "summary": "Another view of the model in HEC-RAS counted as a change of the plan.",
+      "at": "crates/core/src/native/texts.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "major",
+      "summary": "A waiting solver run on Plans was refused although its files were the same.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "major",
+      "summary": "One layer that could not be read turned everything off.",
+      "at": "crates/core/src/native/texts.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "major",
+      "summary": "The wrong run could be waited for or compared.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "major",
+      "summary": "Terrain was read in full again and again, and Stop could not end it.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "minor",
+      "summary": "Files prepared after the edit were prepared once more.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "minor",
+      "summary": "Two plans sent to HEC-RAS together read as changed.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "minor",
+      "summary": "The question did not name the version of a result that was found.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "minor",
+      "summary": "Nobody could say which input had changed.",
+      "at": "crates/core/src/native/texts.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "major",
+      "summary": "The model's own HEC-RAS result was called missing if another version would run now.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "major",
+      "summary": "A solver run made from old files was compared with a new HEC-RAS run.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "major",
+      "summary": "A changed infiltration, impervious or bed material layer counted as the same.",
+      "at": "crates/core/src/mapper.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "major",
+      "summary": "An existing solver result stopped HEC-RAS from running.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "major",
+      "summary": "The repeat was compared instead of the first run when a layer was missing.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "minor",
+      "summary": "Several sentences of round 2 were untrue: the engine's version, why nothing was compared, and \"compared by date only\".",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "minor",
+      "summary": "HEC-RAS did not run if it was just being looked for when its turn came.",
+      "at": "crates/app/src/make.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "major",
+      "summary": "A solver run on prepared files of another geometry was compared without a word.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "minor",
+      "summary": "A found result was read in full before the solver started.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "minor",
+      "summary": "The button was off without a reason, or with a wrong one, while another plan ran.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "minor",
+      "summary": "Reload while the solver of a batch runs ends the batch.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "later",
+      "why": "Nothing wrong is compared, and the runs are kept.",
+      "issue": 161
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "minor",
+      "summary": "Plans has no Stop while terrain is read before a run.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "later",
+      "why": "It is short, except with a large terrain.",
+      "issue": 161
+    },
+    {
+      "lane": "runs, files and truth",
+      "severity": "minor",
+      "summary": "After a look at another page the table does not open by itself; after \"Leave it out\" the reason of a failed HEC-RAS run is gone.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "later",
+      "why": "The page says to press Compare, and the run keeps its own reason.",
+      "issue": 161
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "blocker",
+      "summary": "No test noticed nine of twelve guards that were taken out.",
+      "at": "crates/app/src/validation/missing_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "major",
+      "summary": "Problems stood under the wrong line and were cut off, in round 2 still in places.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "major",
+      "summary": "A reason stuck to a line for good after its tick was taken away.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "major",
+      "summary": "Buttons and rows jumped when a notice came or a run started.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "major",
+      "summary": "Runs recorded by older versions ended with a false \"The files changed\".",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "major",
+      "summary": "The question had gaps compared with the one on Plans.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "major",
+      "summary": "Two main buttons competed, and lists could be used where nothing was to choose.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "Two things were both called \"Why?\" for a screen reader.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "A result without a date read \"from Date\".",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "The line of a running step told a screen reader too much.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "major",
+      "summary": "Four guards, among them the full check of the files, had no test.",
+      "at": "crates/app/src/validation/missing_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "major",
+      "summary": "The list of results was cut off at fixed heights.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "major",
+      "summary": "The list of solvers locked itself when one that can't run was chosen.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "major",
+      "summary": "HEC-RAS of another version ran as a repeat and was then left out.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "Compare was cut in half in a small window.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "Full stops and capitals in the lines and the question.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "\"Stopped\" stayed above a later table.",
+      "at": "crates/app/src/validation/table.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "Cancelled runs fill the list of results, and a hint can lie below the visible part at 200 %.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "later",
+      "why": "Nothing is lost, and both were there before.",
+      "issue": 161
+    }
+  ],
+  "files_reviewed": [
+    "README.md",
+    "changelog.d/154.md",
+    "crates/app/src/before.rs",
+    "crates/app/src/checks.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/app/src/snapshot_tests.rs",
+    "crates/app/src/steps.rs",
+    "crates/app/src/validation.rs",
+    "crates/app/src/validation/missing.rs",
+    "crates/app/src/validation/missing_tests.rs",
+    "crates/app/src/validation/table.rs",
+    "crates/core/examples/compare_solvers.rs",
+    "crates/core/examples/fake_engine.rs",
+    "crates/core/src/engine.rs",
+    "crates/core/src/engine/crash_tests.rs",
+    "crates/core/src/mapper.rs",
+    "crates/core/src/native.rs",
+    "crates/core/src/native/copy_tests.rs",
+    "crates/core/src/native/job.rs",
+    "crates/core/src/native/outside.rs",
+    "crates/core/src/native/runs.rs",
+    "crates/core/src/native/texts.rs",
+    "crates/core/src/project.rs",
+    "crates/core/src/validate.rs",
+    "crates/core/src/validate/identity.rs",
+    "crates/core/src/validate/origin/record.rs",
+    "crates/core/tests/engine.rs",
+    "crates/core/tests/plan_identity.rs",
+    "crates/core/tests/validate/solvers.rs",
+    "docs/rules.md",
+    "skills/ras-commander-desktop/SKILL.md"
+  ],
+  "not_checked": "The reviewers used stand-ins for HEC-RAS and the engine. The coordinator tried the reviewed version with HEC-RAS 7.0.2 and engine 0.7.2 on copies of Muncie, both ways of giving the permission. Network drives and terrain of several gigabytes were not tried."
+}

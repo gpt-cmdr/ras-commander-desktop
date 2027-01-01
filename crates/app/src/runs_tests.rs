@@ -1441,6 +1441,7 @@ fn start_in_another_process() {
         progress: false,
         reports: None,
         looked_at: None,
+        approved: None,
     };
     engine::run(&req, &std::sync::atomic::AtomicBool::new(false), |_| {});
 }
@@ -1647,4 +1648,39 @@ fn read_only_confirmation_survives_reload() {
             .unwrap()
             .contains("this session")
     );
+}
+
+/// Two plans were asked to be run with the solver, one after the other. Meanwhile HEC-RAS saves which
+/// plan is open in it. The files that the solver reads stay as they are.
+#[test]
+fn a_waiting_run_starts_although_another_plan_was_opened_in_hec_ras() {
+    let _window = one_window();
+    let (prj, engine) = small_project("rev-c1");
+    let dir = prj.parent().unwrap().to_owned();
+    does(&dir, "01", "hold");
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    app.at_once = 1;
+    app.hold_maps = true;
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    let ctx = h.ctx.clone();
+    h.state_mut().ask_runs(&[0, 1], &[Solver::Faer], &ctx);
+    wait(&mut h, "one runs and one waits", |a| {
+        a.active("p01").is_some() && a.waiting("p02")
+    });
+    let runs = h.state().project.as_ref().unwrap().runs_dir();
+    let held = || {
+        let all = std::fs::read_dir(&runs).ok()?.flatten().map(|e| e.path());
+        all.into_iter().find(|p| p.join("engine.stderr").exists())
+    };
+    wait(&mut h, "the solver holds", |_| held().is_some());
+    let text = std::fs::read_to_string(&prj).unwrap();
+    std::fs::write(&prj, text.replace("Current Plan=p02", "Current Plan=p01")).unwrap();
+    std::fs::write(held().unwrap().join("go"), "finish").unwrap();
+    wait(&mut h, "both over", |a| a.runs.len() == 2 && !a.busy());
+    let second = h.state().runs.iter().find(|r| r.plan == "p02").unwrap();
+    assert_eq!(second.status, Status::Written, "{:?}", second.message);
+    drop(h);
+    remove(dir);
 }

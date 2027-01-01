@@ -341,7 +341,8 @@ pub struct App {
     typing: Option<egui::Id>,
     selected: usize,
     mode: Mode,
-    validation: validation::Page,
+    validation: Box<validation::Page>,
+    batch: Option<Box<validation::Batch>>,
     plans_pending: bool,
     /// The panels around the map. `below` is what the drawer under it shows.
     plan_panel: bool,
@@ -502,6 +503,7 @@ impl App {
             selected: 0,
             mode: Mode::Plans,
             validation: Default::default(),
+            batch: None,
             plans_pending: false,
             tables: None,
             below,
@@ -694,6 +696,7 @@ impl App {
                     .group([snapshots::record_key(&record)].into());
             }
             self.running.push(plans::Active {
+                approved: None,
                 run: (self.agent.snapshots).found(record, _ctx, self.settings.attempts()),
                 log: VecDeque::new(),
             });
@@ -946,6 +949,7 @@ impl App {
         }
         self.poll_runs(ctx);
         self.poll_make(ctx);
+        self.poll_batch(ctx);
         self.poll_copy(ctx);
     }
 
@@ -988,16 +992,8 @@ impl App {
         egui::Panel::bottom("line")
             .frame(look::line(ui, 1))
             .show(ui, |ui| self.bottom_line(ui, &ctx));
-        if !self.notices.is_empty() {
-            // A notice must not push Run down or Stop up. Size the panel for this frame's messages
-            // so even a second click straight after dismissing the first hits the right notice.
-            let rows = self.notices.len().min(4) as f32;
-            let gap = ui.spacing().item_spacing.y;
-            let height = 8. + rows * ui.spacing().interact_size.y + (rows - 1.) * gap;
-            egui::Panel::bottom("notices")
-                .exact_size(height)
-                .frame(look::line(ui, 4))
-                .show(ui, |ui| self.notices(ui));
+        if self.mode != Mode::Validate || self.project.is_none() {
+            self.notice_panel(ui)
         }
         if self.project.is_none() {
             egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, &ctx));
@@ -1034,6 +1030,19 @@ impl App {
         self.typing = typing(&ctx);
     }
 
+    fn notice_panel(&mut self, ui: &mut Ui) {
+        if !self.notices.is_empty() {
+            // A notice must not push Run down or Stop up. Size the panel for this frame's messages
+            // so even a second click straight after dismissing the first hits the right notice.
+            let rows = self.notices.len().min(4) as f32;
+            let gap = ui.spacing().item_spacing.y;
+            let height = 8. + rows * ui.spacing().interact_size.y + (rows - 1.) * gap;
+            egui::Panel::bottom("notices")
+                .exact_size(height)
+                .frame(look::line(ui, 4))
+                .show(ui, |ui| self.notices(ui));
+        }
+    }
     fn plans_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         // Every panel can be resized. The limits leave some of the map in view.
         let (width, height) = (ui.available_width(), ui.available_height());

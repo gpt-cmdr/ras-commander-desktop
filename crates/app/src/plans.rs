@@ -42,6 +42,7 @@ fn unresolved(r: &NativeRun) -> String {
 /// A run in progress, with what it has said so far.
 pub(super) struct Active {
     pub run: Running,
+    pub approved: Option<std::sync::Arc<Texts>>,
     pub log: VecDeque<String>,
 }
 
@@ -271,6 +272,7 @@ impl App {
                 .unwrap_or_default()
                 .as_millis() as u64;
             self.running.push(Active {
+                approved: request.approved.clone(),
                 run: self.agent.snapshots.engine(request, version, ctx),
                 log: VecDeque::new(),
             });
@@ -278,6 +280,7 @@ impl App {
     }
 
     pub(super) fn stop_all(&mut self) {
+        self.stop_batch();
         for r in self.queue.drain(..) {
             self.agent.snapshots.stopped(super::snapshots::key(&r));
         }
@@ -295,6 +298,12 @@ impl App {
             a.log.extend(news.lines);
             a.log.drain(..a.log.len().saturating_sub(engine::LOG_LINES));
             let going = result.is_none();
+            if let Some(r) = &result
+                && let Some(b) = &mut self.batch
+                && let Some(id) = &a.approved
+            {
+                b.ended(id, r);
+            }
             ended.extend(result);
             going
         });
@@ -1118,22 +1127,13 @@ impl App {
                     let used = path.file_name().unwrap_or_default().to_string_lossy();
                     look::says(ui, Tone::Warn, format!("{why}. {used} is used instead."));
                 }
-                if let Input::Ready { newer_sources, .. } = &p.input
-                    && !newer_sources.is_empty()
-                {
+                if let Some(edit) = p.edits() {
                     let why = if self.hec_ras {
                         "HEC-RAS will prepare this again."
                     } else {
                         "The engine does not see those edits until the plan is prepared again."
                     };
-                    look::says(
-                        ui,
-                        Tone::Warn,
-                        format!(
-                            "Edited since Pre-compute: {}. {why}",
-                            newer_sources.join(", ")
-                        ),
-                    );
+                    look::says(ui, Tone::Warn, format!("{edit}. {why}"));
                 }
                 if self.input().is_some() {
                     self.solvers(ui, ctx);
@@ -1310,6 +1310,11 @@ impl App {
     pub(super) fn not_now(&self, plans: &[&PlanRow]) -> Option<String> {
         if let Some(why) = self.being_read() {
             return Some(why.into());
+        }
+        if let Some(b) = &self.batch
+            && plans.iter().any(|p| p.number == b.plan)
+        {
+            return Some("This plan is waiting for a comparison".into());
         }
         if self.before.is_some() {
             return Some("The engine is looking at the plans".into());

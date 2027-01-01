@@ -76,6 +76,13 @@ pub(super) fn group(groups: &mut Vec<(String, Vec<String>)>, text: String, plan:
     }
 }
 
+/// After a full stop, rather than after a plan number or “With it,”.
+pub(super) fn sentence(a: &Assessment) -> String {
+    let mut text = consequence(a);
+    text[..1].make_ascii_uppercase();
+    text
+}
+
 /// What the permission that a plan needs means for its results.
 pub(super) fn consequence(a: &Assessment) -> String {
     let (mut known, mut unknown): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
@@ -162,6 +169,9 @@ impl App {
     }
 
     pub(super) fn key_of(&self, plan: &PlanRow) -> Option<Key> {
+        self.check_key(plan, false)
+    }
+    pub(super) fn check_key(&self, plan: &PlanRow, prepared: bool) -> Option<Key> {
         let Input::Ready { path, .. } = &plan.input else {
             return None;
         };
@@ -169,7 +179,10 @@ impl App {
             input: path.clone(),
             read: self.read,
             allowed: OptIn::default(),
-            version: self.version_for(plan),
+            version: Version::ALL
+                .into_iter()
+                .find(|v| prepared && v.release() == plan.written_by)
+                .or_else(|| self.version_for(plan)),
         })
     }
 
@@ -299,18 +312,26 @@ impl App {
         of_version(&plan.written_by, said)
     }
 
-    /// Takes in what the engine said of the selected plan and the one an agent asks to run. A look at
-    /// one the user has gone past is ended.
+    /// Keep unfinished checks only while a page, an approved run or the agent needs them.
     pub(super) fn poll_checks(&mut self) {
         for look in self.checks.values_mut() {
             let stopped = |s| (s, Err(STOPPED.into()));
             look.job.poll_or(|| Solver::ALL.map(stopped).into());
         }
-        let selected = self.key();
-        let asked = self.agent.ask.as_ref().map(|a| &a.key);
-        self.checks.retain(|k, look| {
-            look.job.ready().is_some() || Some(k) == selected.as_ref() || Some(k) == asked
-        });
+        let plans = self.project.iter().flat_map(|p| &p.plans);
+        let validate = self
+            .validation
+            .plan
+            .filter(|_| self.mode == super::Mode::Validate);
+        let batch = self.batch.as_ref().map(|b| &b.plan);
+        let plan = plans
+            .enumerate()
+            .filter(|(i, p)| Some(*i) == validate || Some(&p.number) == batch);
+        let mut wanted: Vec<_> = plan.filter_map(|(_, p)| self.check_key(p, true)).collect();
+        wanted.extend(self.key());
+        wanted.extend(self.agent.ask.as_ref().map(|a| a.key.clone()));
+        self.checks
+            .retain(|k, look| look.job.ready().is_some() || wanted.contains(k));
     }
 
     /// The plan that has this input.
@@ -527,6 +548,7 @@ impl App {
             progress: about.progress,
             reports: seen.and_then(|a| about.reports(&a.features)),
             looked_at: seen.and_then(|a| a.looked_at),
+            approved: None,
         })
     }
 

@@ -344,9 +344,18 @@ impl App {
         let Some(tools) = self.tools(ctx).cloned() else {
             return;
         };
-        let common = common(&tools, plans);
+        self.release_list(ui, ctx, plans, &tools, common(&tools, plans));
+    }
+    pub(super) fn release_list(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        plans: &[&PlanRow],
+        tools: &Tools,
+        common: Option<String>,
+    ) {
         let shown = self.make.release.clone().or(common.clone());
-        let shown = self.make.not_found(&tools).or(shown);
+        let shown = self.make.not_found(tools).or(shown);
         let shown = shown.unwrap_or(EACH.into());
         // The one it was authored in may not be installed.
         let authored = plans.iter().map(|p| p.authored_in.as_str());
@@ -361,7 +370,7 @@ impl App {
             None => "The installed HEC-RAS that runs the plans".into(),
         };
         let hint = match shown == EACH {
-            true => format!("{hint}\n{}", by_version(&tools, plans)),
+            true => format!("{hint}\n{}", by_version(tools, plans)),
             false => hint,
         };
         egui::ComboBox::from_id_salt("HEC-RAS release")
@@ -381,6 +390,7 @@ impl App {
                 }
             })
             .response
+            .accessible_name("HEC-RAS version")
             .on_hover_text(hint);
     }
 
@@ -449,6 +459,7 @@ impl App {
 
     /// Ends the work of HEC-RAS, and what was to follow it. What follows an earlier order stays.
     pub(super) fn stop_hec_ras(&mut self) {
+        self.stop_batch();
         let stopped = self.make.stop();
         self.later.retain(|b| !b.is_about(&stopped));
     }
