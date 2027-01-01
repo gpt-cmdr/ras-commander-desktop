@@ -282,7 +282,7 @@ impl App {
                         if !details.is_empty() {
                             ui.menu_button("Details", |ui| {
                                 ui.set_max_width(500.0);
-                                ui.label(details);
+                                ui.vertical(|ui| ui.label(details));
                                 if ui.button("Copy").clicked() {
                                     ui.ctx().copy_text(details.clone());
                                     ui.close();

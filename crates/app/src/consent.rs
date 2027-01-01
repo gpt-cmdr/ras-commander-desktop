@@ -79,7 +79,7 @@ impl App {
         let text = Tone::Going.text(ui, word);
         let (sign, _) = MenuButton::new(text).ui(ui, |ui| {
             ui.set_max_width(260.0);
-            ui.label(STREETS);
+            ui.vertical(|ui| ui.label(STREETS));
             if ui.button("Turn the street map off").clicked() {
                 self.switch(Consent::StreetMap, false, &ui.ctx().clone());
                 // A click does that by itself, a key does not.
