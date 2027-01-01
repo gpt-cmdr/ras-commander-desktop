@@ -318,6 +318,16 @@ fn hec_ras(project: &str, exe: &str, task: &str, n: &str) {
     }
     let text = std::fs::read_to_string(folder.join(format!("M.p{n}"))).unwrap_or_default();
     if text.contains("Fake=slow") && task == "compute" {
+        // A Stop test can see exactly when the child has gone, even if its parent is gone first.
+        let _child = text
+            .lines()
+            .find_map(|s| s.strip_prefix("Fake log="))
+            .map(|log| {
+                let file = std::fs::File::create(std::path::Path::new(log).with_extension("child"))
+                    .unwrap();
+                file.lock().unwrap();
+                file
+            });
         std::thread::sleep(std::time::Duration::from_secs(6));
     }
     made(folder, n, task == "prepare", exe);

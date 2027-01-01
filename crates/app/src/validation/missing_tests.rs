@@ -106,6 +106,11 @@ fn missing_first_run_repeat_and_restart() {
     }
     until(&mut h, "result records", |a| a.validation.missing.checked());
     picture(&mut h, "missing-complete");
+    assert_eq!(
+        h.state().validation.pair,
+        [0, 1],
+        "show the pair before repeats"
+    );
     assert_eq!(counts(h.state()), (2, 1));
     let p = &h.state().validation;
     assert!(p.entries[p.pair[0]].hec && !p.entries[p.pair[1]].hec);
@@ -928,9 +933,18 @@ fn missing_d1_stop_hec_ras_with_once_more() {
         a.make.computes() && a.make.work.is_some() && !starts(&log).is_empty()
     });
     h.run_steps(10);
+    let lock = log.with_extension("child");
+    wait(&mut h, "HEC-RAS child", |_| {
+        fs::File::open(&lock)
+            .is_ok_and(|f| matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock)))
+    });
     let before = starts(&log);
     press(&mut h, "Stop HEC-RAS");
     settled(&mut h);
+    fs::File::open(lock)
+        .unwrap()
+        .try_lock()
+        .expect("HEC-RAS child still running after Stop");
     let after = starts(&log);
     assert_eq!(before, after, "HEC-RAS was started again after Stop");
 }
@@ -947,6 +961,7 @@ fn missing_d2_hec_ras_fails_with_once_more() {
     settled(&mut h);
     let all = starts(&log);
     assert_eq!(all.len(), 1, "a run that failed was repeated");
+    h.get_by_label("Choose the results and press Compare when ready.");
 }
 
 fn again(name: &str, lines: &str) {
@@ -1183,14 +1198,14 @@ fn missing_large_window_with_notice() {
     let at = h.get_by_label("Run and compare").rect();
     run(&mut h);
     solver_folder(&mut h);
-    h.state_mut()
-        .report(Notice::General, "One more result needed".into());
-    h.run_steps(5);
+    h.get_by_label("The comparison opens here when both results are ready.");
     for dark in [false, true] {
         h.state_mut().settings.dark = dark;
         h.run_steps(4);
         picture(&mut h, &format!("missing-running-{dark}"));
     }
+    h.state_mut().report(Notice::General, "Test notice".into());
+    h.run_steps(5);
     assert_eq!(at, h.get_by_label("Run and compare").rect());
     release_solver(&mut h);
     settled(&mut h);
