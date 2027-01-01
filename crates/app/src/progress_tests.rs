@@ -93,7 +93,7 @@ impl Told {
         self.h.state_mut().stop_all();
         wait(&mut self.h, "stop", |a| !a.busy());
         drop(self.h);
-        std::fs::remove_dir_all(&self.dir).unwrap();
+        remove(&self.dir);
     }
 }
 
@@ -388,7 +388,7 @@ fn hec_ras_says_its_stage_in_the_same_places() {
         h.state_mut().make.stop();
         wait(&mut h, "stop", |a| !a.make.working());
         drop(h);
-        std::fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 }
 
@@ -421,5 +421,5 @@ fn the_stage_is_that_of_the_plan_that_is_worked_on() {
     h.state_mut().make.stop();
     wait(&mut h, "stop", |a| !a.make.working());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }

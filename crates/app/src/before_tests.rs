@@ -222,7 +222,7 @@ fn a_run_that_needs_a_permission_is_known_to_report() {
     h.state_mut().stop_all();
     wait(&mut h, "stop", |a| !a.busy());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// How far the results are off differs from solver to solver.

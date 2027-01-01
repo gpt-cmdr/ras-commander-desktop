@@ -198,7 +198,7 @@ fn a_leftover_job_has_its_stage_at_the_first_look() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_nothing_beside(&prj);
-    std::fs::remove_dir_all(beside(&prj)).unwrap();
+    remove(beside(&prj));
 }
 
 #[test]
