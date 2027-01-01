@@ -990,13 +990,14 @@ fn a_click_on_the_line_at_the_bottom_counts_when_a_text_comes_at_that_moment() {
             pressed,
             modifiers: Default::default(),
         };
-        // It is said after 0.3 s. Each of these steps takes 0.25 s, and a click less than 0.8 s.
         let (_held, never) = std::sync::mpsc::channel();
-        h.state_mut().offer = Some(Job::Working(never));
         h.event(egui::Event::PointerMoved(at));
         h.event(button(true));
         h.step();
         assert!(h.query_by_label(TEXT).is_none());
+        // As if it had gone on for a while. So it is said at once.
+        h.state_mut().waits = [Some(0.0); 6];
+        h.state_mut().offer = Some(Job::Working(never));
         h.step();
         assert!(h.query_by_label(TEXT).is_some());
         h.event(button(false));
