@@ -294,7 +294,8 @@ impl NativeRun {
         }
         // What the files are named after counts, whatever the record says.
         run.plan = plan_number(Path::new(plan));
-        run.output = output.filter(|_| whole);
+        // A file that was put there is not the results of a run that has none.
+        run.output = output.filter(|_| whole && run.status() != Status::Failed);
         run.not_read = not_read;
         run.snapshot_error = crate::snapshots::Store::problem_in(&folder);
         run.folder = folder;

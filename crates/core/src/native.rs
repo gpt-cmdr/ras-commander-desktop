@@ -647,32 +647,23 @@ fn hdf_name(plan: &Path, task: Task) -> String {
     }
 }
 
-/// Whether results that lie in their place are the ones that were made. They were whole before they got that
-/// name, so their size says it when another program doesn't let the others be read.
-fn same(made: &Path, there: &Path) -> bool {
+/// Whether two files have the same in them. Not when one of them can't be read.
+fn same(a: &Path, b: &Path) -> bool {
     let size = |p: &Path| p.metadata().map(|m| m.len()).ok();
-    let Some(made_size) = size(made) else {
-        return matches!(made.try_exists(), Ok(false));
-    };
-    let hash = |p: &Path| {
-        let hash = |f| crate::validate::hash(f, &AtomicBool::new(false), None, &|_| ());
-        File::open(p).and_then(hash)
-    };
-    size(there) == Some(made_size)
-        && match (hash(made), hash(there)) {
-            (Ok(made), Ok(there)) => made == there,
-            (made, _) => made.is_err(),
-        }
+    let hash = |p| crate::validate::result_hash(p, &AtomicBool::new(false)).ok();
+    size(a) == size(b) && hash(a).is_some_and(|a| hash(b) == Some(a))
 }
 
 /// Checks what was made for a plan and moves it out of the copy into the folder of its record, with what
 /// else HEC-RAS wrote and whether this was the last plan. Returns what went wrong although the results
-/// are kept. After a window was ended by force on the way, the next one does the rest.
+/// are kept. After a window was ended by force on the way, the next one does the rest. `moved` says that the
+/// results in their place, if there are any, were moved there from the copy.
 fn keep(
     copy: &Path,
     plan: &Path,
     to: &Path,
     task: Task,
+    moved: bool,
     extras: Option<(&mut Extras, bool)>,
 ) -> Result<Option<String>, NotKept> {
     let leads = |e| NotKept::NotYet(format!("{}.", attempt::reason(e).trim_end_matches('.')));
@@ -739,11 +730,21 @@ fn keep(
         files.iter().try_for_each(|f| read(f))?;
         Ok(look())
     };
-    // What lies there counts, also when an earlier window brought it. Nothing has to replace it then.
-    let there = wrong(to)?.is_none() && same(&copy.join(&hdf), &to.join(&hdf));
+    // An earlier window can have brought them. Nothing has to replace them then.
+    let source = copy.join(&hdf);
+    let there = wrong(to)?.is_none()
+        && match source.try_exists() {
+            Ok(false) => moved,
+            _ => same(&source, &to.join(&hdf)),
+        };
     let broken = if there { None } else { wrong(copy)? };
     let mut more = Ok(());
     if broken.is_none() {
+        for half in std::fs::read_dir(to).into_iter().flatten().flatten() {
+            if half.path().extension().is_some_and(|e| e == "part") {
+                let _ = std::fs::remove_file(half.path());
+            }
+        }
         more = match (extras, task) {
             (Some((extras, last)), Task::Compute) => extras.keep(to, last),
             (Some((extras, _)), Task::Prepare) => extras.keep_messages(to),
@@ -767,14 +768,21 @@ fn keep(
     }
     #[cfg(all(test, windows))]
     crash_tests::pause("results", plan);
-    if let Some(there) = wrong(to)? {
-        return Err(match broken {
-            None => NotKept::NotYet(there),
-            Some(e) => {
-                let e = if copy.join(&hdf).exists() { e } else { there };
-                NotKept::Useless(with_messages(&e, copy, plan))
-            }
-        });
+    match (broken, wrong(to)?) {
+        (None, None) => {}
+        (None, Some(there)) => return Err(NotKept::NotYet(there)),
+        (Some(made), there) => {
+            let e = match there {
+                _ if source.exists() => made,
+                Some(there) => there,
+                None => format!(
+                    "The results that HEC-RAS made are gone. There is a file with their name in {}, but \
+                     nothing says that it is of this run.",
+                    outside::shown(to)
+                ),
+            };
+            return Err(NotKept::Useless(with_messages(&e, copy, plan)));
+        }
     }
     // HEC-RAS makes its own for the next plan.
     for name in &companions {
@@ -1412,15 +1420,16 @@ mod tests {
         write("M.p02.tmp.hdf", &made_up::hdf("02", ""));
         write("M.x04", made_up::execution("02").as_bytes());
         write("M.b02", b"HEC-RAS 6.6 Sept");
-        let useless = |to_keep: &Path, task| match keep(&to, &order.plans[0], to_keep, task, None) {
-            Err(NotKept::Useless(e)) => e,
-            other => panic!("{other:?}"),
-        };
+        let useless =
+            |to_keep: &Path, task| match keep(&to, &order.plans[0], to_keep, task, false, None) {
+                Err(NotKept::Useless(e)) => e,
+                other => panic!("{other:?}"),
+            };
         let e = useless(&kept, order.task);
         assert!(e.contains("cannot be used: M.b02 is cut off"), "{e}");
         assert!(made(&order.runs_dir, &order.plans[0]).is_empty());
         write("M.b02", made_up::boundary("02").as_bytes());
-        keep(&to, &order.plans[0], &kept, order.task, None).unwrap();
+        keep(&to, &order.plans[0], &kept, order.task, false, None).unwrap();
         let found = made(&order.runs_dir, &order.plans[0]);
         assert_eq!(found.len(), 1);
         for name in ["M.b02", "M.x04"] {

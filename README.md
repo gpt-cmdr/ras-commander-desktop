@@ -182,13 +182,9 @@ begin with them.
 
 Results that can't be kept yet, because another program has them open or the drive is full, stay in the
 copy, and **Runs** says where that is and what is in the way. F5 tries again. **Leave them there**
-ends the waiting: the run then says **Not kept**, and the copy stays until you delete it. Results that have
-reached the project by then are checked once more instead, and the run is finished if they are whole.
-
-F5 also tries again to keep DSS and restart files that HEC-RAS wrote beside its results. The run is good
-without them, and **Runs** and the plan's page say which file is missing and where it is. HEC-RAS does not
-begin with the next plan, which could write into the same file. The copy stays until every file has arrived,
-or until you delete it.
+ends the waiting: the run then says **Not kept**, and the copy stays until you delete it. A results file that
+has reached the project by then is checked once more instead, and the run is finished if the file is whole and
+is the one that HEC-RAS made.
 
 A plan is worked on in one place at a time: while the engine or HEC-RAS has it, or it waits for one of
 them, the buttons that would start it again say so.

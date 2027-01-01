@@ -5,7 +5,7 @@
 //! The script reports through files in the folder of the note, so it needs no window: it writes what it
 //! says into `said`, and `04.taken` tells it that the results of plan 04 are out of its way.
 
-use super::extras::{Extras, has_files, patient};
+use super::extras::{Extras, State, has_files, patient, state};
 use super::runs::{NativeRun, now_ms, only_prepared, record};
 use super::{
     ANSWER_BOX, DEEP, HecRas, NotKept, Order, SCRIPT, STOPPED, Said, Task, copy_project, declined,
@@ -79,6 +79,9 @@ struct Attempt {
     plan: PathBuf,
     /// Where its record is, and later its results.
     folder: PathBuf,
+    /// The file with its results, as it was before it was moved there.
+    #[serde(default)]
+    made: Option<State>,
 }
 
 impl Attempt {
@@ -146,6 +149,7 @@ impl Job {
         let attempts = order.plans.iter().map(|plan| Attempt {
             plan: plan.clone(),
             folder: new_name(&order.runs_dir, plan),
+            made: None,
         });
         self.left = attempts.collect();
         fs::create_dir(&self.place).map_err(attempt::not_noted)?;
@@ -203,11 +207,6 @@ impl Job {
 
     fn save(&self) -> Result<(), String> {
         attempt::replace(&self.place.join(NOTE), self).map_err(attempt::not_noted)
-    }
-
-    /// Whether something that HEC-RAS made could not be kept yet.
-    fn is_late(&self) -> bool {
-        self.waits.is_some() || !self.extras.late.is_empty()
     }
 
     /// What a program wrote into a file of this note.
@@ -515,11 +514,7 @@ impl Job {
                 self.take(at, &said, ms, stop, say);
             }
             // The script waits for this with the next plan, which can write into the same files.
-            if !self.extras.late.is_empty() && !self.left.is_empty() {
-                let why = "HEC-RAS did not begin with this plan, because not everything that it wrote for \
-                           the one before could be kept yet.";
-                self.stuck = Some(why.into());
-            } else if self.waits.is_none()
+            if self.waits.is_none()
                 && !stop.is_some_and(|stop| stop.load(Ordering::Relaxed))
                 && let Err(e) = File::create(self.place.join(format!("{n}.taken")))
             {
@@ -533,6 +528,19 @@ impl Job {
         }
     }
 
+    /// Notes what the file with the results of a plan is like, before it is moved. Once it is gone, this tells
+    /// whether the one in its place is the one that was moved there.
+    fn moved(&mut self, at: usize, made: &Path) -> bool {
+        let known = |p: &Path| state(p).filter(|(_, time)| time.is_some());
+        let a = &mut self.left[at];
+        if let Some(made) = known(made) {
+            a.made = Some(made);
+            let _ = self.save();
+            return false;
+        }
+        a.made.is_some() && a.made == known(&a.folder.join(made.file_name().unwrap_or_default()))
+    }
+
     /// Keeps what HEC-RAS made for a plan.
     fn take(
         &mut self,
@@ -542,7 +550,7 @@ impl Job {
         stop: Option<&AtomicBool>,
         say: &dyn Fn(Said),
     ) {
-        let Attempt { plan, folder } = self.left[at].clone();
+        let Attempt { plan, folder, .. } = self.left[at].clone();
         let messages = said["messages"].as_array().into_iter().flatten();
         let messages = messages.filter_map(Value::as_str).map(str::to_owned);
         self.extras.messages = messages.collect();
@@ -553,10 +561,12 @@ impl Job {
         let kept = match said["error"].as_str() {
             Some(e) => Err(with_messages(&format!("{e}{shown}"), &copy, &plan)),
             None => {
+                let hdf = copy.join(hdf_name(&plan, self.task));
+                let moved = self.moved(at, &hdf);
                 let extras = Some((&mut self.extras, self.left.len() == 1));
-                match keep(&copy, &plan, &folder, self.task, extras) {
+                match keep(&copy, &plan, &folder, self.task, moved, extras) {
                     Err(NotKept::NotYet(why)) => {
-                        let what = match copy.join(hdf_name(&plan, self.task)).is_file() {
+                        let what = match hdf.is_file() {
                             true => {
                                 let (made, others) = self.places();
                                 format!("kept yet. {why} {made}{others}")
@@ -610,7 +620,7 @@ impl Job {
 
     /// Keeps what the Rust pre-compute program made for a plan, or says why there is nothing.
     fn precomputed(&mut self, plan: &str, end: &EndState) -> Option<String> {
-        let (at, out) = (self.at(plan)?, &self.process.as_ref()?.path);
+        let (at, out) = (self.at(plan)?, self.process.as_ref()?.path.clone());
         if let EndState::Exited(code, _) = end
             && *code != 0
         {
@@ -618,18 +628,19 @@ impl Job {
             let why = why.or(self.text("log").lines().next().map(str::to_owned));
             return Some(why.unwrap_or_else(|| format!("exit code {code}")));
         }
-        let a = &self.left[at];
-        let read = self.read_by_rust(&a.plan);
+        let read = self.read_by_rust(&self.left[at].plan);
         // The copy that `out` is in can have become a link as well.
         if let Err(e) = inside(out.parent()?) {
             return Some(e.to_string());
         }
         let wanted = self.named.as_ref();
-        if let Some(why) = wanted.and_then(|w| of_another_release(out, &read, w)) {
+        if let Some(why) = wanted.and_then(|w| of_another_release(&out, &read, w)) {
             return Some(why);
         }
+        let moved = self.moved(at, &out.join(hdf_name(&read, Task::Prepare)));
+        let to = &self.left[at].folder;
         if let Err(NotKept::Useless(why) | NotKept::NotYet(why)) =
-            keep(out, &read, &a.folder, Task::Prepare, None)
+            keep(&out, &read, to, Task::Prepare, moved, None)
         {
             return Some(why);
         }
@@ -725,12 +736,9 @@ impl Job {
         }
         self.unsaved
             .retain(|(folder, run, _)| attempt::save(folder, DEEP, run).is_err());
-        if self.waits.is_none() {
-            let _ = self.extras.bring(false);
-        }
         let _ = self.save();
         self.pause("clearing");
-        if !self.is_late() {
+        if self.waits.is_none() {
             self.copies.retain(|c| !cleared(c, tries));
         }
         self.pause("cleared");
@@ -744,17 +752,12 @@ impl Job {
     /// Where the files of the first plan are: the results, and what was moved before something was in the
     /// way.
     fn places(&self) -> (String, String) {
-        let Attempt { plan, folder } = &self.left[0];
-        let late = self.extras.late.iter();
-        let late = late.filter_map(|(_, to)| Some(to.file_name()?.to_string_lossy().into_owned()));
-        let made: Vec<String> = std::iter::once(hdf_name(plan, self.task))
-            .chain(late)
-            .collect();
+        let Attempt { plan, folder, .. } = &self.left[0];
         let copy = outside::shown(&self.extras.copy);
         let others = has_files(folder).then(|| outside::shown(folder));
         let others = others.map(|folder| format!(" Other files of this run are in {folder}."));
         (
-            format!("{} stayed in {copy}.", made.join(", ")),
+            format!("{} stayed in {copy}.", hdf_name(plan, self.task)),
             others.unwrap_or_default(),
         )
     }
@@ -762,7 +765,7 @@ impl Job {
     /// Ends a plan whose files wait, because a person doesn't want to wait for that. They stay where they
     /// are.
     fn leave(mut self) {
-        let Attempt { plan, folder } = &self.left[0];
+        let Attempt { plan, folder, .. } = &self.left[0];
         let hdf = hdf_name(plan, self.task);
         // What is with the project already is only looked at once more.
         if folder.join(&hdf).is_file() || !self.extras.copy.join(&hdf).is_file() {
@@ -773,7 +776,7 @@ impl Job {
             "HEC-RAS has finished this plan, but the files it made were not kept. {made} Delete that \
              folder when you no longer need it.{others}"
         );
-        let copy = self.extras.leave();
+        let copy = std::mem::take(&mut self.extras.copy);
         self.copies.retain(|c| *c != copy);
         self.waits = None;
         self.end_as(0, |r| {
@@ -935,7 +938,7 @@ pub fn recover(project: &Path, notes: &Path, again: bool) -> Option<Job> {
                 job.identified();
                 going = Some(job);
             }
-            Some(false) if again || !job.is_late() => job.conclude(false),
+            Some(false) if again || job.waits.is_none() => job.conclude(false),
             _ => {}
         }
     }

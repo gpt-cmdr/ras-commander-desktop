@@ -1,7 +1,7 @@
 //! DSS and restart files that HEC-RAS writes into its copy of the project, beside the results.
 
-use super::outside::{one_case, shown};
-use crate::attempt::{reason, way};
+use super::outside::one_case;
+use crate::attempt::way;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -19,7 +19,7 @@ const MESSAGES: &str = "messages of HEC-RAS.txt";
 pub(super) const RUN: &str = "run.json";
 
 /// The size and the time.
-type State = (u64, Option<Duration>);
+pub(super) type State = (u64, Option<Duration>);
 
 /// Noted with the job, so that a later window can go on with it.
 #[derive(Default, Serialize, Deserialize)]
@@ -28,10 +28,6 @@ pub(super) struct Extras {
     /// The files the plans say they write: where in the copy, and the names they have in the project.
     written: HashMap<PathBuf, String>,
     known: HashMap<PathBuf, State>,
-    /// What is to lie beside the results of a plan and does not yet: where it is, and where it goes. The next
-    /// plan doesn't begin before that, so it is always of one plan.
-    #[serde(default)]
-    pub late: Vec<(PathBuf, PathBuf)>,
     /// What HEC-RAS showed while it worked on the plan that just ended.
     #[serde(skip)]
     pub messages: Vec<String>,
@@ -64,16 +60,13 @@ pub(super) fn patient<T>(mut once: impl FnMut() -> Result<T>) -> Result<T> {
 
 /// Moves a file, or copies it: others can have it open for reading.
 pub(super) fn take(from: &Path, to: &Path, stays: bool) -> Result<()> {
-    // Under its name it is always whole. An earlier window can have been ended on the way.
+    // Under its name it is always whole.
     let part = to.with_extension("part");
-    let _ = fs::remove_file(&part);
     patient(|| {
         if !stays && fs::rename(from, to).is_ok() {
             return Ok(());
         }
-        if fs::copy(from, &part)? != fs::metadata(from)?.len() {
-            return Err(std::io::ErrorKind::UnexpectedEof.into());
-        }
+        fs::copy(from, &part)?;
         // The first one is removed soon, and the computer can lose its power.
         fs::File::options().write(true).open(&part)?.sync_all()?;
         fs::rename(&part, to)
@@ -84,7 +77,7 @@ pub(super) fn take(from: &Path, to: &Path, stays: bool) -> Result<()> {
 }
 
 /// Nothing when there is no such file.
-fn state(path: &Path) -> Option<State> {
+pub(super) fn state(path: &Path) -> Option<State> {
     let about = fs::metadata(path).ok().filter(|a| a.is_file())?;
     let time = about.modified().ok();
     let time = time.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
@@ -99,7 +92,6 @@ impl Extras {
             copy: copy.to_owned(),
             written: written.map(|(p, name)| (one_case(&p), name)).collect(),
             known: HashMap::new(),
-            late: Vec::new(),
             messages: Vec::new(),
         };
         extras.known = extras.now();
@@ -121,9 +113,11 @@ impl Extras {
     }
 
     /// Keeps what HEC-RAS wrote since the plan before this one. A plan to come may read it, so only
-    /// the last one takes it out of the copy. The results count without what can't be kept yet.
+    /// the last one takes it out of the copy. What can't be kept is written down beside the rest:
+    /// the results count without it.
     pub fn keep(&mut self, to: &Path, last: bool) -> Result<()> {
         let now = self.now();
+        let copy = one_case(&self.copy);
         let mut new: Vec<&PathBuf> = now
             .iter()
             // HEC-RAS also touches DSS files it only reads.
@@ -136,6 +130,7 @@ impl Extras {
             .map(|(path, _)| path)
             .collect();
         new.sort();
+        let mut lost = String::new();
         let mut used = Vec::new();
         for path in new {
             // As written on disk, not in one case.
@@ -159,61 +154,20 @@ impl Extras {
             };
             let new = names.find(|p| !taken(p)).unwrap_or_default();
             used.push(one_case(&new));
-            self.late.push((path.clone(), new));
+            // A link can have come into the copy since, and lead even into the project.
+            let below = path.strip_prefix(&copy);
+            let deep = below.map_or(usize::MAX, |p| p.components().count() + 1);
+            if let Err(e) = way(path, deep).and_then(|()| take(path, &new, !last)) {
+                lost.push_str(&format!("{wanted} ({e})\n"));
+            }
         }
         self.known = now;
-        let noted = self.bring(!last);
+        let noted = match lost.as_str() {
+            "" => Ok(()),
+            lost => fs::write(to.join(NOT_KEPT), lost),
+        };
         self.keep_messages(to)?;
         noted
-    }
-
-    /// Takes what is late to the results, and writes down beside them what still can't be taken.
-    pub fn bring(&mut self, stays: bool) -> Result<()> {
-        let Some((_, first)) = self.late.first() else {
-            return Ok(());
-        };
-        let note = first.with_file_name(NOT_KEPT);
-        let (copy, folder) = (one_case(&self.copy), shown(&self.copy));
-        // Without its drive nobody knows whether something is still there.
-        let there = self.copy.parent().is_some_and(Path::is_dir);
-        let (mut late, mut waits, mut text) = (self.late.clone(), false, String::new());
-        late.retain(|(from, to)| {
-            let gone = there && matches!(from.try_exists(), Ok(false));
-            // A link can have come into the copy since, and lead even into the project.
-            let below = from.strip_prefix(&copy);
-            let deep = below.map_or(usize::MAX, |p| p.components().count() + 1);
-            let why = match way(from, deep).and_then(|()| take(from, to, stays)) {
-                Ok(()) => return false,
-                // An earlier window that was ended on the way can have moved it.
-                Err(_) if gone && to.is_file() => return false,
-                Err(_) if gone => format!("It was in {folder} and is not there any more."),
-                Err(e) => {
-                    let why = reason(e);
-                    let why = why.trim_end_matches('.');
-                    format!("{why}. It is still in {folder}. F5 tries again.")
-                }
-            };
-            waits |= !gone;
-            text += &format!("{}: {why}\n", name(to));
-            true
-        });
-        match text.as_str() {
-            "" => match patient(|| fs::remove_file(&note)) {
-                Err(e) if note.is_file() => return Err(e),
-                _ => {}
-            },
-            text => fs::write(&note, text)?,
-        }
-        self.late = late.into_iter().filter(|_| waits).collect();
-        Ok(())
-    }
-
-    /// Waits for nothing any more, and returns the copy.
-    pub fn leave(&mut self) -> PathBuf {
-        for (_, to) in self.late.drain(..) {
-            let _ = fs::remove_file(to.with_file_name(NOT_KEPT));
-        }
-        std::mem::take(&mut self.copy)
     }
 
     pub fn keep_messages(&self, to: &Path) -> Result<()> {
