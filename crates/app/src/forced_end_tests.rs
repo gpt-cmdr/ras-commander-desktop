@@ -582,7 +582,9 @@ fn a_file_that_was_not_kept_is_named_beside_the_results() {
     let file = "Out.dss could not be kept: another program has it open.";
     let folder = copy.file_name().unwrap().to_str().unwrap();
     assert!(why.starts_with(file) && why.ends_with(folder), "{why}");
-    h.get_by_label("Not kept: p07");
+    // The list of plans says that there are results.
+    h.get_by_label("Not kept");
+    h.get_by_label("Never computed HEC-RAS results");
     // On the plan's page and under Runs.
     assert_eq!(h.query_all_by_label_contains(&why).count(), 2);
     assert!(h.query_by_label(LEAVE).is_none() && h.query_by_label("View results").is_some());
@@ -592,18 +594,18 @@ fn a_file_that_was_not_kept_is_named_beside_the_results() {
     assert!(told["message"] == why && told["status"] == "not_kept");
     assert_eq!(told["has_results"], true);
     pictures(&mut h, "a DSS file was not kept");
+    // It is the person's now, also when nobody has it open any more.
+    drop(held.unwrap());
+    press_reload(&mut h);
+    wait(&mut h, "the project", |a| a.opening.is_none());
+    assert_eq!(hec_ras_run(h.state()).not_kept.as_ref(), Some(&why));
+    let kept = std::fs::read_to_string(copy.join("Out.dss")).unwrap();
+    assert_eq!(kept, "before\nplan 07\n");
     // A snapshot draws the results, and those of the stand-in have no mesh.
     let results = hec_ras_run(h.state()).output.clone().unwrap();
     std::fs::copy("../core/tests/data/turned.hdf", results).unwrap();
     let says = h.state().agent.snapshots.of_plan("p07");
     assert!(says.contains(file) && !says.contains("not kept."), "{says}");
-    // It is the person's now, also when nobody has it open any more.
-    drop(held.unwrap());
-    press_reload(&mut h);
-    wait(&mut h, "the project", |a| a.opening.is_none());
-    assert_eq!(hec_ras_run(h.state()).not_kept, Some(why));
-    let kept = std::fs::read_to_string(copy.join("Out.dss")).unwrap();
-    assert_eq!(kept, "before\nplan 07\n");
     drop(h);
     remove(beside(&prj));
 }
