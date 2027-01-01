@@ -1,4 +1,5 @@
 use super::*;
+use crate::attempt::save;
 use std::fs;
 
 fn no_run_notes(notes: &Path) {
@@ -67,7 +68,14 @@ fn wait(done: impl Fn() -> bool) {
         std::thread::sleep(Duration::from_millis(30));
     }
 }
-pub(super) fn interrupted(at: &str) -> Request {
+/// A solver that goes on without a window, and the file that lets it end.
+pub(crate) fn without_window(name: &str) -> (attempt::Identity, PathBuf) {
+    let req = interrupted(name);
+    let record = reopen(&req.runs_dir, &req.notes).pop().unwrap();
+    let id = attempt::identify(record.extra["pid"].as_u64().unwrap() as u32);
+    (id.unwrap(), folder(&req).join("go"))
+}
+fn interrupted(at: &str) -> Request {
     let req = setup(at);
     let at = at.split_once('-').map_or(at, |(step, _)| step);
     if matches!(at, "working" | "spawned") {
@@ -84,7 +92,7 @@ pub(super) fn interrupted(at: &str) -> Request {
     child.wait().unwrap();
     req
 }
-pub(super) fn folder(req: &Request) -> PathBuf {
+fn folder(req: &Request) -> PathBuf {
     fs::read_dir(&req.runs_dir)
         .unwrap()
         .next()
@@ -277,7 +285,7 @@ fn stop_rechecks_the_process_and_keeps_the_partial_files() {
         assert_eq!(run.finished().unwrap().status, Status::Unknown);
         fs::write(&note, local.to_string()).unwrap();
         assert_eq!(
-            recovery::identify(local["identity"]["pid"].as_u64().unwrap() as u32)
+            attempt::identify(local["identity"]["pid"].as_u64().unwrap() as u32)
                 .unwrap()
                 .created,
             created
@@ -552,7 +560,7 @@ fn reader_never_sees_part_of_a_record() {
         start.wait();
         for i in 0..24 {
             r.message = Some("x".repeat(5000 + i));
-            save(&r).unwrap();
+            save(&r.folder, 2, &r).unwrap();
         }
     });
 }

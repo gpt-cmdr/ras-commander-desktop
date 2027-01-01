@@ -916,6 +916,45 @@ fn preprocessing_that_stops_says_why_and_offers_the_rest() {
     end(h, &dir);
 }
 
+/// Something is in the way of the new files. Nothing runs with the old ones, and the question says why.
+#[test]
+fn preprocessed_files_that_wait_are_named_in_the_question() {
+    let _window = one_window();
+    // The stand-in goes on with p07 until a file beside the project says so.
+    let beside = std::env::temp_dir().join("ras-gui-files-wait");
+    let _ = std::fs::remove_dir_all(&beside);
+    let (mut app, dir) = project("files-wait/model", &[("07", "6.4.1 lacks a table")]);
+    app.settings.file = Some(beside.join("settings/settings.json"));
+    let listed = std::fs::read_to_string(dir.join("M.prj")).unwrap();
+    std::fs::write(dir.join("M.prj"), listed + "Plan File=p07\n").unwrap();
+    let text = std::fs::read_to_string(dir.join("M.p04")).unwrap();
+    std::fs::write(dir.join("M.p07"), text.replace("04", "07")).unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    on_the_card(&mut h);
+    ask(&mut h, &["p07"]);
+    press(&mut h, "Run 1 plan");
+    wait(&mut h, "HEC-RAS", |_| beside.join("hec-ras.pid").exists());
+    let made = std::fs::read_dir(dir.join("fast-unsteady-runs/hec-ras")).unwrap();
+    let folder = made.flatten().next().unwrap().path();
+    std::fs::create_dir(folder.join("M.p07.tmp.hdf")).unwrap();
+    std::fs::write(beside.join("go"), "").unwrap();
+    question(&mut h);
+    h.get_by_label_contains("p07: preprocessing stopped: HEC-RAS has finished this plan, but");
+    assert!(h.state().runs.is_empty());
+    press(&mut h, "Cancel");
+    h.run_steps(3);
+    // The plan has the files it had.
+    choose(&mut h, 6);
+    wait(&mut h, "assessment", checked);
+    h.run_steps(3);
+    h.get_by_label("Never computed Preprocessed with 6.4.1");
+    h.get_by_label("Files of p07 not kept yet");
+    super::early_tests::looked(&mut h);
+    drop(h);
+    std::fs::remove_dir_all(&beside).unwrap();
+}
+
 #[test]
 fn the_first_reason_is_the_one_of_hec_ras() {
     let says = "\nHEC-RAS says:\nNo boundary at A\nStopped";

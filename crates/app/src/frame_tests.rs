@@ -973,8 +973,18 @@ fn the_line_at_the_bottom_stops_hec_ras_too() {
     h.run_steps(3);
     press(&mut h, "Create them");
     wait(&mut h, "work", |a| a.make.stage("p06") == Some(true));
-    wait(&mut h, "stage", |a| a.make.at.is_some());
-    h.get_by_label("HEC-RAS 6.6, p06: Geometry preprocessor");
+    wait(&mut h, "news", |a| {
+        a.make.now().is_some_and(|now| now.contains("nothing"))
+    });
+    // What is in the way, and not the stage it was in.
+    let quiet = "HEC-RAS 6.6 is preparing p06, but nothing has moved since 14:32";
+    let bottom = h.ctx.content_rect().bottom() - 40.0;
+    let said = |h: &Harness<'static, App>| {
+        let mut said = h.get_all_by_label(quiet);
+        said.any(|label| label.rect().top() > bottom)
+    };
+    assert!(said(&h));
+    assert!(h.query_by_label_contains("Geometry preprocessor").is_none());
     press(&mut h, "Stop the work of HEC-RAS");
     wait(&mut h, "stop", |a| !a.make.working());
     drop(h);

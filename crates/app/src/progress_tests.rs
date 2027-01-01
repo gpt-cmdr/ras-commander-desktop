@@ -96,11 +96,11 @@ impl Told {
     }
 }
 
-/// How often this is drawn, whatever a screen reader is told.
-fn drawn(h: &Harness<'static, App>, text: &str) -> usize {
+/// How often this is drawn in full, whatever a screen reader is told.
+pub(super) fn drawn(h: &Harness<'static, App>, text: &str) -> usize {
     let texts = look::tests::texts(&h.output().shapes);
-    let same = texts.iter().filter(|(t, _)| t.galley.text() == text);
-    same.count()
+    let whole = texts.iter().filter(|(t, _)| !t.galley.elided);
+    whole.filter(|(t, _)| t.galley.text() == text).count()
 }
 
 #[test]

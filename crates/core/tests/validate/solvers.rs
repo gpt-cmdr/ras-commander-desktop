@@ -732,6 +732,7 @@ fn native_and_copy_workers_respect_the_comparison() {
             native::Order {
                 project: t.0.input.clone(),
                 runs_dir: t.0.runs_dir.clone(),
+                notes: t.0.notes.clone(),
                 plans: vec![t.0.input.clone()],
                 task: native::Task::Compute,
                 hec_ras: Err("not installed".into()),

@@ -60,7 +60,7 @@ pub(super) fn read_again(h: &mut Harness<'static, App>) {
     let ctx = h.ctx.clone();
     let project = &h.state().project.as_ref().unwrap().path;
     let project = Project::open(project).unwrap();
-    h.state_mut().refreshed(project, &ctx);
+    h.state_mut().refreshed(project, None, &ctx);
 }
 
 /// Whether the engine still looks at plans that were asked to be run.
@@ -111,7 +111,7 @@ pub(super) fn press_engine(h: &mut Harness<'static, App>) {
 }
 
 /// Reads the project again, with the menu behind its name.
-fn press_reload(h: &mut Harness<'static, App>) {
+pub(super) fn press_reload(h: &mut Harness<'static, App>) {
     let title = h.state().project.as_ref().unwrap().title.clone();
     press(h, &format!("Project: {title}"));
     press(h, "Reload");
@@ -945,7 +945,7 @@ fn switching_projects_discards_the_previous_map_override_and_ticks() {
         notes: vec![],
         hec_ras_runs: vec![],
     };
-    app.opened(path, Ok((project, vec![])), &egui::Context::default());
+    app.opened(path, Ok((project, vec![], None)), &egui::Context::default());
     assert!(app.crs.is_empty());
     assert!(app.ticked.is_empty());
     assert!(app.make.failed.is_empty());
@@ -977,7 +977,7 @@ fn projects_sharing_a_folder_do_not_share_plan_results() {
         record("old/model.a.p01.tmp.hdf"),
         record("old/model.a.p01.hdf"),
     ];
-    app.opened(path, Ok((project, runs)), &egui::Context::default());
+    app.opened(path, Ok((project, runs, None)), &egui::Context::default());
     assert_eq!(app.runs.len(), 2);
     assert!(
         app.runs
@@ -1872,7 +1872,8 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     });
     h.run_steps(3);
     let quiet = "preparing p06, but nothing has moved since 14:32";
-    assert_eq!(h.query_all_by_label_contains(quiet).count(), 2);
+    // Above the list, on the plan's page and in the line at the bottom.
+    assert_eq!(h.query_all_by_label_contains(quiet).count(), 3);
     let whole = h.query_all_by_label_contains("If you stop it, your project stays as it is.");
     assert_eq!(whole.count(), 1, "said once in full");
     // A message can have several sentences, and all of them are HEC-RAS's.
@@ -1882,7 +1883,7 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     make.doing = format!("HEC-RAS 6.6 is preparing p06, but {asks}");
     make.help = "Answer it in its window, or stop it.";
     h.run_steps(3);
-    assert_eq!(h.query_all_by_label_contains(asks).count(), 2);
+    assert_eq!(h.query_all_by_label_contains(asks).count(), 3);
     let help = format!("{asks} Answer it in its window, or stop it.");
     assert_eq!(h.query_all_by_label_contains(&help).count(), 1);
     picture(&mut h, "in HEC-RAS");

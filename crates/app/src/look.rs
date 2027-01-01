@@ -268,7 +268,19 @@ pub(super) fn standing(ui: &mut Ui, now: &Standing) {
         Some(false) => 0.0,
         _ => ui.text_style_height(&small),
     };
-    let size = vec2(ui.available_width(), stage + bar + rest);
+    let short = now.simulated.clone().unwrap_or_else(|| now.moment());
+    let wide = |text: &str| {
+        let text = egui::WidgetText::from(RichText::new(text).text_style(small.clone()));
+        let wrap = Some(egui::TextWrapMode::Extend);
+        text.into_galley(ui, wrap, f32::INFINITY, small.clone())
+            .size()
+            .x
+    };
+    // A long silence gets a line of its own where it would take the moment's room.
+    let both = wide(&short) + 8.0 + wide(&now.outlook());
+    let apart = now.silent.is_some() && !short.is_empty() && both > ui.available_width();
+    let more = if apart { rest } else { 0.0 };
+    let size = vec2(ui.available_width(), stage + bar + rest + more);
     let (all, response) = ui.allocate_exact_size(size, egui::Sense::hover());
     let at = |down: f32| all.left_top() + vec2(0.0, down);
     // Takes the second text on the left where the first has no room.
@@ -292,14 +304,14 @@ pub(super) fn standing(ui: &mut Ui, now: &Standing) {
         let groove = egui::Rect::from_min_size(at(stage), vec2(all.width(), PROGRESS));
         paint_progress(ui, groove, part as f32);
     }
-    let short = now.simulated.clone().unwrap_or_else(|| now.moment());
-    let moment = [now.moment(), short];
-    line(
-        stage + bar,
-        &small,
-        moment.map(RichText::new),
-        now.outlook(),
-    );
+    let moment = [now.moment(), short].map(RichText::new);
+    if apart {
+        line(stage + bar, &small, moment, String::new());
+        let none = [""; 2].map(RichText::new);
+        line(stage + bar + rest, &small, none, now.outlook());
+    } else {
+        line(stage + bar, &small, moment, now.outlook());
+    }
     read_as(&response, &now.read());
     response.on_hover_text(now.text());
 }

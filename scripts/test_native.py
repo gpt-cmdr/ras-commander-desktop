@@ -1,9 +1,11 @@
 """The part of native.py that looks after HEC-RAS, with made-up processes and a made-up clock."""
 
 import contextlib
+import functools
 import importlib.util
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -63,8 +65,10 @@ def script(processes):
     module.really_windows = module.windows
     module.windows = lambda pids: [w for w in module.shown if w[2] in pids]
     module.text = lambda window: "HEC-RAS Computations"
+    module.fields = lambda window: []
     module.owner = lambda window: {w: pid for w, _, pid in module.shown}.get(window)
     module.told = []
+    module.now = lambda: 7
     module.really_say = module.say
     module.say = lambda **what: module.told.append(what)
     return module
@@ -349,15 +353,15 @@ Running Post Processor  HEC-RAS 7.0.2 October 2026"""
             return native.told
 
         self.assertEqual(look("", ""), [])
-        self.assertEqual(look(begin, "COMPLETE"), [{"stage": "pre-compute", "at": ""}])
-        self.assertEqual(look(begin + middle, " 237.6455"), [{"stage": "geometry", "at": ""}])
+        self.assertEqual(look(begin, "COMPLETE"), [{"stage": "pre-compute", "moment": "", "at": 7}])
+        self.assertEqual(look(begin + middle, " 237.6455"), [{"stage": "geometry", "moment": "", "at": 7}])
         text = (begin + middle + compute).replace("\n", "\r\n")
-        self.assertEqual(look(text, "1.10655"), [{"stage": "computing", "at": ""}])
+        self.assertEqual(look(text, "1.10655"), [{"stage": "computing", "moment": "", "at": 7}])
         moment = " 02JAN1900 0100"
-        told = [{"stage": "computing", "at": "02JAN1900 0100"}]
+        told = [{"stage": "computing", "moment": "02JAN1900 0100", "at": 7}]
         self.assertEqual(look(text, moment), told)
         self.assertEqual(look(text, moment), [], "said twice")
-        self.assertEqual(look(text + done, moment), [{"stage": "writing", "at": ""}])
+        self.assertEqual(look(text + done, moment), [{"stage": "writing", "moment": "", "at": 7}])
         # Another window has no such texts.
         native.text = lambda window: "Unsteady Flow Analysis"
         self.assertEqual(look(text, moment), [])
@@ -507,10 +511,11 @@ class Working(unittest.TestCase):
             slow.append("ended")
 
         native.end_at_solver = end_at_solver
-        with mock.patch.dict(sys.modules, {"ras_commander": ras}), mock.patch("sys.stdin"):
-            native.work(str(project), "Ras.exe", task, ["02"])
+        with mock.patch.dict(sys.modules, {"ras_commander": ras}):
+            native.work(str(project), "Ras.exe", task, ["02"], self.fail)
         self.assertEqual(slow, ["ended"] if task == "prepare" else [])
-        self.assertEqual(native.told[0], {"started": "02"})
+        self.assertEqual(native.told[0], {"started": "02", "at": 7})
+        self.assertEqual(native.told[1]["at"], 7)
         return native.told[1]
 
     def test_hec_ras_that_ends_by_itself_says_what_is_wrong_too(self):
@@ -543,6 +548,85 @@ class Working(unittest.TestCase):
             return True
 
         self.assertIsNone(self.ended("compute", computes)["error"])
+
+    def two_plans(self, meanwhile):
+        """What was told when the script did plans 02 and 03, and how often it slept between them.
+        `meanwhile` does something in each sleep with the folder of the script and that of the model."""
+        ras = types.ModuleType("ras_commander")
+        ras.RasPrj = object
+        ras.init_ras_project = lambda *_, **__: None
+        ras.RasPreprocess = None
+        native = script([])
+        ras.RasCmdr = types.SimpleNamespace(compute_plan=lambda plan, **_: True)
+        sleeps = []
+        with tempfile.TemporaryDirectory() as folder:
+            here, model = Path(folder) / "note", Path(folder) / "model"
+            here.mkdir()
+            model.mkdir()
+            native.__file__ = str(here / "run.py")
+            Path(native.__file__).touch()
+
+            def sleep(_):
+                sleeps.append(1)
+                self.assertLess(len(sleeps), 99_999)
+                meanwhile(len(sleeps), here, model)
+
+            native.time = types.SimpleNamespace(sleep=sleep, strftime=time.strftime)
+            wait = functools.partial(native.wait_until_taken, str(model))
+            with mock.patch.dict(sys.modules, {"ras_commander": ras}):
+                native.work(str(Path(folder) / "copy/M.prj"), "", "compute", ["02", "03"], wait)
+        started = [t["started"] for t in native.told if "started" in t]
+        return started, len(sleeps)
+
+    def test_the_next_plan_waits_until_the_results_are_taken(self):
+        def taken(sleeps, here, _):
+            if sleeps == 3:
+                (here / "02.taken").touch()
+
+        # Nobody has to be there after the last one.
+        self.assertEqual(self.two_plans(taken), (["02", "03"], 3))
+
+    def test_it_does_not_wait_for_ever_for_a_window(self):
+        def nothing(*_):
+            pass
+
+        def no_note(sleeps, here, _):
+            if sleeps == 3:
+                (here / "run.py").unlink()
+
+        def no_model(sleeps, _, model):
+            if sleeps == 3:
+                model.rmdir()
+
+        for meanwhile, wanted in [(nothing, 18_000), (no_note, 3), (no_model, 3)]:
+            looks = []
+            with self.assertRaises(SystemExit, msg=meanwhile.__name__) as end:
+                self.two_plans(lambda n, *folders: looks.append(n) or meanwhile(n, *folders))
+            # Which is no failure.
+            self.assertIsNone(end.exception.code)
+            self.assertEqual(len(looks), wanted, meanwhile.__name__)
+
+
+@unittest.skipUnless(sys.platform == "win32", "HEC-RAS runs on Windows")
+class Together(unittest.TestCase):
+    def test_what_the_script_started_ends_with_it(self):
+        # As RAS Commander starts HEC-RAS: through a shell.
+        starts = """
+import runpy, subprocess, sys, time, types
+sys.modules["psutil"] = types.ModuleType("psutil")
+runpy.run_path(sys.argv[1])["hold_together"]()
+wait = f'"{sys.executable}" -c "print(1, flush=True); import time; time.sleep(60)"'
+subprocess.Popen(wait, shell=True)
+time.sleep(60)
+"""
+        command = [sys.executable, "-B", "-c", starts, str(SCRIPT)]
+        with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+            self.assertEqual(process.stdout.readline().strip(), b"1")
+            began = time.monotonic()
+            process.kill()
+            # The end comes when nobody has it open any more.
+            self.assertEqual(process.stdout.read(), b"")
+            self.assertLess(time.monotonic() - began, 20)
 
 
 if __name__ == "__main__":
