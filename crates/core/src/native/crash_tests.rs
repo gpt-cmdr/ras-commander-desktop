@@ -1907,7 +1907,9 @@ fn geometry_newest_first_and_no_link_out_of_the_record() {
     fs::rename(file, &away).unwrap();
     if file_link(&away, file) {
         assert_eq!(list().len(), 1);
-        assert!(file_link(&away, &plan.with_extension("g02.hdf")));
+        let project_file = plan.with_extension("g02.hdf");
+        fs::remove_file(&project_file).unwrap();
+        assert!(file_link(&away, &project_file));
         let choices = list();
         assert_eq!(choices.len(), 2);
         assert!(choices[1].description.contains("cannot be read"));
