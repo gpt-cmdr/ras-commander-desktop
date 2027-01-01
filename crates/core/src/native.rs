@@ -872,13 +872,19 @@ fn keep(
             }
         }
         more = match (extras, task) {
-            (Some((extras, last)), Task::Compute) => extras.keep(to, last),
+            (Some((extras, last)), Task::Compute) => {
+                // The results come after them.
+                let begun = there || !extras::beside(&to.join(&hdf)).is_empty();
+                let begun = begun || extras::not_kept(&to.join(&hdf)).is_some();
+                extras.keep(to, last, begun)
+            }
             (Some((extras, _)), _) => extras.keep_messages(to),
             (None, _) => Ok(()),
         };
         let take = |name: &Path, stays| {
             let new = to.join(name);
-            extras::take(&copy.join(name), &new, stays).map_err(|e| not_yet(&new, e))
+            let taken = extras::take(&copy.join(name), &new, stays, |a, b| std::fs::rename(a, b));
+            taken.map_err(|e| not_yet(&new, e))
         };
         if !there {
             for name in companions.iter().filter(|f| copy.join(f).is_file()) {
@@ -890,7 +896,7 @@ fn keep(
             take(hdf.as_ref(), false)?;
         }
     } else if let Some((extras, _)) = extras {
-        extras.skip(to);
+        extras.skip();
     }
     #[cfg(all(test, windows))]
     crash_tests::pause("results", plan);

@@ -386,6 +386,9 @@ impl App {
             {
                 ui.label(why);
             }
+            if let Some(files) = &r.not_kept {
+                look::says(ui, Tone::Warn, files);
+            }
             if reached {
                 show_so_far(ui);
             }
@@ -394,10 +397,6 @@ impl App {
             }
             if let Some(why) = &r.snapshot_error {
                 look::says(ui, Tone::Warn, why);
-            }
-            // Of files that wait or were left, the run has said so above.
-            if let (Some(files), Outcome::Ended(_)) = (&r.not_kept, r.outcome()) {
-                look::says(ui, Tone::Warn, format!("Could not be kept:\n{files}"));
             }
             if let Some(why) = &r.unsaved {
                 look::says(ui, Tone::Warn, why);

@@ -933,7 +933,7 @@ fn a_note_that_cannot_be_written_does_not_take_the_messages_with_it() {
     extras.messages = vec!["RAS: x".into()];
     let to = model.dir.0.join("to");
     fs::create_dir_all(to.join("not kept.txt")).unwrap();
-    extras.keep(&to, true).unwrap_err();
+    extras.keep(&to, true, false).unwrap_err();
     assert_eq!(
         extras::messages(&to.join("M.p02.hdf")).as_deref(),
         Some("RAS: x")
@@ -990,58 +990,30 @@ fn what_hec_ras_wrote_is_told_from_what_it_only_opened() {
     }
 }
 
-/// The window was ended by force when only the first of two files with one name was kept.
+/// The window was ended by force when only the first of two files with one name was kept. The other stays
+/// where it is then.
 #[test]
-fn files_of_one_name_are_both_kept_after_a_forced_end() {
+fn files_of_one_name_are_both_there_after_a_forced_end() {
     let (model, _, mut extras) = started("ras-gui-one-name", "..\\Shared\\New.dss");
     let copy = model.dir.0.join("copy");
     let [first, second] = ["New.dss", "outside-1/New.dss"].map(|f| copy.join(f));
     fs::write(&first, "first").unwrap();
     fs::write(&second, "the second").unwrap();
+    let noted = serde_json::to_value(&extras).unwrap();
     let to = model.dir.0.join("to");
     fs::create_dir(&to).unwrap();
-    extras.note(&to);
-    let noted = serde_json::to_value(&extras).unwrap();
-    extras.keep(&to, true).unwrap();
+    extras.keep(&to, true, false).unwrap();
+    let text = |file: &Path| fs::read_to_string(file).unwrap();
+    assert_eq!(text(&to.join("New.dss")), "first");
+    assert_eq!(text(&to.join("2-New.dss")), "the second");
     fs::rename(to.join("2-New.dss"), &second).unwrap();
     let mut extras: Extras = serde_json::from_value(noted).unwrap();
-    extras.keep(&to, true).unwrap();
-    let kept = |name: &str| fs::read_to_string(to.join(name)).unwrap();
-    assert_eq!(
-        [kept("New.dss"), kept("2-New.dss")],
-        ["first", "the second"]
-    );
-}
-
-/// The plan after it writes into the DSS file that could not be moved. Both have its name.
-#[cfg(windows)]
-#[test]
-fn a_late_file_that_the_next_plan_writes_into_stays_as_it_is() {
-    use std::os::windows::fs::OpenOptionsExt as _;
-
-    let (model, _, mut extras) = started("ras-gui-late-and-next", "dss");
-    let copy = model.dir.0.join("copy");
-    let [first, second] = ["first", "second"].map(|f| model.dir.0.join(f));
-    for folder in [&first, &second] {
-        fs::create_dir(folder).unwrap();
-    }
-    let dss = copy.join("M.dss");
-    fs::write(&dss, "one").unwrap();
-    let held = fs::File::options().read(true).share_mode(0).open(&dss);
-    extras.keep(&first, false).unwrap();
-    drop(held.unwrap());
-    fs::write(&dss, "one and two").unwrap();
-    extras.keep(&second, true).unwrap();
-    assert_eq!(fs::read(second.join("M.dss")).unwrap(), b"one and two");
-    assert!(!first.join("M.dss").exists(), "it is not of the first plan");
-    assert_eq!(
-        fs::read(&dss).unwrap(),
-        b"one and two",
-        "it was the only copy"
-    );
-    let lost = extras::not_kept(&first.join("M.p02.hdf")).unwrap();
-    assert!(lost.contains("was changed after HEC-RAS had"), "{lost}");
-    assert_eq!(extras::not_kept(&second.join("M.p02.hdf")), None);
+    extras.keep(&to, true, true).unwrap();
+    assert_eq!(text(&to.join("New.dss")), "first");
+    assert_eq!(text(&second), "the second");
+    assert!(!to.join("2-New.dss").exists());
+    let told = extras::not_kept(&to.join("M.p02.hdf")).unwrap();
+    assert!(told.ends_with(&outside::shown(&copy)), "{told}");
 }
 
 /// Git and other programs save texts with other ends of lines. HEC-RAS then finds nothing in them and

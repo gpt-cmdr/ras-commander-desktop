@@ -610,8 +610,10 @@ impl Worker {
         // HEC-RAS did not fail where only its files could not be kept.
         match r.outcome() {
             Outcome::NotKeptYet => f.outcome = "The files of the run could not be kept yet.".into(),
-            Outcome::NotKept => f.outcome = "The files of the run were not kept.".into(),
-            Outcome::Ended(_) => {}
+            Outcome::NotKept if r.output.is_none() => {
+                f.outcome = "The files of the run were not kept.".into();
+            }
+            _ => {}
         }
         let clean = |s: &str| clean(self.project.dir(), s);
         f.reason = r.why().map(clean).unwrap_or_default();
@@ -873,9 +875,14 @@ impl Worker {
         // The plans that wait for their turn have a record too, and one that was not begun still has it.
         runs.retain(|r| !r.is_of(job) || !r.unresolved());
         if let Some(r) = runs.iter().find(|r| r.plan == plan && r.is_of(job)) {
+            let outcome = match r.outcome() {
+                // With its results it has succeeded, whatever else is missing.
+                Outcome::NotKept if r.output.is_some() => Status::Written.into(),
+                outcome => outcome,
+            };
             self.finish(
                 &key,
-                r.outcome(),
+                outcome,
                 self.hec(r),
                 r.output.clone(),
                 Some(&r.folder),

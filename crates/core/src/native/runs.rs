@@ -90,7 +90,8 @@ pub(super) fn record(folder: &Path) -> Option<NativeRun> {
 pub enum Outcome {
     /// HEC-RAS has finished it, and something is in the way of its files.
     NotKeptYet,
-    /// HEC-RAS has finished it, and a person left its files where they were made.
+    /// HEC-RAS has finished it, and a person left its files where they were made. Or the results are there
+    /// and another file is not.
     NotKept,
     Ended(Status),
 }
@@ -107,7 +108,7 @@ impl NativeRun {
     pub(crate) fn parse(bytes: &[u8]) -> Option<Self> {
         let mut run: Self = serde_json::from_slice(bytes).ok()?;
         // An earlier version of this program can have finished the run since, and kept this.
-        run.left &= run.status() == Status::Failed || run.error.is_some();
+        run.left &= run.status() == Status::Failed;
         (run.schema == Self::SCHEMA).then_some(run)
     }
 
@@ -227,6 +228,7 @@ impl NativeRun {
         match self.status() {
             _ if self.waits => Outcome::NotKeptYet,
             _ if self.left => Outcome::NotKept,
+            Status::Written if self.not_kept.is_some() => Outcome::NotKept,
             status => status.into(),
         }
     }
@@ -292,12 +294,8 @@ impl NativeRun {
         }
         if let Some(results) = &output {
             run.messages = extras::messages(results);
-            run.not_kept = extras::not_kept(results);
         }
-        // They have arrived after all.
-        if run.status() == Status::Written && run.not_kept.is_none() {
-            (run.left, run.error) = (false, None);
-        }
+        run.not_kept = extras::not_kept(&folder.join(FILE));
         // What the files are named after counts, whatever the record says.
         run.plan = plan_number(Path::new(plan));
         // A file that was put there is not the results of a run that has none.

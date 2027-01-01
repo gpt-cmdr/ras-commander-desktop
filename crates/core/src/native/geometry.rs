@@ -108,9 +108,8 @@ fn messages(geometry: &Path) -> PathBuf {
     geometry.with_added_extension("messages.txt")
 }
 
-/// Puts a file in its place. Nothing that is there is replaced: it is the same file or in the way. It is
-/// moved unless it `stays`.
-pub(super) fn arrive(from: &Path, to: &Path, stays: bool) -> Result<(), NotKept> {
+/// Puts a file in its place. Nothing that is there is replaced: it is the same file or in the way.
+fn arrive(from: &Path, to: &Path) -> Result<(), NotKept> {
     let part = from.with_added_extension("part");
     for p in [from, &part, to] {
         safe(p).map_err(|e| not_yet(p, e))?;
@@ -119,32 +118,16 @@ pub(super) fn arrive(from: &Path, to: &Path, stays: bool) -> Result<(), NotKept>
         return match same(from, to) {
             true => Ok(()),
             false => Err(NotKept::NotYet(format!(
-                "{}: it is there already. It is another file than the one HEC-RAS made, or one of the two \
+                "{} is there already. It is another file than the one HEC-RAS made, or one of the two \
                  can't be read.",
                 outside::shown(to)
             ))),
         };
     }
-    let size = || extras::state(from).map(|(size, _)| size);
-    let made = size();
     // Under its name it is always whole.
-    let copied = extras::patient(|| {
-        if !stays && size() == made && attempt::move_new(from, to).is_ok() {
-            return Ok(false);
-        }
-        let before = extras::state(from);
-        fs::copy(from, &part)?;
-        // The copy is removed soon, and the computer can lose its power.
-        fs::File::options().write(true).open(&part)?.sync_all()?;
-        if size() != made || extras::state(from) != before {
-            let why = format!("{}: it was changed meanwhile", outside::shown(from));
-            return Err(std::io::Error::other(why));
-        }
-        Ok(true)
-    });
+    let copied = extras::patient(|| extras::copy_new(from, &part));
     let moved = match copied {
-        Ok(false) => return Ok(()),
-        Ok(true) => extras::patient(|| attempt::move_new(&part, to)).map_err(|e| not_yet(to, e)),
+        Ok(()) => extras::patient(|| attempt::move_new(&part, to)).map_err(|e| not_yet(to, e)),
         Err(e) => Err(not_yet(from, e)),
     };
     moved.inspect_err(|_| {
@@ -325,7 +308,7 @@ impl Source {
         for (from, name) in &files {
             if (from != c || made_c) && (from != messages || shown) {
                 let to = to.join(name);
-                arrive(from, &to, true)?;
+                arrive(from, &to)?;
                 let gone = || NotKept::NotYet(format!("{} went away.", outside::shown(&to)));
                 arrived.push((name.clone(), extras::state(&to).ok_or_else(gone)?));
             }
