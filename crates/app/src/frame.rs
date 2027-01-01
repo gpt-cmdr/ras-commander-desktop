@@ -59,6 +59,15 @@ impl Tab {
 /// button that stops it with what that does.
 type Going = (String, String, &'static str, Act);
 
+/// What the line at the bottom says in this frame.
+#[derive(Clone, Default)]
+pub(super) struct Line {
+    going: Vec<Going>,
+    waits: Vec<String>,
+    /// The plans whose files HEC-RAS left in its copy.
+    kept_back: Vec<String>,
+}
+
 /// Draws what stands at the right end of a line. How wide it is, is known once it was drawn, so
 /// [`width_of`] tells it to the frame after.
 fn measured(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
@@ -86,6 +95,13 @@ fn width_of(ui: &Ui, name: &str) -> f32 {
 fn push_right(ui: &mut Ui, name: &str) {
     let free = ui.available_width() - width_of(ui, name);
     ui.add_space(free.max(0.0));
+}
+
+/// Keeps what is drawn here the same when something before it comes or goes. Otherwise a button becomes
+/// another one between press and release, and the click is lost.
+fn steady<R>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let same = egui::UiBuilder::new().scope_id(egui::Id::unique(name));
+    ui.scope_builder(same, add).inner
 }
 
 fn within(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
@@ -429,44 +445,53 @@ impl App {
     }
 
     fn right_of_line(&mut self, ui: &mut Ui, width: f32, ctx: &egui::Context) {
-        let going = self.going();
-        let waits = self.waits_now(ui);
-        let mut kept_back: Vec<&str> = self.kept_back().map(|r| &*r.plan).collect();
-        kept_back.sort_unstable();
-        kept_back.dedup();
-        let parts = [waits.is_empty(), kept_back.is_empty()];
-        let parts = going.len() + parts.iter().filter(|none| !**none).count();
+        // A frame can be drawn twice, the second time with the widths of the first. So both say the same.
+        if ctx.current_pass_index() == 0 {
+            self.line = self.line_now(ui);
+        }
+        let Line {
+            going,
+            waits,
+            kept_back,
+        } = self.line.clone();
+        let notes = [waits.is_empty(), kept_back.is_empty()];
+        let notes = notes.iter().filter(|none| !**none).count();
         // Together they leave room for the rest of the line, however much goes on.
-        let share = if self.map.streets { 0.26 } else { 0.42 };
-        let each = share * width / parts.max(1) as f32;
+        let share = width * if self.map.streets { 0.26 } else { 0.42 };
+        let going_on = going.len();
+        let each = share / going_on.max(1) as f32;
+        // What comes and goes by itself takes its room from the warning at the left, not from these.
+        // So the buttons stay where they are, also those with something after them.
+        let note = if going_on == 0 { share } else { 0.5 * share } / notes.max(1) as f32;
         if !kept_back.is_empty() {
             let text = format!("Not kept: {}", kept_back.join(", "));
             let hint =
                 "HEC-RAS has finished, but something is in the way of its files. Runs says what.";
-            within(ui, each, |ui| {
+            within(ui, note, |ui| {
                 let label = egui::Label::new(Tone::Warn.text(ui, &text)).truncate();
                 let label = ui.add(label.show_tooltip_when_elided(false));
                 look::read_as(&label, &text);
                 label.on_hover_text(format!("{text}\n{hint}"));
             });
         }
+        if !waits.is_empty() {
+            within(ui, note, |ui| self.wait_label(ui, &waits));
+        }
         for (text, read, name, stop) in going {
             within(ui, each - 50.0, |ui| {
                 let label = ui.add(egui::Label::new(Tone::Going.text(ui, &text)).truncate());
                 look::read_as(&label, &read);
             });
-            if ui.button("Stop").accessible_name(name).clicked() {
+            let button = steady(ui, name, |ui| ui.button("Stop"));
+            if button.accessible_name(name).clicked() {
                 stop(self);
             }
         }
-        if !waits.is_empty() {
-            within(ui, each, |ui| self.wait_label(ui, &waits));
-        }
-        if parts > 0 {
+        if notes + going_on > 0 {
             ui.separator();
         }
         if self.map.streets {
-            self.street_sign(ui);
+            steady(ui, "street sign", |ui| self.street_sign(ui));
             ui.separator();
         }
         if self.mode == Mode::Plans && !self.map.empty() {
@@ -484,10 +509,23 @@ impl App {
         }
         let clb = look::picture(ctx, CLB).atom_size(egui::vec2(16.0, 16.0));
         let clb = egui::Button::new((clb, "CLB Engineering")).frame_when_inactive(false);
-        let clb = ui.add(clb).on_hover_text("About this program");
+        let clb = steady(ui, "CLB Engineering", |ui| ui.add(clb));
+        let clb = clb.on_hover_text("About this program");
         let name = "CLB Engineering, about this program";
         if clb.accessible_name(name).clicked() {
             self.about_window.shown = !self.about_window.shown;
+        }
+    }
+
+    fn line_now(&mut self, ui: &Ui) -> Line {
+        let waits = self.waits_now(ui);
+        let mut kept_back: Vec<String> = self.kept_back().map(|r| r.plan.clone()).collect();
+        kept_back.sort_unstable();
+        kept_back.dedup();
+        Line {
+            going: self.going(),
+            waits,
+            kept_back,
         }
     }
 

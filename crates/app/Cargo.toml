@@ -8,8 +8,8 @@ repository.workspace = true
 publish.workspace = true
 description = "Open a HEC-RAS project, inspect its plans and run them with ras-commander-fast-unsteady"
 
-[lints.rust]
-unsafe_code = "forbid"
+[lints]
+workspace = true
 
 [dependencies]
 ras-gui-core = { workspace = true }
