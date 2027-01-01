@@ -855,7 +855,7 @@ pub struct Request {
     /// start with others.
     pub looked_at: Option<u64>,
     /// The model a person agreed to run from Validate, also checked after waiting in the queue.
-    pub approved: Option<crate::native::Texts>,
+    pub approved: Option<Arc<crate::native::Texts>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1754,8 +1754,7 @@ impl Running {
         let news = Arc::new(Mutex::new(News::default()));
         let course = Arc::new(Mutex::new(Course::new(started, req.reports)));
         let (done_tx, done) = channel();
-        let mut begun = begun(&req);
-        begun.extra.insert("engine_version".into(), json!(version));
+        let begun = begun(&req);
         let plan = req.plan.clone();
         let solver = req.choice.solver;
         let threads = req.threads.max(1);
@@ -1872,14 +1871,6 @@ impl Running {
             threads,
             started,
         }
-    }
-    pub fn requested(&self, choice: &Choice, threads: usize, version: &str) -> bool {
-        self.threads == threads
-            && self.begun.engine_version() == Some(version)
-            && match self.resumed() {
-                Some(r) => r.requested(choice, threads),
-                None => self.begun.arguments == choice.arguments(),
-            }
     }
     pub fn resumed(&self) -> Option<&Record> {
         (!self.begun.folder.as_os_str().is_empty()).then_some(&self.begun)

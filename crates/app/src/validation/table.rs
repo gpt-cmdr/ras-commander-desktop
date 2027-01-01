@@ -954,7 +954,16 @@ impl Page {
                 .max_height((ui.available_height() * 0.42).max(90.))
                 .show(ui, |ui| {
                     origins(ui, &c);
-                    ui.weak("Second minus first · The inputs are compared by date only.");
+                    ui.weak("Second minus first");
+                    for e in self
+                        .entries
+                        .iter()
+                        .filter(|e| c.files.iter().any(|f| f.path == e.path))
+                    {
+                        if let Some(note) = &e.note {
+                            ui.small(format!("{} · {note}", e.name));
+                        }
+                    }
                     for e in &c.excluded {
                         self.refusal(ui, e);
                     }

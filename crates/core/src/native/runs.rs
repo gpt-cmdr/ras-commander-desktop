@@ -204,6 +204,9 @@ impl NativeRun {
             && !self.extra.contains_key("ended")
     }
 
+    pub fn recorded_inputs(&self) -> bool {
+        self.extra.contains_key("model_files")
+    }
     pub fn same_model(&self, model: &crate::native::Texts) -> Option<Result<(), String>> {
         model.matches(&self.extra)
     }

@@ -97,7 +97,10 @@ fn missing_first_run_repeat_and_restart() {
         picture(&mut h, &format!("missing-question-{dark}"));
         press(&mut h, "Cancel");
     }
-    press(&mut h, "HEC-RAS once more");
+    run(&mut h);
+    settled(&mut h);
+    until(&mut h, "checked", |a| a.validation.missing.checked());
+    press(&mut h, "HEC-RAS");
     question(&mut h);
     press(&mut h, "Start runs");
     settled(&mut h);
@@ -338,41 +341,6 @@ fn settled(h: &mut Window) {
 }
 
 #[test]
-fn missing_waits_for_the_same_request_only() {
-    let _window = one_window();
-    let (app, dir) = project("missing-wait", "hold pair");
-    let mut h = page(app);
-    ready(&mut h);
-    let ctx = h.ctx.clone();
-    h.state_mut().ask_runs(&[1], &[Solver::Faer], &ctx);
-    until(&mut h, "plans run", |a| a.active("p02").is_some());
-    h.state_mut().threads += 1;
-    h.run_steps(4);
-    assert!(
-        h.get_by_label("Run and compare")
-            .accesskit_node()
-            .is_disabled()
-    );
-    h.state_mut().threads -= 1;
-    h.run_steps(5);
-    question(&mut h);
-    h.get_by_label_contains("Wait for Fast Unsteady Engine");
-    press(&mut h, "Start runs");
-    assert_eq!(counts(h.state()), (0, 0));
-    assert!(h.state().validation.work.is_none());
-    release_solver(&mut h);
-    settled(&mut h);
-    assert_eq!(counts(h.state()), (1, 1));
-    assert!(
-        h.state().validation.table.is_some(),
-        "{:?}",
-        h.state().validation.error
-    );
-    drop(h);
-    remove(dir);
-}
-
-#[test]
 fn missing_inputs_and_choices_stay_bound_to_the_question() {
     let _window = one_window();
     for change in ["geometry", "plan", "solver"] {
@@ -386,11 +354,14 @@ fn missing_inputs_and_choices_stay_bound_to_the_question() {
                 fs::write(dir.join("M.g01"), "Geom Title=Edited\n").unwrap();
             }
             "plan" => press(&mut h, "p01  Small storm"),
-            _ => pick(
-                &mut h,
-                "Pure Rust",
-                &crate::before_tests::hinted(Solver::Amg),
-            ),
+            _ => {
+                assert!(
+                    h.get_by_label("Fast Unsteady Engine")
+                        .accesskit_node()
+                        .is_disabled()
+                );
+                h.state_mut().make.release = Some("6.6".into());
+            }
         }
         release_solver(&mut h);
         settled(&mut h);
@@ -697,6 +668,12 @@ fn waits_for_plans(name: &str, layers: bool) {
     h.state_mut().run_in_hec_ras(&[1], &ctx);
     wait(&mut h, "HEC-RAS computes", |a| a.make.work.is_some());
     h.run_steps(5);
+    assert!(
+        h.get_by_label("Run and compare")
+            .accesskit_node()
+            .is_disabled()
+    );
+    settled(&mut h);
     run(&mut h);
     settled(&mut h);
     let after = words(&h);
@@ -718,13 +695,13 @@ fn waits_for_plans(name: &str, layers: bool) {
 }
 
 #[test]
-fn missing_a5_waits_for_hec_ras_of_the_page_plans_with_a_list_of_layers() {
+fn missing_a5_uses_finished_run_on_plans_with_a_list_of_layers() {
     waits_for_plans("repair-a5", true);
 }
 
 /// The same without that list, as a control.
 #[test]
-fn missing_a5_waits_for_hec_ras_of_the_page_plans_without_one() {
+fn missing_a5_uses_finished_run_on_plans_without_one() {
     waits_for_plans("repair-a5-control", false);
 }
 
@@ -829,7 +806,7 @@ fn missing_b1_does_not_wait_for_another_version() {
     wait(&mut h, "HEC-RAS computes", |a| a.make.work.is_some());
     h.state_mut().make.release = Some("7.0.2".into());
     h.run_steps(5);
-    h.get_by_label_contains("HEC-RAS 6.6 is running");
+    h.get_by_label_contains("p02 is running");
     assert!(
         h.get_by_label("Run and compare")
             .accesskit_node()
@@ -869,7 +846,10 @@ fn missing_b3_the_repeat_does_not_become_the_first() {
     let (app, _dir) = project("repair-b3", "compare");
     let mut h = page(app);
     ready(&mut h);
-    press(&mut h, "HEC-RAS once more");
+    run(&mut h);
+    settled(&mut h);
+    until(&mut h, "checked", |a| a.validation.missing.checked());
+    press(&mut h, "HEC-RAS");
     run(&mut h);
     settled(&mut h);
     let first = h.state().validation.table.as_ref().unwrap().files[0]
@@ -924,14 +904,13 @@ fn starts(log: &std::path::Path) -> Vec<String> {
 
 /// Counts what the stand-in was really started with, and not the records.
 #[test]
-fn missing_d1_stop_hec_ras_with_once_more() {
+fn missing_d1_stop_hec_ras() {
     let _window = one_window();
     let (app, log) = logged("repair-d1", "Fake=slow\n");
     let mut h = page(app);
     ready(&mut h);
-    press(&mut h, "HEC-RAS once more");
     let said = run(&mut h);
-    assert!(said.contains("once more"), "{said}");
+    assert!(!said.contains("once more"), "{said}");
     wait(&mut h, "HEC-RAS computes", |a| {
         a.make.computes() && a.make.work.is_some() && !starts(&log).is_empty()
     });
@@ -947,20 +926,19 @@ fn missing_d1_stop_hec_ras_with_once_more() {
         .unwrap()
         .try_lock()
         .expect("HEC-RAS child still running after Stop");
-    h.get_by_label("Choose the results and press Compare when ready.");
+    h.get_by_label(STOPPED);
     let after = starts(&log);
     assert_eq!(before, after, "HEC-RAS was started again after Stop");
 }
 
 #[test]
-fn missing_d2_hec_ras_fails_with_once_more() {
+fn missing_d2_hec_ras_fails() {
     let _window = one_window();
     let (app, log) = logged("repair-d2", "Fake=fails\n");
     let mut h = page(app);
     ready(&mut h);
-    press(&mut h, "HEC-RAS once more");
     let said = run(&mut h);
-    assert!(said.contains("once more"), "{said}");
+    assert!(!said.contains("once more"), "{said}");
     settled(&mut h);
     let all = starts(&log);
     assert_eq!(all.len(), 1, "a run that failed was repeated");
@@ -1118,12 +1096,7 @@ fn missing_guard_09_no_repeat_without_first() {
     ready(&mut h);
     press(&mut h, "HEC-RAS");
     h.run_steps(4);
-    assert!(
-        h.get_by_label("HEC-RAS once more")
-            .accesskit_node()
-            .is_disabled(),
-        "can repeat without first"
-    );
+    assert!(h.query_by_label("HEC-RAS once more").is_none());
     let text = run(&mut h);
     assert!(!text.contains("not selected"));
     settled(&mut h);
@@ -1181,7 +1154,11 @@ fn missing_guard_12_failed_repeat() {
     let (app, log) = logged("failed-repeat", "Fake=fail repeat\n");
     let mut h = page(app);
     ready(&mut h);
-    press(&mut h, "HEC-RAS once more");
+    run(&mut h);
+    settled(&mut h);
+    until(&mut h, "checked", |a| a.validation.missing.checked());
+    press(&mut h, "HEC-RAS");
+    h.state_mut().validation.table = None;
     run(&mut h);
     settled(&mut h);
     assert_eq!(starts(&log).len(), 2);
@@ -1369,7 +1346,7 @@ fn missing_round2_slow_check_for_another_plan() {
     assert_eq!(h.state().selected, 1);
     question(&mut h);
     h.get_by_label("Run and compare p03?");
-    h.get_by_label_contains("as 6.6");
+    assert!(words(&h).contains("Pure Rust as 6.6"), "{}", words(&h));
 }
 
 #[test]
@@ -1380,7 +1357,7 @@ fn missing_round2_slow_check_for_the_prepared_version() {
     open(&mut app, &dir.join("M.prj"));
     let mut h = page(app);
     question(&mut h);
-    h.get_by_label_contains("as 6.6");
+    assert!(words(&h).contains("Pure Rust as 6.6"), "{}", words(&h));
 }
 
 #[test]
@@ -1531,6 +1508,25 @@ fn missing_round2_guard14_swap_terrain() {
     let path = dir.join("t.tif");
     replace_but_keep_date(&path, || fs::write(&path, vec![1u8; 1 << 20]).unwrap());
     release_solver(&mut h);
+    settled(&mut h);
+    assert!(h.state().validation.table.is_none());
+    h.get_by_label_contains("files changed");
+}
+#[test]
+fn missing_round2_guard15_prior_reference() {
+    let _window = one_window();
+    let (mut app, dir) = project("prior-terrain", "compare");
+    terrain(&dir, 1);
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    ready(&mut h);
+    press(&mut h, "Fast Unsteady Engine");
+    run(&mut h);
+    settled(&mut h);
+    let path = dir.join("t.tif");
+    replace_but_keep_date(&path, || fs::write(&path, vec![1u8; 1 << 20]).unwrap());
+    let said = run(&mut h);
+    assert!(said.contains("Use the existing HEC-RAS"));
     settled(&mut h);
     assert!(h.state().validation.table.is_none());
     h.get_by_label_contains("files changed");

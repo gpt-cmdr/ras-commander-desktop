@@ -184,6 +184,7 @@ impl Job {
         fs::create_dir(&self.place).map_err(attempt::not_noted)?;
         self.save()?;
         self.pause("noted");
+        let mut cache = Default::default();
         for n in 0..self.left.len() {
             let a = &self.left[n];
             if let Err(e) = fs::create_dir(&a.folder) {
@@ -199,11 +200,15 @@ impl Job {
                 if order.texts.for_plan(&a.plan) {
                     order.texts.note(&mut r.extra)
                 } else if let Ok(mut model) = super::Texts::comparison(&order.project, &a.plan)
-                    && model.check(&control.stop, &|n| {
-                        say(Said::Doing(super::Doing::plain(format!(
-                            "Checking terrain, {n} %"
-                        ))))
-                    })
+                    && model.check_once(
+                        &control.stop,
+                        &|n| {
+                            say(Said::Doing(super::Doing::plain(format!(
+                                "Checking terrain, {n} %"
+                            ))))
+                        },
+                        &mut cache,
+                    )
                 {
                     model.note(&mut r.extra);
                 }

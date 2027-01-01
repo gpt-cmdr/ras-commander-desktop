@@ -696,6 +696,7 @@ impl App {
                     .group([snapshots::record_key(&record)].into());
             }
             self.running.push(plans::Active {
+                approved: None,
                 run: (self.agent.snapshots).found(record, _ctx, self.settings.attempts()),
                 log: VecDeque::new(),
             });

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 const H: usize = 0;
 const E: usize = 1;
-const AGAIN: usize = 2;
+const STOPPED: &str = "Stopped. Nothing else was started.";
 const ENGINE: &str = "Fast Unsteady Engine";
 const CHANGED: &str = "The files changed. Check the results before comparing.";
 const AUTO: &str = "The comparison opens here when both results are ready.";
@@ -20,7 +20,8 @@ struct ResultOf {
     path: PathBuf,
     hash: Option<Hash>,
     date: u64,
-    known: bool,
+    recorded: bool,
+    engine: String,
     version: String,
 }
 impl ResultOf {
@@ -39,27 +40,42 @@ struct Line {
     time: Option<f64>,
 }
 impl Line {
-    fn consider(&mut self, p: &PlanRow, mut r: ResultOf, model: Option<Result<(), String>>) {
-        r.known = model == Some(Ok(()));
-        if let Some(Err(file)) = model {
-            self.changed = Some(format!("{file} has changed since"));
-            return;
-        }
-        if !r.known && r.date > 0 && p.source_dates.iter().any(|(_, t)| *t > Some(r.date)) {
-            self.changed = Some("The plan has changed since (by date)".into());
-            return;
-        }
-        if r.known || self.result.is_empty() {
+    fn consider(
+        &mut self,
+        e: &mut Entry,
+        mut r: ResultOf,
+        same: Option<Result<(), String>>,
+        old: bool,
+    ) {
+        r.date = e.date;
+        e.old = match &same {
+            Some(s) => s.is_err(),
+            None => old,
+        };
+        e.when = date_text(e.date, e.old);
+        e.note = match same {
+            Some(Ok(())) => None,
+            Some(Err(file)) => Some(file),
+            None if old => Some("The plan has changed since (by date)".into()),
+            None => Some(format!("{UNKNOWN} {}", e.when)),
+        };
+        if e.old {
+            self.changed = self.changed.take().or_else(|| e.note.clone())
+        } else {
             self.result.push(r)
         }
     }
-    fn state(&self) -> String {
+    fn state(&self, hec: bool) -> String {
         let mut text = match self.result.first() {
-            Some(r) if !r.known => format!("There is one · {UNKNOWN}"),
+            Some(r) if !r.recorded => {
+                format!("There is one · {UNKNOWN} {}", date_text(r.date, false))
+            }
             Some(r) => steps::dated("There is one", Some(r.date).filter(|t| *t != 0), true),
             None => self.changed.as_deref().unwrap_or("No result yet").into(),
         };
-        if let Some(t) = self.time {
+        if hec && !self.result.is_empty() {
+            text += ". One more run shows how far HEC-RAS’s own runs are apart.";
+        } else if let Some(t) = self.time {
             let t = t.max(1.);
             let (value, unit) = if t >= 60. { (t / 60., "min") } else { (t, "s") };
             text += &format!(" · last time {value:.0} {unit}");
@@ -75,8 +91,8 @@ pub(super) struct Panel {
     pending: bool,
     pub(super) hint: Option<&'static str>,
     solver: Option<Solver>,
-    ticks: [Option<bool>; 3],
-    failed: [Option<String>; 3],
+    ticks: [Option<bool>; 2],
+    failed: [Option<String>; 2],
     intent: Arc<()>,
     pub(super) expected: Option<Expected>,
 }
@@ -90,13 +106,13 @@ impl Panel {
     }
     pub(super) fn refresh(&mut self) {
         self.scan = None;
-        self.ticks = [None; 3];
+        self.ticks = [None; 2];
         self.failed = Default::default()
     }
 }
 #[derive(Clone)]
 pub(super) struct Expected {
-    model: Texts,
+    model: Arc<Texts>,
     prepared: InputsUsed,
     results: [Vec<ResultOf>; 2],
 }
@@ -139,19 +155,17 @@ pub(crate) struct Batch {
     follow: bool,
     request: Option<Request>,
     prepare: bool,
-    todo: [bool; 3],
-    why: [Option<String>; 3],
+    todo: [bool; 2],
+    why: [Option<String>; 2],
     expected: Expected,
     checking: Option<Checking>,
-    waiting: bool,
-    ended: Option<Record>,
-    native: Option<usize>,
+    running: Option<usize>,
     job: Option<String>,
     permission: Option<checks::Said>,
     text: Vec<String>,
 }
 impl Batch {
-    fn automatic(&self, intent: &Arc<()>, pending: [bool; 3]) -> bool {
+    fn automatic(&self, intent: &Arc<()>, pending: [bool; 2]) -> bool {
         let ready = |j: usize| pending[j] || !self.expected.results[j].is_empty();
         let same = Arc::ptr_eq(intent, &self.intent);
         same && self.why.iter().all(Option::is_none) && ready(H) && ready(E)
@@ -172,7 +186,7 @@ impl Batch {
                 {
                     let feature = refusals::in_words(&need.keys);
                     let why = checks::consequence(a);
-                    let message = format!("Start runs allows {feature} · {why}");
+                    let message = format!("Needs your permission. {feature} {why}");
                     look::says(ui, Tone::Warn, message);
                     checks::why(ui, &[], &[(String::new(), String::new(), said)]);
                 }
@@ -180,14 +194,17 @@ impl Batch {
     }
     pub(crate) fn verify(&mut self, ctx: &egui::Context, final_check: bool) {
         let mut files = self.expected.clone();
-        let terrain = self.todo[H] || self.native.is_some() || !files.results[H].is_empty();
+        let terrain = self.todo[H] || final_check && files.results[H].iter().any(|r| r.recorded);
         let stop = Arc::new(AtomicBool::new(false));
         let percent = Arc::new(AtomicUsize::new(0));
         let (cancel, progress) = (stop.clone(), percent.clone());
         let job = Job::start(ctx, move || {
-            if terrain && !files.model.check(&cancel, &|n| progress.store(n, Relaxed)) {
+            if terrain
+                && !Arc::make_mut(&mut files.model).check(&cancel, &|n| progress.store(n, Relaxed))
+            {
                 return None;
             }
+            progress.store(101, Relaxed);
             for (p, h) in &files.prepared {
                 if Texts::hash(p, &cancel, &|_| {}) != Some(*h) {
                     return None;
@@ -207,52 +224,22 @@ impl Batch {
             final_check,
         })
     }
-    pub(crate) fn ended(&mut self, r: &Record) {
-        if self.waiting && r.plan == self.plan && r.asked() == Some(self.solver.flag()) {
-            self.ended = Some(r.clone())
+    pub(crate) fn ended(&mut self, id: &Arc<Texts>, r: &Record) {
+        if !Arc::ptr_eq(id, &self.expected.model) {
+            return;
         }
-    }
-    fn solver_end(&mut self) {
-        self.waiting = false;
-        if let Some(r) = self.ended.take() {
-            if let (Some(req), Some(path), Some(inputs)) =
-                (&self.request, &r.output, r.prepared_hash())
-                && r.status == Status::Written
-                && r.requested(&req.choice, self.threads)
-                && r.engine_version() == Some(&self.version)
-                && r.input == req.input
-                && !matches!(r.same_model(self.model()), Some(Err(_)))
-            {
-                self.expected.prepared = inputs;
-                self.expected.results[E].push(ResultOf::written(path, r.result_sha256));
-                return;
-            }
-            self.why[E] = r.message;
-        }
-        self.why[E].get_or_insert("The solver did not write the requested result.".into());
-    }
-    fn native_end(&mut self, app: &App, side: usize) {
-        let n = &self.plan;
-        let id = self.job.take().or_else(|| app.make.jobs.get(n).cloned());
-        let run = app.project.as_ref().unwrap().hec_ras_runs.iter().find(|r| {
-            r.plan == *n && r.task == Task::Compute && id.as_ref().is_some_and(|id| r.is_of(id))
-        });
-        if let Some(r) = run
-            && r.status() == Status::Written
-            && let Some(path) = &r.output
-            && r.hec_ras == self.release
-            && !matches!(r.same_model(self.model()), Some(Err(_)))
+        self.running = None;
+        if let (Status::Written, Some(path), Some(hash)) = (r.status, &r.output, r.prepared_hash())
+            && r.engine_version() == Some(&self.version)
         {
-            self.expected.results[H].push(ResultOf::written(path, r.result_sha256));
+            self.expected.prepared = hash;
+            self.expected.results[E].push(ResultOf::written(path, r.result_sha256));
         } else {
-            let problem = app.make.problem_for(n).map(String::as_str);
-            let why = problem.or_else(|| run?.why());
-            let missing = "HEC-RAS did not write the requested result.";
-            self.why[side] = Some(why.unwrap_or(missing).into());
-            if std::mem::take(&mut self.todo[AGAIN]) {
-                self.why[AGAIN] =
-                    Some("Left out because the first HEC-RAS run did not finish.".into());
-            }
+            self.why[E] = Some(
+                r.message
+                    .clone()
+                    .unwrap_or_else(|| "The solver did not write the requested result.".into()),
+            );
         }
     }
 }
@@ -267,7 +254,7 @@ fn reason(s: &checks::Said) -> String {
     }
 }
 impl App {
-    pub(super) fn missing(&mut self, ui: &mut Ui) {
+    pub(super) fn missing(&mut self, ui: &mut Ui, footer: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.ask_about(&ctx);
         let tools = self.tools(&ctx).cloned();
@@ -295,12 +282,7 @@ impl App {
             _ => (&empty, None),
         };
         let version = self.description().map_or("", |d| &d.version).to_owned();
-        let mut rules = self.version_for(p);
-        let mut key = self.key_of(p);
-        let release_of = |name: &str| Version::ALL.into_iter().find(|v| v.release() == name);
-        if let Some(k) = &mut key {
-            k.version = release_of(&p.written_by).or(k.version)
-        }
+        let key = self.check_key(p, true);
         let answer = key.as_ref().and_then(|k| {
             self.check(k.clone(), &ctx);
             self.answer(k, solver).cloned()
@@ -312,94 +294,102 @@ impl App {
             }
             self.request(i, solver, self.threads, self.follow_ras, &k, assessment)
         });
-        let mut rows: [Line; 3] = Default::default();
-        let mut prepared = InputsUsed::new();
+        let mut rows: [Line; 2] = Default::default();
+        let chosen = self.make.release.clone();
         let mut stale = false;
-        for r in self.runs.iter().filter(|r| {
-            r.plan == *n
-                && r.status == Status::Written
-                && r.asked() == Some(solver.flag())
-                && r.report["placeholder"] != true
-                && r.report["solution"] != "placeholder"
-        }) {
-            let Some(path) = &r.output else { continue };
-            rows[E].time = rows[E].time.or(r.wall_seconds);
-            if let Some(req) = &request {
-                let mut choice = req.choice.clone();
-                if req.input != r.input {
-                    choice.version = r.solved_as()
-                }
-                if !r.requested(&choice, req.threads) || r.engine_version() != Some(&version) {
+        for e in &mut self.validation.entries {
+            let mut file = ResultOf::written(&e.path, None);
+            let own = |path: &Option<PathBuf>| path.as_ref() == Some(&e.path);
+            let old = |ms| p.edited_ms.is_some_and(|t| t > ms);
+            if Some(&e.path) == self.validation.project_file.as_ref() {
+                let Some(r) = found else { continue };
+                let side = if r.program == Known("HEC-RAS") {
+                    if let Known(v) = &r.version {
+                        file.version = v.clone()
+                    }
+                    H
+                } else if r.program == Known(ENGINE) && r.solver == Known(solver.label()) {
+                    if let Known(v) = r.rules {
+                        file.version = v.into()
+                    }
+                    if let Known(v) = &r.version {
+                        file.engine = v.clone()
+                    }
+                    E
+                } else {
                     continue;
+                };
+                rows[side].consider(e, file, None, e.date > 0 && old(e.date));
+            } else if e.hec
+                && let Some(r) = project.hec_ras_runs.iter().find(|r| own(&r.output))
+            {
+                file.hash = r.result_sha256;
+                file.version = r.hec_ras.clone();
+                file.recorded = r.recorded_inputs();
+                rows[H].time = rows[H].time.or(r.seconds);
+                rows[H].consider(e, file, r.same_model(model), old(r.read_ms));
+            } else if let Some(r) = self
+                .runs
+                .iter()
+                .find(|r| own(&r.output) && r.plan == *n && r.asked() == Some(solver.flag()))
+            {
+                if let Some(req) = &request {
+                    let mut choice = req.choice.clone();
+                    if r.input != req.input {
+                        choice.version = r.solved_as()
+                    }
+                    if !r.requested(&choice, req.threads) || r.engine_version() != Some(&version) {
+                        continue;
+                    }
                 }
-            }
-            let same = r.same_model(model);
-            stale |= matches!(same, Some(Err(_))) && p.input_ms <= r.input_written_ms;
-            let mut file = ResultOf::written(path, r.result_sha256);
-            file.date = r.started_unix * 1000;
-            file.version = r.solved_as().map_or("", |v| v.release()).into();
-            rows[E].consider(p, file, same);
-            if rows[E].result.last().is_some_and(|r| r.known) {
-                prepared = r.prepared_hash().unwrap_or_default();
-                break;
+                let same = r.same_model(model);
+                stale |= matches!(same, Some(Err(_))) && p.input_ms <= r.input_written_ms;
+                file.recorded = same.is_some();
+                file.hash = r.result_sha256;
+                file.version = r.solved_as().map_or("", Version::release).into();
+                file.engine = r.engine_version().unwrap_or("").into();
+                rows[E].time = rows[E].time.or(r.wall_seconds);
+                rows[E].consider(e, file, same, old(r.input_written_ms.unwrap_or(e.date)));
             }
         }
-        rows[E].result.reverse();
+        rows[E]
+            .result
+            .sort_by_key(|r| std::cmp::Reverse((r.recorded, r.date)));
         rows[E].result.truncate(1);
         let edited = p.edits();
         let prepare = make::lacks_files(p)
             || checks::of_version(&p.written_by, answer.iter())
-            || (stale || edited.is_some()) && !rows[E].result.first().is_some_and(|r| r.known);
-        let chosen = self.make.release.clone();
-        if prepare {
-            let (runner, _) = self.runner(p, Task::Prepare, None);
-            let recommended = runner.as_ref().ok().map(|h| h.release.name.as_str());
-            let name = chosen.as_deref().or(recommended);
-            rules = name.and_then(release_of).or(rules);
-        } else if let Some(r) = &request {
-            rules = r.choice.version
-        }
+            || (stale || edited.is_some()) && !rows[E].result.first().is_some_and(|r| r.recorded);
+        let default = self.version_for(p);
+        let rules = if prepare {
+            let runner = self.runner(p, Task::Prepare, None).0.ok();
+            let wanted = chosen
+                .as_ref()
+                .or_else(|| runner.as_ref().map(|r| &r.release.name));
+            Version::ALL
+                .into_iter()
+                .find(|v| wanted.is_some_and(|s| s == v.release()))
+                .or(default)
+        } else {
+            request.as_ref().map_or(default, |r| r.choice.version)
+        };
         let exact = rules
             .filter(|v| chosen.is_none() && tools.as_ref().is_some_and(|t| t.has(v.release())));
         let hec = self.runner(p, Task::Compute, exact).0;
         let release = hec.as_ref().map_or("", |h| h.release.name.as_str());
-        let fits = |v: &str| release.is_empty() || v.is_empty() || release == v;
-        for r in project
-            .hec_ras_runs
+        let partner = rules.map_or("", Version::release);
+        let refs = &mut rows[H];
+        if let Some(best) = refs
+            .result
             .iter()
-            .filter(|r| r.plan == *n && r.task == Task::Compute && r.status() == Status::Written)
+            .max_by_key(|r| (r.version == partner, r.date))
         {
-            rows[H].time = rows[H].time.or(r.seconds);
-            if let Some(path) = &r.output
-                && fits(&r.hec_ras)
-            {
-                let mut file = ResultOf::written(path, r.result_sha256);
-                file.date = r.started_ms;
-                file.version = r.hec_ras.clone();
-                rows[H].consider(p, file, r.same_model(model));
+            let want = chosen.as_ref().unwrap_or(&best.version).clone();
+            if best.version != want {
+                refs.changed = Some(format!("There is one of HEC-RAS {}", best.version))
             }
-        }
-        if let (Some(file), Some((path, date))) = (found, &p.project_result) {
-            let mut r = ResultOf::written(path, None);
-            r.date = date.unwrap_or_default();
-            if file.program == Known("HEC-RAS") {
-                if let Known(v) = &file.version {
-                    r.version = v.clone()
-                }
-                if fits(&r.version) {
-                    rows[H].consider(p, r, None)
-                }
-            } else if file.program == Known(ENGINE) && file.solver == Known(solver.label()) {
-                if let Known(s) = file.rules {
-                    r.version = s.into()
-                }
-                rows[E].consider(p, r, None)
-            }
-        }
-        let references = &mut rows[H].result;
-        if references.iter().any(|r| r.known) {
-            references.retain(|r| r.known);
-            references.sort_by_key(|r| r.date);
+            refs.result.retain(|r| r.version == want);
+            refs.result.sort_by_key(|r| r.date);
         }
         let plan = if self.can_tick(p) {
             Self::missing_files(p)
@@ -425,69 +415,57 @@ impl App {
             };
         }
         let pending = read.is_none()
+            || self.early_waits(p)
             || tools.is_none()
             || self.engine.is_some()
                 && (self.about.as_ref().and_then(Job::ready).is_none()
                     || engine.is_none() && !prepare && answer.is_none());
         panel.pending = pending;
         let active = self.active(n);
-        let waiting = active.is_some() || self.waiting(n);
-        let same = request.as_ref().is_some_and(|r| {
-            let queued = |q: &Request| {
-                q.plan == *n && q.input == r.input && q.choice == r.choice && q.threads == r.threads
-            };
-            let matches = active.is_some_and(|a| a.run.requested(&r.choice, r.threads, &version));
-            matches || self.queue.iter().any(queued)
-        });
-        let computing = self.make.computing_with(p);
-        let batch = self.batch.as_ref().filter(|b| b.plan == *n);
-        let mut problem = read.and_then(|s| s.as_ref().err()).cloned();
+        let solver_busy = active.is_some() || self.waiting(n);
+        let batch = self.batch.as_deref().filter(|b| b.plan == *n);
+        let running = self.make.working() || solver_busy;
+        let mut problem = plan
+            .clone()
+            .or_else(|| read.and_then(|s| s.as_ref().err()).cloned());
+        let mut issues = [native, engine];
         if batch.is_none() && self.before.is_none() {
-            problem = problem.or_else(|| match computing {
-                Some(v) if !fits(v) => Some(format!("HEC-RAS {v} is running.")),
-                _ if waiting && !same && !pending => {
-                    Some("Another solver or other settings are in use.".into())
+            if running {
+                let who = self
+                    .make
+                    .stage_of(None, |_| true)
+                    .map_or(n.as_str(), |s| s.0);
+                problem = Some(format!(
+                    "{who} is running. This is possible when it has ended."
+                ));
+            } else if let Some(why) = self.not_now(&[p]) {
+                let j = usize::from(self.unresolved_in_hec_ras(n).is_none());
+                issues[j] = Some(why.clone());
+                if self.runs.iter().any(|r| r.plan == *n && r.unresolved())
+                    || self.unresolved_in_hec_ras(n).is_some()
+                {
+                    issues[1 - j] = Some(why)
+                } else {
+                    problem = Some(why)
                 }
-                None if !waiting => self.not_now(&[p]),
-                _ => None,
-            });
-        }
-        let native_side = if computing.is_some() { H } else { E };
-        let doing = batch.and_then(|b| b.native).unwrap_or(native_side);
-        let work = self
-            .make
-            .stage(n)
-            .filter(|_| computing.is_some() || self.native_step(p, Task::Prepare).is_some());
-
-        let single = |w: &native::Work| w.left.len() == 1 && w.left.contains(n);
-        let only = self.make.work.as_ref().is_some_and(single);
-        let watch = [computing.is_some(), waiting, false];
-        let issues = [native.clone(), engine, native];
-        let mut ticks: [bool; 3] = std::array::from_fn(|j| {
-            if let Some(b) = batch {
-                b.todo[j] || b.native == Some(j) || j == E && b.waiting
-            } else if watch[j] {
-                j != E || same
-            } else {
-                issues[j].is_none()
-                    && panel.ticks[j].unwrap_or(j != AGAIN && rows[j].result.is_empty())
             }
+        }
+        let locked = running || batch.is_some() || pending;
+        let mut ticks: [bool; 2] = std::array::from_fn(|j| match batch {
+            Some(b) => b.todo[j] || b.running == Some(j),
+            None => issues[j].is_none() && panel.ticks[j].unwrap_or(rows[j].result.is_empty()),
         });
-        let repeat = ticks[H] || rows[H].result.first().is_some_and(|r| r.known);
-        ticks[AGAIN] &= repeat || batch.is_some();
-        let mut now = [None, active.map(|a| a.run.standing()), None];
         let failures = batch.map_or(&panel.failed, |b| &b.why).clone();
-        let checking = batch.and_then(|b| b.checking.as_ref());
-        let progress = checking.map(|c| (c.stop.clone(), c.percent.load(Relaxed)));
-        let locked = batch.is_some();
+        let progress = batch
+            .and_then(|b| b.checking.as_ref())
+            .map(|c| (c.stop.clone(), c.percent.load(Relaxed)));
         if let Some(b) = batch {
             self.validation.notice = None;
             let auto = b.automatic(&panel.intent, ticks);
             panel.hint = Some(if auto { AUTO } else { MANUAL });
-        } else if panel.hint.is_some() {
-            panel.hint = Some(MANUAL);
+        } else if panel.hint == Some(AUTO) {
+            panel.hint = Some(MANUAL)
         }
-        ui.spacing_mut().interact_size.y = 24.;
         let page = &self.validation;
         let valid = page.limits.is_none() || page.edit.valid();
         let compare = page.entries.len() >= 2 && page.work.is_none() && valid;
@@ -499,177 +477,164 @@ impl App {
         ui.heading("Run what is missing");
         let mut changed = false;
         let mut stop = None;
-        let mut states = rows.each_ref().map(Line::state);
-        states[AGAIN] = "Shows how far HEC-RAS’s own runs are apart.".into();
-        let mut running = [false, waiting, false];
-        if work.is_some() {
-            running[doing] = true;
-            now[doing] = self.make.standing(n);
-        }
-        let existing = |j: usize| {
-            let first = rows[j].result.first()?;
-            (!ticks[j]).then_some(first.version.as_str())
-        };
-        let as_version = existing(E).unwrap_or_else(|| rules.map_or("", |v| v.release()));
-        let with = existing(H).unwrap_or(release);
-        let difference = versions(with, as_version);
-        let name = format!("HEC-RAS {with}");
-        let engine = format!("{ENGINE} {version}");
-        let mut solve = format!("{} · {}", engine.trim(), solver.label());
+        let states = [rows[H].state(true), rows[E].state(false)];
+        let existing = |j: usize| rows[j].result.first().filter(|_| !ticks[j]);
+        let as_version = existing(E).map_or(partner, |r| &r.version);
+        let with = existing(H).map_or(release, |r| &r.version);
+        let difference = versions(with, as_version).filter(|_| plan.is_none());
+        let engine = existing(E).map_or(&version, |r| &r.engine);
+        let mut solve = format!("{ENGINE} {engine} · {}", solver.label());
         if !as_version.is_empty() {
             solve += &format!(" as {as_version}")
         }
-        let names = [name.trim().into(), solve, format!("{name} once more")];
-        egui::ScrollArea::vertical()
-            .id_salt("missing")
-            .max_height((ui.available_height() - 28.).clamp(40., 155.))
-            .min_scrolled_height(32.)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().interact_size.y = 20.;
-                ui.spacing_mut().item_spacing.y = 1.;
-                let titles = ["HEC-RAS", ENGINE, "HEC-RAS once more"];
-                for (j, title) in titles.into_iter().enumerate() {
-                    if j > 0 {
-                        ui.add_space(4.)
-                    }
-                    let can = issues[j].is_none() && (j != AGAIN || repeat);
-                    ui.horizontal(|ui| {
-                        let left = ui.cursor().left();
-                        let enabled = can && !pending && !locked && !watch[j];
-                        let tick = egui::Checkbox::new(&mut ticks[j], title);
-                        if ui.add_enabled(enabled, tick).changed() {
-                            panel.ticks[j] = Some(ticks[j]);
-                            changed = true
-                        }
-                        ui.add_space((left + 140. - ui.cursor().left()).max(0.));
-                        if j == H
-                            && plan.is_none()
-                            && let Some(t) = &tools
-                            && !t.releases.is_empty()
-                        {
-                            self.release_list(ui, &ctx, &[p], t, Some(release.into()));
-                        }
-                        if j == E && plan.is_none() && self.engine.is_some() {
-                            egui::ComboBox::from_id_salt("solver")
-                                .width(94.)
-                                .selected_text(solver.label())
-                                .show_ui(ui, |ui| {
-                                    for s in checks::OFFERED {
-                                        let name = checks::solver_text(s.label().into(), s);
-                                        look::choose(ui, &mut solver, s, name)
-                                            .on_hover_text(s.about());
-                                    }
-                                })
-                                .response
-                                .accessible_name("Solver")
-                                .on_hover_text(solver.about());
-                        }
-                        if running[j] {
-                            let rust = j == E && waiting;
-                            let label = match (rust, only, j) {
-                                (true, _, _) => "Stop solver",
-                                (_, false, _) => "Stop all HEC-RAS runs",
-                                (_, _, E) => "Stop Pre-compute",
-                                _ => "Stop HEC-RAS",
-                            };
-                            let button = ui.button("Stop").accessible_name(label);
-                            if button.on_hover_text(label).clicked() {
-                                stop = Some(rust)
-                            }
-                        }
-                    });
-                    ui.indent(j, |ui| {
-                        if let Some(s) = &now[j] {
-                            let label = ui.label(Tone::Going.text(ui, &s.text()).small());
-                            look::read_as(&label, &s.read())
-                        } else if running[j] {
-                            let going = j == doing && work == Some(true);
-                            ui.small(if going {
-                                self.make.doing.text()
-                            } else {
-                                "Waiting".into()
-                            });
-                        } else if pending {
-                            ui.small("Checking files…");
-                        } else if let Some(s) = failures[j]
-                            .as_ref()
-                            .or(issues[j].as_ref().filter(|_| rows[j].result.is_empty()))
-                        {
-                            ui.small(before::first_reason(s));
-                            if s.lines().count() > 1 {
-                                ui.collapsing(format!("Why? · {title}"), |ui| {
-                                    ui.label(s);
-                                });
-                            }
-                        } else {
-                            ui.small(&states[j]);
-                        }
-                    });
+        let names = [format!("HEC-RAS {with}").trim().into(), solve];
+        let native_side = if self
+            .make
+            .work
+            .as_ref()
+            .is_some_and(|w| w.task == Task::Prepare)
+        {
+            E
+        } else {
+            H
+        };
+        let work = self.make.stage(n);
+        let now = [
+            self.make.standing(n),
+            self.active(n).map(|a| a.run.standing()),
+        ];
+        for (j, title) in ["HEC-RAS", ENGINE].into_iter().enumerate() {
+            ui.add_space(4.);
+            let busy = j == E && solver_busy || native_side == j && work.is_some();
+            let enabled = !locked && issues[j].is_none();
+            ui.horizontal(|ui| {
+                let left = ui.cursor().left();
+                let tick = egui::Checkbox::new(&mut ticks[j], title);
+                if ui.add_enabled(enabled, tick).changed() {
+                    panel.ticks[j] = Some(ticks[j]);
+                    changed = true
                 }
-                for s in problem.iter().chain(&difference) {
-                    ui.add_space(4.);
-                    ui.small(s);
+                ui.add_space((left + 140. - ui.cursor().left()).max(0.));
+                ui.add_enabled_ui(enabled, |ui| {
+                    if j == H
+                        && let Some(t) = &tools
+                        && !t.releases.is_empty()
+                    {
+                        ui.add_enabled_ui(t.releases.len() > 1, |ui| {
+                            self.release_list(ui, &ctx, &[p], t, Some(release.into()))
+                        });
+                    }
+                    if j == E && self.description().is_some() {
+                        egui::ComboBox::from_id_salt("solver")
+                            .width(94.)
+                            .selected_text(solver.label())
+                            .show_ui(ui, |ui| {
+                                for s in checks::OFFERED {
+                                    let name = checks::solver_text(s.label().into(), s);
+                                    look::choose(ui, &mut solver, s, name).on_hover_text(s.about());
+                                }
+                            })
+                            .response
+                            .accessible_name("Solver")
+                            .on_hover_text(solver.about());
+                    }
+                });
+                if busy {
+                    let rust = j == E && solver_busy;
+                    let label = if rust {
+                        "Stop solver"
+                    } else if j == E {
+                        "Stop Pre-compute"
+                    } else {
+                        "Stop HEC-RAS"
+                    };
+                    if ui
+                        .button("Stop")
+                        .accessible_name(label)
+                        .on_hover_text(label)
+                        .clicked()
+                    {
+                        stop = Some(rust)
+                    }
                 }
             });
+            ui.indent(j, |ui| {
+                if let Some(s) = &now[j] {
+                    let label = ui.label(Tone::Going.text(ui, &s.text()).small());
+                    look::read_as(&label, &s.read())
+                } else if busy {
+                    ui.small(self.make.doing.text());
+                } else if pending {
+                    ui.small("Checking files…");
+                } else if plan.is_none() {
+                    let why = failures[j]
+                        .as_ref()
+                        .or(issues[j].as_ref())
+                        .unwrap_or(&states[j]);
+                    let short = before::first_reason(why);
+                    ui.small(short);
+                    if short != why {
+                        ui.collapsing(format!("Why? · {title}"), |ui| ui.label(why));
+                    }
+                }
+            });
+        }
+        for s in problem.iter().chain(&difference) {
+            ui.add_space(4.);
+            ui.small(s);
+        }
+        let checking = progress.is_some();
         if let Some((cancel, pct)) = progress {
-            ui.horizontal(|ui| {
-                ui.label(format!("Checking terrain, {pct} %"));
+            footer.horizontal(|ui| {
+                if pct > 100 {
+                    ui.label("Checking results…");
+                } else {
+                    ui.label(format!("Checking terrain, {pct} %"));
+                }
                 if ui.button("Stop").clicked() {
                     cancel.store(true, Relaxed)
                 }
             });
-            self.validation.missing = panel;
-            return;
         }
         if old_solver != solver || chosen != self.make.release {
             panel.solver = Some(solver);
-            panel.ticks = [None; 3];
+            panel.ticks = [None; 2];
             panel.failed = Default::default();
             changed = true
         }
         if changed {
             panel.intent = Arc::new(())
         }
-        match stop {
-            Some(true) => self.stop_solver(p),
-            Some(false) if only => self.make.work.as_ref().unwrap().cancel(),
-            Some(false) => self.stop_hec_ras(),
-            None => (),
-        }
         let free = self.batch.is_none() && self.before.is_none() && self.validation.work.is_none();
-        let ready =
-            free && !pending && !changed && problem.is_none() && self.being_read().is_none();
+        let ready = free && !locked && !changed && problem.is_none() && self.being_read().is_none();
         let run = ticks.contains(&true);
-        if look::button(ui, ready && run, "Run and compare", !compare || run).clicked() {
+        if !checking
+            && look::button(footer, ready && run, "Run and compare", !compare || run).clicked()
+        {
             let mut text = Vec::new();
-            let mut why: [Option<String>; 3] = Default::default();
-            let mut results: [Vec<ResultOf>; 2] = Default::default();
-            let mut todo = ticks;
-            if prepare && ticks[E] && !waiting {
+            let mut why: [Option<String>; 2] = Default::default();
+            if prepare && ticks[E] {
                 text.extend(edited);
                 let with = self.with_version(p, Task::Prepare, rules);
                 text.push(format!("Pre-compute with {with} first"));
             }
-            for j in [E, H, AGAIN] {
+            for j in [E, H] {
                 let label = &names[j];
                 if ticks[j] {
-                    todo[j] = !watch[j];
-                    let action = if watch[j] { "Wait for" } else { "Run" };
-                    text.push(format!("{action} {label}"));
-                } else if j != AGAIN {
-                    if !rows[j].result.is_empty() {
-                        text.push(format!("Use the existing {label} result · {}", states[j]));
-                        results[j] = std::mem::take(&mut rows[j].result);
-                    } else if let Some(s) = &issues[j] {
-                        text.push(format!("{label} left out · {s}"));
-                        why[j] = Some(s.clone());
+                    text.push(format!("Run {label}"));
+                    if j == H && !rows[H].result.is_empty() {
+                        text.push(states[H].clone())
                     }
+                } else if !rows[j].result.is_empty() {
+                    text.push(format!("Use the existing {label} result · {}", states[j]));
+                } else if let Some(s) = &issues[j] {
+                    text.push(format!("{label} left out · {s}"));
+                    why[j] = Some(s.clone());
                 }
             }
             text.extend(difference);
             if ticks[E] {
-                prepared.clear();
+                rows[E].result.clear();
                 if self.threads > 1 {
                     text.push(format!("Solver threads · {}", self.threads))
                 }
@@ -691,27 +656,39 @@ impl App {
                 follow: self.follow_ras,
                 request,
                 prepare,
-                todo,
+                todo: ticks,
                 why,
                 expected: Expected {
-                    model: model.clone(),
-                    prepared,
-                    results,
+                    model: Arc::new(model.clone()),
+                    prepared: Default::default(),
+                    results: rows.map(|r| r.result),
                 },
                 checking: None,
-                waiting,
-                ended: None,
-                native: watch[H].then_some(H),
-                job: self.make.jobs.get(n).cloned(),
-                permission: answer.filter(|_| todo[E] && !prepare),
+                running: None,
+                job: None,
+                permission: answer.filter(|_| ticks[E] && !prepare),
                 text,
             };
             panel.failed = Default::default();
             self.ask_before(&[], &[], Some(Box::new(b)), &ctx)
         }
-        self.validation.missing = panel
+        self.validation.missing = panel;
+        match stop {
+            Some(true) => self.stop_solver(n),
+            Some(false) => self.stop_hec_ras(),
+            None => (),
+        }
     }
 
+    pub(crate) fn stop_batch(&mut self) {
+        if self
+            .batch
+            .take()
+            .is_some_and(|b| b.plan == self.validation.number)
+        {
+            self.validation.missing.hint = Some(STOPPED)
+        }
+    }
     pub(crate) fn poll_batch(&mut self, ctx: &egui::Context) {
         self.batch = self.batch.take().and_then(|b| self.advance_batch(b, ctx))
     }
@@ -733,6 +710,7 @@ impl App {
                 return Some(b);
             };
             if check.stop.load(Relaxed) {
+                self.validation.missing.hint = Some(STOPPED);
                 return None;
             }
             let current = |files: &&Expected| {
@@ -756,79 +734,102 @@ impl App {
             }
             b.checking = None;
         }
-        if self.active(&b.plan).is_none() && !self.waiting(&b.plan) && self.make.over(&b.plan) {
-            if b.waiting {
-                b.solver_end()
-            }
-            if let Some(side) = b.native {
-                if self.make.changed.contains(&b.plan) {
-                    self.validation.notice = Some(CHANGED);
-                    return None;
-                }
-                if side != E {
-                    b.native_end(self, side)
-                } else if let Some(s) = self.make.problem_for(&b.plan) {
-                    b.why[E] = Some(s.clone())
-                } else if let Some(mut key) = self.key_of(p)
-                    && b.rules.is_some_and(|v| v.release() == p.written_by)
-                {
-                    key.version = b.rules;
-                    self.check(key.clone(), ctx);
-                    let Some(said) = self.answer(&key, b.solver) else {
-                        return Some(b);
-                    };
-                    if let Ok(a) = said
-                        && a.supported
-                    {
-                        b.request = self.request(i, b.solver, b.threads, b.follow, &key, Some(a));
-                        b.todo[E] = true;
-                    } else {
-                        b.why[E] = Some(reason(said));
-                    }
-                } else {
-                    b.why[E] = Some("Pre-compute did not make the requested files.".into())
-                }
-                b.native = None;
-            }
-            if let Some(s) = self.not_now(&[p]) {
-                self.report(Notice::General, s);
+        if self.make.working()
+            || self.active(&b.plan).is_some()
+            || self.waiting(&b.plan)
+            || (b.todo[H] || b.prepare) && self.tools(ctx).is_none()
+        {
+            return Some(b);
+        }
+        if let Some(side) = b.running {
+            if self.make.changed.contains(&b.plan) {
+                self.validation.notice = Some(CHANGED);
                 return None;
             }
-            if std::mem::take(&mut b.todo[E]) {
-                if self.engine != b.engine
-                    || self.description().is_none_or(|d| d.version != b.version)
-                    || self.threads != b.threads
-                    || self.follow_ras != b.follow
+            if side == H {
+                let run = project
+                    .hec_ras_runs
+                    .iter()
+                    .find(|r| r.plan == b.plan && b.job.as_ref().is_some_and(|id| r.is_of(id)));
+                if let Some(r) = run
+                    && r.status() == Status::Written
+                    && r.hec_ras == b.release
+                    && let Some(path) = &r.output
                 {
-                    b.why[E] = Some("The solver settings changed.".into())
-                } else if std::mem::take(&mut b.prepare) {
-                    self.order(&[p], Task::Prepare, b.rules, b.model(), ctx);
-                    b.native = Some(E)
-                } else if let Some(mut req) = b.request.clone() {
-                    req.approved = Some(b.model().clone());
-                    self.enqueue([req], &[], b.model(), ctx);
-                    b.waiting = true;
+                    let mut result = ResultOf::written(path, r.result_sha256);
+                    result.recorded = true;
+                    b.expected.results[H].push(result)
                 } else {
-                    b.why[E] = Some("The engine is not ready".into())
+                    let why = self
+                        .make
+                        .problem_for(&b.plan)
+                        .map(String::as_str)
+                        .or_else(|| run?.why());
+                    b.why[H] = Some(
+                        why.unwrap_or("HEC-RAS did not write the requested result.")
+                            .into(),
+                    );
                 }
-            } else if let Some(j) = [H, AGAIN].into_iter().find(|&j| b.todo[j]) {
-                b.todo[j] = false;
-                let old = self.make.release.replace(b.release.clone());
-                self.enqueue([], &[p], b.model(), ctx);
-                self.make.release = old;
-                b.job = self.make.jobs.get(&b.plan).cloned();
-                b.native = Some(j);
+            } else if let Some(s) = self.make.problem_for(&b.plan) {
+                b.why[E] = Some(s.clone())
+            } else if let Some(key) = self.check_key(p, true)
+                && key.version == b.rules
+                && b.rules.is_some_and(|v| v.release() == p.written_by)
+            {
+                self.check(key.clone(), ctx);
+                let Some(said) = self.answer(&key, b.solver) else {
+                    return Some(b);
+                };
+                if let Ok(a) = said
+                    && a.supported
+                {
+                    b.request = self.request(i, b.solver, b.threads, b.follow, &key, Some(a));
+                    b.todo[E] = true;
+                } else {
+                    b.why[E] = Some(reason(said));
+                }
             } else {
-                if self.validation.number != b.plan {
-                    return None;
-                }
-                self.validation.missing.failed = b.why.clone();
-                if !b.automatic(&self.validation.missing.intent, [false; 3]) {
-                    self.validation.notice = Some(MANUAL);
-                    return None;
-                }
-                b.verify(ctx, true)
+                b.why[E] = Some("Pre-compute did not make the requested files.".into())
             }
+            b.running = None;
+        }
+        if let Some(s) = self.not_now(&[p]) {
+            self.report(Notice::General, s);
+            return None;
+        }
+        if std::mem::take(&mut b.todo[E]) {
+            if self.engine != b.engine
+                || self.description().is_none_or(|d| d.version != b.version)
+                || self.threads != b.threads
+                || self.follow_ras != b.follow
+            {
+                b.why[E] = Some("The solver settings changed.".into())
+            } else if std::mem::take(&mut b.prepare) {
+                self.order(&[p], Task::Prepare, b.rules, b.model(), ctx);
+                b.running = Some(E)
+            } else if let Some(mut req) = b.request.take() {
+                req.approved = Some(b.expected.model.clone());
+                self.enqueue([req], &[], b.model(), ctx);
+                b.running = Some(E);
+            } else {
+                b.why[E] = Some("The engine is not ready".into())
+            }
+        } else if std::mem::take(&mut b.todo[H]) {
+            let old = self.make.release.replace(b.release.clone());
+            self.enqueue([], &[p], b.model(), ctx);
+            self.make.release = old;
+            b.job = self.make.work.as_ref().map(|w| w.number().to_owned());
+            b.running = Some(H);
+        } else {
+            if self.validation.number != b.plan {
+                return None;
+            }
+            self.validation.missing.failed = b.why.clone();
+            if !b.automatic(&self.validation.missing.intent, [false; 2]) {
+                self.validation.notice = Some(MANUAL);
+                return None;
+            }
+            b.verify(ctx, true)
         }
         Some(b)
     }

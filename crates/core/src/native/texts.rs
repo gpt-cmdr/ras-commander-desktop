@@ -13,7 +13,7 @@ fn stamp(p: &Path) -> Stamp {
     let m = p.metadata().ok()?;
     Some((m.len(), m.modified().ok()?))
 }
-type Data = BTreeMap<PathBuf, (Stamp, Option<Hash>)>;
+pub(super) type Data = BTreeMap<PathBuf, (Stamp, Option<Hash>)>;
 
 type Files = BTreeSet<(PathBuf, Option<[u8; 32]>)>;
 
@@ -61,9 +61,7 @@ impl Texts {
                         Ok(Pixels::Combined { first, second, .. }) => {
                             paths.extend([first.0, second.0])
                         }
-                        Err(_) => {
-                            model.1.insert(layer, (None, None));
-                        }
+                        Err(_) => (),
                     }
                 }
             }
@@ -79,14 +77,28 @@ impl Texts {
 
     /// Only at approval and before comparing. In between, check the stamps and the small texts.
     pub fn check(&mut self, stop: &AtomicBool, say: &dyn Fn(usize)) -> bool {
+        self.check_once(stop, say, &mut Data::new())
+    }
+    pub(super) fn check_once(
+        &mut self,
+        stop: &AtomicBool,
+        say: &dyn Fn(usize),
+        cache: &mut Data,
+    ) -> bool {
         if self.changed() {
             return false;
         }
         for (file, (when, hash)) in &mut self.1 {
-            if let Some((size, _)) = when {
+            if let Some((size, _)) = *when {
+                if let Some((seen, digest)) = cache.get(file)
+                    && seen == when
+                {
+                    *hash = *digest;
+                    continue;
+                }
                 let done = std::cell::Cell::new(0u64);
                 let now = Self::hash(file, stop, &|n| {
-                    let percent = |bytes| 100 * bytes / (*size).max(1);
+                    let percent = |bytes| 100 * bytes / size.max(1);
                     let next = done.get() + n as u64;
                     if percent(next) != percent(done.replace(next)) {
                         say(percent(next) as usize)
@@ -96,6 +108,7 @@ impl Texts {
                     return false;
                 }
                 *hash = now;
+                cache.insert(file.clone(), (*when, now));
             }
         }
         !stop.load(Ordering::Relaxed)
@@ -123,18 +136,23 @@ impl Texts {
         let mut previous: Data = serde_json::from_value(extra.get("model_files")?.clone()).ok()?;
         let mut known = true;
         for (p, (when, h)) in self.names() {
+            let file = outside::shown(&p);
             let Some((old, hash)) = previous.remove(&p) else {
-                return Some(Err(outside::shown(&p)));
+                return Some(Err(format!("{file} may have changed (by date)")));
             };
             match (h, hash) {
                 (Some(a), Some(b)) if a == b => (),
                 (None, Some(_)) if when.is_some() && when == old => (),
-                (_, None) | (None, _) if when.is_none() || hash.is_none() => known = false,
-                _ => return Some(Err(outside::shown(&p))),
+                (Some(_), Some(_)) => return Some(Err(format!("{file} has changed since"))),
+                _ if old != when => return Some(Err(format!("{file} may have changed (by date)"))),
+                _ => known = false,
             }
         }
         if let Some(p) = previous.keys().next() {
-            return Some(Err(outside::shown(p)));
+            return Some(Err(format!(
+                "{} may have changed (by date)",
+                outside::shown(p)
+            )));
         }
         known.then_some(Ok(()))
     }

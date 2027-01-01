@@ -129,19 +129,6 @@ impl Make {
         now.filter(|_| self.stage(plan) == Some(true))
     }
 
-    pub fn computing_with(&self, plan: &PlanRow) -> Option<&str> {
-        if let Some(w) = &self.work
-            && w.task == Task::Compute
-            && w.left.contains(&plan.number)
-        {
-            return Some(&w.release);
-        }
-        let job = self
-            .orders
-            .iter()
-            .find(|o| o.task == Task::Compute && o.plans.contains(&plan.path))?;
-        Some(&job.hec_ras.as_ref().ok()?.release.name)
-    }
     pub fn working(&self) -> bool {
         self.work.is_some() || self.refresh.is_some() || self.more
     }
@@ -472,7 +459,7 @@ impl App {
 
     /// Ends the work of HEC-RAS, and what was to follow it. What follows an earlier order stays.
     pub(super) fn stop_hec_ras(&mut self) {
-        self.batch = None;
+        self.stop_batch();
         let stopped = self.make.stop();
         self.later.retain(|b| !b.is_about(&stopped));
     }

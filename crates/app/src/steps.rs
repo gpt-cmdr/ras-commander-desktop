@@ -465,12 +465,15 @@ impl App {
         });
     }
 
-    pub(super) fn stop_solver(&mut self, p: &PlanRow) {
-        for r in self.queue.iter().filter(|r| r.plan == p.number) {
+    pub(super) fn stop_solver(&mut self, n: &str) {
+        if self.batch.as_ref().is_some_and(|b| b.plan == n) {
+            self.stop_batch()
+        }
+        for r in self.queue.iter().filter(|r| r.plan == n) {
             self.agent.snapshots.stopped(super::snapshots::key(r));
         }
-        self.queue.retain(|r| r.plan != p.number);
-        if let Some(a) = self.active(&p.number) {
+        self.queue.retain(|r| r.plan != n);
+        if let Some(a) = self.active(n) {
             a.run.cancel();
         }
     }
@@ -620,7 +623,7 @@ impl App {
                     self.show_state(ui, p, step, state, warning.as_deref());
                     if run.clicked() {
                         if stopping && engine {
-                            self.stop_solver(p);
+                            self.stop_solver(&p.number);
                         } else if stopping {
                             self.stop_hec_ras();
                         } else if task == Task::Compute {

@@ -455,6 +455,9 @@ pub(crate) fn used_layers(g: &Path) -> Vec<(PathBuf, bool)> {
         "Terrain Filename",
         "Land Cover Filename",
         "LandCover Filename",
+        "Infiltration Filename",
+        "Percent Impervious Filename",
+        "Sediment Bed Material Filename",
     ]
     .into_iter()
     .filter_map(|key| {

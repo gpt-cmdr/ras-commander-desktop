@@ -42,6 +42,7 @@ fn unresolved(r: &NativeRun) -> String {
 /// A run in progress, with what it has said so far.
 pub(super) struct Active {
     pub run: Running,
+    pub approved: Option<std::sync::Arc<Texts>>,
     pub log: VecDeque<String>,
 }
 
@@ -264,6 +265,7 @@ impl App {
                 .unwrap_or_default()
                 .as_millis() as u64;
             self.running.push(Active {
+                approved: request.approved.clone(),
                 run: self.agent.snapshots.engine(request, version, ctx),
                 log: VecDeque::new(),
             });
@@ -271,7 +273,7 @@ impl App {
     }
 
     pub(super) fn stop_all(&mut self) {
-        self.batch = None;
+        self.stop_batch();
         for r in self.queue.drain(..) {
             self.agent.snapshots.stopped(super::snapshots::key(&r));
         }
@@ -289,6 +291,12 @@ impl App {
             a.log.extend(news.lines);
             a.log.drain(..a.log.len().saturating_sub(engine::LOG_LINES));
             let going = result.is_none();
+            if let Some(r) = &result
+                && let Some(b) = &mut self.batch
+                && let Some(id) = &a.approved
+            {
+                b.ended(id, r);
+            }
             ended.extend(result);
             going
         });
@@ -300,10 +308,6 @@ impl App {
                         super::Notice::Project,
                         format!("{}: {why}", run_name(&record)),
                     );
-                }
-                let asking = self.before.as_mut().and_then(|b| b.compare.as_mut());
-                if let Some(b) = self.batch.as_mut().or(asking) {
-                    b.ended(&record)
                 }
                 self.compare_with_native(&record);
                 self.runs.insert(0, record);
@@ -1217,7 +1221,7 @@ impl App {
     }
 
     /// A run of a plan in HEC-RAS that nobody in this window can say the end of.
-    fn unresolved_in_hec_ras(&self, plan: &str) -> Option<&NativeRun> {
+    pub(super) fn unresolved_in_hec_ras(&self, plan: &str) -> Option<&NativeRun> {
         let mut runs = self.project.iter().flat_map(|p| &p.hec_ras_runs);
         runs.find(|r| r.plan == plan && r.unresolved())
     }

@@ -189,6 +189,7 @@ impl App {
         }
         let mut view = None;
         let mut show = None;
+        let mut stopped = None;
         let (mut settle, mut settle_hec_ras, mut stop) = (None, None, false);
         egui::ScrollArea::vertical().show(ui, |ui| {
             // Their button is only here. What goes on is also above the list of plans.
@@ -199,7 +200,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.strong(format!("{} with {}", a.run.plan, a.run.solver.in_words()));
                     if pressed(ui.button("Stop")) {
-                        a.run.cancel();
+                        stopped = Some(a.run.plan.clone());
                     }
                 });
                 ui.scope(|ui| {
@@ -320,6 +321,9 @@ impl App {
                 self.hec_ras_run(ui, h, &mut view, &mut show, &mut settle_hec_ras);
             }
         });
+        if let Some(n) = stopped {
+            self.stop_solver(&n);
+        }
         if stop {
             self.stop_hec_ras();
         }
