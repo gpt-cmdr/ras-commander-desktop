@@ -46,42 +46,37 @@ impl Line {
         e: &mut Entry,
         mut r: ResultOf,
         same: Option<Result<(), String>>,
-        old: bool,
         fits: bool,
     ) {
+        // With no input record, keep the date assessment made by Page::choose.
         r.date = e.date;
         r.unknown = same.is_none();
-        e.old = same.as_ref().map_or(old, Result::is_err);
-        e.when = date_text(e.date, e.old);
-        e.note = match same {
-            Some(Ok(())) => None,
-            Some(Err(file)) => Some(file),
-            None if old => Some("The plan has changed since (by date)".into()),
-            None => Some(UNKNOWN.into()),
+        e.note = if let Some(check) = same {
+            e.old = check.is_err();
+            check.err()
+        } else if e.old {
+            Some("The plan has changed since (by date)".into())
+        } else {
+            Some(UNKNOWN.into())
         };
+        e.when = date_text(e.date, e.old);
         if let Some(note) = &e.note {
             e.when += &format!(" · {note}")
         }
-        if !fits {
-            return;
-        }
-        if e.old {
-            self.changed = self.changed.take().or_else(|| e.note.clone())
-        } else {
+        if fits && !e.old {
             self.result.push(r)
+        } else if fits && self.changed.is_none() {
+            self.changed = e.note.clone()
         }
     }
     fn state(&self, hec: bool) -> String {
         let Some(r) = self.result.first() else {
-            return self
-                .changed
-                .clone()
-                .unwrap_or_else(|| "No result yet".into());
+            return self.changed.as_deref().unwrap_or("No result yet").into();
         };
         let who = if hec {
             format!("There is one of HEC-RAS {}", r.version)
         } else {
-            "There is one".to_owned()
+            format!("There is one of the engine {}", r.engine)
         };
         let mut text = steps::dated(who.trim(), (r.date != 0).then_some(r.date), true);
         if r.unknown {
@@ -312,10 +307,14 @@ impl App {
         let mut rows: [Line; 2] = Default::default();
         let chosen = self.make.release.clone();
         let mut stale = false;
-        for e in &mut self.validation.entries {
+        for e in self
+            .validation
+            .entries
+            .iter_mut()
+            .filter(|_| matches!(read, Some(Ok(_))))
+        {
             let mut file = ResultOf::written(&e.path, None);
             let own = |path: &Option<PathBuf>| path.as_ref() == Some(&e.path);
-            let old = |ms| p.edited_ms.is_some_and(|t| t > ms);
             if Some(&e.path) == self.validation.project_file.as_ref() {
                 let Some(r) = found else { continue };
                 let name = match &r.version {
@@ -336,7 +335,7 @@ impl App {
                     }
                     _ => continue,
                 };
-                rows[side].consider(e, file, None, e.date > 0 && old(e.date), true);
+                rows[side].consider(e, file, None, true);
             } else if e.hec
                 && let Some(r) = project.hec_ras_runs.iter().find(|r| own(&r.output))
             {
@@ -344,7 +343,7 @@ impl App {
                 file.version = r.hec_ras.clone();
                 file.recorded = r.recorded_inputs();
                 rows[H].time = rows[H].time.or(r.seconds);
-                rows[H].consider(e, file, r.same_model(model), old(r.read_ms), true);
+                rows[H].consider(e, file, r.same_model(model), true);
             } else if let Some(r) = self.runs.iter().find(|r| own(&r.output) && r.plan == *n) {
                 let same = r.same_model(model);
                 stale |= matches!(same, Some(Err(_))) && p.input_ms <= r.input_written_ms;
@@ -364,7 +363,7 @@ impl App {
                 if fits {
                     line.time = line.time.or(r.wall_seconds)
                 }
-                line.consider(e, file, same, r.input_written_ms.is_some_and(old), fits);
+                line.consider(e, file, same, fits);
             }
         }
         rows[E]
@@ -393,11 +392,21 @@ impl App {
         let hec = self.runner(p, Task::Compute, exact).0;
         let release = hec.as_ref().map_or("", |h| h.release.name.as_str());
         let partner = rules.map_or("", Version::release);
-        let refs = &mut rows[H];
+        let [refs, solved] = &mut rows;
+        let using = solved
+            .result
+            .first()
+            .filter(|_| panel.ticks[E] != Some(true));
+        let as_version = using.map_or(partner, |r| r.version.as_str());
+        let engine = using.map_or(&version, |r| &r.engine);
+        let mut solve = format!("{ENGINE} {engine} · {}", solver.label());
+        if !as_version.is_empty() {
+            solve += &format!(" as {as_version}")
+        }
         if let Some(best) = refs
             .result
             .iter()
-            .max_by_key(|r| (r.version == partner, r.date))
+            .max_by_key(|r| (r.version == as_version, r.date))
         {
             let want = chosen.as_ref().unwrap_or(&best.version).clone();
             if best.version != want {
@@ -406,6 +415,13 @@ impl App {
             refs.result.retain(|r| r.version == want);
             refs.result.sort_by_key(|r| r.date);
         }
+        let with = refs
+            .result
+            .first()
+            .filter(|_| panel.ticks[H] != Some(true))
+            .map_or(release, |r| &r.version);
+        let names = [format!("HEC-RAS {with}").trim().into(), solve];
+        let difference = versions(with, as_version);
         let plan = if self.can_tick(p) {
             Self::missing_files(p)
         } else {
@@ -439,9 +455,7 @@ impl App {
         let solver_busy = self.active(n).is_some() || self.waiting(n);
         let batch = self.batch.as_deref().filter(|b| b.plan == *n);
         let running = self.make.working() || solver_busy;
-        let mut problem = plan
-            .clone()
-            .or_else(|| read.and_then(|s| s.as_ref().err()).cloned());
+        let mut problem = plan.clone().or_else(|| read?.as_ref().err().cloned());
         let issues = [native, engine];
         if batch.is_none() && self.before.is_none() {
             if running {
@@ -484,22 +498,13 @@ impl App {
         let mut changed = false;
         let mut stop = None;
         let states = [rows[H].state(true), rows[E].state(false)];
-        let existing = |j: usize| rows[j].result.first().filter(|_| !ticks[j]);
-        let as_version = existing(E).map_or(partner, |r| &r.version);
-        let with = existing(H).map_or(release, |r| &r.version);
-        let difference = versions(with, as_version).filter(|_| plan.is_none());
-        let engine = existing(E).map_or(&version, |r| &r.engine);
-        let mut solve = format!("{ENGINE} {engine} · {}", solver.label());
-        if !as_version.is_empty() {
-            solve += &format!(" as {as_version}")
-        }
-        let names = [format!("HEC-RAS {with}").trim().into(), solve];
+        let difference = difference.filter(|_| plan.is_none());
         let native_side = usize::from(self.native_step(p, Task::Prepare).is_some());
         let work = self.make.stage(n);
-        let now = [
-            self.make.standing(n),
-            self.active(n).map(|a| a.run.standing()),
-        ];
+        let mut now = [None, self.active(n).map(|a| a.run.standing())];
+        if work.is_some() {
+            now[native_side] = self.make.standing(n)
+        }
         for (j, title) in ["HEC-RAS", ENGINE].into_iter().enumerate() {
             ui.add_space(4.);
             let busy = j == E && solver_busy || native_side == j && work.is_some();
@@ -608,7 +613,7 @@ impl App {
         let run = ticks.contains(&true);
         if look::button(footer, ready && run, "Run and compare", !compare || run).clicked() {
             let mut text = Vec::new();
-            let mut why = [None, None];
+
             if prepare && ticks[E] {
                 text.extend(edited);
                 let with = self.with_version(p, Task::Prepare, rules);
@@ -625,7 +630,6 @@ impl App {
                     text.push(format!("Use the existing {label} result · {}", states[j]));
                 } else if let Some(s) = &issues[j] {
                     text.push(format!("{label} left out · {s}"));
-                    why[j] = Some(s.clone());
                 }
             }
             text.extend(difference);
@@ -653,7 +657,7 @@ impl App {
                 request,
                 prepare,
                 todo: ticks,
-                why,
+                why: Default::default(),
                 expected: Expected {
                     model: Arc::new(model.clone()),
                     prepared: Default::default(),
@@ -677,12 +681,9 @@ impl App {
     }
 
     pub(crate) fn stop_batch(&mut self) {
-        if self
-            .batch
-            .take()
-            .is_some_and(|b| b.plan == self.validation.number)
-        {
-            self.validation.missing.hint = Some(STOPPED)
+        let page = &mut self.validation;
+        if self.batch.take().is_some_and(|b| b.plan == page.number) {
+            page.missing.hint = Some(STOPPED)
         }
     }
     pub(crate) fn poll_batch(&mut self, ctx: &egui::Context) {
@@ -814,7 +815,7 @@ impl App {
             let old = self.make.release.replace(b.release.clone());
             self.enqueue([], &[p], b.model(), ctx);
             self.make.release = old;
-            b.job = self.make.work.as_ref().map(|w| w.number().to_owned());
+            b.job = self.make.jobs.get(&b.plan).cloned();
             b.running = Some(H);
         } else {
             if self.validation.number != b.plan {

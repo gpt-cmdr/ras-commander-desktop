@@ -1747,3 +1747,88 @@ fn missing_medium_window() {
     h.run_steps(5);
     picture(&mut h, "missing-medium");
 }
+
+#[test]
+fn missing_round2_stop_the_check_and_lock_both_lists() {
+    let _window = one_window();
+    let (app, _) = project("checking-lists", "compare");
+    let mut h = page(app);
+    question(&mut h);
+    // Hold the read at a known point without depending on disk speed or a large file.
+    let mut b = h.state_mut().before.take().unwrap().compare.unwrap();
+    let (release, wait) = std::sync::mpsc::channel();
+    let progress = Arc::new(AtomicUsize::new(37));
+    b.checking = Some(Checking {
+        job: Job::start(&h.ctx, move || {
+            wait.recv_timeout(Duration::from_secs(10)).ok()
+        }),
+        percent: progress.clone(),
+        stop: Arc::new(AtomicBool::new(false)),
+        final_check: false,
+    });
+    let checked = b.expected.clone();
+    h.state_mut().batch = Some(b);
+    h.run_steps(5);
+    h.get_by_label_contains("Checking terrain, 37");
+    for label in ["HEC-RAS version", "Solver", "Run and compare"] {
+        assert!(
+            h.get_by_label(label).accesskit_node().is_disabled(),
+            "{label}"
+        );
+    }
+    progress.store(101, Relaxed);
+    h.run_steps(3);
+    h.get_by_label("Checking results…");
+    h.get_by_label("Stop").focus();
+    h.step();
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    release.send(checked).unwrap();
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (0, 0));
+    h.get_by_label(STOPPED);
+}
+
+#[test]
+fn missing_round2_edit_during_an_independent_run() {
+    let _window = one_window();
+    let (app, dir) = with_lines("edit-plans", "compare", "Fake=slow\n");
+    let mut h = page(app);
+    ready(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().run_in_hec_ras(&[1], &ctx);
+    until(&mut h, "HEC-RAS is running", |a| a.make.work.is_some());
+    h.run_steps(5);
+    assert!(
+        h.get_by_label("Run and compare")
+            .accesskit_node()
+            .is_disabled()
+    );
+    fs::write(dir.join("M.g01"), "Geom Title=Edited\n").unwrap();
+    settled(&mut h);
+    until(&mut h, "finished reading", |a| {
+        a.validation.missing.checked()
+    });
+    let page = words(&h);
+    assert!(
+        page.contains("changed") && !page.contains("did not write the requested result"),
+        "{page}"
+    );
+}
+
+#[test]
+fn missing_round2_single_release_does_not_open_a_list() {
+    let _window = one_window();
+    let (mut app, _) = project("single-release", "compare");
+    if let Some(Job::Ready(t)) = &mut app.make.tools {
+        t.releases.retain(|r| r.name == "7.0.2");
+    }
+    let mut h = page(app);
+    ready(&mut h);
+    assert!(
+        h.get_by_label("HEC-RAS version")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(!h.get_by_label("HEC-RAS").accesskit_node().is_disabled());
+}
