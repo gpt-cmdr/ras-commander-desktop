@@ -464,6 +464,29 @@ impl Page {
         });
         if let Some(c) = &table {
             ui.horizontal_wrapped(|ui| {
+                if ui.button("Copy").clicked() {
+                    ui.ctx().copy_text(self.copy());
+                }
+                self.save_button(ui);
+                let free = self.work.is_none();
+                if ui
+                    .add_enabled(free, egui::Button::new("Check files"))
+                    .clicked()
+                {
+                    self.start(ui.ctx(), None, true);
+                }
+                if ui
+                    .add_enabled(free, egui::Button::new("Tolerances"))
+                    .clicked()
+                {
+                    self.edit = Editor::default();
+                    self.limits = if self.limits.is_some() {
+                        None
+                    } else {
+                        Some(c.settings)
+                    };
+                }
+                // Last, so that the others stay in their places when it comes.
                 if small || self.different || self.recount_failed {
                     let enabled = self.can_map();
                     let button = egui::Button::new(if self.diff.expanded && enabled {
@@ -488,28 +511,6 @@ impl Page {
                         self.diff.expanded = !self.diff.expanded;
                         ui.ctx().request_discard("map or table");
                     }
-                }
-                if ui.button("Copy").clicked() {
-                    ui.ctx().copy_text(self.copy());
-                }
-                self.save_button(ui);
-                let free = self.work.is_none();
-                if ui
-                    .add_enabled(free, egui::Button::new("Check files"))
-                    .clicked()
-                {
-                    self.start(ui.ctx(), None, true);
-                }
-                if ui
-                    .add_enabled(free, egui::Button::new("Tolerances"))
-                    .clicked()
-                {
-                    self.edit = Editor::default();
-                    self.limits = if self.limits.is_some() {
-                        None
-                    } else {
-                        Some(c.settings)
-                    };
                 }
             });
         }

@@ -939,6 +939,24 @@ fn what_became_of_a_report_moves_nothing_on_the_page() {
 }
 
 #[test]
+fn buttons_stay_in_their_places_when_a_result_has_changed() {
+    with_page("steady buttons", |h, m| {
+        compare_now(h);
+        let places = |h: &Window| {
+            ["Copy", "Save report…", "Check files", "Tolerances"].map(|l| h.get_by_label(l).rect())
+        };
+        let before = places(h);
+        assert!(h.query_by_label("Map").is_none());
+        result(&m.solver, 3., true);
+        press(h, "Check files");
+        wait(h, "the change", |a| a.validation.different);
+        h.run_steps(2);
+        h.get_by_label("Map");
+        assert_eq!(places(h), before);
+    });
+}
+
+#[test]
 fn report_is_not_asked_for_while_another_file_is_chosen() {
     with_page("two dialogs", |h, _| {
         compare_now(h);
