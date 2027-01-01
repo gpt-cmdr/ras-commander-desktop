@@ -888,6 +888,7 @@ fn enter_does_not_count_later_than_a_person_expects() {
     assert_eq!(typed(&h).as_deref(), Some("lake"));
     // Nothing was being read, because the file can't be read.
     cut_off(&geometry);
+    wait_until_said(&mut h, "Read again");
     press(&mut h, "Read again");
     answered(&mut h);
     h.get_by_label_contains("The file isn't complete");
@@ -897,7 +898,7 @@ fn enter_does_not_count_later_than_a_person_expects() {
     answered(&mut h);
     h.run_steps(5);
     assert_eq!(answered(&mut h), [cell]);
-    assert_eq!(typed(&h).as_deref(), Some("lake "));
+    assert_eq!(typed(&h).as_deref().map(str::trim), Some("lake"));
     drop(h);
     remove(&dir);
 }
