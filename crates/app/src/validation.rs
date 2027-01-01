@@ -738,7 +738,7 @@ impl App {
                 look::dense(ui);
                 egui::ScrollArea::vertical()
                     .id_salt("plans")
-                    .max_height(ui.available_height() * 0.24)
+                    .max_height(ui.available_height() * 0.225)
                     .show(ui, |ui| {
                         for (i, p) in project.plans.iter().enumerate() {
                             let name = format!("{}  {}", p.number, p.title);

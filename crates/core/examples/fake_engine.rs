@@ -19,12 +19,15 @@ fn comparison(solver: bool, release: &str) -> Vec<u8> {
     let mut say = |p, k, v: &str| f.say(p, k, &[], Text(texts(&[v])));
     say("", "Units System", "US Customary");
     let plan = "Plan Data/Plan Information";
-    say(plan, "Simulation Start Time", "01Jan2024 22:00:00");
-    say(plan, "Simulation End Time", "01Jan2024 23:00:00");
+    let times = ["01Jan2024 22:00:00", "01Jan2024 23:00:00"];
+    say(plan, "Simulation Start Time", times[0]);
+    say(plan, "Simulation End Time", times[1]);
     let r = "Results/Unsteady";
     say(r, "Program Version", &format!("HEC-RAS {release}"));
     if !solver {
         say(r, "Program Name", "HEC-RAS");
+        // Two computations can agree without being copies of the same file.
+        say(r, "Test run", &std::process::id().to_string());
     }
     say(
         "Results/Unsteady/Summary",
@@ -48,7 +51,24 @@ fn comparison(solver: bool, release: &str) -> Vec<u8> {
             ("RS", texts(&["100"])),
         ]),
     );
-    f.put("Results/Unsteady/Output/Output Blocks/Base Output/Summary Output/Cross Sections/Maximum Water Surface",&[2,1],F64(vec![if solver{11.}else{10.},1./24.]));
+    let base = "Results/Unsteady/Output/Output Blocks/Base Output";
+    let series = format!("{base}/Unsteady Time Series");
+    f.put(
+        &format!("{series}/Time Date Stamp"),
+        &[2],
+        Text(texts(&times)),
+    );
+    let level = if solver { 10.005 } else { 10. };
+    f.put(
+        &format!("{series}/Cross Sections/Water Surface"),
+        &[2, 1],
+        F64(vec![9., level]),
+    );
+    f.put(
+        &format!("{base}/Summary Output/Cross Sections/Maximum Water Surface"),
+        &[2, 1],
+        F64(vec![level, 1. / 24.]),
+    );
     f.bytes()
 }
 

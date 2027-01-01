@@ -30,8 +30,8 @@ most PCs with HEC-RAS have it.
   or is done.
 - **Validate** compares two results of a plan, second minus first. **Run and compare** asks once
   before starting the missing runs, including an optional HEC-RAS repeat. With existing results,
-  choose the pair, tick only
-  HEC-RAS repeats with the same inputs and press **Compare**. Select a row for both values and what
+  choose the pair, tick only HEC-RAS repeats with the same inputs and press **Compare**.
+  Select a row for both values and what
   was left out. **Count again** applies edited tolerances without running a plan. **Compare** keeps those
   settings until you choose **Usual tolerances** or other results. The page checks file sizes and dates
   every minute. **Check files** reads the full results. **Copy** gives a spreadsheet table with file

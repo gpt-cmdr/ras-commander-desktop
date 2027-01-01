@@ -35,9 +35,7 @@ impl Line {
         if let Some(s) = &self.running {
             return s.clone();
         }
-        let mut text = if let Some(why) = &self.why {
-            before::first_reason(why).into()
-        } else if let Some(r) = &self.result {
+        let mut text = if let Some(r) = &self.result {
             if r.certain {
                 format!(
                     "There is one from {}",
@@ -49,11 +47,18 @@ impl Line {
             } else {
                 FOUND.into()
             }
+        } else if let Some(why) = &self.why {
+            before::first_reason(why).into()
         } else if self.changed {
             "The plan has changed since".into()
         } else {
             "No result yet".into()
         };
+        if self.result.is_some()
+            && let Some(why) = &self.why
+        {
+            text += &format!(" · {}", before::first_reason(why));
+        }
         if let Some(s) = self.time {
             text += &if s >= 60. {
                 format!(" · last time {:.0} min", s / 60.)
@@ -87,6 +92,7 @@ struct Scan {
 pub(super) struct Panel {
     scan: Option<Job<Result<Scan, String>>>,
     look: Option<Look<checks::Said>>,
+    checked_for: Option<(Engine, checks::Key)>,
     solver: Option<Solver>,
     ticks: [Option<bool>; 3],
     failed: [Option<String>; 3],
@@ -137,12 +143,17 @@ impl Panel {
             })
         });
         scan.poll_doing("Checking the inputs");
+        let current = app.engine.clone().zip(app.key_of(p));
+        if self.checked_for != current {
+            self.look = None;
+            self.checked_for = current;
+        }
         if self.look.is_none()
-            && let Some(key) = app.key_of(p)
+            && let Some((_, key)) = &self.checked_for
         {
             let s = self.solver.unwrap_or(Solver::Faer);
             if app.unfit(s, [p]).is_none() {
-                self.look = app.look(&key, false, ctx, move |ask| ask(s));
+                self.look = app.look(key, false, ctx, move |ask| ask(s));
             }
         }
         if let Some(l) = &mut self.look {
@@ -430,14 +441,18 @@ impl App {
         let mut engine = plan_issue
             .or_else(|| self.unfit(solver, [p]))
             .or_else(|| self.gone()[1].clone());
-        if self.engine.is_none() {
+        if self.engine.is_none() && engine.is_none() {
             engine = Some("The Fast Unsteady Engine was not found.".into())
         } else if let Some(Err(e)) = self.about.as_ref().and_then(Job::ready) {
             engine = Some(e.clone())
         } else if let Some(why) = rules.and_then(|v| self.not_as(v, [p])) {
             engine = Some(why.into())
         } else if engine.is_none()
-            && (make::lacks_files(p) || old || rows[E].changed && rows[E].result.is_none())
+            && (make::lacks_files(p)
+                || old
+                || rows[..AGAIN]
+                    .iter()
+                    .any(|row| row.changed && row.result.is_none()))
         {
             prepare = self
                 .preprocesses(false, &ctx)
@@ -597,8 +612,15 @@ impl App {
                         });
                         ticks[j] = tick;
                         row.why = failures[j].clone().or_else(|| issues[j].clone());
+                        if failures[j].is_some() {
+                            row.result = None;
+                        }
                         let status = if pending && row.running.is_none() {
                             "Checking files…".into()
+                        } else if j == AGAIN
+                            && let Some(why) = &problem
+                        {
+                            why.clone()
                         } else if j == AGAIN && row.running.is_none() && row.why.is_none() {
                             "Shows how far HEC-RAS’s own runs are apart.".into()
                         } else {
@@ -627,8 +649,12 @@ impl App {
                                 ui.small(&status);
                             });
                         } else {
-                            ui.add(egui::Label::new(RichText::new(&status).small()).truncate())
-                                .on_hover_text(&status);
+                            if j == AGAIN && problem.is_some() {
+                                ui.small(&status);
+                            } else {
+                                ui.add(egui::Label::new(RichText::new(&status).small()).truncate())
+                                    .on_hover_text(&status);
+                            }
                             if (j != AGAIN || failures[j].is_some())
                                 && let Some(why) = &row.why
                             {
@@ -641,9 +667,6 @@ impl App {
                             ui.label(RichText::new(solver.hint()).small().weak());
                         }
                     });
-                }
-                if let Some(why) = &problem {
-                    ui.label(why);
                 }
             });
         if solver != panel.solver.unwrap_or(Solver::Faer) || before_release != self.make.release {
@@ -725,10 +748,12 @@ impl App {
                 .unwrap_or_default();
             let engine = format!("{ENGINE} {version} · {}{solve_as}", solver.label());
             let mut results: [Option<ResultOf>; 3] = Default::default();
-            for (j, label) in [name.clone(), engine, format!("{name} once more")]
-                .into_iter()
-                .enumerate()
-            {
+            // Compute on the prepared input before HEC-RAS can supply a newer one.
+            for (j, label) in [
+                (E, engine),
+                (H, name.clone()),
+                (AGAIN, format!("{name} once more")),
+            ] {
                 if ticks[j] {
                     if !remaining[j] {
                         text.push(format!("Wait for {label}"));
@@ -760,6 +785,9 @@ impl App {
                             FOUND.into()
                         };
                         text.push(format!("Use the existing {label} result · {details}"));
+                        if let Some(reason) = &issues[j] {
+                            text.push(format!("No new run · {reason}"));
+                        }
                         results[j] = Some(result);
                     } else {
                         let reason = issues[j].clone().unwrap_or_else(|| "not selected".into());
@@ -959,13 +987,15 @@ impl App {
             self.batch = Some(b);
             return;
         }
-        b.waiting = Waiting::None;
-        if self.make.changed.contains(&b.plan) && !b.remaining.contains(&true) {
+        if matches!(b.waiting, Waiting::Prepare | Waiting::Native(_))
+            && self.make.changed.contains(&b.plan)
+        {
             if self.validation.number == b.plan {
                 self.validation.notice = Some(CHANGED);
             }
             return;
         }
+        b.waiting = Waiting::None;
         if let Some(why) = self.not_now(&[p]) {
             if self.active(&b.plan).is_some()
                 || self.waiting(&b.plan)
@@ -1038,6 +1068,7 @@ impl App {
             })
         };
         let (Some(first), Some(second)) = (index(H), index(E)) else {
+            page.notice = Some(CHANGED);
             return;
         };
         let repeat = index(AGAIN);

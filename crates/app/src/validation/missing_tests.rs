@@ -104,7 +104,7 @@ fn missing_first_run_repeat_and_restart() {
     if h.query_all_by_label("Dismiss").next().is_some() {
         press(&mut h, "Dismiss");
     }
-    h.run_steps(8);
+    until(&mut h, "result records", |a| a.validation.missing.checked());
     picture(&mut h, "missing-complete");
     assert_eq!(counts(h.state()), (2, 1));
     let p = &h.state().validation;
@@ -114,6 +114,7 @@ fn missing_first_run_repeat_and_restart() {
         .table
         .clone()
         .unwrap_or_else(|| panic!("automatic comparison {:?} {:?}", p.error, p.notice));
+    assert_eq!(table.files.len(), 3);
     h.run_steps(10);
     assert!(Arc::ptr_eq(
         &table,
@@ -470,6 +471,28 @@ fn missing_leaves_an_open_table_to_the_person() {
         &before,
         h.state().validation.table.as_ref().unwrap()
     ));
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn missing_prepares_once_before_the_first_solver_run() {
+    let _window = one_window();
+    let (mut app, dir) = project("missing-unprepared", "compare");
+    fs::remove_file(dir.join("M.p02.tmp.hdf")).unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    question(&mut h);
+    h.get_by_label_contains("Pre-compute with");
+    assert!(!h.state().make.working());
+    press(&mut h, "Start runs");
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (1, 1));
+    assert!(
+        h.state().validation.table.is_some(),
+        "{:?}",
+        h.state().validation.error
+    );
     drop(h);
     remove(dir);
 }
