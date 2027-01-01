@@ -1,0 +1,191 @@
+{
+  "schema": 1,
+  "pull_request": 156,
+  "reviewed_commit": "d69052d278f9b350710214cac51a9ae671d5a848",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "anthropic",
+      "model": "claude-opus-5-6",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the published engine 0.7.2 on copies of three HEC examples: its description, its answers about threads and two runs with progress; size and SHA-256 agree with GitHub",
+        "the same steps on main and here with plans that need a permission: the engine was started 7 times with the same commands in both",
+        "11 reports built from the source of engine 0.7.0 and 0.7.2 through Compare solvers: every sentence about processor and graphics card is true",
+        "the list of plans at 900 x 560, at 100 % and 200 %, before and after the answer about threads: every tick box stays where it was",
+        "712 core tests, 129 script tests and the window tests on GitHub, pictures looked at"
+      ],
+      "tried_to_break": [
+        "the question about threads fails: in the first round the plan could no longer be run, now it is not asked at all",
+        "19 safeguards taken out in the core one at a time, and eight in the window: the ones that no test noticed have a test now or are gone",
+        "30 ticked plans with one thread each in the small window"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "If the extra question about threads failed, a plan that needs a permission could no longer be run.",
+      "at": "crates/app/src/checks.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The list of plans jumped when the answer about threads arrived.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A run that the graphics card solved alone was said to be solved by both.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Compare solvers no longer named the graphics card with engine 0.7.0 and 0.7.1.",
+      "at": "crates/core/src/solvers.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The check of a plan that needs a permission took two to three times as long.",
+      "at": "crates/app/src/checks.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "New safeguards had no test.",
+      "at": "crates/app/src/runs_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A whole sentence stood inside the name of a run.",
+      "at": "crates/app/src/results_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The same warning could appear several times.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The card for an agent's request showed another number of threads than the one passed on.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The text of the pull request did not name the extra question.",
+      "at": "changelog.d/156.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Warning lines, thread count and hover note of a run could disappear unnoticed.",
+      "at": "crates/app/src/runs_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The README promised a limit that does not come for plans that need a permission.",
+      "at": "README.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A count of 1 behind the warning about culverts read as one barrel.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The words about bridge cells fitted no warning of the engine and could be wrong.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The hover text had a line for every ticked plan and ran off the window.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "\"1 systems\" when one system was solved by the processor.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The text of the pull request was behind the checks that had run.",
+      "at": "changelog.d/156.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A late notice can move the button \"Leave them there\" away from the press, and a test then fails.",
+      "at": "crates/app/src/forced_end_tests.rs",
+      "outcome": "later",
+      "why": "Main does the same in 1 of 16 repeats, and this change touches neither the notice nor the question.",
+      "issue": 159
+    }
+  ],
+  "files_reviewed": [
+    "README.md",
+    "changelog.d/156.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/before_tests.rs",
+    "crates/app/src/checks.rs",
+    "crates/app/src/forced_end_tests.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/app/src/snapshot_worker_tests.rs",
+    "crates/app/src/snapshots.rs",
+    "crates/app/src/steps_tests.rs",
+    "crates/app/src/validation/map_tests.rs",
+    "crates/core/examples/fake_engine.rs",
+    "crates/core/examples/fake_solvers.rs",
+    "crates/core/src/engine.rs",
+    "crates/core/src/progress_tests.rs",
+    "crates/core/src/refusals.rs",
+    "crates/core/src/solvers.rs",
+    "crates/core/src/validate/origin.rs",
+    "crates/core/src/validate/origin/record.rs",
+    "crates/core/tests/data/execution.json",
+    "crates/core/tests/data/origins.rs",
+    "crates/core/tests/engine.rs",
+    "crates/core/tests/validate/solvers.rs",
+    "scripts/engines.json",
+    "scripts/updates.py"
+  ],
+  "not_checked": "A real graphics card, HEC-RAS, and a run with engine 0.7.0 or 0.7.1. Signing happens on main."
+}
