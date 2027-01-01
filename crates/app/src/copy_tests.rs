@@ -48,7 +48,7 @@ fn changing_choices_discards_a_late_answer() {
     press(&mut h, "Copy");
     wait(&mut h, "existing folder", |a| !a.copying());
     h.get_by_label("That folder already exists. Choose a new name.");
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -80,7 +80,7 @@ fn all_forty_reasons_fit_above_the_decision() {
     h.get_by_label("Show in Explorer");
     h.get_by_label("1 file changed · 1 already missing · 1 warning");
     picture(&mut h, "copy-report");
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 /// With all that can be above the decision. The second size is what 1920 x 1080 leaves at 200 %.
@@ -112,7 +112,7 @@ fn the_box_for_snapshots_leaves_the_decision_in_view() {
             picture(&mut h, &format!("copy with snapshots, {}{more}", size[1]));
         }
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
     assert!(outside.is_empty(), "{outside:#?}");
 }
 
@@ -122,7 +122,7 @@ fn an_older_library_explains_what_to_update() {
     let (h, dir) = dialog("old");
     h.get_by_label("Making a copy needs a newer RAS Commander than the one found (1.2.3).");
     assert!(h.query_by_label("Copy").is_none());
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -153,7 +153,7 @@ fn a_python_that_was_too_slow_is_looked_for_again() {
     };
     assert!(!kept(h.state()), "the old answer was used again");
     drop(h);
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    remove(prj.parent().unwrap());
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn stop_and_close_both_reach_the_copy() {
         }
         assert!(marker.exists());
         std::fs::remove_file(marker).unwrap();
-        std::fs::remove_dir_all(dir).unwrap();
+        remove(dir);
     }
 }
 
@@ -212,7 +212,7 @@ fn make_a_copy_opens_at_the_smallest_size_and_escape_closes_it() {
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert!(h.query_by_label("Only the ticked ones (1)").is_none());
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -239,7 +239,7 @@ fn shutdown_shows_the_folder_if_the_worker_leaves_files() {
             .unwrap()
             .contains(&dir.display().to_string())
     );
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -263,7 +263,7 @@ fn opening_the_inventory_leaves_a_running_plan_alone() {
     h.state_mut().make.stop();
     wait(&mut h, "stopped", |a| !a.make.working());
     drop(h);
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -283,7 +283,7 @@ fn a_relative_project_stays_the_same_when_python_changes_folder() {
     }
     assert_eq!(beside(&dir.join("Small/M.prj")), dir.join("Small copy 3"));
     drop(app);
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -309,7 +309,7 @@ fn review_long_destination_in_report_fits_at_900x560() {
         !modal_clipped,
         "modal pushed to/past top edge of 900x560 window: heading={heading:?}, win={win:?}"
     );
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -330,7 +330,7 @@ fn review_keyboard_only_reaches_last_reason() {
         (after.min.y - before.min.y).abs() > 1.0,
         "keyboard PageDown/End did not scroll blocked reasons: before={before:?} after={after:?}"
     );
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -376,7 +376,7 @@ fn review_200_percent_scale_dialog_fits() {
         win.contains_rect(btn) && win.contains_rect(heading),
         "clipped at 960x480 @ 200%: win={win:?} heading={heading:?} btn={btn:?}"
     );
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -409,8 +409,8 @@ fn review_opening_another_project_while_copy_is_hidden() {
     press(&mut h, "Stop");
     wait(&mut h, "stopped", |a| !a.copying());
     std::fs::remove_file(marker).unwrap();
-    std::fs::remove_dir_all(other_dir).unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(other_dir);
+    remove(dir);
 }
 
 #[test]
@@ -432,7 +432,7 @@ fn a_hidden_copy_is_stopped_in_the_line_at_the_bottom() {
     press(&mut h, "Stop the copy");
     wait(&mut h, "stopped", |a| !a.copying());
     std::fs::remove_file(marker).unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -495,7 +495,7 @@ fn blocked_choices_explain_preparation_and_plan_numbers() {
     h.get_by_label("Choose where…");
     h.get_by_label_contains("p01, p02");
     h.get_by_label_contains("HEC-RAS will prepare all plans again");
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -507,7 +507,7 @@ fn a_changed_list_needs_a_new_decision() {
     h.get_by_label_contains("The list has changed");
     h.get_by_label("Make it anyway");
     assert!(h.query_by_label("Open the copy").is_none());
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -521,7 +521,7 @@ fn a_corrected_destination_needs_no_new_inventory() {
     h.state_mut().copy.as_mut().unwrap().folder = r"D:\Projects\New".into();
     h.run_steps(3);
     h.get_by_label("Copy");
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -534,5 +534,5 @@ fn the_title_of_the_window_names_the_project_and_its_folder_once() {
         window_title(&Project::open(&file).unwrap()),
         format!("Mill Creek — {} — RAS Commander Desktop", dir.display())
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }

@@ -15,6 +15,10 @@ use std::sync::LazyLock;
 pub(crate) const PLAN_NAMES: &str = "Project Title, Plan Title and Plan ShortID";
 const FIRST_SECTION: &str = "Section - Arrays Sizes";
 
+/// How the folder for a look at a plan begins. It is beside the one for runs, which others can begin to
+/// use at any moment, so only what belongs to the look is removed after it.
+pub const LOOK: &str = ".ras-commander-look-";
+
 /// Where the engine reads a plan from. A folder made for it is removed when this is dropped.
 #[derive(Debug)]
 pub struct Stage {
