@@ -1351,13 +1351,13 @@ fn reopen_a_running_plan() {
 fn another_window_finished() {
     takeover(true);
 }
+/// A window that runs plan p02 until a file `go` is in the run's folder, the project and the engine.
 #[cfg(windows)]
-fn takeover(finish: bool) {
-    let _window = one_window();
-    let (prj, engine) = small_project(if finish { "elsewhere" } else { "return" });
+pub(super) fn elsewhere(name: &str) -> (std::process::Child, PathBuf, Engine) {
+    let (prj, engine) = small_project(name);
     let dir = prj.parent().unwrap();
     does(dir, "02", "hold");
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "runs_tests::start_in_another_process"])
         .env("DESKTOP_RUN_TEST", dir)
         .spawn()
@@ -1375,6 +1375,13 @@ fn takeover(finish: bool) {
         assert!(start.elapsed().as_secs() < 20);
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    (child, prj, engine)
+}
+#[cfg(windows)]
+fn takeover(finish: bool) {
+    let _window = one_window();
+    let (mut child, prj, engine) = elsewhere(if finish { "elsewhere" } else { "return" });
+    let dir = prj.parent().unwrap();
     let mut second = App::new(Settings {
         file: Some(dir.join("settings/settings.json")),
         ..Settings::default()

@@ -481,7 +481,7 @@ impl App {
     }
 
     fn status_json(&self) -> Value {
-        let comparing = self.comparing();
+        let comparing = self.all_comparing();
         if !self.running.is_empty() {
             let runs = self.running.iter().map(|a| {
                 let tail = a.log.len().saturating_sub(LOG_TAIL);

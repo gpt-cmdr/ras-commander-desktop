@@ -153,6 +153,12 @@ impl App {
             .count()
     }
 
+    /// How many comparisons with HEC-RAS go on or wait, whenever the runs were asked for.
+    pub(super) fn all_comparing(&self) -> usize {
+        let going = self.compared.values().filter(|j| j.ready().is_none());
+        going.count() + self.to_compare.len()
+    }
+
     fn active(&self, plan: &str) -> Option<&Active> {
         self.running.iter().find(|a| a.run.plan == plan)
     }

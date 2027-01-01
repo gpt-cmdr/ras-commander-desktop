@@ -33,11 +33,12 @@ another one.
    then the share of those, if known. `overall` is about the plans that the engine runs, not those of HEC-RAS:
    look at `hec_ras_now` in `project_state` for these. It gives no percent once a plan was refused, failed or
    was stopped. A plan that is still being compared with HEC-RAS counts under `comparing`, not yet under
-   `finished`. That can go on when no plan runs any more and the state is `finished`: ask again until
-   `comparing` is 0. Give no time of your own when there is none. You can ask while others run;
-   `declined` is true then when the answer was no. Do not ask again after a no. An answer that starts with
-   "not now" is no refusal: the plan is being run, HEC-RAS is working on it, or just after the start the
-   solver is still being looked at. Ask again when that has ended. After an unexpected close, `unknown`
+   `finished`. `comparing` also has those from an earlier start and from opening the project, so it can go
+   on when no plan runs any more and the state is `finished`: ask again until `comparing` is 0. Give no time
+   of your own when there is none. You can ask while others run; `declined` is true then when the answer
+   was no. Do not ask again after a no. An answer that starts with "not now" is no refusal: the plan is
+   being run, HEC-RAS is working on it, or just after the start the solver is still being looked at. Ask
+   again when that has ended. After an unexpected close, `unknown`
    means the outcome could not be established. Tell the person what the message says. There are no
    results to map or compare while it is unknown.
    A run in another window updates automatically. Only the person can choose **It isn't running

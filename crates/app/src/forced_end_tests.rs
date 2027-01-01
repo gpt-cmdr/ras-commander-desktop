@@ -257,6 +257,36 @@ fn hec_ras_goes_on_in_a_new_window_and_its_results_are_kept() {
     remove(beside(&prj));
 }
 
+/// The last result is kept, and another program still reads a file in the copy.
+#[test]
+fn the_line_at_the_bottom_says_that_it_clears_up() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let _window = one_window();
+    let (mut child, app, prj) = elsewhere("hec-ras-clears-up");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let mut h = look_at(app, &prj);
+    taken_over(&mut h);
+    let copies = std::fs::read_dir(beside(&prj)).unwrap().flatten();
+    let mut copies = copies.filter(|e| e.file_name().to_string_lossy().starts_with('.'));
+    let copy = copies.next().unwrap().path().join("M.prj");
+    // It lets others read and write the file, but not remove it.
+    let mut held = std::fs::File::options();
+    let held = held.read(true).share_mode(3).open(copy).unwrap();
+    std::fs::write(beside(&prj).join("go"), "").unwrap();
+    wait(&mut h, "the end of the plan", |a| {
+        let now = a.make.now();
+        now.expect("it still clears up") == "Clearing up"
+    });
+    // Above the list, under Runs and at the bottom.
+    assert_eq!(h.query_all_by_label("Clearing up").count(), 3);
+    drop(held);
+    wait(&mut h, "its end", |a| !a.make.working());
+    assert_finished(&h, &prj);
+    drop(h);
+    remove(beside(&prj));
+}
+
 /// A window that shows a run of p07 whose results wait, and what is in the way of them.
 fn results_wait(name: &str) -> (Harness<'static, App>, PathBuf, PathBuf) {
     let (mut child, app, prj) = elsewhere(name);

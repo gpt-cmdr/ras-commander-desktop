@@ -331,6 +331,8 @@ class Watch:
         self.told = {"moving": True}
         # The window of the computations, what it showed, what was found there, and when that was said.
         self.window, self.shown, self.found, self.said = None, None, ("", "", None), 0
+        # When what it shows last changed, and whether that is still to be said.
+        self.changed, self.unsaid = 0, False
         # The largest share so far.
         self.furthest = 0
         self.done = threading.Event()
@@ -447,12 +449,14 @@ class Watch:
         if share is not None and share < self.furthest:
             share = None
         self.furthest = share or self.furthest
+        if shown != self.shown:
+            self.shown, self.changed, self.unsaid = shown, now(), True
         found = name, moment, share
-        news = found != self.found or shown != self.shown and time.monotonic() - self.said >= AGAIN
-        self.found, self.shown = found, shown
+        news = found != self.found or self.unsaid and time.monotonic() - self.said >= AGAIN
+        self.found = found
         if name and news:
-            self.said = time.monotonic()
-            say(stage=name, moment=moment, share=share, at=now())
+            self.said, self.unsaid = time.monotonic(), False
+            say(stage=name, moment=moment, share=share, at=self.changed)
 
     def look(self):
         running = started()
