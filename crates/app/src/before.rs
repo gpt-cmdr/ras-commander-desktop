@@ -56,6 +56,8 @@ struct Row {
     stopped: Option<String>,
     /// The default for this plan when the question offers Pre-compute.
     prepare: Option<Version>,
+    /// An alternative to the page's release, or a choice in the list, must be used exactly.
+    exact: Option<Version>,
     /// The release that was to preprocess it, when that is not installed.
     absent: Option<Version>,
 }
@@ -280,6 +282,7 @@ impl App {
                     changed: false,
                     stopped: None,
                     prepare: None,
+                    exact: None,
                     absent: None,
                 });
             }
@@ -400,7 +403,7 @@ impl App {
             let here = |v: &Version| tools.is_some_and(|t| t.has(v.release()));
             for row in &mut later.rows {
                 let stopped = self.make.problem_for(&row.plan).cloned();
-                let missing = later.version.filter(|v| !here(v));
+                let missing = row.exact.filter(|v| !here(v));
                 row.absent = missing.filter(|_| stopped.is_some());
                 // Another one, also of another window, says nothing about this preparation.
                 let job = self.make.jobs.get(&row.plan).map_or("", String::as_str);
@@ -587,7 +590,8 @@ impl App {
         if !preprocess.is_empty() {
             // Keep the same version for the order, the new assessment and the engine run.
             for row in &mut to_preprocess {
-                row.version = before.version.or(row.prepare.take());
+                row.exact = before.version.or(row.exact);
+                row.version = row.exact.or(row.prepare.take());
                 if let Some(key) = &mut row.key {
                     key.version = row.version;
                 }
@@ -596,7 +600,13 @@ impl App {
             let mut later = before.of(to_preprocess);
             later.agreed = true;
             let texts = later.texts();
-            self.order(&preprocess, Task::Prepare, before.version, &texts, ctx);
+            for exact in std::iter::once(None).chain(Version::ALL.map(Some)) {
+                let own = later.rows.iter().filter(|r| r.exact == exact);
+                let group: Vec<_> = own.filter_map(|r| index(r).map(|i| &plans[i])).collect();
+                if !group.is_empty() {
+                    self.order(&group, Task::Prepare, exact, &texts, ctx);
+                }
+            }
             self.later.push(later);
         }
         let later = before.of(to_compute);
@@ -664,22 +674,28 @@ impl App {
         let mut prepared_with = std::collections::HashMap::new();
         for row in &mut before.rows {
             let plan = old.iter().find(|p| p.number == row.plan);
+            row.exact = None;
             row.prepare = plan.and_then(|p| {
-                let v = self.version_for(p)?;
-                if self.not_as(v, [*p]).is_some()
-                    || (row.absent.is_some() && !versions.contains(&v))
+                let fits = |v: &Version| self.not_as(*v, [*p]).is_none();
+                if let Some(v) = self.version_for(p).filter(fits)
+                    && (row.absent.is_none() || versions.contains(&v))
                 {
-                    return None;
-                }
-                // Only an explicit choice requires an exact release. Otherwise use the page's order.
-                match self.runner(p, Task::Prepare, None).0 {
-                    Ok(h) if h.release.name != v.release() => {
-                        prepared_with.insert(row.plan.clone(), self.with_step(p, Task::Prepare));
+                    match self.runner(p, Task::Prepare, None).0 {
+                        // Preparing with the writer of the refused files would ask the same question again.
+                        Ok(h) if row.key.is_some() && h.release.name == row.written_by => {}
+                        Ok(h) => {
+                            if h.release.name != v.release() {
+                                prepared_with
+                                    .insert(row.plan.clone(), self.with_step(p, Task::Prepare));
+                            }
+                            return Some(v);
+                        }
+                        Err(_) if self.rust_first(p, Task::Prepare, None) => return Some(v),
+                        Err(_) => {}
                     }
-                    Err(_) if !self.rust_first(p, Task::Prepare, None) => return None,
-                    _ => {}
                 }
-                Some(v)
+                row.exact = versions.iter().copied().find(fits);
+                row.exact
             });
         }
         versions.retain(|v| self.not_as(*v, old.iter().copied()).is_none());

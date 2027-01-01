@@ -1363,6 +1363,65 @@ fn what_waits_for_hec_ras_is_asked_about_again_when_the_model_changes() {
     }
 }
 
+fn refused_641(plan: &str) {
+    let (mut app, dir) = project("refused-641", &[("03", "6.4.1 lacks a table")]);
+    installed(&mut app, &["6.4.1"], false);
+    let path = dir.join("M.p04");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(path, text + "Then=lacks a table\n").unwrap();
+    let mut h = harness(app);
+    on_the_card(&mut h);
+    ask(&mut h, &[plan]);
+    if plan == "p04" {
+        h.get_by_label("p04: not prepared yet, as 6.6, prepared with HEC-RAS 6.4.1");
+        press(&mut h, "Run 1 plan");
+        question(&mut h);
+    }
+    none(&h, "Pre-compute and run as");
+    h.get_by_label(&format!("{plan}: preprocessed with 6.4.1"));
+    h.get_by_label("Run it with");
+    h.get(list_that_shows("HEC-RAS 6.4.1"));
+    if plan == "p04" {
+        picture(&mut h, "question after refused 641");
+    }
+    assert!(run(&mut h, "Run 1 plan").is_empty());
+    assert_eq!(computed(&dir), [pair(plan, "6.4.1")]);
+    end(h, &dir);
+}
+
+#[test]
+fn refused_641_files_go_to_hec_ras() {
+    let _window = one_window();
+    refused_641("p03");
+}
+
+#[test]
+fn refused_641_is_not_offered_twice() {
+    let _window = one_window();
+    refused_641("p04");
+}
+
+#[test]
+fn rust_alone_prepares_a_6x_plan_as_702() {
+    let _window = one_window();
+    let (mut app, dir) = project("rust-alone", &[]);
+    let rust = dir.join("fast-precompute.exe");
+    std::fs::copy(&app.engine.as_ref().unwrap().exe, &rust).unwrap();
+    app.make.tools = Some(Job::Ready(Tools {
+        precompute: Some(rust),
+        ..Tools::default()
+    }));
+    let mut h = harness(app);
+    on_the_card(&mut h);
+    ask(&mut h, &["p04"]);
+    h.get_by_label("Pre-compute and run as");
+    h.get(list_that_shows("7.0.2"));
+    picture(&mut h, "question with Rust alone");
+    run(&mut h, "Run 1 plan");
+    assert_eq!(versions(&h, 3), ("7.0.2".into(), Some(Version::V70)));
+    end(h, &dir);
+}
+
 /// Where a release is named, no other does the work, and one that is not there is said to be missing.
 #[test]
 fn a_release_that_is_named_is_used_exactly_or_not_at_all() {
@@ -1385,7 +1444,7 @@ fn a_release_that_is_named_is_used_exactly_or_not_at_all() {
         let mut h = harness(app);
         on_the_card(&mut h);
         ask(&mut h, &["p03"]);
-        if first == "7.0.2" {
+        if matches!(name, "no-7.0.2" | "rust-6.6") {
             pick(&mut h, "6.6", "7.0.2");
         }
         h.get(list_that_shows(first));
