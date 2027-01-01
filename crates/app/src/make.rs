@@ -521,8 +521,14 @@ impl App {
             .take_if(|j| !matches!(j, Job::Working(_)))
         {
             match job {
-                Job::Ready(run) if run.unsaved.is_some() => self.make.settled_here.push(run),
-                Job::Ready(_) => {}
+                Job::Ready(run) => match run.unsaved.clone() {
+                    // Without its folder it has no row that could say so.
+                    Some(why) if run.waits => {
+                        self.report(super::Notice::Project, format!("{}: {why}", run.plan))
+                    }
+                    Some(_) => self.make.settled_here.push(run),
+                    None => {}
+                },
                 _ => self.report(super::Notice::Project, super::NOT_UPDATED.into()),
             }
             self.make.more = true;

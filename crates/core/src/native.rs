@@ -545,6 +545,9 @@ impl Drop for Temporary {
 
 pub const STOPPED: &str = "stopped";
 
+/// What a person can do with the copy of the project, after its name.
+const DELETE: &str = "Delete that folder when you no longer need it.";
+
 /// The end of an order whose [`Order::texts`] hold something else by now.
 pub const CHANGED: &str = "The model was changed meanwhile";
 
@@ -665,6 +668,11 @@ fn make_way(copy: &Path, to: &Path) -> Result<(), NotKept> {
     if copy.symlink_metadata().is_ok() {
         inside(copy).map_err(|e| not_yet(copy, e))?;
     }
+    make_folder(to)
+}
+
+/// Makes the folder of a run, which can be gone since.
+fn make_folder(to: &Path) -> Result<(), NotKept> {
     // Each before the one in it.
     let folders: Vec<&Path> = to.ancestors().take(DEEP).collect();
     for dir in folders.into_iter().rev() {

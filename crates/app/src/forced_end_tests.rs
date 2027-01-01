@@ -336,6 +336,35 @@ fn results_that_wait_can_be_left_where_they_are() {
     std::fs::remove_dir_all(beside(&prj)).unwrap();
 }
 
+/// The folder of the run is gone by then, and can't be made again.
+#[test]
+fn a_run_that_cannot_be_left_says_so() {
+    let _window = one_window();
+    let (mut h, prj, in_the_way) = results_wait("hec-ras-folder-gone");
+    let folder = in_the_way.parent().unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
+    std::fs::write(folder, "").unwrap();
+    press(&mut h, LEAVE);
+    wait(&mut h, "the answer", |a| {
+        !a.make.working() && a.make.settling.is_none() && a.make.refresh.is_none()
+    });
+    h.run_steps(3);
+    h.get_by_label_contains(
+        "p07: Nothing was decided, because the folder of this run can't be used.",
+    );
+    pictures(&mut h, "leftover job, its folder is gone");
+    // So the results can still be kept.
+    std::fs::remove_file(folder).unwrap();
+    press_reload(&mut h);
+    wait(&mut h, "the results", |a| {
+        let runs = &a.project.as_ref().unwrap().hec_ras_runs;
+        runs.iter().any(|r| r.status() == Status::Written)
+    });
+    assert_finished(&h, &prj);
+    drop(h);
+    std::fs::remove_dir_all(beside(&prj)).unwrap();
+}
+
 /// Nothing begins while the project is being read again, with F5 or after a run.
 #[test]
 fn buttons_are_off_while_the_project_is_read_again() {

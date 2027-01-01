@@ -305,20 +305,13 @@ impl NativeRun {
     }
 }
 
-/// Prepared files and geometry tables are no run.
-pub(super) fn only_prepared(r: &NativeRun) -> bool {
-    r.task != Task::Compute && r.status() == Status::Written
-}
-
-/// What HEC-RAS did for a project through this program, newest first. Files that were prepared but not
-/// finished are among them: only [`super::look`] knows whether they wait for something.
+/// What HEC-RAS did for a project through this program, newest first. Prepared files and geometry tables
+/// are among them: only [`super::look`] knows whether they wait for something.
 pub fn runs(runs_dir: &Path, project: &Path) -> Vec<NativeRun> {
     let stem = project.file_stem().unwrap_or_default();
     let folders = std::fs::read_dir(made_dir(runs_dir)).into_iter().flatten();
     let folders = folders.flatten().map(|e| e.path());
-    let runs = folders.filter_map(|f| NativeRun::read(f, stem));
-    let done = |r: &NativeRun| only_prepared(r) && r.extra.contains_key("ended");
-    let mut runs: Vec<NativeRun> = runs.filter(|r| !done(r)).collect();
+    let mut runs: Vec<_> = folders.filter_map(|f| NativeRun::read(f, stem)).collect();
     runs.sort_by(|a, b| b.folder.cmp(&a.folder));
     runs.sort_by_key(|r| std::cmp::Reverse(r.started_ms));
     runs
