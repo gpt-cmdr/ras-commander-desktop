@@ -73,12 +73,14 @@ most PCs with HEC-RAS have it.
 - On an unsteady plan, **Geometry preprocessor** makes the tables in a copy. **Show tables** and
   **Messages** open what it made and what HEC-RAS said. **Pre-compute** makes the files the engine
   reads. **Compute** runs the plan. HEC-RAS as solver handles all three itself. Click a state for details.
-  Use **Steps** beside **Run ticked plans** for the first two steps alone. For shared geometry, the
-  first ticked plan in project order sets the HEC-RAS version unless you picked one for all plans.
-- **Early check**: HEC-RAS can take hours to prepare a large plan. Before that, the engine looks at each
-  plan that is not prepared. One that no solver could run even then is marked **Can't run**, with the
-  reason, and is left out of **Pre-compute N plans** unless you ask for it. When another HEC-RAS
-  version would run it, that is offered. It needs an engine that has the `early-check` command.
+  With the engine, the **as** version sets the HEC-RAS version for the first two steps. With
+  HEC-RAS, the selected release does all three. Geometry preprocessor needs RAS Commander 0.97.0 or newer.
+- Tick plans and open **Steps** to see how many plans or geometries will run with each version.
+  Choosing a step starts it. Shared geometry runs once, using the first ticked plan in project order.
+  For **Compute** with the engine, choose how to prepare plans under **Not prepared yet**.
+- **Early check** looks for plans the engine cannot run before HEC-RAS spends time on them.
+  **Run anyway** means files are missing or the check found a problem. Click the reason for details.
+  The check needs an engine with the `early-check` command.
 - **Runs**: every run so far with the solver that actually ran, its time and its log. **Run with all
   solvers** runs one plan with each solver that accepts it, one after another.
 - **Results**: highest maximum water surface per 2D flow area and for the cross sections, the run

@@ -219,7 +219,7 @@ fn hec_ras_goes_on_in_a_new_window_and_its_results_are_kept() {
     assert_eq!(h.query_all_by_label("Computing 10 %").count(), 3);
     let in_full = |h: &Harness<'static, App>, brief| {
         let drawn = |words| super::progress_tests::drawn(h, words);
-        let times = (drawn(OLD), drawn("Last change 12 min ago"));
+        let times = (drawn(OLD), drawn("No news for 12 min"));
         assert_eq!(times, (3 - brief, brief));
         assert!(drawn("01JAN2000 00:00") > 0);
     };
@@ -556,7 +556,7 @@ fn a_run_of_hec_ras_without_results_is_not_hidden_by_older_results() {
     let unknown = json!({"status": "unknown", "error": why, "ended": true});
     record(&dir, "p04", unknown);
     reopen(&mut h, 3);
-    assert_eq!((seen(&h, "Unknown"), seen(&h, why)), (2, 1));
+    assert_eq!((seen(&h, "Unknown"), seen(&h, why)), (3, 1));
     assert_eq!(seen(&h, SETTLE), 0);
     assert!(h.query_by_label("HEC-RAS results").is_none());
     h.get_by_label("View HEC-RAS results");
@@ -615,7 +615,8 @@ fn a_plan_that_hec_ras_did_not_begin_does_not_have_the_error_of_another() {
     let why = &app.make.failed["p04"];
     assert!(why.contains("did not begin with this plan"), "{why}");
     assert!(!why.contains("memory"), "{why}");
-    press(&mut h, "Details of compute");
+    h.get_by_label_contains("details of compute").click();
+    h.run_steps(4);
     h.get_by_label_contains("HEC-RAS did not begin");
     picture(&mut h, "plan that HEC-RAS did not begin");
     drop(h);

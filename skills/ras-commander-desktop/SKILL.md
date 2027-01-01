@@ -33,7 +33,10 @@ minimised. The tools act on the open project. There is no tool to open another o
    to look: the plan can still be refused once it is prepared.
 2. `select_plan` to look at another plan, then `project_state` again.
 3. In `start_run` use `step` with `geometry`, `pre-compute` or `compute` for one step of an unsteady plan.
-   Follow that plan’s `steps` in `project_state`. For Compute, omitting `step` always asks for the engine.
+   Geometry preprocessor and Pre-compute use the version shown above the steps. Compute uses the
+   solver selected in the window. Omit `step` to ask specifically for the engine.
+   After a step, match its plan and step in `run_status` and check its status and the file in `made`
+   for HEC-RAS, or the engine’s results file for Compute.
    `start_run` asks the person for approval. It returns at once. Follow `run_status` every few seconds:
    `awaiting_approval`, `declined`, `running`, then `finished`. While plans run, `runs` lists each of
    them, also with `awaiting_approval`; the person may have started others. `doing` is what the window says of a
@@ -53,7 +56,7 @@ minimised. The tools act on the open project. There is no tool to open another o
    A run in another window updates automatically. Only the person can choose **It isn't running
    any more** under **Runs** after checking that the solver or HEC-RAS has stopped. Ask for status again
    afterwards because complete results may have been recovered.
-4. `run_status` of a finished run gives the results HDF path. Read numbers from that file with code
+4. `run_status` of a successful Compute gives the results HDF path. Read numbers from that file with code
    (RAS Commander, h5py), not from the map picture.
 5. `view_map` shows the run in the window and returns a picture of the whole model with it. Other runs and
    geometries are not in the picture, also when the person has them on the map (`left_out`). Say so if
@@ -87,7 +90,7 @@ only when they did not succeed. What HEC-RAS is
 doing now is in `hec_ras_now`, also after an unexpected close. `runs` and `hec_ras_runs` list up to 20
 each. Reconnected solver runs, and HEC-RAS runs whose end isn't known or whose files could not be kept yet,
 come first. `run_status` and
-`view_map` take these names too; `run_status` says why one failed. You cannot start HEC-RAS; the person can, in the window. A plan that
+`view_map` take these names too; `run_status` says why one failed. HEC-RAS needs approval in the window too. A plan that
 HEC-RAS computes again keeps its earlier results, so check the time of the results you compare with.
 
 In **Validate** the person can compare two existing results without either program installed. Each

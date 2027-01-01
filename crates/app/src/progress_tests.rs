@@ -182,9 +182,9 @@ fn nothing_moves_while_the_numbers_change() {
             assert!(told.h.ctx.content_rect().contains_rect(words), "{words:?}");
             words
         };
-        let reading = ["Reading the model", "Stop this plan"].map(|w| page(&told, w));
+        let reading = ["Reading the model", "Stop, Compute"].map(|w| page(&told, w));
         told.at("02", 0.11, "");
-        let now = ["Computing 10 %", "Stop this plan"].map(|w| page(&told, w));
+        let now = ["Computing 10 %", "Stop, Compute"].map(|w| page(&told, w));
         assert_eq!(now, reading);
         let before = places(&told.h);
         // Long enough for a time left, with steps that differ.
@@ -205,7 +205,7 @@ fn nothing_moves_while_the_numbers_change() {
         );
         picture(&mut told.h, &format!("progress, small {pixels}"));
         told.at("02", 1.0, r#","done":true"#);
-        let now = ["Writing the results", "Stop this plan"].map(|w| page(&told, w));
+        let now = ["Writing the results", "Stop, Compute"].map(|w| page(&told, w));
         assert_eq!(now, reading);
         told.end();
     }

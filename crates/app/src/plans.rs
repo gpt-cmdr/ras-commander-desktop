@@ -173,11 +173,7 @@ impl App {
 
     /// Whether what is chosen to run plans, the engine or HEC-RAS, has what it needs for this one.
     pub(super) fn can_tick(&self, p: &PlanRow) -> bool {
-        if self.hec_ras {
-            can_be_computed(p) && p.missing_files().is_empty()
-        } else {
-            matches!(p.input, Input::Ready { .. })
-        }
+        can_be_computed(p)
     }
 
     /// What the choice of a solver is for: the ticked plans, or the selected one.
@@ -431,13 +427,19 @@ impl App {
         }
         match self.make.stage(&p.number) {
             Some(true) => {
-                if let Some(now) = self.make.standing(&p.number) {
+                if self
+                    .make
+                    .work
+                    .as_ref()
+                    .is_some_and(|w| w.task == Task::Compute)
+                    && let Some(now) = self.make.standing(&p.number)
+                {
                     return going(&now);
                 }
                 let word = match self.make.work.as_ref().map(|w| w.task) {
                     Some(Task::Compute) => "In HEC-RAS",
-                    Some(Task::Geometry) => "Geometry tables",
-                    _ => "Preprocessing",
+                    Some(Task::Geometry) => "Geometry preprocessor",
+                    _ => "Pre-compute",
                 };
                 return state(word, Tone::Going, String::new());
             }
@@ -895,12 +897,11 @@ impl App {
             self.ticked_buttons(ui, plans, ctx);
         });
         self.run_progress(ui);
-        self.make_all(ui, plans, ctx);
         for note in self.project.iter().flat_map(|p| &p.notes) {
             look::says(ui, Tone::Warn, note);
         }
         // The runs that were asked for keep what was chosen then.
-        let fixed = self.before.is_some() || self.make.after.is_some();
+        let fixed = self.before.is_some();
         let row = ui.horizontal_wrapped(|ui| {
             if fixed {
                 ui.disable();
@@ -1051,7 +1052,11 @@ impl App {
                 };
                 let title = RichText::new(format!("{} · {}", p.number, p.title)).strong();
                 ui.add(egui::Label::new(title).truncate());
-                let info = format!("{geometry}  •  HEC-RAS {}", p.authored_in);
+                let info = if p.authored_in.is_empty() {
+                    geometry.clone()
+                } else {
+                    format!("{geometry}  •  HEC-RAS {}", p.authored_in)
+                };
                 ui.add(egui::Label::new(RichText::new(info).small()).truncate());
                 if let Some(e) = &p.error {
                     look::says(ui, Tone::Bad, e);
@@ -1075,12 +1080,16 @@ impl App {
                 if let Input::Ready { newer_sources, .. } = &p.input
                     && !newer_sources.is_empty()
                 {
+                    let why = if self.hec_ras {
+                        "HEC-RAS will prepare this again."
+                    } else {
+                        "The engine does not see those edits until the plan is prepared again."
+                    };
                     look::says(
                         ui,
                         Tone::Warn,
                         format!(
-                            "Edited after HEC-RAS last computed this plan: {}. The engine does not \
-                             see those edits until HEC-RAS computes the plan again.",
+                            "Edited since Pre-compute: {}. {why}",
                             newer_sources.join(", ")
                         ),
                     );
@@ -1112,35 +1121,25 @@ impl App {
                 if p.native_results.is_some() {
                     ui.small("It is compared with the HEC-RAS results when it is done.");
                 }
-            } else if let Input::Missing { reason, .. } = &p.input {
-                if p.flow_kind == "unsteady" {
-                    let missing = p.missing_files();
-                    if !missing.is_empty() {
-                        let files = missing.join(", ");
-                        look::says(
-                            ui,
-                            Tone::Warn,
-                            format!("Files this plan names are not there: {files}"),
-                        );
-                    }
-                    let useless = self.early_box(ui, p, ctx);
-                    let failed = self.make.failed.contains_key(&p.number);
-                    if let Some(why) = self
-                        .native_problem()
-                        .filter(|_| failed || self.step_problem(Task::Prepare).is_some())
+            } else if let Input::Missing { reason, .. } = &p.input
+                && p.flow_kind == "unsteady"
+            {
+                let useless = self.early_box(ui, p, ctx);
+                let failed = self.make.failed.contains_key(&p.number);
+                if let Some(why) = self
+                    .runner(p, Task::Prepare, None)
+                    .0
+                    .err()
+                    .filter(|_| failed || !self.rust_first(Task::Prepare))
+                {
+                    ui.small(why);
+                    if (!useless || self.early_other(p).is_some())
+                        && ui.button("Look for HEC-RAS again").clicked()
                     {
-                        ui.small(why);
-                        if (!useless || self.early_other(p).is_some())
-                            && ui.button("Look for HEC-RAS again").clicked()
-                        {
-                            self.make.look_again();
-                        }
+                        self.make.look_again();
                     }
                 }
                 ui.small(format!("{reason}."));
-            }
-            if self.make.stage(&p.number) == Some(true) && self.make.doing.stuck.is_some() {
-                ui.label(self.make.doing.what());
             }
             if !p.results_not_read.is_empty() {
                 // The same file can be of no use as an input, which is said already.
@@ -1234,7 +1233,8 @@ impl App {
         let run = runs.find(|r| r.plan == p.number)?;
         let files = [p.input_ms, p.results_ms].into_iter().flatten().max();
         let solver = self.latest(&p.number).map(|r| r.started_unix * 1000);
-        let last = files.max(solver) < Some(run.started_ms);
+        let tables = super::steps::tables(p).filter(|_| run.task == Task::Geometry);
+        let last = files.max(solver).max(tables.and_then(|f| f.modified_ms)) < Some(run.started_ms);
         let counts = match run.status() {
             // The files it has are as good as they were before HEC-RAS was to make them again.
             _ if run.task != Task::Compute && matches!(p.input, Input::Ready { .. }) => false,
@@ -1251,9 +1251,6 @@ impl App {
     /// Why nothing can be started for these plans now, neither the engine nor HEC-RAS. A plan is
     /// worked on in one place at a time: the engine would read what HEC-RAS is about to replace.
     pub(super) fn not_now(&self, plans: &[&PlanRow]) -> Option<String> {
-        if let Some((n, _)) = &self.make.after {
-            return Some(format!("{n} will run after Pre-compute"));
-        }
         if self.opening.is_some() {
             return Some("A project is being opened".into());
         }

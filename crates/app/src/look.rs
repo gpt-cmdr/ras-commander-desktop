@@ -225,6 +225,7 @@ pub(super) fn step_button(ui: &mut Ui, enabled: bool, label: &str, leads: bool) 
     } else {
         egui::Button::new(label)
     };
+    ui.spacing_mut().button_padding.x = 2.;
     ui.add_enabled(enabled, button.min_size(vec2(STEP_WIDTH, 22.)))
 }
 
@@ -280,8 +281,15 @@ pub(super) fn standing(ui: &mut Ui, now: &Standing, indent: f32) {
         Some(false) => (0.0, 0.0),
         _ => (PROGRESS + gap, ui.text_style_height(&small)),
     };
-    let size = vec2(ui.available_width(), stage + bar + rest);
-    let (all, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let narrow = indent > 0. && ui.available_width() - indent < 190.;
+    let extra = if narrow {
+        ui.text_style_height(&small)
+    } else {
+        0.
+    };
+    let size = vec2(ui.available_width(), stage + bar + rest + extra * 2.);
+    let (mut all, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    all.min.x += indent;
     let at = |down: f32| all.left_top() + vec2(0.0, down);
     // Takes the second text on the left where the first has no room.
     let line = |down: f32, style: &TextStyle, left: [RichText; 2], right: String| {
@@ -291,27 +299,31 @@ pub(super) fn standing(ui: &mut Ui, now: &Standing, indent: f32) {
         };
         let color = ui.visuals().text_color();
         // The plan's page can be narrower than the longest of these.
-        let brief = right.replace(" in its window", "");
+        let brief = right
+            .replace("Last change in its window ", "No news for ")
+            .trim_end_matches(" ago")
+            .to_owned();
         let whole = egui::TextWrapMode::Extend;
         let right = [right, brief].map(|r| laid(r.into(), whole, f32::INFINITY));
         let mut fits = right.iter().filter(|r| r.size().x <= all.width());
         let right = fits.next().unwrap_or(&right[1]);
-        let room = (all.width() - right.size().x).max(0.0);
-        let left = left.map(|l| laid(l, egui::TextWrapMode::Truncate, room - 8.0));
+        let room = (all.width() - right.size().x).max(0.);
+        let width = if narrow { all.width() } else { room - 8. };
+        let left = left.map(|l| laid(l, egui::TextWrapMode::Truncate, width));
         let left = left.iter().find(|l| !l.elided).unwrap_or(&left[1]);
-        let inset = if down == 0. && left.size().x + indent + 8. <= room {
-            indent
+        ui.painter().galley(at(down), left.clone(), color);
+        if narrow {
+            let below = laid(right.text().into(), egui::TextWrapMode::Truncate, width);
+            ui.painter()
+                .galley(at(down + ui.text_style_height(style)), below, color);
         } else {
-            0.
-        };
-        ui.painter()
-            .galley(at(down) + vec2(inset, 0.), left.clone(), color);
-        let end = at(down) + vec2(room, 0.0);
-        ui.painter().galley(end, right.clone(), color);
+            ui.painter()
+                .galley(at(down) + vec2(room, 0.0), right.clone(), color);
+        }
     };
     let words = Tone::Going.text(ui, &now.headline()).strong();
     line(0.0, &body, [words.clone(), words], now.time());
-    let groove = egui::Rect::from_min_size(at(stage), vec2(all.width(), PROGRESS));
+    let groove = egui::Rect::from_min_size(at(stage + extra), vec2(all.width(), PROGRESS));
     paint_progress(ui, groove, now.bar());
     let short = now.simulated.clone().unwrap_or_else(|| now.moment());
     let moment = match now.silent {
@@ -320,7 +332,7 @@ pub(super) fn standing(ui: &mut Ui, now: &Standing, indent: f32) {
         None => [now.moment(), short],
     };
     line(
-        stage + bar,
+        stage + bar + extra,
         &small,
         moment.map(RichText::new),
         now.outlook(),

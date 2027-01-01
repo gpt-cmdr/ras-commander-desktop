@@ -121,10 +121,19 @@ def script(processes):
 
 
 class Geometry(unittest.TestCase):
+    def test_geometry_needs_quoted_paths_before_starting_hec_ras(self):
+        native = script([])
+        ras = types.ModuleType("ras_commander")
+        ras.__version__ = "0.96.2"
+        with mock.patch.dict(sys.modules, {"ras_commander": ras}):
+            native.work("M.prj", "", "geometry", ["02"], None)
+        self.assertIn("needs RAS Commander 0.97.0 or newer, 0.96.2 is installed", native.told[-1]["error"])
+
     def test_only_geometry_and_all_its_warnings(self):
         native = script([])
         calls = []
         ras = types.ModuleType("ras_commander")
+        ras.__version__ = "0.97.0"
         ras.RasPrj = object
         ras.init_ras_project = lambda *_, **__: ras
         ras.RasCmdr = ras.RasPreprocess = None
@@ -149,6 +158,7 @@ class Geometry(unittest.TestCase):
     def test_geometry_data_error_overrules_success(self):
         native = script([])
         ras = types.ModuleType("ras_commander")
+        ras.__version__ = "0.97.0"
         ras.RasPrj = object
         ras.init_ras_project = lambda *_, **__: None
         ras.RasCmdr = ras.RasPreprocess = None
@@ -765,6 +775,7 @@ class Working(unittest.TestCase):
         project = Path(folder.name) / "M.prj"
         project.with_suffix(".p02").write_text("Geom File=g01\n")
         ras = types.ModuleType("ras_commander")
+        ras.__version__ = "0.97.0"
         ras.RasPrj = object
         ras.init_ras_project = lambda *_, **__: None
 
@@ -825,6 +836,7 @@ class Working(unittest.TestCase):
         """What was told when the script did plans 02 and 03, and how often it slept between them.
         `meanwhile` does something in each sleep with the folder of the script and that of the model."""
         ras = types.ModuleType("ras_commander")
+        ras.__version__ = "0.97.0"
         ras.RasPrj = object
         ras.init_ras_project = lambda *_, **__: None
         ras.RasPreprocess = None

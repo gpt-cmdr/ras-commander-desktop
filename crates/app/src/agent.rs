@@ -58,6 +58,8 @@ pub(super) struct Agent {
     channel: Option<ras_gui_core::mcp::channel::Channel>,
     pub ask: Option<Ask>,
     pub step: Option<(String, super::steps::Step, Job<Texts>)>,
+    // Approved native steps, including those queued behind another plan.
+    native: Vec<Approved>,
     pub shown: bool,
     /// The last run asked for was declined.
     declined: bool,
@@ -71,6 +73,13 @@ pub(super) struct Agent {
     log: Vec<Entry>,
     log_file: Option<PathBuf>,
     pub(super) writing: Option<Writes<Value>>,
+}
+
+struct Approved {
+    plan: String,
+    step: super::steps::Step,
+    since: u64,
+    finished: Option<Value>,
 }
 
 impl Agent {
@@ -160,6 +169,7 @@ fn run_json(r: &Record) -> Value {
         "plan": r.plan,
         "results": r.output,
         "message": r.message,
+        "step": "compute",
         "solver_that_ran": r.solver(),
         "solver_asked_for": r.asked(),
         "solver_name": r.solver_text(),
@@ -261,6 +271,7 @@ impl App {
         self.agent.snapshots.disconnect();
         self.agent.ask = None;
         self.agent.step = None;
+        self.agent.native.clear();
         self.agent.map = None;
         self.agent.loaded = None;
     }
@@ -551,7 +562,100 @@ impl App {
         Ok(json!({"state": "awaiting_approval", "solver": word, "solver_name": name}).into())
     }
 
+    // Freeze a finished answer before a later run can replace this plan's files.
+    pub(super) fn finish_steps(&mut self) {
+        let Some(project) = &self.project else { return };
+        for a in &mut self.agent.native {
+            if a.finished.is_some() || !self.make.over(&a.plan) {
+                continue;
+            }
+            let p = project.plans.iter().find(|p| p.number == a.plan);
+            let (task, key, _) = a.step;
+            let latest = project
+                .hec_ras_runs
+                .iter()
+                .find(|r| r.plan == a.plan && r.task == task && r.started_ms >= a.since);
+            let file = match (task, p) {
+                (Task::Compute, _) => latest.and_then(|r| r.output.as_ref()),
+                (Task::Geometry, Some(p)) => p
+                    .tables
+                    .iter()
+                    .flat_map(|v| v.iter())
+                    .find(|f| f.started_ms >= Some(a.since) && f.attempt.is_some())
+                    .map(|f| &f.path),
+                (Task::Prepare, Some(p))
+                    if p.prepared_by.is_some() && p.input_ms >= Some(a.since) =>
+                {
+                    match &p.input {
+                        Input::Ready { path, .. } => Some(path),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let mut result = latest.map(hec_ras_json).unwrap_or_else(|| {
+                let why = self.make.problem_for(&a.plan);
+                let end = match (file, why) {
+                    (Some(_), _) => "completed",
+                    (_, Some(_)) => "failed",
+                    _ => "cancelled",
+                };
+                json!({"plan":a.plan,"status":end,"message":why})
+            });
+            result["step"] = json!(key);
+            result["made"] = json!(file);
+            a.finished = Some(result);
+        }
+    }
+
     fn status_json(&self) -> Value {
+        let mut result = self.engine_status();
+        let agent = &self.agent;
+        let asking = agent
+            .step
+            .as_ref()
+            .map(|(p, s, _)| (p, s.1))
+            .or_else(|| agent.ask.as_ref().map(|a| (&a.plan, "compute")));
+        if let Some((plan, step)) = asking {
+            result["plan"] = json!(plan);
+            result["step"] = json!(step);
+        }
+        if agent.native.is_empty() {
+            return result;
+        }
+        let mut steps = Vec::new();
+        for a in &self.agent.native {
+            let now = self.make.stage(&a.plan);
+            steps.push(a.finished.clone().unwrap_or_else(|| {
+                json!({
+                    "plan":a.plan,"step":a.step.1,
+                    "status":if now==Some(false){"waiting"}else{"running"},
+                    "doing":self.make.now().filter(|_|now==Some(true))
+                })
+            }));
+        }
+        let pending = agent.native.iter().rposition(|a| a.finished.is_none());
+        let last = &steps[pending.unwrap_or(steps.len() - 1)];
+        if asking.is_none() && (pending.is_some() || (!agent.declined && !self.busy())) {
+            result["plan"] = last["plan"].clone();
+            result["step"] = last["step"].clone();
+            if pending.is_some() {
+                result["state"] = json!("running");
+                result.as_object_mut().unwrap().remove("latest");
+            } else {
+                result["state"] = json!(if last["status"] == "unknown" {
+                    "unknown"
+                } else {
+                    "finished"
+                });
+                result["latest"] = last.clone();
+            }
+        }
+        result["steps"] = json!(steps);
+        result
+    }
+
+    fn engine_status(&self) -> Value {
         let comparing = self.all_comparing();
         if !self.running.is_empty() {
             let runs = self.running.iter().map(|a| {
@@ -561,7 +665,7 @@ impl App {
                     "plan": a.run.plan,
                     "solver": a.run.solver.flag(),
                     "solver_name": a.run.solver.label(),
-                    "status": "running", "has_results": false,
+                    "status": "running", "step":"compute", "has_results": false,
                     "seconds": a.run.started.elapsed().as_secs(),
                     "stage": now.stage.words(),
                     "progress": now.share,
@@ -818,11 +922,12 @@ impl App {
                 ui.heading("An agent asks to run a step");
                 ui.label(format!("{}  {}", p.number, p.title));
                 ui.strong(format!("{title} · {}", self.with_step(p, task)));
+                ui.small("The run gets a new folder. HEC-RAS files are not changed.");
                 if let Some(why) = &why {
                     ui.label(why);
                 }
-                if !p.missing_files().is_empty() {
-                    ui.label(format!("Missing: {}", p.missing_files().join(", ")));
+                if let Some(why) = self.step_warning(p, task) {
+                    ui.label(why);
                 }
                 ui.horizontal(|ui| {
                     let can = why.is_none() && read.ready().is_some();
@@ -830,6 +935,9 @@ impl App {
                         .add_enabled(can, egui::Button::new("Allow this run"))
                         .clicked();
                     decline = ui.button("Decline").clicked();
+                    if read.ready().is_none() {
+                        ui.small("Reading the plan and its inputs…");
+                    }
                 });
             });
             if decline || read.poll_gone() {
@@ -837,6 +945,13 @@ impl App {
             } else if allow && let Some(texts) = read.ready() {
                 self.agent
                     .record(ctx, "step approved in the window".into(), &Ok(()));
+                self.agent.native.retain(|a| a.finished.is_none());
+                self.agent.native.push(Approved {
+                    plan: number,
+                    step,
+                    since: UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64,
+                    finished: None,
+                });
                 if task == Task::Compute {
                     self.enqueue([], &[p], texts, ctx);
                 } else {
@@ -923,6 +1038,7 @@ impl App {
             });
             let started = match request {
                 Some(request) => {
+                    self.agent.native.retain(|a| a.finished.is_none());
                     self.enqueue([request], &[], &Texts::default(), ctx);
                     Ok(())
                 }

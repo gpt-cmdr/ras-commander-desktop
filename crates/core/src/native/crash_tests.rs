@@ -2129,8 +2129,8 @@ fn geometry_inputs_and_project_file_are_independent() {
         assert!(!inputs.contains_key(file), "{file} should be excluded");
         fs::write(root.join(file), "rewritten").unwrap();
     }
-    assert!(inputs.contains_key("run.log") && inputs.contains_key("Map.dss"));
-    assert_eq!(inputs.len(), 9, "{inputs:?}");
+    assert!(!inputs.contains_key("run.log") && !inputs.contains_key("Map.dss"));
+    assert_eq!(inputs.len(), 7, "{inputs:?}");
     let list = || GeometryFiles::new(&dir).for_plan(&plan).unwrap();
     let date = project.metadata().unwrap().modified().unwrap();
     let earlier = date - Duration::from_secs(2);

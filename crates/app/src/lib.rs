@@ -443,8 +443,8 @@ impl Stopping {
             Self::Run(r) => format!("The run of plan {}", r.plan),
             Self::Work(w) => {
                 let what = match w.task {
-                    native::Task::Geometry => "Making geometry tables",
-                    native::Task::Prepare => "Preparing the plans",
+                    native::Task::Geometry => "Geometry preprocessor",
+                    native::Task::Prepare => "Pre-compute",
                     native::Task::Compute => "HEC-RAS",
                 };
                 format!("{what}, and clearing away the copy of the project")
@@ -633,7 +633,6 @@ impl App {
                     self.make.failed.clear();
                     self.make.stopped.clear();
                     self.make.changed.clear();
-                    self.make.all_the_same = false;
                 }
                 self.look_after(&mut p, left, ctx);
                 self.make.look_again_if_missing();
@@ -1114,8 +1113,8 @@ impl App {
                 .resizable(true)
                 .default_size(height * part)
                 .min_size(90.0)
-                // The plan's state and the button for it stay in view.
-                .max_size((height - 260.0).max(90.0))
+                // Leave room for the indented progress lines on a narrow plan.
+                .max_size((height - 320.0).max(90.0))
                 .frame(look::panel(ui))
                 .show(ui, |ui| self.layer_list(ui));
         }

@@ -112,6 +112,35 @@ fn safe(p: &Path) -> std::io::Result<()> {
 #[cfg(all(test, windows))]
 thread_local! {pub(super) static HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
 
+// Apply this to earlier records too. Drawing layers and run outputs are not
+// hydraulic inputs. External references were resolved when the copy was made.
+fn relevant(path: &Path, geometry: &Path) -> bool {
+    if path.is_absolute() {
+        return true;
+    }
+    if path
+        .components()
+        .any(|p| p.as_os_str().eq_ignore_ascii_case("Features"))
+    {
+        return false;
+    }
+    let path = outside::one_case(path);
+    let g = outside::one_case(geometry);
+    if path == g || path == g.with_added_extension("hdf") || path == g.with_extension("prj") {
+        return true;
+    }
+    if path.parent() == Some(Path::new(""))
+        && name(&path).starts_with(&format!("{}.", name(&g.with_extension(""))))
+        && path.with_extension("") != g.with_extension("")
+    {
+        return false;
+    }
+    matches!(
+        plan_number(&path).as_str(),
+        "prj" | "tif" | "tiff" | "vrt" | "hdf"
+    )
+}
+
 impl Source {
     pub(super) fn begin(plan: &Path, copy: &Path, all: &Inputs) -> Result<Self, String> {
         let geometry = PathBuf::from(name(&text(plan)?));
@@ -133,25 +162,8 @@ impl Source {
                 fs::remove_file(&path).map_err(problem)?
             }
         }
-        // Only the project root has sidecars to exclude. A terrain can share the project name.
-        let stem = name(&geometry.with_extension("")).to_lowercase();
-        let prefix = format!("{stem}.");
-        let own = [
-            geometry.with_extension("prj"),
-            geometry.with_extension("hdf"),
-            geometry.with_extension("tif"),
-            geometry.with_extension("tiff"),
-            geometry.with_extension("vrt"),
-            geometry.clone(),
-            geometry.with_added_extension("hdf"),
-        ]
-        .map(|p| outside::one_case(&p));
         let mut inputs = all.clone();
-        inputs.retain(|path, _| {
-            path.parent() != Some(Path::new(""))
-                || !name(path).to_lowercase().starts_with(&prefix)
-                || own.contains(&outside::one_case(path))
-        });
+        inputs.retain(|path, _| relevant(path, &geometry));
         let before = stamp(&hdf);
         Ok(Self {
             geometry,
@@ -168,6 +180,9 @@ impl Source {
     ) -> Option<PathBuf> {
         let mut texts = Vec::new();
         for (key, was) in &self.inputs {
+            if !relevant(key, &self.geometry) {
+                continue;
+            }
             let path = root.join(key);
             let Some((length, date)) = stamp(&path) else {
                 return Some(path);
@@ -275,6 +290,7 @@ pub struct GeometryFile {
     pub version: Option<String>,
     pub computed: Option<String>,
     pub started_ms: Option<u64>,
+    pub modified_ms: Option<u64>,
     pub changed: bool,
     pub unreadable: bool,
 }
@@ -333,6 +349,7 @@ impl GeometryFiles {
                 description: format!("{by}. {state} (matching size and date count as unchanged)."),
                 version: Some(run.hec_ras.clone()),
                 started_ms: Some(run.started_ms),
+                modified_ms: crate::engine::written_ms(&path),
                 computed: Some(crate::engine::stamp(run.started_ms / 1000)),
                 attempt: run.attempt().map(String::from),
                 messages: extras::messages(&path),
@@ -367,6 +384,7 @@ impl GeometryFiles {
                 });
                 files.push(GeometryFile {
                     description,
+                    modified_ms: crate::engine::written_ms(&path),
                     unreadable,
                     version,
                     computed,

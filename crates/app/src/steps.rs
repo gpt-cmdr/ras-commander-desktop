@@ -40,7 +40,12 @@ fn dated(who: &str, ms: Option<u64>, brief: bool) -> String {
     let date = local_date(time);
     if brief {
         let now = local_date(std::time::SystemTime::now());
-        format!("{who} · {}", short(&date, &now[..4]))
+        let when = if date[..10] == now[..10] {
+            date[11..16].to_owned()
+        } else {
+            short(&date, &now[..4])
+        };
+        format!("{who} · {when}")
     } else {
         format!("{who} · {date}")
     }
@@ -91,8 +96,12 @@ pub(super) fn provenance(f: &GeometryFile) -> String {
     }
 }
 
-fn tables(p: &PlanRow) -> Option<&GeometryFile> {
-    p.tables.as_ref().ok()?.first()
+pub(super) fn tables(p: &PlanRow) -> Option<&GeometryFile> {
+    p.tables
+        .as_ref()
+        .ok()?
+        .iter()
+        .max_by_key(|f| (!f.unreadable, f.modified_ms))
 }
 
 fn product(who: &str, ms: Option<u64>, change: Option<String>) -> State {
@@ -146,28 +155,19 @@ fn under_title(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 
 impl App {
     fn native_step(&self, p: &PlanRow, task: Task) -> Option<(&str, bool)> {
-        let plans = self.project.as_ref()?.plans.iter();
-        let same = |n: &str| {
-            n == p.number
-                || task == Task::Geometry
-                    && !p.geometry.is_empty()
-                    && plans
-                        .clone()
-                        .any(|q| q.number == n && q.geometry.eq_ignore_ascii_case(&p.geometry))
-        };
-        if let Some(w) = self.make.work.as_ref().filter(|w| w.task == task)
-            && let Some(n) = w.left.iter().find(|n| same(n))
-        {
-            return Some((n, self.make.stage(n) == Some(true)));
-        }
-        let mut plans = self
-            .make
-            .orders
-            .iter()
-            .filter(|o| o.task == task)
-            .flat_map(|o| &o.plans)
-            .filter_map(|p| p.extension()?.to_str());
-        plans.find(|n| same(n)).map(|n| (n, false))
+        self.make
+            .stage_of(Some(task), |n| self.same_step(p, task, n))
+    }
+
+    fn same_step(&self, p: &PlanRow, task: Task, n: &str) -> bool {
+        p.number == n
+            || task == Task::Geometry
+                && !p.geometry.is_empty()
+                && self
+                    .project
+                    .iter()
+                    .flat_map(|p| &p.plans)
+                    .any(|q| q.number == n && q.geometry.eq_ignore_ascii_case(&p.geometry))
     }
 
     fn step_state(&self, p: &PlanRow, task: Task) -> State {
@@ -180,18 +180,12 @@ impl App {
                 return state("Waiting", Idle);
             }
             let doing = &self.make.doing;
-            let now = self.make.standing(n);
-            let word = now.map_or_else(
-                || doing.step_word(),
-                |s| {
-                    let time = s.time();
-                    if time.is_empty() {
-                        s.headline()
-                    } else {
-                        format!("{} · {time}", s.headline())
-                    }
-                },
-            );
+            let standing = self.make.standing(n);
+            let word = match (&standing, standing.as_ref().and_then(|s| s.share)) {
+                (Some(s), _) if task == Task::Compute => s.word(),
+                (_, Some(share)) => format!("{} · {:.0}%", doing.step_word(), 100. * share),
+                _ => doing.step_word(),
+            };
             return detailed(word, Going, self.make.doing.text());
         }
         let n = &p.number;
@@ -212,9 +206,15 @@ impl App {
         };
         let ran = engine.map(|r| r.started_unix.saturating_mul(1000));
         let mut history = self.project.iter().flat_map(|a| &a.hec_ras_runs);
-        if let Some(r) = history.find(|r| r.task == task && r.plan == *n)
+        let last = history.find(|r| r.task == task && self.same_step(p, task, &r.plan));
+        let newest = if task == Task::Geometry {
+            tables(p).and_then(|f| f.modified_ms)
+        } else {
+            made.max(ran)
+        };
+        if let Some(r) = last
             && r.status() != Status::Written
-            && (r.unresolved() || Some(r.started_ms) > made.max(ran))
+            && (r.unresolved() || Some(r.started_ms) > newest)
         {
             let mut s = ended(r.status(), r.why());
             if r.waits {
@@ -222,8 +222,9 @@ impl App {
             }
             return s;
         }
-        if self.make.failed_step.get(n).copied().unwrap_or_default() == task
-            && let Some(why) = self.make.failed.get(n).or(self.make.stopped.get(n))
+        if self.make.failed_step.get(n) == Some(&task)
+            && (last.is_none() || task != Task::Geometry)
+            && let Some(why) = self.make.problem_for(n)
         {
             return ended(Status::Failed, Some(why));
         }
@@ -253,12 +254,8 @@ impl App {
                 let Input::Ready { newer_sources, .. } = &p.input else {
                     return state("Not made", Idle);
                 };
-                let change = (!newer_sources.is_empty()).then(|| {
-                    format!(
-                        "Newer inputs (by date only): {}. HEC-RAS will prepare this again.",
-                        newer_sources.join(", ")
-                    )
-                });
+                let change = (!newer_sources.is_empty())
+                    .then(|| format!("Newer inputs (by date only): {}.", newer_sources.join(", ")));
                 if let Some(who) = &p.prepared_by {
                     return product(who, made, change);
                 }
@@ -281,12 +278,16 @@ impl App {
                     return product(&format!("Engine {v}"), ran, changed(p, p.age_of(r)));
                 }
                 if p.native_results.is_some() {
-                    let who = format!("HEC-RAS {}", p.results_from);
+                    let known = last.filter(|r| r.output == p.native_results);
+                    let who = known.map_or_else(
+                        || "In the project".to_owned(),
+                        |r| format!("HEC-RAS {}", r.hec_ras),
+                    );
                     let change = match p.age_of_results() {
                         Age::Edited => changed(p, Age::Edited),
                         _ => None,
                     };
-                    return product(&who, made, change);
+                    return product(&who, known.and(made), change);
                 }
                 state("Not run", Idle)
             }
@@ -309,55 +310,114 @@ impl App {
         all
     }
 
-    pub(super) fn step_problem(&self, task: Task) -> Option<String> {
-        let tools = self.make.tools.as_ref().and_then(Job::ready);
-        if task == Task::Prepare && tools.is_some_and(|t| t.precompute.is_some()) {
-            return None;
-        }
-        self.native_problem()
+    pub(super) fn rust_first(&self, task: Task) -> bool {
+        task == Task::Prepare
+            && self
+                .make
+                .tools
+                .as_ref()
+                .and_then(Job::ready)
+                .is_some_and(|t| t.precompute.is_some())
     }
 
     pub(super) fn with_step(&self, p: &PlanRow, task: Task) -> String {
-        let Some(t) = self.make.tools.as_ref().and_then(Job::ready) else {
-            return "Looking for HEC-RAS".into();
-        };
-        let name = self.make.release.as_ref().unwrap_or(&p.authored_in);
-        let hec = t
-            .nearest(name)
-            .filter(|_| self.native_problem().is_none())
-            .map(|r| format!("HEC-RAS {}", r.name));
-        if task == Task::Prepare && t.precompute.is_some() {
-            return hec.map_or("Rust".into(), |h| format!("Rust or {h}"));
+        match (self.runner(p, task, None).0, self.rust_first(task)) {
+            (Ok(h), false) => format!("HEC-RAS {}", h.release.name),
+            (Ok(h), true) => format!("Rust or HEC-RAS {}", h.release.name),
+            (Err(_), true) => "Rust".into(),
+            (Err(why), false) => why,
         }
-        hec.unwrap_or_else(|| "HEC-RAS unavailable".into())
+    }
+
+    pub(super) fn step_warning(&self, p: &PlanRow, task: Task) -> Option<String> {
+        if task == Task::Geometry {
+            return None;
+        }
+        let missing = p.missing_files();
+        if !missing.is_empty() {
+            return Some(format!("Missing: {}", missing.join(", ")));
+        }
+        if task == Task::Compute && self.hec_ras {
+            return None;
+        }
+        let reasons = |items: &[_]| ras_gui_core::refusals::reasons(items).join("\n");
+        if let Some(early) = self.early(p) {
+            return Some(reasons(&early.refusals));
+        }
+        if task == Task::Compute && self.lead(p) == Lead::Another {
+            let key = self.key_of(p)?;
+            return Some(reasons(
+                &self.answer(&key, self.solver)?.as_ref().ok()?.blocking,
+            ));
+        }
+        None
     }
 
     pub(super) fn step_menu(&mut self, ui: &mut Ui, plans: &[&PlanRow], ctx: &egui::Context) {
         ui.add_enabled_ui(!plans.is_empty(), |ui| {
             ui.menu_button("Steps", |ui| {
-                let mut seen = HashSet::new();
-                // Choose one representative before grouping by installed version.
-                let geometries: Vec<_> = plans
+                let steady = self
+                    .project
                     .iter()
-                    .copied()
-                    .filter(|p| seen.insert(p.geometry.to_lowercase()))
-                    .collect();
-                let g = match geometries.len() {
-                    1 => "1 geometry".to_owned(),
-                    n => format!("{n} geometries"),
-                };
-                ui.label(format!("{g} of {}", plans::count(plans.len(), "plan")));
-                for ((task, _, title), group) in
-                    STEPS.into_iter().zip([geometries.as_slice(), plans])
-                {
-                    let problem = plans.iter().find_map(|p| self.step_block(p, task));
-                    let button = egui::Button::new(format!("{title} only"));
-                    let action = ui.add_enabled(problem.is_none(), button);
-                    let hint = problem.unwrap_or_default();
-                    if action.on_disabled_hover_text(hint).clicked() {
-                        self.order(group, task, None, &Texts::default(), ctx);
+                    .flat_map(|a| &a.plans)
+                    .filter(|p| p.flow_kind == "steady" && self.ticked.contains(&p.number))
+                    .count();
+                let mut omissions = std::collections::BTreeMap::new();
+                for (task, _, title) in STEPS[..2].iter().copied() {
+                    let mut seen = HashSet::new();
+                    let mut group = Vec::new();
+                    let mut versions = std::collections::BTreeMap::new();
+                    for &p in plans {
+                        if let Some(why) = self
+                            .step_block(p, task)
+                            .or_else(|| self.step_warning(p, task))
+                        {
+                            omissions
+                                .entry(why)
+                                .or_insert_with(HashSet::new)
+                                .insert(&p.number);
+                            continue;
+                        }
+                        if task == Task::Geometry && !seen.insert(p.geometry.to_lowercase()) {
+                            continue;
+                        }
+                        group.push(p);
+                        *versions.entry(self.with_step(p, task)).or_insert(0) += 1;
+                    }
+                    let several = versions.len() > 1;
+                    let versions = versions
+                        .into_iter()
+                        .map(|(name, n)| {
+                            if several {
+                                format!("{n} in {name}")
+                            } else {
+                                name
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    let n = group.len();
+                    let count = match task {
+                        Task::Geometry if n != 1 => format!("{n} geometries"),
+                        Task::Geometry => "1 geometry".into(),
+                        _ => plans::count(n, "plan"),
+                    };
+                    let mut text = format!("{title}: {count}");
+                    if n > 0 {
+                        text.push_str(&format!(", {}", versions.join(", ")));
+                    }
+                    if ui.add_enabled(n > 0, egui::Button::new(text)).clicked() {
+                        self.order(&group, task, None, &Texts::default(), ctx);
                         ui.close();
                     }
+                }
+                if steady > 0 {
+                    ui.small(format!("{} left out", plans::count(steady, "steady plan")));
+                }
+                for (why, left) in omissions {
+                    ui.small(format!(
+                        "{} left out: {why}",
+                        plans::count(left.len(), "plan")
+                    ));
                 }
             })
         });
@@ -370,10 +430,22 @@ impl App {
         if task == Task::Geometry && self.native_step(p, task).is_some() {
             return Some("This geometry is already being processed".into());
         }
-        self.not_now(&[p]).or_else(|| self.step_problem(task))
+        self.not_now(&[p]).or_else(|| {
+            self.runner(p, task, None)
+                .0
+                .err()
+                .filter(|_| !self.rust_first(task))
+        })
     }
 
-    fn show_state(&self, ui: &mut Ui, p: &PlanRow, step: Step, state: State) {
+    fn show_state(
+        &self,
+        ui: &mut Ui,
+        p: &PlanRow,
+        step: Step,
+        state: State,
+        warning: Option<&str>,
+    ) {
         let (task, key, title) = step;
         if task == Task::Compute && state.tone == Tone::Going {
             if let Some(a) = self.active(&p.number) {
@@ -383,54 +455,67 @@ impl App {
                 return look::standing(ui, &now, indent(ui));
             }
         }
-        let mut word = dated(&state.word, state.made, true);
-        let mut detail = if state.tone == Tone::Good && task == Task::Geometry {
+        let word = dated(&state.word, state.made, true);
+        let full = dated(&state.word, state.made, false);
+        let details = if task == Task::Geometry && state.tone == Tone::Good {
             state.detail
         } else {
-            format!(
-                "{}\n{}",
-                dated(&state.word, state.made, false),
-                state.detail
-            )
+            format!("{full}\n{}", state.detail).trim_end().to_owned()
         };
-        if task != Task::Compute && state.tone != Tone::Going {
-            let by = self.with_step(p, task);
-            if !word.starts_with(&by) {
-                detail = format!("Run with {by}\n{detail}");
-                if state.made.is_none() {
-                    word = format!("{by} · {word}");
+        let line = |ui: &mut Ui, tone: Tone, word: &str, detail: &str| {
+            under_title(ui, |ui| {
+                if detail == word {
+                    ui.add(egui::Label::new(tone.text(ui, word).small()).truncate());
+                    return;
                 }
-            }
+                let text = tone.text(ui, &format!("{word} ›")).small();
+                ui.spacing_mut().button_padding.x = 0.;
+                let button = egui::Button::new(text).frame_when_inactive(false);
+                let button = if tone == Tone::Good {
+                    button.wrap()
+                } else {
+                    button.truncate()
+                };
+                let label = ui
+                    .add(button)
+                    .accessible_name(format!("{word}, details of {key}"));
+                let detail = format!("{title} — {detail}");
+                label
+                    .ctx
+                    .accesskit_node_builder(label.id, |n| n.set_description(&detail));
+                egui::Popup::menu(&label).show(|ui| text_box(ui, &detail));
+            });
+        };
+        line(ui, state.tone, &word, &details);
+        if let Some(why) = warning {
+            let first = why.lines().next().unwrap_or_default();
+            line(ui, Tone::Warn, first, &format!("Run anyway?\n{why}"));
         }
-        let detail = format!("{title} — {detail}");
-        under_title(ui, |ui| {
-            ui.spacing_mut().button_padding.x = 0.;
-            // Keep the version and state together in the smallest window.
-            if ui.available_width() < 180. {
-                word = word.replace("HEC-RAS ", "");
-            }
-            let text = state.tone.text(ui, &word);
-            let label = egui::Button::new(text.small())
-                .frame_when_inactive(false)
-                .truncate();
-            let label = ui.add(label).accessible_name(format!("Details of {key}"));
-            label
-                .ctx
-                .accesskit_node_builder(label.id, |n| n.set_description(&detail));
-            egui::Popup::menu(&label).show(|ui| text_box(ui, &detail));
-        });
     }
 
     pub(super) fn steps(&mut self, ui: &mut Ui, ctx: &egui::Context, p: &PlanRow) {
         self.tools(ctx);
         if p.flow_kind != "unsteady" {
-            ui.weak("Geometry preprocessor · Unsteady plans only")
-                .on_hover_text("HEC-RAS cannot run this step alone for steady flow.");
+            ui.weak("Unsteady plans only");
             return;
         }
         ui.scope(|ui| {
             look::dense(ui);
             ui.spacing_mut().item_spacing = egui::vec2(5., 1.);
+            let label = match self.runner(p, Task::Geometry, None).0 {
+                Err(why) => why,
+                Ok(h) => {
+                    let v = h.release.name;
+                    if self.rust_first(Task::Prepare) {
+                        format!("HEC-RAS {v} · Pre-compute tries Rust first")
+                    } else if self.hec_ras {
+                        format!("All three steps run in HEC-RAS {v}")
+                    } else {
+                        format!("Steps 1 and 2 run in HEC-RAS {v}")
+                    }
+                }
+            };
+            ui.add(egui::Label::new(RichText::new(label).small()).truncate());
             for step @ (task, key, title) in STEPS {
                 if task != Task::Geometry {
                     ui.add_space(5.);
@@ -439,10 +524,9 @@ impl App {
                 let stopping = state.tone == Tone::Going;
                 let active = self.active(&p.number).is_some();
                 let engine = task == Task::Compute && if stopping { active } else { !self.hec_ras };
-                let prepare = engine && make::lacks_files(p);
+                let warning = (!stopping).then(|| self.step_warning(p, task)).flatten();
                 let block = if engine {
                     self.why_not_now(&[p], ctx)
-                        .or_else(|| prepare.then(|| self.step_problem(Task::Prepare)).flatten())
                 } else {
                     self.step_block(p, task)
                 };
@@ -453,6 +537,7 @@ impl App {
                 };
                 let what = match (stopping, again) {
                     (true, _) => "Stop",
+                    _ if warning.is_some() => "Run anyway",
                     (_, true) => "Run again",
                     _ => "Run",
                 };
@@ -460,43 +545,19 @@ impl App {
                     (self.lead(p), task),
                     (Lead::Prepare, Task::Prepare) | (Lead::Run, Task::Compute)
                 );
-                let lacks = !p.missing_files().is_empty();
-                let name = match task {
-                    Task::Compute if stopping && engine => "Stop this plan".into(),
-                    _ if stopping => format!("Stop {title}"),
-                    Task::Compute if self.hec_ras && lacks => "Run it anyway".into(),
-                    Task::Compute => "Run plan".into(),
-                    Task::Prepare if self.early(p).is_some() => "Run Pre-compute anyway".into(),
-                    Task::Prepare if lacks => "Try Pre-compute anyway".into(),
-                    _ => format!("Run {title}"),
-                };
+                let name = format!("{what}, {title}");
                 frame::steady(ui, ("step", &p.number, key, stopping), |ui| {
                     let run = ui
                         .horizontal(|ui| {
                             let can = stopping || block.is_none();
-                            let button = look::step_button(ui, can, what, leads && !stopping);
-                            let mut run = button.accessible_name(name);
-                            ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
-                            // A rerun can use a different version from the one that made the file.
-                            if task != Task::Compute && state.made.is_some() {
-                                let by = self.with_step(p, task);
-                                if !state.word.starts_with(&by) {
-                                    if ui.available_width() > 70. {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(by.replace("HEC-RAS ", "")).small(),
-                                            )
-                                            .truncate(),
-                                        );
-                                    }
-                                    run = run.on_hover_text(format!("Run with {by}"));
-                                }
-                            }
-                            if task == Task::Compute
-                                && let Some(v) = self.own_version(p)
-                            {
-                                ui.label(v);
-                            }
+                            let run = look::step_button(
+                                ui,
+                                can,
+                                what,
+                                leads && !stopping && warning.is_none(),
+                            )
+                            .accessible_name(name);
+                            ui.add(egui::Label::new(RichText::new(title).strong()).wrap());
                             if stopping && !engine {
                                 run.on_hover_text("Stop this job and the remaining HEC-RAS work")
                             } else {
@@ -504,22 +565,8 @@ impl App {
                             }
                         })
                         .inner;
-                    self.show_state(ui, p, step, state);
-                    if prepare && !stopping {
-                        egui::Popup::menu(&run).show(|ui| {
-                            ui.label(format!("{} needs its input files first.", p.number));
-                            ui.label(self.with_step(p, Task::Prepare));
-                            let yes = egui::Button::new("Pre-compute and run");
-                            if ui.add_enabled(run.enabled(), yes).clicked() {
-                                self.make.after = Some((p.number.clone(), self.solver));
-                                self.order(&[p], Task::Prepare, None, &Texts::default(), ctx);
-                                ui.close();
-                            }
-                            if ui.button("Cancel").clicked() {
-                                ui.close();
-                            }
-                        });
-                    } else if run.clicked() {
+                    self.show_state(ui, p, step, state, warning.as_deref());
+                    if run.clicked() {
                         if stopping && engine {
                             for r in self.queue.iter().filter(|r| r.plan == p.number) {
                                 self.agent.snapshots.stopped(super::snapshots::key(r));
@@ -540,27 +587,20 @@ impl App {
                 });
                 if task == Task::Geometry {
                     under_title(ui, |ui| {
-                        if ui.available_width() < 150. {
-                            ui.spacing_mut().button_padding.x = 3.;
-                        }
-                        let Some(f) = tables(p) else {
-                            ui.add_enabled(false, egui::Button::new("Show tables"));
-                            return;
-                        };
-                        if ui.button("Show tables").clicked() {
-                            self.show_tables(&f.path, ctx);
-                        }
-                        if let Some(m) = &f.messages {
-                            ui.menu_button("Messages", |ui| text_box(ui, m));
-                        }
+                        ui.horizontal_wrapped(|ui| {
+                            let Some(f) = tables(p) else {
+                                ui.add_enabled(false, egui::Button::new("Show tables"));
+                                return;
+                            };
+                            if ui.button("Show tables").clicked() {
+                                self.show_tables(&f.path, ctx);
+                            }
+                            if let Some(m) = &f.messages {
+                                ui.menu_button("Messages", |ui| text_box(ui, m));
+                            }
+                        });
                     });
                 }
-            }
-            if self.hec_ras {
-                under_title(ui, |ui| {
-                    let text = RichText::new("HEC-RAS handles all three when computing.").small();
-                    ui.add(egui::Label::new(text).wrap());
-                });
             }
         });
         let able = self.able();

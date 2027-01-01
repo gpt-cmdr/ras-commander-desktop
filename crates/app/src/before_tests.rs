@@ -381,7 +381,7 @@ fn a_check_that_failed_or_is_not_over_is_no_refusal() {
         h.get_by_label(row);
         none(h, "Can't run");
         none(h, "HEC-RAS can run it");
-        assert_eq!(leading(h), ["Run plan"]);
+        assert_eq!(leading(h), ["Run, Compute"]);
     };
     page(&mut h, 0, "Small storm Could not be checked");
     page(&mut h, 2, "Large storm after Not with GPU-assisted");
@@ -414,7 +414,7 @@ fn a_check_that_failed_or_is_not_over_is_no_refusal() {
     h.run_steps(3);
     h.get_by_label("Large storm Not with GPU-assisted");
     none(&h, "HEC-RAS can run it");
-    assert_eq!(leading(&mut h), ["Run plan"]);
+    assert_eq!(leading(&mut h), ["Run, Compute"]);
     drop(held);
     wait(&mut h, "assessment", checked);
     h.run_steps(3);
@@ -671,7 +671,7 @@ fn the_run_bar_is_whole_in_every_window() {
                     "Run with all 5 solvers",
                 ];
                 whole(&h, &what, &words);
-                let button = h.get_by_label("Run plan").rect();
+                let button = h.get_by_label("Run, Compute").rect();
                 assert!(h.ctx.content_rect().contains_rect(button));
                 line(&h, &what, &["Run 1 ticked plan", "Steps", "All", "None"]);
                 // The word and its number.
@@ -843,7 +843,7 @@ fn plans_of_another_version_are_preprocessed_and_go_on_to_run() {
     ] {
         none(&h, words);
     }
-    assert_eq!(leading(&mut h), ["Run plan"]);
+    assert_eq!(leading(&mut h), ["Run, Compute"]);
     picture(&mut h, "preprocessed with another version");
     let file = dir.join("M.p03.tmp.hdf");
     let own = std::fs::read(&file).unwrap();
@@ -851,7 +851,7 @@ fn plans_of_another_version_are_preprocessed_and_go_on_to_run() {
     ask(&mut h, &["p02", "p03"]);
     h.get_by_label("p02: ready with the GPU-assisted solver as 6.6");
     h.get_by_label("p03: preprocessed with 6.4.1");
-    h.get_by_label("Preprocess and run as");
+    h.get_by_label("Pre-compute and run as");
     h.get(list_that_shows("7.0.2"));
     none(&h, "Run it with");
     none(&h, ": left out");
@@ -899,7 +899,7 @@ fn a_permission_that_comes_up_after_preprocessing_is_asked_for() {
     assert!(h.state().runs.is_empty(), "it ran without the permission");
     h.get_by_label("p03: needs your permission with the GPU-assisted solver");
     h.get_by_label_contains("p03: results may differ from HEC-RAS.");
-    none(&h, "Preprocess and run as");
+    none(&h, "Pre-compute and run as");
     assert_eq!(run(&mut h, "Run 1 plan"), [ran("p03", "faer", true)]);
     assert_eq!(h.state().runs[0].solved_as(), Some(Version::V66));
     end(h, &dir);
@@ -915,7 +915,7 @@ fn preprocessing_that_stops_says_why_and_offers_the_rest() {
     question(&mut h);
     h.get_by_label("p05: preprocessing stopped: RAS: Warning in p05");
     h.get(list_that_shows("HEC-RAS 6.4.1"));
-    none(&h, "Preprocess and run as");
+    none(&h, "Pre-compute and run as");
     none(&h, "p05: can't run");
     picture(&mut h, "question 6 preprocessing stopped");
     press(&mut h, "Cancel");
@@ -923,7 +923,8 @@ fn preprocessing_that_stops_says_why_and_offers_the_rest() {
     choose(&mut h, 4);
     wait(&mut h, "assessment", checked);
     h.run_steps(3);
-    press(&mut h, "Details of pre-compute");
+    h.get_by_label_contains("details of pre-compute").click();
+    h.run_steps(4);
     h.get_all_by_label_contains("RAS: Warning in p05")
         .next()
         .unwrap();
@@ -940,7 +941,7 @@ fn preprocessing_that_stops_says_why_and_offers_the_rest() {
         a.make.now().is_some_and(|now| now.contains("nothing"))
     });
     h.run_steps(3);
-    let stop = "Stop preprocessing";
+    let stop = "Stop Pre-compute";
     h.get_all_by_label(stop).next().unwrap().click();
     wait(&mut h, "stop", |a| !a.make.working());
     h.run_steps(5);
@@ -951,7 +952,7 @@ fn preprocessing_that_stops_says_why_and_offers_the_rest() {
     h.state_mut().make.tools = Some(Job::Ready(Tools::default()));
     ask(&mut h, &["p05"]);
     h.get_by_label("p05: preprocessed with 6.4.1");
-    none(&h, "Preprocess and run as");
+    none(&h, "Pre-compute and run as");
     let button = h.get_by_label("Run");
     assert!(button.accesskit_node().is_disabled());
     press(&mut h, "Cancel");
@@ -1254,7 +1255,7 @@ fn a_release_that_is_named_is_used_exactly_or_not_at_all() {
             h.get_by_label("p03: HEC-RAS 7.0.2 is not installed");
             assert!(h.state().runs.is_empty(), "another one did it");
             if then.is_empty() {
-                none(&h, "Preprocess and run as");
+                none(&h, "Pre-compute and run as");
                 h.get(list_that_shows("HEC-RAS 6.4.1"));
                 press(&mut h, "Cancel");
                 end(h, &dir);
@@ -1287,7 +1288,7 @@ fn only_versions_that_the_engine_names_are_offered() {
     // One that names none is promised none.
     names(&mut h, &[]);
     ask(&mut h, &["p03"]);
-    none(&h, "Preprocess and run as");
+    none(&h, "Pre-compute and run as");
     h.get(list_that_shows("HEC-RAS 6.4.1"));
     press(&mut h, "Cancel");
     names(&mut h, &[Version::V66]);

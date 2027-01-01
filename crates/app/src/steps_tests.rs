@@ -2,14 +2,19 @@
 use super::small_window_tests::sized;
 use super::tests::*;
 use super::*;
+use egui_kittest::kittest::NodeT as _;
 use egui_kittest::{Harness, kittest::Queryable as _};
 use ras_gui_core::commands::Command;
 
 use serde_json::{Value, json};
 use std::fs;
 
-const GEO: &str = "Run Geometry preprocessor";
-const PRE: &str = "Run Pre-compute";
+use super::choices::Chosen;
+use ras_gui_core::engine::Version;
+const TABLES: &[u8] = include_bytes!("../../core/tests/data/tables.hdf");
+
+const GEO: &str = "Run, Geometry preprocessor";
+const PRE: &str = "Run, Pre-compute";
 
 type Window = Harness<'static, App>;
 
@@ -36,12 +41,16 @@ fn call(h: &mut Window, name: &str, args: Value) -> Result<Value, String> {
 
 fn steps(h: &mut Window) -> Value {
     let i = h.state().selected;
+    at(h, i)
+}
+
+fn at(h: &mut Window, i: usize) -> Value {
     call(h, "project_state", json!({})).unwrap()["plans"][i]["steps"].clone()
 }
 
 fn done(h: &mut Window) {
     wait(h, "step", |a| {
-        !a.make.working() && a.before.is_none() && !a.busy()
+        !a.make.working() && a.before.is_none() && a.later.is_empty() && !a.busy()
     });
 }
 
@@ -55,7 +64,7 @@ fn expect(dir: &Path, n: &str, step: &str) {
 fn steps_alone_and_the_tables_they_made() {
     let _window = one_window();
     let (mut h, dir) = start("one step", 3);
-    for name in [GEO, PRE, "Run plan"] {
+    for name in [GEO, PRE, "Run, Compute"] {
         h.get_by_label(name);
     }
     expect(&dir, "04", "geometry");
@@ -77,17 +86,12 @@ fn steps_alone_and_the_tables_they_made() {
     assert_eq!(stamp.len(), 26, "{stamp}");
     assert!(matches!(stamp.as_bytes()[20], b'+' | b'-'));
     let left = h.get_by_label("Geometry preprocessor").rect().left();
-    for label in [
-        "Details of geometry",
-        "Show tables",
-        "Details of pre-compute",
-        "Details of compute",
-    ] {
-        let at = h.get_by_label(label).rect().left();
-        assert!((at - left).abs() <= 1., "{label} at {at}, expected {left}");
-    }
+    let state = h.get_by_label_contains("details of geometry").rect();
+    assert!((state.left() - left).abs() <= 1.);
+    assert!((h.get_by_label("Show tables").rect().left() - left).abs() <= 1.);
     picture(&mut h, "steps tables");
-    press(&mut h, "Details of geometry");
+    h.get_by_label_contains("details of geometry").click();
+    h.run_steps(4);
     h.get_by_label_contains(stamp);
     picture(&mut h, "steps date");
     h.key_press(egui::Key::Escape);
@@ -151,12 +155,12 @@ fn steps_alone_and_the_tables_they_made() {
     assert_eq!(steps(&mut h)["compute"], "Not run");
     wait(&mut h, "assessment", checked);
     picture(&mut h, "steps prepared");
-    press(&mut h, "Run plan");
+    press(&mut h, "Run, Compute");
     done(&mut h);
     assert_eq!(h.state().runs.len(), 1);
     assert_eq!(h.state().runs[0].status, Status::Written);
     picture(&mut h, "steps computed");
-    press(&mut h, PRE);
+    press(&mut h, "Run again, Pre-compute");
     done(&mut h);
     assert_eq!(h.state().runs.len(), 1);
     drop(h);
@@ -167,10 +171,12 @@ fn steps_alone_and_the_tables_they_made() {
 fn missing_files_get_a_question_before_computing() {
     let _window = one_window();
     let (mut h, dir) = start("first prepare", 3);
-    press(&mut h, "Run plan");
+    press(&mut h, "Run, Compute");
+    wait(&mut h, "question", |a| a.question().is_some());
+    h.run_steps(4);
     picture(&mut h, "steps question");
     assert!(!h.state().make.working());
-    press(&mut h, "Pre-compute and run");
+    press(&mut h, "Run 1 plan");
     done(&mut h);
     assert_eq!(h.state().runs.len(), 1);
     drop(h);
@@ -180,7 +186,7 @@ fn missing_files_get_a_question_before_computing() {
 #[test]
 fn steps_stay_under_the_pointer() {
     let _window = one_window();
-    for (i, name) in ["Run 1 ticked plan", "Run plan", GEO, PRE]
+    for (i, name) in ["Run 1 ticked plan", "Run, Compute", GEO, PRE]
         .into_iter()
         .enumerate()
     {
@@ -250,9 +256,9 @@ fn steps_ticked_count_geometries_before_grouping_by_version() {
     let mut h = harness(app);
     press(&mut h, "All");
     press(&mut h, "Steps");
-    h.get_by_label("3 geometries of 7 plans");
+    h.get_by_label_contains("Pre-compute: 7 plans");
     picture(&mut h, "steps seven");
-    press(&mut h, "Geometry preprocessor only");
+    press(&mut h, "Geometry preprocessor: 3 geometries, HEC-RAS 6.6");
     done(&mut h);
     let all = &h.state().project.as_ref().unwrap().plans;
     assert_eq!(all.len(), 7);
@@ -281,9 +287,9 @@ fn steps_work_stop_and_fail_independently() {
     let (mut h, dir) = start("three stops", 5);
     h.state_mut().hec_ras = true;
     for (run, stop, key) in [
-        (GEO, "Stop Geometry preprocessor", "geometry"),
-        (PRE, "Stop Pre-compute", "pre-compute"),
-        ("Run plan", "Stop Compute", "compute"),
+        (GEO, "Stop, Geometry preprocessor", "geometry"),
+        (PRE, "Stop, Pre-compute", "pre-compute"),
+        ("Run, Compute", "Stop, Compute", "compute"),
     ] {
         select(&mut h, 5);
         press(&mut h, run);
@@ -318,7 +324,7 @@ fn steps_work_stop_and_fail_independently() {
         let state = steps(&mut h);
         assert_eq!(state[key], "Failed", "{state}");
         picture(&mut h, &format!("steps failed {key}"));
-        press(&mut h, &format!("Details of {key}"));
+        press(&mut h, &format!("Failed, details of {key}"));
         h.get_all_by_label_contains("no files").next().unwrap();
         picture(&mut h, &format!("steps reason {key}"));
         h.key_press(egui::Key::Escape);
@@ -340,7 +346,7 @@ fn steps_are_in_view_and_steady_flow_has_no_geometry_button() {
             h.run_steps(5);
             picture(&mut h, &format!("steps small {pixels} dark {dark}"));
             let bottom = h.get_by_label("Features").rect().top();
-            for name in [GEO, PRE, "Run plan"] {
+            for name in [GEO, PRE, "Run, Compute"] {
                 let at = h.get_by_label(name).rect();
                 assert!(
                     h.ctx.content_rect().contains_rect(at) && at.bottom() < bottom,
@@ -380,7 +386,7 @@ fn steps_recovered_compute_is_stoppable() {
             .contains("Computing")
     );
     picture(&mut h, "steps recovered");
-    press(&mut h, "Stop Compute");
+    press(&mut h, "Stop, Compute");
     done(&mut h);
     drop(h);
     fs::remove_dir_all(prj.parent().unwrap().parent().unwrap()).unwrap();
@@ -390,6 +396,12 @@ fn steps_recovered_compute_is_stoppable() {
 fn steps_agent_requests_are_only_requests() {
     let _window = one_window();
     let (mut h, dir) = start("step permission", 3);
+    let ready = |a: &App| {
+        a.agent
+            .step
+            .as_ref()
+            .is_none_or(|(_, _, job)| job.ready().is_some())
+    };
     for step in ["geometry", "pre-compute", "compute"] {
         let ask = json!({"step":step,"plan":"p04"});
         assert!(
@@ -403,7 +415,7 @@ fn steps_agent_requests_are_only_requests() {
         let reply = call(&mut h, "start_run", ask.clone()).unwrap();
         assert_eq!(reply["state"], "awaiting_approval");
         assert!(call(&mut h, "start_run", ask.clone()).is_err());
-        h.run_steps(5);
+        wait(&mut h, "approval", ready);
         assert!(!h.state().busy() && !h.state().make.working());
         press(&mut h, "Decline");
         assert_eq!(
@@ -411,11 +423,19 @@ fn steps_agent_requests_are_only_requests() {
             "declined"
         );
         call(&mut h, "start_run", ask).unwrap();
-        h.run_steps(4);
+        wait(&mut h, "approval", ready);
         picture(&mut h, &format!("steps agent {step}"));
         press(&mut h, "Allow this run");
         done(&mut h);
         let state = steps(&mut h);
+        let status = call(&mut h, "run_status", json!({})).unwrap();
+        assert_eq!(status["state"], "finished", "{status}");
+        assert_eq!(status["latest"]["step"], step, "{status}");
+        assert_eq!(status["latest"]["plan"], "p04");
+        if step != "compute" {
+            let path = status["latest"]["made"].as_str().unwrap();
+            assert!(Path::new(path).is_file(), "{status}");
+        }
         let maker = if step == "compute" {
             "Engine"
         } else {
@@ -429,4 +449,423 @@ fn steps_agent_requests_are_only_requests() {
     assert_eq!(h.state().runs.len(), 1);
     drop(h);
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// Plan, task, version and status of everything HEC-RAS was started for.
+fn records(dir: &Path) -> Vec<String> {
+    let all = fs::read_dir(dir.join("fast-unsteady-runs/hec-ras"));
+    let mut all: Vec<String> = all
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| fs::read(e.path().join("run.json")).ok())
+        .map(|b| serde_json::from_slice::<Value>(&b).unwrap())
+        .map(|r| {
+            let word = |k: &str| r[k].as_str().unwrap_or("-").to_owned();
+            [word("plan"), word("task"), word("hec_ras"), word("status")].join(" ")
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+/// The same project in a window that was just opened.
+fn reopened(dir: &Path) -> Window {
+    let (mut app, other) = with_hec_ras("steps other");
+    open(&mut app, &dir.join("M.prj"));
+    remove(other);
+    harness(app)
+}
+
+#[test]
+fn steps_status_while_an_agents_step_runs() {
+    let _window = one_window();
+    let (mut h, dir) = start("steps status", 1);
+    wait(&mut h, "assessment", checked);
+    press(&mut h, "Run, Compute");
+    done(&mut h);
+    call(&mut h, "start_run", json!({"step":"geometry","plan":"p06"})).unwrap();
+    wait(&mut h, "approval", |a| {
+        a.agent
+            .step
+            .as_ref()
+            .is_some_and(|(_, _, job)| job.ready().is_some())
+    });
+    press(&mut h, "Allow this run");
+    wait(&mut h, "p06", |a| a.make.stage("p06") == Some(true));
+    let status = call(&mut h, "run_status", json!({})).unwrap();
+
+    h.state_mut().make.stop();
+    done(&mut h);
+    drop(h);
+    remove(dir);
+    assert_eq!(status["state"], "running", "{status}");
+    assert_eq!(status["plan"], "p06");
+    assert_eq!(status["step"], "geometry");
+}
+
+#[test]
+fn steps_pre_compute_as_the_engine_solves() {
+    let _window = one_window();
+    let (mut h, dir) = start("steps version", 3);
+    chosen(&mut h, Chosen::SolveAs(Some(Version::V70)));
+    h.run_steps(5);
+    super::early_tests::looked(&mut h);
+    press(&mut h, PRE);
+    done(&mut h);
+    let made = records(&dir);
+    drop(h);
+    remove(dir);
+    assert_eq!(made, ["p04 prepare 7.0.2 written"]);
+}
+
+#[test]
+fn steps_failure_ends_when_the_shared_geometry_is_made() {
+    let _window = one_window();
+    let (mut h, dir) = start("steps shared", 4);
+    press(&mut h, GEO);
+    done(&mut h);
+    assert_eq!(at(&mut h, 4)["geometry"], "Failed");
+    select(&mut h, 3);
+    press(&mut h, GEO);
+    done(&mut h);
+    assert!(!h.state().make.failed.contains_key("p05"));
+    let (made, after) = (
+        at(&mut h, 3)["geometry"].clone(),
+        at(&mut h, 4)["geometry"].clone(),
+    );
+    drop(h);
+    let mut h = reopened(&dir);
+    let again = at(&mut h, 4)["geometry"].clone();
+    drop(h);
+    remove(dir);
+    assert_eq!(after, made);
+    assert_eq!(again, made);
+}
+
+#[test]
+fn steps_failure_ends_when_hec_ras_itself_makes_the_tables() {
+    let _window = one_window();
+    let (mut h, dir) = start("steps itself", 4);
+    press(&mut h, GEO);
+    done(&mut h);
+    assert_eq!(at(&mut h, 4)["geometry"], "Failed");
+    std::thread::sleep(Duration::from_millis(1500));
+    fs::write(dir.join("M.g02.hdf"), TABLES).unwrap();
+    read_again(&mut h);
+    h.run_steps(5);
+    let after = at(&mut h, 4)["geometry"].clone();
+    drop(h);
+    let mut h = reopened(&dir);
+    let (again, other) = (at(&mut h, 4), at(&mut h, 3)["geometry"].clone());
+    drop(h);
+    remove(dir);
+    assert_eq!(after, "In the project");
+    assert_eq!(other, after);
+    assert_eq!(again["geometry"], after);
+}
+
+#[test]
+fn steps_newer_project_tables_count() {
+    let _window = one_window();
+    let (mut h, dir) = start("steps newer", 3);
+    press(&mut h, GEO);
+    done(&mut h);
+    assert!(
+        at(&mut h, 3)["geometry"]
+            .as_str()
+            .unwrap()
+            .contains("HEC-RAS")
+    );
+    std::thread::sleep(Duration::from_millis(1500));
+    // The person edits the geometry in HEC-RAS, which makes its tables again.
+    fs::write(dir.join("M.g02"), "Geom Title=Edited in HEC-RAS\n").unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    fs::write(dir.join("M.g02.hdf"), TABLES).unwrap();
+    read_again(&mut h);
+    h.run_steps(5);
+    let now = at(&mut h, 3);
+    drop(h);
+    remove(dir);
+    let file = now["tables"].as_str().unwrap();
+    assert!(!file.contains("fast-unsteady-runs"), "{file}");
+}
+
+#[test]
+fn steps_what_outdated_files_promise() {
+    let _window = one_window();
+    let (mut h, dir) = start("steps outdated", 1);
+    std::thread::sleep(Duration::from_millis(1500));
+    let plan = dir.join("M.p02");
+    let text = fs::read_to_string(&plan).unwrap();
+    fs::write(&plan, text.replace("Plan Title=", "Plan Title=New ")).unwrap();
+    read_again(&mut h);
+    h.run_steps(5);
+    wait(&mut h, "assessment", checked);
+    let said = at(&mut h, 1)["pre-compute_details"].to_string();
+    press(&mut h, "Run, Compute");
+    done(&mut h);
+    let (made, runs) = (records(&dir), h.state().runs.len());
+    drop(h);
+    remove(dir);
+    assert!(!said.contains("will prepare this again") && made.is_empty() && runs == 1);
+}
+
+#[test]
+fn steps_pre_compute_after_computing_in_hec_ras() {
+    let _window = one_window();
+    let (mut h, dir) = start("steps computed", 3);
+    h.state_mut().hec_ras = true;
+    h.run_steps(3);
+    press(&mut h, "Run, Compute");
+    done(&mut h);
+    let now = at(&mut h, 3);
+    picture(&mut h, "steps computed in HEC-RAS");
+    assert_eq!(at(&mut h, 4)["tables"], now["tables"]);
+    drop(h);
+    remove(dir);
+    for k in ["geometry", "pre-compute"] {
+        assert!(now[k].as_str().unwrap().starts_with("HEC-RAS 6.6"), "{now}");
+    }
+}
+
+#[test]
+fn steps_a_drawn_line_is_no_input_of_the_geometry() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("steps line");
+    fs::create_dir(dir.join("Features")).unwrap();
+    fs::write(dir.join("Features/Profile Lines.shp"), "one").unwrap();
+    let mut h = harness(app);
+    select(&mut h, 3);
+    super::early_tests::looked(&mut h);
+    press(&mut h, GEO);
+    done(&mut h);
+    assert!(
+        at(&mut h, 3)["geometry"]
+            .as_str()
+            .unwrap()
+            .contains("HEC-RAS")
+    );
+    fs::write(dir.join("Features/Profile Lines.shp"), "one and two").unwrap();
+    read_again(&mut h);
+    h.run_steps(5);
+    let now = at(&mut h, 3);
+    drop(h);
+    remove(dir);
+    assert_ne!(now["geometry"], "Inputs changed");
+}
+
+#[test]
+fn steps_ignore_a_missing_release_in_engine_mode() {
+    let _window = one_window();
+    let (mut h, dir) = start("steps gone", 3);
+    h.state_mut().make.release = Some("5.0.7".into());
+    chosen(&mut h, Chosen::SolveAs(Some(Version::V70)));
+    h.run_steps(5);
+    h.get_by_label_contains("Steps 1 and 2 run in HEC-RAS 7.0.2");
+    press(&mut h, GEO);
+    done(&mut h);
+    assert_eq!(records(&dir), ["p04 geometry 7.0.2 written"]);
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn steps_prepare_ticked_without_inputs() {
+    let _window = one_window();
+    let (mut h, dir) = start("steps ticked", 3);
+    press(&mut h, "All");
+    assert_eq!(h.state().ticked.len(), 6);
+    h.state_mut().ticked = ["p03", "p04"].map(String::from).into();
+    h.run_steps(5);
+    press(&mut h, "Steps");
+    press(&mut h, "Pre-compute: 2 plans, HEC-RAS 6.6");
+    done(&mut h);
+    assert_eq!(
+        records(&dir),
+        ["p03 prepare 6.6 written", "p04 prepare 6.6 written"]
+    );
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn steps_share_a_failed_geometry() {
+    let _window = one_window();
+    let (mut h, dir) = start("steps waiting", 4);
+    h.state_mut().hec_ras = true;
+    h.state_mut().ticked = ["p05", "p06"].map(String::from).into();
+    h.run_steps(5);
+    press(&mut h, "Steps");
+    h.get_all_by_label_contains("Geometry preprocessor")
+        .find(|n| n.rect().left() < 700.)
+        .unwrap()
+        .click();
+    h.run_steps(5);
+    done(&mut h);
+    let a = at(&mut h, 4);
+    let b = at(&mut h, 5);
+    assert_eq!(a["geometry"], "Failed");
+    assert_eq!(b["geometry"], a["geometry"]);
+    assert_eq!(b["geometry_details"], a["geometry_details"]);
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn steps_warn_visibly_before_using_a_missing_file() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("steps missing");
+    fs::write(
+        dir.join("M.u01"),
+        "Flow Title=After\nUse Restart=-1\nRestart Filename=start.rst\n",
+    )
+    .unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    select(&mut h, 3);
+    h.get_by_label("Run anyway, Pre-compute");
+    picture(&mut h, "steps missing");
+    press(&mut h, "Missing: start.rst, details of pre-compute");
+    h.get_by_label_contains("Run anyway?");
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn steps_cancel_before_preparing() {
+    let _window = one_window();
+    let (mut h, dir) = start("steps cancel", 3);
+    press(&mut h, "Run, Compute");
+    wait(&mut h, "question", |a| a.question().is_some());
+    h.run_steps(5);
+    h.get_by_label_contains("Not prepared yet");
+    press(&mut h, "Cancel");
+    done(&mut h);
+    assert!(records(&dir).is_empty() && h.state().runs.is_empty());
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn steps_engine_stop_and_guards() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("steps stop engine");
+    does(&dir, "02", "never ends");
+    let mut h = harness(app);
+    select(&mut h, 1);
+    wait(&mut h, "assessment", checked);
+    press(&mut h, "Run, Compute");
+    wait(&mut h, "engine", |a| a.active("p02").is_some());
+    let blocked = [GEO, "Run again, Pre-compute"]
+        .into_iter()
+        .all(|name| h.get_by_label(name).accesskit_node().is_disabled());
+    press(&mut h, "Stop, Compute");
+    done(&mut h);
+    assert!(blocked);
+    assert_eq!(h.state().runs[0].status, Status::Cancelled);
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn steps_narrow_messages_are_inside_the_panel() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("steps narrow");
+    let mut h = sized(app, [900., 560.], 1.);
+    select(&mut h, 3);
+    super::early_tests::looked(&mut h);
+    press(&mut h, GEO);
+    done(&mut h);
+    h.run_steps(6);
+    let x = h
+        .get_by_label("Run again, Geometry preprocessor")
+        .rect()
+        .left();
+    for width in [230, 200] {
+        if width == 200 {
+            // Drag the left edge of the plan panel to its minimum.
+            let edge = egui::pos2(x - 9., 100.);
+            let end = edge + egui::vec2(50., 0.);
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for event in [
+                egui::Event::PointerMoved(edge),
+                button(edge, true),
+                egui::Event::PointerMoved(end),
+                button(end, false),
+            ] {
+                h.event(event);
+                h.step();
+            }
+            h.run_steps(6);
+            assert!(
+                h.get_by_label("Run again, Geometry preprocessor")
+                    .rect()
+                    .left()
+                    >= x + 29.
+            );
+        }
+        h.event(egui::Event::PointerGone);
+        h.run_steps(4);
+        picture(&mut h, &format!("steps narrow messages {width}"));
+        let texts = look::tests::texts(&h.output().shapes);
+        assert!(
+            texts
+                .iter()
+                .any(|(t, _)| !t.galley.elided && t.galley.text().contains("HEC-RAS 6.6 · "))
+        );
+        let messages = h.get_by_label("Messages").rect();
+        let show = h.get_by_label("Show tables").rect();
+        assert!(messages.top() >= show.bottom() && (messages.left() - show.left()).abs() < 1.);
+        assert!(messages.right() <= 884. && show.right() <= 884.);
+    }
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn steps_run_prepared_and_unprepared_together() {
+    let _window = one_window();
+    let (mut h, dir) = start("steps together", 3);
+    h.state_mut().ticked = ["p02", "p04"].map(String::from).into();
+    h.run_steps(4);
+    press(&mut h, "Run 2 ticked plans");
+    wait(&mut h, "one question", |a| a.question().is_some());
+    h.get_by_label_contains("p02: ready");
+    h.get_by_label("p04: Not prepared yet");
+    picture(&mut h, "steps together");
+    press(&mut h, "Run 2 plans");
+    done(&mut h);
+    assert_eq!(records(&dir), ["p04 prepare 6.6 written"]);
+    let mut ran = h
+        .state()
+        .runs
+        .iter()
+        .map(|r| r.plan.clone())
+        .collect::<Vec<_>>();
+    ran.sort();
+    assert_eq!(ran, ["p02", "p04"]);
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn steps_leave_out_only_the_steady_plan() {
+    let _window = one_window();
+    let (mut h, dir) = start("steps steady", 3);
+    Arc::make_mut(h.state_mut().project.as_mut().unwrap()).plans[0].flow_kind = "steady";
+    h.state_mut().ticked = ["p01", "p04"].map(String::from).into();
+    h.run_steps(4);
+    press(&mut h, "Steps");
+    h.get_by_label("1 steady plan left out");
+    press(&mut h, "Pre-compute: 1 plan, HEC-RAS 6.6");
+    done(&mut h);
+    assert_eq!(records(&dir), ["p04 prepare 6.6 written"]);
+    drop(h);
+    remove(dir);
 }

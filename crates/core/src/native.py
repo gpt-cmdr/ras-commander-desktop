@@ -514,6 +514,18 @@ def now():
 
 def work(project, exe, task, plans, taken):
     """Does the plans. `taken` waits until what a plan wrote is out of the way of the next one."""
+    import ras_commander as ras_module
+
+    # Earlier geometry launches did not quote both paths. HEC-RAS 6.6 can
+    # wait forever at a message in its hidden window.
+    version = getattr(ras_module, "__version__", "unknown")
+    release = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+    if task == "geometry" and (not release or tuple(map(int, release.groups())) < (0, 97, 0)):
+        why = f"Geometry preprocessor needs RAS Commander 0.97.0 or newer, {version} is installed."
+        for plan in plans:
+            say(ended=plan, error=why, at=now())
+        return
+
     from ras_commander import RasCmdr, RasPreprocess, RasPrj, init_ras_project
 
     ras = init_ras_project(project, exe, ras_object=RasPrj(), load_results_summary=False)

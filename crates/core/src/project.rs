@@ -153,11 +153,51 @@ impl Project {
             })
             .collect();
         let folder = catalog.source.path.parent().unwrap_or(Path::new("."));
-        let mut files = crate::native::GeometryFiles::new(&runs_dir(folder));
+        let hec_ras_runs = crate::native::runs(&runs_dir(folder), &catalog.source.path);
+        // A completed run in this program also made the prepared input and geometry.
+        let mut computed = Vec::new();
         for p in &mut plans {
-            if p.error.is_none() {
-                p.tables = files.for_plan(&p.path).map(Into::into);
+            let Some(file) = &p.native_results else {
+                continue;
+            };
+            let Some(r) = hec_ras_runs
+                .iter()
+                .find(|r| r.output.as_ref() == Some(file) && !r.hec_ras.is_empty())
+            else {
+                continue;
+            };
+            let maker = format!("HEC-RAS {}", r.hec_ras);
+            if matches!(&p.input, Input::Ready { path, .. } if path == file) {
+                p.prepared_by = Some(maker.clone());
             }
+            let newer = written_ms(&folder.join(&p.geometry)) > p.results_ms;
+            let note = if newer {
+                format!("{} is newer (by date only).", p.geometry)
+            } else {
+                "Geometry compared by date only.".into()
+            };
+            computed.push((
+                p.geometry.clone(),
+                crate::native::GeometryFile {
+                    path: file.clone(),
+                    modified_ms: p.results_ms,
+                    started_ms: Some(r.started_ms),
+                    version: Some(r.hec_ras.clone()),
+                    changed: newer,
+                    description: format!("Made by {maker}. {note}"),
+                    ..Default::default()
+                },
+            ));
+        }
+        let mut files = crate::native::GeometryFiles::new(&runs_dir(folder));
+        for p in plans.iter_mut().filter(|p| p.error.is_none()) {
+            p.tables = files.for_plan(&p.path).map(|mut tables| {
+                let same = computed
+                    .iter()
+                    .filter(|(g, _)| g.eq_ignore_ascii_case(&p.geometry));
+                tables.extend(same.map(|(_, f)| f.clone()));
+                tables.into()
+            });
         }
         Ok(Self {
             path: catalog.source.path.clone(),
@@ -173,7 +213,7 @@ impl Project {
                 .iter()
                 .map(|d| format!("{d:?}"))
                 .collect(),
-            hec_ras_runs: crate::native::runs(&runs_dir(folder), &catalog.source.path),
+            hec_ras_runs,
         })
     }
 

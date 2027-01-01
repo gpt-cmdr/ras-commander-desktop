@@ -41,7 +41,7 @@ pub const COMMANDS: [Spec; 6] = [
             json!({
                 "plan": plan_schema(),
                 "step": {"type":"string","enum":["geometry","pre-compute","compute"],
-                         "description":"One step only. Omit for the engine. Solver options apply only to an engine run."},
+                         "description":"Geometry preprocessor or Pre-compute, or Compute with the solver selected in the window. Omit for Compute with the engine. Solver options apply only to an engine run."},
                 "solver": {"type": "string", "enum": crate::engine::Solver::ALL.map(|s| s.flag()),
                            "description": "Omit for the one selected in the window."},
                 "threads": {"type": "integer", "minimum": 1, "maximum": MAX_THREADS},
@@ -62,14 +62,13 @@ pub const COMMANDS: [Spec; 6] = [
     },
     Spec {
         name: "run_status",
-        summary: "The current run's stage, progress and log, or how a finished run ended: result file, \
+        summary: "Follow a step by plan and see what it made. Engine runs give progress and log, result file, \
                   solver, accuracy tier, omitted outputs and unqualified features. Read the result \
                   file itself with code.",
         read_only: true,
         properties: || {
             json!({"run": {"type": "string",
-                           "description": "A run's name in project_state. Omit for the latest run of \
-                                           the engine."}})
+                           "description": "A run's name in project_state. Omit to follow approved steps and engine runs."}})
         },
     },
     Spec {
