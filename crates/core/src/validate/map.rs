@@ -1,4 +1,6 @@
 //! One row of a finished comparison, place by place.
+mod storage;
+
 use super::area::MapArea;
 use super::job::{Got, Job, Not, from_each, stopped};
 use super::places::Places;
@@ -136,13 +138,25 @@ impl MapReader {
     ) -> Result<Option<Frame>, Refused> {
         let c = &self.comparison;
         c.read_map(cancel, say, |job| {
-            let row = c.map_row(index)?;
+            let requested = c.rows.get(index).ok_or_else(unsupported)?;
+            let flood = requested.quantity == Quantity::FloodedCells;
+            // Only the highest flood counts require matching windows.
+            let source = if flood && time.is_some() {
+                c.rows
+                    .iter()
+                    .position(|r| r.quantity == Quantity::WaterSurface && r.kind == requested.kind)
+                    .ok_or_else(|| {
+                        format!("No {} row for {}.", Quantity::WaterSurface, requested.kind)
+                    })?
+            } else {
+                index
+            };
+            let row = c.map_row(source)?;
             let Some(Tolerance::Fixed(tolerance)) = row.tolerance else {
                 return Err(unsupported());
             };
-            let flood = row.quantity == Quantity::FloodedCells;
             let over = matches!(row.quantity, Quantity::WaterSurface | Quantity::Velocity);
-            if !flood && over != time.is_some() {
+            if over != time.is_some() {
                 return Err(
                     "Choose one time for a row over time and no time for highest values."
                         .to_owned()
@@ -164,7 +178,7 @@ impl MapReader {
                 samples: Vec::new(),
                 unit: if flood { c.unit } else { row.unit },
                 tolerance,
-                wet_depth: row.wet_depth,
+                wet_depth: requested.wet_depth,
                 reason: row.reason.clone(),
             };
             match &row.kind {
@@ -172,7 +186,7 @@ impl MapReader {
                     job.area_frame(
                         &mut self.area,
                         area,
-                        row.quantity,
+                        requested.quantity,
                         time.is_some(),
                         rows,
                         &mut frame,
@@ -198,6 +212,13 @@ impl MapReader {
     pub fn point(&self, index: usize, cancel: &AtomicBool) -> Result<Option<[f64; 2]>, Refused> {
         self.comparison.read_map(cancel, &|_| {}, |job| {
             let row = self.comparison.map_row(index)?;
+            if row.word == Some(Word::Identical) {
+                return Err(
+                    "The results are identical. There is no difference to locate."
+                        .to_owned()
+                        .into(),
+                );
+            }
             let Some(Numbers::Differences(d)) = &row.numbers else {
                 return Err(no_place());
             };
@@ -237,13 +258,21 @@ impl Comparison {
     ) -> Result<Option<T>, Refused> {
         let check = || -> Got<()> {
             stopped(cancel)?;
-            if self.files.len() < 2
-                || self
-                    .files
-                    .iter()
-                    .any(|f| !matches!(f.matches(&f.path, Check::SizeAndDate), Ok(true)))
-            {
-                return Err("Out of date. Compare the results again.".to_owned().into());
+            let stale = || Not::from("Out of date. Compare the results again.".to_owned());
+            if self.files.len() < 2 {
+                return Err(stale());
+            }
+            for (i, file) in self.files.iter().enumerate() {
+                match file.matches(&file.path, Check::SizeAndDate) {
+                    Ok(true) => {}
+                    Ok(false) => return Err(stale()),
+                    Err(e) => {
+                        return Err(Not {
+                            detail: Some(e.to_string()),
+                            ..Not::from(format!("The {} can't be read.", super::NAMES[i.min(2)]))
+                        });
+                    }
+                }
             }
             Ok(())
         };
@@ -424,6 +453,12 @@ impl Job<'_> {
                 }
                 if next != xy.len() {
                     return Err(missing());
+                }
+                if *kind == Kind::StorageAreas {
+                    return storage::inside(&lines, self)?.ok_or_else(|| {
+                        format!("The outline of storage area {place} is damaged or has no area.")
+                            .into()
+                    });
                 }
             }
             _ => return Err(unsupported()),

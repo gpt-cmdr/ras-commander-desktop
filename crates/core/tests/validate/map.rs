@@ -442,9 +442,220 @@ fn a_bend_belongs_to_the_face_and_a_missing_centre_has_no_position() {
         &[1, 2],
         Values::F64(vec![-2., 5.]),
     );
-    let (_files, c, map) = reader(&a, &a, None);
+    let mut b = a.clone();
+    b.set(&high(&area("Area", HIGHEST_SPEED)), [0, 0], 9.);
+    b.set(&high(&area("Area", HIGHEST_LEVEL)), [0, 0], 15.);
+    let (_files, c, map) = reader(&a, &b, None);
     let v = index(&c, HighestVelocity, faces("Area"));
     assert_eq!(map.point(v, &GO).unwrap(), Some([-2., 5.]));
     let i = index(&c, HighestWaterSurface, cells("Area"));
     assert!(map.point(i, &GO).is_err());
+}
+
+#[test]
+fn flooded_at_a_time_uses_the_common_part_of_an_early_run() {
+    let mut short = empty(
+        "US Customary",
+        &TIMES[..2],
+        "01Jan2024 22:00:00",
+        "02Jan2024 01:00:00",
+    );
+    add_area(&mut short, "Area", 10., [1.; 3], [100., 200., 300.]);
+    let whole = pure([1.; 3]);
+    let (_files, c, mut map) = reader(&whole, &short, None);
+    assert!(c.windows[1].unwrap().ended_early);
+    let i = index(&c, Quantity::FloodedCells, cells("Area"));
+    assert!(map.frame(i, None, &GO, &|_| {}).is_err());
+    let times = map.times(&GO).unwrap().unwrap();
+    assert_eq!(times.len(), 2);
+    for time in times {
+        let f = frame(&mut map, i, Some(time));
+        assert!(f.samples.iter().all(|s| s.state == State::WetInBoth));
+        assert_eq!(f.reason, None);
+        assert_eq!(f.wet_depth, Some(c.settings.wet_depth));
+    }
+}
+
+#[test]
+fn flooded_at_a_time_only_explains_the_series_for_its_own_area() {
+    let a = mixed();
+    let mut b = a.clone();
+    for j in 0..3 {
+        b.set(&high(&area("South", HIGHEST_LEVEL)), [0, j], f64::NAN);
+    }
+    b.remove(&time(&area("North", LEVEL)));
+    let (_files, c, mut map) = reader(&a, &b, None);
+    let at = Some(map.times(&GO).unwrap().unwrap()[0]);
+    let south = index(&c, Quantity::FloodedCells, cells("South"));
+    assert!(c.rows[south].reason.is_some());
+    let pic = frame(&mut map, south, at);
+    assert_eq!(pic.reason, None);
+    assert!(pic.samples.iter().all(|s| s.state == State::WetInBoth));
+    let north = index(&c, Quantity::FloodedCells, cells("North"));
+    let e = map.frame(north, at, &GO, &|_| {}).unwrap_err();
+    assert_eq!(
+        Some(e.reason),
+        row(&c, WaterSurface, &cells("North")).reason
+    );
+    let mut absent = (*c).clone();
+    absent
+        .rows
+        .retain(|r| r.quantity != WaterSurface || r.kind != cells("South"));
+    let i = index(&absent, Quantity::FloodedCells, cells("South"));
+    let e = MapReader::new(Arc::new(absent))
+        .frame(i, at, &GO, &|_| {})
+        .unwrap_err();
+    assert!(e.reason.contains("South") && e.reason.contains("Water surface over time"));
+}
+
+#[test]
+fn map_keeps_the_last_digit_of_single_precision_levels_and_velocities() {
+    let mut a = mixed();
+    let mut b = mixed();
+    for (path, base, edge) in [
+        (high(&area("North", HIGHEST_LEVEL)), 100., 100.01_f32),
+        (high(&area("North", HIGHEST_SPEED)), 0., 0.1_f32),
+        (high("Cross Sections/Maximum Channel Velocity"), 0., 0.1_f32),
+    ] {
+        for (j, v) in [edge, edge.next_up()].into_iter().enumerate() {
+            a.set(&path, [0, j], base);
+            b.set(&path, [0, j], v.into());
+        }
+    }
+    let (_files, c, mut map) = reader(&a, &b, None);
+    for (q, k) in [
+        (HighestWaterSurface, cells("North")),
+        (HighestVelocity, faces("North")),
+        (HighestVelocity, Kind::CrossSections),
+    ] {
+        let i = index(&c, q, k);
+        let pic = frame(&mut map, i, None);
+        assert_eq!(differences(&c.rows[i]).outside, 1);
+        assert!(pic.samples[0].difference.unwrap() > pic.tolerance);
+        assert_eq!(pic.samples[0].state, State::Inside, "{q}");
+        assert_eq!(pic.samples[1].state, State::Higher);
+    }
+}
+
+#[test]
+fn the_time_must_fit_the_row() {
+    let (_files, c, mut map) = reader(&mixed(), &mixed(), None);
+    let at = Some(map.times(&GO).unwrap().unwrap()[0]);
+    for (q, t) in [(HighestWaterSurface, at), (WaterSurface, None)] {
+        let i = index(&c, q, cells("North"));
+        assert!(map.frame(i, t, &GO, &|_| {}).is_err());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn an_exclusive_lock_keeps_the_read_error_and_releasing_it_restores_the_map() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (files, c, mut map) = reader(&mixed(), &mixed(), None);
+    let i = index(&c, HighestWaterSurface, cells("South"));
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&files.0[1])
+        .unwrap();
+    let expected = std::fs::File::open(&files.0[1]).unwrap_err();
+    let e = map.frame(i, None, &GO, &|_| {}).unwrap_err();
+    assert!(e.reason.contains("can't be read"), "{e:?}");
+    assert_eq!(e.detail, Some(expected.to_string()));
+    drop(held);
+    assert_eq!(frame(&mut map, i, None).samples.len(), 3);
+}
+
+#[test]
+fn identical_rows_have_no_place_to_jump_to() {
+    let a = mixed();
+    let (_files, c, map) = reader(&a, &a, None);
+    let i = index(&c, HighestVelocity, faces("South"));
+    assert_eq!(c.rows[i].word, Some(Word::Identical));
+    assert!(map.point(i, &GO).is_err());
+}
+
+fn pond_point(
+    rings: &[&[[f64; 2]]],
+    which: usize,
+) -> Result<Option<[f64; 2]>, ras_gui_core::validate::Refused> {
+    let mut a = mixed();
+    let mut info = Vec::new();
+    let mut parts = Vec::new();
+    let mut xy = Vec::new();
+    let neighbour = [[2., 2.], [6., 2.], [6., 8.], [2., 8.]];
+    for polygon in [rings, &[&neighbour[..]][..]] {
+        let start = xy.len() / 2;
+        let part = parts.len() / 2;
+        for ring in polygon {
+            parts.extend([(xy.len() / 2 - start) as i32, ring.len() as i32]);
+            xy.extend(ring.iter().flatten().copied());
+        }
+        info.extend([
+            start as i32,
+            (xy.len() / 2 - start) as i32,
+            part as i32,
+            polygon.len() as i32,
+        ]);
+    }
+    let path = |part: &str| format!("Geometry/Storage Areas/Polygon {part}");
+    a.put(&path("Info"), &[2, 4], Values::I32(info));
+    a.put(&path("Parts"), &[parts.len() / 2, 2], Values::I32(parts));
+    a.put(&path("Points"), &[xy.len() / 2, 2], Values::F64(xy));
+    let mut b = a.clone();
+    b.set(
+        &high("Storage Areas/Maximum Water Surface"),
+        [0, which],
+        45.,
+    );
+    let (_files, c, map) = reader(&a, &b, None);
+    map.point(index(&c, HighestWaterSurface, Kind::StorageAreas), &GO)
+}
+
+#[test]
+fn the_jump_lands_strictly_inside_the_right_storage_area() {
+    let u = [
+        [0., 0.],
+        [8., 0.],
+        [8., 8.],
+        [6., 8.],
+        [6., 2.],
+        [2., 2.],
+        [2., 8.],
+        [0., 8.],
+        [0., 0.],
+    ];
+    let [x, y] = pond_point(&[&u], 0).unwrap().unwrap();
+    assert!(
+        0. < x && x < 8. && 0. < y && y < 8. && (y < 2. || !(2. ..=6.).contains(&x)),
+        "{x} {y}"
+    );
+    assert_eq!(pond_point(&[&u], 1).unwrap(), Some([4., 5.]));
+    let triangle = [[0., 0.], [6., 0.], [0., 3.]];
+    assert_eq!(pond_point(&[&triangle], 0).unwrap(), Some([2., 1.]));
+}
+
+#[test]
+fn a_storage_area_with_a_hole_never_chooses_the_hole() {
+    let outer = [[0., 0.], [8., 0.], [8., 8.], [0., 8.]];
+    let hole = [[2., 2.], [6., 2.], [6., 6.], [2., 6.]];
+    let [x, y] = pond_point(&[&outer, &hole], 0).unwrap().unwrap();
+    assert!(
+        0. < x
+            && x < 8.
+            && 0. < y
+            && y < 8.
+            && (!(2. ..=6.).contains(&x) || !(2. ..=6.).contains(&y))
+    );
+}
+
+#[test]
+fn damaged_and_flat_storage_outlines_have_no_position() {
+    for ring in [
+        [[0., 0.], [2., 0.], [4., 0.], [0., 0.]],
+        [[0., 0.], [3., 3.], [0., 2.], [2., 0.]],
+        [[0., 0.], [2., 0.], [2., f64::NAN], [0., 2.]],
+    ] {
+        assert!(!pond_point(&[&ring], 0).unwrap_err().reason.is_empty());
+    }
 }
