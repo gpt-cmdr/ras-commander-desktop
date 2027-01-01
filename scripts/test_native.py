@@ -462,6 +462,11 @@ class Watching(unittest.TestCase):
         for box in ["", "txtDate", "1/2/1900", "2JAN1900"]:
             self.assertEqual(at((4, box)), ("", share), box)
         self.assertEqual(at((3, "0320")), ("", share))
+        # Empty ones can be among them, but must not stand for one of them.
+        for boxes in [["", *MUNCIE], [*MUNCIE[:3], "", " ", *MUNCIE[3:]], [*MUNCIE, ""]]:
+            self.assertEqual(native.simulation(window("", boxes)), (moment, share), boxes)
+        for boxes in [["", *MUNCIE[:6], ""], [*MUNCIE[:4], "", "", *MUNCIE[5:]]]:
+            self.assertEqual(native.simulation(window("", boxes)), ("", None), boxes)
         # Not that frame, and not those boxes.
         nothing = ("", None)
         self.assertEqual(at(frame="Unsteady Flow"), nothing)

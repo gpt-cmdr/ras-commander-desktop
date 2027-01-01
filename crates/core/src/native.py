@@ -265,6 +265,9 @@ def simulation(fields):
         elif inside and sort.endswith("TextBox"):
             boxes.append(words.strip())
     if len(boxes) != 7:
+        # Some beside them can be empty.
+        boxes = [box for box in boxes if box]
+    if len(boxes) != 7:
         return "", None
     # 2, Unsteady Flow Computations, 0, 03:20:50, 02JAN1900, 3.3472, .1309028
     moment, share = f"{boxes[4]} {boxes[3]}", None
