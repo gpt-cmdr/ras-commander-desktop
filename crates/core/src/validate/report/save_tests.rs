@@ -18,6 +18,16 @@ pub(super) fn pause(step: &str) {
 }
 
 const STEPS: [&str; 2] = ["written", "looked"];
+
+impl Target {
+    /// Saves without a stop and without anything left behind.
+    fn put_there(&self, html: &str) -> Result<(), String> {
+        let left = self.save(html, &AtomicBool::new(false))?;
+        assert_eq!(left.as_deref(), Some(""));
+        Ok(())
+    }
+}
+
 const NOT_IT: &str = "report.html is there already, and it isn't the file that you chose to replace. Choose another name.";
 
 struct Spot(PathBuf);
@@ -84,7 +94,7 @@ impl Saver {
                 }
             };
             HOLD.set(Some(Box::new(hold)));
-            target.save(text)
+            target.put_there(text)
         });
         Self { there, go, job }
     }
@@ -104,17 +114,17 @@ impl Saver {
 #[test]
 fn a_page_is_replaced_only_if_the_person_agreed_to_it() {
     let dir = Spot::new("replace");
-    dir.chosen().save("one").unwrap();
+    dir.chosen().put_there("one").unwrap();
     dir.only("one");
-    let why = Target::new(dir.file(), None).save("two").unwrap_err();
+    let why = Target::new(dir.file(), None).put_there("two").unwrap_err();
     assert_eq!(why, "report.html is there already. Choose another name.");
     dir.only("one");
-    dir.chosen().save("three").unwrap();
+    dir.chosen().put_there("three").unwrap();
     dir.only("three");
     // One that is gone when it is its turn leaves a free name.
     let target = dir.chosen();
     fs::remove_file(dir.file()).unwrap();
-    target.save("four").unwrap();
+    target.put_there("four").unwrap();
     dir.only("four");
 }
 
@@ -124,7 +134,7 @@ fn a_page_that_comes_after_the_dialog_stays() {
     let target = dir.chosen();
     fs::write(dir.file(), "somebody's").unwrap();
     let taken = "report.html is there already. Choose another name.";
-    assert_eq!(target.save("new").unwrap_err(), taken);
+    assert_eq!(target.put_there("new").unwrap_err(), taken);
     dir.only("somebody's");
     for step in STEPS {
         fs::remove_file(dir.file()).unwrap();
@@ -173,12 +183,12 @@ fn a_page_that_is_no_longer_the_one_that_was_chosen_stays() {
         }),
     ];
     for (what, change) in changes {
-        for step in ["", "written"] {
+        for step in ["", "written", "looked"] {
             fs::write(dir.file(), "old").unwrap();
             let target = dir.chosen();
             let why = if step.is_empty() {
                 change();
-                target.save("new")
+                target.put_there("new")
             } else {
                 let saver = Saver::stopped(target, "new", step);
                 change();
@@ -196,7 +206,7 @@ fn of_two_windows_with_one_new_name_one_wins_whole() {
         let dir = Spot::new(&format!("two-{step}"));
         let (first, second) = (dir.chosen(), dir.chosen());
         let first = Saver::stopped(first, "first", step);
-        second.save("second").unwrap();
+        second.put_there("second").unwrap();
         let why = first.end().unwrap_err();
         assert_eq!(why, "report.html is there already. Choose another name.");
         dir.only("second");
@@ -205,37 +215,162 @@ fn of_two_windows_with_one_new_name_one_wins_whole() {
 
 #[test]
 fn of_two_windows_that_replace_one_page_one_wins_whole() {
-    // The first one has written and not looked yet.
-    let dir = Spot::new("both");
+    for step in STEPS {
+        let dir = Spot::new(&format!("both-{step}"));
+        fs::write(dir.file(), "old").unwrap();
+        let (first, second) = (dir.chosen(), dir.chosen());
+        let first = Saver::stopped(first, "first", step);
+        second.put_there("second").unwrap();
+        assert_eq!(first.end().unwrap_err(), NOT_IT);
+        dir.only("second");
+    }
+}
+
+/// While the old page is out of the way, somebody else can take its name. Nothing of that is lost.
+#[test]
+fn a_page_that_comes_while_the_old_one_is_away_stays_and_so_does_the_old_one() {
+    let dir = Spot::new("between");
     fs::write(dir.file(), "old").unwrap();
     let (first, second) = (dir.chosen(), dir.chosen());
-    let first = Saver::stopped(first, "first", "written");
-    second.save("second").unwrap();
-    assert_eq!(first.end().unwrap_err(), NOT_IT);
-    dir.only("second");
-    // It has looked. The second one can't come between that and the new name.
-    let (first, second) = (dir.chosen(), dir.chosen());
-    let first = Saver::stopped(first, "first", "looked");
-    let second = Saver::new(second, "third", "nowhere");
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(!second.job.is_finished());
-    first.end().unwrap();
-    assert_eq!(second.end().unwrap_err(), NOT_IT);
-    dir.only("first");
+    let first = Saver::stopped(first, "first", "taken");
+    second.put_there("second").unwrap();
+    let why = first.end().unwrap_err();
+    let all = dir.all();
+    let [(kept, old), (page, new)] = &all[..] else {
+        panic!("{all:?}");
+    };
+    assert!(kept.starts_with("replaced report ") && kept.ends_with(".tmp"));
+    assert_eq!(old, "old");
+    assert_eq!((page.as_str(), new.as_str()), ("report.html", "second"));
+    assert_eq!(
+        why,
+        format!(
+            "report.html is there already. Choose another name. The file that was there is kept as {kept}."
+        )
+    );
 }
 
 #[test]
-fn a_turn_that_never_ends_is_said() {
-    let dir = Spot::new("turn");
+fn no_other_file_in_the_folder_is_touched() {
+    let dir = Spot::new("others");
     fs::write(dir.file(), "old").unwrap();
-    let first = Saver::stopped(dir.chosen(), "first", "looked");
-    let why = dir.chosen().save("second").unwrap_err();
+    // The first of them was once a lock of this program.
+    let others = [
+        "RAS Commander Desktop is saving here.tmp",
+        "replaced report 00000000.tmp",
+        "unfinished report 00000000.tmp",
+    ];
+    for other in others {
+        fs::write(dir.0.join(other), "other data").unwrap();
+    }
+    dir.chosen().put_there("new").unwrap();
+    let all = dir.all();
+    assert_eq!(all.len(), 4);
+    for other in others {
+        assert!(all.contains(&(other.into(), "other data".into())));
+    }
+    assert_eq!(fs::read_to_string(dir.file()).unwrap(), "new");
+}
+
+#[test]
+fn a_stop_counts_until_the_old_page_is_taken() {
+    for (step, text) in [("written", "old"), ("looked", "old"), ("taken", "new")] {
+        for old in [true, false] {
+            let dir = Spot::new(&format!("stop-{step}-{old}"));
+            if old {
+                fs::write(dir.file(), "old").unwrap();
+            }
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let now = stop.clone();
+            HOLD.set(Some(Box::new(move |at| {
+                now.fetch_or(at == step, Ordering::Relaxed);
+            })));
+            let left = dir.chosen().save("new", &stop).unwrap();
+            HOLD.set(None);
+            assert_eq!(left.is_some(), text == "new", "{step}");
+            if old || text == "new" {
+                dir.only(text);
+            } else {
+                assert!(dir.all().is_empty());
+            }
+        }
+    }
+}
+
+/// A check for viruses or an index reads the new file. Windows then lets nobody move or remove it.
+#[cfg(windows)]
+#[test]
+fn a_file_that_is_read_meanwhile_is_waited_for_or_named() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let dir = Spot::new("read");
+    let of = |start: &str| {
+        let all = dir.all().into_iter().map(|f| f.0);
+        all.into_iter().find(|f| f.starts_with(start)).unwrap()
+    };
+    let hold = |name: &str| {
+        let mut held = File::options();
+        let held = held.read(true).share_mode(1);
+        held.open(dir.0.join(name)).unwrap()
+    };
+    // For a moment, which nobody notices.
+    fs::write(dir.file(), "old").unwrap();
+    let saver = Saver::stopped(dir.chosen(), "new", "looked");
+    let held = hold(&of("unfinished report "));
+    saver.go.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!saver.job.is_finished());
+    drop(held);
+    saver.job.join().unwrap().unwrap();
+    dir.only("new");
+    // Too long: the old page is back, and the person is told what is left.
+    let saver = Saver::stopped(dir.chosen(), "third", "looked");
+    let name = of("unfinished report ");
+    let held = hold(&name);
+    let why = saver.end().unwrap_err();
+    assert!(
+        why.starts_with("The report wasn't saved. ")
+            && why.ends_with(&format!(
+                ". {name} is left in the folder. You can delete it."
+            )),
+        "{why}"
+    );
+    drop(held);
+    fs::remove_file(dir.0.join(name)).unwrap();
+    dir.only("new");
+    // The same of a page that may not be replaced, and of one that was.
+    let saver = Saver::stopped(dir.chosen(), "fourth", "written");
+    let name = of("unfinished report ");
+    let held = hold(&name);
+    fs::write(dir.file(), "another").unwrap();
+    let why = saver.end().unwrap_err();
     assert_eq!(
         why,
-        "Another report is being saved in this folder. Try again."
+        format!("{NOT_IT} {name} is left in the folder. You can delete it.")
     );
-    first.end().unwrap();
-    dir.only("first");
+    drop(held);
+    fs::remove_file(dir.0.join(name)).unwrap();
+    dir.only("another");
+    let (stop, held) = (AtomicBool::new(false), std::rc::Rc::new(RefCell::new(None)));
+    let (place, keep) = (dir.0.clone(), held.clone());
+    HOLD.set(Some(Box::new(move |at| {
+        if at == "placed" {
+            let old = fs::read_dir(&place).unwrap().flatten().map(|e| e.path());
+            let old = old
+                .into_iter()
+                .find(|p| p.extension() != Some("html".as_ref()));
+            let mut file = File::options();
+            *keep.borrow_mut() = Some(file.read(true).share_mode(1).open(old.unwrap()).unwrap());
+        }
+    })));
+    let left = dir.chosen().save("fifth", &stop).unwrap().unwrap();
+    HOLD.set(None);
+    let name = of("replaced report ");
+    assert_eq!(
+        left,
+        format!(" {name} is left in the folder. You can delete it.")
+    );
+    assert_eq!(fs::read_to_string(dir.file()).unwrap(), "fifth");
+    drop(held);
 }
 
 /// The process that the next test ends. It does nothing by itself.
@@ -255,48 +390,58 @@ fn a_saver_in_a_process_of_its_own() {
             std::thread::sleep(Duration::from_secs(60));
         }
     })));
-    let _ = dir.chosen().save("new");
+    let _ = dir.chosen().put_there("new");
 }
 
 #[test]
 fn a_forced_end_leaves_the_old_page_whole_and_what_is_left_says_what_it_is() {
-    for (old, step) in [(true, STEPS[0]), (true, STEPS[1]), (false, STEPS[1])] {
-        let dir = Spot::new(&format!("end-{old}-{step}"));
-        if old {
-            fs::write(dir.file(), "old").unwrap();
+    let (page, new, old) = ("report.html", "unfinished report ", "replaced report ");
+    let cases: [(_, _, &[(&str, &str)]); 5] = [
+        (true, "written", &[(page, "old"), (new, "new")]),
+        (true, "looked", &[(page, "old"), (new, "new")]),
+        (true, "taken", &[(old, "old"), (new, "new")]),
+        (true, "placed", &[(old, "old"), (page, "new")]),
+        (false, "looked", &[(new, "new")]),
+    ];
+    // Side by side, because each of them starts a program.
+    std::thread::scope(|all| {
+        for (before, step, left) in cases {
+            all.spawn(move || ended(before, step, left));
         }
-        let ready = dir.0.with_extension("ready");
-        let _ = fs::remove_file(&ready);
-        let test = "validate::report::save::tests::a_saver_in_a_process_of_its_own";
-        let mut saver = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test])
-            .env("REPORT_SAVER", &dir.0)
-            .env("REPORT_STOPS", step)
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        let end = Instant::now() + Duration::from_secs(40);
-        while !ready.exists() {
-            assert!(Instant::now() < end, "{step}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        saver.kill().unwrap();
-        saver.wait().unwrap();
-        fs::remove_file(ready).unwrap();
-        let (left, mut all): (Vec<_>, Vec<_>) = (dir.all().into_iter())
-            .partition(|f| f.0.starts_with("unfinished report ") && f.0.ends_with(".tmp"));
-        assert_eq!(left.len(), 1, "{step}");
-        // It can take the system a moment to take the turn back.
-        while all.len() > usize::from(old) && Instant::now() < end {
-            all = dir.all();
-            all.retain(|f| !f.0.starts_with("unfinished report "));
-        }
-        let whole = ("report.html".to_owned(), "old".to_owned());
-        assert_eq!(all, if old { vec![whole] } else { vec![] });
-        // Nothing of it is in the way of the next one.
-        dir.chosen().save("next").unwrap();
-        assert_eq!(fs::read_to_string(dir.file()).unwrap(), "next");
+    });
+}
+
+fn ended(old: bool, step: &str, left: &[(&str, &str)]) {
+    let dir = Spot::new(&format!("end-{old}-{step}"));
+    if old {
+        fs::write(dir.file(), "old").unwrap();
     }
+    let ready = dir.0.with_extension("ready");
+    let _ = fs::remove_file(&ready);
+    let test = "validate::report::save::tests::a_saver_in_a_process_of_its_own";
+    let mut saver = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env("REPORT_SAVER", &dir.0)
+        .env("REPORT_STOPS", step)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(40);
+    while !ready.exists() {
+        assert!(Instant::now() < end, "{step}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    saver.kill().unwrap();
+    saver.wait().unwrap();
+    fs::remove_file(ready).unwrap();
+    let all = dir.all();
+    assert_eq!(all.len(), left.len(), "{step}: {all:?}");
+    for ((name, text), (start, wanted)) in all.iter().zip(left) {
+        assert!(name.starts_with(start) && text == wanted, "{step}: {all:?}");
+    }
+    // Nothing of it is in the way of the next one.
+    dir.chosen().put_there("next").unwrap();
+    assert_eq!(fs::read_to_string(dir.file()).unwrap(), "next");
 }
 
 #[test]
@@ -305,8 +450,10 @@ fn long_names_work_or_are_refused_before_anything_is_written() {
     let name = |letters: usize| dir.0.join("x".repeat(letters - 5) + ".html");
     for letters in [250, 255] {
         let file = name(letters);
-        Target::new(file.clone(), None).save("one").unwrap();
-        Target::new(file.clone(), there(&file)).save("two").unwrap();
+        Target::new(file.clone(), None).put_there("one").unwrap();
+        Target::new(file.clone(), there(&file))
+            .put_there("two")
+            .unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "two");
         fs::remove_file(file).unwrap();
     }
@@ -315,7 +462,7 @@ fn long_names_work_or_are_refused_before_anything_is_written() {
     for file in [name(256), dir.0.join("x".repeat(251))] {
         let target = Target::new(file, None);
         assert_eq!(target.free().unwrap_err(), too);
-        assert_eq!(target.save("one").unwrap_err(), too);
+        assert_eq!(target.put_there("one").unwrap_err(), too);
     }
     assert!(dir.all().is_empty());
 }
@@ -328,11 +475,11 @@ fn model_files_are_never_written() {
         fs::write(&file, "model").unwrap();
         // Even if somebody agreed to it.
         let target = Target::new(file.clone(), there(&file));
-        target.save("new").unwrap();
+        target.put_there("new").unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "model");
         let page = dir.0.join(format!("{name}.html"));
         assert_eq!(target.path(), page);
-        target.save("again").unwrap_err();
+        target.put_there("again").unwrap_err();
         assert_eq!(fs::read_to_string(page).unwrap(), "new");
     }
 }
@@ -341,7 +488,7 @@ fn model_files_are_never_written() {
 fn without_a_folder_or_with_a_full_drive_one_sentence_says_why() {
     let dir = Spot::new("gone");
     let target = Target::new(dir.0.join("gone/report.html"), None);
-    let why = target.save("new").unwrap_err();
+    let why = target.put_there("new").unwrap_err();
     assert!(
         why.starts_with("The report wasn't saved. ") && !why.contains("os error"),
         "{why}"
@@ -351,7 +498,7 @@ fn without_a_folder_or_with_a_full_drive_one_sentence_says_why() {
     assert_eq!(why, "The report wasn't saved. The drive is full.");
     // A folder can have the name of a page.
     fs::create_dir(dir.file()).unwrap();
-    dir.chosen().save("new").unwrap_err();
+    dir.chosen().put_there("new").unwrap_err();
     assert_eq!(dir.all().len(), 1);
 }
 
@@ -366,7 +513,7 @@ fn a_page_that_another_program_holds_stays() {
     for share in [0, 1, 3] {
         let mut held = File::options();
         let held = held.read(true).share_mode(share).open(dir.file()).unwrap();
-        let why = dir.chosen().save("new").unwrap_err();
+        let why = dir.chosen().put_there("new").unwrap_err();
         drop(held);
         assert_eq!(
             why,
@@ -387,7 +534,7 @@ fn a_page_that_may_not_be_written_stays() {
         fs::set_permissions(dir.file(), may).unwrap();
     };
     set(true);
-    let why = dir.chosen().save("new").unwrap_err();
+    let why = dir.chosen().put_there("new").unwrap_err();
     set(false);
     assert!(
         why.starts_with("The report wasn't saved. Access was denied."),

@@ -52,16 +52,6 @@ pub(crate) fn mark(path: &Path) -> std::io::Result<super::Mark> {
     Ok([drive, f.nFileIndex(), f.nFileSize(), time])
 }
 
-/// A turn in a folder. One window has it at a time, on any computer, until it lets go or ends.
-pub(crate) fn alone(folder: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    let name = folder.join("RAS Commander Desktop is saving here.tmp");
-    let mut file = std::fs::File::options();
-    let file = file.write(true).create(true).share_mode(0);
-    file.custom_flags(co::FILE_FLAG::DELETE_ON_CLOSE.raw())
-        .open(name)
-}
-
 fn open(pid: u32) -> Result<winsafe::guard::CloseHandleGuard<HPROCESS>, co::ERROR> {
     HPROCESS::OpenProcess(
         co::PROCESS::QUERY_LIMITED_INFORMATION | co::PROCESS::SYNCHRONIZE,

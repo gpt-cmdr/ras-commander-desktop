@@ -32,13 +32,6 @@ pub(crate) fn mark(path: &Path) -> std::io::Result<super::Mark> {
     Ok([f.dev(), f.ino(), f.len(), time])
 }
 
-/// A turn in a folder. One window has it at a time, until it lets go or ends.
-pub(crate) fn alone(folder: &Path) -> std::io::Result<std::fs::File> {
-    let folder = std::fs::File::open(folder)?;
-    folder.try_lock()?;
-    Ok(folder)
-}
-
 pub(crate) fn find(_: &[&OsStr], _: Option<&Path>) -> Result<Option<Identity>, ()> {
     Err(())
 }

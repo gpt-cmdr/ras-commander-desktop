@@ -35,6 +35,8 @@ impl Replaced {
 
 pub(super) struct Saved {
     page: PathBuf,
+    /// What couldn't be removed beside it.
+    left: String,
     comparison: Arc<v::Comparison>,
     /// Whether the files have changed, and the results among them. `None` if that isn't known.
     check: Option<(bool, bool)>,
@@ -52,7 +54,7 @@ pub(crate) struct Saving {
     wish: Option<Wish>,
     pub(super) order: Option<Order>,
     job: Option<Job<Result<Option<Saved>, String>>>,
-    pub(super) result: Option<Result<PathBuf, String>>,
+    pub(super) result: Option<Result<(PathBuf, String), String>>,
     stop: Arc<AtomicBool>,
     percent: Arc<AtomicUsize>,
 }
@@ -136,12 +138,12 @@ impl Order {
             self.about.version = version;
         }
         let page = report::make(&c, &self.about, map, [about::MARK, about::CLB]);
-        if stop.load(Ordering::Relaxed) {
+        let Some(left) = target.save(&page, stop)? else {
             return Ok(None);
-        }
-        target.save(&page)?;
+        };
         Ok(Some(Saved {
             page: target.path().to_owned(),
+            left,
             comparison: c,
             check: check.ok(),
         }))
@@ -180,7 +182,7 @@ impl Page {
             Err(why) => {
                 look::says(ui, Tone::Warn, why);
             }
-            Ok(file) => {
+            Ok((file, left)) => {
                 let name = file.file_name().unwrap_or_default().to_string_lossy();
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!("Saved {name}"));
@@ -190,6 +192,9 @@ impl Page {
                     }
                     if ui.button("Show in Explorer").clicked() {
                         self.saving.wish = Some(Wish::Show(file.clone()));
+                    }
+                    if !left.is_empty() {
+                        ui.label(left.trim_start());
                     }
                 });
             }
@@ -264,7 +269,7 @@ impl Page {
                 {
                     self.checked(stale, different, true);
                 }
-                Some(Ok(saved.page))
+                Some(Ok((saved.page, saved.left)))
             }
         };
     }
