@@ -107,7 +107,6 @@ pub(super) struct Panel {
     solver: Option<Solver>,
     ticks: [Option<bool>; 2],
     failed: [Option<String>; 2],
-    pub(super) expected: Option<Expected>,
     pub(super) prepared: Option<PathBuf>,
 }
 impl Panel {
@@ -169,7 +168,7 @@ pub(crate) struct Batch {
     prepared_here: bool,
     todo: [bool; 2],
     why: [Option<String>; 2],
-    expected: Expected,
+    pub(super) expected: Expected,
     checking: Option<Checking>,
     running: Option<usize>,
     job: Option<String>,
@@ -505,8 +504,11 @@ impl App {
         panel.pending = pending;
         let solver_busy = self.active(n).is_some() || self.waiting(n);
         let batch = self.batch.as_deref().filter(|b| b.plan == *n);
-        let running = self.make.working() || solver_busy || self.batch.is_some();
-        let mut reading = false;
+        let running = self.make.working()
+            || solver_busy
+            || self.batch.is_some()
+            || self.being_read().is_some();
+        let mut status = None;
         let mut problem = plan.clone().or_else(|| read?.as_ref().err().cloned());
         let issues = [native, engine];
         if batch.is_none() && self.before.is_none() {
@@ -522,26 +524,21 @@ impl App {
                             .map(|b| b.plan.as_str())
                     })
                     .or_else(|| solver_busy.then_some(n.as_str()));
-                problem = match (who, &self.batch) {
-                    (Some(who), _) => Some(format!(
-                        "{who} is running. This is possible when it has ended."
-                    )),
+                status = Some(match (who, &self.batch) {
+                    (Some(who), _) => {
+                        format!("{who} is running. This is possible when it has ended.")
+                    }
                     (_, Some(b)) if b.permission.is_some() => {
-                        Some(format!("{} needs your permission.", b.plan))
+                        format!("{} needs your permission.", b.plan)
                     }
-                    (_, Some(b)) if !self.make.working() => {
-                        Some(format!("Waiting for {}.", b.plan))
-                    }
-                    _ => {
-                        reading = true;
-                        None
-                    }
-                };
+                    (_, Some(b)) if !self.make.working() => format!("Waiting for {}.", b.plan),
+                    _ => "Reading the project…".into(),
+                });
             } else if let Some(why) = self.not_now(&[p]) {
                 problem = Some(why)
             }
         }
-        let locked = running || batch.is_some() || pending || problem.is_some();
+        let locked = running || pending || problem.is_some();
         let mut ticks: [bool; 2] = std::array::from_fn(|j| match batch {
             Some(b) => b.todo[j] || b.running == Some(j) || j == E && b.permission.is_some(),
             None => issues[j].is_none() && panel.ticks[j].unwrap_or(rows[j].result.is_empty()),
@@ -748,8 +745,8 @@ impl App {
         let run = ticks.contains(&true);
         let start = footer.horizontal(|ui| {
             let button = look::button(ui, ready && run, "Run and compare", !compare || run);
-            if reading {
-                ui.small("Reading the project…");
+            if let Some(text) = status {
+                ui.add(egui::Label::new(RichText::new(text).small()).truncate());
             }
             button.clicked()
         });
@@ -887,7 +884,7 @@ impl App {
             && let Some(b) = page.pending.get_mut(&page.number).and_then(Option::take)
         {
             page.disarm();
-            self.finish_batch(*b, ctx);
+            self.finish_batch(b, ctx);
         }
         let pending = &self.validation.pending;
         self.notices
@@ -1063,10 +1060,10 @@ impl App {
         if self.validation.number == plan {
             self.validation.notice = Some(CHANGED);
         } else {
-            self.report(Notice::General, format!("{plan}: {CHANGED}"));
+            self.report(Notice::Project, format!("{plan}: {CHANGED}"));
         }
     }
-    fn finish_batch(&mut self, b: Batch, ctx: &egui::Context) {
+    fn finish_batch(&mut self, b: Box<Batch>, ctx: &egui::Context) {
         let page = &mut self.validation;
         let results = &b.expected.results;
         let entries = &mut page.entries;
@@ -1088,7 +1085,7 @@ impl App {
             return;
         }
         page.missing.prepared = b.prepared_here.then(|| results[E][0].path.clone());
-        page.missing.expected = Some(b.expected);
+        page.comparing = Some(b);
         page.start(ctx, None, false);
     }
 }

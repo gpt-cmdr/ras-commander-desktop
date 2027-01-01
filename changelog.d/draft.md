@@ -1,0 +1,1 @@
+In Validate, the run options stay in place while the project reloads or another plan runs. If you switch plans while a comparison is being made, it starts again when you return unless you pressed Stop.

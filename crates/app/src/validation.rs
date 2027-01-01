@@ -45,6 +45,7 @@ pub(super) struct Page {
     missing: missing::Panel,
     /// A plan stays here until another choice on its page. Its batch fills the slot when ready.
     pending: HashMap<String, Option<Box<Batch>>>,
+    comparing: Option<Box<Batch>>,
     pub(super) plan: Option<usize>,
     number: String,
     project: String,
@@ -215,6 +216,7 @@ impl Page {
     }
 
     fn disarm(&mut self) {
+        self.comparing = None;
         self.pending.remove(&self.number);
     }
 
@@ -303,6 +305,7 @@ impl Page {
         let Some(Job::Ready(answer)) = self.work.take_if(|j| j.ready().is_some()) else {
             return;
         };
+        self.comparing = None;
         let compared = !std::mem::take(&mut self.checking);
         self.next = Some(Instant::now() + Duration::from_secs(60));
         if self.cancel.load(Ordering::Relaxed) {
@@ -401,7 +404,7 @@ impl Page {
         }
         .clone();
         let previous = self.table.clone();
-        let expected = self.missing.expected.take();
+        let expected = self.comparing.as_ref().map(|b| b.expected.clone());
         let mut pair = self.pair.map(|i| self.entries[i].path.clone());
         let repeats: Vec<_> = self
             .entries
@@ -547,6 +550,12 @@ impl Page {
     }
 
     fn choose(&mut self, project: &Project, runs: &[Record], i: usize) {
+        // Leaving the page interrupts the work. Only an explicit Stop gives it up.
+        if !self.cancel.load(Ordering::Relaxed)
+            && let Some(b) = self.comparing.take()
+        {
+            self.pending.insert(b.plan.clone(), Some(b));
+        }
         self.clear_plan();
         self.plan = Some(i);
         let p = &project.plans[i];
