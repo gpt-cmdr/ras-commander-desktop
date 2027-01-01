@@ -192,7 +192,7 @@ fn layers_are_read_once_turned_on_and_away_from_the_windows_thread() {
     assert_eq!(showing(&map)[3..], ["Land cover", "Ground"]);
     let cover = &map.rows[map.row("Land cover")];
     assert!(matches!(&cover.legend, Some(Legend::Classes(c)) if c.len() == 10));
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn the_list_is_ras_mappers_and_says_what_cannot_be_shown() {
     // A project RAS Mapper has not been opened for has its plans.
     let (lines, ..) = list(Mapper::default(), "a.p02.hdf");
     assert_eq!(lines[2..5], ["Results", "  Before", "  After"]);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -281,7 +281,7 @@ fn terrain_transparency_comes_from_ras_mapper_unless_it_is_the_default() {
         .map(|r| r.kind)
         .collect();
     assert_eq!(kinds, ["Terrain"; 6]);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -309,7 +309,7 @@ fn a_chosen_terrain_transparency_wins_over_ras_mappers() {
         10,
         "the user's wins"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -430,7 +430,7 @@ fn check_extent(unit: &str, crs: &str, name: &str) {
     if !crs.is_empty() {
         h.get_by_label(crs);
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -465,7 +465,7 @@ fn terrain_properties_use_the_files_system() {
     picture(&mut h, "terrain-properties");
     h.get_by_label("EPSG:2965");
     h.get_by_label("West 405900 to east 406200, south 1799900 to north 1800200 (ft)");
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -485,7 +485,7 @@ fn terrain_metres_stay_with_the_tiles_system() {
     picture(&mut h, "terrain-metres");
     h.get_by_label("EPSG:32616");
     h.get_by_label("West 405900 to east 406200, south 1799900 to north 1800200 (m)");
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -509,7 +509,7 @@ fn an_unusable_results_system_defers_to_the_project() {
         h.get_by_label("EPSG:2965 (of the project)");
         h.get_by_label("West 405950 to east 406100, south 1800000 to north 1800050 (ft)");
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[cfg(windows)]
@@ -562,7 +562,7 @@ fn escape_closes_the_menu_before_properties() {
     h.run_steps(3);
     assert!(h.query_by_label("Open Folder").is_none());
     assert!(h.state().properties.is_some());
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -585,7 +585,7 @@ fn escape_closes_only_the_front_window() {
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert!(!h.state().engine_files && h.state().properties.is_some());
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -595,7 +595,7 @@ fn reading_the_project_again_closes_properties() {
     properties(&mut h, "Land cover");
     read_again(&mut h);
     assert!(h.state().properties.is_none());
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -606,7 +606,7 @@ fn a_folder_has_one_file_heading() {
     properties(&mut h, "Gone");
     h.get_by_label("It is a folder, not a file.");
     assert_eq!(h.get_all_by_label("File").count(), 1);
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -617,7 +617,7 @@ fn restored_files_have_one_answer() {
     properties(&mut h, "Gone");
     h.get_by_label("Yes");
     assert_eq!(h.get_all_by_label("a.g09.hdf is missing").count(), 1);
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -626,7 +626,7 @@ fn missing_layers_have_no_extent() {
     let (dir, mut h) = layer_window("no-extent");
     properties(&mut h, "Gone");
     assert!(h.query_by_label("Extent").is_none());
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -652,7 +652,7 @@ fn the_menu_names_the_network_computer() {
         h.key_press(egui::Key::Escape);
         h.run_steps(3);
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 fn listed(name: &str, attributes: &str) -> tree::Row {
@@ -664,7 +664,7 @@ fn listed(name: &str, attributes: &str) -> tree::Row {
     std::fs::write(dir.join("a.rasmap"), xml).unwrap();
     let (rows, _) = tree::list(mapper::read(&dir.join("a.prj")), &Files::default(), None);
     let row = rows.into_iter().find(|r| r.name == "Test").unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
     row
 }
 
@@ -772,7 +772,7 @@ fn the_layer_menu_opens_a_folder_and_shows_properties() {
     // Once beside the row in the list, and once in its Properties.
     assert_eq!(h.get_all_by_label("a.g09.hdf is missing").count(), 2);
     h.get_by_label("No");
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -840,8 +840,8 @@ fn the_layer_menu_opens_with_the_keyboard() {
         h.run_steps(2);
     }
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    remove(&dir);
+    remove(prj.parent().unwrap());
 }
 
 #[test]
@@ -857,7 +857,7 @@ fn a_box_turns_everything_below_it_off_and_everything_above_it_on() {
     assert_eq!(showing(&map), all);
     let top = map.explained().unwrap();
     assert_eq!(map.rows[top].name, "Depth (Max)", "the legend's layer");
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// Puts results from RAS Mapper's list on the map, as if they had been read from their file.
@@ -937,7 +937,7 @@ fn a_picture_holds_the_results_that_were_asked_for_and_no_others() {
     let picture = map.picture().unwrap();
     assert!(picture.layers.is_empty());
     assert!(picture.draw().unwrap_err().contains("can be seen"));
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// Changes RAS Mapper's list.
@@ -997,7 +997,7 @@ fn other_results_stay_out_of_a_picture_wherever_they_are_listed() {
         .unwrap();
     map.turn(i, false);
     assert_eq!(map.picture().unwrap().left_out, left_out[..1]);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1064,7 +1064,7 @@ fn what_shows_stays_when_the_same_file_is_read_again() {
     }
     show_now(&mut map, &dir, "a.p02.hdf", [1.0, 2.0, 3.0]);
     assert_eq!(of(&map, map.row("a.p02.hdf")), before);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1096,7 +1096,7 @@ fn a_file_that_is_listed_twice_is_read_for_both() {
     let all = keys.len();
     keys.dedup();
     assert_eq!(keys.len(), all);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1113,7 +1113,7 @@ fn a_layer_moves_among_those_beside_it() {
     map.shift(map.row("WSE (Max)"), map::Move::Top);
     assert_eq!(map.layer_names()[0], "WSE (Max)");
     assert_eq!(map.layer_names().len(), 4, "the others came along");
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1132,7 +1132,7 @@ fn plans_are_drawn_with_the_same_colours_until_the_user_changes_them() {
     assert_eq!(highest(&map), 25.0);
     map.choose_range(0, None);
     assert_eq!(highest(&map), 8.0);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1189,7 +1189,7 @@ fn reloading_keeps_what_was_chosen_for_the_map_and_another_project_does_not() {
     open(&mut app, "b.prj");
     assert_eq!(state(&app), first);
     assert_eq!(app.crs, "");
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1216,7 +1216,7 @@ fn the_selected_plan_shows_however_its_box_was_left() {
         assert!(map.rows[own(&map)].on, "{plan}");
         assert_eq!(showing(&map).len(), all, "{plan}");
     }
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1295,7 +1295,7 @@ fn the_coordinate_system_can_be_entered_where_only_a_terrain_waits_for_it() {
     assert_eq!(state.crs, "EPSG:2278");
     assert_eq!(state.map_job.as_ref().map(|j| &j.0), Some(&other));
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1318,7 +1318,7 @@ fn without_a_projection_file_the_terrains_coordinate_system_is_used() {
     assert!(map.notes[1].contains("coordinate system of Ground"));
     read_all(&mut map);
     assert!(showing(&map).contains(&"Ground"));
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1339,7 +1339,7 @@ fn a_project_with_a_local_system_has_no_position() {
     assert!(map.placed);
     assert_eq!(map.notes[0], why);
     assert!(map.notes[1].contains("coordinate system of Ground"));
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// Without a geometry to check it, any text went through, and a shapefile was drawn in Africa.
@@ -1402,7 +1402,7 @@ fn a_projection_file_can_be_chosen() {
     let project = file("b.prj", "Proj Title=Muncie\nCurrent Plan=p04\n").unwrap_err();
     assert!(project.contains("A HEC-RAS project file ends in .prj too"));
     assert_eq!(file("c.prj", "").unwrap_err(), "c.prj is empty.");
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 
     // What was chosen is used at once.
     let _window = one_window();
@@ -1537,7 +1537,7 @@ fn the_list_and_the_legend_are_used_in_the_window() {
     // The legend can be hidden.
     press(&mut h, "Legend");
     assert!(h.query_by_label("Class 9").is_none());
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1665,7 +1665,7 @@ fn a_picture_asks_for_no_tiles_once_the_street_map_was_turned_off() {
     let (with, tiles) = asked.during(|| stays.draw());
     map.set_streets(false).unwrap();
     let (without, none) = asked.during(|| off.draw());
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
     assert!(with.is_ok() && without.is_ok());
     assert!(tiles > 0, "the test sees no tiles at all");
     assert_eq!(none, 0);
@@ -1770,7 +1770,7 @@ fn no_start_asks_for_street_tiles_whatever_an_earlier_version_saved() {
             assert_eq!((tiles, ticked(&h)), (0, false), "{program}: {old}");
         }
     }
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// Hundreds of layers, none of which is turned on, are neither read nor slow to list.
@@ -1807,7 +1807,7 @@ fn a_long_list_stays_quick() {
     times.sort();
     println!("a frame of 500 layers: {:?}", times[10]);
     assert!(times[10] < Duration::from_millis(60), "{times:?}");
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// Opens the project in `RAS_GUI_TEST_STALL_PRJ` and prints how long the window's own thread was

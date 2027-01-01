@@ -117,7 +117,7 @@ fn what_was_chosen_is_there_at_the_next_start() {
     drop(h);
     let kept = saved(&dir).choices;
     assert_eq!((kept.solver(), kept.no_plan), (Some(Solver::Faer), false));
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// What an agent is told of the window.
@@ -311,7 +311,7 @@ fn a_kept_choice_that_nobody_knows_stops_every_run_until_there_is_another() {
             super::early_tests::looked(&mut h);
         }
     }
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// One after the other, with the keyboard only.
@@ -335,7 +335,7 @@ fn a_solver_and_a_version_that_nobody_knows_can_both_be_replaced() {
     });
     super::early_tests::looked(&mut h);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// Neither the solver that stands in for one run nor the yes to that run is kept.
@@ -370,7 +370,7 @@ fn a_solver_that_is_not_here_any_more_stays_chosen_when_another_one_runs_a_plan(
     drop(h);
     let now = saved(&dir).choices;
     assert_eq!((now.solver.as_deref(), &now), (Some("mkl"), &before));
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -403,7 +403,7 @@ fn a_kept_hec_ras_that_is_not_installed_is_named_and_each_plans_own_is_a_way_out
         assert_eq!((now.hec_ras, now.hec_ras_version), (true, None));
         assert_eq!(now.solver.as_deref(), Some("future"));
     }
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -437,7 +437,7 @@ fn an_agent_that_names_no_solver_gets_the_one_the_window_shows_for_that_plan() {
     agree(&mut h, "p01", Solver::Faer, true);
     super::early_tests::looked(&mut h);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 const NOT_YET: &str = "not now: The solver is still being looked at. Ask again in a moment.";
@@ -503,7 +503,7 @@ fn an_agent_that_asks_before_the_engine_has_answered_asks_again_and_gets_what_it
         assert_eq!(follow, follows, "{n}: {:?}", run.arguments);
         super::early_tests::looked(&mut h);
     }
-    std::fs::remove_dir_all(&all.1).unwrap();
+    remove(&all.1);
 }
 
 #[test]
@@ -527,7 +527,7 @@ fn an_agent_hears_why_the_engine_says_nothing() {
     assert!(why.contains("was not found"), "{why}");
     assert!(h.state().agent.ask.is_none());
     drop(h);
-    std::fs::remove_dir_all(&all.1).unwrap();
+    remove(&all.1);
 }
 
 /// HEC-RAS itself needs nothing of the engine.
@@ -556,7 +556,7 @@ fn hec_ras_runs_a_plan_while_the_engine_has_not_answered() {
     wait(&mut h, "assessment", checked);
     super::early_tests::looked(&mut h);
     drop(h);
-    std::fs::remove_dir_all(&all.1).unwrap();
+    remove(&all.1);
 }
 
 /// The solver and whether HEC-RAS runs the plans are one choice: half of it from each window would be
@@ -601,7 +601,7 @@ fn what_runs_the_plans_is_kept_as_it_was_picked_last_in_any_window() {
         let app = again.state();
         assert_eq!((app.solver.flag(), app.hec_ras), kept, "{n}");
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 /// Windows, as far as the size of a window goes.
@@ -732,7 +732,7 @@ fn the_window_opens_as_large_as_it_was_and_not_larger_than_its_screen() {
     desk.frames(&mut h, large, false, true);
     assert_eq!((desk.window, desk.least), (least, least));
     drop(h);
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -758,5 +758,5 @@ fn the_end_of_the_program_waits_8_seconds_at_most_for_another_window_that_saves(
         assert!(Instant::now() < end, "it was not saved");
         std::thread::sleep(Duration::from_millis(20));
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }

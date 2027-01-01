@@ -216,7 +216,7 @@ fn a_click_finds_the_place_and_leaves_the_map_where_it_is() {
         }
         picture(&mut h, &format!("tables, tilted, {name}"));
         drop(h);
-        std::fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 }
 
@@ -243,7 +243,7 @@ fn a_double_click_and_dragging_do_what_they_did() {
     assert_ne!(h.state().map.camera(), zoomed);
     assert!(h.state().tables.is_none());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -276,7 +276,7 @@ fn a_double_click_keeps_the_table_that_was_open() {
     h.get_by_label("Face 6 in West");
     assert_eq!(click_at(&mut h, "places", 180.0, 150.0), ["Cell 2 in West"]);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -298,7 +298,7 @@ fn a_feature_without_a_table_still_says_what_it_is() {
     assert_eq!(answered(&mut h), [NOTHING]);
     assert!(h.state().map.popup_is_seen());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -327,7 +327,7 @@ fn the_map_stays_where_it_is_when_the_panel_comes_and_goes() {
         assert!(h.state().map.seen_at(place).distance(before) < 0.5);
     }
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -362,7 +362,7 @@ fn cells_too_small_to_be_drawn_say_how_much_closer() {
         "{closer} {found:?}"
     );
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -411,7 +411,7 @@ fn the_keyboard_alone_finds_a_place_and_closes_the_panel() {
     h.run_steps(3);
     assert!(h.state().tables.is_none());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -493,7 +493,7 @@ fn the_panel_shows_the_numbers_of_the_place() {
     h.run_steps(3);
     picture(&mut h, "tables, dark");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 const INPUT: &str = "input, not computed, M.p04.tmp.hdf";
@@ -513,7 +513,7 @@ fn the_tables_come_from_the_file_the_plan_would_run_from_or_a_chosen_one() {
     assert_eq!(answered(&mut h), ["Cell 2 in West"]);
     h.get_by_label("Copy");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// The panel says why there are no numbers, and shows nothing of the place but its name.
@@ -686,7 +686,7 @@ fn a_number_that_another_place_has_now_shows_no_numbers() {
         settle(&mut h);
     }
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -727,7 +727,7 @@ fn a_reload_of_the_map_leaves_no_place_that_was_not_compared_with_the_old_one() 
     reload(&mut h, &file, "places-moved");
     no_numbers(&mut h, "Click a cell, a face");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -777,7 +777,7 @@ fn a_plan_that_has_other_files_now_empties_the_panel() {
     h.run_steps(3);
     h.get_by_label("Area (ft²): 105");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -830,7 +830,38 @@ fn several_parts_and_a_space_after_a_name_hide_no_place_and_no_difference() {
     find(&mut h, "cell 0 west");
     shown(&h, 4);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
+}
+
+#[test]
+fn enter_counts_also_while_the_file_is_still_being_read() {
+    let _window = one_window();
+    let (mut h, dir) = opened("places", "tables-enter", SIZE, 1.0);
+    prepared(&mut h, &dir, "places");
+    click_at(&mut h, "places", 80.0, 180.0);
+    let count = Arc::new(());
+    let (lake, cell) = ("Storage area Lake", "Cell 1 in East");
+    for (from, to, clicked, place) in [
+        (INPUT, GEOMETRY, false, lake),
+        // What was done last counts.
+        (GEOMETRY, INPUT, true, cell),
+    ] {
+        let held = turns::TABLES.turn(false, &Arc::downgrade(&count));
+        pick(&mut h, from, to);
+        enter(&mut h, "lake");
+        if clicked {
+            let at = h.state().map.seen_at(model("places", 375.0, 125.0));
+            click(&mut h, at);
+        }
+        assert!(held.is_some() && h.state().tables.as_ref().unwrap().reads());
+        drop(held);
+        let found = |a: &App| a.tables.as_ref().unwrap().found();
+        wait(&mut h, place, |a| found(a) == [place]);
+        h.run_steps(5);
+        assert_eq!(answered(&mut h), [place]);
+    }
+    drop(h);
+    remove(&dir);
 }
 
 #[test]
@@ -853,7 +884,7 @@ fn a_file_that_contradicts_itself_about_a_face_shows_no_numbers() {
     assert_eq!(click_at(&mut h, "places", 0.0, 150.0), ["Face 3 in West"]);
     h.get_by_label("Copy");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -887,7 +918,7 @@ fn a_section_without_length_is_seen_on_the_map() {
     assert!((10.0..100.0).contains(&across), "{across} metres");
     picture(&mut h, "tables, zoomed to a section without length");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -921,7 +952,7 @@ fn escape_closes_what_the_map_says_before_the_panel() {
     h.run_steps(3);
     assert_eq!(escape(&mut h), (false, false));
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -961,7 +992,7 @@ fn another_mesh_shows_no_numbers_however_the_place_was_chosen() {
     h.get_by_label("Copy");
     assert_eq!(h.state().map.mark.len(), 1);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -984,7 +1015,7 @@ fn moved_sections_and_storage_areas_show_no_numbers() {
         refused(&mut h, place);
     }
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1044,7 +1075,7 @@ fn zoom_to_it_brings_the_place_to_the_middle_of_the_map() {
             }
         }
         drop(h);
-        std::fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
     // What RustGIS says about numbers that are not on the Earth is not for the user.
     let beyond = Map::default().zoom(Extent::new(200.0, 10.0, 210.0, 20.0));
@@ -1100,7 +1131,7 @@ fn a_line_that_ends_behind_the_camera_is_clicked_and_marked() {
         assert!(through, "{bearing}: {all:?}");
     }
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1136,7 +1167,7 @@ fn the_table_is_seen_without_scrolling_and_the_settings_are_below_it() {
         h.get_by_label(setting);
     }
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1154,7 +1185,7 @@ fn a_place_the_map_does_not_show_says_so() {
     assert!(h.state().map.mark.is_empty());
     picture(&mut h, "tables, not on the map");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1169,7 +1200,7 @@ fn a_file_without_tables_says_who_makes_them() {
     find(&mut h, "cell 2 west");
     h.get_by_label_contains("This file has no tables: HEC-RAS or fast-preprocess");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1205,7 +1236,7 @@ fn a_file_that_was_replaced_is_out_of_date_until_it_is_read_again() {
     h.get_by_label("Read again");
     picture(&mut h, "tables, file gone");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 fn cut_off(file: &Path) {
@@ -1268,7 +1299,7 @@ fn a_warning_stays_above_the_numbers_and_stops_copying() {
     assert!(copy.accesskit_node().is_disabled(), "old numbers");
     h.get_by_label_contains("Out of date");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1324,7 +1355,7 @@ fn a_file_that_cannot_be_read_now_can_be_read_again() {
         h.get_by_label("Copy");
     }
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1372,7 +1403,7 @@ fn the_keys_reach_every_column_of_the_table() {
     assert!(right(&h, "Roughness") > 900.0);
     assert_eq!(h.state().map.camera(), camera, "the map moved");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// A click whose answer nobody takes yet.
@@ -1410,7 +1441,7 @@ fn one_read_goes_at_a_time_and_the_last_one_counts() {
     h.run_steps(5);
     assert!(h.state().tables.is_none() && h.state().map.mark.is_empty());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1473,7 +1504,7 @@ fn a_late_answer_and_another_plan_leave_nothing_behind() {
     open(h.state_mut(), &project);
     assert!(h.state().tables.is_none() && h.state().map.mark.is_empty());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1495,7 +1526,7 @@ fn a_new_coordinate_system_marks_the_place_again() {
     let middle = h.state().map.seen_at(model("places-metric", 375.0, 125.0));
     assert!(mark.contains(middle) && mark.center().distance(middle) < 2.0);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1530,7 +1561,7 @@ fn the_panel_fits_the_smallest_window() {
         let below = h.get_by_label("Features").rect();
         assert!(end.bottom() <= below.top(), "{what}: {end:?} {below:?}");
         drop(h);
-        std::fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 }
 
@@ -1572,5 +1603,5 @@ fn a_click_on_a_large_mesh_shows_its_table_soon() {
     }
     picture(&mut h, "tables, large mesh");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
