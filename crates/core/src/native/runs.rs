@@ -276,6 +276,8 @@ impl NativeRun {
         if matches!(run.status, Some(Status::Starting | Status::Running)) {
             // The results come last, so they count although the record doesn't say it yet.
             let good = match run.task {
+                // Only the complete record can tie a geometry file to its inputs.
+                Task::Geometry => false,
                 Task::Prepare => there(".tmp.hdf").is_some_and(|made| {
                     let project = folder.ancestors().nth(DEEP);
                     companions(&folder, &project.unwrap_or(&folder).join(plan))
@@ -303,9 +305,9 @@ impl NativeRun {
     }
 }
 
-/// Prepared files are no run.
+/// Prepared files and geometry tables are no run.
 pub(super) fn only_prepared(r: &NativeRun) -> bool {
-    r.task == Task::Prepare && r.status() == Status::Written
+    r.task != Task::Compute && r.status() == Status::Written
 }
 
 /// What HEC-RAS did for a project through this program, newest first. Files that were prepared but not

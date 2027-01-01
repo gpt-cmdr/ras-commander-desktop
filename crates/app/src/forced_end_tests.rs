@@ -282,7 +282,7 @@ fn results_that_cannot_be_kept_yet_wait_for_a_reload() {
     in_size(&mut h, SIZE, 1.0);
     let told = state(&mut h)["hec_ras_runs"][0].clone();
     assert!(told["message"] == why && told["status"] == "not_kept_yet");
-    h.get_by_label("Files of p07 not kept yet");
+    h.get_by_label("Not kept yet: p07");
     pictures(&mut h, "leftover job, its files wait");
     // Only a person's F5 tries again.
     std::fs::remove_dir(&in_the_way).unwrap();

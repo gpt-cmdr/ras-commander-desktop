@@ -6,6 +6,7 @@
 //! says into `said`, and `04.taken` tells it that the results of plan 04 are out of its way.
 
 use super::extras::{Extras, State, has_files, patient, state};
+use super::geometry;
 use super::runs::{NativeRun, now_ms, only_prepared, record};
 use super::{
     ANSWER_BOX, DEEP, HecRas, NotKept, Order, SCRIPT, STOPPED, Said, Task, copy_project, declined,
@@ -77,6 +78,8 @@ pub struct Job {
 #[derive(Clone, Serialize, Deserialize)]
 struct Attempt {
     plan: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    geometry: Option<geometry::Source>,
     /// Where its record is, and later its results.
     folder: PathBuf,
     /// The file with its results, as it was before it was moved there.
@@ -87,6 +90,12 @@ struct Attempt {
 impl Attempt {
     fn number(&self) -> String {
         plan_number(&self.plan)
+    }
+
+    /// The file with what HEC-RAS makes for it.
+    fn hdf(&self, task: Task) -> String {
+        let of_plan = || hdf_name(&self.plan, task);
+        self.geometry.as_ref().map_or_else(of_plan, |g| g.hdf())
     }
 }
 
@@ -148,6 +157,7 @@ impl Job {
         }
         let attempts = order.plans.iter().map(|plan| Attempt {
             plan: plan.clone(),
+            geometry: None,
             folder: new_name(&order.runs_dir, plan),
             made: None,
         });
@@ -225,6 +235,9 @@ impl Job {
             let attempt = format!("{}-{}", self.number(), a.number());
             NativeRun::starting(&a.plan, &self.hec_ras, self.task, &attempt, &self.computer)
         });
+        if let Some(g) = &a.geometry {
+            run.extra.insert("geometry".into(), json!(g));
+        }
         how(&mut run);
         let saved = attempt::save(&a.folder, DEEP, &run);
         (run, saved)
@@ -268,7 +281,15 @@ impl Job {
         let copied = |job: &mut Self| {
             let copy = job.new_copy(beside, &format!(".hec-ras-copy-of-{stem}"), "")?;
             let stopped = || control.stop.load(Ordering::Relaxed);
-            let written = copy_project(order, folder, &copy, &stopped, say)?;
+            let (written, inputs) = copy_project(order, folder, &copy, &stopped, say)?;
+            if order.task == Task::Geometry {
+                for a in &mut job.left {
+                    a.geometry = Some(geometry::Source::begin(&a.plan, &copy, &inputs)?);
+                }
+                for a in &job.left {
+                    job.write(a, |_| ()).1?;
+                }
+            }
             // It has the texts that a person was asked about. What was copied after them can be newer.
             order.unchanged()?;
             job.extras = Extras::new(&copy, written);
@@ -333,6 +354,7 @@ impl Job {
         command.arg(std::path::absolute(&project).unwrap_or(project));
         command.arg(&release.exe);
         command.arg(match order.task {
+            Task::Geometry => "geometry",
             Task::Prepare => "prepare",
             Task::Compute => "compute",
         });
@@ -483,6 +505,7 @@ impl Job {
         {
             self.between = false;
             let doing = match self.task {
+                Task::Geometry => "making geometry tables for",
                 Task::Prepare => "preparing",
                 Task::Compute => "computing",
             };
@@ -561,10 +584,19 @@ impl Job {
         let kept = match said["error"].as_str() {
             Some(e) => Err(with_messages(&format!("{e}{shown}"), &copy, &plan)),
             None => {
-                let hdf = copy.join(hdf_name(&plan, self.task));
+                let hdf = copy.join(self.left[at].hdf(self.task));
                 let moved = self.moved(at, &hdf);
-                let extras = Some((&mut self.extras, self.left.len() == 1));
-                match keep(&copy, &plan, &folder, self.task, moved, extras) {
+                let kept = match (self.task, &self.left[at].geometry) {
+                    (Task::Geometry, Some(g)) => g.publish(&plan, &folder, moved, &self.extras),
+                    (Task::Geometry, None) => {
+                        Err(NotKept::Useless("The geometry record is missing.".into()))
+                    }
+                    _ => {
+                        let extras = Some((&mut self.extras, self.left.len() == 1));
+                        keep(&copy, &plan, &folder, self.task, moved, extras)
+                    }
+                };
+                match kept {
                     Err(NotKept::NotYet(why)) => {
                         let what = match hdf.is_file() {
                             true => {
@@ -752,12 +784,12 @@ impl Job {
     /// Where the files of the first plan are: the results, and what was moved before something was in the
     /// way.
     fn places(&self) -> (String, String) {
-        let Attempt { plan, folder, .. } = &self.left[0];
+        let a = &self.left[0];
         let copy = outside::shown(&self.extras.copy);
-        let others = has_files(folder).then(|| outside::shown(folder));
+        let others = has_files(&a.folder).then(|| outside::shown(&a.folder));
         let others = others.map(|folder| format!(" Other files of this run are in {folder}."));
         (
-            format!("{} stayed in {copy}.", hdf_name(plan, self.task)),
+            format!("{} stayed in {copy}.", a.hdf(self.task)),
             others.unwrap_or_default(),
         )
     }
@@ -765,10 +797,9 @@ impl Job {
     /// Ends a plan whose files wait, because a person doesn't want to wait for that. They stay where they
     /// are.
     fn leave(mut self) {
-        let Attempt { plan, folder, .. } = &self.left[0];
-        let hdf = hdf_name(plan, self.task);
+        let hdf = self.left[0].hdf(self.task);
         // What is with the project already is only looked at once more.
-        if folder.join(&hdf).is_file() || !self.extras.copy.join(&hdf).is_file() {
+        if self.left[0].folder.join(&hdf).is_file() || !self.extras.copy.join(&hdf).is_file() {
             return self.conclude(false);
         }
         let (made, others) = self.places();

@@ -225,6 +225,8 @@ impl App {
                             (Task::Compute, None) => "HEC-RAS".into(),
                             (Task::Prepare, Some(plan)) => format!("Preprocessing {plan}"),
                             (Task::Prepare, None) => "Preprocessing".into(),
+                            (Task::Geometry, Some(plan)) => format!("Geometry tables of {plan}"),
+                            (Task::Geometry, None) => "Geometry tables".into(),
                         });
                         stop = pressed(ui.button("Stop"));
                     });
@@ -606,6 +608,7 @@ pub(super) fn hec_ras_run_name(r: &NativeRun) -> String {
     let hec_ras = format!("HEC-RAS {}", r.hec_ras);
     let what = match r.task {
         // By the Rust pre-compute program, on a computer without HEC-RAS.
+        Task::Geometry => format!("geometry tables, {hec_ras}"),
         Task::Prepare if r.hec_ras.is_empty() => "preparing".into(),
         Task::Prepare => format!("preparing, {hec_ras}"),
         Task::Compute => hec_ras,

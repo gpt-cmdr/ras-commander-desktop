@@ -89,7 +89,10 @@ most PCs with HEC-RAS have it.
   switches to dark colours. The line at the bottom says what is going on, with its **Stop**.
 - **Kept for the next start**: the solver or HEC-RAS and its version, **Follow HEC-RAS exactly**, how many
   plans run at once, the threads, whether **Plan**, **Layers** and **Runs and results** are open, and the
-  size of the window. **Agent access**, the street map and the permission for a run are not kept.
+  size of the window. **Agent access** and the street map start as your last click in any window left
+  them, for your Windows user on this computer only. Clicks in two windows at the same moment count in the
+  order in which they were saved. Windows that are already open keep their state. The permission for a run
+  is not kept.
 - **Map**: opens on the project's current plan. It is drawn by an embedded
   [RustGIS](https://github.com/opengeos/RustGIS). The scale bar is in feet for US customary models.
 - **Layers**: the project's layers as RAS Mapper lists them, with its names, order and colours:
@@ -128,14 +131,14 @@ with the engine's message.
 
 ## Agents
 
-**Agent access** lets an MCP client, such as Claude Code, work in the open window. It is off each time
-the program starts. It has five tools: `project_state`, `select_plan`, `start_run`, `run_status` and
-`view_map`.
+**Agent access** lets an MCP client, such as Claude Code, work in the open window. It is off until
+you turn it on, and then stays on until you turn it off, also after a restart. It has six tools:
+`project_state`, `select_plan`, `start_run`, `run_status`, `snapshot` and `view_map`.
 
 - Every run an agent asks for waits for **Allow this run** in the window.
-- The server listens on this computer only, on a random port, and needs a new token each time.
+- The server listens on this computer only, on any free port, and makes a new token at each start.
 - The window shows that access is on. Each call is written to `agent-log.jsonl` in the settings folder.
-- No tool opens another project, changes a file or runs code.
+- No tool opens another project, changes a file of the model or runs code. `snapshot` writes its own.
 
 [The skill](skills/ras-commander-desktop/SKILL.md) tells an agent how to use them.
 
@@ -215,8 +218,9 @@ them.
 - Engines before `describe` and `--progress` were added (2026-12-25) work, but show elapsed time only.
 - Cell faces and computation points are drawn once the map is close enough to tell them apart. The
   layer list says **zoom in to see** until then.
-- The street map is off at every start. Tick **Street map** to turn it on for this window. Its tiles
-  come from openstreetmap.org, which then sees the area on your screen.
+- The street map is off until you tick **Street map**, and then stays on until you turn it off. Its tiles
+  come from openstreetmap.org, which sees the area on your screen. While it is on, the line at the bottom
+  says so and turns it off.
 - Terrain modifications are not drawn: the terrain is shown as it was before them.
 - Event conditions and web maps are listed but not drawn. Of a plan's results, only the highest values
   are mapped.

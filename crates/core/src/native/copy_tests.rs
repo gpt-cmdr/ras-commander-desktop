@@ -839,7 +839,7 @@ fn started(name: &str, dss: &str) -> (Model, Order, Extras) {
         texts: Texts::default(),
     };
     fs::create_dir_all(made_dir(&order.runs_dir)).unwrap();
-    let written = copy_project(&order, &from, &to, &|| false, &|_| {}).unwrap();
+    let (written, _) = copy_project(&order, &from, &to, &|| false, &|_| {}).unwrap();
     let extras = Extras::new(&to, written);
     (model, order, extras)
 }

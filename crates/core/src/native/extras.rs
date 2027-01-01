@@ -13,7 +13,7 @@ use std::time::{Duration, UNIX_EPOCH};
 const NOT_KEPT: &str = "not kept.txt";
 
 /// Lies beside results or prepared files when HEC-RAS showed messages while it made them.
-const MESSAGES: &str = "messages of HEC-RAS.txt";
+pub(super) const MESSAGES: &str = "messages of HEC-RAS.txt";
 
 /// Lies beside results and says which run they are of ([`super::runs`]).
 pub(super) const RUN: &str = "run.json";
