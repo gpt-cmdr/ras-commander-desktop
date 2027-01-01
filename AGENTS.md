@@ -28,7 +28,7 @@ How a change gets in, from brief to merge: [docs/development.md](docs/developmen
 cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked -p ras-gui-core      # minutes
-cargo test --locked                      # the window too; the first build takes long. Without -p: the
+cargo nextest run --locked --workspace   # the window too; the first build takes long. Without -p: the
                                          # window tests need the stand-in engine from core
 python -m unittest discover -s scripts
 python scripts/checks.py public

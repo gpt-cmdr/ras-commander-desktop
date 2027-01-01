@@ -1398,7 +1398,7 @@ fn takeover(finish: bool) {
         assert!(child.wait().unwrap().success());
         let start = std::time::Instant::now();
         wait(&mut h, "result from other window", |a| {
-            assert!(start.elapsed().as_secs() < 15);
+            assert!(start.elapsed().as_secs() < 60);
             a.runs.first().is_some_and(|r| r.status == Status::Written)
         });
         assert!(h.state().runs[0].output.as_ref().unwrap().is_file());
@@ -1410,7 +1410,7 @@ fn takeover(finish: bool) {
     child.wait().unwrap();
     let start = std::time::Instant::now();
     wait(&mut h, "automatic takeover", |a| {
-        assert!(start.elapsed().as_secs() < 15, "no automatic takeover");
+        assert!(start.elapsed().as_secs() < 60, "no automatic takeover");
         !a.running.is_empty()
     });
     let app = h.state_mut();

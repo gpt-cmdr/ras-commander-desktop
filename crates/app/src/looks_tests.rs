@@ -286,8 +286,10 @@ fn a_look_ends_when_the_user_goes_past_the_plan_or_unticks_it() {
     let dir = prj.parent().unwrap().to_owned();
     let hang = dir.join(format!("hang{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(&engine.exe, &hang).unwrap();
-    // Windows does not let anybody write to a program that runs.
+    // Windows does not let anybody write to a program that runs. Nor does it start one that somebody
+    // writes to, so this is only asked about one that has begun.
     let runs = || std::fs::File::options().write(true).open(&hang).is_err();
+    let started = hang.with_extension("started");
     let mut h = window(&prj, engine.clone());
     h.state_mut().solver = Solver::Faer;
     h.state_mut().ticked.clear();
@@ -301,7 +303,9 @@ fn a_look_ends_when_the_user_goes_past_the_plan_or_unticks_it() {
         } else {
             choose(&mut h, 0);
         }
-        wait(&mut h, "the engine to hang", |_| runs());
+        wait(&mut h, "the engine to hang", |_| started.exists());
+        std::fs::remove_file(&started).unwrap();
+        assert!(runs());
         h.state_mut().engine = Some(engine.clone());
         if ticked {
             assert_eq!(h.state().looks.len(), 1);

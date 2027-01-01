@@ -68,7 +68,7 @@ fn end(mut h: Harness<'static, App>, dir: &Path) {
     // Windows does not remove a program that still looks at a plan.
     super::early_tests::looked(&mut h);
     drop(h);
-    std::fs::remove_dir_all(dir).unwrap();
+    super::tests::remove(dir);
 }
 
 /// Waits for the question. Fails when the runs start without one.
@@ -81,6 +81,8 @@ fn question(h: &mut Harness<'static, App>) {
 
 /// Asks to run these plans, up to the question.
 fn ask(h: &mut Harness<'static, App>, plans: &[&str]) {
+    // What the engine says of other plans comes above the button and moves it.
+    super::early_tests::looked(h);
     h.state_mut().ticked = plans.iter().map(|p| (*p).to_owned()).collect();
     h.run_steps(2);
     let s = if plans.len() == 1 { "" } else { "s" };
@@ -398,7 +400,9 @@ fn a_check_that_failed_or_is_not_over_is_no_refusal() {
     wait(&mut h, "assessment", checked);
     h.state_mut().ticked = ["p02".to_owned()].into();
     wait(&mut h, "the ticked plan", |a| {
-        a.looks.values().any(|l| l.job.ready().is_some())
+        let p02 = |k: &Key| k.input.ends_with("M.p02.tmp.hdf");
+        let mut looks = a.looks.iter();
+        looks.any(|((k, _), l)| p02(k) && l.job.ready().is_some())
     });
     let count = std::sync::Arc::new(());
     let turn = |_| {
@@ -692,76 +696,87 @@ fn the_run_bar_is_whole_in_every_window() {
 }
 
 /// What is agreed to is beside the button, however small the window is and whatever is above it.
-#[test]
-fn a_permission_is_in_view_in_the_smallest_window_and_with_99_plans() {
-    let _window = one_window();
-    let few = [
-        ("01", "breach at length"),
-        ("02", "only amg"),
-        ("03", "refuse"),
-    ];
-    let (mut app, dir) = project("in-view", &few);
-    let look = |app: App, pixels: f32, plans: &[String], name: &str| {
-        let mut h = sized(app, [900.0, 560.0], pixels);
-        on_the_card(&mut h);
-        h.state_mut().ticked = plans.iter().cloned().collect();
-        h.run_steps(2);
-        press(&mut h, &format!("Run {} ticked plans", plans.len()));
-        question(&mut h);
-        for open in [false, true] {
-            if open {
-                h.get_all_by_label("Why?").last().unwrap().click();
-                h.run_steps(20);
-            }
-            picture(&mut h, &format!("{name}{}", if open { " why" } else { "" }));
-            let all = h.ctx.content_rect();
-            let permission = h.get_by_label_contains("results may differ").rect();
-            let cancel = h.get_by_label("Cancel").rect();
-            let list = h
-                .get(list_that_shows(&shown(h.state(), plans.len())))
-                .rect();
-            for rect in [list, permission, cancel] {
-                assert!(all.contains_rect(rect), "{name}: {rect:?} in {all:?}");
-            }
-            assert!(list.bottom() <= permission.top(), "{name}");
-            if open {
-                let shapes = h.output().shapes.iter();
-                let mut bars = shapes.filter_map(|s| match &s.shape {
-                    egui::Shape::Rect(r) if r.rect.width() < 9.0 => Some(r.rect),
-                    _ => None,
-                });
-                let at = |x: f32| (x - all.center().x).abs() < 290.0;
-                // The list of the plans, behind the question, has one too.
-                let above = |r: &egui::Rect| r.height() > 40.0 && r.bottom() <= list.top();
-                let bar = bars.find(|r| above(r) && at(r.center().x));
-                let bar = bar.expect("nothing to scroll with");
-                assert!(!at(bar.center().x + 20.0), "{name}: scrolled at {bar:?}");
-            }
-            let gap = cancel.top() - permission.bottom();
-            assert!((0.0..40.0).contains(&gap), "{name}: {gap} apart");
+fn ask_in_the_smallest_window(app: App, pixels: f32, plans: &[String], name: &str) {
+    let mut h = sized(app, [900.0, 560.0], pixels);
+    on_the_card(&mut h);
+    h.state_mut().ticked = plans.iter().cloned().collect();
+    h.run_steps(2);
+    press(&mut h, &format!("Run {} ticked plans", plans.len()));
+    question(&mut h);
+    for open in [false, true] {
+        if open {
+            h.get_all_by_label("Why?").last().unwrap().click();
+            h.run_steps(20);
         }
-        press(&mut h, "Cancel");
-        h.run_steps(2);
-        super::early_tests::looked(&mut h);
-    };
-    fn shown(app: &App, plans: usize) -> String {
-        assert!(app.question() == Some(With::Solver(Solver::Faer)));
-        let (some, all) = if plans == 3 { (1, 3) } else { (66, 99) };
-        format!("Pure Rust, {some} of {all} plans")
+        picture(&mut h, &format!("{name}{}", if open { " why" } else { "" }));
+        let all = h.ctx.content_rect();
+        let permission = h.get_by_label_contains("results may differ").rect();
+        let cancel = h.get_by_label("Cancel").rect();
+        let list = h
+            .get(list_that_shows(&shown(h.state(), plans.len())))
+            .rect();
+        for rect in [list, permission, cancel] {
+            assert!(all.contains_rect(rect), "{name}: {rect:?} in {all:?}");
+        }
+        assert!(list.bottom() <= permission.top(), "{name}");
+        if open {
+            let shapes = h.output().shapes.iter();
+            let mut bars = shapes.filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.rect.width() < 9.0 => Some(r.rect),
+                _ => None,
+            });
+            let at = |x: f32| (x - all.center().x).abs() < 290.0;
+            // The list of the plans, behind the question, has one too.
+            let above = |r: &egui::Rect| r.height() > 40.0 && r.bottom() <= list.top();
+            let bar = bars.find(|r| above(r) && at(r.center().x));
+            let bar = bar.expect("nothing to scroll with");
+            assert!(!at(bar.center().x + 20.0), "{name}: scrolled at {bar:?}");
+        }
+        let gap = cancel.top() - permission.bottom();
+        assert!((0.0..40.0).contains(&gap), "{name}: {gap} apart");
     }
-    let three = ["p01", "p02", "p03"].map(String::from);
-    let again = || {
-        let mut app = App::new(Settings::default());
-        app.make.tools = Some(Job::Ready(Tools::default()));
-        let gpu = dir.join(format!("gpu{}", std::env::consts::EXE_SUFFIX));
-        app.engine = Some(Engine::new(gpu));
-        open(&mut app, &dir.join("M.prj"));
-        app
-    };
-    app.ticked.clear();
-    look(app, 1.0, &three, "question small");
-    look(again(), 2.0, &three, "question small 200");
+    press(&mut h, "Cancel");
+    h.run_steps(2);
+    super::early_tests::looked(&mut h);
+}
 
+fn shown(app: &App, plans: usize) -> String {
+    assert!(app.question() == Some(With::Solver(Solver::Faer)));
+    let (some, all) = if plans == 3 { (1, 3) } else { (66, 99) };
+    format!("Pure Rust, {some} of {all} plans")
+}
+
+/// The same project in a window of its own.
+fn opened_again(dir: &Path) -> App {
+    let mut app = App::new(Settings::default());
+    app.make.tools = Some(Job::Ready(Tools::default()));
+    let gpu = dir.join(format!("gpu{}", std::env::consts::EXE_SUFFIX));
+    app.engine = Some(Engine::new(gpu));
+    open(&mut app, &dir.join("M.prj"));
+    app
+}
+
+const FEW: [(&str, &str); 3] = [
+    ("01", "breach at length"),
+    ("02", "only amg"),
+    ("03", "refuse"),
+];
+
+#[test]
+fn a_permission_is_in_view_in_the_smallest_window() {
+    let _window = one_window();
+    let (mut app, dir) = project("in-view", &FEW);
+    let three = ["p01", "p02", "p03"].map(String::from);
+    app.ticked.clear();
+    ask_in_the_smallest_window(app, 1.0, &three, "question small");
+    ask_in_the_smallest_window(opened_again(&dir), 2.0, &three, "question small 200");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_permission_is_in_view_with_99_plans_too() {
+    let _window = one_window();
+    let (_, dir) = project("in-view-99", &FEW);
     let mut listed = std::fs::read_to_string(dir.join("M.prj")).unwrap();
     let text = std::fs::read_to_string(dir.join("M.p02")).unwrap();
     let mut all = Vec::new();
@@ -778,8 +793,8 @@ fn a_permission_is_in_view_in_the_smallest_window_and_with_99_plans() {
         all.push(format!("p{plan}"));
     }
     std::fs::write(dir.join("M.prj"), listed).unwrap();
-    look(again(), 1.0, &all, "question 99 plans");
-    look(again(), 2.0, &all, "question 99 plans 200");
+    ask_in_the_smallest_window(opened_again(&dir), 1.0, &all, "question 99 plans");
+    ask_in_the_smallest_window(opened_again(&dir), 2.0, &all, "question 99 plans 200");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

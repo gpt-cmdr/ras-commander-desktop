@@ -333,6 +333,7 @@ pub struct App {
     /// Shared, so that what draws it can change the rest of the window.
     project: Option<Arc<Project>>,
     opening: Option<(PathBuf, Job<Opened>)>,
+    line: frame::Line,
     /// When each wait started, including ones hidden behind a longer wait.
     waits: [Option<f64>; 6],
     /// The text field that had the keyboard at the end of the last frame.
@@ -494,6 +495,7 @@ impl App {
             about_window: about::About::default(),
             project: None,
             opening: None,
+            line: Default::default(),
             waits: [None; 6],
             typing: None,
             selected: 0,

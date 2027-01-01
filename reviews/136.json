@@ -1,0 +1,92 @@
+{
+  "schema": 1,
+  "pull_request": 136,
+  "reviewed_commit": "e21b2bcb98e79994d9721d4d508e7626f64007dd",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "a count of all tests before and after: the 1,036 from before all run, and 3 are new",
+        "the 119 script tests",
+        "the line at the bottom in a window of 900 x 560 at 100 and 200 %, with the street map on, one to three things going on, a waiting text and a result that was not kept"
+      ],
+      "tried_to_break": [
+        "a share that fails, is skipped or cancelled: the change does not become ready",
+        "text in a commit message that could reach the shell, several lines, and words that fit no test",
+        "a temporary folder that is there already, whose parent is a file, or whose name is not allowed",
+        "two things going on, and a text that comes while the first Stop is pressed"
+      ]
+    }
+  ],
+  "rounds": 2,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "Examples in the comments of the code were no longer compiled or run.",
+      "at": ".github/workflows/tests.yml",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Running a failed share again on GitHub would have failed when its pictures were kept.",
+      "at": ".github/workflows/tests.yml",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "With two things going on in a small window, the first Stop moved by 40 points when a text came.",
+      "at": "crates/app/src/frame.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Of several lines that say which tests to run, only the first counted.",
+      "at": ".github/workflows/trial.yml",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The description said some things that were not quite so.",
+      "at": "docs/development.md",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    ".config/nextest.toml",
+    ".github/workflows/checks.yml",
+    ".github/workflows/tests.yml",
+    ".github/workflows/trial.yml",
+    "AGENTS.md",
+    "Cargo.toml",
+    "changelog.d/136.md",
+    "crates/app/Cargo.toml",
+    "crates/app/src/before_tests.rs",
+    "crates/app/src/consent_tests.rs",
+    "crates/app/src/forced_end_tests.rs",
+    "crates/app/src/frame.rs",
+    "crates/app/src/frame_tests.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/looks_tests.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/app/src/tables_tests.rs",
+    "crates/app/src/tests.rs",
+    "crates/core/Cargo.toml",
+    "crates/core/examples/fake_engine.rs",
+    "crates/core/src/native.rs",
+    "docs/development.md"
+  ],
+  "not_checked": "A real click on \"Re-run failed jobs\", real HEC-RAS and a graphics card. Some tests give a slow computer more time than before, so they no longer notice a window that answers late."
+}
