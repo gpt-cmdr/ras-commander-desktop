@@ -629,10 +629,10 @@ fn disabled_accesskit_click_dropped_on_all_four_approval_buttons() {
 
     // 3. Single-step modal ("Start job" in before.rs).
     let ctx = h.ctx.clone();
+    let (_hold_tx, hold_rx) = std::sync::mpsc::channel();
     {
         let app = h.state_mut();
         Arc::make_mut(app.project.as_mut().unwrap()).plans[3].two_d = Some(true);
-        let (_hold_tx, hold_rx) = std::sync::mpsc::channel();
         app.make.refresh = Some(Job::Working(hold_rx));
         let p4 = app.project.as_ref().unwrap().plans[3].clone();
         app.ask_step(&[&p4], ras_gui_core::native::Task::Geometry, false, &ctx);
@@ -646,6 +646,7 @@ fn disabled_accesskit_click_dropped_on_all_four_approval_buttons() {
     );
     let disabled_id = node_id(&node);
     h.state_mut().make.refresh = None;
+    drop(_hold_tx);
     h.event(a11y_click(disabled_id));
     h.run_steps(4);
     assert!(
@@ -786,6 +787,7 @@ fn mesh_choice_change_during_press_cancels_start_job_and_start_runs() {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    h.get_by_label("Keep the 2D mesh");
     assert!(!h.get_by_label("Start job").accesskit_node().is_disabled());
 
     let at = h.get_by_label("Start job").rect().center();
@@ -809,6 +811,15 @@ fn mesh_choice_change_during_press_cancels_start_job_and_start_runs() {
 
     // 2. Start runs (Run and compare modal in before.rs).
     let (mut h, dir) = open_validate_compare("mesh-change-start-runs");
+    if let Some(p) = Arc::make_mut(h.state_mut().project.as_mut().unwrap())
+        .plans
+        .iter_mut()
+        .find(|p| p.number == "p02")
+    {
+        p.two_d = Some(true);
+    }
+    h.run_steps(2);
+    h.get_by_label("Keep the 2D mesh");
     assert!(!h.get_by_label("Start runs").accesskit_node().is_disabled());
     let at = h.get_by_label("Start runs").rect().center();
     h.event(egui::Event::PointerMoved(at));
