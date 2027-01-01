@@ -1,0 +1,444 @@
+{
+  "schema": 1,
+  "pull_request": 143,
+  "reviewed_commit": "315f64c3fb86cc6dc081288b82bcb8881328a1d2",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra"
+  },
+  "reviewers": [
+    {
+      "lane": "files, runs and agents",
+      "family": "anthropic",
+      "model": "claude-opus-5-6",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "each step alone, several plans and Compute through the window with the real HEC-RAS 6.6 and 7.0.2, on copies of Muncie",
+        "the SHA-256 of every file of the project before and after: none changed by a step",
+        "its own window tests on GitHub in each round, some of them on main too for comparison"
+      ],
+      "tried_to_break": [
+        "stop, closing and a forced end of the program in the middle of a step",
+        "two windows at work on the same plan, and a second step while Compute runs",
+        "computers with only 7.0.1, only 6.5 or 6.4.1 with 7.0.2, and without an engine (stand-ins)",
+        "files changed from outside, newer tables and a shared geometry that fails"
+      ]
+    },
+    {
+      "lane": "window, words and tests",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the pictures of all pages at full size, light and dark, down to 200 points wide",
+        "the texts of the window, README, SKILL.md, the rules and the changelog beside each other"
+      ],
+      "tried_to_break": [
+        "single parts of the change taken out in each round: each was noticed by a test",
+        "plans with missing files or a refusal among the ticked ones",
+        "the join with the progress, the files that were not kept and the map of differences"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "files, runs and agents",
+      "severity": "major",
+      "summary": "Pre-compute took another HEC-RAS version than the engine was set to.",
+      "at": "crates/app/src/make.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "major",
+      "summary": "An agent was told \"finished\" while its step was running.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "major",
+      "summary": "After Compute, Pre-compute said something untrue about where its files are.",
+      "at": "crates/app/src/steps.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "major",
+      "summary": "Geometry did not notice newer tables.",
+      "at": "crates/app/src/steps.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "major",
+      "summary": "\"HEC-RAS will prepare this again\" was said with the engine as solver.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "major",
+      "summary": "The line of a step showed the name of another step.",
+      "at": "crates/app/src/steps.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "minor",
+      "summary": "All left out plans that are not prepared.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "minor",
+      "summary": "A plan that waited for a shared geometry that failed said \"Not made\".",
+      "at": "crates/app/src/steps.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "minor",
+      "summary": "A line drawn in RAS Mapper counted as a changed input.",
+      "at": "crates/core/src/native/geometry.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "minor",
+      "summary": "The version of RAS Commander was not checked.",
+      "at": "crates/core/src/native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "minor",
+      "summary": "One steady plan turned the steps of all ticked plans off.",
+      "at": "crates/app/src/steps.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "major",
+      "summary": "The question before a run prepared all plans in one version.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "major",
+      "summary": "Steps 1 and 2 were off where another release of the same line is installed, and without an engine.",
+      "at": "crates/app/src/make.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "minor",
+      "summary": "run_status kept naming an agent's step after a person's newer run.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "minor",
+      "summary": "run_status named a step of the project before.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "minor",
+      "summary": "Running a step ticked the plan.",
+      "at": "crates/app/src/make.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "minor",
+      "summary": "The Rust program was tried for a version whose files it does not write.",
+      "at": "crates/app/src/steps.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "minor",
+      "summary": "Pre-compute and Compute said different things about one file.",
+      "at": "crates/app/src/steps.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "minor",
+      "summary": "The version of RAS Commander was checked only after the project had been copied.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "major",
+      "summary": "With only 7.0.1 or 6.5 the question offered a whole run in HEC-RAS in the place of Pre-compute.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "minor",
+      "summary": "An older release of the same line went before the newer one that main takes.",
+      "at": "crates/app/src/make.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "minor",
+      "summary": "An agent's finished step went from run_status when a person started another.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "major",
+      "summary": "With only HEC-RAS 6.4.1 the question offered the same useless Pre-compute again and again.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "minor",
+      "summary": "With the Rust program but without HEC-RAS a plan of 6.x was no longer offered Pre-compute.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "major",
+      "summary": "Pre-compute ignored the version to solve as, and a hidden setting could block it.",
+      "at": "crates/app/src/make.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "major",
+      "summary": "A step showed the version of the next run beside what was made before.",
+      "at": "crates/app/src/steps.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "major",
+      "summary": "Steps did not say versions, numbers and the plans it leaves out.",
+      "at": "crates/app/src/steps.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "major",
+      "summary": "SKILL.md contradicted itself, and run_status said \"idle\" during a step.",
+      "at": "skills/ras-commander-desktop/SKILL.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "major",
+      "summary": "Warnings about missing files were no longer on the buttons.",
+      "at": "crates/app/src/steps.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "major",
+      "summary": "No test noticed wrong versions, buttons that should be off and a stop of the engine.",
+      "at": "crates/app/src/steps_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "One step had several names, and an empty map named a button that is gone.",
+      "at": "crates/app/src/layer_panel.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "Messages was cut in a narrow panel.",
+      "at": "crates/app/src/steps.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "Parts of the steps were there twice.",
+      "at": "crates/app/src/steps.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "major",
+      "summary": "Run ticked plans started HEC-RAS for a plan with missing files without a word.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "README.md said the version stands beside Compute.",
+      "at": "README.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "With two choices in the question it was not clear which plans each is for.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "The steps asked for an engine version where none can be chosen.",
+      "at": "crates/app/src/make.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "The button that is off did not say why.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "README.md said that HEC-RAS always does all three steps itself.",
+      "at": "README.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "No test for a release of the same line beside a newer one.",
+      "at": "crates/app/src/steps_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "minor",
+      "summary": "A new date on a projection file of a drawing layer outside Features gives \"Inputs changed\".",
+      "at": "crates/core/src/native/geometry.rs",
+      "outcome": "later",
+      "why": "The step can be run again, and nothing is lost.",
+      "issue": 148
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "minor",
+      "summary": "With only HEC-RAS 6.0 or 6.7 Beta 5 the same Pre-compute can still be offered again.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "later",
+      "why": "Such an installation is rare, and the question names the release.",
+      "issue": 148
+    },
+    {
+      "lane": "files, runs and agents",
+      "severity": "minor",
+      "summary": "Without Python, a 6.6 chosen on the page is offered in the question although it can not be made.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "later",
+      "why": "Nothing is lost: the preparation ends with the reason.",
+      "issue": 148
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "When a plan stops in the question, only the first reason is shown.",
+      "at": "crates/app/src/before.rs",
+      "outcome": "later",
+      "why": "The plan's page shows all of them.",
+      "issue": 148
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "With only the Rust program there, the line above the steps names only what is missing.",
+      "at": "crates/app/src/steps.rs",
+      "outcome": "later",
+      "why": "Pre-compute works all the same.",
+      "issue": 148
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "A Compute that was taken over after a restart has a card without a badge.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "later",
+      "why": "Looks only.",
+      "issue": 148
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "In a narrow panel the progress keeps room for a line that is not there.",
+      "at": "crates/app/src/look.rs",
+      "outcome": "later",
+      "why": "Looks only.",
+      "issue": 148
+    },
+    {
+      "lane": "window, words and tests",
+      "severity": "minor",
+      "summary": "No test notices when the guard against making a shared geometry twice is gone.",
+      "at": "crates/app/src/steps_tests.rs",
+      "outcome": "later",
+      "why": "The guard itself works.",
+      "issue": 148
+    }
+  ],
+  "files_reviewed": [
+    "README.md",
+    "changelog.d/143.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/before.rs",
+    "crates/app/src/before_tests.rs",
+    "crates/app/src/choices_tests.rs",
+    "crates/app/src/early.rs",
+    "crates/app/src/early_tests.rs",
+    "crates/app/src/forced_end_tests.rs",
+    "crates/app/src/frame.rs",
+    "crates/app/src/frame_tests.rs",
+    "crates/app/src/layer_panel.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/look.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/offer.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/progress_tests.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/app/src/small_window_tests.rs",
+    "crates/app/src/steps.rs",
+    "crates/app/src/steps_tests.rs",
+    "crates/app/src/tables_panel.rs",
+    "crates/app/src/tables_tests.rs",
+    "crates/app/src/tests.rs",
+    "crates/app/src/validation/last_tests.rs",
+    "crates/app/src/validation/repairs.rs",
+    "crates/core/examples/fake_engine.rs",
+    "crates/core/src/commands.rs",
+    "crates/core/src/native.py",
+    "crates/core/src/native.rs",
+    "crates/core/src/native/crash_tests.rs",
+    "crates/core/src/native/geometry.rs",
+    "crates/core/src/native/job.rs",
+    "crates/core/src/project.rs",
+    "crates/core/src/solvers.rs",
+    "crates/core/src/solvers/table.rs",
+    "docs/rules.md",
+    "scripts/test_native.py",
+    "skills/ras-commander-desktop/SKILL.md"
+  ],
+  "not_checked": "A computer that really has only 7.0.1 or 6.5, an agent connected to the real window, a graphics card and a network drive. Gemini accepted commit aba41e9d; the last small repairs after it were confirmed by Claude alone."
+}
