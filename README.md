@@ -132,17 +132,23 @@ with the engine's message.
 ## Agents
 
 **Agent access** lets an MCP client, such as Claude Code, work in the open window. It is off until
-you turn it on, and then stays on until you turn it off, also after a restart. It has six tools:
+you turn it on. Turning access off in any window also turns it off for the next start unless you
+switch it on again. There are six tools:
 `project_state`, `select_plan`, `start_run`, `run_status`, `snapshot` and `view_map`.
 
 On Windows, choose **Agent access** and **Copy MCP entry**. Add that entry to your agent program
 as a local MCP server. The command is the full path to `ras-commander-desktop.exe` and the arguments
-are `["mcp"]`. The first tool call finds or opens a window. Allow access in just the window you want.
+are `["mcp"]`. In Claude Code, use `claude mcp add-json ras-commander-desktop '<the copied entry>'`.
+
+The first tool call uses the window you last used among those with access on. If no window is open,
+the helper opens one. It stays with that window and warns the agent before switching to another.
+If you close the window, the same helper won't reopen it. A new chat can open one.
 While access is on, any agent program you use on this computer can use this window. If a call
 loses its connection, check what happened before asking again. The helper never repeats it.
 
 - Every run an agent asks for waits for **Allow this run** in the window.
-- The optional HTTP server listens on this computer only, on a random port, and needs a new token each time.
+- Whenever access is on, the HTTP server listens on this computer only, on a random port, and needs a
+  new token each time.
 - The window shows that access is on. Each call is written to `agent-log.jsonl` in the settings folder.
 - No tool opens another project, changes a file of the model or runs code. `snapshot` writes its own.
 

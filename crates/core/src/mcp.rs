@@ -342,6 +342,12 @@ mod tests {
         );
         let instructions = hello["result"]["instructions"].as_str().unwrap();
         assert!(instructions.contains("RAS Commander Desktop"));
+        assert!(
+            instructions.contains(
+                "Only the person turns access on or off, and only the person allows a run."
+            )
+        );
+        assert!(!instructions.contains("your click"));
         let newer = ask("initialize", json!({"protocolVersion": "2999-01-01"}));
         assert_eq!(newer["result"]["protocolVersion"], VERSIONS[0]);
         let tools = ask("tools/list", json!({}));

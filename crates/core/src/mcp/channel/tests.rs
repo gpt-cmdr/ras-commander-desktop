@@ -66,6 +66,17 @@ fn child() {
         until(|| !dir.exists());
         return;
     }
+    let name = role.to_str().unwrap();
+    let record = dir.join(format!("{}-{name}", process::id()));
+    if name == "frozen" {
+        let scope = Scope::new(&key).unwrap();
+        let listener = scope.bind(scope.path(process::id())).unwrap();
+        fs::write(record, []).unwrap();
+        let _pipe = listener.accept().unwrap();
+        fs::write(dir.join("accepted"), []).unwrap();
+        until(|| !dir.exists());
+        return;
+    }
     let Some(channel) = Channel::listen(&key, role == "auto").unwrap() else {
         return;
     };
@@ -73,16 +84,28 @@ fn child() {
         until(|| dir.join("loaded").exists());
     }
     let server = Server::start(|| {}).unwrap();
-    if role != "off" && role != "auto" {
+    if !name.starts_with("off") && role != "auto" {
         channel.allow(&server);
     }
+    channel.focused();
     let wake = dir.join("knock");
-    channel.ready(move || fs::write(&wake, []).unwrap());
-    let name = role.to_str().unwrap();
-    let record = dir.join(format!("{}-{name}", std::process::id()));
+    channel.ready(move || {
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&wake)
+            .unwrap()
+            .write_all(&process::id().to_le_bytes())
+            .unwrap();
+    });
     fs::write(&record, []).unwrap();
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(25) && dir.exists() && !dir.join("close").exists() {
+        if name == "first" && dir.join("focus").exists() {
+            channel.focused();
+            fs::write(dir.join("focused"), []).unwrap();
+            fs::remove_file(dir.join("focus")).unwrap();
+        }
         for msg in server.messages() {
             if let Message::Call {
                 reply, name: tool, ..
@@ -210,31 +233,133 @@ fn two_helpers_start_one_window() {
     b.close();
 }
 #[test]
-fn only_the_allowed_window_and_never_a_guess() {
+fn last_focus_then_stay_until_closed_and_warn_before_changing() {
     let t = Trial::new();
-    let (mut off, file) = t.window("off");
-    let mut h = t.helper();
-    let denied = h.call();
-    assert_eq!(
-        denied["result"]["content"][0]["text"],
-        "The person hasn't allowed agents yet"
-    );
-    assert!(!denied.to_string().contains("project"));
-    assert!(t.0.join("knock").is_file());
     let (mut a, _) = t.window("first");
+    let mut h = t.helper();
     assert!(h.call().to_string().contains("first"));
-    let (mut b, path) = t.window("second");
-    assert_eq!(h.call()["result"]["isError"], true);
-    assert!(fs::read(path).unwrap().is_empty() && fs::read(file).unwrap().is_empty());
+    let (mut b, file) = t.window("second");
+    assert!(t.helper().call().to_string().contains("second"));
+    assert!(h.call().to_string().contains("first"));
+    fs::write(t.0.join("focus"), []).unwrap();
+    until(|| t.0.join("focused").is_file());
+    assert!(t.helper().call().to_string().contains("first"));
     a.kill().unwrap();
     a.wait().unwrap();
+    assert!(h.call().to_string().contains("Nothing was sent"));
+    assert_eq!(fs::read(file).unwrap(), b"x");
     assert!(h.call().to_string().contains("second"));
-    for c in [&mut off, &mut b] {
-        c.kill().unwrap();
-        c.wait().unwrap();
-    }
-    h.close();
+    b.kill().unwrap();
+    b.wait().unwrap();
 }
+
+#[test]
+fn only_knock_once_in_the_last_window_when_all_are_off() {
+    let t = Trial::new();
+    let (mut a, _) = t.window("off");
+    let (mut b, _) = t.window("off2");
+    let mut h = t.helper();
+    for _ in 0..2 {
+        let denied = h.call();
+        assert_eq!(denied["result"]["content"][0]["text"], OFF);
+        assert!(!denied.to_string().contains("project"));
+    }
+    assert_eq!(fs::read(t.0.join("knock")).unwrap(), b.id().to_le_bytes());
+    for w in [&mut a, &mut b] {
+        w.kill().unwrap();
+        w.wait().unwrap();
+    }
+}
+
+#[test]
+fn finding_an_enabled_window_is_quiet() {
+    let t = Trial::new();
+    let (mut a, _) = t.window("first");
+    let (mut b, _) = t.window("off");
+    assert!(t.helper().call().to_string().contains("first"));
+    assert!(!t.0.join("knock").exists());
+    for w in [&mut a, &mut b] {
+        w.kill().unwrap();
+        w.wait().unwrap();
+    }
+}
+
+#[test]
+fn a_loading_window_does_not_hide_an_enabled_one() {
+    let t = Trial::new();
+    let mut b = command("loading", &t.0)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    until(|| t.scope().windows().unwrap().0.contains(&b.id()));
+    let (mut a, _) = t.window("first");
+    let reply = t.helper().call();
+    for w in [&mut a, &mut b] {
+        w.kill().unwrap();
+        w.wait().unwrap();
+    }
+    assert!(reply.to_string().contains("first"), "{reply}");
+}
+
+#[test]
+fn a_frozen_window_does_not_hide_an_enabled_one() {
+    let t = Trial::new();
+    let (mut a, _) = t.window("first");
+    let mut h = t.helper();
+    assert!(h.call().to_string().contains("first"));
+    let (mut b, _) = t.window("frozen");
+    let pinned = h.call();
+    assert!(!t.0.join("accepted").exists());
+    let fresh = t.helper().call();
+    assert!(t.0.join("accepted").exists());
+    for w in [&mut a, &mut b] {
+        w.kill().unwrap();
+        w.wait().unwrap();
+    }
+    for reply in [pinned, fresh] {
+        assert!(reply.to_string().contains("first"), "{reply}");
+    }
+}
+
+#[test]
+fn a_timeout_during_opening_is_still_starting() {
+    let t = Trial::new();
+    let scope = t.scope();
+    let _gate = scope.bind(scope.path("starting")).unwrap();
+    let (mut w, _) = t.window("frozen");
+    let reply = t.helper().call();
+    w.kill().unwrap();
+    w.wait().unwrap();
+    assert_eq!(reply["result"]["content"][0]["text"], STARTING);
+}
+
+#[test]
+fn no_helper_reopens_a_window_the_person_closed() {
+    let t = Trial::new();
+    let (mut w, _) = t.window("first");
+    let mut helpers = [t.helper(), t.helper(), t.helper()];
+    for h in &mut helpers {
+        assert!(h.call().to_string().contains("first"));
+    }
+    w.kill().unwrap();
+    w.wait().unwrap();
+    for h in &mut helpers {
+        assert!(h.call().to_string().contains("closed"));
+    }
+    assert!(!t.0.join("starts").exists());
+}
+
+#[test]
+fn allow_clears_a_knock_and_deny_releases_access() {
+    let c = Channel::default();
+    c.0.lock().unwrap().asked = true;
+    let server = Server::start(|| {}).unwrap();
+    c.allow(&server);
+    assert!(!c.asked());
+    c.deny();
+    assert!(c.0.lock().unwrap().access.is_none());
+}
+
 #[test]
 fn no_replay_after_a_kill_and_no_wait_on_eof() {
     let t = Trial::new();
@@ -250,6 +375,7 @@ fn no_replay_after_a_kill_and_no_wait_on_eof() {
     fs::remove_file(t.0.join("resume")).unwrap();
     assert_eq!(error["id"], 8);
     assert!(error.to_string().contains("lost"), "{error}");
+    assert!(h.call().to_string().contains("Nothing was sent"));
     assert!(h.call().to_string().contains("second"));
     assert_eq!(fs::read(&file).unwrap(), b"x");
     h.send(ASK);
@@ -309,6 +435,13 @@ fn turning_off_withholds_a_pending_answer() {
         reply["result"]["content"][0]["text"],
         "Agent access was switched off during this call."
     );
+    let (mut b, other) = t.window("second");
+    assert!(h.call().to_string().contains("Nothing was sent"));
+    assert!(fs::read(other).unwrap().is_empty());
+    assert!(h.call().to_string().contains("second"));
+    assert!(!t.0.join("knock").exists());
+    b.kill().unwrap();
+    b.wait().unwrap();
     h.close();
     a.kill().unwrap();
     a.wait().unwrap();
@@ -445,6 +578,33 @@ fn eof_completes_the_last_line() {
 }
 
 #[test]
+fn a_window_that_just_disappeared_is_closed() {
+    let t = Trial::new();
+    let scope = t.scope();
+    let (mut w, _) = t.window("first");
+    let pid = scope.windows().unwrap().0[0];
+    w.kill().unwrap();
+    w.wait().unwrap();
+    assert!(matches!(
+        Route::default().probe(&scope, pid, Instant::now() + QUICK),
+        Err(CLOSED)
+    ));
+}
+
+#[test]
+fn only_one_automatic_start_can_be_opening() {
+    let t = Trial::new();
+    let scope = t.scope();
+    let _starting = scope.bind(scope.path("starting")).unwrap();
+    let _opening = scope.bind(scope.path("opening")).unwrap();
+    assert!(
+        Channel::listen(t.0.file_name().unwrap().to_str().unwrap(), true)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn a_late_automatic_start_steps_aside() {
     let t = Trial::new();
     let scope = t.scope();
@@ -494,7 +654,7 @@ fn limits_and_switch_off_before_sending() {
         read(&pipe, &mut [0], Instant::now()).unwrap_err().kind(),
         io::ErrorKind::TimedOut
     );
-    read(&pipe, &mut [0], Instant::now() + QUICK).unwrap();
+    read(&pipe, &mut [0; 9], Instant::now() + QUICK).unwrap();
     let mut h = t.helper();
     h.send(ASK);
     until(|| fs::read(&file).unwrap() == b"x");

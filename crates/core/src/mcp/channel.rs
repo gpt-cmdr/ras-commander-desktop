@@ -16,7 +16,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use winsafe::{HPROCESS, TokenInfo, co};
 
@@ -207,6 +207,7 @@ struct State {
     access: Option<Access>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
     asked: bool,
+    focused: u64,
 }
 
 /// Kept by the window even when the person has not enabled access.
@@ -248,27 +249,14 @@ impl Channel {
                 {
                     continue;
                 }
-                let mut state = state.lock().unwrap();
-                let Some(current) = state.access.clone() else {
-                    let status = if state.wake.is_some() { 0 } else { 3 };
-                    let wake = state.wake.clone().filter(|_| !state.asked);
-                    state.asked = true;
-                    drop(state);
-                    if let Some(wake) = wake {
-                        wake();
-                    }
-                    let _ = pipe.write_all(&[status]);
-                    continue;
-                };
-                drop(state);
                 if busy.load(Ordering::Relaxed) >= MAX_AT_ONCE {
-                    let _ = pipe.write_all(&[2]);
+                    let _ = pipe.write_all(&[2; 9]);
                     continue;
                 }
                 let active = busy.clone();
                 active.fetch_add(1, Ordering::Relaxed);
                 thread::spawn(move || {
-                    let _ = serve(&pipe, current);
+                    let _ = serve(&pipe, &state);
                     active.fetch_sub(1, Ordering::Relaxed);
                 });
             }
@@ -277,6 +265,12 @@ impl Channel {
     }
     pub fn ready(&self, wake: impl Fn() + Send + Sync + 'static) {
         self.0.lock().unwrap().wake = Some(Arc::new(wake));
+    }
+    pub fn focused(&self) {
+        self.0.lock().unwrap().focused = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_micros() as u64;
     }
     pub fn asked(&self) -> bool {
         self.0.lock().unwrap().asked
@@ -293,8 +287,43 @@ impl Channel {
         });
     }
 }
-fn serve(mut pipe: &Pipe, access: Access) -> io::Result<()> {
-    pipe.write_all(&[1])?;
+// Discovery is quiet. Only the chosen window gets a call or an explicit knock.
+fn serve(mut pipe: &Pipe, state: &Mutex<State>) -> io::Result<()> {
+    // Sort by access first, then by last focus (most significant byte first).
+    let mut hello = [0; 9];
+    let access = {
+        let s = state.lock().unwrap();
+        hello[0] = if s.access.is_some() {
+            1
+        } else if s.wake.is_some() {
+            0
+        } else {
+            3
+        };
+        hello[1..].copy_from_slice(&s.focused.to_be_bytes());
+        s.access.clone()
+    };
+    pipe.write_all(&hello)?;
+    let Some(access) = access else {
+        if hello[0] == 0 {
+            let mut knock = [0];
+            read(pipe, &mut knock, Instant::now() + QUICK)?;
+            let wake = {
+                let mut s = state.lock().unwrap();
+                if knock == [1] && s.access.is_none() && !s.asked {
+                    s.asked = true;
+                    s.wake.clone()
+                } else {
+                    None
+                }
+            };
+            if let Some(wake) = wake {
+                wake();
+            }
+            pipe.write_all(&[1])?;
+        }
+        return Ok(());
+    };
     let body = receive(pipe, MAX_BODY as usize, Instant::now() + QUICK)?;
     let mut answer = None;
     if !access.stopped.load(Ordering::Acquire) {
@@ -316,23 +345,61 @@ const STARTING: &str = "The window is still starting. Nothing was sent. Try agai
 const BUSY: &str = "The window is busy. Nothing was sent. Try again shortly.";
 const UNAVAILABLE: &str = "Cannot reach the window. Nothing was sent. Open it and try again.";
 
-// One status byte before any call data: 0 off, 1 ready, 2 busy, 3 loading settings.
+const CLOSED: &str = "The window was closed. Nothing was sent. Open it to continue.";
+const CHANGED: &str = "The previous window closed or access was switched off. Nothing was sent. \
+                       The next call goes to another window. Ask for the project first.";
+
+// One per helper. Serialize discovery, not calls waiting for an answer.
+#[derive(Default)]
+struct Route {
+    seen: bool,
+    used: Option<u32>,
+}
+const OTHER: &str = "Only another copy of the program is open. Nothing was sent. \
+                     Open the copy in your MCP entry.";
+impl Route {
+    fn probe(
+        &mut self,
+        scope: &Scope,
+        pid: u32,
+        end: Instant,
+    ) -> Result<([u8; 9], Pipe), &'static str> {
+        let pipe = match scope.connect(pid, end) {
+            Ok(p) => p,
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(OTHER),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(CLOSED),
+            Err(_) => return Err(UNAVAILABLE),
+        };
+        self.seen = true;
+        let mut hello = [0; 9];
+        read(&pipe, &mut hello, end).map_err(|_| UNAVAILABLE)?;
+        match hello[0] {
+            0 | 1 => Ok((hello, pipe)),
+            2 => Err(BUSY),
+            3 => Err(STARTING),
+            _ => Err(UNAVAILABLE),
+        }
+    }
+}
 fn choose(
     scope: &Scope,
     end: Instant,
-    launched: &AtomicBool,
+    route: &mut Route,
     launch: &dyn Fn(&str) -> io::Result<()>,
 ) -> Result<Pipe, &'static str> {
-    'find: while Instant::now() < end {
-        let (windows, starting) = scope.windows().map_err(|_| UNAVAILABLE)?;
+    let mut loading = false;
+    while Instant::now() < end {
+        let (mut windows, starting) = scope.windows().map_err(|_| UNAVAILABLE)?;
         if windows.is_empty() {
+            loading = true;
             if !starting && let Ok(lock) = scope.bind(scope.path("starting")) {
                 if !scope.windows().map_err(|_| UNAVAILABLE)?.0.is_empty() {
                     continue;
                 }
-                if launched.swap(true, Ordering::Relaxed) {
-                    return Err("The window was closed. Nothing was sent. Open it to continue.");
+                if route.seen {
+                    return Err(CLOSED);
                 }
+                route.seen = true;
                 launch(&scope.image).map_err(|_| UNAVAILABLE)?;
                 let scope = scope.clone();
                 thread::spawn(move || {
@@ -344,39 +411,62 @@ fn choose(
                 });
             }
         } else {
-            let mut chosen = None;
-            let mut reason = "Only another copy of the program is open. Nothing was sent. \
-                              Open the copy in your MCP entry.";
+            let mut best = None;
+            let mut rank = [0; 9];
+            let mut reason = OTHER;
+            let mut waiting = starting;
+            windows.sort_unstable_by_key(|&pid| Some(pid) != route.used);
+            let several = windows.len() > 1;
             for pid in windows {
-                let pipe = match scope.connect(pid, end) {
-                    Ok(p) => p,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                        if reason != OFF {
-                            reason = UNAVAILABLE;
-                        }
-                        continue;
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => continue,
-                    Err(_) => return Err(UNAVAILABLE),
+                let pinned = route.used == Some(pid);
+                let until = if several && !pinned {
+                    end.min(Instant::now() + Duration::from_millis(200))
+                } else {
+                    end
                 };
-                let mut status = [0];
-                read(&pipe, &mut status, end).map_err(|_| UNAVAILABLE)?;
-                match status[0] {
-                    0 => reason = OFF,
-                    1 => {
-                        if chosen.replace(pipe).is_some() {
-                            return Err("Allow agent access in just one window. Nothing was sent.");
+                match route.probe(scope, pid, until) {
+                    Ok((hello, pipe)) if pinned && hello[0] == 1 => return Ok(pipe),
+                    Ok((hello, pipe)) if best.is_none() || hello > rank => {
+                        rank = hello;
+                        best = Some((pid, pipe));
+                    }
+                    Ok(_) | Err(OTHER) => (),
+                    Err(STARTING) => waiting = true,
+                    Err(CLOSED) => {
+                        if reason == OTHER {
+                            reason = CLOSED;
                         }
                     }
-                    2 => return Err(BUSY),
-                    3 => {
-                        thread::sleep(Duration::from_millis(30));
-                        continue 'find;
+                    Err(e) => {
+                        reason = e;
+                        if pinned {
+                            break;
+                        }
                     }
-                    _ => return Err(UNAVAILABLE),
                 }
             }
-            return chosen.ok_or(reason);
+            if let Some((pid, mut pipe)) = best {
+                if rank[0] == 1 {
+                    if route.used.replace(pid).is_some() {
+                        return Err(CHANGED);
+                    }
+                    return Ok(pipe);
+                }
+                if !waiting && matches!(reason, OTHER | CLOSED) {
+                    pipe.write_all(&[1])
+                        .and_then(|_| read(&pipe, &mut [0], end))
+                        .map_err(|_| UNAVAILABLE)?;
+                    return Err(OFF);
+                }
+            }
+            if !waiting {
+                return Err(if loading && reason == UNAVAILABLE {
+                    STARTING
+                } else {
+                    reason
+                });
+            }
+            loading = true;
         }
         thread::sleep(Duration::from_millis(30));
     }
@@ -407,7 +497,7 @@ pub fn stdio() {
 fn stdio_for(key: &str, launch: impl Fn(&str) -> io::Result<()> + Send + Sync + 'static) {
     let scope = Arc::new(Scope::new(key));
     let launch = Arc::new(launch);
-    let launched = Arc::new(AtomicBool::new(false));
+    let route = Arc::new(Mutex::new(Route::default()));
     let busy = Arc::new(AtomicUsize::new(0));
     let mut input = io::stdin().lock();
     let output = |value: Value| {
@@ -452,7 +542,7 @@ fn stdio_for(key: &str, launch: impl Fn(&str) -> io::Result<()> + Send + Sync + 
             continue;
         }
         let (scope, launch, busy) = (scope.clone(), launch.clone(), busy.clone());
-        let launched = launched.clone();
+        let route = route.clone();
         busy.fetch_add(1, Ordering::Relaxed);
         thread::spawn(move || {
             let now = Instant::now();
@@ -460,7 +550,7 @@ fn stdio_for(key: &str, launch: impl Fn(&str) -> io::Result<()> + Send + Sync + 
                 .as_ref()
                 .as_ref()
                 .map_err(|_| UNAVAILABLE)
-                .and_then(|s| choose(s, now + QUICK, &launched, &*launch))
+                .and_then(|s| choose(s, now + QUICK, &mut route.lock().unwrap(), &*launch))
                 .and_then(|pipe| {
                     // No discovery, restart or retry after this point.
                     send(&pipe, &line, Instant::now() + QUICK).map_err(|_| LOST)?;

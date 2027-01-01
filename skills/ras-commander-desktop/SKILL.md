@@ -5,15 +5,15 @@ description: Drive an open RAS Commander Desktop window through its MCP tools - 
 
 # Working in an open RAS Commander Desktop window
 
-On Windows, choose **Agent access** and **Copy MCP entry**. Add that entry to your agent program
-as a local MCP server. The command is the full path to `ras-commander-desktop.exe` and the arguments
-are `["mcp"]`. The first tool call finds or opens a window. Allow access in just the window you want.
-Agent access stays on until you turn it off. While this is on, any agent program you use on this
-computer can use this window. Each run still needs your click. If a call loses its connection,
-check what happened before asking again. The helper never repeats it.
+Only the person turns access on or off, and only the person allows a run.
+On Windows the person can use **Copy MCP entry** in **Agent access** to connect your program.
+The first tool call finds or opens a window. The helper stays with the window it used.
+If it reports a change of window, nothing was sent and your next call should be
+`project_state` to check the project in the other window.
+If a call loses its connection, check what happened before asking again. The helper never repeats it.
 
-The person may be away. The computer must be awake and the person signed in. Keep the window open. It can be minimised. The tools act on the project they have open; there is no tool to open
-another one.
+The person may be away. The computer must be awake and the person signed in. The window can be
+minimised. The tools act on the open project. There is no tool to open another one.
 
 1. `project_state` first. It lists the plans and, for the selected plan, each solver's answer:
    `can_run`, or `refuses` with what blocks the plan and, when a permission would admit it, `needs`.

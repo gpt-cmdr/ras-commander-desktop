@@ -259,6 +259,12 @@ impl App {
     }
 
     pub(super) fn answer_agent(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if let Some(channel) = &self.agent.channel
+            && ctx.input(|i| i.focused)
+        {
+            channel.focused();
+        }
         if self.agent.server.as_ref().is_some_and(Server::is_done) {
             // It ended without being switched off.
             self.agent.server = None;
@@ -882,7 +888,11 @@ impl App {
             ui.strong("An agent asks for access to this window.");
         }
         ui.checkbox(on, "Allow an agent to use this window");
-        ui.label("While this is on, any agent program you use on this computer can use this window. Each run still needs your click.");
+        #[cfg(windows)]
+        ui.label("While this is on, any agent program you use on this computer can see the open project, select plans, ask for runs and look at the map in this window.");
+        #[cfg(not(windows))]
+        ui.label("While this is on, an agent with the token can see the open project, select plans, ask for runs and look at the map in this window.");
+        ui.label("You approve each run here.");
         ui.small("Stays on until you turn it off, normally also after a restart.");
         ui.small("What an agent reads can go to the AI service it uses.");
         #[cfg(windows)]
