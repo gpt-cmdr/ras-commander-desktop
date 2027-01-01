@@ -1375,7 +1375,7 @@ fn main_case(
     (page(app), log, dir)
 }
 
-fn stopped_batch(name: &str) -> (Window, PathBuf) {
+fn check_stop(name: &str, stop: fn(&mut Window)) {
     let (app, log) = logged(name, "");
     let dir = app
         .project
@@ -1391,7 +1391,11 @@ fn stopped_batch(name: &str) -> (Window, PathBuf) {
     let _ = solver_folder(&mut h);
     press(&mut h, "Plans");
     h.run_steps(5);
-    (h, log)
+    stop(&mut h);
+    h.run_steps(4);
+    settled(&mut h);
+    assert!(starts(&log).is_empty());
+    close_test(h);
 }
 
 fn roomy(test: fn()) {
@@ -1491,29 +1495,27 @@ fn missing_round2_stop_solver_in_validate() {
 #[test]
 fn missing_round2_stop_in_steps() {
     let _window = one_window();
-    let (mut h, log) = stopped_batch("stop-steps");
-    if h.query_by_label("Stop, Compute").is_none() {
-        press(&mut h, "Steps");
-        h.run_steps(4);
-    }
-    h.get_by_label("Stop, Compute").click();
-    h.run_steps(4);
-    settled(&mut h);
-    assert!(starts(&log).is_empty());
-    close_test(h);
+    roomy(|| {
+        check_stop("stop-steps", |h| {
+            if h.query_by_label("Stop, Compute").is_none() {
+                press(h, "Steps");
+                h.run_steps(4);
+            }
+            h.get_by_label("Stop, Compute").click();
+        })
+    });
 }
 
 #[test]
 fn missing_round2_stop_in_runs() {
     let _window = one_window();
-    let (mut h, log) = stopped_batch("stop-in-runs");
-    h.state_mut().below = Some(crate::Tab::Runs);
-    h.run_steps(6);
-    h.get_all_by_label("Stop").last().unwrap().click();
-    h.run_steps(4);
-    settled(&mut h);
-    assert!(starts(&log).is_empty());
-    close_test(h);
+    roomy(|| {
+        check_stop("stop-in-runs", |h| {
+            h.state_mut().below = Some(crate::Tab::Runs);
+            h.run_steps(6);
+            h.get_all_by_label("Stop").last().unwrap().click();
+        })
+    });
 }
 
 fn found_case(name: &str, by: &str, installed: &[&str]) {
