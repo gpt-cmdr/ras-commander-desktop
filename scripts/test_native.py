@@ -176,7 +176,9 @@ class Watching(unittest.TestCase):
         native = script([ras])
         watch = native.Watch(self.project, "02")
         self.errors.write_text("only a note")
-        self.look(watch, 60)
+        # All 60 simulated seconds can fit in one tick of the Windows clock.
+        with mock.patch.object(time, "monotonic_ns", side_effect=range(60)):
+            self.look(watch, 60)
         self.assertFalse(ras.ended or watch.stopped)
         # A program of its own that seems to do nothing is work too.
         solver = Made(12, "RasUnsteady64.exe")
