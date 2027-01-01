@@ -738,7 +738,7 @@ impl App {
                 look::dense(ui);
                 egui::ScrollArea::vertical()
                     .id_salt("plans")
-                    .max_height(ui.available_height() * 0.17)
+                    .max_height(ui.available_height() * 0.225)
                     .show(ui, |ui| {
                         for (i, p) in project.plans.iter().enumerate() {
                             let name = format!("{}  {}", p.number, p.title);
@@ -773,7 +773,9 @@ impl App {
                         }
                     });
                 } else {
-                    ui.horizontal(|ui| ui.label("No results for this plan"));
+                    ui.horizontal(|ui| {
+                        ui.add_sized([130., 16.], egui::Label::new("No results for this plan"))
+                    });
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("files")

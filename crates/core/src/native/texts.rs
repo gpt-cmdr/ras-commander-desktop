@@ -84,11 +84,12 @@ impl Texts {
         }
         for (file, (when, hash)) in &mut self.1 {
             if let Some((size, _)) = when {
-                let last = std::cell::Cell::new(0);
+                let done = std::cell::Cell::new(0u64);
                 let now = Self::hash(file, stop, &|n| {
-                    let percent = (100 * n / (*size).max(1)) as usize;
-                    if last.replace(percent) != percent {
-                        say(percent)
+                    let percent = |bytes| 100 * bytes / (*size).max(1);
+                    let next = done.get() + n as u64;
+                    if percent(next) != percent(done.replace(next)) {
+                        say(percent(next) as usize)
                     }
                 });
                 if hash.is_some() && *hash != now || stamp(file) != *when {
@@ -99,13 +100,8 @@ impl Texts {
         }
         !stop.load(Ordering::Relaxed)
     }
-    pub fn hash(file: &Path, stop: &AtomicBool, say: &dyn Fn(u64)) -> Option<Hash> {
-        let n = std::cell::Cell::new(0);
-        crate::validate::hash(std::fs::File::open(file).ok()?, stop, None, &|bytes| {
-            n.set(n.get() + bytes as u64);
-            say(n.get())
-        })
-        .ok()
+    pub fn hash(file: &Path, stop: &AtomicBool, say: &dyn Fn(usize)) -> Option<Hash> {
+        crate::validate::hash(std::fs::File::open(file).ok()?, stop, None, say).ok()
     }
     fn names(&self) -> Data {
         let project = self.2.as_deref().unwrap_or(Path::new(""));
@@ -197,13 +193,9 @@ impl Texts {
 }
 
 fn project_units(text: Option<&[u8]>) -> Option<Hash> {
-    let mut hash = Sha256::new();
-    for line in text?.split(|b| *b == b'\n') {
-        if line.trim_ascii().ends_with(b" Units") {
-            hash.update(line.trim_ascii());
-        }
-    }
-    Some(hash.finalize().into())
+    let mut lines = text?.split(|b| *b == b'\n').map(<[u8]>::trim_ascii);
+    let units = lines.find(|line| line.ends_with(b" Units"));
+    holds(Some(units.unwrap_or_default()))
 }
 fn held(file: &Path) -> Option<Hash> {
     holds(std::fs::read(file).ok().as_deref())

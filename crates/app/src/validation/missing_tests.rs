@@ -656,6 +656,12 @@ fn missing_a4_versions_without_a_choice() {
     .enumerate()
     {
         let (said, plans) = asked(&format!("repair-a4-{n}"), authored, prepared, installed);
+        if prepared && installed.contains(&"6.6") {
+            assert!(
+                said.contains("as 6.6") && said.contains("Run HEC-RAS 6.6"),
+                "{said}"
+            );
+        }
         if !prepared && !said.contains(&format!("{plans} first")) {
             wrong.push(format!(
                 "{n}: prepares as another version than the page Plans ({plans})"
@@ -1189,4 +1195,47 @@ fn missing_large_window_with_notice() {
     release_solver(&mut h);
     settled(&mut h);
     assert_eq!(at, h.get_by_label("Run and compare").rect());
+}
+
+#[test]
+fn missing_older_run_without_result_hash() {
+    let _window = one_window();
+    let (app, _) = project("missing-legacy", "compare");
+    let mut h = page(app);
+    ready(&mut h);
+    press(&mut h, "HEC-RAS");
+    run(&mut h);
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (0, 1));
+    h.state_mut().runs[0].result_sha256 = None;
+    until(&mut h, "legacy files", |a| a.validation.missing.checked());
+    run(&mut h);
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (1, 1));
+    assert!(h.state().validation.table.is_some(), "{}", words(&h));
+}
+
+#[test]
+fn missing_found_file_older_than_geometry() {
+    let _window = one_window();
+    let (mut app, dir) = project("missing-by-date", "compare");
+    let result = dir.join("M.p02.hdf");
+    crate::validate_tests::result(&result, 0., false);
+    let old = std::time::SystemTime::now() - Duration::from_secs(120);
+    fs::File::options()
+        .write(true)
+        .open(&result)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    ready(&mut h);
+    assert!(
+        words(&h).contains("has changed since (by date)"),
+        "{}",
+        words(&h)
+    );
+    question(&mut h);
+    h.get_by_label_contains("Run HEC-RAS 7.0.2");
 }

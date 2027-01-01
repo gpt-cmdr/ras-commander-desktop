@@ -145,7 +145,6 @@ pub(crate) struct Batch {
     todo: [bool; 3],
     why: [Option<String>; 3],
     expected: Expected,
-
     checking: Option<Checking>,
     waiting: bool,
     ended: Option<Record>,
@@ -171,7 +170,8 @@ impl Batch {
                 {
                     let feature = refusals::in_words(&need.keys);
                     let why = checks::consequence(a);
-                    look::says(ui, Tone::Warn, format!("Allow {feature} · {why}"));
+                    let message = format!("Start runs allows {feature} · {why}");
+                    look::says(ui, Tone::Warn, message);
                     checks::why(ui, &[], &[(String::new(), String::new(), said)]);
                 }
             });
@@ -206,7 +206,7 @@ impl Batch {
         })
     }
     pub(crate) fn ended(&mut self, r: &Record) {
-        if self.waiting && r.plan == self.plan {
+        if self.waiting && r.plan == self.plan && r.asked() == Some(self.solver.flag()) {
             self.ended = Some(r.clone())
         }
     }
@@ -264,7 +264,9 @@ impl Batch {
 fn reason(s: &checks::Said) -> String {
     match s {
         Err(e) => e.clone(),
-        Ok(a) if checks::needs(a).is_some() => checks::consequence(a),
+        Ok(a) if checks::needs(a).is_some() => {
+            format!("Needs your permission. {}", checks::consequence(a))
+        }
         Ok(a) => refusals::reasons(&a.blocking).join("\n"),
     }
 }
@@ -302,12 +304,9 @@ impl App {
         let mut rules = self.version_for(p);
         let mut key = self.key_of(p);
         let release_of = |name: &str| Version::ALL.into_iter().find(|v| v.release() == name);
-        if let Some(k) = &mut key
-            && let Some(v) = release_of(&p.written_by)
-        {
-            k.version = Some(v)
+        if let Some(k) = &mut key {
+            k.version = release_of(&p.written_by).or(k.version)
         }
-
         let answer = key.as_ref().and_then(|k| {
             self.check(k.clone(), &ctx);
             self.answer(k, solver).cloned()
@@ -361,11 +360,8 @@ impl App {
         if prepare {
             let (runner, _) = self.runner(p, Task::Prepare, None);
             let recommended = runner.as_ref().ok().map(|h| h.release.name.as_str());
-            rules = chosen
-                .as_deref()
-                .or(recommended)
-                .and_then(release_of)
-                .or(rules);
+            let name = chosen.as_deref().or(recommended);
+            rules = name.and_then(release_of).or(rules);
         } else if let Some(r) = &request {
             rules = r.choice.version
         }
@@ -414,7 +410,7 @@ impl App {
         let plan = if self.can_tick(p) {
             Self::missing_files(p)
         } else {
-            Some("Unsteady plans only".into())
+            Some(p.error.as_deref().unwrap_or("Unsteady plans only").into())
         };
         let native = plan.clone().or_else(|| hec.as_ref().err().cloned());
         let mut engine = plan
@@ -456,9 +452,7 @@ impl App {
         let mut problem = read.and_then(|s| s.as_ref().err()).cloned();
         if batch.is_none() && self.before.is_none() {
             problem = problem.or_else(|| match computing {
-                Some(v) if !fits(v) => {
-                    Some(format!("HEC-RAS {v} is running. Wait for that run to end."))
-                }
+                Some(v) if !fits(v) => Some(format!("HEC-RAS {v} is running.")),
                 _ if waiting && !same && !pending => {
                     Some("Another solver or other settings are in use.".into())
                 }
@@ -472,21 +466,21 @@ impl App {
             .make
             .stage(n)
             .filter(|_| computing.is_some() || self.native_step(p, Task::Prepare).is_some());
+
         let single = |w: &native::Work| w.left.len() == 1 && w.left.contains(n);
         let only = self.make.work.as_ref().is_some_and(single);
         let watch = [computing.is_some(), waiting, false];
         let issues = [native.clone(), engine, native];
-        let mut ticks = [false; 3];
-        for j in 0..3 {
-            ticks[j] = if let Some(b) = batch {
+        let mut ticks: [bool; 3] = std::array::from_fn(|j| {
+            if let Some(b) = batch {
                 b.todo[j] || b.native == Some(j) || j == E && b.waiting
             } else if watch[j] {
                 j != E || same
             } else {
                 issues[j].is_none()
                     && panel.ticks[j].unwrap_or(j != AGAIN && rows[j].result.is_empty())
-            };
-        }
+            }
+        });
         let repeat = ticks[H] || rows[H].result.first().is_some_and(|r| r.known);
         ticks[AGAIN] &= repeat || batch.is_some();
         let mut now = [None, active.map(|a| a.run.standing()), None];
@@ -516,11 +510,8 @@ impl App {
             now[doing] = self.make.standing(n);
         }
         let existing = |j: usize| {
-            rows[j]
-                .result
-                .first()
-                .filter(|_| !ticks[j])
-                .map(|r| r.version.as_str())
+            let first = rows[j].result.first()?;
+            (!ticks[j]).then_some(first.version.as_str())
         };
         let as_version = existing(E).unwrap_or_else(|| rules.map_or("", |v| v.release()));
         let with = existing(H).unwrap_or(release);
@@ -579,10 +570,11 @@ impl App {
                         }
                         if running[j] {
                             let rust = j == E && waiting;
-                            let label = match (rust, only) {
-                                (true, _) => "Stop solver",
-                                (_, true) => "Stop HEC-RAS",
-                                _ => "Stop all HEC-RAS runs",
+                            let label = match (rust, only, j) {
+                                (true, _, _) => "Stop solver",
+                                (_, false, _) => "Stop all HEC-RAS runs",
+                                (_, _, E) => "Stop Pre-compute",
+                                _ => "Stop HEC-RAS",
                             };
                             let button = ui.button("Stop").accessible_name(label);
                             if button.on_hover_text(label).clicked() {
@@ -592,9 +584,11 @@ impl App {
                     });
                     ui.indent(j, |ui| {
                         if let Some(s) = &now[j] {
-                            look::read_as(&ui.small(s.text()), &s.read())
+                            let label = ui.label(Tone::Going.text(ui, &s.text()).small());
+                            look::read_as(&label, &s.read())
                         } else if running[j] {
-                            ui.small(if j == doing && work == Some(true) {
+                            let going = j == doing && work == Some(true);
+                            ui.small(if going {
                                 self.make.doing.text()
                             } else {
                                 "Waiting".into()
@@ -616,10 +610,10 @@ impl App {
                         }
                     });
                 }
-                if let Some(s) = &problem {
-                    ui.label(s);
-                }
-                if let Some(s) = &difference {
+                for s in [problem.as_ref(), difference.as_ref()]
+                    .into_iter()
+                    .flatten()
+                {
                     ui.small(s);
                 }
             });
@@ -649,12 +643,9 @@ impl App {
             None => (),
         }
         let free = self.batch.is_none() && self.before.is_none() && self.validation.work.is_none();
-        let can = free
-            && !pending
-            && !changed
-            && problem.is_none()
-            && ticks.contains(&true)
-            && self.being_read().is_none();
+        let ready =
+            free && !pending && !changed && problem.is_none() && self.being_read().is_none();
+        let can = ready && ticks.contains(&true);
         let leads = !compare || ticks.contains(&true);
         if look::button(ui, can, "Run and compare", leads).clicked() {
             let mut text = Vec::new();
@@ -693,7 +684,6 @@ impl App {
                 }
             }
 
-            let model = model.clone();
             let b = Batch {
                 plan: n.clone(),
                 project: project.path.clone(),
@@ -710,7 +700,7 @@ impl App {
                 todo,
                 why,
                 expected: Expected {
-                    model,
+                    model: model.clone(),
                     prepared,
                     results,
                 },
@@ -753,7 +743,17 @@ impl App {
             if check.stop.load(Relaxed) {
                 return None;
             }
-            let Some(files) = done else {
+            let current = |files: &&Expected| {
+                let selected = files.results.iter().flatten();
+                let used =
+                    |p: &Option<PathBuf>| selected.clone().any(|r| Some(&r.path) == p.as_ref());
+                let ok = |x| !matches!(x, Some(Err(_)));
+                let mut solver = self.runs.iter().filter(|r| used(&r.output));
+                let mut native = project.hec_ras_runs.iter().filter(|r| used(&r.output));
+                solver.all(|r| ok(r.same_model(&files.model)))
+                    && native.all(|r| ok(r.same_model(&files.model)))
+            };
+            let Some(files) = done.as_ref().filter(current) else {
                 self.validation.notice = Some(CHANGED);
                 return None;
             };
