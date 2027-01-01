@@ -1,0 +1,1 @@
+After a crash right at the start of a run, the next window now finds the running HEC-RAS or solver directly instead of waiting on PowerShell, so it takes the run over reliably even on a busy computer.

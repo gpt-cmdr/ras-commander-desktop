@@ -1,6 +1,7 @@
 //! HEC-RAS runs on Windows only, and a solver is found again only there.
 
 use super::{Control, EndState, Identity};
+use std::ffi::OsStr;
 use std::path::Path;
 
 pub(crate) fn host() -> Option<String> {
@@ -16,17 +17,7 @@ pub(crate) fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::remove_file(from)
 }
 
-pub(crate) enum Candidate {}
-
-pub(crate) fn scan(_: &str) -> Option<Vec<Candidate>> {
-    None
-}
-
-pub(crate) fn find(
-    _: &[Candidate],
-    _: &[String],
-    _: Option<&Path>,
-) -> Result<Option<Identity>, ()> {
+pub(crate) fn find(_: &[&OsStr], _: Option<&Path>) -> Result<Option<Identity>, ()> {
     Err(())
 }
 

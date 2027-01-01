@@ -28,3 +28,4 @@ sha2 = "=0.11.3"
 [target.'cfg(windows)'.dependencies]
 winsafe = { version = "=0.0.29", features = ["kernel", "advapi"] }
 interprocess = "=2.4.11"
+sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }

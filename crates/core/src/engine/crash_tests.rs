@@ -149,6 +149,10 @@ fn spawned() {
     live("spawned");
 }
 #[test]
+fn spawned_in_path_with_spaces_and_accents() {
+    live("spawned-café naïve Δέλτα");
+}
+#[test]
 fn working() {
     live("working");
 }
@@ -674,7 +678,7 @@ fn held_note() {
         .open(recovery::note_path(&stale, &req.notes).unwrap())
         .unwrap();
     assert_eq!(state(&req)["status"], "written");
-    recovery::Search::default().recover(&mut stale, &req.notes, None);
+    recovery::recover(&mut stale, &req.notes, None);
     assert_eq!(read(&path)["status"], "written");
 }
 #[test]

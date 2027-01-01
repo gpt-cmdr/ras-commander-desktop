@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "pull_request": 150,
+  "reviewed_commit": "919b0e92096a6c26ef398ac6b361c6bd09bfbba1",
+  "builder": {
+    "family": "google",
+    "model": "gemini-4-neon"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "anthropic",
+      "model": "claude-opus-5-6",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the 45 core tests of the search and of forced ends at the start of a run, and a job started through a python.bat on this branch and on main",
+        "the time of a search on a busy computer: 0.2 s, against 2 to 3 s with PowerShell",
+        "notes of the version before read by this one, and the other way round"
+      ],
+      "tried_to_break": [
+        "eleven parts of the search taken out one at a time",
+        "longer and deeper paths, and other programs with the same arguments: never taken for the one that is looked for",
+        "programs started through junctions, hard links, UNC paths, conda, venv and the shop alias",
+        "processes that can't be read or are just ending, and a hundred unfinished runs at once"
+      ]
+    }
+  ],
+  "rounds": 2,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A HEC-RAS run was given up while it went on when Python is started through a .bat.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A HEC-RAS run that was started as administrator still counts as gone for a window without those rights.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "later",
+      "why": "So in main too; the program behind Python isn't known there.",
+      "issue": 151
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Two tests could not fail for what their names say.",
+      "at": "crates/core/src/attempt/windows.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "With a hundred unfinished runs without a process number, the first opening takes 18 s instead of 2 s.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "later",
+      "why": "Only a forced end in the short gap at the start leaves such a run; in practice it is one or two.",
+      "issue": 151
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The text of the pull request left out what is opened to read a command line.",
+      "at": "changelog.d/150.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "When the project is opened before a .bat has started Python, the run counts as ended.",
+      "at": "crates/core/src/attempt/windows.rs",
+      "outcome": "later",
+      "why": "It needs a .bat as Python, a forced end in the short gap and a new window in the same moment. HEC-RAS is not left running.",
+      "issue": 151
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Two sentences in the text of the pull request were too wide.",
+      "at": "changelog.d/150.md",
+      "outcome": "fixed"
+    }
+  ],
+  "files_reviewed": [
+    "Cargo.lock",
+    "changelog.d/150.md",
+    "crates/core/Cargo.toml",
+    "crates/core/src/attempt.rs",
+    "crates/core/src/attempt/other.rs",
+    "crates/core/src/attempt/windows.rs",
+    "crates/core/src/engine.rs",
+    "crates/core/src/engine/crash_tests.rs",
+    "crates/core/src/engine/recovery.rs",
+    "crates/core/src/native/crash_tests.rs",
+    "crates/core/src/native/job.rs"
+  ],
+  "not_checked": "Real HEC-RAS and real solvers in the gap at the start of a run, Windows 10, and a session of another user."
+}
