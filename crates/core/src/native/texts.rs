@@ -126,6 +126,16 @@ impl Texts {
             .map(|(p, d)| (p.strip_prefix(root).unwrap_or(p).into(), d))
             .collect()
     }
+    /// Rust prepares one plan at a time. Keep its project, geometry and flow for recovery too.
+    pub(super) fn for_preparation(&self, plan: &str, named: &[String]) -> Self {
+        let mut texts = self.clone();
+        texts.0.retain(|(path, _)| {
+            let key = plan_number(path);
+            key == "prj" || key == plan || key.starts_with(NAMED) && named.contains(&key)
+        });
+        texts
+    }
+
     pub(super) fn for_plan(&self, p: &Path) -> bool {
         self.2.is_some() && self.0.iter().any(|(file, _)| file == p)
     }

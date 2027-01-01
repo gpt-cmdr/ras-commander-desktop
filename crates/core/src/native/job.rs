@@ -356,15 +356,15 @@ impl Job {
         let rust = order.precompute.as_ref();
         let rust = rust.filter(|_| order.task == Task::Prepare);
         if let Some(exe) = rust {
-            self.approved = order.texts.clone();
             for plan in &order.plans {
                 let n = plan_number(plan);
-                if !self.approved.is_empty() {
+                if !order.texts.is_empty() {
                     let bytes = fs::read(plan).map_err(|e| outside::unreadable(plan, &e))?;
-                    if self.approved.another(&n, Some(&bytes)) {
+                    if order.texts.another(&n, Some(&bytes)) {
                         return Err(super::CHANGED.into());
                     }
-                    outside::checked_names(order, plan, bytes)?;
+                    let named = outside::checked_names(order, plan, bytes)?;
+                    self.approved = order.texts.for_preparation(&n, &named);
                 }
                 say(Said::Doing(by_rust(&n)));
                 let made =
@@ -373,7 +373,9 @@ impl Job {
                 let mut c = quiet(exe);
                 c.arg("build").arg(plan);
                 c.arg("--out").arg(&out);
-                order.unchanged()?;
+                if self.approved.changed() {
+                    return Err(super::CHANGED.into());
+                }
                 let why = match self.launch(c, &out, Some(&n)) {
                     Err(e) => Some(format!("it did not start: {e}")),
                     Ok(child) => {
@@ -616,12 +618,12 @@ impl Job {
             return Some(Said::Doing(now.clone()));
         }
         let course = now.course.as_mut()?;
-        if said["ended"].is_string() {
+        if let Some(n) = said["ended"].as_str() {
             now.stuck = None;
             match self.task {
                 _ if said["error"].is_string() => {
-                    let plan = now.plan.as_deref().unwrap_or_default();
-                    now.what = format!("{} has ended with an error in {plan}", now.who);
+                    now.plan = Some(format!("p{n}"));
+                    now.what = format!("{} has ended with an error in p{n}", now.who);
                     now.course = None;
                 }
                 Task::Compute => course.see(Stage::Keeping, None, None, at),

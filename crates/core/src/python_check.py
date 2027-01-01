@@ -15,7 +15,7 @@ if importlib.util.find_spec("ras_commander") and importlib.util.find_spec("psuti
                 continue
             why = f"{found} is installed"
         except PackageNotFoundError:
-            why = "it is not installed"
+            why = "its version could not be read" if package == "ras-commander" else "it is not installed"
         except Exception:
             why = "its version could not be read"
         print(f"Keeping the mesh needs {name} {minimum} or newer, {why}.")

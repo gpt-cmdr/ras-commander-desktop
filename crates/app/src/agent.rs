@@ -1046,6 +1046,7 @@ impl App {
                 ui.small("The run gets a new folder. HEC-RAS files are not changed.");
                 if self.mesh_applies(p, task, None) {
                     ui.label(super::steps::mesh_line(self.agent.keep_mesh));
+                    Self::mesh_edits(ui, &[p], self.agent.keep_mesh);
                     if let Some(why) = self.mesh_problem() {
                         ui.small(why);
                     }

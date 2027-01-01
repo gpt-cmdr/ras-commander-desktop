@@ -275,6 +275,20 @@ impl App {
         self.make.tools.as_ref()?.ready()?.mesh_problem.as_deref()
     }
 
+    pub(super) fn mesh_edits(ui: &mut Ui, plans: &[&PlanRow], on: bool) {
+        if on
+            && plans.iter().any(|p| {
+                p.two_d == Some(true)
+                    && p.tables
+                        .iter()
+                        .flat_map(|v| v.iter())
+                        .any(|f| f.changed && Some(&f.path) == p.geometry_hdf.as_ref())
+            })
+        {
+            ui.small("Edits since then that reshape the mesh are not used.");
+        }
+    }
+
     pub(super) fn mesh_box(
         &self,
         ui: &mut Ui,
@@ -302,17 +316,7 @@ impl App {
             if plans.len() > 1 && !prior.is_empty() {
                 ui.small(format!("Already kept for {}.", prior.join(", ")));
             }
-            if *on
-                && plans.iter().any(|p| {
-                    p.two_d == Some(true)
-                        && p.tables
-                            .iter()
-                            .flat_map(|v| v.iter())
-                            .any(|f| f.changed && Some(&f.path) == p.geometry_hdf.as_ref())
-                })
-            {
-                ui.small("Edits since then that reshape the mesh are not used.");
-            }
+            Self::mesh_edits(ui, plans, *on);
             if rust_first {
                 ui.small(
                     "This applies only if HEC-RAS runs. Rust Pre-compute does not lock the mesh.",
@@ -488,7 +492,10 @@ impl App {
     /// Looks at the plans again when one of them has other files by now. Nothing starts by itself then
     /// if the question was open. An answer to it still holds if the same is found again.
     pub(super) fn look_again_before(&mut self, ctx: &egui::Context) {
-        let Some(mut before) = self.before.take_if(|b| b.compare.is_none()) else {
+        let Some(mut before) = self
+            .before
+            .take_if(|b| b.compare.is_none() && b.direct.is_none())
+        else {
             return;
         };
         if before.pressed.is_some() {
@@ -816,10 +823,11 @@ impl App {
                 ui.label(names(&d.plans));
                 let rust = plans.iter().any(|p| self.rust_first(p, d.task, None));
                 self.mesh_box(ui, &plans, rust, &mut before.keep_mesh);
+                let blocked = self.not_now(&plans);
                 ui.horizontal(|ui| {
                     start = primary(
                         ui,
-                        d.read.ready().is_some() && self.not_now(&plans).is_none(),
+                        d.read.ready().is_some() && blocked.is_none(),
                         "Start job",
                     )
                     .clicked();
@@ -828,6 +836,9 @@ impl App {
                         ui.small("Reading inputs…");
                     }
                 });
+                if let Some(why) = blocked {
+                    ui.small(why);
+                }
             });
             if start {
                 let keep = before.keep_mesh == Some(true);
