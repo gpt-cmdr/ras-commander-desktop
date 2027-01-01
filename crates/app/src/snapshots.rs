@@ -434,19 +434,6 @@ pub fn key(r: &engine::Request) -> String {
 pub fn native_key(plan: &str) -> String {
     format!("{plan}-hec-ras")
 }
-fn solver_name(record: &Record) -> String {
-    let label = |s| engine::Solver::from_flag(s).map(engine::Solver::label);
-    let Some(ran) = record.solver() else {
-        return "Solver not reported".into();
-    };
-    let name = label(ran).unwrap_or(ran);
-    match record.asked() {
-        Some(asked) if asked != ran => {
-            format!("{name}, asked for {}", label(asked).unwrap_or(asked))
-        }
-        _ => name.to_owned(),
-    }
-}
 pub(super) fn record_key(r: &Record) -> String {
     format!("{}-{}", r.plan, r.asked().unwrap_or("unknown"))
 }
@@ -538,7 +525,8 @@ impl Worker {
         let mut f = self.base(
             &r.plan,
             run,
-            &solver_name(r),
+            &r.solver_text()
+                .unwrap_or_else(|| "Solver not reported".into()),
             version,
             r.started_unix,
             r.status,

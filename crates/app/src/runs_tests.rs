@@ -790,11 +790,18 @@ fn thread_limits_change_with_the_selected_plan() {
     does(&dir, "02", "four threads");
     open(&mut app, &dir.join("M.prj"));
     let mut h = harness(app);
+    choose(&mut h, 1);
+    wait(&mut h, "ticked plan", checked);
     choose(&mut h, 0);
     wait(&mut h, "assessment", checked);
+    // The second plan is still ticked. Neither limit can be mistaken for the other's.
     let one = "This plan runs on one thread with this solver.";
+    h.get_by_label(&format!("p01 — {one}"));
+    h.get_by_label("p02 — This plan uses at most 4 threads with this solver.");
+    picture(&mut h, "thread limits by plan");
+    press(&mut h, "None");
+    h.run_steps(4);
     h.get_by_label(one);
-    picture(&mut h, "one thread for this plan");
     choose(&mut h, 1);
     wait(&mut h, "assessment", checked);
     h.get_by_label("This plan uses at most 4 threads with this solver.");

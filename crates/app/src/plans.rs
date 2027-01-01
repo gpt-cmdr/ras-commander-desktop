@@ -184,7 +184,7 @@ impl App {
         }
     }
 
-    /// The plans HEC-RAS can be asked to compute now: the ticked ones and the selected one.
+    /// The plans that can be run now: the ticked ones and the selected one.
     pub(super) fn startable(&self) -> Vec<&PlanRow> {
         let plans = self.project.iter().flat_map(|p| p.plans.iter().enumerate());
         let ticked = |p: &PlanRow| self.can_tick(p) && self.ticked.contains(&p.number);
@@ -991,7 +991,8 @@ impl App {
                 }
             }
         });
-        let selected = self.chosen_for(plans);
+        // The selected plan can be run separately from the ticked plans.
+        let selected = self.startable();
         let mut limits = Vec::new();
         for plan in &selected {
             if let Some(key) = self.key_of(plan)
