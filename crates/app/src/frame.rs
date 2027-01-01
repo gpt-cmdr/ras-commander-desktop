@@ -482,8 +482,12 @@ impl App {
         if !waits.is_empty() {
             within(ui, note, |ui| self.wait_label(ui, &waits));
         }
-        for (text, read, name, stop) in going {
+        for (i, (text, read, name, stop)) in going.into_iter().enumerate() {
             within(ui, each - 50.0, |ui| {
+                // The line ends on the right. A change of stage must not move an earlier Stop.
+                if i > 0 {
+                    ui.set_min_width(ui.available_width());
+                }
                 let label = ui.add(egui::Label::new(Tone::Going.text(ui, &text)).truncate());
                 look::read_as(&label, &read);
             });

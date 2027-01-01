@@ -347,7 +347,10 @@ fn a_look_at_a_plan_leaves_the_folder_for_runs_alone() {
 #[test]
 fn a_look_goes_round_folders_that_another_program_left() {
     let _window = one_window();
-    let (runs, dir) = with_2d("look folders left");
+    // Make the leftovers before any window can start a look here.
+    let (prj, engine) = small_project("look folders left");
+    let dir = prj.parent().unwrap();
+    std::fs::write(dir.join("M.g01"), "Geom Title=A\nStorage Area Is2D=-1\n").unwrap();
     let left = |n| {
         let name = format!("{}{}-{n}", ras_gui_core::stage::LOOK, std::process::id());
         dir.join(name)
@@ -355,8 +358,11 @@ fn a_look_goes_round_folders_that_another_program_left() {
     for n in 0..20 {
         std::fs::create_dir(left(n)).unwrap();
     }
-    let mut h = start(&dir, &runs);
-    opens(&mut h, &dir);
+    let mut app = App::new(Settings::default());
+    app.engine = Some(engine);
+    open(&mut app, &prj);
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
     let app = h.state();
     for (solver, said) in app.answers(&app.key().unwrap()).unwrap() {
         assert!(said.is_ok(), "{solver:?}: {said:?}");
@@ -364,7 +370,8 @@ fn a_look_goes_round_folders_that_another_program_left() {
     super::early_tests::looked(&mut h);
     drop(h);
     assert!((0..20).all(|n| left(n).is_dir()));
-    remove(&dir);
+    assert!(!left(20).exists());
+    remove(dir);
 }
 
 /// One after the other, with the keyboard only.

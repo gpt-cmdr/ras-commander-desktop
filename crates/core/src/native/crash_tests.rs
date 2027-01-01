@@ -23,7 +23,7 @@ pub(super) fn pause(at: &str, project: &Path) {
     }
 }
 
-fn wait(what: &str, done: impl Fn() -> bool) {
+fn wait(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
         assert!(start.elapsed() < Duration::from_secs(40), "{what}");
@@ -2183,8 +2183,17 @@ fn the_stage_of_the_geometry_step() {
     let job = m.open().0.unwrap();
     let stage = "HEC-RAS 6.6, p07: Geometry preprocessor";
     assert_eq!(job.doing().text(), stage);
+    let mut work = Work::resume(job, || ());
+    let mut news = Vec::new();
+    // What is over at the first look is not told.
+    wait("the first look", || {
+        news.extend(work.news());
+        // The first update is the saved stage, the next is from the running job.
+        news.iter().filter(|s| matches!(s, Said::Doing(_))).count() >= 2
+    });
     m.go();
-    let (end, news) = m.finish(job);
+    let (end, more) = ended(work);
+    news.extend(more);
     assert_eq!(end, Ok(()));
     let mut told = doing(&news).concat();
     let kept = "Keeping the geometry tables that HEC-RAS 6.6 made for p07";

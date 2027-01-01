@@ -33,10 +33,13 @@ pub(super) fn one_window() -> MutexGuard<'static, ()> {
 /// Tries this again while Windows refuses. It does for a moment after a program in a folder has ended, or
 /// while the window still reads there.
 #[track_caller]
-pub(super) fn soon(what: impl Fn() -> std::io::Result<()>) {
+pub(super) fn soon<T>(what: impl Fn() -> std::io::Result<T>) -> T {
     let start = Instant::now();
-    while let Err(e) = what() {
-        assert!(start.elapsed() < Duration::from_secs(20), "{e}");
+    loop {
+        match what() {
+            Ok(done) => return done,
+            Err(e) => assert!(start.elapsed() < Duration::from_secs(20), "{e}"),
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -71,6 +74,14 @@ fn engine_settings() -> Settings {
 /// Whether the engine has answered about the selected plan.
 pub(super) fn checked(app: &App) -> bool {
     app.key().is_some_and(|k| app.answers(&k).is_some())
+}
+
+/// The stand-in writes no real results. The snapshot worker reads them after the run and
+/// its notice can change the layout in the middle of the next click.
+pub(super) fn snapshot_notice(h: &mut Harness<'static, App>) {
+    wait(h, "word of its snapshot", |a| {
+        a.notices.iter().any(|(_, t)| t.starts_with("Snapshot: "))
+    });
 }
 
 /// Reads the project again, as is done when HEC-RAS has made files.
@@ -1826,8 +1837,9 @@ fn copies() -> bool {
 fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     let _window = one_window();
     let (app, dir) = with_hec_ras("make");
-    let before = names(&dir);
     let mut h = harness(app);
+    wait(&mut h, "first assessment", checked);
+    let before = names(&dir);
     let ctx = egui::Context::default();
     h.state_mut().select(3, &ctx);
     h.run_steps(3);
@@ -1837,13 +1849,22 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     wait(&mut h, "files", |a| {
         !a.make.working() && matches!(a.plan().unwrap().input, Input::Ready { .. })
     });
-    wait(&mut h, "assessment", checked);
-    // Looks at the other ticked plans have a folder of their own here until they end.
-    wait(&mut h, "the project's own files as they were", |_| {
-        let mut after = names(&dir);
-        after.retain(|n| n != "fast-unsteady-runs");
-        after == before
+    wait(&mut h, "selected and ticked plans", |a| {
+        checked(a) && a.looks.values().all(|look| look.job.ready().is_some())
     });
+    // A cancelled look can still be clearing up, even after it left the list.
+    let mut after = soon(|| {
+        let files = names(&dir);
+        match files
+            .iter()
+            .find(|n| n.starts_with(ras_gui_core::stage::LOOK))
+        {
+            Some(dir) => Err(std::io::Error::other(format!("look left {dir}"))),
+            None => Ok(files),
+        }
+    });
+    after.retain(|n| n != "fast-unsteady-runs");
+    assert_eq!(after, before);
     let app = h.state();
     assert_eq!(app.plan().unwrap().number, "p04");
     assert!(!app.ticked.contains("p04"));

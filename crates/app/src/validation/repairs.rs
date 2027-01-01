@@ -154,11 +154,13 @@ fn locked_file_is_not_a_change() {
     use std::os::windows::fs::OpenOptionsExt as _;
     with_page("locked check", |h, m| {
         compare_now(h);
-        let _lock = fs::File::options()
-            .read(true)
-            .share_mode(0)
-            .open(&m.solver)
-            .unwrap();
+        let _lock = soon(|| {
+            fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(&m.solver)
+                .inspect_err(|e| assert_eq!(e.raw_os_error(), Some(32), "{e}"))
+        });
         press(h, "Check files");
         wait(h, "check", |a| a.validation.work.is_none());
         h.get_by_label("Could not check the results.");
