@@ -1221,7 +1221,7 @@ impl App {
     }
 
     /// A run of a plan in HEC-RAS that nobody in this window can say the end of.
-    pub(super) fn unresolved_in_hec_ras(&self, plan: &str) -> Option<&NativeRun> {
+    fn unresolved_in_hec_ras(&self, plan: &str) -> Option<&NativeRun> {
         let mut runs = self.project.iter().flat_map(|p| &p.hec_ras_runs);
         runs.find(|r| r.plan == plan && r.unresolved())
     }

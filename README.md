@@ -29,7 +29,8 @@ most PCs with HEC-RAS have it.
   and press **Run ticked plans**: several run at the same time, and each shows whether it waits, runs
   or is done.
 - **Validate** compares two results of a plan, second minus first. **Run and compare** asks once
-  before starting the missing runs, including an optional HEC-RAS repeat. With existing results,
+  before starting the missing runs. Once the first run has finished, tick **HEC-RAS** again for a repeat.
+  With existing results,
   choose the pair, tick only HEC-RAS repeats with the same inputs and press **Compare**.
   Select a row for both values and what
   was left out. **Count again** applies edited tolerances without running a plan. **Compare** keeps those

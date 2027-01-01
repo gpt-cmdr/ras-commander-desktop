@@ -82,6 +82,9 @@ fn hec(file: &v::ResultFile) -> bool {
             .is_ok_and(|r| r.program == Known("Fast Unsteady Engine"))
 }
 
+fn result_stride(ui: &Ui) -> f32 {
+    (2. * ui.text_style_height(&egui::TextStyle::Body) + 1.).max(34.) + ui.spacing().item_spacing.y
+}
 fn date_text(date: u64, old: bool) -> String {
     let mut when = i64::try_from(date)
         .ok()
@@ -607,8 +610,8 @@ impl Page {
                 .any(|(i, e)| e.hec && !e.old && !pair.contains(&i));
         // For long lists reserve exactly two lines per result and draw the visible slice.
         let long = count > 12;
-        let height = (2. * ui.text_style_height(&egui::TextStyle::Body) + 1.).max(34.);
-        let stride = height + ui.spacing().item_spacing.y;
+        let stride = result_stride(ui);
+        let height = stride - ui.spacing().item_spacing.y;
         let (first, last) = if long {
             (
                 (viewport.top() / stride).floor() as usize,
@@ -735,148 +738,138 @@ impl App {
             .default_size(380.)
             .max_size((width * 0.32).max(344.))
             .frame(look::panel(ui))
-            .show(ui, |ui| {
-                let mut area = ui.available_rect_before_wrap();
-                area.min.y = area.max.y - ui.spacing().interact_size.y - 4.;
-                let mut footer = ui.new_child(egui::UiBuilder::new().max_rect(area));
-                egui::ScrollArea::vertical()
-                    .id_salt("column")
-                    .max_height(ui.available_height() - area.height() - 5.)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let page = &mut self.validation;
-                        ui.heading("Choose a plan");
-                        look::dense(ui);
-                        egui::ScrollArea::vertical()
-                            .id_salt("plans")
-                            .max_height(
-                                6. * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y),
-                            )
-                            .show(ui, |ui| {
-                                for (i, p) in project.plans.iter().enumerate() {
-                                    let name = format!("{}  {}", p.number, p.title);
-                                    if ui
-                                        .add(
-                                            egui::Button::selectable(page.plan == Some(i), &name)
-                                                .truncate(),
-                                        )
-                                        .on_hover_text(&name)
-                                        .clicked()
-                                        && page.plan != Some(i)
-                                    {
-                                        let had_table = page.table.is_some();
-                                        page.choose(&project, &self.runs, i);
-                                        if had_table {
-                                            page.notice = Some(
-                                                "Comparison cleared because the plan changed.",
-                                            );
-                                        }
-                                    }
-                                }
-                            });
-                        ui.separator();
-                        ui.heading("Results");
-                        ui.spacing_mut().item_spacing.x = 2.;
-                        if !page.entries.is_empty() {
-                            ui.horizontal(|ui| {
-                                for (side, width) in CHOICES {
-                                    ui.add_sized(
-                                        [width, 16.],
-                                        egui::Label::new(egui::RichText::new(side).strong()),
-                                    );
-                                }
-                            });
-                        } else {
-                            ui.horizontal(|ui| {
-                                ui.add_sized(
-                                    [130., 16.],
-                                    egui::Label::new("No results for this plan"),
-                                )
-                            });
-                        }
-                        egui::ScrollArea::vertical()
-                            .id_salt("files")
-                            .animated(false)
-                            .auto_shrink([false, true])
-                            .max_height(
-                                6. * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y),
-                            )
-                            .show_viewport(ui, |ui, viewport| {
-                                if std::mem::take(&mut page.show_first) {
-                                    ui.scroll_to_cursor(Some(egui::Align::TOP));
-                                }
-                                ui.add_enabled_ui(page.work.is_none(), |ui| {
-                                    page.pick(ui, viewport)
-                                });
-                                let plan = &project.plans[page.plan.unwrap()];
-                                if page.entries.len() == 1 {
-                                    ui.label("One more result needed");
-                                }
-                                for reason in &plan.results_not_read {
-                                    ui.label(reason);
-                                }
-                                let mut failure =
-                                    self.make.failed.get(&plan.number).map(String::as_str);
-                                for run in project
-                                    .hec_ras_runs
-                                    .iter()
-                                    .filter(|r| r.plan == plan.number)
-                                {
-                                    if let Some(why) = run.why() {
-                                        if failure == Some(why) {
-                                            failure = None;
-                                        }
-                                        ui.label(format!(
-                                            "{} · {} · {why}",
-                                            results_panel::hec_ras_run_name(run),
-                                            date_text(run.started_ms, false)
-                                        ));
-                                    }
-                                }
-                                if let Some(why) = failure {
-                                    ui.label(why);
-                                }
-                                for r in self.runs.iter().filter(|r| {
-                                    r.plan == plan.number && r.status != Status::Written
-                                }) {
-                                    let status = match r.status {
-                                        Status::Running | Status::Starting => "Running",
-                                        s => results_panel::status(s).1,
-                                    };
-                                    ui.label(format!("{} · {status}", run_label(r)));
-                                    ui.weak(date_text(r.started_unix.saturating_mul(1000), false));
-                                    if let Some(m) = &r.message {
-                                        ui.label(m);
-                                    }
-                                }
-                                for a in self.running.iter().filter(|a| a.run.plan == plan.number) {
-                                    let name =
-                                        a.run.resumed().map(run_label).unwrap_or_else(|| {
-                                            format!(
-                                                "Fast Unsteady Engine {version} · requested {}",
-                                                a.run.solver.label()
-                                            )
-                                        });
-                                    let elapsed = a.run.started.elapsed();
-                                    ui.label(format!(
-                                        "{name} · Running ({:.0} s)",
-                                        elapsed.as_secs_f64()
-                                    ));
-                                    if let Some(start) =
-                                        std::time::SystemTime::now().checked_sub(elapsed)
-                                    {
-                                        ui.weak(date_text(millis(start), false));
-                                    }
-                                }
-                                if self.make.stage(&plan.number) == Some(true) {
-                                    ui.label(format!("HEC-RAS · {} · Running", plan.number));
-                                }
-                            });
-                        self.missing(ui, &mut footer);
-                    });
-            });
+            .show(ui, |ui| self.validation_column(ui, project, version));
         self.notice_panel(ui);
         frame::steady(ui, "comparison", |ui| self.comparison_area(ui, width));
+    }
+    fn validation_column(&mut self, ui: &mut Ui, project: Arc<Project>, version: String) {
+        let mut area = ui.available_rect_before_wrap();
+        area.min.y = area.max.y - ui.spacing().interact_size.y - 4.;
+        let mut footer = ui.new_child(egui::UiBuilder::new().id_salt("run").max_rect(area));
+        egui::ScrollArea::vertical()
+            .id_salt("column")
+            .animated(false)
+            .max_height(ui.available_height() - area.height() - 5.)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let page = &mut self.validation;
+                ui.heading("Choose a plan");
+                look::dense(ui);
+                egui::ScrollArea::vertical()
+                    .id_salt("plans")
+                    .max_height(
+                        (ui.available_height() / 125.).floor().clamp(3., 6.)
+                            * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y),
+                    )
+                    .show(ui, |ui| {
+                        for (i, p) in project.plans.iter().enumerate() {
+                            let name = format!("{}  {}", p.number, p.title);
+                            if ui
+                                .add(
+                                    egui::Button::selectable(page.plan == Some(i), &name)
+                                        .truncate(),
+                                )
+                                .on_hover_text(&name)
+                                .clicked()
+                                && page.plan != Some(i)
+                            {
+                                let had_table = page.table.is_some();
+                                page.choose(&project, &self.runs, i);
+                                if had_table {
+                                    page.notice =
+                                        Some("Comparison cleared because the plan changed.");
+                                }
+                            }
+                        }
+                    });
+                ui.separator();
+                ui.heading("Results");
+                ui.spacing_mut().item_spacing.x = 2.;
+                if !page.entries.is_empty() {
+                    ui.horizontal(|ui| {
+                        for (side, width) in CHOICES {
+                            ui.add_sized(
+                                [width, 16.],
+                                egui::Label::new(egui::RichText::new(side).strong()),
+                            );
+                        }
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.add_sized([130., 16.], egui::Label::new("No results for this plan"))
+                    });
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("files")
+                    .animated(false)
+                    .auto_shrink([false, true])
+                    .max_height(6. * result_stride(ui))
+                    .show_viewport(ui, |ui, viewport| {
+                        if std::mem::take(&mut page.show_first) {
+                            ui.scroll_to_cursor(Some(egui::Align::TOP));
+                        }
+                        ui.add_enabled_ui(page.work.is_none(), |ui| page.pick(ui, viewport));
+                        let plan = &project.plans[page.plan.unwrap()];
+                        if page.entries.len() == 1 {
+                            ui.label("One more result needed");
+                        }
+                        for reason in &plan.results_not_read {
+                            ui.label(reason);
+                        }
+                        let mut failure = self.make.failed.get(&plan.number).map(String::as_str);
+                        for run in project
+                            .hec_ras_runs
+                            .iter()
+                            .filter(|r| r.plan == plan.number)
+                        {
+                            if let Some(why) = run.why() {
+                                if failure == Some(why) {
+                                    failure = None;
+                                }
+                                ui.label(format!(
+                                    "{} · {} · {why}",
+                                    results_panel::hec_ras_run_name(run),
+                                    date_text(run.started_ms, false)
+                                ));
+                            }
+                        }
+                        if let Some(why) = failure {
+                            ui.label(why);
+                        }
+                        for r in self
+                            .runs
+                            .iter()
+                            .filter(|r| r.plan == plan.number && r.status != Status::Written)
+                        {
+                            let status = match r.status {
+                                Status::Running | Status::Starting => "Running",
+                                s => results_panel::status(s).1,
+                            };
+                            ui.label(format!("{} · {status}", run_label(r)));
+                            ui.weak(date_text(r.started_unix.saturating_mul(1000), false));
+                            if let Some(m) = &r.message {
+                                ui.label(m);
+                            }
+                        }
+                        for a in self.running.iter().filter(|a| a.run.plan == plan.number) {
+                            let name = a.run.resumed().map(run_label).unwrap_or_else(|| {
+                                format!(
+                                    "Fast Unsteady Engine {version} · requested {}",
+                                    a.run.solver.label()
+                                )
+                            });
+                            let elapsed = a.run.started.elapsed();
+                            ui.label(format!("{name} · Running ({:.0} s)", elapsed.as_secs_f64()));
+                            if let Some(start) = std::time::SystemTime::now().checked_sub(elapsed) {
+                                ui.weak(date_text(millis(start), false));
+                            }
+                        }
+                        if self.make.stage(&plan.number) == Some(true) {
+                            ui.label(format!("HEC-RAS · {} · Running", plan.number));
+                        }
+                    });
+                self.missing(ui, &mut footer);
+            });
     }
     fn comparison_area(&mut self, ui: &mut Ui, width: f32) {
         let page = &mut self.validation;

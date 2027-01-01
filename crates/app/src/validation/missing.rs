@@ -428,7 +428,7 @@ impl App {
         let mut problem = plan
             .clone()
             .or_else(|| read.and_then(|s| s.as_ref().err()).cloned());
-        let mut issues = [native, engine];
+        let issues = [native, engine];
         if batch.is_none() && self.before.is_none() {
             if running {
                 let who = self
@@ -439,18 +439,10 @@ impl App {
                     "{who} is running. This is possible when it has ended."
                 ));
             } else if let Some(why) = self.not_now(&[p]) {
-                let j = usize::from(self.unresolved_in_hec_ras(n).is_none());
-                issues[j] = Some(why.clone());
-                if self.runs.iter().any(|r| r.plan == *n && r.unresolved())
-                    || self.unresolved_in_hec_ras(n).is_some()
-                {
-                    issues[1 - j] = Some(why)
-                } else {
-                    problem = Some(why)
-                }
+                problem = Some(why)
             }
         }
-        let locked = running || batch.is_some() || pending;
+        let locked = running || batch.is_some() || pending || problem.is_some();
         let mut ticks: [bool; 2] = std::array::from_fn(|j| match batch {
             Some(b) => b.todo[j] || b.running == Some(j),
             None => issues[j].is_none() && panel.ticks[j].unwrap_or(rows[j].result.is_empty()),
@@ -510,7 +502,11 @@ impl App {
             ui.horizontal(|ui| {
                 let left = ui.cursor().left();
                 let tick = egui::Checkbox::new(&mut ticks[j], title);
-                if ui.add_enabled(enabled, tick).changed() {
+                let response = ui.add_enabled(enabled, tick);
+                if response.gained_focus() {
+                    response.scroll_to_me(None)
+                }
+                if response.changed() {
                     panel.ticks[j] = Some(ticks[j]);
                     changed = true
                 }

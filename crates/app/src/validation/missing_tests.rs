@@ -58,15 +58,33 @@ fn ready(h: &mut Window) {
     }
 }
 
+fn tick(h: &mut Window, title: &str) {
+    h.run_steps(5);
+    h.get_by_label(title).focus();
+    h.run_steps(3);
+    assert!(
+        h.ctx
+            .content_rect()
+            .contains_rect(h.get_by_label(title).rect()),
+        "{title}"
+    );
+    h.key_press(egui::Key::Space);
+    h.run_steps(3);
+}
+
 fn question(h: &mut Window) {
     let before = counts(h.state());
     ready(h);
     let run = h.get_by_label("Run and compare");
-    assert!(!run.accesskit_node().is_disabled());
+    assert!(!run.accesskit_node().is_disabled(), "{}", words(h));
     assert!(h.ctx.content_rect().contains_rect(run.rect()));
-    run.focus();
-    h.step();
-    h.key_press(egui::Key::Enter);
+    if before == (0, 0) {
+        run.focus();
+        h.step();
+        h.key_press(egui::Key::Enter);
+    } else {
+        run.click();
+    }
     for _ in 0..150 {
         h.step();
         if h.query_by_label("Start runs").is_some() {
@@ -100,7 +118,7 @@ fn missing_first_run_repeat_and_restart() {
     run(&mut h);
     settled(&mut h);
     until(&mut h, "checked", |a| a.validation.missing.checked());
-    press(&mut h, "HEC-RAS");
+    tick(&mut h, "HEC-RAS");
     question(&mut h);
     press(&mut h, "Start runs");
     settled(&mut h);
@@ -172,7 +190,7 @@ fn missing_leaves_out_only_what_cannot_run() {
         ("no native", (0, 1)),
         ("no python", (0, 1)),
         ("neither", (0, 0)),
-        ("hold", (1, 1)),
+        ("hold", (0, 1)),
     ] {
         let (mut app, dir) = project(
             &format!("missing-{mode}"),
@@ -269,7 +287,7 @@ fn missing_uses_the_found_file_and_only_the_new_attempt() {
     );
     let first = h.state().runs[0].output.clone().unwrap();
     h.state_mut().runs[0].started_unix += 86400;
-    press(&mut h, "Fast Unsteady Engine");
+    tick(&mut h, "Fast Unsteady Engine");
     question(&mut h);
     press(&mut h, "Start runs");
     until(&mut h, "second pair", |a| {
@@ -360,16 +378,17 @@ fn missing_inputs_and_choices_stay_bound_to_the_question() {
                         .accesskit_node()
                         .is_disabled()
                 );
-                h.state_mut().make.release = Some("6.6".into());
+                assert!(h.get_by_label("Solver").accesskit_node().is_disabled());
             }
         }
         release_solver(&mut h);
         settled(&mut h);
-        assert!(h.state().validation.table.is_none(), "{change}");
+        assert_eq!(
+            h.state().validation.table.is_some(),
+            change == "solver",
+            "{change}"
+        );
         assert_eq!(h.state().runs.len(), 1);
-        if change == "solver" {
-            h.get_by_label("Choose the results and press Compare when ready.");
-        }
         if change == "geometry" {
             h.get_by_label_contains("files changed");
         } else {
@@ -405,11 +424,7 @@ fn missing_changed_source_needs_new_runs_but_a_date_does_not() {
     drop(f);
     read_again(&mut h);
     ready(&mut h);
-    assert_eq!(
-        h.query_all_by_label_contains("M.g01 has changed since")
-            .count(),
-        2
-    );
+    assert_eq!(h.query_all_by_label("M.g01 has changed since").count(), 2);
     question(&mut h);
     h.get_by_label_contains("Pre-compute with");
     press(&mut h, "Start runs");
@@ -445,7 +460,7 @@ fn missing_leaves_an_open_table_to_the_person() {
         .clone()
         .expect("first comparison");
     until(&mut h, "checked", |a| a.validation.missing.checked());
-    press(&mut h, "Fast Unsteady Engine");
+    tick(&mut h, "Fast Unsteady Engine");
     question(&mut h);
     press(&mut h, "Start runs");
     let _ = solver_folder(&mut h);
@@ -849,14 +864,14 @@ fn missing_b3_the_repeat_does_not_become_the_first() {
     run(&mut h);
     settled(&mut h);
     until(&mut h, "checked", |a| a.validation.missing.checked());
-    press(&mut h, "HEC-RAS");
+    tick(&mut h, "HEC-RAS");
     run(&mut h);
     settled(&mut h);
     let first = h.state().validation.table.as_ref().unwrap().files[0]
         .path
         .clone();
     until(&mut h, "checked", |a| a.validation.missing.checked());
-    press(&mut h, "Fast Unsteady Engine");
+    tick(&mut h, "Fast Unsteady Engine");
     run(&mut h);
     settled(&mut h);
     let table = h.state().validation.table.clone().unwrap();
@@ -1094,7 +1109,7 @@ fn missing_guard_09_no_repeat_without_first() {
     let (app, _) = project("no-first", "compare");
     let mut h = page(app);
     ready(&mut h);
-    press(&mut h, "HEC-RAS");
+    tick(&mut h, "HEC-RAS");
     h.run_steps(4);
     assert!(h.query_by_label("HEC-RAS once more").is_none());
     let text = run(&mut h);
@@ -1134,7 +1149,7 @@ fn missing_guard_11_refused_after_preparation() {
     open(&mut app, &dir.join("M.prj"));
     let mut h = page(app);
     ready(&mut h);
-    press(&mut h, "HEC-RAS");
+    tick(&mut h, "HEC-RAS");
     assert!(run(&mut h).contains("Pre-compute with"));
     settled(&mut h);
     assert_eq!(h.state().runs.len(), 0, "started a refused solver");
@@ -1157,7 +1172,7 @@ fn missing_guard_12_failed_repeat() {
     run(&mut h);
     settled(&mut h);
     until(&mut h, "checked", |a| a.validation.missing.checked());
-    press(&mut h, "HEC-RAS");
+    tick(&mut h, "HEC-RAS");
     h.state_mut().validation.table = None;
     run(&mut h);
     settled(&mut h);
@@ -1198,7 +1213,7 @@ fn missing_older_run_without_result_hash() {
     let (app, _) = project("missing-legacy", "compare");
     let mut h = page(app);
     ready(&mut h);
-    press(&mut h, "HEC-RAS");
+    tick(&mut h, "HEC-RAS");
     run(&mut h);
     settled(&mut h);
     assert_eq!(counts(h.state()), (0, 1));
@@ -1487,7 +1502,7 @@ fn missing_round2_guard13_edit_during_solver_question() {
     let (app, dir) = project("modal-edit", "compare");
     let mut h = page(app);
     ready(&mut h);
-    press(&mut h, "HEC-RAS");
+    tick(&mut h, "HEC-RAS");
     question(&mut h);
     fs::write(dir.join("M.g01"), "Geom Title=Edited\n").unwrap();
     press(&mut h, "Start runs");
@@ -1520,7 +1535,7 @@ fn missing_round2_guard15_prior_reference() {
     open(&mut app, &dir.join("M.prj"));
     let mut h = page(app);
     ready(&mut h);
-    press(&mut h, "Fast Unsteady Engine");
+    tick(&mut h, "Fast Unsteady Engine");
     run(&mut h);
     settled(&mut h);
     let path = dir.join("t.tif");
@@ -1549,7 +1564,7 @@ fn missing_round2_old_solver_keeps_its_own_inputs() {
     let (app, dir) = project("prepared-again", "compare");
     let mut h = page(app);
     ready(&mut h);
-    press(&mut h, "HEC-RAS");
+    tick(&mut h, "HEC-RAS");
     run(&mut h);
     settled(&mut h);
     does(&dir, "02", "ok\ncompare");
@@ -1571,7 +1586,7 @@ fn missing_round2_reference_precedes_repeat() {
         .path
         .clone();
     until(&mut h, "read", |a| a.validation.missing.checked());
-    press(&mut h, "HEC-RAS");
+    tick(&mut h, "HEC-RAS");
     run(&mut h);
     settled(&mut h);
     let table = h.state().validation.table.as_ref().unwrap();
@@ -1595,4 +1610,125 @@ fn missing_round2_stop_keeping_results() {
     assert_eq!(starts(&log).len(), 1);
     h.get_by_label("Stopped. Nothing else was started.");
     assert!(h.state().validation.table.is_none());
+}
+
+#[test]
+fn missing_round2_engine_version_in_the_record() {
+    let _window = one_window();
+    let (app, dir) = project("earlier-engine", "compare");
+    let mut h = page(app);
+    ready(&mut h);
+    tick(&mut h, "HEC-RAS");
+    run(&mut h);
+    settled(&mut h);
+    h.state_mut().runs[0].report["engine_report"]["version"] = "0.0.1".into();
+    fs::remove_file(dir.join("M.p02.tmp.hdf")).unwrap();
+    read_again(&mut h);
+    let said = run(&mut h);
+    settled(&mut h);
+    assert!(
+        said.contains("Use the existing Fast Unsteady Engine 0.0.1"),
+        "{said}"
+    );
+}
+#[test]
+fn missing_round2_terrain_date_only() {
+    let _window = one_window();
+    let (mut app, dir) = project("other-date", "compare");
+    terrain(&dir, 1);
+    does(&dir, "02", "compare");
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    run(&mut h);
+    settled(&mut h);
+    assert!(h.state().validation.table.is_some());
+    ago(&dir.join("t.tif"), 30);
+    read_again(&mut h);
+    until(&mut h, "checked", |a| a.validation.missing.checked());
+    let page = words(&h);
+    assert!(
+        page.contains("may have changed (by date)") && !page.contains("t.tif has changed since"),
+        "{page}"
+    );
+}
+
+#[test]
+fn missing_round2_tools_are_looked_for_meanwhile() {
+    let _window = one_window();
+    let (app, log) = logged("rev2-f1", "");
+    let dir = app
+        .project
+        .as_ref()
+        .unwrap()
+        .path
+        .parent()
+        .unwrap()
+        .to_owned();
+    does(&dir, "02", "hold pair");
+    let mut h = page(app);
+    run(&mut h);
+    let folder = solver_folder(&mut h);
+    let ctx = h.ctx.clone();
+    let Some(Job::Ready(tools)) = h.state_mut().make.tools.take() else {
+        panic!()
+    };
+    h.state_mut().make.tools = Some(Job::start(&ctx, move || {
+        std::thread::sleep(Duration::from_secs(1));
+        tools
+    }));
+    fs::write(folder.join("go"), "finish").unwrap();
+    settled(&mut h);
+    assert_eq!(
+        starts(&log).len(),
+        1,
+        "HEC-RAS was asked for and never started"
+    );
+}
+#[test]
+fn missing_round2_absent_land_cover() {
+    use crate::validate_tests::hdf::{File, Values::Text, texts};
+    let _window = one_window();
+    let (mut app, dir) = project("absent-layer", "compare");
+    let mut g = File::default();
+    g.say(
+        "Geometry",
+        "Land Cover Filename",
+        &[],
+        Text(texts(&[".\\gone.hdf"])),
+    );
+    fs::write(dir.join("M.g01.hdf"), g.bytes()).unwrap();
+    does(&dir, "02", "compare");
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+
+    run(&mut h);
+    settled(&mut h);
+    let first = h.state().validation.table.as_ref().unwrap().files[0]
+        .path
+        .clone();
+    for line in ["HEC-RAS", ENGINE] {
+        until(&mut h, "checked", |a| a.validation.missing.checked());
+        tick(&mut h, line);
+        run(&mut h);
+        settled(&mut h);
+        assert_eq!(
+            h.state().validation.table.as_ref().unwrap().files[0].path,
+            first
+        );
+    }
+}
+#[test]
+fn missing_medium_window() {
+    let _window = one_window();
+    let (app, _) = project("medium-window", "compare");
+    let mut h = sized(app, [1280., 720.], 1.);
+    press(&mut h, "Validate");
+    ready(&mut h);
+    let at = h.get_by_label("Run and compare").rect();
+    run(&mut h);
+    settled(&mut h);
+    until(&mut h, "checked", |a| a.validation.missing.checked());
+    h.run_steps(5);
+    assert_eq!(at, h.get_by_label("Run and compare").rect());
+    picture(&mut h, "missing-medium");
 }
