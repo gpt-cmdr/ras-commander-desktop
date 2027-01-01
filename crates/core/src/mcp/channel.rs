@@ -473,6 +473,16 @@ fn choose(
     Err(STARTING)
 }
 
+/// Keep each window test and its helper separate from other tests and real windows.
+#[cfg(feature = "window-tests")]
+pub fn test_pair() -> io::Result<(Channel, impl FnOnce())> {
+    let key = format!("channel-test-{}", process::id());
+    let window = Channel::listen(&key, false)?.unwrap();
+    Ok((window, move || {
+        stdio_for(&key, |_| panic!("test window missing"))
+    }))
+}
+
 // Ask the desktop to start the window outside the helper's job, with no inherited handles.
 pub fn stdio() {
     stdio_for(NAME, |image| {

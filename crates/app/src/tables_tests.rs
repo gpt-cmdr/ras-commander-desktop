@@ -519,7 +519,7 @@ fn the_tables_come_from_the_file_the_plan_would_run_from_or_a_chosen_one() {
 /// The panel says why there are no numbers, and shows nothing of the place but its name.
 fn no_numbers(h: &mut Harness<'static, App>, why: &str) {
     answered(h);
-    h.get_by_label_contains(why);
+    wait_until_said(h, why);
     for button in ["Copy", "Zoom to it"] {
         assert!(h.query_by_label(button).is_none(), "{button}, but {why}");
     }
@@ -1250,8 +1250,14 @@ fn a_warning_stays_above_the_numbers_and_stops_copying() {
     press(&mut h, "Read again");
     answered(&mut h);
     let at = h.state().map.seen_at(model("places", 80.0, 180.0));
+    // Read after the last frame of the click. Otherwise it is looked at while the file is still whole.
+    let count = Arc::new(());
+    let turn = || turns::TABLES.turn(false, &Arc::downgrade(&count));
+    let held = turn();
     click(&mut h, at);
+    drop(held);
     std::thread::sleep(Duration::from_millis(700));
+    drop(turn());
     cut_off(&file);
     let start = Instant::now();
     while !says(&h, "Cell 0 in West") {

@@ -43,6 +43,8 @@ fn click(h: &mut Harness<'static, App>) {
     press(h, "Allow an agent to use this window");
     h.state_mut().agent.shown = false;
     h.run_steps(2);
+    // Nothing of this window asks for tiles any more when those of the next one are counted.
+    settle(h);
 }
 
 /// What is said of the two, the newest first.
@@ -403,7 +405,7 @@ mod pipe {
         let Some(dir) = std::env::var_os("PIPE_TEST_FOLDER") else {
             return;
         };
-        let pipe = channel::Channel::open(false).unwrap().unwrap();
+        let (pipe, helper) = channel::test_pair().unwrap();
         let ctx = egui::Context::default();
         let mut app = App::new(settings_in(Path::new(&dir)));
         if std::env::var_os("PIPE_TEST_FAIL").is_some() {
@@ -417,7 +419,7 @@ mod pipe {
             app.as_left(&ctx);
         }
         app.agent_channel(Ok(pipe), &ctx);
-        let helper = std::thread::spawn(channel::stdio);
+        let helper = std::thread::spawn(helper);
         while !helper.is_finished() {
             if let Some(server) = &app.agent.server
                 && let Some(Message::Call { reply, .. }) = server.messages().pop()
@@ -472,7 +474,7 @@ mod pipe {
         drop(input);
         assert!(child.wait().unwrap().success());
         let saved = next(&dir).1;
-        std::fs::remove_dir_all(dir).unwrap();
+        remove(&dir);
         for (reply, text) in replies.iter().zip(expected) {
             assert_eq!(
                 *reply,

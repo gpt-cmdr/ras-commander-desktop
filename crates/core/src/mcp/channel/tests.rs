@@ -185,7 +185,11 @@ fn until(mut ok: impl FnMut() -> bool) {
 struct Trial(PathBuf);
 impl Trial {
     fn new() -> Self {
-        let path = env::temp_dir().join(format!("channel-{}", getrandom::u64().unwrap()));
+        let path = env::temp_dir().join(format!(
+            "channel-{}-{}",
+            process::id(),
+            getrandom::u64().unwrap()
+        ));
         fs::create_dir(&path).unwrap();
         Self(path)
     }

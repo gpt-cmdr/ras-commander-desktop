@@ -8,8 +8,8 @@ repository.workspace = true
 publish.workspace = true
 description = "Open a HEC-RAS project, inspect its plans and run them with ras-commander-fast-unsteady"
 
-[lints.rust]
-unsafe_code = "forbid"
+[lints]
+workspace = true
 
 [dependencies]
 ras-gui-core = { workspace = true }
@@ -30,6 +30,7 @@ epaint_default_fonts = "=0.38.1"
 winresource = { version = "0.1", default-features = false }
 
 [target.'cfg(windows)'.dev-dependencies]
+ras-gui-core = { workspace = true, features = ["window-tests"] }
 winit = { version = "=0.30.13", default-features = false }
 
 [dev-dependencies]
