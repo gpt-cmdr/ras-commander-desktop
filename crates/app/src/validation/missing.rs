@@ -640,9 +640,8 @@ impl App {
         let free = self.batch.is_none() && self.before.is_none() && self.validation.work.is_none();
         let ready =
             free && !pending && !changed && problem.is_none() && self.being_read().is_none();
-        let can = ready && ticks.contains(&true);
-        let leads = !compare || ticks.contains(&true);
-        if look::button(ui, can, "Run and compare", leads).clicked() {
+        let run = ticks.contains(&true);
+        if look::button(ui, ready && run, "Run and compare", !compare || run).clicked() {
             let mut text = Vec::new();
             let mut why: [Option<String>; 3] = Default::default();
             let mut results: [Vec<ResultOf>; 2] = Default::default();
@@ -720,10 +719,8 @@ impl App {
         let project = self.project.clone().filter(|p| p.path == b.project)?;
         let i = project.plans.iter().position(|p| p.number == b.plan)?;
         let p = &project.plans[i];
-        if self.mode != Mode::Validate
-            || self.validation.number != b.plan
-            || self.validation.limits.is_some()
-        {
+        let here = self.mode == Mode::Validate && self.validation.number == b.plan;
+        if !here || self.validation.limits.is_some() {
             self.validation.missing.disarm()
         }
         ctx.request_repaint_after(Duration::from_millis(100));

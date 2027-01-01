@@ -851,6 +851,9 @@ impl App {
                 self.missing(ui);
             });
         self.notice_panel(ui);
+        frame::steady(ui, "comparison", |ui| self.comparison_area(ui, width));
+    }
+    fn comparison_area(&mut self, ui: &mut Ui, width: f32) {
         let page = &mut self.validation;
         if let Some(c) = page.table.clone()
             && let Some(i) = page.row
