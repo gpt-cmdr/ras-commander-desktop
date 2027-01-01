@@ -1,6 +1,8 @@
 //! The page of a report. It is complete in itself and may load nothing.
 use super::super::words::*;
-use super::super::{Comparison, Fact, Kind, Moment, Numbers, Quantity, RecordIssue, Row, Word};
+use super::super::{
+    Comparison, Fact, Kind, Moment, Numbers, Quantity, RecordIssue, Row, Tolerance, Word,
+};
 use super::{About, Picture, no_map, shown};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -392,10 +394,13 @@ struct More {
     lines: Vec<String>,
 }
 
+/// The parts of the text are apart, so that no line ends within a date.
 fn fact(what: &str, text: &str) -> String {
+    let parts: Vec<_> = text.split(" · ").map(name).collect();
+    let text = parts.join(" · ");
     match what {
-        "" => format!("<span>{}</span>", name(text)),
-        what => format!("<span><b>{what}</b> {}</span>", name(text)),
+        "" => format!("<span>{text}</span>"),
+        what => format!("<span><b>{what}</b> {text}</span>"),
     }
 }
 
@@ -574,8 +579,12 @@ fn differences(c: &Comparison, rows: &[Row]) -> String {
                 fact("First", &value(l.values[0])),
                 fact("Second", &value(l.values[1])),
                 fact("Exact difference", &decimal(l.difference)),
-                fact("Tolerance here", &decimal(l.tolerance)),
             ]);
+            // Every other tolerance is the same everywhere, and stands in the row already.
+            if let Some(Tolerance::OfLargest { .. }) = r.tolerance {
+                more.most
+                    .push(fact("Tolerance here", &decimal(l.tolerance)));
+            }
             if let (true, Some(t)) = (seconds, l.times[0]) {
                 let start = Moment(t.0 - (l.values[0] * 1000.).round() as i64);
                 more.most.push(fact("Seconds since", &start.to_string()));

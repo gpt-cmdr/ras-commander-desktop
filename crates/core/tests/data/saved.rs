@@ -279,9 +279,14 @@ pub fn agree(html: &str, json: &Value) -> usize {
                     ("Exact difference", "difference"),
                     ("First", "first"),
                     ("Second", "second"),
-                    ("Tolerance here", "tolerance_here"),
                 ] {
                     check(name, &l[key]);
+                }
+                // It is said twice only if it isn't the same everywhere.
+                let (here, all) = (&l["tolerance_here"], &row["tolerance"]);
+                match all["share_of_largest_flow"].is_null() {
+                    true => assert_eq!((here, line.all("Tolerance here").next()), (all, None)),
+                    false => check("Tolerance here", here),
                 }
                 assert_eq!(
                     line.unit("Largest difference"),
