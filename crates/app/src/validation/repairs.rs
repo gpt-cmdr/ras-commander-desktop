@@ -14,7 +14,7 @@ fn with_page(name: &str, test: impl FnOnce(&mut Window, &Made)) {
     let mut h = page(&m);
     test(&mut h, &m);
     drop(h);
-    fs::remove_dir_all(m.prj.parent().unwrap()).unwrap();
+    crate::tests::remove(m.prj.parent().unwrap());
 }
 
 fn table(h: &mut Window) -> &mut v::Comparison {
@@ -83,7 +83,7 @@ fn swapped_files_follow_the_program_in_the_file() {
     let m = made("swapped results");
     result(&m.project, 1., true);
     result(&m.native, 0., false);
-    fs::remove_dir_all(m.solver.parent().unwrap()).unwrap();
+    crate::tests::remove(m.solver.parent().unwrap());
     let mut h = page(&m);
     assert!(h.query_by_label("Validate against HEC-RAS").is_none());
     compare_now(&mut h);
@@ -92,7 +92,7 @@ fn swapped_files_follow_the_program_in_the_file() {
     assert_eq!(p.table.as_ref().unwrap().files[0].path, m.native);
     h.get_by_label("1.000 ft");
     drop(h);
-    fs::remove_dir_all(m.prj.parent().unwrap()).unwrap();
+    crate::tests::remove(m.prj.parent().unwrap());
 }
 
 #[test]
@@ -623,7 +623,7 @@ fn solver_appears_as_soon_as_its_run_ends() {
     h.run_steps(6);
     assert_eq!(h.state().validation.entries.len(), 1);
     drop(h);
-    fs::remove_dir_all(dir).unwrap();
+    crate::tests::remove(dir);
 }
 #[test]
 fn unreadable_results_and_failed_runs_say_why() {

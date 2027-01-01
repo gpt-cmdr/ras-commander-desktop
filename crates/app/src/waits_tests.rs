@@ -14,7 +14,7 @@ fn window(name: &str) -> Harness<'static, App> {
     app.make.tools = Some(Job::Ready(Tools::default()));
     app.project = Some(Arc::new(Project::open(&file).unwrap()));
     app.hold_maps = true;
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    remove(file.parent().unwrap());
     harness(app)
 }
 
@@ -87,7 +87,7 @@ fn checking_the_selected_plan_ends_with_its_answer() {
     held(&mut h, "Checking the selected plan…", "checking");
     send.send(answers).unwrap();
     gone(&mut h, "Checking the selected plan…");
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -204,7 +204,7 @@ fn escape_declines_the_agents_run() {
         .unwrap();
     assert_eq!(status.value["state"], "declined");
     assert!(!h.state().busy() && h.state().runs.is_empty());
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -231,7 +231,7 @@ fn an_unwritable_log_does_not_hide_the_decline_or_the_failure() {
         h.step();
     }
     assert!(h.state().error().is_some_and(|s| s.contains("agent log")));
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -250,7 +250,7 @@ fn escape_cancels_before_they_run() {
     h.key_press(K::Escape);
     h.step();
     assert!(h.state().before.is_none() && !h.state().busy() && !h.state().make.working());
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -344,7 +344,7 @@ fn escape_in_a_text_field_only_leaves_the_field() {
         h.step();
         assert_eq!(h.state().engine_files, open);
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -383,7 +383,7 @@ fn a_field_that_goes_away_leaves_the_next_escape_to_the_window() {
     h.key_press(K::Escape);
     h.step();
     assert!(!h.state().engine_files, "of the number");
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -470,7 +470,7 @@ fn a_question_that_is_hidden_behind_another_keeps_no_keys() {
     assert!(!app.offer_is_shown());
     (app.confirm_close, app.closing) = (false, true);
     assert!(!app.offer_is_shown());
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -499,7 +499,7 @@ fn f5_reads_the_open_project_again() {
     h.step();
     wait(&mut h, "reload", |a| a.opening.is_none());
     assert_eq!(h.state().project.as_ref().unwrap().title, "Small");
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    remove(file.parent().unwrap());
 }
 
 #[test]
@@ -700,7 +700,7 @@ fn changing_projects_removes_only_the_old_projects_messages() {
     h.run_steps(3);
     assert!(h.query_by_label("No projection.").is_none());
     h.get_by_label("No projects found.");
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    remove(file.parent().unwrap());
 }
 
 #[test]
@@ -720,7 +720,7 @@ fn a_project_that_opens_takes_away_that_another_one_could_not() {
         h.run_steps(3);
         assert!(h.query_by_label(text).is_none());
     }
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    remove(file.parent().unwrap());
 }
 
 #[test]
@@ -749,5 +749,5 @@ fn reload_takes_away_that_the_project_could_not_be_read_again() {
         h.run_steps(2);
         assert!(h.state().error().is_none(), "{:?}", h.state().error());
     }
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    remove(file.parent().unwrap());
 }

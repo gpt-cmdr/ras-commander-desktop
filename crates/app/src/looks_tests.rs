@@ -83,7 +83,7 @@ fn nothing_the_engine_said_outlives_another_reading_of_the_project() {
     h.get_by_label("Small storm Can't run");
     assert!(early(&h));
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// The engine looks deeper when it runs a plan than when it is only asked about it.
@@ -107,7 +107,7 @@ fn a_plan_whose_run_was_refused_is_not_called_ready() {
     h.run_steps(3);
     h.get_by_label("Small storm Can't run");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// What HEC-RAS said can be long. Why the plan can't run, and what can be done about it, come first.
@@ -140,7 +140,7 @@ fn a_refusal_stands_above_what_hec_ras_said() {
     }
     picture(&mut h, "refused with messages");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -169,7 +169,7 @@ fn an_answer_that_comes_late_does_not_replace_one_asked_for_since() {
     h.get_by_label("Small storm Can't run");
     assert!(!h.state().able().contains(&Solver::Faer));
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn the_latest_answer_counts() {
     h.get_by_label("Small storm Ready");
     assert!(h.state().able().contains(&Solver::Faer));
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -252,7 +252,7 @@ fn a_look_that_breaks_down_is_over() {
     let said = h.query_all_by_label_contains("could not say yet whether it can run this plan");
     assert!(said.count() > 0);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -276,7 +276,7 @@ fn many_plans_to_be_run_wait_without_a_thread_each() {
     assert_eq!(h.state().looks.len(), more, "some were not looked at");
     press(&mut h, "Cancel");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -320,5 +320,5 @@ fn a_look_ends_when_the_user_goes_past_the_plan_or_unticks_it() {
         wait(&mut h, "the engine to end", |_| !runs());
     }
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
