@@ -1098,9 +1098,17 @@ fn ras_mapper_layers_turn_on_and_off() {
 }
 
 pub(super) fn settle(h: &mut Harness<'static, App>) {
-    for _ in 0..60 {
-        std::thread::sleep(Duration::from_millis(25));
+    let start = Instant::now();
+    let mut still = 0;
+    while still < 5 {
+        assert!(start.elapsed() < Duration::from_secs(60), "still drawing");
+        std::thread::sleep(Duration::from_millis(10));
         h.step();
+        still = if h.state().map.drawing() {
+            0
+        } else {
+            still + 1
+        };
     }
 }
 
