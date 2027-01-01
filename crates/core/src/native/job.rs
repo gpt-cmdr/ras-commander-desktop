@@ -365,13 +365,32 @@ impl Job {
             return Ok(());
         }
         let HecRas { release, python } = order.hec_ras.as_ref().map_err(Clone::clone)?;
-        let copy = copy.map_or_else(|| copied(self), Ok)?;
-
         let run_py = self.place.join("run.py");
         fs::write(&run_py, SCRIPT).map_err(|e| format!("{}: {e}", run_py.display()))?;
-        let mut command = quiet(python);
         // In its own folder, so no file of the project can stand in for a Python module.
-        command.current_dir(&self.place).arg(&run_py);
+        let script = || {
+            let mut c = quiet(python);
+            c.current_dir(&self.place)
+                .arg(&run_py)
+                .env("PYTHONUTF8", "1");
+            c
+        };
+        if order.task == Task::Geometry {
+            let mut check = script();
+            check.arg("check-geometry");
+            let output = super::python_output(check, std::time::Duration::from_secs(30))
+                .map_err(|_| "Could not check the version of RAS Commander in time")?;
+            let answer = String::from_utf8_lossy(&output);
+            match answer.lines().last() {
+                Some(super::PYTHON_HAS) => (),
+                Some(why) if why.starts_with("Geometry preprocessor needs ") => {
+                    return Err(why.into());
+                }
+                _ => return Err("Could not check the version of RAS Commander".into()),
+            }
+        }
+        let mut command = script();
+        let copy = copy.map_or_else(|| copied(self), Ok)?;
         command.arg(self.project.parent().unwrap_or(&self.project));
         let project = copy.join(order.project.file_name().unwrap_or_default());
         command.arg(std::path::absolute(&project).unwrap_or(project));
@@ -382,7 +401,6 @@ impl Job {
             Task::Compute => "compute",
         });
         command.args(self.left().iter().map(|p| p[1..].to_owned()));
-        command.env("PYTHONUTF8", "1");
         let child = self
             .launch(command, &run_py, None)
             .map_err(|e| format!("could not start {}: {e}", python.display()))?;
@@ -536,6 +554,7 @@ impl Job {
             *now = Doing {
                 what: format!("{who} is {doing} {plan}"),
                 began: Some(at),
+                quiet_at: None,
                 since: said["at"].as_u64(),
                 course: Some(Course::watched(at, Stage::Running).into()),
                 plan: Some(plan),
@@ -573,6 +592,7 @@ impl Job {
             let moment = said["moment"].as_str().and_then(progress::moment);
             course.see(stage, said["share"].as_f64(), moment, at);
         } else if let Some(since) = said["quiet"].as_str() {
+            now.quiet_at = said["quiet_at"].as_u64().map(super::then);
             now.stuck = Some((
                 format!("nothing has moved since {since}"),
                 "It may be waiting for something that nobody sees. If you stop it, your project \
@@ -742,6 +762,12 @@ impl Job {
                 let hash = stop.map(|stop| result_hash(&results, stop)).transpose();
                 self.end_as(at, |r| {
                     r.end(Status::Written, None, Some(ms));
+                    if r.task == Task::Prepare {
+                        r.extra.insert(
+                            "prepared_by".into(),
+                            json!(format!("HEC-RAS {}", r.hec_ras)),
+                        );
+                    }
                     (r.result_hash_issue, r.result_sha256) = (hash.err(), hash.ok().flatten());
                 });
             }
@@ -791,7 +817,11 @@ impl Job {
         {
             return Some(why);
         }
-        self.end(at, Status::Written, None, Some(now_ms()));
+        self.end_as(at, |r| {
+            r.end(Status::Written, None, Some(now_ms()));
+            r.extra
+                .insert("prepared_by".into(), json!("fast-precompute"));
+        });
         None
     }
 

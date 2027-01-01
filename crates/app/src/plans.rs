@@ -2,7 +2,7 @@
 
 use super::checks::{OFFERED, consequence, needs, solver_text};
 use super::choices::Chosen;
-use super::look::{self, Tone, button, primary};
+use super::look::{self, Tone, primary};
 use super::make::lacks_files;
 use super::results_panel::{MADE_AGAIN, OLD_RESULTS, hec_ras_status, run_name};
 use super::{App, Input, InputKind, Job, path_label};
@@ -46,7 +46,7 @@ pub(super) struct Active {
 }
 
 impl Active {
-    pub fn bar(&self, ui: &mut Ui) {
+    pub fn bar(&self, ui: &mut Ui, indent: f32) {
         if self.run.stop_denied() {
             look::says(
                 ui,
@@ -54,7 +54,7 @@ impl Active {
                 "Windows did not allow this solver to stop. It is still running.",
             );
         }
-        look::standing(ui, &self.run.standing());
+        look::standing(ui, &self.run.standing(), indent);
     }
 }
 
@@ -156,25 +156,21 @@ impl App {
         going.count() + self.to_compare.len()
     }
 
-    fn active(&self, plan: &str) -> Option<&Active> {
+    pub(super) fn active(&self, plan: &str) -> Option<&Active> {
         self.running.iter().find(|a| a.run.plan == plan)
     }
 
-    fn waiting(&self, plan: &str) -> bool {
+    pub(super) fn waiting(&self, plan: &str) -> bool {
         self.queue.iter().any(|r| r.plan == plan)
     }
 
-    fn latest(&self, plan: &str) -> Option<&Record> {
+    pub(super) fn latest(&self, plan: &str) -> Option<&Record> {
         self.runs.iter().find(|r| r.plan == plan)
     }
 
     /// Whether what is chosen to run plans, the engine or HEC-RAS, has what it needs for this one.
     pub(super) fn can_tick(&self, p: &PlanRow) -> bool {
-        if self.hec_ras {
-            can_be_computed(p) && p.missing_files().is_empty()
-        } else {
-            matches!(p.input, Input::Ready { .. })
-        }
+        can_be_computed(p)
     }
 
     /// What the choice of a solver is for: the ticked plans, or the selected one.
@@ -197,20 +193,12 @@ impl App {
     }
 
     /// Runs plans with the chosen solver, or in HEC-RAS when that is chosen.
-    fn run_chosen(&mut self, plans: &[usize], ctx: &egui::Context) {
+    pub(super) fn run_chosen(&mut self, plans: &[usize], ctx: &egui::Context) {
         if self.hec_ras {
             self.run_in_hec_ras(plans, ctx);
         } else {
             self.ask_runs(plans, &[self.solver], ctx);
         }
-    }
-
-    /// Runs every ticked plan.
-    fn run_ticked(&mut self, ctx: &egui::Context) {
-        let plans = self.project.iter().flat_map(|p| p.plans.iter().enumerate());
-        let ticked = plans.filter(|(_, p)| self.can_tick(p) && self.ticked.contains(&p.number));
-        let ticked: Vec<usize> = ticked.map(|(i, _)| i).collect();
-        self.run_chosen(&ticked, ctx);
     }
 
     /// One action can feed both queues. Count the jobs that will actually start.
@@ -264,11 +252,17 @@ impl App {
             else {
                 return;
             };
-            self.make.failed.remove(&request.plan);
+            if self.make.failed_step.get(&request.plan) != Some(&Task::Geometry) {
+                self.make.failed.remove(&request.plan);
+            }
             let version = self
                 .description()
                 .map(|d| d.version.clone())
                 .unwrap_or_default();
+            self.agent.engine_ms = std::time::UNIX_EPOCH
+                .elapsed()
+                .unwrap_or_default()
+                .as_millis() as u64;
             self.running.push(Active {
                 run: self.agent.snapshots.engine(request, version, ctx),
                 log: VecDeque::new(),
@@ -426,13 +420,19 @@ impl App {
         }
         match self.make.stage(&p.number) {
             Some(true) => {
-                if let Some(now) = self.make.standing(&p.number) {
+                if self
+                    .make
+                    .work
+                    .as_ref()
+                    .is_some_and(|w| w.task == Task::Compute)
+                    && let Some(now) = self.make.standing(&p.number)
+                {
                     return going(&now);
                 }
                 let word = match self.make.work.as_ref().map(|w| w.task) {
                     Some(Task::Compute) => "In HEC-RAS",
-                    Some(Task::Geometry) => "Geometry tables",
-                    _ => "Preprocessing",
+                    Some(Task::Geometry) => "Geometry preprocessor",
+                    _ => "Pre-compute",
                 };
                 return state(word, Tone::Going, String::new());
             }
@@ -643,9 +643,6 @@ impl App {
             ui.add(egui::Label::new(super::folder_name(&path)).truncate())
                 .on_hover_text(path.display().to_string());
         });
-        for note in &project.notes {
-            look::says(ui, Tone::Warn, note);
-        }
         let plans = &project.plans;
         self.run_bar(ui, ctx, plans);
         ui.add_space(4.0);
@@ -815,8 +812,7 @@ impl App {
         .inner
     }
 
-    /// The button that runs the ticked plans, how they run, and how far they are.
-    fn run_bar(&mut self, ui: &mut Ui, ctx: &egui::Context, plans: &[PlanRow]) {
+    fn run_progress(&mut self, ui: &mut Ui) {
         if self.busy() {
             look::card(ui, |ui| {
                 let (going, waiting) = (self.running.len(), self.queue.len());
@@ -846,15 +842,33 @@ impl App {
         }
         self.make_bar(ui);
         self.before_bar(ui);
-        self.make_all(ui, plans, ctx);
-        let ready: Vec<&PlanRow> = plans.iter().filter(|p| self.can_tick(p)).collect();
-        let ticked: Vec<&PlanRow> = ready
+    }
+
+    fn ticked_buttons(&mut self, ui: &mut Ui, plans: &[PlanRow], ctx: &egui::Context) {
+        let mut left = super::steps::LeftOut::default();
+        let mut ticked = Vec::new();
+        let mut indices = Vec::new();
+        let mut run = Vec::new();
+        for (i, p) in plans
             .iter()
-            .copied()
-            .filter(|p| self.ticked.contains(&p.number))
-            .collect();
-        let n = ticked.len();
-        let unfit = self.why_not_now(&ticked, ctx);
+            .enumerate()
+            .filter(|(_, p)| self.can_tick(p) && self.ticked.contains(&p.number))
+        {
+            ticked.push(p);
+            if !left.skips(self, p, Task::Compute) {
+                indices.push(i);
+                run.push(p);
+            }
+        }
+        let n = run.len();
+        let unfit = if n == 0 && !ticked.is_empty() {
+            Some(left.reasons().collect::<Vec<_>>().join("\n"))
+        } else {
+            self.why_not_now(&run, ctx)
+        };
+        look::dense(ui);
+        ui.spacing_mut().item_spacing.x = 3.;
+        ui.spacing_mut().button_padding.x = 4.;
         ui.horizontal_wrapped(|ui| {
             let can = n > 0 && unfit.is_none() && !self.busy();
             let text = match n {
@@ -862,20 +876,37 @@ impl App {
                 n => format!("Run {}", count(n, "ticked plan")),
             };
             let run = primary(ui, can, &text);
-            let run = match &unfit {
-                Some(why) => run.on_disabled_hover_text(why),
-                None => run,
-            };
             if run.clicked() {
-                self.run_ticked(ctx);
+                self.run_chosen(&indices, ctx);
+            } else if let Some(why) = &unfit {
+                run.ctx
+                    .accesskit_node_builder(run.id, |node| node.set_description(why));
+                run.on_disabled_hover_text(why);
             }
+            self.step_menu(ui, &ticked, ctx);
             if ui.button("All").clicked() {
-                self.ticked = ready.iter().map(|p| p.number.clone()).collect();
+                self.ticked = plans
+                    .iter()
+                    .filter(|p| self.can_tick(p))
+                    .map(|p| p.number.clone())
+                    .collect();
             }
             if ui.button("None").clicked() {
                 self.ticked.clear();
             }
         });
+        left.show(ui);
+    }
+
+    /// The button that runs the ticked plans, how they run, and how far they are.
+    fn run_bar(&mut self, ui: &mut Ui, ctx: &egui::Context, plans: &[PlanRow]) {
+        super::frame::steady(ui, "run ticked plans", |ui| {
+            self.ticked_buttons(ui, plans, ctx);
+        });
+        self.run_progress(ui);
+        for note in self.project.iter().flat_map(|p| &p.notes) {
+            look::says(ui, Tone::Warn, note);
+        }
         // The runs that were asked for keep what was chosen then.
         let fixed = self.before.is_some();
         let row = ui.horizontal_wrapped(|ui| {
@@ -1026,29 +1057,23 @@ impl App {
                 } else {
                     &p.geometry_title
                 };
-                ui.small(format!("{}  •  {geometry}", p.number));
-                ui.heading(&p.title);
+                let title = RichText::new(format!("{} · {}", p.number, p.title)).strong();
+                ui.add(egui::Label::new(title).truncate());
+                let info = if p.authored_in.is_empty() {
+                    geometry.clone()
+                } else {
+                    format!("{geometry}  •  HEC-RAS {}", p.authored_in)
+                };
+                ui.add(egui::Label::new(RichText::new(info).small()).truncate());
                 if let Some(e) = &p.error {
                     look::says(ui, Tone::Bad, e);
                     return;
                 }
+                self.steps(ui, ctx, &p);
                 if !p.window.is_empty() {
-                    ui.label(&p.window);
-                }
-                let (authored, prepared) = (&p.authored_in, &p.written_by);
-                if !authored.is_empty() {
-                    ui.label(format!("Model was authored in HEC-RAS {authored}"));
-                }
-                if prepared != authored {
-                    ui.label(format!("Its files were made by HEC-RAS {prepared}"));
+                    ui.small(&p.window);
                 }
                 self.plan_status(ui, ctx, &p);
-                if self.can_tick(&p) || self.hec_ras && can_be_computed(&p) {
-                    self.run_controls(ui, &p, ctx);
-                }
-                if self.input().is_some() {
-                    self.made(ui, &p);
-                }
                 missing_inputs(ui, &p);
                 if let Input::Ready {
                     passed_over: Some(why),
@@ -1062,12 +1087,16 @@ impl App {
                 if let Input::Ready { newer_sources, .. } = &p.input
                     && !newer_sources.is_empty()
                 {
+                    let why = if self.hec_ras {
+                        "HEC-RAS will prepare this again."
+                    } else {
+                        "The engine does not see those edits until the plan is prepared again."
+                    };
                     look::says(
                         ui,
                         Tone::Warn,
                         format!(
-                            "Edited after HEC-RAS last computed this plan: {}. The engine does not \
-                             see those edits until HEC-RAS computes the plan again.",
+                            "Edited since Pre-compute: {}. {why}",
                             newer_sources.join(", ")
                         ),
                     );
@@ -1082,34 +1111,40 @@ impl App {
 
     /// The plan's state in full, with the results there are to look at.
     fn plan_status(&mut self, ui: &mut Ui, ctx: &egui::Context, p: &PlanRow) {
-        let (mut view, mut show, mut stop) = (None, None, false);
+        let (mut view, mut show) = (None, None);
         ui.add_space(4.0);
         look::card(ui, |ui| {
             let state = self.state(p);
             let ran_or_ready =
                 self.active(&p.number).is_none() && matches!(p.input, Input::Ready { .. });
             // A run says its stage itself.
-            if let Some(now) = self.make.standing(&p.number) {
-                look::standing(ui, &now);
-            } else if self.active(&p.number).is_none() {
+            if self.make.standing(&p.number).is_none() && self.active(&p.number).is_none() {
                 look::state(ui, state.tone, &state.word);
             }
             if let Some(a) = self.active(&p.number) {
-                a.bar(ui);
                 if a.run.standing().reports == Some(false) {
                     ui.small(UNREPORTED);
                 }
                 if p.native_results.is_some() {
                     ui.small("It is compared with the HEC-RAS results when it is done.");
                 }
-                stop = ui.button("Stop this plan").clicked();
-            } else if let Input::Missing { reason, .. } = &p.input {
-                if p.flow_kind == "unsteady" {
-                    ui.label(
-                        "The engine starts from files HEC-RAS writes when it prepares a plan. Some \
-                         are missing or cannot be used.",
-                    );
-                    self.make_box(ui, p, ctx);
+            } else if let Input::Missing { reason, .. } = &p.input
+                && p.flow_kind == "unsteady"
+            {
+                let useless = self.early_box(ui, p, ctx);
+                let failed = self.make.failed.contains_key(&p.number);
+                if let Some(why) = self
+                    .runner(p, Task::Prepare, None)
+                    .0
+                    .err()
+                    .filter(|_| failed || !self.rust_first(p, Task::Prepare, None))
+                {
+                    ui.small(why);
+                    if (!useless || self.early_other(p).is_some())
+                        && ui.button("Look for HEC-RAS again").clicked()
+                    {
+                        self.make.look_again();
+                    }
                 }
                 ui.small(format!("{reason}."));
             }
@@ -1154,15 +1189,6 @@ impl App {
                 ui.label(&state.hint);
             }
         });
-        if stop {
-            for r in self.queue.iter().filter(|r| r.plan == p.number) {
-                self.agent.snapshots.stopped(super::snapshots::key(r));
-            }
-            self.queue.retain(|r| r.plan != p.number);
-            if let Some(a) = self.active(&p.number) {
-                a.run.cancel();
-            }
-        }
         if let Some(path) = view {
             self.view_results(path, ctx);
         }
@@ -1214,7 +1240,8 @@ impl App {
         let run = runs.find(|r| r.plan == p.number)?;
         let files = [p.input_ms, p.results_ms].into_iter().flatten().max();
         let solver = self.latest(&p.number).map(|r| r.started_unix * 1000);
-        let last = files.max(solver) < Some(run.started_ms);
+        let tables = super::steps::tables(p).filter(|_| run.task == Task::Geometry);
+        let last = files.max(solver).max(tables.and_then(|f| f.modified_ms)) < Some(run.started_ms);
         let counts = match run.status() {
             // The files it has are as good as they were before HEC-RAS was to make them again.
             _ if run.task != Task::Compute && matches!(p.input, Input::Ready { .. }) => false,
@@ -1223,7 +1250,7 @@ impl App {
             Status::Failed => !self.edited_since(run),
             _ => false,
         };
-        // What went wrong in this window is said by `made`.
+        // A failure seen here already has its own step and reason.
         let said = self.make.failed.contains_key(&p.number);
         (last && counts && !said).then_some(run)
     }
@@ -1251,7 +1278,7 @@ impl App {
         plans.iter().find_map(|p| {
             let n = &p.number;
             if self.later.iter().any(|b| b.runs_later(n)) {
-                return Some(format!("{n} is run once it is preprocessed"));
+                return Some(format!("{n} runs after Pre-compute"));
             }
             if let Some(r) = self.unresolved_in_hec_ras(n) {
                 return Some(format!("{n}: {}", unresolved(r)));
@@ -1281,7 +1308,11 @@ impl App {
     }
 
     /// Why these plans cannot be run now, whatever the engine says of them.
-    fn why_not_now(&mut self, plans: &[&PlanRow], ctx: &egui::Context) -> Option<String> {
+    pub(super) fn why_not_now(
+        &mut self,
+        plans: &[&PlanRow],
+        ctx: &egui::Context,
+    ) -> Option<String> {
         if let Some(why) = self.not_now(plans) {
             return Some(why);
         }
@@ -1299,43 +1330,6 @@ impl App {
             .version
             .and_then(|v| self.not_as(v, plans.iter().copied()));
         not_as.map(Into::into)
-    }
-
-    fn run_controls(&mut self, ui: &mut Ui, p: &PlanRow, ctx: &egui::Context) {
-        let able = self.able();
-        let one = self.one_solver_only();
-        // The user can know better where a file is, or that the plan does without it.
-        let lacks = self.hec_ras && !p.missing_files().is_empty();
-        let not_now = self.why_not_now(&[p], ctx);
-        let leads = self.lead(p) == Lead::Run;
-        ui.horizontal_wrapped(|ui| {
-            let (what, leads) = match lacks {
-                true => ("Run it anyway", false),
-                false => ("Run plan", leads),
-            };
-            let mut run = button(ui, not_now.is_none(), what, leads);
-            if let Some(why) = &not_now {
-                run = run.on_disabled_hover_text(why);
-            } else if lacks {
-                run = run.on_hover_text("HEC-RAS needs files that are not there");
-            }
-            if run.clicked() {
-                self.run_chosen(&[self.selected], ctx);
-            }
-            if let Some(version) = self.own_version(p) {
-                ui.add(egui::Label::new(version).extend());
-            }
-            if able.len() > 1 && !one && !self.hec_ras {
-                let text = format!("Run with all {} solvers", able.len());
-                if ui
-                    .add_enabled(not_now.is_none(), egui::Button::new(text))
-                    .on_hover_text("One after the other, to compare them")
-                    .clicked()
-                {
-                    self.ask_runs(&[self.selected], &able, ctx);
-                }
-            }
-        });
     }
 }
 

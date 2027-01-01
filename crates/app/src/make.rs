@@ -1,9 +1,8 @@
 //! Has the files a plan lacks made, or a plan computed in HEC-RAS.
 
-use super::before::first_reason;
 use super::choices::Chosen;
-use super::look::{self, Tone, button};
-use super::plans::{HEC_RAS, ITSELF, Lead};
+use super::look::{self, Tone};
+use super::plans::{HEC_RAS, ITSELF};
 use super::{App, Input, Job};
 use eframe::egui::{self, Ui};
 use ras_gui_core::engine::Version;
@@ -29,6 +28,7 @@ pub(super) struct Make {
     /// What is being done in it, and for which plan.
     pub doing: Doing,
     orders: VecDeque<Order>,
+    pub(super) failed_step: HashMap<String, Task>,
     snapshots: super::snapshots::Service,
     /// Why a plan's files could not be made, by plan number.
     pub failed: HashMap<String, String>,
@@ -42,8 +42,6 @@ pub(super) struct Make {
     pub refresh: Option<Job<Read>>,
     /// Whether more was made since the project began to be read again.
     pub more: bool,
-    /// Whether to prepare plans too that no solver of the engine can run.
-    pub all_the_same: bool,
     /// When to look whether the window that has a run is still there.
     others: Option<Instant>,
     /// A run of which a person says that it isn't running any more.
@@ -60,8 +58,7 @@ type Read = Result<(Project, Option<native::Job>), String>;
 /// when a person opens or reloads the project.
 pub(super) fn read(file: &Path, notes: &Path, busy: bool, again: bool) -> Read {
     let left = native::recover(file, notes, again).filter(|_| !busy);
-    let mut project = Project::open(file)?;
-    native::look(&mut project.hec_ras_runs, notes);
+    let project = Project::open_with_notes(file, notes)?;
     Ok((project, left))
 }
 
@@ -93,6 +90,16 @@ fn by_version(tools: &Tools, plans: &[&PlanRow]) -> String {
 }
 
 impl Make {
+    pub(super) fn problem_for(&self, plan: &str) -> Option<&String> {
+        self.failed.get(plan).or_else(|| self.stopped.get(plan))
+    }
+
+    fn clear_problem(&mut self, plan: &str) {
+        self.failed_step.remove(plan);
+        self.failed.remove(plan);
+        self.stopped.remove(plan);
+    }
+
     /// The version the user chose, once a search does not find it any more.
     fn gone(&self, tools: &Tools) -> Option<&str> {
         let chosen = self.release.as_deref()?;
@@ -135,16 +142,29 @@ impl Make {
 
     /// Whether a plan is being made (`true`) or waits for that.
     pub fn stage(&self, plan: &str) -> Option<bool> {
-        let mut left = self.work.iter().flat_map(|w| &w.left);
-        let first = left.clone().next();
-        // Not always the first of those that are left: that one can wait for its files, or for HEC-RAS
-        // after the Rust program.
-        let at_it = self.doing.plan.as_ref().or(first);
-        let there = left.any(|p| p == plan);
-        let ordered = self.orders.iter().flat_map(|o| &o.plans);
-        let mut ordered = ordered.filter_map(|p| p.extension());
-        let waits = there || ordered.any(|e| e.eq_ignore_ascii_case(plan));
-        waits.then(|| there && at_it.is_some_and(|p| p == plan))
+        self.stage_of(None, |n| n.eq_ignore_ascii_case(plan))
+            .map(|(_, now)| now)
+    }
+
+    pub fn stage_of(
+        &self,
+        task: Option<Task>,
+        same: impl Fn(&str) -> bool,
+    ) -> Option<(&str, bool)> {
+        let fits = |t| task.is_none_or(|wanted| wanted == t);
+        if let Some(w) = self.work.as_ref().filter(|w| fits(w.task))
+            && let Some(n) = w.left.iter().find(|n| same(n))
+        {
+            let now = self.doing.plan.as_ref().or_else(|| w.left.first());
+            return Some((n, now == Some(n)));
+        }
+        let mut plans = self
+            .orders
+            .iter()
+            .filter(|o| fits(o.task))
+            .flat_map(|o| &o.plans)
+            .filter_map(|p| p.extension()?.to_str());
+        plans.find(|n| same(n)).map(|n| (n, false))
     }
 
     /// Whether a plan is not in work any more, and the project has been read since.
@@ -176,7 +196,7 @@ impl Make {
                 ui.scope(|ui| {
                     // The time would stand far from the stage in a wide window.
                     ui.set_max_width(ui.available_width().min(420.0));
-                    look::standing(ui, &now);
+                    look::standing(ui, &now, 0.);
                 });
             }
             None => {
@@ -222,8 +242,8 @@ impl Make {
 /// What the work is called where no plan is named.
 pub(super) fn work_name(task: Task) -> &'static str {
     match task {
-        Task::Geometry => "Making geometry tables",
-        Task::Prepare => "Preprocessing plans",
+        Task::Geometry => "Geometry preprocessor",
+        Task::Prepare => "Pre-compute",
         Task::Compute => "HEC-RAS is working",
     }
 }
@@ -243,21 +263,6 @@ impl App {
             ..Tools::default()
         });
         job.ready()
-    }
-
-    /// The version to use for a plan.
-    fn release_for(&self, p: &PlanRow, task: Task) -> String {
-        match task {
-            // The engine reads what the version it solves as writes.
-            Task::Prepare => {
-                let version = self.version_for(p).unwrap_or_else(|| p.nearest());
-                version.release().into()
-            }
-            Task::Geometry | Task::Compute => {
-                let chosen = self.make.release.as_ref();
-                chosen.unwrap_or(&p.authored_in).clone()
-            }
-        }
     }
 
     /// Has HEC-RAS compute plans, one after the other.
@@ -290,26 +295,20 @@ impl App {
         (name.trim_end().into(), problem)
     }
 
-    /// The HEC-RAS versions that can preprocess these plans here and that the engine has rules for,
+    /// The HEC-RAS versions that can prepare files here and that the engine has rules for,
     /// the one chosen to solve as first. `installed` leaves out those that only the pre-compute program
     /// may do.
-    pub(super) fn preprocesses(
-        &mut self,
-        plans: &[&PlanRow],
-        installed: bool,
-        ctx: &egui::Context,
-    ) -> Vec<Version> {
+    pub(super) fn preprocesses(&mut self, installed: bool, ctx: &egui::Context) -> Vec<Version> {
         let tools = self.tools(ctx).cloned().unwrap_or_default();
-        if plans.is_empty() || tools.problem(Task::Prepare).is_some() {
+        if tools.problem(Task::Prepare).is_some() {
             return Vec::new();
         }
         let rust = tools.precompute.is_some() && !installed;
-        let here = |v: &Version| rust || tools.has(v.release());
+        let here = |v: &Version| (rust && *v == Version::V70) || tools.has(v.release());
         let known = self.description().map(|d| &d.versions);
         let known = |v: &Version| known.is_some_and(|k| k.contains(v));
-        let fits = |v: &Version| self.not_as(*v, plans.iter().copied()).is_none();
         let mut all = vec![Version::V70, Version::V66];
-        all.retain(|v| here(v) && known(v) && fits(v));
+        all.retain(|v| here(v) && known(v));
         all.sort_by_key(|v| Some(*v) != self.version);
         all
     }
@@ -338,23 +337,6 @@ impl App {
             Some(release) => (Tone::Good, format!("{HEC_RAS} {release}"), ITSELF.into()),
             None => (Tone::Good, HEC_RAS.into(), by_version(tools, &plans)),
         }
-    }
-
-    /// The version the selected plan runs as, when that is not what the list for the ticked plans
-    /// shows. The one that a plan is preprocessed as first is picked in the question.
-    pub(super) fn own_version(&self, p: &PlanRow) -> Option<String> {
-        let version = |p: &PlanRow| {
-            if !self.hec_ras {
-                return Some(format!("as {}", self.version_for(p)?.release()));
-            }
-            let tools = self.make.tools.as_ref()?.ready()?;
-            let release = self.make.release_of(tools, &[p])?;
-            Some(format!("{HEC_RAS} {release}"))
-        };
-        let own = version(p).filter(|_| self.hec_ras || !self.preprocessed_by_another(p));
-        let listed = self.chosen_for(&self.project.as_ref()?.plans);
-        let same = listed.iter().all(|p| version(p) == own);
-        own.filter(|_| !same)
     }
 
     /// The installed HEC-RAS that runs the plans.
@@ -410,7 +392,7 @@ impl App {
         let seconds = work.started.elapsed().as_secs();
         let what = work_name(work.task);
         let stop = match work.task {
-            Task::Prepare => "Stop preprocessing",
+            Task::Prepare => "Stop Pre-compute",
             Task::Geometry | Task::Compute => "Stop HEC-RAS",
         };
         look::card(ui, |ui| {
@@ -433,6 +415,38 @@ impl App {
         });
     }
 
+    /// Compute here always means HEC-RAS, including a fallback in the question.
+    pub(super) fn runner(
+        &self,
+        p: &PlanRow,
+        task: Task,
+        version: Option<Version>,
+    ) -> (Result<native::HecRas, String>, Option<String>) {
+        let engine = !self.hec_ras && task != Task::Compute;
+        let target =
+            version.or_else(|| engine.then(|| self.version_for(p).unwrap_or_else(|| p.nearest())));
+        let named = target.map(|v| v.release().to_owned());
+        let run = || {
+            let tools = self
+                .make
+                .tools
+                .as_ref()
+                .and_then(Job::ready)
+                .ok_or("Looking for HEC-RAS")?;
+            if let Some(v) = version {
+                return tools.exactly(v.release());
+            }
+            if let Some(v) = target {
+                return tools.hec_ras(v.release());
+            }
+            if let Some(why) = self.native_problem() {
+                return Err(why);
+            }
+            tools.hec_ras(self.make.release.as_deref().unwrap_or(&p.authored_in))
+        };
+        (run(), named)
+    }
+
     /// Ends the work of HEC-RAS, and what was to follow it. What follows an earlier order stays.
     pub(super) fn stop_hec_ras(&mut self) {
         let stopped = self.make.stop();
@@ -452,30 +466,19 @@ impl App {
         let Some(project) = &self.project else { return };
         let (path, runs_dir) = (project.path.clone(), project.runs_dir());
         let notes = self.settings.attempts();
-        let named: Vec<_> = plans
-            .iter()
-            .map(|p| {
-                let given = version.map(|v| v.release().to_owned());
-                (given.unwrap_or_else(|| self.release_for(p, task)), p)
-            })
-            .collect();
         let Some(tools) = self.tools(ctx).cloned() else {
             return;
         };
-        let problem = self.native_problem().filter(|_| task == Task::Compute);
-        // The plans of one version share a copy of the project.
         let mut orders: Vec<Order> = Vec::new();
-        for (name, plan) in named {
-            let hec_ras = match &problem {
-                Some(why) => Err(why.clone()),
-                None if version.is_some() => tools.exactly(&name),
-                None => tools.hec_ras(&name),
-            };
-            self.make.failed.remove(&plan.number);
-            self.make.stopped.remove(&plan.number);
+        for plan in plans {
+            let (hec_ras, named) = self.runner(plan, task, version);
+            self.make.clear_problem(&plan.number);
             self.make.changed.remove(&plan.number);
             self.make.jobs.remove(&plan.number);
-            match orders.iter_mut().find(|o| o.hec_ras == hec_ras) {
+            match orders
+                .iter_mut()
+                .find(|o| o.hec_ras == hec_ras && o.named == named)
+            {
                 Some(o) => o.plans.push(plan.path.clone()),
                 None => orders.push(Order {
                     project: path.clone(),
@@ -484,8 +487,11 @@ impl App {
                     plans: vec![plan.path.clone()],
                     task,
                     hec_ras,
-                    precompute: tools.precompute.clone(),
-                    named: version.map(|v| v.release().to_owned()),
+                    precompute: tools
+                        .precompute
+                        .clone()
+                        .filter(|_| self.rust_first(plan, task, version)),
+                    named,
                     texts: texts.clone(),
                 }),
             }
@@ -493,6 +499,7 @@ impl App {
         if task == Task::Compute {
             self.make.snapshots = self.agent.snapshots.clone();
         }
+        self.agent.remember_steps(plans, task);
         self.make.orders.extend(orders);
         self.next_order(ctx);
     }
@@ -513,9 +520,13 @@ impl App {
             let again = plans.filter(|p| work.task != Task::Compute && ready(p));
             let again: Vec<&str> = again.map(|p| p.number.as_str()).collect();
             let (failed, stopped) = (&mut self.make.failed, &mut self.make.stopped);
-            let mut fail = |plan: String, why: String| match again.contains(&plan.as_str()) {
-                true => stopped.insert(plan, why),
-                false => failed.insert(plan, why),
+            let task = work.task;
+            let mut fail = |plan: String, why: String| {
+                self.make.failed_step.insert(plan.clone(), task);
+                match again.contains(&plan.as_str()) {
+                    true => stopped.insert(plan, why),
+                    false => failed.insert(plan, why),
+                }
             };
             // Asked first, so nothing said before the end is missed.
             let end = work.finished();
@@ -542,6 +553,10 @@ impl App {
                 if let Err(e) = end {
                     for plan in std::mem::take(&mut work.left) {
                         if e == CHANGED {
+                            // A changed plan in an existing question is reconsidered there.
+                            if !self.later.iter().any(|b| b.contains(&plan)) {
+                                fail(plan.clone(), e.clone());
+                            }
                             self.make.changed.insert(plan);
                         } else {
                             fail(plan, e.clone());
@@ -604,6 +619,7 @@ impl App {
             }
             _ => {}
         }
+        self.finish_steps();
     }
 
     /// Goes on with a job whose window is gone, and sees to the runs of a project that was just read.
@@ -667,12 +683,18 @@ impl App {
         self.look_after(&mut new, left, ctx);
         self.properties = None;
         self.folder_job = None;
-        let ready = |p: &PlanRow| matches!(p.input, Input::Ready { .. });
         let before = |p: &PlanRow| old.plans.iter().find(|o| o.number == p.number);
-        // They were made to be run.
-        let made = new.plans.iter().filter(|p| ready(p));
-        let made = made.filter(|p| !before(p).is_some_and(ready));
-        self.ticked.extend(made.map(|p| p.number.clone()));
+        for p in &new.plans {
+            if self.make.failed_step.get(&p.number) == Some(&Task::Geometry)
+                && let Some(file) = super::steps::tables(p)
+                && before(p)
+                    .and_then(super::steps::tables)
+                    .and_then(|old| old.modified_ms)
+                    < file.modified_ms
+            {
+                self.make.clear_problem(&p.number);
+            }
+        }
         let same_results = |p: &PlanRow| {
             before(p).is_some_and(|o| {
                 (&o.native_results, o.results_ms) == (&p.native_results, p.results_ms)
@@ -709,181 +731,6 @@ impl App {
         let drawn = drawn.or(self.map.shown.as_ref());
         if self.map_source() != source && (drawn.is_none() || drawn == source.as_ref()) {
             self.map_selected(ctx);
-        }
-    }
-
-    /// What is being made for the selected plan, or why it could not be. Whether it is being made.
-    pub(super) fn made(&mut self, ui: &mut Ui, p: &PlanRow) -> bool {
-        let Some(now) = self.make.stage(&p.number) else {
-            if let Some(why) = self.make.failed.get(&p.number) {
-                look::says(ui, Tone::Bad, format!("It could not be done. {why}"));
-            }
-            if let Some(why) = self.make.stopped.get(&p.number) {
-                ui.label(format!("Preprocessing stopped: {}", first_reason(why)));
-                ui.push_id("stopped", |ui| ui.collapsing("Details", |ui| ui.label(why)));
-            }
-            return false;
-        };
-        ui.horizontal_wrapped(|ui| {
-            ui.spinner();
-            // What can be done about it is above the list of plans.
-            ui.label(if now {
-                self.make.doing.what()
-            } else {
-                "Waiting for another plan to be finished".into()
-            });
-        });
-        true
-    }
-
-    /// The offer to make the files the selected plan lacks.
-    pub(super) fn make_box(&mut self, ui: &mut Ui, p: &PlanRow, ctx: &egui::Context) {
-        self.make_button(ui, p, ctx);
-        self.made(ui, p);
-    }
-
-    /// The button that has the files made which a plan lacks.
-    pub(super) fn make_button(&mut self, ui: &mut Ui, p: &PlanRow, ctx: &egui::Context) {
-        let name = self.release_for(p, Task::Prepare);
-        let Some(tools) = self.tools(ctx).cloned() else {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.small("Looking for HEC-RAS");
-            });
-            return;
-        };
-        let problem = tools.problem(Task::Prepare);
-        let hec_ras = tools.hec_ras(&name).ok().map(|h| h.release.name);
-        let missing = p.missing_files();
-        if !missing.is_empty() {
-            let text = format!(
-                "Files this plan names are not there: {}. Put them in place and press F5. The plan \
-                 cannot be prepared without them.",
-                missing.join(", ")
-            );
-            look::says(ui, Tone::Warn, text);
-        }
-        let useless = self.early_box(ui, p, ctx);
-        ui.horizontal_wrapped(|ui| {
-            let not_now = self.not_now(&[p]);
-            let (what, leads) = if useless {
-                ("Prepare it anyway", false)
-            } else if !missing.is_empty() {
-                ("Try it anyway", false)
-            } else {
-                ("Create them", self.lead(p) == Lead::Prepare)
-            };
-            let can = not_now.is_none() && problem.is_none();
-            let button = button(ui, can, what, leads);
-            let button = match problem.as_ref().or(not_now.as_ref()) {
-                Some(why) => button.on_disabled_hover_text(why),
-                None => button,
-            };
-            let button = button.on_hover_text(
-                "HEC-RAS works on a temporary copy beside the project's folder. The results, and \
-                 the DSS and restart files it writes with them, are kept with this program's runs. \
-                 The project's own files and the results in them are not changed.",
-            );
-            const RUST: &str = "with the Rust pre-compute program";
-            match (&tools.precompute, &hec_ras) {
-                (Some(_), Some(name)) => {
-                    ui.label(format!("{RUST}, or HEC-RAS {name} if that cannot"));
-                }
-                (Some(_), None) => {
-                    ui.label(format!("{RUST}, which takes only some plans"));
-                }
-                (None, Some(name)) => {
-                    ui.label(format!("with HEC-RAS {name}"));
-                }
-                (None, None) => {}
-            }
-            if button.clicked() {
-                self.order(&[p], Task::Prepare, None, &Texts::default(), ctx);
-            }
-        });
-        if let Some(why) = &problem {
-            ui.small(format!("{why}."));
-        }
-        // What stands above it has offered that already.
-        if hec_ras.is_none() && !(useless && self.early_other(p).is_none()) {
-            let button = ui.button("Look for HEC-RAS again");
-            if button
-                .on_hover_text("After you installed HEC-RAS or Python")
-                .clicked()
-            {
-                self.make.look_again();
-            }
-        }
-    }
-
-    /// The offer to make the files of every plan that lacks them.
-    pub(super) fn make_all(&mut self, ui: &mut Ui, plans: &[PlanRow], ctx: &egui::Context) {
-        let lacking = plans.iter().filter(|p| lacks_files(p));
-        let lacking = lacking.filter(|p| self.make.stage(&p.number).is_none());
-        let (lacking, without): (Vec<&PlanRow>, Vec<&PlanRow>) =
-            lacking.partition(|p| p.missing_files().is_empty());
-        if lacking.len() + without.len() < 2 {
-            return;
-        }
-        if !without.is_empty() {
-            let numbers: Vec<&str> = without.iter().map(|p| p.number.as_str()).collect();
-            let text = match numbers.as_slice() {
-                [one] => format!("{one} names files that are not there. Select it to see them."),
-                _ => format!(
-                    "{} plans name files that are not there. Select one to see them.",
-                    numbers.len()
-                ),
-            };
-            ui.small(text).on_hover_text(numbers.join(", "));
-        }
-        if lacking.len() < 2 {
-            return;
-        }
-        let looking = lacking.iter().any(|p| self.early_waits(p));
-        let (useless, mut lacking): (Vec<&PlanRow>, Vec<&PlanRow>) =
-            lacking.iter().partition(|p| self.early(p).is_some());
-        if !useless.is_empty() {
-            let numbers: Vec<&str> = useless.iter().map(|p| p.number.as_str()).collect();
-            let text = match numbers.as_slice() {
-                [one] => format!("No solver of the engine can run {one}. Select it to see why."),
-                _ => format!(
-                    "No solver of the engine can run {} of the plans that are not prepared. Select \
-                     one to see why.",
-                    numbers.len()
-                ),
-            };
-            look::says(ui, Tone::Warn, text).on_hover_text(numbers.join(", "));
-            let text = match useless.len() {
-                1 => "Prepare it all the same".into(),
-                n => format!("Prepare those {n} all the same"),
-            };
-            ui.checkbox(&mut self.make.all_the_same, text);
-            if self.make.all_the_same {
-                lacking.extend(useless);
-            }
-        }
-        if lacking.is_empty() {
-            return;
-        }
-        let Some(problem) = self.tools(ctx).map(|t| t.problem(Task::Prepare)) else {
-            return;
-        };
-        let text = match lacking.len() {
-            1 => "Create the files of 1 plan".into(),
-            n => format!("Create the files of {n} plans"),
-        };
-        let problem = problem.or(looking.then(|| "The engine is looking at the plans".into()));
-        let problem = self.not_now(&lacking).or(problem);
-        let button = ui.add_enabled(problem.is_none(), egui::Button::new(text));
-        let button = button.on_hover_text(
-            "Prepares the plans that are not, one after the other. HEC-RAS works on a temporary copy \
-             of the project.",
-        );
-        if button
-            .on_disabled_hover_text(problem.unwrap_or_default())
-            .clicked()
-        {
-            self.order(&lacking, Task::Prepare, None, &Texts::default(), ctx);
         }
     }
 }

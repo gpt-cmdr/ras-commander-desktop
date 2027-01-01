@@ -463,7 +463,7 @@ fn edited_and_computed_outside_then_run_here() {
     fs::write(&input, bytes).unwrap();
     result(&prj.with_extension("p02.hdf"), 2., false);
     pause();
-    press(&mut h, "Run plan");
+    press(&mut h, "Run again, Compute");
     wait(&mut h, "run", |a| a.finished > 0 && !a.busy());
     press(&mut h, "Validate");
     h.run_steps(4);

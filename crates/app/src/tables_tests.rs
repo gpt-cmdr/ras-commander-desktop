@@ -497,7 +497,7 @@ fn the_panel_shows_the_numbers_of_the_place() {
 }
 
 const INPUT: &str = "input, not computed, M.p04.tmp.hdf";
-const GEOMETRY: &str = "geometry, M.g02.hdf";
+const GEOMETRY: &str = "Project, M.g02.hdf";
 
 #[test]
 fn the_tables_come_from_the_file_the_plan_would_run_from_or_a_chosen_one() {
@@ -769,7 +769,7 @@ fn a_plan_that_has_other_files_now_empties_the_panel() {
         no_numbers(&mut h, why);
         picture(&mut h, &format!("tables, other files, {made}"));
     }
-    h.get_by_value("geometry, M.g01.hdf");
+    h.get_by_value("Project, M.g01.hdf");
     find(&mut h, "face 4 west");
     h.get_by_label("Area (ft²): 105");
     // Nothing is new in the plan.
@@ -818,6 +818,9 @@ fn several_parts_and_a_space_after_a_name_hide_no_place_and_no_difference() {
     // In this file there are no such parts and spaces, and other places.
     prepared(&mut h, &dir, "places-moved");
     pick(&mut h, GEOMETRY, INPUT);
+    // The new file first answers for the previous face, before the next search.
+    answered(&mut h);
+    h.get_by_value(INPUT);
     for (typed, place) in [
         ("lake", lake),
         ("upper 900", section),
@@ -1298,7 +1301,7 @@ fn a_warning_stays_above_the_numbers_and_stops_copying() {
     let above = h.get_by_label("Geometry tables").rect().bottom();
     let numbers = h.get_all_by_label_contains("101").last().unwrap().rect();
     for text in [
-        "geometry, M.g02.hdf",
+        "Project, M.g02.hdf",
         "Face 1 in West",
         "Copy",
         "Out of date: the file has changed.",

@@ -205,12 +205,13 @@ fn a_button_that_cannot_be_pressed_can_be_read() {
     for dark in [false, true] {
         h.state_mut().settings.dark = dark;
         h.run_steps(3);
-        for name in ["Run ticked plans", "Run plan"] {
+        for name in ["Run ticked plans", "Run, Compute"] {
             let button = h.get_by_label(name);
             assert!(button.accesskit_node().is_disabled(), "{name}");
             let ground = ground(&h, button.rect());
             let texts = look::tests::texts(&h.output().shapes);
-            let words = texts.iter().find(|(t, _)| t.galley.text() == name);
+            // Several step buttons say Run. Check the text actually drawn inside this button.
+            let words = texts.iter().find(|(t, _)| button.rect().contains(t.pos));
             let found = look::tests::contrast(ground.blend(words.unwrap().1), ground);
             assert!(found >= 3.0, "{name}, dark: {dark}: {found:.2}");
         }
@@ -646,11 +647,10 @@ fn a_version_is_named_only_where_it_is_the_one_that_runs() {
         let (_, word, hint) = h.state().engine_state(SIZE[0]);
         (word, hint)
     };
-    let beside = |h: &Harness<'static, App>, version: &str| {
-        let (run, own) = (h.get_by_label("Run plan"), h.get_by_label(version));
-        let (run, own) = (run.rect(), own.rect());
-        let same_line = (run.center().y - own.center().y).abs() < 3.0;
-        assert!(same_line && own.left() >= run.right(), "{run} {own}");
+    let above = |h: &Harness<'static, App>, version: &str| {
+        let title = h.get_by_label("Geometry preprocessor");
+        let line = h.get_by_label(version);
+        assert!(line.rect().bottom() <= title.rect().top());
     };
 
     // The ticked plan is the selected one.
@@ -664,15 +664,15 @@ fn a_version_is_named_only_where_it_is_the_one_that_runs() {
     assert_eq!(top(&h), pair("HEC-RAS", each));
     h.get_by_role_and_label(egui::Role::Button, "HEC-RAS");
     h.get(list_that_shows("6.4.1"));
-    beside(&h, "HEC-RAS 6.6");
+    above(&h, "All three steps run in HEC-RAS 6.6");
     picture(&mut h, "two versions");
     h.set_size([900.0, 560.0].into());
     h.run_steps(4);
-    beside(&h, "HEC-RAS 6.6");
+    above(&h, "All three steps run in HEC-RAS 6.6");
     picture(&mut h, "two versions, 900 wide");
     h.set_size(SIZE.into());
     h.run_steps(4);
-    press(&mut h, "Run plan");
+    press(&mut h, "Run, Compute");
     wait(&mut h, "HEC-RAS", |a| !a.make.working());
     assert_eq!(computed(&dir), [pair("p01", "6.6")]);
     press(&mut h, "Run 1 ticked plan");
@@ -687,7 +687,7 @@ fn a_version_is_named_only_where_it_is_the_one_that_runs() {
     h.run_steps(5);
     let hovers = h.query_all_by_label_contains(each).count();
     assert!(hovers > 0, "nothing says which plan uses which");
-    beside(&h, "HEC-RAS 6.6");
+    above(&h, "All three steps run in HEC-RAS 6.6");
     // One that is chosen runs them all.
     pick(&mut h, "Each plan's version", "7.0.2");
     assert_eq!(top(&h).0, "HEC-RAS 7.0.2");
@@ -702,8 +702,8 @@ fn a_version_is_named_only_where_it_is_the_one_that_runs() {
     h.state_mut().select(2, &ctx);
     wait(&mut h, "assessment", checked);
     h.get(list_that_shows("as 6.6"));
-    beside(&h, "as 7.0.2");
-    press(&mut h, "Run plan");
+    above(&h, "Steps 1 and 2 run in HEC-RAS 7.0.2");
+    press(&mut h, "Run, Compute");
     wait(&mut h, "run", |a| a.before.is_none() && !a.busy());
     let run = &h.state().runs[0];
     assert_eq!(
@@ -725,7 +725,7 @@ fn a_chosen_version_that_is_gone_is_not_replaced() {
     h.run_steps(3);
     pick(&mut h, "6.4.1", "7.0.2");
     let can_run = |h: &Harness<'static, App>| {
-        ["Run plan", "Run 1 ticked plan"].map(|name| {
+        ["Run, Compute", "Run 1 ticked plan"].map(|name| {
             let button = h.get_by_label(name);
             !button.accesskit_node().is_disabled()
         })
@@ -952,6 +952,7 @@ fn the_line_at_the_bottom_says_what_goes_on_and_stops_it() {
     wait(&mut h, "assessment", checked);
     wait(&mut h, "map", |a| a.map_job.is_none());
     press(&mut h, "All");
+    press(&mut h, "Tick Never computed");
     press(&mut h, "Run 3 ticked plans");
     wait(&mut h, "start", |a| a.before.is_none());
     wait(&mut h, "news", |a| a.overall().share.is_some());
@@ -1036,7 +1037,7 @@ fn a_click_on_the_line_at_the_bottom_counts_when_a_text_comes_at_that_moment() {
     h.state_mut().select(5, &ctx);
     h.state_mut().map_job = None;
     h.run_steps(3);
-    press(&mut h, "Create them");
+    press(&mut h, "Run, Pre-compute");
     wait(&mut h, "work", |a| a.make.stage("p06") == Some(true));
     wait(&mut h, "rest", quiet);
     slow_click(&mut h, ABOUT);
@@ -1062,7 +1063,7 @@ fn the_first_of_two_buttons_counts_too_when_a_text_comes_at_that_moment() {
     h.state_mut().select(5, &ctx);
     h.state_mut().map_job = None;
     h.run_steps(3);
-    press(&mut h, "Create them");
+    press(&mut h, "Run, Pre-compute");
     wait(&mut h, "work", |a| a.make.stage("p06") == Some(true));
     h.state_mut().ask_runs(&[0], &[Solver::Faer], &ctx);
     wait(&mut h, "run", |a| a.running.len() == 1);
@@ -1090,7 +1091,7 @@ fn the_line_at_the_bottom_stops_hec_ras_too() {
     h.state_mut().select(5, &ctx);
     h.state_mut().map_job = None;
     h.run_steps(3);
-    press(&mut h, "Create them");
+    press(&mut h, "Run, Pre-compute");
     wait(&mut h, "work", |a| a.make.stage("p06") == Some(true));
     wait(&mut h, "news", |a| {
         a.make.now().is_some_and(|now| now.contains("nothing"))
@@ -1103,14 +1104,18 @@ fn the_line_at_the_bottom_stops_hec_ras_too() {
         said.any(|label| label.rect().top() > bottom)
     };
     assert!(said(&h));
-    assert!(h.query_by_label_contains("Geometry preprocessor").is_none());
+    // The step's name stays on the page, but is not what the bottom line says.
+    assert!(
+        h.query_all_by_label_contains("Geometry preprocessor")
+            .all(|n| n.rect().top() < bottom)
+    );
     press(&mut h, "Stop the work of HEC-RAS");
     wait(&mut h, "stop", |a| !a.make.working());
     drop(h);
     remove(&dir);
 }
 
-/// It is said above the map, and with the run that it is of. The second size is what 1920 x 1080 leaves
+/// It is said below the map, and with the run that it is of. The second size is what 1920 x 1080 leaves
 /// at 200 %.
 #[test]
 fn a_snapshot_that_cannot_be_saved_is_said_where_it_can_be_read() {
@@ -1145,10 +1150,8 @@ fn a_snapshot_that_cannot_be_saved_is_said_where_it_can_be_read() {
         wait(&mut h, "reload", |a| a.opening.is_none());
         press(&mut h, DRAWER);
         h.run_steps(3);
-        let with_run = |h: &Harness<'static, App>| {
-            let all = h.get_all_by_label(said).map(|n| n.rect());
-            all.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap()
-        };
+        // The notice is drawn first. The second copy is in the drawer and may need scrolling.
+        let with_run = |h: &Harness<'static, App>| h.get_all_by_label(said).last().unwrap().rect();
         assert_eq!(h.query_all_by_label(said).count(), 2);
         h.get_all_by_label(said).last().unwrap().scroll_to_me();
         h.run_steps(5);
