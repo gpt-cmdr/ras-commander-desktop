@@ -1793,12 +1793,13 @@ fn every_plan_of_a_project_runs_and_is_compared() {
 
 /// An app whose HEC-RAS is the stand-in, with two more plans that were never computed.
 pub(super) fn with_hec_ras(name: &str) -> (App, PathBuf) {
-    let (mut app, dir) = before_opening(name);
+    let mut app = App::new(Settings::default());
+    let dir = before_opening(&mut app, name);
     open(&mut app, &dir.join("M.prj"));
     (app, dir)
 }
 
-fn before_opening(name: &str) -> (App, PathBuf) {
+fn before_opening(app: &mut App, name: &str) -> PathBuf {
     let (prj, engine) = small_project(name);
     let dir = prj.parent().unwrap().to_owned();
     let listed = std::fs::read_to_string(&prj).unwrap();
@@ -1807,10 +1808,9 @@ fn before_opening(name: &str) -> (App, PathBuf) {
         let text = std::fs::read_to_string(dir.join("M.p04")).unwrap();
         std::fs::write(dir.join(format!("M.p{n}")), text.replace("04", n)).unwrap();
     }
-    let mut app = App::new(Settings::default());
     app.make.tools = Some(Job::Ready(stand_in_tools(&engine)));
     app.engine = Some(engine);
-    (app, dir)
+    dir
 }
 
 /// A complete set so that opening the project does not start a search for missing tools.
@@ -1846,7 +1846,8 @@ fn copies() -> bool {
 #[test]
 fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     let _window = one_window();
-    let (mut app, dir) = before_opening("make");
+    let mut app = App::new(Settings::default());
+    let dir = before_opening(&mut app, "make");
     let project_files = || {
         let mut files = names(&dir);
         files.retain(|n| !n.starts_with(ras_gui_core::stage::LOOK));
