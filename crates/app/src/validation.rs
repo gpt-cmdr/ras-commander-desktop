@@ -773,7 +773,7 @@ impl App {
                         }
                     });
                 } else {
-                    ui.add_sized([160., 16.], egui::Label::new("No results for this plan"));
+                    ui.horizontal(|ui| ui.label("No results for this plan"));
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("files")

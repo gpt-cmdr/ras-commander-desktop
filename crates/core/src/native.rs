@@ -1138,8 +1138,8 @@ impl Work {
         let release = order
             .hec_ras
             .as_ref()
-            .map(|h| h.release.name.clone())
-            .unwrap_or_default();
+            .map_or("", |h| &h.release.name)
+            .to_owned();
         Self::with(own, task, release, left, now, wake, move |control, say| {
             let result = crate::solvers::ordinary_job().and_then(|_job| {
                 selected?;
@@ -1169,24 +1169,17 @@ impl Work {
         let started = began.unwrap_or_else(|| then(job.started_ms()));
         let (number, task, left) = (job.number().to_owned(), job.task, job.left());
         let own = number.clone();
-        Self::with(
-            number,
-            task,
-            job.version().into(),
-            left,
-            started,
-            wake,
-            move |control, say| {
-                // HEC-RAS is already running. Never delay its watcher or Stop.
-                let _job = crate::solvers::ordinary_job().ok();
-                let result = job.go_on(control, &|s| {
-                    report(&own, &s);
-                    say(s);
-                });
-                ended(&own, &result);
-                result
-            },
-        )
+        let v = job.version().into();
+        Self::with(number, task, v, left, started, wake, move |control, say| {
+            // HEC-RAS is already running. Never delay its watcher or Stop.
+            let _job = crate::solvers::ordinary_job().ok();
+            let result = job.go_on(control, &|s| {
+                report(&own, &s);
+                say(s);
+            });
+            ended(&own, &result);
+            result
+        })
     }
 
     fn with(

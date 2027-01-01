@@ -33,13 +33,14 @@ fn solver_record(r: &Record) -> Run {
             Some(v) => Fact::read(Some(v), |v| v.as_u64().filter(|&n| n > 0)),
             None => Fact::read(threads, |a| a[1].parse().ok().filter(|&n| n > 0)),
         },
-        rules: r.solved_as().map(|v| Known(v.flag())).unwrap_or_else(|| {
-            Fact::read(report.get("ruleset"), |v| match v.as_str()? {
+        rules: match report.get("ruleset") {
+            None => Fact::optional(r.solved_as().map(|v| v.flag())),
+            rules => Fact::read(rules, |v| match v.as_str()? {
                 "hecras_7_0" => Some("7.0"),
                 "hecras_6_6" => Some("6.6"),
                 _ => None,
-            })
-        }),
+            }),
+        },
         follow_ras: match follow {
             Some(v) => Fact::read(Some(v), Value::as_bool),
             None => Fact::optional((!args.is_empty()).then(|| r.follows_ras())),

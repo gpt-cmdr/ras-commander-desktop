@@ -188,6 +188,12 @@ fn missing_leaves_out_only_what_cannot_run() {
         }
         let mut h = page(app);
         if mode == "neither" {
+            until(&mut h, "checked both", |a| a.validation.missing.checked());
+            let said = words(&h);
+            assert!(
+                said.contains("HEC-RAS") && said.contains("Engine was not found"),
+                "{said}"
+            );
             assert!(
                 h.get_by_label("Run and compare")
                     .accesskit_node()
@@ -556,9 +562,8 @@ fn missing_a1_old_prepared_files_are_not_compared_with_a_new_hec_ras_run() {
     ready(&mut h);
     let said = run(&mut h);
     settled(&mut h);
-    let table = h.state().validation.table.is_some();
     assert!(
-        said.contains("Pre-compute with") || said.contains("dited since") || !table,
+        said.contains("Pre-compute with") && said.contains("Edited since"),
         "results of different inputs were compared by themselves, and nothing said so"
     );
 }
@@ -862,9 +867,18 @@ fn missing_b3_the_repeat_does_not_become_the_first() {
     settled(&mut h);
     let table = h.state().validation.table.clone().unwrap();
     assert_eq!(table.files[0].path, first, "compared with the repeat");
+    assert_eq!(
+        h.state()
+            .validation
+            .entries
+            .iter()
+            .filter(|e| e.repeat)
+            .count(),
+        1
+    );
 }
 
-/// A result of HEC-RAS 6.6 lies in the project, and 7.0.2 is chosen.
+/// Use the release written in the result file.
 #[test]
 fn missing_b4_says_the_version_of_a_found_result() {
     let _window = one_window();
@@ -948,7 +962,7 @@ fn again(name: &str, lines: &str) {
         run(&mut h);
         settled(&mut h);
     }
-    assert!(!missing, "says that the run just compared isn't there");
+    assert!(!can && !missing, "{}", page);
 }
 
 /// The result of HEC-RAS is whole, as a real one is, so the engine can start from it.
@@ -1135,15 +1149,7 @@ fn missing_guard_11_refused_after_preparation() {
         "{}",
         words(&h)
     );
-    assert!(
-        h.state()
-            .project
-            .as_ref()
-            .unwrap()
-            .hec_ras_runs
-            .iter()
-            .any(|r| r.task == Task::Prepare)
-    );
+    assert!(key.input.is_file());
 }
 #[test]
 fn missing_guard_12_failed_repeat() {

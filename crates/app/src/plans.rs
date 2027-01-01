@@ -301,12 +301,9 @@ impl App {
                         format!("{}: {why}", run_name(&record)),
                     );
                 }
-                if let Some(batch) = self
-                    .batch
-                    .as_deref_mut()
-                    .or_else(|| self.before.as_mut()?.compare.as_deref_mut())
-                {
-                    batch.ended(&record);
+                let asking = self.before.as_mut().and_then(|b| b.compare.as_mut());
+                if let Some(b) = self.batch.as_mut().or(asking) {
+                    b.ended(&record)
                 }
                 self.compare_with_native(&record);
                 self.runs.insert(0, record);
@@ -1271,10 +1268,8 @@ impl App {
         if let Some(why) = self.being_read() {
             return Some(why.into());
         }
-        if self
-            .batch
-            .as_ref()
-            .is_some_and(|b| plans.iter().any(|p| b.plan == p.number))
+        if let Some(b) = &self.batch
+            && plans.iter().any(|p| p.number == b.plan)
         {
             return Some("This plan is waiting for a comparison".into());
         }

@@ -793,7 +793,6 @@ impl App {
 
     /// Stops everything, and then closes the window.
     fn stop_and_close(&mut self, ctx: &egui::Context) {
-        self.batch = None;
         self.closing = true;
         self.stop_all();
         self.make.stop();

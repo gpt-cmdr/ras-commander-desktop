@@ -379,13 +379,9 @@ impl App {
     /// Looks at the plans again when one of them has other files by now. Nothing starts by itself then
     /// if the question was open. An answer to it still holds if the same is found again.
     pub(super) fn look_again_before(&mut self, ctx: &egui::Context) {
-        let Some(mut before) = self.before.take() else {
+        let Some(mut before) = self.before.take_if(|b| b.compare.is_none()) else {
             return;
         };
-        if before.compare.is_some() {
-            self.before = Some(before);
-            return;
-        }
         if before.pressed.is_some() {
             before.approved = before.said();
         }
@@ -440,20 +436,16 @@ impl App {
         };
         if let Some(job) = &mut before.pressed {
             job.poll_or(|| false);
-            if let Some(ok) = job.ready().copied()
-                && before.compare.is_some()
-            {
-                if ok {
+            match job.ready().copied() {
+                None => self.before = Some(before),
+                Some(true) if before.compare.is_some() => {
                     self.batch = before.compare;
-                } else {
+                    self.batch.as_mut().unwrap().verify(ctx, false);
+                }
+                Some(false) if before.compare.is_some() => {
                     self.report(Notice::General, ras_gui_core::native::CHANGED.into());
                     self.make.more = true;
                 }
-                ctx.request_repaint();
-                return;
-            }
-            match job.ready().copied() {
-                None => self.before = Some(before),
                 Some(true) => {
                     (before.pressed, before.open) = (None, true);
                     self.start_asked(before, ctx);

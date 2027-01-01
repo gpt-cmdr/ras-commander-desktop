@@ -129,21 +129,18 @@ impl Make {
         now.filter(|_| self.stage(plan) == Some(true))
     }
 
-    pub fn computing_with(&self, n: &str) -> Option<&str> {
-        if let Some(w) = self
-            .work
-            .as_ref()
-            .filter(|w| w.task == Task::Compute && w.left.iter().any(|p| p == n))
+    pub fn computing_with(&self, plan: &PlanRow) -> Option<&str> {
+        if let Some(w) = &self.work
+            && w.task == Task::Compute
+            && w.left.contains(&plan.number)
         {
             return Some(&w.release);
         }
-        let order = self.orders.iter().find(|o| {
-            o.task == Task::Compute
-                && o.plans
-                    .iter()
-                    .any(|p| p.extension().is_some_and(|s| s.eq_ignore_ascii_case(n)))
-        })?;
-        Some(&order.hec_ras.as_ref().ok()?.release.name)
+        let job = self
+            .orders
+            .iter()
+            .find(|o| o.task == Task::Compute && o.plans.contains(&plan.path))?;
+        Some(&job.hec_ras.as_ref().ok()?.release.name)
     }
     pub fn working(&self) -> bool {
         self.work.is_some() || self.refresh.is_some() || self.more

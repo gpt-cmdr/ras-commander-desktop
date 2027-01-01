@@ -894,18 +894,10 @@ impl Page {
         };
         if let Known(h) = &c.files[0].origin.file.version {
             let other = &c.files[1].origin;
-            let rules = match other.file.rules {
-                Known(s) => Some(s),
-                _ => other.record.as_ref().ok().and_then(|r| {
-                    if let Known(s) = r.rules {
-                        Some(s)
-                    } else {
-                        None
-                    }
-                }),
-            };
+            let rules = other.record.as_ref().map_or(other.file.rules, |r| r.rules);
             if hec(&c.files[0])
-                && let Some(line) = rules.and_then(|s| versions(h, s))
+                && let Known(s) = rules
+                && let Some(line) = versions(h, s)
             {
                 ui.small(line);
             }

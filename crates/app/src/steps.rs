@@ -191,7 +191,7 @@ fn under_title(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 }
 
 impl App {
-    fn native_step(&self, p: &PlanRow, task: Task) -> Option<(&str, bool)> {
+    pub(super) fn native_step(&self, p: &PlanRow, task: Task) -> Option<(&str, bool)> {
         self.make
             .stage_of(Some(task), |n| self.same_step(p, task, n))
     }
@@ -380,13 +380,16 @@ impl App {
         }
     }
 
+    pub(super) fn missing_files(p: &PlanRow) -> Option<String> {
+        let missing = p.missing_files();
+        (!missing.is_empty()).then(|| format!("Missing: {}", missing.join(", ")))
+    }
     pub(super) fn step_warning(&self, p: &PlanRow, task: Task) -> Option<String> {
         if task == Task::Geometry {
             return None;
         }
-        let missing = p.missing_files();
-        if !missing.is_empty() {
-            return Some(format!("Missing: {}", missing.join(", ")));
+        if let Some(why) = Self::missing_files(p) {
+            return Some(why);
         }
         if task == Task::Compute && self.hec_ras {
             return None;
@@ -473,12 +476,8 @@ impl App {
     }
 
     pub(super) fn step_block(&self, p: &PlanRow, task: Task) -> Option<String> {
-        if let Some(why) = p
-            .error
-            .clone()
-            .or_else(|| (!self.can_tick(p)).then(|| "Unsteady plans only".into()))
-        {
-            return Some(why);
+        if !self.can_tick(p) {
+            return Some("Unsteady plans only".into());
         }
         if task == Task::Geometry && self.native_step(p, task).is_some() {
             return Some("This geometry is already being processed".into());

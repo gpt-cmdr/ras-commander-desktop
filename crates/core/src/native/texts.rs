@@ -4,7 +4,8 @@ use super::{outside, plan_number};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::Ordering;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 type Hash = [u8; 32];
 type Stamp = Option<(u64, SystemTime)>;
@@ -13,9 +14,6 @@ fn stamp(p: &Path) -> Stamp {
     Some((m.len(), m.modified().ok()?))
 }
 type Data = BTreeMap<PathBuf, (Stamp, Option<Hash>)>;
-
-use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 
 type Files = BTreeSet<(PathBuf, Option<[u8; 32]>)>;
 
@@ -70,15 +68,11 @@ impl Texts {
                 }
             }
         }
-        model.0.insert((
-            project.into(),
-            project_units(std::fs::read(project).ok().as_deref()),
-        ));
+        let units = project_units(std::fs::read(project).ok().as_deref());
+        model.0.insert((project.into(), units));
         for file in paths {
-            model
-                .1
-                .entry(file.clone())
-                .or_insert_with(|| (stamp(&file), None));
+            let stamp = stamp(&file);
+            model.1.entry(file).or_insert((stamp, None));
         }
         Ok(model)
     }
@@ -114,11 +108,8 @@ impl Texts {
         .ok()
     }
     fn names(&self) -> Data {
-        let root = self
-            .2
-            .as_deref()
-            .and_then(Path::parent)
-            .unwrap_or(Path::new(""));
+        let project = self.2.as_deref().unwrap_or(Path::new(""));
+        let root = project.parent().unwrap_or(project);
         self.0
             .iter()
             .map(|(p, h)| (p, (None, *h)))
@@ -164,12 +155,8 @@ impl Texts {
 
     /// Those of several plans.
     pub fn all<'a>(texts: impl IntoIterator<Item = &'a Self>) -> Self {
-        let mut all = Self::default();
-        for t in texts {
-            all.0.extend(t.0.iter().cloned());
-            all.1.extend(t.1.clone());
-        }
-        all
+        let files = texts.into_iter().flat_map(|t| t.0.clone()).collect();
+        Self(files, Data::new(), None)
     }
 
     /// Whether one of them holds something else by now.
