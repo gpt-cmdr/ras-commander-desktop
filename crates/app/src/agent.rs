@@ -26,6 +26,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 type Answer = Result<Reply, String>;
 const LOG_ENTRIES: usize = 200;
 const REPLACED: &str = "another map was asked for before this one was drawn; ask for it again";
+const LOOKED_AT: &str = "not now: The solver is still being looked at. Ask again in a moment.";
 /// Log lines a status answer carries.
 const LOG_TAIL: usize = 15;
 /// The permission name for a plan's HEC-RAS version, which has a switch of its own in the engine.
@@ -36,8 +37,6 @@ pub(super) struct Ask {
     /// The plan's number: the list can be read again before the user answers.
     pub plan: String,
     pub solver: Solver,
-    /// Whether the agent named the solver. Otherwise it is the one the window shows for the plan.
-    pub named: bool,
     pub threads: usize,
     pub follow_ras: bool,
     pub key: Key,
@@ -368,7 +367,18 @@ impl App {
         let known =
             |name: &str| Solver::from_flag(name).ok_or_else(|| format!("no solver named {name}"));
         let named = run.solver.as_deref().map(known).transpose()?;
-        self.select(self.plan_index(run.plan.as_deref())?, ctx);
+        let plan = self.plan_index(run.plan.as_deref())?;
+        // Before that, nobody can say which solver the plan gets, or whether it can follow HEC-RAS.
+        self.ask_about(ctx);
+        match self.about.as_ref().map(Job::ready) {
+            None => return Err("the Fast Unsteady Engine was not found".into()),
+            Some(None) => return Err(LOOKED_AT.into()),
+            Some(Some(Err(e))) => {
+                return Err(format!("the engine did not say what it can do: {e}"));
+            }
+            Some(Some(Ok(_))) => {}
+        }
+        self.select(plan, ctx);
         // The window can show another solver for this plan than for the one before.
         let solver = named.unwrap_or(self.solver);
         let [no_solver, no_version] = self.gone();
@@ -459,7 +469,6 @@ impl App {
         self.agent.ask = Some(Ask {
             plan,
             solver,
-            named: named.is_some(),
             threads: run.threads.unwrap_or(self.threads),
             follow_ras,
             key,
@@ -714,7 +723,6 @@ impl App {
         let Some(ask) = &self.agent.ask else { return };
         let mut plans = self.project.iter().flat_map(|p| &p.plans);
         let plan = plans.find(|p| p.number == ask.plan);
-        // The engine may not have said what it can do yet when the run was asked for.
         // HEC-RAS may have got the plan since.
         let not_now = plan.and_then(|p| self.not_now(&[p]));
         let [_, no_version] = self.gone();

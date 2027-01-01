@@ -831,20 +831,6 @@ impl App {
             if waited && job.ready().is_some() {
                 self.fit_solver();
                 self.check_selected(ctx);
-                // The versions the engine knows were not known when the run was asked for.
-                let plans = self.project.as_ref().map(|p| &p.plans);
-                let row = self.agent.ask.as_ref().zip(plans);
-                let row = row.and_then(|(a, plans)| plans.iter().find(|p| p.number == a.plan));
-                let version = row.and_then(|p| self.version_for(p));
-                if let Some(ask) = &mut self.agent.ask {
-                    ask.key.version = version;
-                    if !ask.named {
-                        ask.solver = self.solver;
-                    }
-                }
-                if let Some(key) = self.agent.ask.as_ref().map(|a| a.key.clone()) {
-                    self.check(key, ctx);
-                }
             }
         }
         self.poll_checks();

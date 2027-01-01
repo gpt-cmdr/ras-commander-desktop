@@ -9,6 +9,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::native::Tools;
 use serde_json::Value;
+use std::sync::mpsc::Sender;
 
 fn saved(dir: &Path) -> Settings {
     settings::load_from(Some(dir.join("choices")))
@@ -102,6 +103,9 @@ fn what_was_chosen_is_there_at_the_next_start() {
     // Taken by a person, what the program took for the other plan is a choice.
     h.state_mut().select(2, &ctx);
     press(&mut h, "Plan");
+    // The answer of the engine moves what is below it.
+    wait(&mut h, "assessment", checked);
+    h.run_steps(2);
     press(&mut h, "Solvers");
     h.run_steps(20);
     h.get_by_role_and_label(Role::RadioButton, "Pure Rust")
@@ -125,10 +129,20 @@ fn told(h: &mut Harness<'static, App>) -> Value {
 
 /// An agent asks for a run.
 fn asks(h: &mut Harness<'static, App>, plan: &str, solver: Option<&str>) -> Result<Value, String> {
+    asks_to_follow(h, plan, solver, None)
+}
+
+fn asks_to_follow(
+    h: &mut Harness<'static, App>,
+    plan: &str,
+    solver: Option<&str>,
+    follow: Option<bool>,
+) -> Result<Value, String> {
     let ctx = h.ctx.clone();
     let run = StartRun {
         plan: Some(plan.into()),
         solver: solver.map(Into::into),
+        follow_hec_ras_exactly: follow,
         ..StartRun::default()
     };
     let answer = h.state_mut().perform(Command::StartRun(run), &ctx);
@@ -399,26 +413,171 @@ fn an_agent_that_names_no_solver_gets_the_one_the_window_shows_for_that_plan() {
     agree(&mut h, "p01", Solver::Faer, true);
     super::early_tests::looked(&mut h);
     drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
 
-    // The engine has not said yet which solvers it has.
-    save(&dir, "{}");
-    let mut h = start(&dir, &runs);
-    opens(&mut h, &dir);
-    let Some(Job::Ready(about)) = h.state_mut().about.take() else {
-        panic!("no description")
-    };
-    let (send, answer) = channel();
-    h.state_mut().about = Some(Job::Working(answer));
-    h.state_mut().solver = Solver::default();
-    h.state_mut().forget_answers();
-    asks(&mut h, "p01", None).unwrap();
-    assert!(!enabled(&h, "Allow this run"));
-    send.send(about).unwrap();
+const NOT_YET: &str = "not now: The solver is still being looked at. Ask again in a moment.";
+
+/// The start with these saved choices, where the engine says what it can do when it is told to.
+fn waits_for_the_engine(
+    (runs, dir): &((Engine, Tools), PathBuf),
+    text: &str,
+) -> (Harness<'static, App>, Sender<Result<Description, String>>) {
+    save(dir, text);
+    let mut h = start(dir, runs);
+    let (says, hears) = channel();
+    h.state_mut().about = Some(Job::Working(hears));
+    let ctx = h.ctx.clone();
+    h.state_mut().open_project(&dir.join("M.prj"), &ctx);
+    wait(&mut h, "project", |a| a.opening.is_none());
     h.run_steps(3);
-    agree(&mut h, "p01", Solver::Faer, false);
+    (h, says)
+}
+
+/// What an agent is told, what the person is asked and what runs are the same.
+#[test]
+fn an_agent_that_asks_before_the_engine_has_answered_asks_again_and_gets_what_it_is_told() {
+    let _window = one_window();
+    let all = with_2d("choices early");
+    let (multigrid, rust) = (
+        r#"{"follow_hec_ras":true,"solver":"amg"}"#,
+        r#"{"follow_hec_ras":true,"solver":"faer"}"#,
+    );
+    // What is saved, the plan that is selected, the one that is asked for with what it says of Follow
+    // HEC-RAS exactly, and what comes of it. The third plan has no 2D area.
+    let cases = [
+        (rust, 0, "p01", None, Solver::Faer, true),
+        (rust, 0, "p01", Some(false), Solver::Faer, false),
+        (multigrid, 2, "p03", None, Solver::Faer, false),
+        (multigrid, 2, "p01", None, Solver::Amg, true),
+        (multigrid, 0, "p03", None, Solver::Faer, false),
+    ];
+    for (n, (text, selected, plan, wish, solver, follows)) in cases.into_iter().enumerate() {
+        let (mut h, says) = waits_for_the_engine(&all, text);
+        let ctx = h.ctx.clone();
+        h.state_mut().select(selected, &ctx);
+        let early = asks_to_follow(&mut h, plan, None, wish);
+        assert_eq!(early, Err(NOT_YET.into()), "{n}");
+        assert!(h.state().agent.ask.is_none() && h.state().selected == selected);
+        says.send(all.0.0.describe()).unwrap();
+        wait(&mut h, "assessment", checked);
+
+        let told = asks_to_follow(&mut h, plan, None, wish).unwrap();
+        assert_eq!(told["solver"], solver.flag(), "{n}");
+        assert_eq!(h.state().plan().unwrap().number, plan);
+        h.get_by_label(&format!("Solver: {}, threads: 1", solver.label()));
+        let ask = h.state().agent.ask.as_ref().unwrap();
+        assert_eq!((ask.solver, ask.follow_ras), (solver, follows), "{n}");
+        assert!(can_allow(&mut h), "{n}");
+        picture(&mut h, &format!("asked again at the start, {n}"));
+        press(&mut h, "Allow this run");
+        wait(&mut h, "the run", |a| !a.busy() && a.runs.len() > n);
+        let run = &h.state().runs[0];
+        let follow = run.arguments.iter().any(|a| a == "--follow-ras-exactly");
+        assert_eq!((run.status, &*run.plan), (Status::Written, plan), "{n}");
+        assert_eq!(run.asked(), Some(solver.flag()), "{n}");
+        assert_eq!(follow, follows, "{n}: {:?}", run.arguments);
+        super::early_tests::looked(&mut h);
+    }
+    std::fs::remove_dir_all(&all.1).unwrap();
+}
+
+#[test]
+fn an_agent_hears_why_the_engine_says_nothing() {
+    let _window = one_window();
+    let all = with_2d("choices silent");
+    let (mut h, says) = waits_for_the_engine(&all, "{}");
+    assert_eq!(asks(&mut h, "p01", Some("faer")), Err(NOT_YET.into()));
+    // What is wrong with the request itself needs no engine.
+    let wrong = asks(&mut h, "p01", Some("fare")).unwrap_err();
+    assert!(wrong.contains("no solver named fare"), "{wrong}");
+    let wrong = asks(&mut h, "p77", None).unwrap_err();
+    assert!(wrong.contains("no plan p77"), "{wrong}");
+    says.send(Err("it is blocked".into())).unwrap();
+    h.run_steps(3);
+    let why = asks(&mut h, "p01", Some("faer")).unwrap_err();
+    assert!(why.ends_with("it is blocked"), "{why}");
+    h.state_mut().engine = None;
+    h.state_mut().about = None;
+    let why = asks(&mut h, "p01", None).unwrap_err();
+    assert!(why.contains("was not found"), "{why}");
+    assert!(h.state().agent.ask.is_none());
+    drop(h);
+    std::fs::remove_dir_all(&all.1).unwrap();
+}
+
+/// HEC-RAS itself needs nothing of the engine.
+#[test]
+fn hec_ras_runs_a_plan_while_the_engine_has_not_answered() {
+    let _window = one_window();
+    let all = with_2d("choices native early");
+    let (mut h, says) = waits_for_the_engine(&all, r#"{"hec_ras":true,"solver":"amg"}"#);
+    // A copy of the whole folder is made for HEC-RAS, and the notes of its run are beside the choices.
+    h.state_mut().settings.file = None;
+    assert!(enabled(&h, "Run plan"));
+    press(&mut h, "Run plan");
+    assert!(h.state().make.working(), "nothing was started");
+    assert_eq!(asks(&mut h, "p01", None), Err(NOT_YET.into()));
+    wait(&mut h, "HEC-RAS", |a| !a.make.working());
+    picture(&mut h, "HEC-RAS before the engine");
+    let app = h.state();
+    assert!(app.make.failed.is_empty(), "{:?}", app.make.failed);
+    assert!(app.description().is_none() && app.runs.is_empty());
+    let project = app.project.as_ref().unwrap();
+    let [run] = &project.hec_ras_runs[..] else {
+        panic!("{:?}", project.hec_ras_runs)
+    };
+    assert_eq!((&*run.plan, run.status()), ("p02", Status::Written));
+    says.send(all.0.0.describe()).unwrap();
+    wait(&mut h, "assessment", checked);
     super::early_tests::looked(&mut h);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&all.1).unwrap();
+}
+
+/// The solver and whether HEC-RAS runs the plans are one choice: half of it from each window would be
+/// something that nobody chose.
+#[test]
+fn what_runs_the_plans_is_kept_as_it_was_picked_last_in_any_window() {
+    let _window = one_window();
+    let (runs, dir) = with_2d("choices two windows");
+    let (rust, multigrid) = (hinted(Solver::Faer), hinted(Solver::Amg));
+    // What was saved, what another window picks then, what is picked here, and what is kept.
+    let cases = [
+        (("faer", false), ("faer", true), &*multigrid, ("amg", false)),
+        // The same one again, where nothing changes in this window.
+        (("faer", false), ("amg", true), &*rust, ("faer", false)),
+        (
+            ("faer", false),
+            ("amg", false),
+            plans::HEC_RAS,
+            ("faer", true),
+        ),
+    ];
+    for (n, (before, other, item, kept)) in cases.into_iter().enumerate() {
+        let text = format!(r#"{{"solver":"{}","hec_ras":{}}}"#, before.0, before.1);
+        save(&dir, &text);
+        let mut h = start(&dir, &runs);
+        opens(&mut h, &dir);
+        let mut second = saved(&dir);
+        second.choices.solver = Some(other.0.into());
+        second.choices.hec_ras = other.1;
+        second.choices.threads = Some(2);
+        second.dark = true;
+        second.save().unwrap();
+        pick(&mut h, "Pure Rust", item);
+        super::early_tests::looked(&mut h);
+        drop(h);
+        let now = saved(&dir);
+        let both = (now.choices.solver.as_deref().unwrap(), now.choices.hec_ras);
+        assert_eq!(both, kept, "{n}");
+        // Only what was picked.
+        assert_eq!((now.choices.threads, now.dark), (Some(2), true), "{n}");
+        let again = start(&dir, &runs);
+        let app = again.state();
+        assert_eq!((app.solver.flag(), app.hec_ras), kept, "{n}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Windows, as far as the size of a window goes.

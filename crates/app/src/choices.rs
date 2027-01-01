@@ -62,6 +62,11 @@ impl App {
     /// A person chose it. It counts at once and at the next start. Nothing else changes what is kept:
     /// a solver that the program takes for one plan, or a person for one run, is no choice.
     pub(super) fn choose(&mut self, what: Chosen, ctx: &Context) {
+        // What runs the plans is one choice, in two fields.
+        self.settings.picked = match what {
+            Chosen::Solver(_) | Chosen::HecRas => &["solver", "hec_ras"],
+            _ => &[],
+        };
         let kept = &mut self.settings.choices;
         match what {
             Chosen::Solver(s) => {
@@ -86,6 +91,7 @@ impl App {
         }
         self.check_selected(ctx);
         self.keep_layout(ctx);
+        self.settings.picked = &[];
     }
 
     /// Takes the chosen solver and version to solve as, or the usual where those can't run the selected
