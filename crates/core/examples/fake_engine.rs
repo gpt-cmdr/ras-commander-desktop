@@ -573,6 +573,24 @@ fn main() {
             );
             std::process::exit(3);
         }
+        if matches!(
+            mode,
+            "one thread" | "four threads" | "no limit" | "unknown threads"
+        ) {
+            // Capability excerpts from 0.7.2, with no model data.
+            let (route, threading, limit) = match mode {
+                "unknown threads" => ("fd1d", "unknown", Some(3)),
+                "one thread" => ("fd1d", "single", Some(1)),
+                "four threads" => ("2d_diffusion_wave", "multi", Some(4)),
+                _ => ("2d_diffusion_wave", "multi", None),
+            };
+            println!(
+                "{}",
+                serde_json::json!({"route":route, "threading":threading, "max_threads":limit,
+                "features":[{"key":"units.us_customary","support":"supported"}]})
+            );
+            return;
+        }
         let support = if refused { "refused" } else { "supported" };
         let route = match told {
             "told" => r#"{"key":"engine.2d_diffusion_wave","support":"supported"},"#,
@@ -607,7 +625,19 @@ fn main() {
             std::fs::write(out, comparison(true, "7.0.2")).unwrap();
             println!(r#"{{"verdict":"written","engine_report":{{"solver":"faer"}}}}"#);
         }
-        "ok" | "no record" | "hold" | "snapshot" | "hold pair" => {
+        "delegated" => {
+            std::fs::write(out, "done").unwrap();
+            println!(
+                "{}",
+                serde_json::json!({"verdict":"written","execution_backend":"cpu_delegated","threads":2,
+                "warnings":["Bank: culvert group Drain: barrel 1 begins and ends in the same cell, so it carries no water",
+                    "Check the first interval.", "Check the last interval."],
+                "device":null,"device_note":"All systems below threshold.",
+                "gpu_delegation":{"gpu_solves":0,"cpu_delegated_solves":7,"min_n":4096,"max_delegated_n":120},
+                "engine_report":{"solver":"amg"}})
+            );
+        }
+        "ok" | "no record" | "hold" | "snapshot" | "hold pair" | "one thread" => {
             if matches!(mode, "hold" | "snapshot" | "hold pair") {
                 std::fs::write(out, "half").unwrap();
                 for _ in 0..600 {

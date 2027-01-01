@@ -164,7 +164,7 @@ fn steps_alone_and_the_tables_they_made() {
     done(&mut h);
     assert_eq!(h.state().runs.len(), 1);
     drop(h);
-    fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn missing_files_get_a_question_before_computing() {
     done(&mut h);
     assert_eq!(h.state().runs.len(), 1);
     drop(h);
-    fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn steps_stay_under_the_pointer() {
             assert_eq!(h.state().runs.len(), 1, "{name}");
         }
         drop(h);
-        fs::remove_dir_all(dir).unwrap();
+        remove(dir);
     }
 }
 
@@ -278,7 +278,7 @@ fn steps_ticked_count_geometries_before_grouping_by_version() {
         );
     }
     drop(h);
-    fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -331,7 +331,7 @@ fn steps_work_stop_and_fail_independently() {
         h.run_steps(4);
     }
     drop(h);
-    fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -366,7 +366,7 @@ fn steps_are_in_view_and_steady_flow_has_no_geometry_button() {
         h.get_by_label_contains("Unsteady plans only");
         picture(&mut h, &format!("steps steady {pixels}"));
         drop(h);
-        fs::remove_dir_all(dir).unwrap();
+        remove(dir);
     }
 }
 
@@ -389,7 +389,7 @@ fn steps_recovered_compute_is_stoppable() {
     press(&mut h, "Stop, Compute");
     done(&mut h);
     drop(h);
-    fs::remove_dir_all(prj.parent().unwrap().parent().unwrap()).unwrap();
+    remove(prj.parent().unwrap().parent().unwrap());
 }
 
 #[test]
@@ -448,7 +448,7 @@ fn steps_agent_requests_are_only_requests() {
     }
     assert_eq!(h.state().runs.len(), 1);
     drop(h);
-    fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 /// Plan, task, version and status of everything HEC-RAS was started for.

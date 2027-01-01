@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # Programs this one starts but does not contain, with the version it was last tried with.
 TRIED = {
-    "https://github.com/gpt-cmdr/ras-commander-fast-unsteady": "0.7.0",
+    "https://github.com/gpt-cmdr/ras-commander-fast-unsteady": "0.7.2",
     "ras-commander": "0.128.0",
 }
 

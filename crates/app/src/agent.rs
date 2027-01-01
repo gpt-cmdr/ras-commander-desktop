@@ -201,7 +201,7 @@ fn run_json(r: &Record) -> Value {
         "step": "compute",
         "solver_that_ran": r.solver(),
         "solver_asked_for": r.asked(),
-        "solver_name": r.solver_text(),
+        "solver_name": r.solver_text(), "execution": r.execution(),
         "solved_as_hec_ras": r.solved_as().map(Version::release),
         "followed_hec_ras_exactly": r.follows_ras(),
         "steps_taken_again": r.steps_redone(),
@@ -903,7 +903,7 @@ impl App {
             "runs": self.running.iter().filter_map(|a|a.run.resumed()).chain(&self.runs).take(20).map(|r| json!({
                 "run": r.folder.file_name().unwrap_or_default().to_string_lossy(),
                 "status": status(r.status), "message": r.message, "plan": r.plan,
-                "solver": r.solver(), "solver_name": r.solver_text(), "has_results": r.output.is_some(),
+                "solver": r.solver(), "solver_name": r.solver_text(), "execution": r.execution(), "has_results": r.output.is_some(),
             })).collect::<Vec<_>>(),
             "hec_ras_runs": hec_ras_runs.iter().take(20).map(|r| json!({
                 "run": hec_ras_name(r), "status": hec_ras_status(r), "plan": r.plan,
@@ -1074,6 +1074,9 @@ impl App {
             ui.strong(plan);
             let solver = format!("Solver: {}, threads: {}", ask.solver.label(), ask.threads);
             ui.label(solver).on_hover_text(ask.solver.about());
+            if let Some(limit) = seen.as_ref().and_then(|a| a.thread_limit(ask.threads)) {
+                ui.label(super::plans::thread_note(limit));
+            }
             if let Some(version) = ask.key.version {
                 ui.label(format!("Solved as HEC-RAS {}", version.release()));
             }

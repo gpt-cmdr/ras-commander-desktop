@@ -792,6 +792,82 @@ fn at_most_one_button_stands_out_on_a_plans_page() {
 }
 
 #[test]
+fn engine_072_limits_leave_the_list_in_place() {
+    let _window = one_window();
+    let (app, dir) = with_hec_ras("limits");
+    let mut h = super::small_window_tests::sized(app, [900.0, 560.0], 2.0);
+    choose(&mut h, 0);
+    wait(&mut h, "assessment", checked);
+    let row = |h: &Harness<'_, App>| h.get_by_label("Tick Large storm after").rect();
+    let before = row(&h);
+    let app = h.state_mut();
+    let key = app.key().unwrap();
+    let mut answer = app.answer(&key, app.solver).unwrap().clone().unwrap();
+    answer.max_threads = Some(1);
+    app.keep(key, app.solver, checks::Look::done(Ok(answer), usize::MAX));
+    let one = "This plan runs on one thread with this solver.";
+    h.run_steps(5);
+    assert_eq!(row(&h), before);
+    assert!(h.query_by_label_contains(one).is_none());
+    chosen(&mut h, Chosen::Threads(2));
+    h.run_steps(5);
+    assert_eq!(row(&h), before);
+    h.get_by_label(one);
+    // Thirty plans sharing the same prepared input and the same limit.
+    let app = h.state_mut();
+    let plans = &mut Arc::make_mut(app.project.as_mut().unwrap()).plans;
+    for i in 10..39 {
+        let mut plan = plans[0].clone();
+        plan.number = format!("p{i}");
+        app.ticked.insert(plan.number.clone());
+        plans.push(plan);
+    }
+    h.run_steps(5);
+    let field = h.get_by_label("Threads each").rect();
+    h.get_by_label("Threads each").hover();
+    h.run_steps(35);
+    let tip = h.get_by_label("One thread: p01, p10 and 28 more").rect();
+    assert!(h.ctx.content_rect().contains_rect(tip) && !field.intersects(tip));
+    picture(&mut h, "thread limits by plan");
+    chosen(&mut h, Chosen::HecRas);
+    h.run_steps(6);
+    assert!(h.query_by_label(one).is_none());
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn engine_072_agent_shows_requested_threads_and_the_limit() {
+    let _window = one_window();
+    let (mut app, dir) = with_hec_ras("agent-limits");
+    does(&dir, "02", "one thread");
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    wait(&mut h, "assessment", checked);
+    let ask = Command::StartRun(StartRun {
+        plan: Some("p02".into()),
+        threads: Some(8),
+        ..Default::default()
+    });
+    let ctx = h.ctx.clone();
+    h.state_mut().perform(ask, &ctx).unwrap();
+    h.run_steps(6);
+    h.get_by_label("Solver: Pure Rust, threads: 8");
+    h.get_by_label("This plan runs on one thread with this solver.");
+    picture(&mut h, "agent thread limit");
+    press(&mut h, "Allow this run");
+    wait(&mut h, "run", |a| !a.runs.is_empty());
+    assert!(
+        h.state().runs[0]
+            .arguments
+            .windows(2)
+            .any(|a| a == ["--threads", "8"])
+    );
+    drop(h);
+    remove(dir);
+}
+
+#[test]
 fn a_refusal_is_said_in_words_with_what_to_do_about_it() {
     let _window = one_window();
     let (mut app, dir) = with_hec_ras("words");

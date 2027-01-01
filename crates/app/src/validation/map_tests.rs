@@ -211,7 +211,7 @@ fn difference_map_time_and_small_window() {
     press(&mut h, "Table");
     assert!(h.query_by_label("Full extent").is_none());
     drop(h);
-    fs::remove_dir_all(m.prj.parent().unwrap()).unwrap();
+    crate::tests::remove(m.prj.parent().unwrap());
 }
 
 #[test]
