@@ -64,13 +64,18 @@ fn each_stage_has_its_words() {
             json!({"sim_hours": 24, "total_hours": 24, "phase": "write", "write_fraction": share});
         line(said)
     };
-    for (share, words) in [(0.4, "40 %"), (0.3, "40 %"), (0.9, "90 %"), (7.0, "")] {
-        run.hear(&writes(share), at(t, 62.0));
+    let without = json!({"sim_hours": 24, "total_hours": 24, "phase": "write"});
+    for (said, words) in [
+        (writes(0.4), "40 %"),
+        (writes(0.3), "40 %"),
+        (line(without), "40 %"),
+        (writes(0.1), "40 %"),
+        (writes(0.9), "90 %"),
+        (writes(7.0), "90 %"),
+    ] {
+        run.hear(&said, at(t, 62.0));
         let now = now(&run, 62.0);
-        assert_eq!(
-            now.text(),
-            format!("Writing the results {words}").trim_end()
-        );
+        assert_eq!(now.text(), format!("Writing the results {words}"));
         assert_eq!(now.share, Some(1.0));
     }
 }
@@ -256,6 +261,22 @@ fn a_line_counts_as_a_whole_or_not_at_all() {
     ] {
         assert_eq!(heard(bad), half, "{bad:?}");
     }
+    // One whose numbers are something else says nothing at all, also of the stage.
+    let good = json!({"sim_hours": 15, "total_hours": 24, "step_seconds": 10, "phase": "write",
+        "write_fraction": 0.75});
+    for key in ["sim_hours", "total_hours", "step_seconds", "write_fraction"] {
+        for bad in [
+            json!("bad"),
+            json!("15"),
+            json!(null),
+            json!([15]),
+            json!(true),
+        ] {
+            let mut said = good.clone();
+            said[key] = bad;
+            assert_eq!(heard(line(said.clone())), half, "{said}");
+        }
+    }
     assert_eq!(heard(plain(16.0, 24.0)), "Computing 66 %, 02JAN1900 16:00");
     // The last digits are rounded.
     let all = "Computing 100 %, 03JAN1900 00:00";
@@ -410,6 +431,25 @@ fn silence_is_said_at_every_stage() {
     }
 }
 
+/// What is still to come is the writing, and nobody knows how long that takes.
+#[test]
+fn no_time_is_left_once_all_is_computed() {
+    for all in [1.0, 23.999999999997996 / 24.0] {
+        let (mut run, t) = course();
+        hears(&mut run, t, 0, (0..7).map(|s| f64::from(s) / 12.0));
+        let before = run.standing(at(t, 6.0));
+        assert_eq!(before.outlook(), "about 5 s left");
+        // So soon after the one before it.
+        run.hear(&plain(24.0 * all, 24.0), at(t, 6.1));
+        let now = run.standing(at(t, 6.1));
+        assert_eq!(now.text(), "Computing 100 %, 03JAN1900 00:00");
+        let both = [now.clone(), now.clone()];
+        let words = |going: &[Standing]| Overall::of(0, going, 0, false).text();
+        assert_eq!(words(&both), "Engine: 0 of 2 plans, 100 % computed");
+        assert_eq!(words(&[before, now]), "Engine: 0 of 2 plans, 75 % computed");
+    }
+}
+
 /// It still speaks every second, and is no further.
 #[test]
 fn no_time_is_left_of_a_forecast_that_was_wrong() {
@@ -457,6 +497,30 @@ fn what_hec_ras_shows_is_followed_the_same_way() {
     let now = shows(&mut run, 11.0, None, "24:00:00");
     assert!(now.text().starts_with("Computing, 03JAN1900 00:00"));
     assert_eq!(shows(&mut run, 12.0, Some(7.0), "").headline(), "Computing");
+    // At midnight it is looked at after the new time and before the new day, or the other way round.
+    let moments = |shown: [&str; 4]| {
+        let mut run = Course::watched(t, Stage::Running);
+        shown.map(|stamp| {
+            run.see(Stage::Computing, Some(0.5), moment(stamp), t);
+            run.standing(t).moment()
+        })
+    };
+    let day_late = [
+        "02JAN1900 23:59:50",
+        "02JAN1900 00:00:00",
+        "03JAN1900 00:00:10",
+        "",
+    ];
+    let said = ["02JAN1900 23:59", "", "03JAN1900 00:00", ""];
+    assert_eq!(moments(day_late), said);
+    let day_early = [
+        "03JAN1900 23:59:50",
+        "03JAN1900 00:00:00",
+        "",
+        "03JAN1900 00:01:10",
+    ];
+    let said = ["03JAN1900 23:59", "", "", "03JAN1900 00:01"];
+    assert_eq!(moments(day_early), said);
     // A long run takes minutes for 1 %.
     let mut run = Course::watched(t, Stage::Running);
     for i in 0..6 {

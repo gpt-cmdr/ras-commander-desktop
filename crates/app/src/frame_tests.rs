@@ -1090,7 +1090,7 @@ fn the_line_at_the_bottom_stops_hec_ras_too() {
         a.make.now().is_some_and(|now| now.contains("nothing"))
     });
     // What is in the way, and not the stage it was in.
-    let quiet = "HEC-RAS 6.6 is preparing p06, but nothing has moved since 14:32";
+    let quiet = "HEC-RAS 6.6 is working on p06, but nothing has moved since 14:32";
     let bottom = h.ctx.content_rect().bottom() - 40.0;
     let said = |h: &Harness<'static, App>| {
         let mut said = h.get_all_by_label(quiet);

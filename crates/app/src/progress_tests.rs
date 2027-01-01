@@ -234,6 +234,88 @@ fn an_engine_that_reports_nothing_says_so_once() {
     told.end();
 }
 
+/// Holds the comparison of the run that ended last until this is told.
+fn compares_the_last(h: &mut Harness<'static, App>) -> std::sync::mpsc::Sender<()> {
+    let ctx = h.ctx.clone();
+    let (go, held) = std::sync::mpsc::channel::<()>();
+    let app = h.state_mut();
+    let run = app.runs[0].output.clone().unwrap();
+    let compares = Job::start(&ctx, move || {
+        let _ = held.recv();
+        Err("not read".into())
+    });
+    app.compared.insert(run, compares);
+    h.run_steps(3);
+    go
+}
+
+fn run_status(h: &mut Harness<'static, App>) -> serde_json::Value {
+    let ctx = h.ctx.clone();
+    let status = h.state_mut();
+    let status = status.perform(Command::RunStatus { run: None }, &ctx);
+    status.unwrap().value
+}
+
+/// Nobody knows how much of it was computed, and how much was left.
+#[test]
+fn a_plan_that_did_not_come_to_its_end_leaves_out_how_much_of_all_is_computed() {
+    let _window = one_window();
+    for (name, second) in [("refused", "refuse when run"), ("stopped", "told")] {
+        let plans = [("01", "told"), ("02", second)];
+        let mut told = going(&format!("together, {name}"), &plans, SIZE, 1.0);
+        told.at("01", 0.5, "");
+        if second == "told" {
+            told.at("02", 0.5, "");
+            let all = run_status(&mut told.h)["overall"].clone();
+            assert_eq!(all, "Engine: 0 of 2 plans, 50 % computed");
+            let running = &told.h.state().running;
+            running
+                .iter()
+                .find(|a| a.run.plan == "p02")
+                .unwrap()
+                .run
+                .cancel();
+        }
+        wait(&mut told.h, "its end", |a| a.finished == 1);
+        told.h.run_steps(3);
+        let all = run_status(&mut told.h)["overall"].clone();
+        assert_eq!(all, "Engine: 1 of 2 plans", "{name}");
+        // Above the list and at the bottom.
+        assert_eq!(told.h.get_all_by_label("Engine: 1 of 2 plans").count(), 2);
+        let percent = told.h.query_all_by_label_contains("% computed");
+        assert_eq!(percent.count(), 0);
+        told.h.get_by_label("Small storm Computing 50 %");
+        picture(&mut told.h, &format!("progress, one {name}"));
+        told.end();
+    }
+}
+
+/// An agent would take it for done, while the window says otherwise.
+#[test]
+fn an_agent_hears_of_the_last_comparison() {
+    let _window = one_window();
+    let mut told = going("last comparison", &[("02", "told")], SIZE, 1.0);
+    told.say("02", "end");
+    wait(&mut told.h, "end", |a| !a.busy());
+    let go = compares_the_last(&mut told.h);
+    told.h.get_by_label("Large storm Comparing with HEC-RAS");
+    let now = run_status(&mut told.h);
+    assert_eq!(
+        (&now["state"], &now["comparing"]),
+        (&json!("finished"), &json!(1))
+    );
+    go.send(()).unwrap();
+    wait(&mut told.h, "the comparison", |a| a.comparing() == 0);
+    assert_eq!(run_status(&mut told.h)["comparing"], 0);
+    // Also when nothing was run.
+    told.h.state_mut().runs.clear();
+    assert_eq!(
+        run_status(&mut told.h),
+        json!({"state": "idle", "comparing": 0})
+    );
+    told.end();
+}
+
 #[test]
 fn several_plans_say_how_far_they_are_together() {
     let _window = one_window();
@@ -260,16 +342,7 @@ fn several_plans_say_how_far_they_are_together() {
     told.h.get_by_label("Engine: 1 of 3 plans, 40 % computed");
 
     // It only counts once it has been compared with HEC-RAS.
-    let ctx = told.h.ctx.clone();
-    let (go, held) = std::sync::mpsc::channel::<()>();
-    let app = told.h.state_mut();
-    let run = app.runs[0].output.clone().unwrap();
-    let compares = Job::start(&ctx, move || {
-        let _ = held.recv();
-        Err("not read".into())
-    });
-    app.compared.insert(run, compares);
-    told.h.run_steps(3);
+    let go = compares_the_last(&mut told.h);
     told.h.get_by_label("Engine: 0 of 3 plans, 40 % computed");
     told.h.get_by_label("2 running, 1 being compared");
     told.h.get_by_label("Small storm Comparing with HEC-RAS");

@@ -135,7 +135,13 @@ impl App {
         let going = self.running.iter().map(|a| a.run.standing());
         let going: Vec<_> = going.chain(comparing).collect();
         let done = self.finished - self.comparing();
-        Overall::of(done, &going, self.queue.len(), self.make.computes())
+        let mut all = Overall::of(done, &going, self.queue.len(), self.make.computes());
+        // Nobody knows how much was computed of one that did not come to its end.
+        let mut ended = self.runs.iter().take(self.finished);
+        if ended.any(|r| r.status != Status::Written) {
+            all.share = None;
+        }
+        all
     }
 
     /// How many of them have ended and are still being compared with HEC-RAS.

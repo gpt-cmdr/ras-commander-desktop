@@ -478,10 +478,12 @@ pub struct Doing {
     pub plan: Option<String>,
     /// Who works on it: `HEC-RAS 6.6`
     pub who: String,
-    /// `HEC-RAS 6.6 is computing p07`
+    /// `HEC-RAS 6.6 is working on p07`
     what: String,
     /// When it began with the plan, where it says so.
     began: Option<Instant>,
+    /// The same in milliseconds since 1970.
+    pub since: Option<u64>,
     course: Option<Box<Course>>,
     /// Why it does not go on by itself, and what can be done about that. Whatever else is heard, it stays
     /// until that is over.
@@ -1183,7 +1185,7 @@ mod tests {
         let began = Instant::now()
             .checked_sub(Duration::from_secs(190))
             .unwrap();
-        let mut doing = Doing::plain("HEC-RAS 6.6 is computing p07");
+        let mut doing = Doing::plain("HEC-RAS 6.6 is working on p07");
         assert_eq!(doing.line(), None, "it belongs to no plan");
         (doing.plan, doing.who) = (Some("p07".into()), "HEC-RAS 6.6".into());
         doing.began = Some(began);
@@ -1203,7 +1205,7 @@ mod tests {
             [exact, "p07: Computing 10 %, HEC-RAS 6.6"]
         );
         doing.stuck = Some(("nothing has moved since 14:32".into(), "Stop it."));
-        let quiet = "HEC-RAS 6.6 is computing p07, but nothing has moved since 14:32";
+        let quiet = "HEC-RAS 6.6 is working on p07, but nothing has moved since 14:32";
         assert_eq!(doing.line().unwrap(), [quiet; 2]);
     }
 

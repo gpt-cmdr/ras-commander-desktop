@@ -81,6 +81,8 @@ fn in_words(moment: i64) -> Option<String> {
 /// A line in which the engine says how far it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Progress {
+    /// Whether each number that it names is one.
+    sound: bool,
     /// `None` for a phase that this program doesn't know.
     stage: Option<Stage>,
     /// How much of the simulated time is computed, and all of it.
@@ -97,11 +99,15 @@ impl Progress {
         let line: Value = serde_json::from_str(line).ok()?;
         (line["schema"] == SCHEMA).then_some(())?;
         let number = |key: &str| line[key].as_f64();
+        let numbers = ["sim_hours", "total_hours", "step_seconds", "write_fraction"];
         let hours = number("sim_hours");
         let phase = line["phase"].as_str().unwrap_or_default();
         let mut marks = ["warmup", "warm_up", "warm-up"].iter();
         let warm_up = marks.any(|m| phase == *m || line[*m] == true);
         Some(Self {
+            sound: numbers
+                .iter()
+                .all(|key| line.get(key).is_none_or(Value::is_number)),
             stage: match phase {
                 _ if line["done"] == true => Some(Stage::Writing),
                 "write" => Some(Stage::Writing),
@@ -133,6 +139,8 @@ pub struct Course {
     /// shows counts from 1970.
     pub(crate) starts: Option<i64>,
     simulated: Option<i64>,
+    /// The moment that the window of HEC-RAS showed last, also when it could not be true.
+    shown: Option<i64>,
     /// The simulated hours that are computed, and all of them.
     hours: Option<(f64, f64)>,
     share: Option<f64>,
@@ -160,6 +168,7 @@ impl Course {
             heard: None,
             starts: None,
             simulated: None,
+            shown: None,
             hours: None,
             share: None,
             written: None,
@@ -181,6 +190,9 @@ impl Course {
 
     /// Takes in a line of the engine as a whole, or not at all: what is shown together is of one moment.
     pub fn hear(&mut self, said: &Progress, now: Instant) {
+        if !said.sound {
+            return;
+        }
         let stage = said.stage.unwrap_or(self.stage);
         // Lines can come in another order, and after the last one. A run never goes back.
         if self.heard.is_some() && stage < self.stage {
@@ -199,7 +211,7 @@ impl Course {
         let goes_on = self.share.is_some() && stage == self.stage;
         (self.reports, self.heard, self.stage) = (Some(true), Some(now), stage);
         let further = |w: f64| w.max(self.written.unwrap_or(0.0));
-        self.written = said.written.map(further);
+        self.written = said.written.map(further).or(self.written);
         let Some((hours, total)) = hours else { return };
         self.hours = Some((hours, total));
         self.simulated = Some((hours * 3_600_000.0).round() as i64);
@@ -233,7 +245,11 @@ impl Course {
         now: Instant,
     ) {
         let goes_on = self.share.is_some();
-        (self.stage, self.heard, self.simulated) = (stage, Some(now), simulated);
+        // At midnight it can be read between the new time and the new day.
+        let torn = simulated.is_some() && simulated < self.shown;
+        self.shown = simulated.or(self.shown);
+        (self.stage, self.heard) = (stage, Some(now));
+        self.simulated = simulated.filter(|_| !torn);
         self.share = share.filter(|s| (0.0..=1.0).contains(s));
         if let Some(share) = self.share.filter(|_| goes_on) {
             self.look_ahead(share, now);
@@ -290,8 +306,9 @@ impl Course {
             _ => (None, SILENCE),
         };
         let silent = heard.map(since).filter(|s| *s >= long);
-        let said = computing && self.share.is_some() && silent.is_none();
-        let said = said && !self.stands_still(now);
+        // Nobody knows how long the results are written once all is computed.
+        let goes_on = computing && self.share.is_some_and(|s| in_percent(s) < 100);
+        let said = goes_on && silent.is_none() && !self.stands_still(now);
         let end = self.end.filter(|end| said && *end > now);
         let simulated = || in_words(self.starts?.checked_add(self.simulated?)?);
         let step = self.step.filter(|(_, changed)| *changed);
@@ -466,10 +483,13 @@ fn joined<const N: usize>(parts: [Option<String>; N]) -> String {
 }
 
 /// Never more than is done.
-fn percent(share: f64, step: u32) -> String {
+fn in_percent(share: f64) -> u32 {
     // 0.29 times 100 is a little less than 29.
-    let percent = (share * 100.0 + 1e-6) as u32;
-    format!("{} %", percent / step * step)
+    (share * 100.0 + 1e-6) as u32
+}
+
+fn percent(share: f64, step: u32) -> String {
+    format!("{} %", in_percent(share) / step * step)
 }
 
 fn left(time: Duration) -> String {
