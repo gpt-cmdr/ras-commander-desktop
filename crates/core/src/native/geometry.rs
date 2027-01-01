@@ -145,6 +145,35 @@ fn safe(p: &Path) -> std::io::Result<()> {
 #[cfg(all(test, windows))]
 thread_local! {pub(super) static HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
 
+// Apply this to earlier records too. Drawing layers and run outputs are not
+// hydraulic inputs. External references were resolved when the copy was made.
+fn relevant(path: &Path, geometry: &Path) -> bool {
+    if path.is_absolute() {
+        return true;
+    }
+    if path
+        .components()
+        .any(|p| p.as_os_str().eq_ignore_ascii_case("Features"))
+    {
+        return false;
+    }
+    let path = outside::one_case(path);
+    let g = outside::one_case(geometry);
+    if path == g || path == g.with_added_extension("hdf") || path == g.with_extension("prj") {
+        return true;
+    }
+    if path.parent() == Some(Path::new(""))
+        && name(&path).starts_with(&format!("{}.", name(&g.with_extension(""))))
+        && path.with_extension("") != g.with_extension("")
+    {
+        return false;
+    }
+    matches!(
+        plan_number(&path).as_str(),
+        "prj" | "tif" | "tiff" | "vrt" | "hdf"
+    )
+}
+
 impl Source {
     pub(super) fn begin(plan: &Path, copy: &Path, all: &Inputs) -> Result<Self, String> {
         let geometry = PathBuf::from(name(&text(plan)?));
@@ -167,25 +196,8 @@ impl Source {
                 fs::remove_file(&path).map_err(problem)?
             }
         }
-        // Only the project root has sidecars to exclude. A terrain can share the project name.
-        let stem = name(&geometry.with_extension("")).to_lowercase();
-        let prefix = format!("{stem}.");
-        let own = [
-            geometry.with_extension("prj"),
-            geometry.with_extension("hdf"),
-            geometry.with_extension("tif"),
-            geometry.with_extension("tiff"),
-            geometry.with_extension("vrt"),
-            geometry.clone(),
-            geometry.with_added_extension("hdf"),
-        ]
-        .map(|p| outside::one_case(&p));
         let mut inputs = all.clone();
-        inputs.retain(|path, _| {
-            path.parent() != Some(Path::new(""))
-                || !name(path).to_lowercase().starts_with(&prefix)
-                || own.contains(&outside::one_case(path))
-        });
+        inputs.retain(|path, _| relevant(path, &geometry));
         let before = stamp(&hdf);
         Ok(Self {
             geometry,
@@ -195,29 +207,36 @@ impl Source {
         })
     }
 
-    fn changed(&self, root: &Path, hashes: &mut HashMap<PathBuf, Option<[u8; 32]>>) -> bool {
+    fn changed(
+        &self,
+        root: &Path,
+        hashes: &mut HashMap<PathBuf, Option<[u8; 32]>>,
+    ) -> Option<PathBuf> {
         let mut texts = Vec::new();
         for (key, was) in &self.inputs {
+            if !relevant(key, &self.geometry) {
+                continue;
+            }
             let path = root.join(key);
             let Some((length, date)) = stamp(&path) else {
-                return true;
+                return Some(path);
             };
             if (length, date) == (was.length, was.modified) {
                 continue;
             }
             let Some(expected) = was.sha256 else {
-                return true;
+                return Some(path);
             };
             let project = plan_number(key) == "prj";
             // Only the project has a line whose length need not stay the same.
             if !project && length != was.length {
-                return true;
+                return Some(path);
             }
             texts.push((project, path, expected));
         }
         // Leave the potentially large geometry until all cheaper checks have passed.
         texts.sort_by_key(|(project, ..)| !project);
-        texts.into_iter().any(|(project, path, expected)| {
+        texts.into_iter().find_map(|(project, path, expected)| {
             let now = hashes.entry(outside::one_case(&path)).or_insert_with(|| {
                 if project {
                     return fs::read(&path).ok().map(|bytes| text_hash("prj", &bytes));
@@ -227,7 +246,7 @@ impl Source {
                 let file = fs::File::open(&path).ok()?;
                 crate::validate::hash(file, &AtomicBool::new(false), None, &|_| {}).ok()
             });
-            *now != Some(expected)
+            (*now != Some(expected)).then_some(path)
         })
     }
 
@@ -258,7 +277,10 @@ impl Source {
         use NotKept::Useless;
         let copy = &extras.copy;
         make_way(copy, to)?;
-        if self.changed(plan.parent().unwrap(), &mut HashMap::new()) {
+        if self
+            .changed(plan.parent().unwrap(), &mut HashMap::new())
+            .is_some()
+        {
             return Err(Useless(super::CHANGED.into()));
         }
         let files = self.files(copy);
@@ -355,7 +377,10 @@ pub struct GeometryFile {
     pub attempt: Option<String>,
     pub version: Option<String>,
     pub computed: Option<String>,
+    pub started_ms: Option<u64>,
+    pub modified_ms: Option<u64>,
     pub changed: bool,
+    pub unreadable: bool,
 }
 
 /// Build on a project reader thread. Read each record and each geometry only once per list.
@@ -405,19 +430,22 @@ impl GeometryFiles {
             if attempt::inside(&path).is_err() || !path.is_file() {
                 continue;
             }
-            let changed = source.changed(g.parent().unwrap(), &mut hashes);
-            let state = if changed {
-                "Inputs have changed since"
-            } else {
-                "No change seen"
+            let change = source.changed(g.parent().unwrap(), &mut hashes);
+            let changed = change.is_some();
+            let state = match change {
+                Some(file) => format!("Inputs have changed since ({})", name(&file)),
+                None => "No change seen".into(),
             };
             let by = format!("Made by HEC-RAS {}", run.hec_ras);
             files.push(GeometryFile {
                 description: format!("{by}. {state} (matching size and date count as unchanged)."),
                 version: Some(run.hec_ras.clone()),
+                started_ms: Some(run.started_ms),
+                modified_ms: crate::engine::written_ms(&path),
                 computed: Some(crate::engine::stamp(run.started_ms / 1000)),
                 attempt: run.attempt().map(String::from),
                 messages: extras::messages(&path),
+                unreadable: false,
                 path,
                 changed,
             });
@@ -429,9 +457,9 @@ impl GeometryFiles {
                 .and_then(|_| tables::open(&path).ok());
             let changed = stamp(&g).zip(stamp(&path)).is_some_and(|(a, b)| a.1 > b.1);
             let state = if changed {
-                "geometry text is newer"
+                format!("{} is newer", name(&g))
             } else {
-                "no change seen"
+                "no change seen".into()
             };
             let label = format!("As found — {state} (by date only).");
             let description = match &cat {
@@ -441,12 +469,15 @@ impl GeometryFiles {
             };
             if let Some(description) = description {
                 let version = cat.as_ref().and_then(|c| c.version.clone());
+                let unreadable = cat.is_none();
                 let computed = cat.and_then(|c| {
                     c.computed
                         .or_else(|| c.areas.into_iter().find_map(|a| a.computed))
                 });
                 files.push(GeometryFile {
                     description,
+                    modified_ms: crate::engine::written_ms(&path),
+                    unreadable,
                     version,
                     computed,
                     changed,

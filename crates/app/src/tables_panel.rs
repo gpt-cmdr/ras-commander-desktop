@@ -268,10 +268,20 @@ impl App {
         let runs = runs.filter_map(|r| r.output.clone());
         let others = self.other_hec_ras_results(plan).into_iter().map(|r| r.1);
         let files = input.into_iter().chain(plan.geometry_hdf.clone());
+        let tables = plan.tables.iter().flat_map(|v| v.iter());
+        let files = files.chain(tables.map(|f| f.path.clone()));
         let files = files.chain(unfinished).chain(plan.native_results.clone());
         let mut seen = HashSet::new();
         let files = files.chain(runs).chain(others);
         files.filter(|f| seen.insert(f.clone())).collect()
+    }
+
+    pub(super) fn show_tables(&mut self, path: &Path, ctx: &egui::Context) {
+        self.tables = Some(Tables {
+            file: Some(path.to_owned()),
+            ..Default::default()
+        });
+        self.ask_tables(Ask::File, ctx);
     }
 
     /// Opens the panel to type a place, or closes it.
@@ -423,6 +433,8 @@ impl App {
     }
 
     pub(super) fn tables_panel(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        // Rounding a long file label must not widen the panel and move the map.
+        ui.set_max_width((ui.available_width() - 1.).floor());
         let files = self.table_files();
         let Some(mut t) = self.tables.take() else {
             return;
@@ -480,7 +492,11 @@ impl App {
                 if finds {
                     t.fitting(ui, &mut ask);
                 } else if let Some(a) = &t.answer {
-                    a.show(ui, &mut t.column, &mut ask);
+                    let made = self.made_tables(&a.catalog.path);
+                    if let Some(f) = made {
+                        ui.small(steps::provenance(f));
+                    }
+                    a.show(ui, &mut t.column, &mut ask, made.is_none());
                 }
             });
         self.tables = Some(t);
@@ -496,9 +512,22 @@ impl App {
         }
     }
 
+    fn made_tables(&self, file: &Path) -> Option<&native::GeometryFile> {
+        let files = self.plan()?.tables.as_ref().ok()?;
+        files
+            .iter()
+            .find(|f| f.path == file && f.started_ms.is_some())
+    }
+
     /// The file the tables come from.
     fn table_file(&self, ui: &mut Ui, t: &mut Tables, files: &[PathBuf], ask: &mut Option<Ask>) {
         let name = |file: &Path| {
+            if let Some(f) = self.made_tables(file) {
+                return format!("Made by {}, {}", steps::origin(f), tree::file_name(file));
+            }
+            if self.plan().and_then(|p| p.geometry_hdf.as_deref()) == Some(file) {
+                return format!("Project, {}", tree::file_name(file));
+            }
             let what = self.what_is(file).map(|(_, what)| what + ", ");
             what.unwrap_or_default() + &tree::file_name(file)
         };
@@ -510,7 +539,11 @@ impl App {
         ui.horizontal(|ui| {
             let label = ui.label("Tables of");
             let list = ComboBox::from_id_salt("tables of").width(ui.available_width() - 4.0);
-            let list = list.selected_text(name(&now)).truncate();
+            let selected = self
+                .made_tables(&now)
+                .map(steps::origin)
+                .unwrap_or_else(|| name(&now));
+            let list = list.selected_text(selected).truncate();
             let list = list.show_ui(ui, |ui| {
                 for file in files {
                     let choice = look::choice(ui, *file == now, name(file));
@@ -603,7 +636,7 @@ fn choose(ui: &mut Ui, places: &[Chosen], ask: &mut Option<Ask>) {
 }
 
 impl Answer {
-    fn show(&self, ui: &mut Ui, column: &mut String, ask: &mut Option<Ask>) {
+    fn show(&self, ui: &mut Ui, column: &mut String, ask: &mut Option<Ask>, as_found: bool) {
         let c = &self.catalog;
         match (&self.places, &self.shown) {
             (Err(why), _) => {
@@ -635,9 +668,11 @@ impl Answer {
         let version = c.version.as_ref().map_or(unknown.into(), |version| {
             format!("{version}, which is no proof of what made them")
         });
-        ui.small(format!(
-            "As found: {kind}. Tables made: {made}. Version in the file: {version}."
-        ));
+        if as_found {
+            ui.small(format!(
+                "As found: {kind}. Tables made: {made}. Version in the file: {version}."
+            ));
+        }
         if c.unassigned > 0 {
             let n = c.unassigned;
             ui.small(format!("Tables that belong to no cross section: {n}"));

@@ -12,8 +12,8 @@ use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::consents::Consent;
 use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
-use ras_gui_core::native::{NativeRun, Outcome, Texts};
-use ras_gui_core::project::Input;
+use ras_gui_core::native::{NativeRun, Outcome, Task, Texts};
+use ras_gui_core::project::{Input, PlanRow};
 use ras_gui_core::refusals;
 use serde_json::{Value, json};
 use std::io::Write as _;
@@ -57,6 +57,11 @@ pub(super) struct Agent {
     #[cfg(windows)]
     channel: Option<ras_gui_core::mcp::channel::Channel>,
     pub ask: Option<Ask>,
+    pub step: Option<(String, super::steps::Step, Job<Texts>)>,
+    // Native steps from either the window or an agent, including those still queued.
+    native: Vec<Approved>,
+    // Engine records have only whole seconds. Keep the order of starts in this window as well.
+    pub(super) engine_ms: u64,
     pub shown: bool,
     /// The last run asked for was declined.
     declined: bool,
@@ -72,7 +77,45 @@ pub(super) struct Agent {
     pub(super) writing: Option<Writes<Value>>,
 }
 
+struct Approved {
+    by_agent: bool,
+    plan: String,
+    step: super::steps::Step,
+    since: u64,
+    finished: Option<Value>,
+    /// Keep following this same run if its files could not yet be kept.
+    waiting: Option<PathBuf>,
+}
+
 impl Agent {
+    // Successful preparation and geometry steps leave files but are omitted from the Runs list.
+    pub(super) fn remember_steps(&mut self, plans: &[&PlanRow], task: Task) {
+        let step = super::steps::STEPS
+            .into_iter()
+            .find(|s| s.0 == task)
+            .unwrap();
+        let since = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
+        self.native
+            .retain(|a| a.by_agent || a.finished.is_none() || a.waiting.is_some());
+        self.native.extend(plans.iter().map(|p| Approved {
+            by_agent: false,
+            plan: p.number.clone(),
+            step,
+            since,
+            finished: None,
+            waiting: None,
+        }));
+    }
+
+    pub(super) fn another_project(&mut self) {
+        self.native.clear();
+        self.engine_ms = 0;
+        self.declined = false;
+    }
+    pub fn asking(&self) -> bool {
+        self.ask.is_some() || self.step.is_some()
+    }
+
     pub fn new(log_file: Option<PathBuf>) -> Self {
         Self {
             log_file,
@@ -155,6 +198,7 @@ fn run_json(r: &Record) -> Value {
         "plan": r.plan,
         "results": r.output,
         "message": r.message,
+        "step": "compute",
         "solver_that_ran": r.solver(),
         "solver_asked_for": r.asked(),
         "solver_name": r.solver_text(),
@@ -264,6 +308,8 @@ impl App {
         }
         self.agent.snapshots.disconnect();
         self.agent.ask = None;
+        self.agent.step = None;
+        self.agent.native.clear();
         self.agent.map = None;
         self.agent.loaded = None;
     }
@@ -420,8 +466,33 @@ impl App {
     }
 
     fn ask_to_run(&mut self, run: &StartRun, ctx: &egui::Context) -> Answer {
-        if self.agent.ask.is_some() {
+        if self.agent.asking() {
             return Err("an earlier run is still waiting for approval".into());
+        }
+        let task = super::steps::STEPS
+            .into_iter()
+            .find(|(_, key, _)| Some(*key) == run.step.as_deref());
+        let task = task.filter(|(t, _, _)| *t != Task::Compute || self.hec_ras);
+        if let Some(step @ (task, ..)) = task {
+            if run.solver.is_some()
+                || run.threads.is_some()
+                || run.follow_hec_ras_exactly.is_some()
+                || !run.allow_unqualified.is_empty()
+            {
+                return Err("Only engine runs take solver options".into());
+            }
+            self.tools(ctx);
+            let i = self.plan_index(run.plan.as_deref())?;
+            let project = self.project.as_ref().unwrap();
+            let p = project.plans.get(i).ok_or("No plan selected")?;
+            if let Some(why) = self.step_block(p, task) {
+                return Err(format!("not now: {why}"));
+            }
+            let (prj, path) = (project.path.clone(), p.path.clone());
+            self.agent.declined = false;
+            let read = Job::start(ctx, move || Texts::of(&prj, &path));
+            self.agent.step = Some((p.number.clone(), step, read));
+            return Ok(json!({"state":"awaiting_approval","step":run.step}).into());
         }
         let looked = self.tools(ctx).is_some();
         let hec_ras = looked.then(|| self.native_problem());
@@ -538,7 +609,145 @@ impl App {
         Ok(json!({"state": "awaiting_approval", "solver": word, "solver_name": name}).into())
     }
 
+    // Freeze a finished answer before a later run can replace this plan's files.
+    pub(super) fn finish_steps(&mut self) {
+        let Some(project) = &self.project else { return };
+        for a in &mut self.agent.native {
+            if a.finished.is_some() && a.waiting.is_none() || !self.make.over(&a.plan) {
+                continue;
+            }
+            let p = project.plans.iter().find(|p| p.number == a.plan);
+            let (task, key, _) = a.step;
+            let job = self.make.jobs.get(&a.plan).map_or("", String::as_str);
+            let latest = project.hec_ras_runs.iter().find(|r| {
+                r.plan == a.plan
+                    && r.task == task
+                    && match &a.waiting {
+                        Some(folder) => r.folder == *folder,
+                        None => r.is_of(job),
+                    }
+            });
+            if a.waiting.is_some() && latest.is_some_and(|r| r.waits) {
+                continue;
+            }
+            let file = match (task, p) {
+                // One without its DSS file still has its results.
+                _ if latest.is_some_and(|r| r.waits || r.status() != Status::Written) => None,
+                (Task::Compute, _) => latest.and_then(|r| r.output.as_ref()),
+                (Task::Geometry, Some(p)) => p
+                    .tables
+                    .iter()
+                    .flat_map(|v| v.iter())
+                    .find(|f| f.started_ms >= Some(a.since) && f.attempt.is_some())
+                    .map(|f| &f.path),
+                (Task::Prepare, Some(p))
+                    if p.prepared_by.is_some() && p.input_ms >= Some(a.since) =>
+                {
+                    match &p.input {
+                        Input::Ready { path, .. } => Some(path),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let file = file.filter(|f| {
+                a.waiting
+                    .as_deref()
+                    .is_none_or(|dir| f.parent() == Some(dir))
+            });
+            a.waiting = latest.filter(|r| r.waits).map(|r| r.folder.clone());
+            let mut result = latest.map(hec_ras_json).unwrap_or_else(|| {
+                let why = self.make.problem_for(&a.plan);
+                let end = match (file, why) {
+                    (Some(_), _) => "completed",
+                    (_, Some(_)) => "failed",
+                    _ => "cancelled",
+                };
+                json!({"plan":a.plan,"status":end,"message":why})
+            });
+            result["step"] = json!(key);
+            result["made"] = json!(file);
+            a.finished = Some(result);
+        }
+    }
+
     fn status_json(&self) -> Value {
+        let mut result = self.engine_status();
+        let agent = &self.agent;
+        let asking = agent
+            .step
+            .as_ref()
+            .map(|(p, s, _)| (p, s.1))
+            .or_else(|| agent.ask.as_ref().map(|a| (&a.plan, "compute")));
+        if let Some((plan, step)) = asking {
+            result["plan"] = json!(plan);
+            result["step"] = json!(step);
+        }
+        let mut steps = Vec::new();
+        for a in &self.agent.native {
+            let now = self.make.stage(&a.plan);
+            steps.push(a.finished.clone().unwrap_or_else(|| {
+                json!({
+                    "plan":a.plan,"step":a.step.1,
+                    "status":if now==Some(false){"waiting"}else{"running"},
+                    "doing":self.make.now().filter(|_|now==Some(true))
+                })
+            }));
+        }
+        let pending = agent.native.iter().rposition(|a| a.finished.is_none());
+        if !steps.is_empty() {
+            result["steps"] = json!(steps);
+        }
+        if asking.is_some() || (pending.is_none() && (agent.declined || self.busy())) {
+            return result;
+        }
+        let mut last = steps.last();
+        let mut native;
+        if let Some(i) = pending {
+            last = Some(&steps[i]);
+        } else {
+            let engine = self
+                .runs
+                .first()
+                .map(|r| agent.engine_ms.max(r.started_unix.saturating_mul(1000)));
+            let approved = agent.native.last().map(|a| a.since);
+            if let Some(r) = self.project.as_ref().and_then(|p| p.hec_ras_runs.first())
+                && Some(r.started_ms) > engine.max(approved)
+            {
+                native = hec_ras_json(r);
+                native["step"] = json!(
+                    super::steps::STEPS
+                        .iter()
+                        .find(|s| s.0 == r.task)
+                        .map(|s| s.1)
+                );
+                last = steps
+                    .iter()
+                    .find(|s| s["run"] == native["run"])
+                    .or(Some(&native));
+            } else if engine > approved {
+                return result;
+            }
+        }
+        if let Some(last) = last {
+            result["plan"] = last["plan"].clone();
+            result["step"] = last["step"].clone();
+            if pending.is_some() {
+                result["state"] = json!("running");
+                result.as_object_mut().unwrap().remove("latest");
+            } else {
+                result["state"] = json!(if last["status"] == "unknown" {
+                    "unknown"
+                } else {
+                    "finished"
+                });
+                result["latest"] = last.clone();
+            }
+        }
+        result
+    }
+
+    fn engine_status(&self) -> Value {
         let comparing = self.all_comparing();
         if !self.running.is_empty() {
             let runs = self.running.iter().map(|a| {
@@ -548,7 +757,7 @@ impl App {
                     "plan": a.run.plan,
                     "solver": a.run.solver.flag(),
                     "solver_name": a.run.solver.label(),
-                    "status": "running", "has_results": false,
+                    "status": "running", "step":"compute", "has_results": false,
                     "seconds": a.run.started.elapsed().as_secs(),
                     "stage": now.stage.words(),
                     "progress": now.share,
@@ -558,7 +767,7 @@ impl App {
                 })
             });
             // The person can start others while an agent waits for a yes.
-            let asked = self.agent.ask.is_some();
+            let asked = self.agent.asking();
             let all = self.overall();
             return json!({
                 "state": if asked { "awaiting_approval" } else { "running" },
@@ -570,7 +779,7 @@ impl App {
                 "overall": all.text(),
             });
         }
-        if self.agent.ask.is_some() {
+        if self.agent.asking() {
             return json!({"state": "awaiting_approval", "comparing": comparing});
         }
         if self.agent.declined {
@@ -603,6 +812,7 @@ impl App {
                     Input::Missing { reason, .. } => (None, Some(reason), None, &[][..]),
                 };
                 json!({"plan": p.number, "title": p.title, "flow": p.flow_kind,
+                       "steps":self.steps_json(p),
                        "current": p.current, "window": p.window, "authored_in_hec_ras": p.authored_in, "input": input,
                        "no_input_because": missing, "newer_input_not_used_because": passed_over,
                        "edited_since_input": edited, "hec_ras_results": p.native_results,
@@ -790,6 +1000,59 @@ impl App {
 
     /// Asks the user about a run the agent wants.
     pub(super) fn approval(&mut self, ctx: &egui::Context) {
+        if let Some((number, step, mut read)) = self.agent.step.take() {
+            let (task, _, title) = step;
+            read.poll();
+            let project = self.project.clone();
+            let mut plans = project.iter().flat_map(|p| &p.plans);
+            let Some(p) = plans.find(|p| p.number == number) else {
+                return self.decline_run(ctx);
+            };
+            let why = self.step_block(p, task);
+            let (mut allow, mut decline) = (false, false);
+            look::question(ctx, "agent step").show(ctx, |ui| {
+                ui.set_width(400.);
+                ui.heading("An agent asks to run a step");
+                ui.label(format!("{}  {}", p.number, p.title));
+                ui.strong(format!("{title} · {}", self.with_step(p, task)));
+                ui.small("The run gets a new folder. HEC-RAS files are not changed.");
+                if let Some(why) = &why {
+                    ui.label(why);
+                }
+                if let Some(why) = self.step_warning(p, task) {
+                    ui.label(why);
+                }
+                ui.horizontal(|ui| {
+                    let can = why.is_none() && read.ready().is_some();
+                    allow = ui
+                        .add_enabled(can, egui::Button::new("Allow this run"))
+                        .clicked();
+                    decline = ui.button("Decline").clicked();
+                    if read.ready().is_none() {
+                        ui.small("Reading the plan and its inputs…");
+                    }
+                });
+            });
+            if decline || read.poll_gone() {
+                self.decline_run(ctx);
+            } else if allow && let Some(texts) = read.ready() {
+                self.agent
+                    .record(ctx, "step approved in the window".into(), &Ok(()));
+                self.agent.native.retain(|a| a.finished.is_none());
+                let next = self.agent.native.len();
+                if task == Task::Compute {
+                    self.enqueue([], &[p], texts, ctx);
+                } else {
+                    self.order(&[p], task, None, texts, ctx);
+                }
+                if let Some(order) = self.agent.native.get_mut(next) {
+                    order.by_agent = true;
+                }
+            } else {
+                self.agent.step = Some((number, step, read));
+            }
+            return;
+        }
         self.look_again_for_agent(ctx);
         let Some(ask) = &self.agent.ask else { return };
         let mut plans = self.project.iter().flat_map(|p| &p.plans);
@@ -866,6 +1129,7 @@ impl App {
             });
             let started = match request {
                 Some(request) => {
+                    self.agent.native.retain(|a| a.finished.is_none());
                     self.enqueue([request], &[], &Texts::default(), ctx);
                     Ok(())
                 }
@@ -887,6 +1151,7 @@ impl App {
 
     pub(super) fn decline_run(&mut self, ctx: &egui::Context) {
         self.agent.ask = None;
+        self.agent.step = None;
         self.agent.declined = true;
         let no = Err("declined in the window".into());
         self.agent.record(ctx, "run".into(), &no);

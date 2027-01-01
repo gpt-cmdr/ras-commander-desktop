@@ -193,7 +193,7 @@ fn pick_by_keys(h: &mut Harness<'static, App>, list: &str, item: &str, step: K) 
 
 /// Nothing starts, and everything that could start it says why.
 fn nothing_runs(h: &mut Harness<'static, App>, why: &str) {
-    for button in ["Run plan", "Run 1 ticked plan"] {
+    for button in ["Run, Compute", "Run 1 ticked plan"] {
         assert!(!enabled(h, button), "{button}, {why}");
     }
     let (tone, word, hint) = h.state().engine_state(SIZE[0]);
@@ -300,7 +300,7 @@ fn a_kept_choice_that_nobody_knows_stops_every_run_until_there_is_another() {
                 None => pick(&mut h, list, other),
                 Some(step) => pick_by_keys(&mut h, list, other, step),
             }
-            assert!(enabled(&h, "Run plan") && enabled(&h, "Run 1 ticked plan"));
+            assert!(enabled(&h, "Run, Compute") && enabled(&h, "Run 1 ticked plan"));
             assert_eq!(h.state().engine_state(SIZE[0]).0, Tone::Good);
             asks(&mut h, "p02", None).unwrap();
             assert!(can_allow(&mut h), "{name}: no answer after another choice");
@@ -381,7 +381,7 @@ fn a_solver_and_a_version_that_nobody_knows_can_both_be_replaced() {
     nothing_runs(&mut h, "version 9.9 is not");
     let nearest = "Nearest to each plan's version";
     pick_by_keys(&mut h, "as 9.9", nearest, K::Tab);
-    assert!(enabled(&h, "Run plan") && enabled(&h, "Run 1 ticked plan"));
+    assert!(enabled(&h, "Run, Compute") && enabled(&h, "Run 1 ticked plan"));
     wait(&mut h, "the answer", |a| {
         let answer = a.answer(&a.key().unwrap(), a.solver);
         answer.is_some_and(|a| a.as_ref().is_ok_and(|a| a.supported))
@@ -410,7 +410,7 @@ fn a_solver_that_is_not_here_any_more_stays_chosen_when_another_one_runs_a_plan(
     let refusal = asks(&mut h, "p02", None).unwrap_err();
     assert!(refusal.contains("Not in this engine build"), "{refusal}");
     let before = saved(&dir).choices;
-    press(&mut h, "Run plan");
+    press(&mut h, "Run, Compute");
     wait(&mut h, "the question", |a| a.question().is_some());
     assert!(h.state().runs.is_empty() && h.state().running.is_empty());
     h.get_by_label("p02: can't run with the Intel MKL solver");
@@ -440,7 +440,7 @@ fn a_kept_hec_ras_that_is_not_installed_is_named_and_each_plans_own_is_a_way_out
         opens(&mut h, &dir);
         h.run_steps(3);
         let (tone, _, why) = h.state().engine_state(SIZE[0]);
-        assert!(tone == Tone::Bad && !enabled(&h, "Run plan"));
+        assert!(tone == Tone::Bad && !enabled(&h, "Run, Compute"));
         assert!(why.contains("5.0.7 is not found any more"), "{why}");
         // All plans have the same version, and still this is offered.
         let (list, other) = ("5.0.7, not found", "Each plan's version");
@@ -448,7 +448,7 @@ fn a_kept_hec_ras_that_is_not_installed_is_named_and_each_plans_own_is_a_way_out
             None => pick(&mut h, list, other),
             Some(step) => pick_by_keys(&mut h, list, other, step),
         }
-        assert!(enabled(&h, "Run plan"));
+        assert!(enabled(&h, "Run, Compute"));
         h.get(list_that_shows("6.4.1"));
         super::early_tests::looked(&mut h);
         drop(h);
@@ -591,8 +591,8 @@ fn hec_ras_runs_a_plan_while_the_engine_has_not_answered() {
     let (mut h, says) = waits_for_the_engine(&all, r#"{"hec_ras":true,"solver":"amg"}"#);
     // A copy of the whole folder is made for HEC-RAS, and the notes of its run are beside the choices.
     h.state_mut().settings.file = None;
-    assert!(enabled(&h, "Run plan"));
-    press(&mut h, "Run plan");
+    assert!(enabled(&h, "Run, Compute"));
+    press(&mut h, "Run, Compute");
     assert!(h.state().make.working(), "nothing was started");
     assert_eq!(asks(&mut h, "p01", None), Err(NOT_YET.into()));
     wait(&mut h, "HEC-RAS", |a| !a.make.working());

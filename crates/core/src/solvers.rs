@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 use std::fs;
 mod table;
+pub use table::local_date;
 #[cfg(all(test, windows))]
 mod tests;
 use std::path::{Path, PathBuf};

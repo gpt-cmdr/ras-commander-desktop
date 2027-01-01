@@ -609,7 +609,7 @@ fn solver_appears_as_soon_as_its_run_ends() {
     open(&mut app, &prj);
     let mut h = harness(app);
     wait(&mut h, "assessment", checked);
-    press(&mut h, "Run plan");
+    press(&mut h, "Run, Compute");
     wait(&mut h, "start", |a| {
         a.before.is_none() && !a.running.is_empty()
     });

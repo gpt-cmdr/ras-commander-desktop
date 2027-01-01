@@ -34,6 +34,11 @@ fn local_time(date: &str) -> Option<String> {
     ))
 }
 
+/// The reader's local time at this instant, including the UTC offset.
+pub fn local_date(time: SystemTime) -> String {
+    display_date(&date(time))
+}
+
 fn display_date(date: &str) -> String {
     #[cfg(windows)]
     if let Some(local) = local_time(date) {

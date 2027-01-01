@@ -88,7 +88,7 @@ fn begun(prj: &Path) {
 }
 
 /// A window that computes plan p07 in HEC-RAS, and its project, which isn't open in this window yet.
-fn elsewhere(name: &str) -> (Child, App, PathBuf) {
+pub(super) fn elsewhere(name: &str) -> (Child, App, PathBuf) {
     let (app, prj) = with_p07(name);
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "forced_end_tests::start_in_another_process"])
@@ -100,7 +100,7 @@ fn elsewhere(name: &str) -> (Child, App, PathBuf) {
 }
 
 /// Opens the project, and selects the plan that is being computed.
-fn look_at(mut app: App, prj: &Path) -> Harness<'static, App> {
+pub(super) fn look_at(mut app: App, prj: &Path) -> Harness<'static, App> {
     open(&mut app, prj);
     app.below = Some(Tab::Runs);
     let mut h = harness(app);
@@ -147,7 +147,7 @@ fn assert_nothing_beside(prj: &Path) {
 }
 
 /// Until the window that had it is gone, and this one looks after it.
-fn taken_over(h: &mut Harness<'static, App>) {
+pub(super) fn taken_over(h: &mut Harness<'static, App>) {
     let start = Instant::now();
     wait(h, "automatic takeover", |a| {
         assert!(start.elapsed().as_secs() < 60, "no automatic takeover");
@@ -234,7 +234,7 @@ fn hec_ras_goes_on_in_a_new_window_and_its_results_are_kept() {
     assert_eq!(h.query_all_by_label("Computing 10 %").count(), 3);
     let in_full = |h: &Harness<'static, App>, brief| {
         let drawn = |words| super::progress_tests::drawn(h, words);
-        let times = (drawn(OLD), drawn("Last change 12 min ago"));
+        let times = (drawn(OLD), drawn("No news for 12 min"));
         assert_eq!(times, (3 - brief, brief));
         assert!(drawn("01JAN2000 00:00") > 0);
     };
@@ -428,7 +428,9 @@ fn results_that_cannot_be_kept_yet_wait_for_a_reload() {
         assert!(in_sight(&h, button), "{size:?} {pixels} {button:?}");
     }
     in_size(&mut h, SIZE, 1.0);
-    let told = state(&mut h)["hec_ras_runs"][0].clone();
+    let report = state(&mut h);
+    assert_eq!(report["plans"][6]["steps"]["compute"], "Not kept yet");
+    let told = &report["hec_ras_runs"][0];
     assert!(told["message"] == why && told["status"] == "not_kept_yet");
     h.get_by_label("Not kept yet: p07");
     pictures(&mut h, "leftover job, its files wait");
@@ -535,7 +537,9 @@ fn results_that_wait_can_be_left_where_they_are() {
     assert!(h.query_all_by_label(row).count() > 0);
     assert!(h.query_all_by_label("Not kept").count() >= 2);
     assert!(h.query_by_label_contains("Failed").is_none());
-    assert_eq!(state(&mut h)["hec_ras_runs"][0]["status"], "not_kept");
+    let report = state(&mut h);
+    assert_eq!(report["plans"][6]["steps"]["compute"], "Not kept");
+    assert_eq!(report["hec_ras_runs"][0]["status"], "not_kept");
     assert!(h.query_all_by_label_contains(&why).count() >= 2);
     assert!(h.query_by_label(LEAVE).is_none() && h.query_by_label(SETTLE).is_none());
     assert!(h.query_by_label_contains("not kept yet").is_none());
@@ -553,6 +557,33 @@ fn results_that_wait_can_be_left_where_they_are() {
     remove(beside(&prj));
 }
 
+/// An agent asks for plan p07 in HEC-RAS, and a person allows it.
+fn allowed(h: &mut Harness<'static, App>, prj: &Path) {
+    h.state_mut().hec_ras = true;
+    let ctx = h.ctx.clone();
+    let args = json!({"plan":"p07", "step":"compute"});
+    let ask = Command::parse("start_run", &args).unwrap();
+    h.state_mut().perform(ask, &ctx).unwrap();
+    wait(h, "approval", |a| {
+        a.agent
+            .step
+            .as_ref()
+            .is_some_and(|(_, _, read)| read.ready().is_some())
+    });
+    press(h, "Allow this run");
+    begun(prj);
+}
+
+/// What an agent hears of the run that it asked for last.
+fn latest(h: &mut Harness<'static, App>) -> serde_json::Value {
+    let ctx = h.ctx.clone();
+    let answer = h
+        .state_mut()
+        .perform(Command::RunStatus { run: None }, &ctx)
+        .unwrap();
+    answer.value["latest"].clone()
+}
+
 /// The results count without the DSS file that another program has open. The run says everywhere what is
 /// missing and where that is, and nothing waits for it.
 #[test]
@@ -565,8 +596,7 @@ fn a_file_that_was_not_kept_is_named_beside_the_results() {
     std::fs::write(&plan, text + "DSS File=Out.dss\n").unwrap();
     std::fs::write(prj.with_file_name("Out.dss"), "before\n").unwrap();
     let mut h = look_at(app, &prj);
-    h.state_mut().make.work = Some(Work::start(order(&prj, &["p07"]), || ()));
-    begun(&prj);
+    allowed(&mut h, &prj);
     let copies = std::fs::read_dir(beside(&prj)).unwrap().flatten();
     let mut copies = copies.filter(|e| e.file_name().to_string_lossy().starts_with('.'));
     let copy = copies.next().unwrap().path();
@@ -590,9 +620,18 @@ fn a_file_that_was_not_kept_is_named_beside_the_results() {
     assert!(h.query_by_label(LEAVE).is_none() && h.query_by_label("View results").is_some());
     let app = h.state();
     assert_eq!(app.not_now(&[app.plan().unwrap()]), None);
-    let told = state(&mut h)["hec_ras_runs"][0].clone();
+    let report = state(&mut h);
+    let step = report["plans"][6]["steps"]["compute"].as_str().unwrap();
+    assert!(step.starts_with("HEC-RAS 6.4.1"), "{step}");
+    let told = &report["hec_ras_runs"][0];
     assert!(told["message"] == why && told["status"] == "not_kept");
     assert_eq!(told["has_results"], true);
+    let told = latest(&mut h);
+    assert!(told["message"] == why && told["status"] == "not_kept");
+    assert!(
+        told["made"].is_string() && told["made"] == told["results"],
+        "{told}"
+    );
     pictures(&mut h, "a DSS file was not kept");
     // It is the person's now, also when nobody has it open any more.
     drop(held.unwrap());
@@ -613,6 +652,41 @@ fn a_file_that_was_not_kept_is_named_beside_the_results() {
     );
     drop(h);
     remove(beside(&prj));
+}
+
+/// Follow the same approved step when a person leaves the files or tries again.
+#[test]
+fn steps_agent_hears_what_became_of_results_that_waited() {
+    let _window = one_window();
+    for leave in [true, false] {
+        let (app, prj) = with_p07(&format!("agent-files-wait-{leave}"));
+        let mut h = look_at(app, &prj);
+        allowed(&mut h, &prj);
+        let in_the_way = put_in_the_way(&prj);
+        wait(&mut h, "its files", |a| !a.make.working());
+        let waiting = latest(&mut h);
+        assert_eq!(waiting["status"], "not_kept_yet");
+        assert!(waiting["made"].is_null());
+        if leave {
+            press(&mut h, LEAVE);
+        } else {
+            std::fs::remove_dir(in_the_way).unwrap();
+            press_reload(&mut h);
+        }
+        wait(&mut h, "the end of the waiting", |a| {
+            a.opening.is_none()
+                && !a.make.working()
+                && a.make.settling.is_none()
+                && !hec_ras_run(a).waits
+        });
+        let end = latest(&mut h);
+        assert_eq!(end["run"], waiting["run"]);
+        assert_eq!(end["status"], if leave { "not_kept" } else { "completed" });
+        assert_eq!(end["made"], end["results"]);
+        assert_eq!(end["made"].is_null(), leave);
+        drop(h);
+        remove(beside(&prj));
+    }
 }
 
 /// The folder of the run is gone by then and can't be made again, or the whole project is.
@@ -668,10 +742,15 @@ fn buttons_are_off_while_the_project_is_read_again() {
     h.state_mut().make.release = Some("6.6".into());
     h.run_steps(3);
     let on = |h: &Harness<'static, App>| {
-        ["Create them", "Run plan", LEAVE]
-            .map(|label| !h.get_by_label(label).accesskit_node().is_disabled())
+        [
+            "Run, Geometry preprocessor",
+            "Run, Pre-compute",
+            "Run, Compute",
+            LEAVE,
+        ]
+        .map(|label| !h.get_by_label(label).accesskit_node().is_disabled())
     };
-    assert_eq!(on(&h), [true; 3]);
+    assert_eq!(on(&h), [true; 4]);
     let ctx = egui::Context::default();
     for reload in [true, false] {
         let go = if reload {
@@ -691,7 +770,7 @@ fn buttons_are_off_while_the_project_is_read_again() {
             reading(&mut h, &prj)
         };
         h.run_steps(3);
-        assert_eq!(on(&h), [false; 3], "{reload}");
+        assert_eq!(on(&h), [false; 4], "{reload}");
         let app = h.state();
         let why = app.not_now(&[app.plan().unwrap()]);
         assert_eq!(why.as_deref(), Some("Reading the project again"));
@@ -699,7 +778,7 @@ fn buttons_are_off_while_the_project_is_read_again() {
         wait(&mut h, "the project", |a| {
             a.opening.is_none() && !a.make.working()
         });
-        assert_eq!(on(&h), [true; 3], "{reload}");
+        assert_eq!(on(&h), [true; 4], "{reload}");
     }
     drop(h);
     remove(beside(&prj));
@@ -789,7 +868,13 @@ fn the_card_of_the_work_says_how_much_is_left_and_who_does_it() {
     };
     tools.precompute = rust;
     let plan = app.project.as_ref().unwrap().plans[5].clone();
-    app.order(&[&plan], Task::Prepare, None, &Texts::default(), &ctx);
+    app.order(
+        &[&plan],
+        Task::Prepare,
+        Some(Version::V70),
+        &Texts::default(),
+        &ctx,
+    );
     says(&mut h, "Rust program");
     assert!(h.query_by_label("p06 in HEC-RAS").is_none());
     h.get_by_label("p06 in the Rust program");
@@ -1045,7 +1130,7 @@ fn a_run_of_hec_ras_without_results_is_not_hidden_by_older_results() {
     let unknown = json!({"status": "unknown", "error": why, "ended": true});
     record(&dir, "p04", unknown);
     reopen(&mut h, 3);
-    assert_eq!((seen(&h, "Unknown"), seen(&h, why)), (2, 1));
+    assert_eq!((seen(&h, "Unknown"), seen(&h, why)), (3, 1));
     assert_eq!(seen(&h, SETTLE), 0);
     assert!(h.query_by_label("HEC-RAS results").is_none());
     h.get_by_label("View HEC-RAS results");
@@ -1104,7 +1189,9 @@ fn a_plan_that_hec_ras_did_not_begin_does_not_have_the_error_of_another() {
     let why = &app.make.failed["p04"];
     assert!(why.contains("did not begin with this plan"), "{why}");
     assert!(!why.contains("memory"), "{why}");
-    h.get_by_label_contains("It could not be done. HEC-RAS did not begin");
+    h.get_by_label_contains("details of compute").click();
+    h.run_steps(4);
+    h.get_by_label_contains("HEC-RAS did not begin");
     picture(&mut h, "plan that HEC-RAS did not begin");
     drop(h);
     remove(&dir);
