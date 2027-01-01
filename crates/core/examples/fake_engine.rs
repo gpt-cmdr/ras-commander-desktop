@@ -172,7 +172,7 @@ fn geometry(folder: &std::path::Path) {
     let mode = std::fs::read_to_string(folder.join("mode")).unwrap_or_default();
     let x = match mode.as_str() {
         "omit x" => None,
-        "cut" => Some("H"),
+        "cut" => Some("HEC-RAS 6.6\nSection"),
         "one line" => Some("HEC-RAS 6.6\n"),
         "wrong" => Some("HEC-RAS 7.0.2\nSection\n"),
         _ => Some("HEC-RAS 6.6\nSection\n"),

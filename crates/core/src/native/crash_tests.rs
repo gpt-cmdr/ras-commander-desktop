@@ -1783,6 +1783,18 @@ fn geometry_inputs_and_project_file_are_independent() {
     assert!(files[1].description.contains("cannot be read"));
 }
 
+// Windows runners allow links. A local machine may need Developer Mode to make one.
+fn file_link(target: &Path, link: &Path) -> bool {
+    if let Err(e) = std::os::windows::fs::symlink_file(target, link) {
+        assert!(
+            std::env::var_os("CI").is_none() && e.raw_os_error() == Some(1314),
+            "{e}"
+        );
+        return false;
+    }
+    true
+}
+
 #[test]
 fn geometry_copy_checks_before_deleting_or_writing() {
     let m = terrain_model("check links");
@@ -1805,6 +1817,9 @@ fn geometry_copy_checks_before_deleting_or_writing() {
     junction(&copy.join("M.x02"), root);
     assert!(geometry::Source::begin(&plan, &copy, &Default::default()).is_err());
     fs::remove_dir(copy.join("M.x02")).unwrap();
+    if file_link(&root.join("M.x02"), &copy.join("M.x02")) {
+        assert!(geometry::Source::begin(&plan, &copy, &Default::default()).is_err());
+    }
     assert_eq!(before, originals(&m));
 }
 
@@ -1858,6 +1873,15 @@ fn geometry_publish_checks_paths_and_can_retry() {
         "check this"
     );
     assert!(!to.join("M.c02").exists());
+    let made = copy.join("M.g02.hdf");
+    let elsewhere = other.join("tables.hdf");
+    fs::rename(&made, &elsewhere).unwrap();
+    if file_link(&elsewhere, &made) {
+        assert!(matches!(
+            source.publish(&plan, &to, &extras),
+            Err(NotKept::NotYet(why)) if why.contains("leads to another folder")
+        ));
+    }
 }
 
 #[test]
@@ -1881,10 +1905,13 @@ fn geometry_newest_first_and_no_link_out_of_the_record() {
     let file = &files[0].path;
     let away = m.0.join("elsewhere.hdf");
     fs::rename(file, &away).unwrap();
-    if let Err(e) = std::os::windows::fs::symlink_file(&away, file) {
-        assert!(std::env::var_os("CI").is_none(), "{e}");
+    if file_link(&away, file) {
+        assert_eq!(list().len(), 1);
+        assert!(file_link(&away, &plan.with_extension("g02.hdf")));
+        let choices = list();
+        assert_eq!(choices.len(), 2);
+        assert!(choices[1].description.contains("cannot be read"));
     }
-    assert_eq!(list().len(), 1);
 }
 
 #[test]
