@@ -2,6 +2,7 @@
 //!
 //! - [`project`]: a HEC-RAS project's plans, and which of them the engine has an input file for.
 //! - [`engine`]: runs the `fast-unsteady` executable as a child process and records each run.
+//! - [`progress`]: what a run is doing and how far it is, in words.
 //! - [`turns`]: how many looks at plans it takes at the same time.
 //! - [`prepared`]: whether the files prepared for a plan are whole and belong together.
 //! - [`refusals`]: what the engine has against a plan, in plain words.
@@ -26,6 +27,7 @@ pub mod mapper;
 pub mod mcp;
 pub mod native;
 pub mod prepared;
+pub mod progress;
 pub mod project;
 pub mod refusals;
 pub mod results;
