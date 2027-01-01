@@ -302,7 +302,7 @@ impl App {
                 }
                 if let Some(batch) = self
                     .batch
-                    .as_mut()
+                    .as_deref_mut()
                     .or_else(|| self.before.as_mut()?.compare.as_deref_mut())
                 {
                     batch.ended(&record);

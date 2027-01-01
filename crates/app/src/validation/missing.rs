@@ -612,10 +612,11 @@ impl App {
                         });
                         ticks[j] = tick;
                         row.why = failures[j].clone().or_else(|| issues[j].clone());
-                        if failures[j].is_some() {
-                            row.result = None;
-                        }
-                        let status = if pending && row.running.is_none() {
+                        let status = if let Some(why) = &failures[j]
+                            && row.running.is_none()
+                        {
+                            before::first_reason(why).into()
+                        } else if pending && row.running.is_none() {
                             "Checking files…".into()
                         } else if j == AGAIN
                             && let Some(why) = &problem
@@ -873,7 +874,7 @@ impl App {
             });
         });
         if yes {
-            self.batch = Some(*batch);
+            self.batch = Some(batch);
             ctx.request_repaint();
             None
         } else if cancel {
@@ -974,7 +975,7 @@ impl App {
                 check.poll_or(|| false);
                 if let Some(ok) = check.ready() {
                     if *ok {
-                        self.finish_batch(b, ctx);
+                        self.finish_batch(*b, ctx);
                     } else if self.validation.number == b.plan {
                         self.validation.notice = Some(CHANGED);
                     }

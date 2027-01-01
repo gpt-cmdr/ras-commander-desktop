@@ -341,8 +341,8 @@ pub struct App {
     typing: Option<egui::Id>,
     selected: usize,
     mode: Mode,
-    validation: validation::Page,
-    batch: Option<validation::Batch>,
+    validation: Box<validation::Page>,
+    batch: Option<Box<validation::Batch>>,
     plans_pending: bool,
     /// The panels around the map. `below` is what the drawer under it shows.
     plan_panel: bool,
