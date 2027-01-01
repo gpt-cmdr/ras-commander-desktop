@@ -6,7 +6,7 @@ use ras_gui_core::engine::{Feature, Omission};
 use ras_gui_core::native::Task;
 use ras_gui_core::project::Companions;
 use ras_gui_core::refusals;
-use ras_gui_core::stage::contents;
+use ras_gui_core::stage::{LOOK, contents};
 use ras_gui_core::turns;
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -346,8 +346,7 @@ impl App {
         Some(Look::start(ctx, move |wanted| {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = runs.join(format!(".check-{}-{n}", std::process::id()));
-            let new = !runs.exists();
+            let dir = runs.with_file_name(format!("{LOOK}{}-{n}", std::process::id()));
             let stage = OnceLock::new();
             let answer = answer(&|solver| {
                 let _turn = turns::LOOKS
@@ -367,10 +366,6 @@ impl App {
                 })
             });
             drop(stage);
-            if new {
-                // Only looking at a plan leaves nothing behind. One with runs in it stays.
-                let _ = std::fs::remove_dir(&runs);
-            }
             answer
         }))
     }
