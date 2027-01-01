@@ -1030,7 +1030,7 @@ fn a_click_on_the_line_at_the_bottom_counts_when_a_text_comes_at_that_moment() {
     h.state_mut().select(5, &ctx);
     h.state_mut().map_job = None;
     h.run_steps(3);
-    press(&mut h, "Create them");
+    press(&mut h, "Run Pre-compute");
     wait(&mut h, "work", |a| a.make.stage("p06") == Some(true));
     wait(&mut h, "rest", quiet);
     slow_click(&mut h, ABOUT);
@@ -1056,7 +1056,7 @@ fn the_first_of_two_buttons_counts_too_when_a_text_comes_at_that_moment() {
     h.state_mut().select(5, &ctx);
     h.state_mut().map_job = None;
     h.run_steps(3);
-    press(&mut h, "Create them");
+    press(&mut h, "Run Pre-compute");
     wait(&mut h, "work", |a| a.make.stage("p06") == Some(true));
     h.state_mut().ask_runs(&[0], &[Solver::Faer], &ctx);
     wait(&mut h, "run", |a| a.running.len() == 1);
@@ -1108,7 +1108,7 @@ fn the_line_at_the_bottom_stops_hec_ras_too() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// It is said above the map, and with the run that it is of. The second size is what 1920 x 1080 leaves
+/// It is said below the map, and with the run that it is of. The second size is what 1920 x 1080 leaves
 /// at 200 %.
 #[test]
 fn a_snapshot_that_cannot_be_saved_is_said_where_it_can_be_read() {
@@ -1143,10 +1143,8 @@ fn a_snapshot_that_cannot_be_saved_is_said_where_it_can_be_read() {
         wait(&mut h, "reload", |a| a.opening.is_none());
         press(&mut h, DRAWER);
         h.run_steps(3);
-        let with_run = |h: &Harness<'static, App>| {
-            let all = h.get_all_by_label(said).map(|n| n.rect());
-            all.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap()
-        };
+        // The notice is drawn first. The second copy is in the drawer and may need scrolling.
+        let with_run = |h: &Harness<'static, App>| h.get_all_by_label(said).last().unwrap().rect();
         assert_eq!(h.query_all_by_label(said).count(), 2);
         h.get_all_by_label(said).last().unwrap().scroll_to_me();
         h.run_steps(5);

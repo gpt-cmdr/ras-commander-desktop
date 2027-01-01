@@ -2,9 +2,11 @@
 use super::*;
 use native::{GeometryFile, Task, Texts};
 use plans::Lead;
+use ras_gui_core::project::Age;
 use serde_json::{Value, json};
 
-const STEPS: [(Task, &str, &str); 3] = [
+pub(super) type Step = (Task, &'static str, &'static str);
+pub(super) const STEPS: [Step; 3] = [
     (Task::Geometry, "geometry", "Geometry preprocessor"),
     (Task::Prepare, "pre-compute", "Pre-compute"),
     (Task::Compute, "compute", "Compute"),
@@ -17,11 +19,11 @@ struct State {
 }
 
 fn state(word: impl Into<String>, tone: Tone) -> State {
-    State {
-        word: word.into(),
-        tone,
-        detail: String::new(),
-    }
+    detailed(word.into(), tone, String::new())
+}
+
+fn detailed(word: String, tone: Tone, detail: String) -> State {
+    State { word, tone, detail }
 }
 
 fn dated(who: &str, ms: Option<u64>) -> String {
@@ -41,8 +43,28 @@ pub(super) fn origin(f: &GeometryFile) -> String {
     format!("Project geometry · {version} · {time}")
 }
 
+pub(super) fn provenance(f: &GeometryFile) -> String {
+    match f.started_ms {
+        Some(ms) => dated(&f.description, Some(ms)),
+        None => format!("{}\n{}", origin(f), f.description),
+    }
+}
+
 fn tables(p: &PlanRow) -> Option<&GeometryFile> {
     p.tables.as_ref().ok()?.first()
+}
+
+fn product(who: &str, ms: Option<u64>, changed: bool, by_date: bool) -> State {
+    let mut s = state(dated(who, ms), Tone::Good);
+    if changed {
+        s.detail = s.word;
+        s.word = "Inputs changed".into();
+        if by_date {
+            s.word += " · By date only";
+        }
+        s.tone = Tone::Warn;
+    }
+    s
 }
 
 fn ended(status: Status, why: Option<&str>) -> State {
@@ -92,27 +114,17 @@ impl App {
             if !now {
                 return state("Waiting", Idle);
             }
-            let word = self
-                .make
-                .standing(n)
-                .map(|s| s.word())
-                .unwrap_or_else(|| self.make.doing.what());
-            return State {
-                word,
-                tone: Going,
-                detail: self.make.doing.text(),
-            };
+            let doing = &self.make.doing;
+            let now = self.make.standing(n);
+            let word = now.map_or_else(|| doing.what(), |s| s.word());
+            return detailed(word, Going, self.make.doing.text());
         }
         let n = &p.number;
         let engine = self.latest(n).filter(|_| task == Task::Compute);
         if task == Task::Compute {
             if let Some(a) = self.active(n) {
                 let now = a.run.standing();
-                return State {
-                    word: now.word(),
-                    detail: now.text(),
-                    tone: Going,
-                };
+                return detailed(now.word(), Going, now.text());
             }
             if self.waiting(n) {
                 return state("Waiting", Idle);
@@ -123,7 +135,7 @@ impl App {
             Task::Prepare => p.input_ms,
             Task::Compute => p.results_ms,
         };
-        let ran = engine.map(|r| r.started_unix * 1000);
+        let ran = engine.map(|r| r.started_unix.saturating_mul(1000));
         let mut history = self.project.iter().flat_map(|a| &a.hec_ras_runs);
         if let Some(r) = history.find(|r| r.task == task && r.plan == *n)
             && r.status() != Status::Written
@@ -148,39 +160,26 @@ impl App {
                 let Some(f) = tables(p) else {
                     return state("Not made", Idle);
                 };
-                let who = origin(f);
                 let word = match (f.started_ms, f.changed) {
-                    (None, _) if f.description.ends_with("cannot be read.") => "Unreadable".into(),
+                    (None, _) if f.unreadable => "Unreadable".into(),
                     (None, true) => "Geometry changed · By date only".into(),
                     (None, false) => "As found · By date only".into(),
                     (Some(_), true) => "Inputs changed".into(),
-                    _ => who.clone(),
+                    _ => origin(f).trim_start_matches("Made by ").into(),
                 };
-                State {
-                    word,
-                    detail: format!("{who}\n{}", f.description),
-                    tone: if f.changed || f.started_ms.is_none() {
-                        Warn
-                    } else {
-                        Good
-                    },
-                }
+                let fresh = !f.changed && f.started_ms.is_some();
+                detailed(word, if fresh { Good } else { Warn }, provenance(f))
             }
             Task::Prepare => {
                 let Input::Ready { newer_sources, .. } = &p.input else {
                     return state("Not made", Idle);
                 };
-                let who = p
-                    .prepared_by
-                    .clone()
-                    .unwrap_or_else(|| format!("As found · {}", p.written_by));
-                let mut s = state(dated(&who, made), Good);
-                if p.prepared_by.is_none() {
-                    s.word += " · By date only";
-                }
-                if !newer_sources.is_empty() {
+                let changed = !newer_sources.is_empty();
+                let who = p.prepared_by.as_ref().unwrap_or(&p.written_by);
+                let mut s = product(who, made, changed, true);
+                if !changed && p.prepared_by.is_none() {
                     s.detail = s.word;
-                    s.word = "Inputs changed · By date only".into();
+                    s.word = "As found · By date only".into();
                     s.tone = Warn;
                 }
                 s
@@ -190,27 +189,17 @@ impl App {
                     if r.status != Status::Written || r.output.is_none() {
                         return ended(r.status, r.message.as_deref());
                     }
-                    let who = format!(
-                        "Engine {}",
-                        r.engine_version().unwrap_or("version not recorded")
+                    let v = r.engine_version().unwrap_or("version not recorded");
+                    return product(
+                        &format!("Engine {v}"),
+                        ran,
+                        p.age_of(r) != Age::Present,
+                        false,
                     );
-                    let mut s = state(dated(&who, ran), Good);
-                    if p.age_of(r) != ras_gui_core::project::Age::Present {
-                        s.detail = s.word;
-                        s.word = "Inputs changed".into();
-                        s.tone = Warn;
-                    }
-                    return s;
                 }
                 if p.native_results.is_some() {
                     let who = format!("HEC-RAS {}", p.results_from);
-                    let mut s = state(dated(&who, made), Good);
-                    if p.age_of_results() == ras_gui_core::project::Age::Edited {
-                        s.detail = s.word;
-                        s.word = "Inputs changed · By date only".into();
-                        s.tone = Warn;
-                    }
-                    return s;
+                    return product(&who, made, p.age_of_results() == Age::Edited, true);
                 }
                 state("Not run", Idle)
             }
@@ -271,17 +260,13 @@ impl App {
                     n => format!("{n} geometries"),
                 };
                 ui.label(format!("{g} of {}", plans::count(plans.len(), "plan")));
-                for (task, group, title) in [
-                    (
-                        Task::Geometry,
-                        geometries.as_slice(),
-                        "Geometry preprocessor only",
-                    ),
-                    (Task::Prepare, plans, "Pre-compute only"),
-                ] {
+                for ((task, _, title), group) in
+                    STEPS.into_iter().zip([geometries.as_slice(), plans])
+                {
                     let problem = plans.iter().find_map(|p| self.step_block(p, task));
-                    if ui
-                        .add_enabled(problem.is_none(), egui::Button::new(title))
+                    let button = egui::Button::new(format!("{title} only"));
+                    let action = ui.add_enabled(problem.is_none(), button);
+                    if action
                         .on_disabled_hover_text(problem.unwrap_or_default())
                         .clicked()
                     {
@@ -303,6 +288,37 @@ impl App {
         self.not_now(&[p]).or_else(|| self.step_problem(task))
     }
 
+    fn show_state(&self, ui: &mut Ui, p: &PlanRow, step: Step, state: State) {
+        let (task, key, title) = step;
+        if task == Task::Compute && state.tone == Tone::Going {
+            if let Some(a) = self.active(&p.number) {
+                return a.bar(ui);
+            }
+            if let Some(now) = self.make.standing(&p.number) {
+                return look::standing(ui, &now);
+            }
+        }
+        let mut word = state.word;
+        if task != Task::Compute && state.tone != Tone::Going {
+            let by = self.with_step(p, task);
+            if !word.starts_with(&by) {
+                word = format!("{by} · {word}");
+            }
+        }
+        let detail = format!("{title} — {word}\n{}", state.detail);
+        let text = state.tone.text(ui, &word);
+        let label = egui::Button::new(text.small())
+            .frame_when_inactive(false)
+            .truncate();
+        let label = ui
+            .add_sized([ui.available_width(), 20.], label)
+            .accessible_name(format!("Details of {key}"));
+        label
+            .ctx
+            .accesskit_node_builder(label.id, |n| n.set_description(&detail));
+        egui::Popup::menu(&label).show(|ui| text_box(ui, &detail));
+    }
+
     pub(super) fn steps(&mut self, ui: &mut Ui, ctx: &egui::Context, p: &PlanRow) {
         self.tools(ctx);
         if p.flow_kind != "unsteady" {
@@ -313,15 +329,11 @@ impl App {
         ui.scope(|ui| {
             look::dense(ui);
             ui.spacing_mut().item_spacing = egui::vec2(5., 2.);
-            for (task, key, title) in STEPS {
+            for step @ (task, key, title) in STEPS {
                 let state = self.step_state(p, task);
                 let stopping = state.tone == Tone::Going;
-                let engine = task == Task::Compute
-                    && if stopping {
-                        self.active(&p.number).is_some()
-                    } else {
-                        !self.hec_ras
-                    };
+                let active = self.active(&p.number).is_some();
+                let engine = task == Task::Compute && if stopping { active } else { !self.hec_ras };
                 let prepare = engine && make::lacks_files(p);
                 let block = if engine {
                     self.why_not_now(&[p], ctx)
@@ -334,18 +346,15 @@ impl App {
                     Task::Prepare => matches!(p.input, Input::Ready { .. }),
                     Task::Compute => p.native_results.is_some() || self.latest(&p.number).is_some(),
                 };
-                let what = if stopping {
-                    "Stop"
-                } else if again {
-                    "Run again"
-                } else {
-                    "Run"
+                let what = match (stopping, again) {
+                    (true, _) => "Stop",
+                    (_, true) => "Run again",
+                    _ => "Run",
                 };
-                let leads = match self.lead(p) {
-                    Lead::Prepare => task == Task::Prepare,
-                    Lead::Run => task == Task::Compute,
-                    _ => false,
-                };
+                let leads = matches!(
+                    (self.lead(p), task),
+                    (Lead::Prepare, Task::Prepare) | (Lead::Run, Task::Compute)
+                );
                 let lacks = !p.missing_files().is_empty();
                 let name = match task {
                     Task::Compute if stopping && engine => "Stop this plan".into(),
@@ -356,51 +365,32 @@ impl App {
                     Task::Prepare if lacks => "Try Pre-compute anyway".into(),
                     _ => format!("Run {title}"),
                 };
-                let id = egui::Id::unique(("step", &p.number, key, stopping));
-                ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
+                frame::steady(ui, ("step", &p.number, key, stopping), |ui| {
                     let run = ui
                         .horizontal(|ui| {
-                            let run = look::step_button(
-                                ui,
-                                stopping || block.is_none(),
-                                what,
-                                leads && !stopping,
-                            )
-                            .accessible_name(name);
+                            let can = stopping || block.is_none();
+                            let button = look::step_button(ui, can, what, leads && !stopping);
+                            let run = button.accessible_name(name);
                             ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
                             if task == Task::Compute
                                 && let Some(v) = self.own_version(p)
                             {
                                 ui.label(v);
                             }
-                            run.on_disabled_hover_text(block.unwrap_or_default())
+                            if stopping && !engine {
+                                run.on_hover_text("Stop this job and the remaining HEC-RAS work")
+                            } else {
+                                run.on_disabled_hover_text(block.unwrap_or_default())
+                            }
                         })
                         .inner;
-                    let mut word = state.word.clone();
-                    if task != Task::Compute && !stopping {
-                        word = format!("{} · {word}", self.with_step(p, task));
-                    }
-                    let detail = format!("{title} — {word}\n{}", state.detail);
-                    let text = if stopping {
-                        RichText::new(&word).color(Tone::Going.colors(ui).text)
-                    } else {
-                        state.tone.text(ui, &word)
-                    };
-                    let label = egui::Button::new(text.small())
-                        .frame_when_inactive(false)
-                        .truncate();
-                    let label = ui
-                        .add_sized([ui.available_width(), 20.], label)
-                        .accessible_name(format!("Details of {key}"));
-                    label
-                        .ctx
-                        .accesskit_node_builder(label.id, |n| n.set_description(&detail));
-                    egui::Popup::menu(&label).show(|ui| text_box(ui, &detail));
+                    self.show_state(ui, p, step, state);
                     if prepare && !stopping {
                         egui::Popup::menu(&run).show(|ui| {
                             ui.label(format!("{} needs its input files first.", p.number));
                             ui.label(self.with_step(p, Task::Prepare));
-                            if ui.button("Pre-compute and run").clicked() {
+                            let yes = egui::Button::new("Pre-compute and run");
+                            if ui.add_enabled(run.enabled(), yes).clicked() {
                                 self.make.after = Some((p.number.clone(), self.solver));
                                 self.order(&[p], Task::Prepare, None, &Texts::default(), ctx);
                                 ui.close();

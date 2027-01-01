@@ -203,7 +203,11 @@ impl Before {
 
     /// Whether a plan is run once it is preprocessed.
     pub(super) fn runs_later(&self, plan: &str) -> bool {
-        self.agreed && self.rows.iter().any(|r| r.plan == plan)
+        self.agreed && self.contains(plan)
+    }
+
+    pub(super) fn contains(&self, plan: &str) -> bool {
+        self.rows.iter().any(|r| r.plan == plan)
     }
 
     /// Whether nothing is known of it before the project is read again.

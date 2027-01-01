@@ -269,6 +269,7 @@ pub struct GeometryFile {
     pub computed: Option<String>,
     pub started_ms: Option<u64>,
     pub changed: bool,
+    pub unreadable: bool,
 }
 
 /// Build on a project reader thread. Read each record and each geometry only once per list.
@@ -328,6 +329,7 @@ impl GeometryFiles {
                 computed: Some(crate::engine::stamp(run.started_ms / 1000)),
                 attempt: run.attempt().map(String::from),
                 messages: extras::messages(&path),
+                unreadable: false,
                 path,
                 changed,
             });
@@ -351,12 +353,14 @@ impl GeometryFiles {
             };
             if let Some(description) = description {
                 let version = cat.as_ref().and_then(|c| c.version.clone());
+                let unreadable = cat.is_none();
                 let computed = cat.and_then(|c| {
                     c.computed
                         .or_else(|| c.areas.into_iter().find_map(|a| a.computed))
                 });
                 files.push(GeometryFile {
                     description,
+                    unreadable,
                     version,
                     computed,
                     changed,

@@ -266,12 +266,8 @@ impl App {
         let runs = runs.filter_map(|r| r.output.clone());
         let others = self.other_hec_ras_results(plan).into_iter().map(|r| r.1);
         let files = input.into_iter().chain(plan.geometry_hdf.clone());
-        let made = plan
-            .tables
-            .iter()
-            .flat_map(|v| v.iter())
-            .map(|f| f.path.clone());
-        let files = files.chain(made);
+        let tables = plan.tables.iter().flat_map(|v| v.iter());
+        let files = files.chain(tables.map(|f| f.path.clone()));
         let files = files.chain(unfinished).chain(plan.native_results.clone());
         let mut seen = HashSet::new();
         let files = files.chain(runs).chain(others);
@@ -492,16 +488,11 @@ impl App {
                 if finds {
                     t.fitting(ui, entered, &mut ask);
                 } else if let Some(a) = &t.answer {
-                    if let Some(f) = self.plan().and_then(|p| {
-                        p.tables
-                            .as_ref()
-                            .ok()?
-                            .iter()
-                            .find(|f| f.path == a.catalog.path && f.started_ms.is_some())
-                    }) {
-                        ui.small(format!("{}\n{}", steps::origin(f), f.description));
+                    let made = self.made_tables(&a.catalog.path);
+                    if let Some(f) = made {
+                        ui.small(steps::provenance(f));
                     }
-                    a.show(ui, &mut t.column, &mut ask);
+                    a.show(ui, &mut t.column, &mut ask, made.is_none());
                 }
             });
         self.tables = Some(t);
@@ -517,22 +508,20 @@ impl App {
         }
     }
 
+    fn made_tables(&self, file: &Path) -> Option<&native::GeometryFile> {
+        let files = self.plan()?.tables.as_ref().ok()?;
+        files
+            .iter()
+            .find(|f| f.path == file && f.started_ms.is_some())
+    }
+
     /// The file the tables come from.
     fn table_file(&self, ui: &mut Ui, t: &mut Tables, files: &[PathBuf], ask: &mut Option<Ask>) {
         let name = |file: &Path| {
-            if let Some(f) = self.plan().and_then(|p| {
-                p.tables
-                    .as_ref()
-                    .ok()?
-                    .iter()
-                    .find(|f| f.path == file && f.started_ms.is_some())
-            }) {
+            if let Some(f) = self.made_tables(file) {
                 return format!("{}, {}", steps::origin(f), tree::file_name(file));
             }
-            if self
-                .plan()
-                .is_some_and(|p| p.geometry_hdf.as_deref() == Some(file))
-            {
+            if self.plan().and_then(|p| p.geometry_hdf.as_deref()) == Some(file) {
                 return format!("Project geometry, {}", tree::file_name(file));
             }
             let what = self.what_is(file).map(|(_, what)| what + ", ");
@@ -634,7 +623,7 @@ fn choose(ui: &mut Ui, places: &[Chosen], ask: &mut Option<Ask>) {
 }
 
 impl Answer {
-    fn show(&self, ui: &mut Ui, column: &mut String, ask: &mut Option<Ask>) {
+    fn show(&self, ui: &mut Ui, column: &mut String, ask: &mut Option<Ask>, as_found: bool) {
         let c = &self.catalog;
         match (&self.places, &self.shown) {
             (Err(why), _) => {
@@ -652,6 +641,21 @@ impl Answer {
                 }
             }
         }
+        if as_found {
+            self.as_found(ui);
+        }
+        if c.unassigned > 0 {
+            let n = c.unassigned;
+            ui.small(format!("Tables that belong to no cross section: {n}"));
+        }
+        if !c.not_shown.is_empty() {
+            let names = c.not_shown.join(", ");
+            ui.small(format!("{names} aren't available in this version."));
+        }
+    }
+
+    fn as_found(&self, ui: &mut Ui) {
+        let c = &self.catalog;
         let kind = match c.kind {
             Kind::Geometry => "a geometry file",
             Kind::Prepared => "a prepared plan",
@@ -669,14 +673,6 @@ impl Answer {
         ui.small(format!(
             "As found: {kind}. Tables made: {made}. Version in the file: {version}."
         ));
-        if c.unassigned > 0 {
-            let n = c.unassigned;
-            ui.small(format!("Tables that belong to no cross section: {n}"));
-        }
-        if !c.not_shown.is_empty() {
-            let names = c.not_shown.join(", ");
-            ui.small(format!("{names} aren't available in this version."));
-        }
     }
 }
 

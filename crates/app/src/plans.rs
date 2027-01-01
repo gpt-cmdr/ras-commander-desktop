@@ -809,6 +809,38 @@ impl App {
         .inner
     }
 
+    fn run_progress(&mut self, ui: &mut Ui) {
+        if self.busy() {
+            look::card(ui, |ui| {
+                let (going, waiting) = (self.running.len(), self.queue.len());
+                let all = self.overall();
+                ui.horizontal(|ui| {
+                    ui.strong(all.counted());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .button("Stop")
+                            .on_hover_text("Stops the runs that are going and those that wait")
+                            .clicked()
+                        {
+                            self.stop_all();
+                        }
+                    });
+                });
+                look::progress(ui, all.share);
+                let more = [(self.comparing(), "being compared"), (waiting, "waiting")];
+                let more = more.iter().filter(|(n, _)| *n > 0);
+                let more: String = more.map(|(n, what)| format!(", {n} {what}")).collect();
+                let count = format!("{going} running{more}");
+                let far = [count.clone(), all.outlook()].join(", ");
+                let far = RichText::new(far.trim_end_matches(", ")).small();
+                let far = ui.add(egui::Label::new(far).truncate());
+                look::read_as(&far, &count);
+            });
+        }
+        self.make_bar(ui);
+        self.before_bar(ui);
+    }
+
     fn ticked_buttons(&mut self, ui: &mut Ui, plans: &[PlanRow], ctx: &egui::Context) {
         let ready: Vec<&PlanRow> = plans.iter().filter(|p| self.can_tick(p)).collect();
         let ticked: Vec<&PlanRow> = ready
@@ -847,39 +879,10 @@ impl App {
 
     /// The button that runs the ticked plans, how they run, and how far they are.
     fn run_bar(&mut self, ui: &mut Ui, ctx: &egui::Context, plans: &[PlanRow]) {
-        let own = egui::UiBuilder::new().scope_id(egui::Id::unique("run ticked plans"));
-        ui.scope_builder(own, |ui| {
+        super::frame::steady(ui, "run ticked plans", |ui| {
             self.ticked_buttons(ui, plans, ctx);
         });
-        if self.busy() {
-            look::card(ui, |ui| {
-                let (going, waiting) = (self.running.len(), self.queue.len());
-                let all = self.overall();
-                ui.horizontal(|ui| {
-                    ui.strong(all.counted());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .button("Stop")
-                            .on_hover_text("Stops the runs that are going and those that wait")
-                            .clicked()
-                        {
-                            self.stop_all();
-                        }
-                    });
-                });
-                look::progress(ui, all.share);
-                let more = [(self.comparing(), "being compared"), (waiting, "waiting")];
-                let more = more.iter().filter(|(n, _)| *n > 0);
-                let more: String = more.map(|(n, what)| format!(", {n} {what}")).collect();
-                let count = format!("{going} running{more}");
-                let far = [count.clone(), all.outlook()].join(", ");
-                let far = RichText::new(far.trim_end_matches(", ")).small();
-                let far = ui.add(egui::Label::new(far).truncate());
-                look::read_as(&far, &count);
-            });
-        }
-        self.make_bar(ui);
-        self.before_bar(ui);
+        self.run_progress(ui);
         self.make_all(ui, plans, ctx);
         for note in self.project.iter().flat_map(|p| &p.notes) {
             look::says(ui, Tone::Warn, note);
@@ -1036,12 +1039,8 @@ impl App {
                 };
                 let title = RichText::new(format!("{} · {}", p.number, p.title)).strong();
                 ui.add(egui::Label::new(title).truncate());
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(format!("{geometry}  •  HEC-RAS {}", p.authored_in)).small(),
-                    )
-                    .truncate(),
-                );
+                let info = format!("{geometry}  •  HEC-RAS {}", p.authored_in);
+                ui.add(egui::Label::new(RichText::new(info).small()).truncate());
                 if let Some(e) = &p.error {
                     look::says(ui, Tone::Bad, e);
                     return;
@@ -1091,13 +1090,10 @@ impl App {
             let ran_or_ready =
                 self.active(&p.number).is_none() && matches!(p.input, Input::Ready { .. });
             // A run says its stage itself.
-            if let Some(now) = self.make.standing(&p.number) {
-                look::standing(ui, &now);
-            } else if self.active(&p.number).is_none() {
+            if self.make.standing(&p.number).is_none() && self.active(&p.number).is_none() {
                 look::state(ui, state.tone, &state.word);
             }
             if let Some(a) = self.active(&p.number) {
-                a.bar(ui);
                 if a.run.standing().reports == Some(false) {
                     ui.small(UNREPORTED);
                 }
@@ -1108,13 +1104,11 @@ impl App {
                 if p.flow_kind == "unsteady" {
                     let missing = p.missing_files();
                     if !missing.is_empty() {
+                        let files = missing.join(", ");
                         look::says(
                             ui,
                             Tone::Warn,
-                            format!(
-                                "Files this plan names are not there: {}",
-                                missing.join(", ")
-                            ),
+                            format!("Files this plan names are not there: {files}"),
                         );
                     }
                     let useless = self.early_box(ui, p, ctx);

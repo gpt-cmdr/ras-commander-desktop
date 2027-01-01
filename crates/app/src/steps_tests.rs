@@ -91,6 +91,13 @@ fn steps_alone_and_the_tables_they_made() {
             .contains("changed")
     );
     picture(&mut h, "steps changed");
+    // A project file can say its date and version, but it has no record of its maker.
+    fs::copy(s["tables"].as_str().unwrap(), dir.join("M.g01.hdf")).unwrap();
+    read_again(&mut h);
+    select(&mut h, 0);
+    assert_eq!(steps(&mut h)["geometry"], "As found · By date only");
+    picture(&mut h, "steps as found");
+    select(&mut h, 3);
     let file = dir.join("M.p04");
     fs::write(
         &file,
@@ -148,7 +155,8 @@ fn steps_stay_under_the_pointer() {
             select(&mut h, 3);
         }
         // The test clock advances one tick per frame, however fast a click.
-        h.ctx.options_mut(|o|o.input_options.max_click_duration=60.);
+        h.ctx
+            .options_mut(|o| o.input_options.max_click_duration = 60.);
         let at = h.get_by_label(name).rect().center();
         let button = |pressed| egui::Event::PointerButton {
             pos: at,
@@ -156,23 +164,23 @@ fn steps_stay_under_the_pointer() {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        h.input_mut().events.push(egui::Event::PointerMoved(at));
-        h.step();
-        h.input_mut().events.push(button(true));
+        h.event(egui::Event::PointerMoved(at));
+        h.event(button(true));
         h.step();
         h.state_mut().report(Notice::General, "New message".into());
-        h.run_steps(3);
-        assert_eq!(h.get_by_label(name).rect().center(), at, "{name}");
-        h.input_mut().events.push(button(false));
         h.step();
+        assert_eq!(h.get_by_label(name).rect().center(), at, "{name}");
+        h.event(button(false));
+        h.step();
+        h.run_steps(2);
         done(&mut h);
         if i >= 2 {
             let state = steps(&mut h);
-            let word=state[["geometry","pre-compute"][i-2]].as_str().unwrap();
-            assert!(word.contains("HEC-RAS 6.6"),"{name} produced {word}");
+            let word = state[["geometry", "pre-compute"][i - 2]].as_str().unwrap();
+            assert!(word.contains("HEC-RAS 6.6"), "{name} produced {word}");
             assert!(h.state().runs.is_empty());
         } else {
-            assert_eq!(h.state().runs.len(), 1,"{name}");
+            assert_eq!(h.state().runs.len(), 1, "{name}");
         }
         drop(h);
         fs::remove_dir_all(dir).unwrap();
@@ -184,7 +192,8 @@ fn steps_ticked_count_geometries_before_grouping_by_version() {
     let _window = one_window();
     let (mut app, dir) = with_hec_ras("seven");
     let prj = dir.join("M.prj");
-    fs::write(&prj,"Proj Title=Seven\nGeom File=g01\nGeom File=g02\nGeom File=g03\nUnsteady File=u01\nPlan File=p01\nPlan File=p02\nPlan File=p03\nPlan File=p04\nPlan File=p05\nPlan File=p06\nPlan File=p11\n").unwrap();
+    fs::write(&prj,"Proj Title=Seven\nGeom File=g01\nGeom File=g02\nGeom File=g03\nUnsteady File=u01\n\
+                  Plan File=p01\nPlan File=p02\nPlan File=p03\nPlan File=p04\nPlan File=p05\nPlan File=p06\nPlan File=p11\n").unwrap();
     fs::write(dir.join("M.g03"), "Geom Title=Third\n").unwrap();
     for (n, g, v) in [
         ("01", "01", "6.6"),
@@ -195,7 +204,11 @@ fn steps_ticked_count_geometries_before_grouping_by_version() {
         ("06", "02", "7.0"),
         ("11", "03", "6.6"),
     ] {
-        fs::write(dir.join(format!("M.p{n}")),format!("Plan Title=Plan {n}\nProgram Version={v}\nGeom File=g{g}\nFlow File=u01\nFake=several\nExpect=geometry\n")).unwrap();
+        let plan = format!(
+            "Plan Title=Plan {n}\nProgram Version={v}\nGeom File=g{g}\n\
+                            Flow File=u01\nFake=several\nExpect=geometry\n"
+        );
+        fs::write(dir.join(format!("M.p{n}")), plan).unwrap();
     }
     open(&mut app, &prj);
     app.hec_ras = true;
@@ -353,7 +366,16 @@ fn steps_agent_requests_are_only_requests() {
         picture(&mut h, &format!("steps agent {step}"));
         press(&mut h, "Allow this run");
         done(&mut h);
-        assert_ne!(steps(&mut h)[step], Value::Null);
+        let state = steps(&mut h);
+        let maker = if step == "compute" {
+            "Engine"
+        } else {
+            "HEC-RAS 6.6"
+        };
+        assert!(
+            state[step].as_str().is_some_and(|s| s.contains(maker)),
+            "{state}"
+        );
     }
     assert_eq!(h.state().runs.len(), 1);
     drop(h);

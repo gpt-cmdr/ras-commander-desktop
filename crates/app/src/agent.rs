@@ -55,7 +55,7 @@ pub(super) struct Agent {
     pub snapshots: super::snapshots::Service,
     pub server: Option<Server>,
     pub ask: Option<Ask>,
-    pub step: Option<(String, Task, Job<Texts>)>,
+    pub step: Option<(String, super::steps::Step, Job<Texts>)>,
     pub shown: bool,
     /// The last run asked for was declined.
     declined: bool,
@@ -371,13 +371,11 @@ impl App {
         if self.agent.asking() {
             return Err("an earlier run is still waiting for approval".into());
         }
-        let task = match run.step.as_deref() {
-            Some("geometry") => Some(Task::Geometry),
-            Some("pre-compute") => Some(Task::Prepare),
-            Some("compute") if self.hec_ras => Some(Task::Compute),
-            _ => None,
-        };
-        if let Some(task) = task {
+        let task = super::steps::STEPS
+            .into_iter()
+            .find(|(_, key, _)| Some(*key) == run.step.as_deref());
+        let task = task.filter(|(t, _, _)| *t != Task::Compute || self.hec_ras);
+        if let Some(step @ (task, ..)) = task {
             if run.solver.is_some()
                 || run.threads.is_some()
                 || run.follow_hec_ras_exactly.is_some()
@@ -396,7 +394,7 @@ impl App {
             self.agent.declined = false;
             self.agent.step = Some((
                 p.number.clone(),
-                task,
+                step,
                 Job::start(ctx, move || Texts::of(&prj, &path)),
             ));
             return Ok(json!({"state":"awaiting_approval","step":run.step}).into());
@@ -766,20 +764,13 @@ impl App {
 
     /// Asks the user about a run the agent wants.
     pub(super) fn approval(&mut self, ctx: &egui::Context) {
-        if let Some((number, task, mut read)) = self.agent.step.take() {
+        if let Some((number, step, mut read)) = self.agent.step.take() {
+            let (task, _, title) = step;
             read.poll();
             let project = self.project.clone();
-            let Some(p) = project
-                .iter()
-                .flat_map(|p| &p.plans)
-                .find(|p| p.number == number)
-            else {
+            let mut plans = project.iter().flat_map(|p| &p.plans);
+            let Some(p) = plans.find(|p| p.number == number) else {
                 return self.decline_run(ctx);
-            };
-            let step = match task {
-                Task::Geometry => "Geometry preprocessor",
-                Task::Prepare => "Pre-compute",
-                Task::Compute => "Compute",
             };
             let why = self.step_block(p, task);
             let (mut allow, mut decline) = (false, false);
@@ -787,7 +778,7 @@ impl App {
                 ui.set_width(400.);
                 ui.heading("An agent asks to run a step");
                 ui.label(format!("{}  {}", p.number, p.title));
-                ui.strong(format!("{step} · {}", self.with_step(p, task)));
+                ui.strong(format!("{title} · {}", self.with_step(p, task)));
                 if let Some(why) = &why {
                     ui.label(why);
                 }
@@ -795,11 +786,9 @@ impl App {
                     ui.label(format!("Missing: {}", p.missing_files().join(", ")));
                 }
                 ui.horizontal(|ui| {
+                    let can = why.is_none() && read.ready().is_some();
                     allow = ui
-                        .add_enabled(
-                            why.is_none() && read.ready().is_some(),
-                            egui::Button::new("Allow this run"),
-                        )
+                        .add_enabled(can, egui::Button::new("Allow this run"))
                         .clicked();
                     decline = ui.button("Decline").clicked();
                 });
@@ -815,7 +804,7 @@ impl App {
                     self.order(&[p], task, None, texts, ctx);
                 }
             } else {
-                self.agent.step = Some((number, task, read));
+                self.agent.step = Some((number, step, read));
             }
             return;
         }

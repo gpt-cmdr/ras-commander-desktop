@@ -495,9 +495,8 @@ impl App {
                 if let Err(e) = end {
                     for plan in std::mem::take(&mut work.left) {
                         if e == CHANGED {
-                            if self.agent.ask.is_none()
-                                && !self.later.iter().any(|b| b.runs_later(&plan))
-                            {
+                            // A changed plan in an existing question is reconsidered there.
+                            if !self.later.iter().any(|b| b.contains(&plan)) {
                                 fail(plan.clone(), e.clone());
                             }
                             self.make.changed.insert(plan);
