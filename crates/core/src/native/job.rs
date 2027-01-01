@@ -359,6 +359,13 @@ impl Job {
             self.approved = order.texts.clone();
             for plan in &order.plans {
                 let n = plan_number(plan);
+                if !self.approved.is_empty() {
+                    let bytes = fs::read(plan).map_err(|e| outside::unreadable(plan, &e))?;
+                    if self.approved.another(&n, Some(&bytes)) {
+                        return Err(super::CHANGED.into());
+                    }
+                    outside::checked_names(order, plan, bytes)?;
+                }
                 say(Said::Doing(by_rust(&n)));
                 let made =
                     self.new_copy(beside, &format!(".pre-compute-of-{stem}"), &format!("-{n}"))?;

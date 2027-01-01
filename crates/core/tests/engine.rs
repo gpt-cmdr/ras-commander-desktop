@@ -976,7 +976,8 @@ fn a_plan_can_mention_other_geometries() {
 /// before it is whole. The project then looks as if nothing had been, but the copy has the other one.
 #[test]
 fn a_model_that_was_another_one_only_while_it_was_copied_is_not_used() {
-    for (task, precompute) in routes() {
+    // Only HEC-RAS gets a copy.
+    for (task, precompute) in routes().into_iter().filter(|(_, rust)| rust.is_none()) {
         let mut order = to_prepare("changed-and-back", "");
         (order.task, order.hec_ras, order.precompute) = (task, Ok(hec_ras("6.6")), precompute);
         let (project, plan) = (order.project.clone(), order.plans[0].clone());
@@ -1018,7 +1019,7 @@ fn a_model_that_was_another_one_only_while_it_was_copied_is_not_used() {
     }
 }
 
-/// What works has a copy by then, and what it makes belongs to that.
+/// HEC-RAS has a copy by then. Rust reads the project, so an edit invalidates its output.
 #[test]
 fn a_model_that_changes_after_the_start_is_used_as_it_was() {
     for (task, precompute) in routes() {
@@ -1031,8 +1032,13 @@ fn a_model_that_changes_after_the_start_is_used_as_it_was() {
                 std::fs::write(plan, old.replace("g02", "g01")).unwrap();
             }
         });
-        assert_eq!(end, (Ok(()), String::new()), "{task:?}");
         assert_ne!(std::fs::read_to_string(plan).unwrap(), old);
+        if order.precompute.is_some() {
+            assert_eq!(end.0, Err(CHANGED.into()));
+            nothing_is_kept(&order);
+            continue;
+        }
+        assert_eq!(end, (Ok(()), String::new()), "{task:?}");
         let made = made(&order.runs_dir, plan);
         assert!(made[0].with_file_name("M.x02").is_file());
     }

@@ -1459,7 +1459,7 @@ fn keep_mesh_prior_with_old_python() {
         panic!()
     };
     tools.mesh_problem = Some("Keeping the mesh needs RAS Commander 0.130.0.".into());
-    press(&mut h, PRE);
+    press(&mut h, "Run again, Pre-compute");
     h.run_steps(4);
     assert!(!keeping(&h));
     press(&mut h, "Cancel");
@@ -1536,8 +1536,9 @@ fn keep_mesh_agent_rust_card() {
     wait(&mut h, "approval", |a| {
         a.agent.step.as_ref().unwrap().2.ready().is_some()
     });
-    h.get_by_label_contains("Rust Pre-compute does not lock");
+    h.get_by_label("Only HEC-RAS locks the mesh. Rust Pre-compute does not.");
     h.get_by_label("Keep the 2D mesh: on");
+    picture(&mut h, "mesh rust agent");
     assert_eq!(reply["keep_mesh"], true);
     drop(h);
     remove(dir);
@@ -1576,7 +1577,7 @@ fn keep_mesh_question_checks_texts() {
 fn keep_mesh_edits_and_run_card() {
     let _window = one_window();
     let (mut app, dir) = mesh_project("mesh edit", false);
-    fs::write(dir.join("M.g02.hdf"), b"old").unwrap();
+    fs::write(dir.join("M.g02.hdf"), TABLES).unwrap();
     fs::File::options()
         .write(true)
         .open(dir.join("M.g02.hdf"))

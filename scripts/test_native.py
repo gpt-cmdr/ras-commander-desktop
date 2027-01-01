@@ -241,7 +241,7 @@ class KeepMesh(unittest.TestCase):
         calls, ended = self.run_job("geometry", True, written=False)
         self.assertEqual(calls.count("lock"), 2)
         for message in ended:
-            self.assertIn("HEC-RAS left M.g03.hdf unchanged.", message["error"])
+            self.assertEqual("HEC-RAS left M.g03.hdf unchanged.", message["error"])
 
 
 class Geometry(unittest.TestCase):
