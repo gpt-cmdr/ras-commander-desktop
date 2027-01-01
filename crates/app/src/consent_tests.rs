@@ -101,7 +101,7 @@ fn each_is_off_until_a_click_and_stays_as_it_was_left() {
     click(&mut b);
     // Each window stays as it is, and the last click counts at the next start.
     assert_eq!((now(&a), now(&b), next(&dir)), (BOTH, NONE, NONE));
-    std::fs::remove_dir_all(&choices).unwrap();
+    remove(&choices);
     copy_folder(&copy, &choices);
     let own = choices.join("ras-commander-desktop");
     std::fs::create_dir_all(own.join("on")).unwrap();
@@ -116,7 +116,7 @@ fn each_is_off_until_a_click_and_stays_as_it_was_left() {
     std::fs::write(own.join("settings.json"), "{").unwrap();
     assert_eq!(now(&start()), NONE);
     assert!(said(&a).is_empty() && said(&b).is_empty());
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 fn copy_folder(from: &Path, to: &Path) {
@@ -166,7 +166,7 @@ fn a_click_is_saved_once_it_is_done_and_one_that_fails_undoes_no_other() {
         said(&b),
         ["The street map could not be turned off here: no map."]
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// Turns the street map on in a window that is closed then, with the list of its layers.
@@ -198,7 +198,7 @@ fn with_the_layers_closed_the_window_says_that_the_street_map_is_on_and_turns_it
         });
         assert_eq!((tiles, h.state().map.tile_sources()), (0, 0));
     }
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn without_a_project_the_window_says_that_the_street_map_is_on_and_turns_it_off(
     turn_off(&mut h, false);
     assert_eq!((tiles, now(&h), next(&dir)), (0, NONE, NONE));
     assert!(h.state().notices.is_empty());
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 fn turn_off(h: &mut Harness<'static, App>, keys: bool) {
@@ -297,7 +297,7 @@ fn an_on_that_cannot_be_saved_says_so_with_one_notice_of_each() {
     std::fs::remove_file(&folder).unwrap();
     slowly(&mut h, true, || (), Ok(()));
     assert!(said(&h).is_empty() && next(&dir).0);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 const AGAIN: &str = "Turn off again";
@@ -345,7 +345,7 @@ fn an_off_that_cannot_be_saved_can_be_clicked_again_and_an_on_over_an_on_promise
     assert!(h.query_by_label(AGAIN).is_none());
     drop(held);
     assert!(now(&h).0 && next(&dir).0);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -364,7 +364,7 @@ fn agent_access_that_fails_at_the_start_is_tried_again_unless_it_is_turned_off()
     picture(&mut h, "agent access, not started");
     press(&mut h, AGAIN);
     assert!(said(&h).is_empty() && next(&dir) == NONE);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[cfg(windows)]
@@ -386,5 +386,5 @@ fn a_file_that_cannot_be_read_at_the_start_is_off_and_says_so_once() {
     // A click on either is the next word.
     slowly(&mut h, true, || (), Ok(()));
     assert!(said(&h).is_empty() && next(&dir) == BOTH);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }

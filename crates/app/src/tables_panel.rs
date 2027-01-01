@@ -34,6 +34,8 @@ pub(super) struct Tables {
     file: Option<PathBuf>,
     /// What was typed to find a place.
     typed: String,
+    /// Enter was pressed for it. That counts once the places of the file are known.
+    entered: bool,
     /// Whether the field for that still has to get the keyboard.
     focus: bool,
     /// The column that the curve shows, by its name in the file.
@@ -437,7 +439,7 @@ impl App {
                 close = ui.button("Close").on_hover_text("Esc").clicked();
             });
         });
-        let entered = t.field(ui);
+        t.field(ui);
         if files.is_empty() {
             ui.label("This plan has no file with a geometry yet.");
         } else {
@@ -476,7 +478,7 @@ impl App {
                     scroll_keys(ui, ui.clip_rect().height());
                 }
                 if finds {
-                    t.fitting(ui, entered, &mut ask);
+                    t.fitting(ui, &mut ask);
                 } else if let Some(a) = &t.answer {
                     a.show(ui, &mut t.column, &mut ask);
                 }
@@ -541,8 +543,8 @@ impl Tables {
         }
     }
 
-    /// The field for a place's number or name. Returns whether Enter was pressed in it.
-    fn field(&mut self, ui: &mut Ui) -> bool {
+    /// The field for a place's number or name.
+    fn field(&mut self, ui: &mut Ui) {
         let field = ui.horizontal(|ui| {
             let label = ui.label("Find");
             let field = egui::TextEdit::singleline(&mut self.typed)
@@ -554,12 +556,17 @@ impl Tables {
         if std::mem::take(&mut self.focus) {
             field.request_focus();
         }
-        field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        // Only for the file that is read now or being read, and not when a person goes on typing.
+        self.entered = (self.answer.is_some() || self.reads())
+            && !self.typed.trim().is_empty()
+            && (enter || self.entered && !field.has_focus());
     }
 
     /// The places that fit what was typed.
-    fn fitting(&mut self, ui: &mut Ui, entered: bool, ask: &mut Option<Ask>) {
+    fn fitting(&mut self, ui: &mut Ui, ask: &mut Option<Ask>) {
         let Some(a) = &self.answer else { return };
+        let entered = std::mem::take(&mut self.entered);
         let found = a.catalog.find(&self.typed).into_iter();
         let found: Vec<_> = found.map(|place| (place, None)).collect();
         let mut chosen = None;

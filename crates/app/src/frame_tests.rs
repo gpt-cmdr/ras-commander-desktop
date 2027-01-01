@@ -72,7 +72,7 @@ fn show_results(h: &mut Harness<'static, App>) {
 
 fn end(h: Harness<'static, App>, prj: &Path) {
     drop(h);
-    super::tests::remove(prj.parent().unwrap());
+    remove(prj.parent().unwrap());
 }
 
 /// Fails unless these are beside each other in one line and in the window.
@@ -449,7 +449,7 @@ fn what_is_open_and_how_high_is_kept_for_the_next_start() {
         assert!(h.query_by_label("Enlarge over the map").is_none(), "{text}");
         assert!(!h.ctx.global_style().visuals.dark_mode, "{text}");
     }
-    std::fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    remove(prj.parent().unwrap());
 }
 
 #[test]
@@ -602,7 +602,7 @@ fn the_top_bar_names_what_runs_the_plans() {
     says(&mut h, "Engine not found");
     h.get_by_label_contains(missed);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// The plans HEC-RAS computed and the versions, as the project on the drive has them.
@@ -705,7 +705,7 @@ fn a_version_is_named_only_where_it_is_the_one_that_runs() {
         ("p03", Some(Version::V70))
     );
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -756,7 +756,7 @@ fn a_chosen_version_that_is_gone_is_not_replaced() {
     wait(&mut h, "HEC-RAS", |a| !a.make.working());
     assert_eq!(computed(&dir), [pair("p02", "6.6")]);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -786,7 +786,7 @@ fn a_choice_made_just_before_closing_is_saved_however_long_another_window_saves(
     drop(h);
     assert!(saved().dark, "it is light again at the next start");
     other.join().unwrap();
-    std::fs::remove_dir_all(base).unwrap();
+    remove(base);
 }
 
 #[test]
@@ -865,7 +865,7 @@ fn about_can_be_read_to_its_end_whatever_the_engine_said() {
         wheel(&mut h, at + egui::vec2(0.0, 80.0), -9000.0);
         ends(&h, true, "the wheel");
         drop(h);
-        std::fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 }
 
@@ -897,7 +897,7 @@ fn the_gpu_solvers_are_named_only_when_the_engine_says_they_are_there() {
     let text = copied(&mut h);
     assert!(text.contains("9.9.9, with the GPU solvers"), "{text}");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1038,7 +1038,7 @@ fn a_click_on_the_line_at_the_bottom_counts_when_a_text_comes_at_that_moment() {
     wait(&mut h, "stop", |a| !a.make.working());
     assert!(h.state().about_window.shown);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// In the smallest window the texts of two things that go on are cut, and the first button stands left of the
@@ -1069,7 +1069,7 @@ fn the_first_of_two_buttons_counts_too_when_a_text_comes_at_that_moment() {
     press(&mut h, "Stop the work of HEC-RAS");
     wait(&mut h, "stop", |a| !a.make.working());
     drop(h);
-    super::tests::remove(&dir);
+    remove(&dir);
 }
 
 #[test]
@@ -1101,7 +1101,7 @@ fn the_line_at_the_bottom_stops_hec_ras_too() {
     press(&mut h, "Stop the work of HEC-RAS");
     wait(&mut h, "stop", |a| !a.make.working());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// It is said above the map, and with the run that it is of. The second size is what 1920 x 1080 leaves
@@ -1157,7 +1157,7 @@ fn a_snapshot_that_cannot_be_saved_is_said_where_it_can_be_read() {
         h.run_steps(3);
         assert_eq!(h.query_all_by_label(said).count(), 1);
         drop(h);
-        std::fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 }
 
@@ -1234,7 +1234,7 @@ fn about_says_what_this_is_and_is_copied_without_paths() {
     h.run_steps(3);
     assert!(h.query_by_label("by CLB Engineering").is_none());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// As many plans as HEC-RAS allows, with long names, in a folder with a long name.

@@ -145,7 +145,7 @@ fn a_plan_no_solver_runs_says_so_before_it_is_prepared() {
     shows(&h, "Create them");
     assert!(h.query_by_label("Prepare it anyway").is_none());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -162,7 +162,7 @@ fn a_plan_that_was_edited_is_looked_at_again() {
     looked(&mut h);
     assert!(early(&h), "what was found before still counts");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn a_plan_another_version_may_run_is_offered_that_version() {
             .is_none()
     );
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// Nothing else asks the engine what it can do when there is no plan to check in full.
@@ -228,7 +228,7 @@ fn a_project_without_a_prepared_plan_is_looked_at_too() {
     assert_eq!(found, ["p05"]);
     shows(&h, "Create the files of 2 plans");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// What was found before is not said of a plan that has its files now.
@@ -252,8 +252,8 @@ fn a_plan_prepared_all_the_same_is_left_to_the_full_check() {
     open(h.state_mut(), &other.join("M.prj"));
     assert!(!h.state().make.all_the_same);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
-    std::fs::remove_dir_all(&other).unwrap();
+    remove(&dir);
+    remove(&other);
 }
 
 #[test]
@@ -277,7 +277,7 @@ fn plans_no_solver_runs_are_left_out_when_all_are_prepared() {
     };
     assert!(missing(3) && missing(5));
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -295,7 +295,7 @@ fn an_engine_without_the_early_check_is_not_asked() {
     shows(&h, "Create them");
     assert!(!h.state().can_follow(&plan));
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -391,7 +391,7 @@ fn a_run_can_follow_hec_ras_where_steps_do_not_converge() {
     };
     assert!(ask(&mut h, with).unwrap_err().contains("2D areas"));
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// A project can have hundreds of plans that are not prepared. HEC-RAS and the solvers need the
@@ -445,5 +445,5 @@ fn plans_are_looked_at_a_few_at_a_time_and_only_while_somebody_wants_to_know() {
     looked(&mut h);
     assert_eq!(early(), 13, "each of them once");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
