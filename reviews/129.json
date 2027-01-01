@@ -1,0 +1,346 @@
+{
+  "schema": 1,
+  "pull_request": 129,
+  "reviewed_commit": "9b1ca2bdc32680949ed06c51a4f05a12d25ee32c",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "openai",
+      "model": "gpt-6.3-astra",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "the core tests and the tests of the script that watches HEC-RAS",
+        "the real reader of the window with windows it made up: changes, time limits, a window that goes away",
+        "recorded progress of HEC-RAS 6.6, 7.0.2 and of the engine"
+      ],
+      "tried_to_break": [
+        "progress lines with wrong, missing and contradicting numbers",
+        "dates that do not exist, midnight, and an input that is replaced while the plan runs",
+        "a program that ends at each stage, and what the next window says about the job",
+        "two solvers, two windows, refusals and failures in one batch",
+        "protections taken out one at a time"
+      ]
+    }
+  ],
+  "rounds": 3,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A wrong progress line could leave a running plan at 100 %.",
+      "at": "crates/core/src/progress.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A start time that makes no sense ended the run itself.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A question from HEC-RAS could disappear from every status.",
+      "at": "crates/core/src/native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The wrong plan was named when one was declined and the next one began.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A time left that was over stayed on the screen.",
+      "at": "crates/core/src/progress.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "An engine that reports nothing could leave a plan that had been allowed at \"Running\".",
+      "at": "crates/app/src/before.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Snapshots kept sentences that were no longer true.",
+      "at": "crates/app/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "After a crash a stage that had ended was shown, with the wrong age.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "While results were written, the number for agents went back to nothing.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Reading HEC-RAS's window could show old numbers and hold up the answers to its boxes.",
+      "at": "crates/core/src/native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Comparisons were missing from the count and from the line at the bottom.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "Hours that are no numbers could leave a plan at \"Writing the results\".",
+      "at": "crates/core/src/progress.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "An input replaced during the run gave the running plan its date.",
+      "at": "crates/core/src/engine.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A step that failed announced files that were never made.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A snapshot after a crash could give a wrong start time.",
+      "at": "crates/app/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A refusal counted as a whole simulation.",
+      "at": "crates/app/src/plans.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A changed layout of HEC-RAS's window could turn hours into percent.",
+      "at": "crates/core/src/native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "If only a neighbouring field of that window changed its meaning, the share could still be wrong.",
+      "at": "crates/core/src/native.py",
+      "outcome": "withdrawn",
+      "why": "Seven fields of their own kinds must all fit, and no recording of 6.6 or 7.0.2 ever showed this."
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "\"Computing\" was said although the stage was not known.",
+      "at": "crates/core/src/native/job.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A finished simulation still had time left.",
+      "at": "crates/core/src/progress.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The last comparison disappeared from what agents are told.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The time limit of one second covered only the reading, not the work after it.",
+      "at": "crates/core/src/native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "After opening another project, its run was counted with those of the one before.",
+      "at": "crates/app/src/lib.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "An agent could hear that nothing is compared while the plan said that it is.",
+      "at": "crates/app/src/agent.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "While it cleared up, the line at the bottom announced a start.",
+      "at": "crates/app/src/make.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A change in HEC-RAS's window could be lost for the time it has been silent.",
+      "at": "crates/core/src/native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The same happened when the window could not be read right after the change.",
+      "at": "crates/core/src/native.py",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A narrow window cut the stage off in the line at the bottom.",
+      "at": "crates/app/src/make.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Every progress line was kept.",
+      "at": "crates/core/src/progress.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The times at the end left out or mixed up parts.",
+      "at": "crates/core/src/progress.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The text of the pull request claimed more than was tried.",
+      "at": "changelog.d/129.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The change was longer than it had to be.",
+      "at": "crates/app/src/snapshots.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A total that comes without hours is not checked against the one before.",
+      "at": "crates/core/src/progress.rs",
+      "outcome": "later",
+      "why": "No engine sends that.",
+      "issue": 142
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "At midnight one reading can show tomorrow's date with today's time.",
+      "at": "crates/core/src/native.py",
+      "outcome": "later",
+      "why": "The next reading repairs it, and it was never seen.",
+      "issue": 142
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "More than about a million characters of messages keep the stage from before.",
+      "at": "crates/core/src/native.py",
+      "outcome": "later",
+      "why": "Moment and share go on, because they have fields of their own.",
+      "issue": 142
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A change that still waits when the plan ends is not reported any more.",
+      "at": "crates/core/src/native.py",
+      "outcome": "later",
+      "why": "The end follows at once and takes its place, so nothing wrong is shown.",
+      "issue": 142
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A clock that is set during the minute of waiting makes the age wrong by as much.",
+      "at": "crates/core/src/native.py",
+      "outcome": "later",
+      "why": "It needs a clock that jumps in that one minute, and only the shown age is wrong.",
+      "issue": 142
+    }
+  ],
+  "files_reviewed": [
+    "README.md",
+    "changelog.d/129.md",
+    "crates/app/src/agent.rs",
+    "crates/app/src/before.rs",
+    "crates/app/src/before_tests.rs",
+    "crates/app/src/checks.rs",
+    "crates/app/src/forced_end_tests.rs",
+    "crates/app/src/frame.rs",
+    "crates/app/src/frame_tests.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/look.rs",
+    "crates/app/src/make.rs",
+    "crates/app/src/plans.rs",
+    "crates/app/src/progress_tests.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/app/src/runs_tests.rs",
+    "crates/app/src/snapshot_tests.rs",
+    "crates/app/src/snapshot_worker_tests.rs",
+    "crates/app/src/snapshots.rs",
+    "crates/app/src/tests.rs",
+    "crates/app/src/waits_tests.rs",
+    "crates/core/examples/compare_solvers.rs",
+    "crates/core/examples/fake_engine.rs",
+    "crates/core/examples/native.rs",
+    "crates/core/src/commands.rs",
+    "crates/core/src/engine.rs",
+    "crates/core/src/engine/crash_tests.rs",
+    "crates/core/src/lib.rs",
+    "crates/core/src/native.py",
+    "crates/core/src/native.rs",
+    "crates/core/src/native/copy_tests.rs",
+    "crates/core/src/native/crash_tests.rs",
+    "crates/core/src/native/job.rs",
+    "crates/core/src/prepared.rs",
+    "crates/core/src/progress.rs",
+    "crates/core/src/progress_tests.rs",
+    "crates/core/tests/engine.rs",
+    "crates/core/tests/validate/solvers.rs",
+    "scripts/test_native.py",
+    "skills/ras-commander-desktop/SKILL.md"
+  ],
+  "not_checked": "HEC-RAS in another language, and an engine version that is not published yet."
+}
