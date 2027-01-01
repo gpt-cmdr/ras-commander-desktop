@@ -446,7 +446,7 @@ mod tests {
         // The earlier program still works beside this one.
         let old = base.join("ras-commander-fast-gui").join("settings.json");
         assert_eq!(std::fs::read_to_string(old).unwrap(), OLD);
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     #[test]
@@ -458,7 +458,7 @@ mod tests {
             ];
             let base = folder("own", &files);
             assert_eq!(load_from(Some(base.clone())).engine, None, "{text}");
-            std::fs::remove_dir_all(base).unwrap();
+            crate::tests::remove(base);
         }
     }
 
@@ -476,7 +476,7 @@ mod tests {
             s.save().unwrap();
             let old = base.join("ras-commander-fast-gui").join("settings.json");
             assert_eq!(std::fs::read_to_string(old).unwrap(), text);
-            std::fs::remove_dir_all(base).unwrap();
+            crate::tests::remove(base);
         }
     }
 
@@ -508,7 +508,7 @@ mod tests {
             std::fs::read_to_string(dir.join("settings damaged.json")).unwrap(),
             damaged
         );
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     #[test]
@@ -526,7 +526,7 @@ mod tests {
             std::fs::read_to_string(dir.join("settings damaged 2.json")).unwrap(),
             damaged
         );
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     #[test]
@@ -542,7 +542,7 @@ mod tests {
             std::fs::read_to_string(dir.join("settings damaged.json")).unwrap(),
             r#"{"engine":5}"#
         );
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     #[test]
@@ -559,7 +559,7 @@ mod tests {
                 .unwrap();
         assert_eq!(saved["engine"], "a.exe");
         assert_eq!(saved["future_thing"], serde_json::json!({"x": 1}));
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     #[test]
@@ -586,7 +586,7 @@ mod tests {
             s.save().unwrap();
             there["threads"] = 2.into();
             assert_eq!(json(&read()), there);
-            std::fs::remove_dir_all(base).unwrap();
+            crate::tests::remove(base);
         }
     }
 
@@ -629,7 +629,7 @@ mod tests {
             project == a.last_project.unwrap().to_string_lossy()
                 || project == b.last_project.unwrap().to_string_lossy()
         );
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     /// An older window saved everything it knew, and with it took back what another one had chosen.
@@ -657,7 +657,7 @@ mod tests {
             assert_eq!(now.python, Some("p.exe".into()), "{order:?}");
             assert_eq!(now.engine, Some("a.exe".into()), "{order:?}");
             assert_eq!(now.extra["later"], 1, "{order:?}");
-            std::fs::remove_dir_all(base).unwrap();
+            crate::tests::remove(base);
         }
     }
 
@@ -690,7 +690,7 @@ mod tests {
             ),
         ];
         assert_eq!(windows.map(|w| w.join().unwrap()), [0, 0]);
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     #[test]
@@ -712,7 +712,7 @@ mod tests {
         assert!(now.dark);
         assert_eq!(now.engine, Some("b.exe".into()));
         assert_eq!(now.drawer.as_deref(), Some("Runs"));
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     #[test]
@@ -733,7 +733,7 @@ mod tests {
         let now = load_from(Some(base.clone())).choices;
         assert_eq!((now.solver.as_deref(), now.hec_ras), (Some("amg"), false));
         assert_eq!(now.threads, Some(2));
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     #[test]
@@ -751,7 +751,7 @@ mod tests {
         s.save().unwrap();
         let now = load_from(Some(base.clone()));
         assert!(now.dark && now.engine == Some("a.exe".into()), "{now:?}");
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     #[test]
@@ -762,7 +762,7 @@ mod tests {
         assert!(notice.contains("settings.json"), "{notice}");
         assert!(notice.contains("settings damaged.json"), "{notice}");
         assert!(!s.save_blocked, "{notice}");
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     #[test]
@@ -777,7 +777,7 @@ mod tests {
         assert!(notice.contains("will not be saved"), "{notice}");
         assert!(s.save().is_err());
         assert!(file.is_dir(), "the damaged place is untouched");
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     #[test]
@@ -799,7 +799,7 @@ mod tests {
         );
         s.save().unwrap();
         assert_eq!(std::fs::read_to_string(old).unwrap(), "junk from before");
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     #[test]
@@ -815,7 +815,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(saved["python"], "chosen-python.exe");
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     #[cfg(windows)]
@@ -838,7 +838,7 @@ mod tests {
         assert_eq!(s.engine, Some("back.exe".into()));
         assert!(s.notice.is_none(), "{:?}", s.notice);
         assert!(!s.save_blocked);
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     #[test]
@@ -858,7 +858,7 @@ mod tests {
             !dir.join("settings damaged.json").exists(),
             "no damaged copy is made of a file that could not be read"
         );
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     #[test]
@@ -879,7 +879,7 @@ mod tests {
             .collect();
         assert_eq!(kept, ["settings damaged.json"]);
         s.save().unwrap();
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     #[test]
@@ -903,7 +903,7 @@ mod tests {
             .filter(|n| n != "settings.lock")
             .collect();
         assert_eq!(left, ["settings.json"], "no half-written file is left");
-        std::fs::remove_dir_all(base).unwrap();
+        crate::tests::remove(base);
     }
 
     #[test]

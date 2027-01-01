@@ -144,7 +144,7 @@ fn a_plan_whose_files_wait_is_told_once_and_with_the_reason() {
         let outcome = rx.recv_timeout(Duration::from_secs(20)).unwrap();
         assert_eq!(outcome, "The files of the run were not kept.");
         drop(app);
-        std::fs::remove_dir_all(beside).unwrap();
+        crate::tests::remove(beside);
     }
 }
 
@@ -208,8 +208,8 @@ fn a_model_that_was_changed_is_no_failed_run() {
         assert!(text.contains(&counted), "{text}");
     }
     drop(app);
-    std::fs::remove_dir_all(order.notes).unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
+    crate::tests::remove(order.notes);
+    crate::tests::remove(dir);
 }
 
 #[test]

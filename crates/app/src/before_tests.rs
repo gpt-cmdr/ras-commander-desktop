@@ -69,7 +69,7 @@ fn end(mut h: Harness<'static, App>, dir: &Path) {
     // Windows does not remove a program that still looks at a plan.
     super::early_tests::looked(&mut h);
     drop(h);
-    super::tests::remove(dir);
+    remove(dir);
 }
 
 /// Waits for the question. Fails when the runs start without one.
@@ -674,7 +674,7 @@ fn the_run_bar_is_whole_in_every_window() {
         }
         super::early_tests::looked(&mut h);
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 /// What is agreed to is beside the button, however small the window is and whatever is above it.
@@ -752,7 +752,7 @@ fn a_permission_is_in_view_in_the_smallest_window() {
     app.ticked.clear();
     ask_in_the_smallest_window(app, 1.0, &three, "question small");
     ask_in_the_smallest_window(opened_again(&dir), 2.0, &three, "question small 200");
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -777,7 +777,7 @@ fn a_permission_is_in_view_with_99_plans_too() {
     std::fs::write(dir.join("M.prj"), listed).unwrap();
     ask_in_the_smallest_window(opened_again(&dir), 1.0, &all, "question 99 plans");
     ask_in_the_smallest_window(opened_again(&dir), 2.0, &all, "question 99 plans 200");
-    std::fs::remove_dir_all(dir).unwrap();
+    remove(dir);
 }
 
 #[test]
@@ -1104,7 +1104,7 @@ fn preprocessed_files_that_wait_are_named_in_the_question() {
     press(&mut h, "Cancel");
     super::early_tests::looked(&mut h);
     drop(h);
-    std::fs::remove_dir_all(&beside).unwrap();
+    remove(&beside);
 }
 
 #[test]
