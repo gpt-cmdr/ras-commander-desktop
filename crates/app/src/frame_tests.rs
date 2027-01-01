@@ -969,6 +969,8 @@ fn the_line_at_the_bottom_says_what_goes_on_and_stops_it() {
     let warning = h.get_by_label(EXPERIMENTAL).rect();
     assert!(warning.right() <= going(&h).left());
     h.state_mut().map.streets = false;
+    // The button moves when the sign goes.
+    h.run_steps(3);
     press(&mut h, "Stop the runs");
     wait(&mut h, "stop", |a| !a.busy());
     h.run_steps(2);
@@ -993,6 +995,9 @@ fn a_click_on_the_line_at_the_bottom_counts_when_a_text_comes_at_that_moment() {
     press(&mut h, "Create them");
     wait(&mut h, "work", |a| a.make.stage("p06") == Some(true));
     const TEXT: &str = "Searching the folder…";
+    // Another text in that place would hide that one comes.
+    let quiet = |a: &App| a.waits.iter().all(Option::is_none);
+    wait(&mut h, "rest", quiet);
     // The clock of the tests goes by drawings, and this is not about how long a click takes.
     h.ctx
         .options_mut(|o| o.input_options.max_click_duration = 60.0);
@@ -1008,7 +1013,7 @@ fn a_click_on_the_line_at_the_bottom_counts_when_a_text_comes_at_that_moment() {
         h.event(egui::Event::PointerMoved(at));
         h.event(button(true));
         h.step();
-        assert!(h.query_by_label(TEXT).is_none());
+        assert!(quiet(h.state()) && h.query_by_label(TEXT).is_none());
         // As if it had gone on for a while. So it is said at once.
         h.state_mut().waits = [Some(0.0); 6];
         h.state_mut().offer = Some(Job::Working(never));
