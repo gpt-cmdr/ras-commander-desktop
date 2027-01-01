@@ -1,15 +1,40 @@
 //! Counting the differences of a row.
 
+use super::State;
 use super::job::{Not, lacking};
 use super::{Differences, Kind, Largest, Moment, Numbers, Place, Quantity, SIZES};
 
 /// What is found at a place, at one time or at its highest.
+#[derive(Clone, Copy)]
 pub(super) enum Seen {
     DryInBoth,
     TooShallow,
     WetInOne,
     /// The numbers of both files, and which of them the file keeps in 32 bits.
     Values([f64; 2], [bool; 2]),
+}
+
+impl Seen {
+    pub(super) fn sizes(values: [f64; 2], single: [bool; 2]) -> Self {
+        Self::Values(values.map(f64::abs), single)
+    }
+
+    pub(super) fn state(self, tolerance: f64) -> State {
+        match self {
+            Self::DryInBoth => State::DryInBoth,
+            Self::TooShallow => State::TooShallow,
+            Self::WetInOne => State::WetInOne,
+            Self::Values(v, single) => State::missing(v).unwrap_or_else(|| {
+                if (v[1] - v[0]).abs() <= tolerance || inside(v, single, tolerance) {
+                    State::Inside
+                } else if v[1] > v[0] {
+                    State::Higher
+                } else {
+                    State::Lower
+                }
+            }),
+        }
+    }
 }
 
 /// The water surfaces of a cell. Where only one is dry, its ground counts, with its own type.
@@ -139,31 +164,34 @@ impl Tally {
         if self.finished {
             return;
         }
-        let (values, single) = match seen {
-            Seen::Values(values, single) => (values, single),
-            _ if self.again => return,
-            Seen::DryInBoth => return self.row.dry_in_both += 1,
-            Seen::TooShallow => return self.row.too_shallow += 1,
-            Seen::WetInOne => return self.row.wet_in_one += 1,
+        if !self.again {
+            match seen.state(tolerance) {
+                State::DryInBoth => return self.row.dry_in_both += 1,
+                State::TooShallow => return self.row.too_shallow += 1,
+                State::WetInOne => return self.row.wet_in_one += 1,
+                State::MissingBoth => return self.row.missing_in_both += 1,
+                State::MissingFirst => {
+                    self.places[place] |= 2;
+                    return self.row.missing[0] += 1;
+                }
+                State::MissingSecond => {
+                    self.places[place] |= 1;
+                    return self.row.missing[1] += 1;
+                }
+                State::Inside => self.row.inside += 1,
+                State::Higher | State::Lower => self.row.outside += 1,
+                _ => unreachable!("flooded cells have their own counts"),
+            }
+        }
+        let Seen::Values(values, _) = seen else {
+            return;
         };
-        let numbers = values.map(f64::is_finite);
         let difference = values[1] - values[0];
         let size = difference.abs();
         if !self.again {
-            match numbers {
-                [true, true] => self.places[place] |= 4,
-                [false, false] => return self.row.missing_in_both += 1,
-                [first, _] => {
-                    self.places[place] |= if first { 1 } else { 2 };
-                    return self.row.missing[usize::from(first)] += 1;
-                }
-            }
+            self.places[place] |= 4;
             self.row.values += 1;
             self.row.equal += u64::from(size == 0.0);
-            match size <= tolerance || inside(values, single, tolerance) {
-                true => self.row.inside += 1,
-                false => self.row.outside += 1,
-            }
             self.sum += difference;
             let larger =
                 |m: &Most| size > m.size || size == m.size && (time, place) < (m.time, m.place);
@@ -177,7 +205,7 @@ impl Tally {
                     tolerance,
                 });
             }
-        } else if numbers != [true; 2] {
+        } else if State::missing(values).is_some() {
             return;
         }
         match &mut self.sizes {
@@ -215,12 +243,7 @@ impl Tally {
     /// sign. So water that swings back and forth can have any of the two signs, and only the sizes
     /// say how far the files are apart.
     pub fn see_sizes(&mut self, place: usize, values: [f64; 2], single: [bool; 2], tolerance: f64) {
-        self.see(
-            0,
-            place,
-            Seen::Values(values.map(f64::abs), single),
-            tolerance,
-        );
+        self.see(0, place, Seen::sizes(values, single), tolerance);
         // It is shown as the files keep it.
         if let Some(most) = self.most.as_mut().filter(|most| most.place == place) {
             most.values = values;

@@ -1,6 +1,7 @@
 //! Has the files a plan lacks made, or a plan computed in HEC-RAS.
 
 use super::before::first_reason;
+use super::choices::Chosen;
 use super::look::{self, Tone, button};
 use super::plans::{HEC_RAS, ITSELF, Lead};
 use super::{App, Input, Job};
@@ -322,12 +323,15 @@ impl App {
             .width(70.0)
             .selected_text(&shown)
             .show_ui(ui, |ui| {
-                if common.is_none() {
-                    look::choose(ui, &mut self.make.release, None, EACH);
+                if common.is_none() || self.make.release.is_some() {
+                    let on = self.make.release.is_none();
+                    if look::choice(ui, on, EACH).clicked() {
+                        self.choose(Chosen::Release(None), ctx);
+                    }
                 }
                 for r in tools.releases.iter().rev() {
                     if look::choice(ui, r.name == shown, &r.name).clicked() {
-                        self.make.release = Some(r.name.clone());
+                        self.choose(Chosen::Release(Some(r.name.clone())), ctx);
                     }
                 }
             })
@@ -603,6 +607,7 @@ impl App {
         let same = plans.position(|p| selected.is_some_and(|s| s.number == p.number));
         self.selected = same.unwrap_or(0);
         self.agent.snapshots.refresh(&new, self.selected);
+        self.validation.refresh(&new, &self.runs);
         self.project = Some(Arc::new(new));
         if self.table_files() != files
             && let Some(t) = &mut self.tables

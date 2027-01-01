@@ -1,6 +1,8 @@
 //! The few things remembered between launches.
 
-use serde::{Deserialize, Serialize};
+use ras_gui_core::engine::{Solver, Version};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,6 +29,12 @@ pub struct Settings {
     pub drawer: Option<String>,
     /// How high that is, in points, once the user has chosen it.
     pub drawer_height: Option<f32>,
+    /// The size of the window in points when it does not fill the screen, once a person changed it.
+    #[serde(deserialize_with = "number")]
+    pub window: Option<[f32; 2]>,
+    pub fills_screen: bool,
+    #[serde(flatten)]
+    pub choices: Choices,
     /// Fields from a newer version of the program, kept as they are.
     #[serde(flatten)]
     pub extra: Fields,
@@ -42,6 +50,56 @@ pub struct Settings {
     /// What this window read or saved last. Whatever differs from it was chosen here since.
     #[serde(skip)]
     pub known: Arc<Mutex<Fields>>,
+    /// The fields that the pick which is being saved sets, also those that were so here before.
+    #[serde(skip)]
+    pub picked: &'static [&'static str],
+}
+
+/// What runs plans, and the panels beside the map.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Choices {
+    /// The names are the engine's. One that this version does not know stays until another is chosen.
+    pub solver: Option<String>,
+    pub solve_as: Option<String>,
+    /// Whether HEC-RAS runs plans, and which one.
+    pub hec_ras: bool,
+    pub hec_ras_version: Option<String>,
+    pub follow_hec_ras: bool,
+    #[serde(deserialize_with = "number")]
+    pub at_once: Option<usize>,
+    #[serde(deserialize_with = "number")]
+    pub threads: Option<usize>,
+    /// The panels that are closed.
+    pub no_plan: bool,
+    pub no_layers: bool,
+}
+
+impl Choices {
+    pub fn solver(&self) -> Option<Solver> {
+        Solver::from_flag(self.solver.as_deref()?)
+    }
+
+    pub fn solve_as(&self) -> Option<Version> {
+        let mut all = Version::ALL.into_iter();
+        all.find(|v| self.solve_as.as_deref() == Some(v.flag()))
+    }
+
+    /// The saved solver and version that this version of the program does not know.
+    pub fn unknown(&self) -> [Option<&str>; 2] {
+        let solver = self.solver.as_deref();
+        let version = self.solve_as.as_deref();
+        [
+            solver.filter(|_| self.solver().is_none()),
+            version.filter(|_| self.solve_as().is_none()),
+        ]
+    }
+}
+
+/// A number that can't be one here costs that choice only, not all of them.
+fn number<'de, D: Deserializer<'de>, T: DeserializeOwned>(from: D) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 const NAME: &str = "ras-commander-desktop";
@@ -269,11 +327,13 @@ impl Settings {
         };
         let failed = |e: std::io::Error| format!("settings were not saved: {e}");
         let own = self.fields()?;
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        // Not known any more, they are written, and with the next choice if this fails.
+        known.retain(|name, _| !self.picked.contains(&name.as_str()));
         let dir = path.parent().unwrap_or(Path::new("."));
         if !dir.as_os_str().is_empty() {
             std::fs::create_dir_all(dir).map_err(failed)?;
         }
-        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         // One window after the other, from reading to writing. Windows lets go of it by itself when a
         // window ends.
         let turn = std::fs::File::options()
@@ -285,8 +345,10 @@ impl Settings {
         turn.lock().map_err(failed)?;
         let mut all = if path.try_exists().map_err(failed)? {
             let bytes = read_again(path).map_err(failed)?;
-            match serde_json::from_slice::<Settings>(&bytes) {
-                Ok(newest) => newest.fields()?,
+            // As it is, and not as it is read here: a later version can write a field in another form.
+            let whole = serde_json::from_slice::<Settings>(&bytes);
+            match whole.and_then(|_| serde_json::from_slice::<Fields>(&bytes)) {
+                Ok(newest) => newest,
                 Err(_) => match keep_damaged(path, &bytes) {
                     Kept::Already => own.clone(),
                     _ => {
@@ -494,6 +556,34 @@ mod tests {
     }
 
     #[test]
+    fn a_save_changes_only_what_was_chosen_in_the_file() {
+        // Forms that a later version could give to fields that are known here, and new fields.
+        let text = r#"{"at_once":{"most":4},"dark":false,"later":{"x":[1]},"solver":"future",
+            "threads":"automatic","window":{"on":2,"size":[1,2]}}"#;
+        for (n, window) in ["", r#","window":[1e40,1e40]"#].into_iter().enumerate() {
+            let text = format!("{}{window}}}", text.strip_suffix('}').unwrap());
+            let base = folder(&format!("forms{n}"), &[("ras-commander-desktop", "{}")]);
+            let file = base.join("ras-commander-desktop").join("settings.json");
+            let read = || std::fs::read_to_string(&file).unwrap();
+            let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+            let mut there = json(&text);
+            std::fs::write(&file, there.to_string()).unwrap();
+            let mut s = load_from(Some(base.clone()));
+            assert!(s.notice.is_none(), "{:?}", s.notice);
+            assert_eq!((s.choices.at_once, s.choices.threads), (None, None));
+            s.dark = true;
+            s.save().unwrap();
+            there["dark"] = true.into();
+            assert_eq!(json(&read()), there);
+            s.choices.threads = Some(2);
+            s.save().unwrap();
+            there["threads"] = 2.into();
+            assert_eq!(json(&read()), there);
+            std::fs::remove_dir_all(base).unwrap();
+        }
+    }
+
+    #[test]
     fn saves_at_the_same_time_leave_one_whole_file() {
         let base = folder("race", &[("ras-commander-desktop", "{}")]);
         let dir = base.join("ras-commander-desktop");
@@ -615,6 +705,27 @@ mod tests {
         assert!(now.dark);
         assert_eq!(now.engine, Some("b.exe".into()));
         assert_eq!(now.drawer.as_deref(), Some("Runs"));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_pick_that_could_not_be_saved_is_saved_whole_with_the_next_choice() {
+        let base = folder("whole", &[("ras-commander-desktop", "{}")]);
+        let file = base.join("ras-commander-desktop").join("settings.json");
+        let mut s = load_from(Some(base.clone()));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        s.choices.solver = Some("amg".into());
+        s.picked = &["solver", "hec_ras"];
+        assert!(s.save().is_err());
+        s.picked = &[];
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, r#"{"hec_ras":true,"threads":2}"#).unwrap();
+        s.dark = true;
+        s.save().unwrap();
+        let now = load_from(Some(base.clone())).choices;
+        assert_eq!((now.solver.as_deref(), now.hec_ras), (Some("amg"), false));
+        assert_eq!(now.threads, Some(2));
         std::fs::remove_dir_all(base).unwrap();
     }
 

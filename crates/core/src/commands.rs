@@ -34,8 +34,8 @@ pub const COMMANDS: [Spec; 6] = [
         name: "start_run",
         summary: "Ask to run a plan. The person at the window must approve each run, so this returns \
                   at once: follow it with run_status. An answer that starts with \"not now\" means that \
-                  the plan is being worked on: ask again when that has ended. A run writes to a \
-                  new folder and never changes HEC-RAS files.",
+                  the plan is being worked on, or the solver still looked at: ask again when that has \
+                  ended. A run writes to a new folder and never changes HEC-RAS files.",
         read_only: false,
         properties: || {
             json!({

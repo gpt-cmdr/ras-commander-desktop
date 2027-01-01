@@ -14,6 +14,9 @@ another one.
    with a permission were off in tests of the solver's makers on other models, not on this one. When
    `can_run` is null, the check failed (`error`): that is no refusal, and the solver may run the plan.
    While `checking` is true, ask again after a second.
+   When `selected_solver_unavailable_because` or `solve_as_unavailable_because` is not null, what the
+   person chose earlier is not there. Tell them to choose another in the window. For the solver you can also
+   name one in `start_run`.
    A plan with `cannot_run_even_if_prepared` is not prepared for the engine, and no solver of the engine
    could run it as the HEC-RAS version in `as_hec_ras` if it were. Say so and give the reasons under
    `because`. When `nothing_found_as_hec_ras` names another version, tell the person they can choose that
@@ -26,9 +29,10 @@ another one.
    `awaiting_approval`, `declined`, `running`, then `finished`. While plans run, `runs` lists each of
    them, also with `awaiting_approval`; the person may have started others. You can ask while others run;
    `declined` is true then when the answer was no. Do not ask again after a no. An answer that starts with
-   "not now" is no refusal: the plan is being run, or HEC-RAS is working on it. Ask again when that has
-   ended. After an unexpected close, `unknown` means the outcome could not be established. Tell the
-   person what the message says. There are no results to map or compare while it is unknown.
+   "not now" is no refusal: the plan is being run, HEC-RAS is working on it, or just after the start the
+   solver is still being looked at. Ask again when that has ended. After an unexpected close, `unknown`
+   means the outcome could not be established. Tell the person what the message says. There are no
+   results to map or compare while it is unknown.
    A run in another window updates automatically. Only the person can choose **It isn't running
    any more** under **Runs** after checking that the solver or HEC-RAS has stopped. Ask for status again
    afterwards because complete results may have been recovered.
@@ -66,6 +70,11 @@ each. Reconnected solver runs, and HEC-RAS runs whose end isn't known or whose f
 come first. `run_status` and
 `view_map` take these names too; `run_status` says why one failed. You cannot start HEC-RAS; the person can, in the window. A plan that
 HEC-RAS computes again keeps its earlier results, so check the time of the results you compare with.
+
+In **Validate** the person can compare two existing results without either program installed. Each
+difference is second minus first, with HEC-RAS first when present. **Check files** checks the full results.
+**Copy** includes the run details, hashes, tolerances, units and anything left out. There is no overall rating
+or agent command.
 
 The window names the solvers in its own words. Pass `solver`, and say `solver_name` to the person:
 
