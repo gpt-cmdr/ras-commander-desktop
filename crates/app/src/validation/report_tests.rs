@@ -458,7 +458,10 @@ fn report_shows_the_row_that_is_chosen_with_its_largest_difference() {
             "Highest water surface, cells of 2D area A. Second minus first. The ring marks the largest \
              difference, 2.000 ft at cell 0 (2024-01-01 01:00:00): first 11 ft, second 13 ft."
         );
-        assert!(page.contains(text) && page.contains("Tolerance 0.010 ft"));
+        // The legend says the tolerance once.
+        assert!(page.contains(text) && page.contains("</svg>±0.01 ft</li>"));
+        let (_, legend) = page.split_once("<ul class=\"key\">").unwrap();
+        assert!(!legend.split_once("</ul>").unwrap().0.contains("Tolerance"));
         let shades = [[184, 72, 0], [0, 68, 135], [183, 189, 194], RING];
         let seen = colors(&page, &shades);
         assert!(seen.iter().all(|n| *n > 200), "{seen:?}");
@@ -707,6 +710,23 @@ fn report_holds_the_comparison_of_the_click() {
     });
 }
 
+/// What the check finds is about the comparison of the click, also if the page has compared again.
+#[test]
+fn newer_comparison_is_not_out_of_date_because_of_an_older_report() {
+    with_page("newer comparison", |h, m| {
+        compare_now(h);
+        let html = m.prj.with_file_name("report.html");
+        let answer = asked(h);
+        result(&m.solver, 2., true);
+        compare_now(h);
+        assert!(!h.state().validation.old);
+        answered(h, &answer, &html);
+        assert!(read(&html).0.contains("▲ Out of date</strong>"));
+        let page = &h.state().validation;
+        assert!(page.table.is_some() && !page.old && !page.different);
+    });
+}
+
 #[test]
 fn report_that_is_stopped_leaves_nothing() {
     with_page("stopped report", |h, m| {
@@ -808,8 +828,28 @@ fn map_of_a_result_that_changed_is_never_beside_the_old_numbers() {
     });
 }
 
+/// Puts a copy of a result in its place. It has the same contents and date, and is another file.
+fn exchanged_for_a_copy(of: &Path, _: &Path) {
+    let copy = of.with_extension("copy");
+    fs::copy(of, &copy).unwrap();
+    let file = fs::File::options().write(true).open(&copy).unwrap();
+    let date = fs::metadata(of).unwrap().modified().unwrap();
+    file.set_modified(date).unwrap();
+    drop(file);
+    fs::rename(copy, of).unwrap();
+}
+
 #[test]
 fn map_of_a_result_that_changes_while_it_is_drawn_is_left_out() {
+    map_while(changed_behind_the_date, true);
+}
+
+#[test]
+fn map_of_a_result_that_is_exchanged_while_it_is_drawn_is_left_out() {
+    map_while(exchanged_for_a_copy, false);
+}
+
+fn map_while(change: fn(&Path, &Path), old: bool) {
     let _asked = Asked::new();
     with_page("changing map", |h, m| {
         map_tests::squares(&m.project, false, false);
@@ -834,7 +874,7 @@ fn map_of_a_result_that_changes_while_it_is_drawn_is_left_out() {
             let mut changed = false;
             for done in asks {
                 if !std::mem::replace(&mut changed, true) {
-                    changed_behind_the_date(&solver, &project);
+                    change(&solver, &project);
                 }
                 done(Err("no tiles in tests".into()));
             }
@@ -846,7 +886,7 @@ fn map_of_a_result_that_changes_while_it_is_drawn_is_left_out() {
         assert!(tiles.join().unwrap());
         let (page, json) = read(&html);
         assert!(!page.contains("<figure>") && page.contains(CHANGED));
-        assert_eq!(json["out_of_date"], true);
+        assert_eq!(json["out_of_date"], old);
     });
 }
 
@@ -862,11 +902,16 @@ fn map_of_a_report_is_the_first_row_that_has_one_without_a_highest_water_surface
                 r.reason = Some("The second result has no Maximum Water Surface.".into());
             }
         }
-        h.state_mut().validation.diff = Default::default();
-        let (page, json) = save(h, &m.prj.with_file_name("report.html"));
-        let row = json["picture"]["row"].as_u64().unwrap() as usize;
-        assert_eq!(json["rows"][row]["quantity"], "Highest velocity");
-        assert!(page.contains("<figure>"));
+        // Nothing is chosen, or a row that has no map.
+        let c = h.state().validation.table.clone().unwrap();
+        assert!(c.rows[0].numbers.is_none());
+        let first = |r: &v::Row| r.quantity == v::Quantity::WaterSurface;
+        for chosen in [None, Some(0)] {
+            let go = AtomicBool::new(false);
+            let map = difference::drawn(&c, chosen, None, &go, &|_| {});
+            let row = map.unwrap().map(|p| p.row);
+            assert!(row.is_some() && row == c.rows.iter().position(first));
+        }
     });
 }
 
