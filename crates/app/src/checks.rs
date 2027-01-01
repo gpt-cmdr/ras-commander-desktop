@@ -345,8 +345,13 @@ impl App {
         } = key.clone();
         Some(Look::start(ctx, move |wanted| {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = runs.with_file_name(format!("{LOOK}{}-{n}", std::process::id()));
+            let mut dirs = std::iter::repeat_with(|| {
+                let n = NEXT.fetch_add(1, Ordering::Relaxed);
+                runs.with_file_name(format!("{LOOK}{}-{n}", std::process::id()))
+            });
+            // Windows gives the number of a program that was ended to another one, which finds here
+            // what the first one left.
+            let dir = dirs.find(|d| !d.exists()).unwrap();
             let stage = OnceLock::new();
             let answer = answer(&|solver| {
                 let _turn = turns::LOOKS
