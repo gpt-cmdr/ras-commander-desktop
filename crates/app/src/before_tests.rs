@@ -962,7 +962,7 @@ fn preprocessed_files_that_wait_are_named_in_the_question() {
     wait(&mut h, "assessment", checked);
     h.run_steps(3);
     h.get_by_label("Never computed Preprocessed with 6.4.1");
-    h.get_by_label("Files of p07 not kept yet");
+    h.get_by_label("Not kept: p07");
     super::early_tests::looked(&mut h);
     drop(h);
     std::fs::remove_dir_all(&beside).unwrap();

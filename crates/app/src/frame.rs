@@ -275,7 +275,7 @@ impl App {
 
     /// What could not be done, newest first.
     pub(super) fn notices(&mut self, ui: &mut Ui) {
-        let mut dismissed = None;
+        let (mut dismissed, mut off) = (None, None);
         let mut show = |ui: &mut Ui, i: usize| {
             let (kind, text) = &self.notices[i];
             let tone = if *kind == Notice::Settings {
@@ -287,6 +287,21 @@ impl App {
                 ui.horizontal(|ui| {
                     if ui.button("Dismiss").clicked() {
                         dismissed = Some(i);
+                    }
+                    if let Notice::Consent(of, details, again) = kind {
+                        if *again && ui.button("Turn off again").clicked() {
+                            off = *of;
+                        }
+                        if !details.is_empty() {
+                            ui.menu_button("Details", |ui| {
+                                ui.set_max_width(500.0);
+                                ui.vertical(|ui| ui.label(details));
+                                if ui.button("Copy").clicked() {
+                                    ui.ctx().copy_text(details.clone());
+                                    ui.close();
+                                }
+                            });
+                        }
                     }
                     let label = ui.add(egui::Label::new(tone.text(ui, text)).truncate());
                     look::read_as(&label, text);
@@ -311,6 +326,9 @@ impl App {
         }
         if let Some(i) = dismissed {
             self.notices.remove(i);
+        }
+        if let Some(what) = off {
+            self.switch(what, false, &ui.ctx().clone());
         }
     }
 
@@ -425,10 +443,12 @@ impl App {
         let parts = [waits.is_empty(), kept_back.is_empty()];
         let parts = going.len() + parts.iter().filter(|none| !**none).count();
         // Together they leave room for the rest of the line, however much goes on.
-        let each = 0.42 * width / parts.max(1) as f32;
+        let share = if self.map.streets { 0.26 } else { 0.42 };
+        let each = share * width / parts.max(1) as f32;
         if !kept_back.is_empty() {
-            let text = format!("Files of {} not kept yet", kept_back.join(", "));
-            let hint = "HEC-RAS has finished, but something is in the way. Runs says what.";
+            let text = format!("Not kept: {}", kept_back.join(", "));
+            let hint =
+                "HEC-RAS has finished, but something is in the way of its files. Runs says what.";
             within(ui, each, |ui| {
                 let label = egui::Label::new(Tone::Warn.text(ui, &text)).truncate();
                 let label = ui.add(label.show_tooltip_when_elided(false));
@@ -450,6 +470,10 @@ impl App {
             }
         }
         if parts > 0 {
+            ui.separator();
+        }
+        if self.map.streets {
+            self.street_sign(ui);
             ui.separator();
         }
         if self.mode == Mode::Plans && !self.map.empty() {
@@ -480,7 +504,7 @@ impl App {
             going.push((text, "Stop comparison", |a| a.validation.stop()));
         }
         if self.busy() {
-            let mut text = format!("{} running", plans::count(self.running.len(), "plan"));
+            let mut text = format!("{} running", self.running.len());
             if !self.queue.is_empty() {
                 text += &format!(", {} waiting", self.queue.len());
             }

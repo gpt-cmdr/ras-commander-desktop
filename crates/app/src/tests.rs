@@ -816,7 +816,8 @@ fn an_agent_runs_a_plan_only_with_approval() {
     let plans = &app.project.as_ref().unwrap().plans;
     let plan = plans.iter().find(|p| p.native_results.is_some()).unwrap();
     let plan = plan.number.clone();
-    app.set_agent_access(true, &egui::Context::default());
+    app.set_agent_access(true, &egui::Context::default())
+        .unwrap();
     let mut h = harness(app);
     let select = format!(r#"{{"plan":"{plan}"}}"#);
     let (text, error) = said(&call(&mut h, "select_plan", &select));

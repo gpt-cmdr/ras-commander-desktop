@@ -948,16 +948,27 @@ fn the_line_at_the_bottom_says_what_goes_on_and_stops_it() {
     press(&mut h, "All");
     press(&mut h, "Run 3 ticked plans");
     wait(&mut h, "start", |a| a.before.is_none());
-    let going = "2 plans running, 1 waiting";
+    // The list of plans says the same, further up.
+    let going = |h: &Harness<'static, App>| {
+        let said = h.get_all_by_label("2 running, 1 waiting").map(|n| n.rect());
+        said.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap()
+    };
     in_one_line(&h, &["Stop the runs", ABOUT]);
-    let (words, stop) = (h.get_by_label(going), h.get_by_label("Stop the runs"));
-    assert!(words.rect().right() <= stop.rect().left());
-    assert!((words.rect().center().y - stop.rect().center().y).abs() < 2.0);
+    let (words, stop) = (going(&h), h.get_by_label("Stop the runs").rect());
+    assert!(words.right() <= stop.left());
+    assert!((words.center().y - stop.center().y).abs() < 2.0);
     picture(&mut h, "bottom line, runs");
     h.set_size([900.0, 560.0].into());
     h.run_steps(3);
     picture(&mut h, "bottom line, runs, small");
     in_one_line(&h, &["Stop the runs", ABOUT]);
+    h.state_mut().map.streets = true;
+    h.run_steps(3);
+    picture(&mut h, "bottom line, runs, street map, small");
+    in_one_line(&h, &["Stop the runs", "Street map: on", ABOUT]);
+    let warning = h.get_by_label(EXPERIMENTAL).rect();
+    assert!(warning.right() <= going(&h).left());
+    h.state_mut().map.streets = false;
     press(&mut h, "Stop the runs");
     wait(&mut h, "stop", |a| !a.busy());
     h.run_steps(2);
