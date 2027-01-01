@@ -285,7 +285,7 @@ impl App {
                         .any(|f| f.changed && Some(&f.path) == p.geometry_hdf.as_ref())
             })
         {
-            ui.small("Edits since then that reshape the mesh are not used.");
+            ui.small("Edits made after the mesh was stored are not used if they reshape it.");
         }
     }
 

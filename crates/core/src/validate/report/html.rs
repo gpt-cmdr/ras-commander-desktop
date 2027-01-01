@@ -288,6 +288,7 @@ fn results(c: &Comparison, about: &About, which: &[usize]) -> String {
     line("Summary", &|i| {
         Some(format!("<strong>{}</strong>", name(&summary(c, i))))
     });
+    line("Mesh", &|i| mesh_of(file(i)).map(name));
     line("File", &|i| {
         let path = file(i).path.file_name().unwrap_or_default();
         Some(name(&path.to_string_lossy()))

@@ -126,6 +126,14 @@ pub(super) fn approve_button(
     .inner
 }
 
+/// What was pressed on a notice.
+enum Press {
+    Dismiss(usize),
+    Off(Consent),
+    /// The comparison of this plan.
+    Show(String),
+}
+
 fn within(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
     ui.scope(|ui| {
         ui.set_max_width(width.max(0.0));
@@ -193,13 +201,13 @@ impl App {
         let title = look::header(ui, &project.title).atom_shrink(true);
         let button = egui::Button::new((title, "⏷")).truncate();
         let (button, _) = MenuButton::from_button(button).ui(ui, |ui| {
-            let item = |ui: &mut Ui, name: &str, key: &str| {
+            let item = |ui: &mut Ui, name: &str, key: &str, enabled| {
                 let button = egui::Button::new(name).shortcut_text(key);
-                let item = self.open_button(ui, button);
+                let item = self.why_not_open(ui.add_enabled(enabled, button));
                 item.accessible_name(name).clicked()
             };
-            let open = item(ui, OPEN, "Ctrl+O");
-            let reload = item(ui, "Reload", "F5");
+            let open = item(ui, OPEN, "Ctrl+O", self.can_open());
+            let reload = item(ui, "Reload", "F5", self.can_reload());
             if open || reload {
                 // A click does that by itself, a key does not.
                 ui.close();
@@ -349,7 +357,7 @@ impl App {
     /// Floats notices over the top edge of the map, full width, opaque, at most three rows high
     /// with further notices scrolling inside, absorbing click, drag and wheel over the whole bar.
     pub(super) fn map_notices(&mut self, ctx: &egui::Context, on: egui::Rect) {
-        let (mut dismissed, mut off) = (None, None);
+        let mut press = None;
         let area = egui::Area::new(egui::Id::unique("map notices"))
             .order(egui::Order::Middle)
             .sense(egui::Sense::click_and_drag())
@@ -369,7 +377,7 @@ impl App {
                     ui.set_max_width(width);
                     let n = self.notices.len();
                     if n <= 3 {
-                        self.notice_rows(ui, 0..n, &mut dismissed, &mut off);
+                        self.notice_rows(ui, 0..n, &mut press);
                     } else {
                         egui::ScrollArea::vertical()
                             .id_salt("map notices scroll")
@@ -381,7 +389,7 @@ impl App {
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
-                                self.notice_rows(ui, 0..n, &mut dismissed, &mut off);
+                                self.notice_rows(ui, 0..n, &mut press);
                             });
                     }
                 });
@@ -393,24 +401,24 @@ impl App {
                 );
             });
         ctx.move_to_top(area.response.layer_id);
-        if let Some(i) = dismissed {
-            self.notices.remove(i);
-        }
-        if let Some(what) = off {
-            self.switch(what, false, ctx);
+        self.notice_pressed(press, ctx);
+    }
+
+    fn notice_pressed(&mut self, press: Option<Press>, ctx: &egui::Context) {
+        match press {
+            Some(Press::Dismiss(i)) => drop(self.notices.remove(i)),
+            Some(Press::Off(what)) => self.switch(what, false, ctx),
+            Some(Press::Show(plan)) => self.show_comparison(&plan),
+            None => {}
         }
     }
 
-    fn notice_rows(
-        &self,
-        ui: &mut Ui,
-        range: std::ops::Range<usize>,
-        dismissed: &mut Option<usize>,
-        off: &mut Option<Consent>,
-    ) {
+    fn notice_rows(&self, ui: &mut Ui, range: std::ops::Range<usize>, press: &mut Option<Press>) {
         for i in range {
             let (kind, text) = &self.notices[i];
-            let tone = if *kind == Notice::Settings {
+            let tone = if matches!(kind, Notice::Comparison(_)) {
+                Tone::Good
+            } else if *kind == Notice::Settings {
                 Tone::Warn
             } else {
                 Tone::Bad
@@ -418,11 +426,16 @@ impl App {
             ui.push_id(text, |ui| {
                 ui.horizontal(|ui| {
                     if ui.button("Dismiss").clicked() {
-                        *dismissed = Some(i);
+                        *press = Some(Press::Dismiss(i));
+                    }
+                    if let Notice::Comparison(n) = kind
+                        && ui.button("Show comparison").clicked()
+                    {
+                        *press = Some(Press::Show(n.clone()));
                     }
                     if let Notice::Consent(of, details, again) = kind {
                         if *again && ui.button("Turn off again").clicked() {
-                            *off = *of;
+                            *press = of.map(Press::Off);
                         }
                         if !details.is_empty() {
                             ui.menu_button("Details", |ui| {
@@ -442,27 +455,22 @@ impl App {
         }
     }
 
-    /// What could not be done, newest first.
+    /// Notices, newest first.
     pub(super) fn notices(&mut self, ui: &mut Ui) {
-        let (mut dismissed, mut off) = (None, None);
+        let mut press = None;
         let n = self.notices.len();
-        self.notice_rows(ui, 0..n.min(3), &mut dismissed, &mut off);
+        self.notice_rows(ui, 0..n.min(3), &mut press);
         if n > 3 {
             ui.menu_button(format!("{} more", n - 3), |ui| {
                 ui.set_width(500.0);
                 egui::ScrollArea::vertical()
                     .max_height(220.0)
                     .show(ui, |ui| {
-                        self.notice_rows(ui, 3..n, &mut dismissed, &mut off);
+                        self.notice_rows(ui, 3..n, &mut press);
                     });
             });
         }
-        if let Some(i) = dismissed {
-            self.notices.remove(i);
-        }
-        if let Some(what) = off {
-            self.switch(what, false, &ui.ctx().clone());
-        }
+        self.notice_pressed(press, &ui.ctx().clone());
     }
 
     /// The drawer below the map, which leaves the map its height.
@@ -666,6 +674,9 @@ impl App {
     /// What goes on that can be stopped.
     fn going(&self) -> Vec<Going> {
         let mut going: Vec<Going> = Vec::new();
+        if let Some((text, stop)) = self.batch_check() {
+            going.push((text.clone(), text, stop, Self::stop_batch));
+        }
         if let Some(text) = self.validation.progress() {
             going.push((text.clone(), text, "Stop comparison", |a| {
                 a.validation.stop()

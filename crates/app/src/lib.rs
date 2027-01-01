@@ -312,6 +312,7 @@ fn typing(ctx: &egui::Context) -> Option<egui::Id> {
 
 #[derive(PartialEq)]
 enum Notice {
+    Comparison(String),
     Settings,
     General,
     /// A project that could not be opened.
@@ -560,6 +561,14 @@ impl App {
     pub fn open_project(&mut self, path: &Path, ctx: &egui::Context) {
         if self.copying() {
             self.report(Notice::General, COPYING.into());
+            return;
+        }
+        if self.batch.is_some()
+            && self.busy()
+            && self.project.as_ref().is_some_and(|p| p.path == path)
+        {
+            // Refresh in place. Reopening would find our own solver's locked record.
+            self.make.more = true;
             return;
         }
         // Opening a project another way drops a project choice that is still open.
@@ -1216,14 +1225,13 @@ impl App {
         {
             self.report(Notice::General, COPYING.into());
         }
-        if self.can_open() {
-            if pressed(egui::Key::O) {
-                self.start_pick(Pick::Project, ctx);
-            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
-                && let Some(path) = self.project.as_ref().map(|p| p.path.clone())
-            {
-                self.open_project(&path, ctx);
-            }
+        if self.can_open() && pressed(egui::Key::O) {
+            self.start_pick(Pick::Project, ctx);
+        } else if self.can_reload()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
+            && let Some(path) = self.project.as_ref().map(|p| p.path.clone())
+        {
+            self.open_project(&path, ctx);
         }
         if self.project.is_none() || self.mode == Mode::Validate {
             return;
@@ -1467,6 +1475,10 @@ impl App {
                 self.check_selected(ctx);
             }
         }
+    }
+
+    fn can_reload(&self) -> bool {
+        self.can_open() || self.batch.is_some() && self.busy()
     }
 
     fn can_open(&self) -> bool {
