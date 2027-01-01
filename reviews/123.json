@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "pull_request": 123,
-  "reviewed_commit": "d682754d0757e63cf96fd123ddb0593039bf9ff1",
+  "reviewed_commit": "57b2de5ee3d69cb8e2f17bfbf0f17ebbd4bc5457",
   "builder": {
     "family": "openai",
     "model": "gpt-6.3-astra"
@@ -33,7 +33,8 @@
       "verdict": "accept",
       "ran": [
         "each number, unit and word of the table and of the copied text, against the result files",
-        "pictures in the sizes, colours and states the page has"
+        "pictures in the sizes, colours and states the page has",
+        "a last look at the join with the kept choices (#120), where one conflict was solved by hand"
       ],
       "tried_to_break": [
         "tolerances with commas, NaN, infinity and 1e99",
