@@ -81,6 +81,8 @@ fn question(h: &mut Harness<'static, App>) {
 
 /// Asks to run these plans, up to the question.
 fn ask(h: &mut Harness<'static, App>, plans: &[&str]) {
+    // What the engine says of other plans comes above the button and moves it.
+    super::early_tests::looked(h);
     h.state_mut().ticked = plans.iter().map(|p| (*p).to_owned()).collect();
     h.run_steps(2);
     let s = if plans.len() == 1 { "" } else { "s" };
