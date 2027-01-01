@@ -1,0 +1,12 @@
+# Each test gets a program of its own. So several windows can be tested at the same time: two in one
+# program sometimes crashed it.
+nextest-version = "0.9.155"
+
+[profile.default]
+fail-fast = false
+# A test that waits for something that never comes ends by itself.
+slow-timeout = { period = "30s", terminate-after = 6 }
+# The tests start this stand-in for the engine, also on the computers that did not build it.
+archive.include = [
+    { path = "debug/examples/fake_engine.exe", relative-to = "target", on-missing = "ignore" },
+]

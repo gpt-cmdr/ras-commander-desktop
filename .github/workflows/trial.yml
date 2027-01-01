@@ -1,7 +1,15 @@
-# Tries something out without a pull request. Compiling the map library on one's own computer
-# can take an hour. A trial is a test somebody wrote to break a change, or a change with one repair taken
-# back. Push a branch `trial/<anything>` and look at its run. Delete the branch afterwards. Nothing
-# here counts for "ready to merge". What is pushed is public.
+# Tries something out without a pull request. A trial is a test somebody wrote to break a change, or a
+# change with one repair taken back. Push a branch `trial/<anything>` and look at its run. Delete the
+# branch afterwards. Nothing here counts for "ready to merge". What is pushed is public.
+#
+# A line in the message of the last commit says what to run, in the words of nextest. It saves a
+# computer that somebody else waits for:
+#
+#   only: test(tables_tests) + test(=before_tests::the_question_names_the_hec_ras_that_runs)
+#   only: package(ras-gui-core)
+#   clippy
+#
+# Without such a line all tests run, and clippy does too.
 name: trial
 
 on:
@@ -20,40 +28,46 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # `core:` and `window:` themselves, the system and the CARGO_ settings above choose the libraries a
-  # job finds built already, so they are the same as in checks.yml. A trial leaves none of its own.
-  core:
-    name: core
-    runs-on: windows-latest
-    timeout-minutes: 40
+  what:
+    name: what to run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      only: ${{ steps.read.outputs.only }}
+      shares: ${{ steps.read.outputs.shares }}
+      clippy: ${{ steps.read.outputs.clippy }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: false
-      - run: cargo test --locked --no-fail-fast -p ras-gui-core
+      - id: read
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          only=$(tr -d '\r' <<< "$MESSAGE" | sed -n 's/^only: *//p' | head -1)
+          clippy=$(tr -d '\r' <<< "$MESSAGE" | grep -cx 'clippy' || true)
+          if [ -z "$only" ] && [ "$clippy" = 0 ]; then only='all()'; clippy=1; fi
+          shares='[1]'
+          if [ "$only" = 'all()' ]; then shares='[1, 2, 3]'; fi
+          { echo "only=$only"; echo "shares=$shares"; echo "clippy=$clippy"; } | tee -a "$GITHUB_OUTPUT"
 
-  window:
-    name: window
+  tests:
+    needs: what
+    if: ${{ needs.what.outputs.only != '' }}
+    uses: ./.github/workflows/tests.yml
+    with:
+      only: ${{ needs.what.outputs.only }}
+      shares: ${{ needs.what.outputs.shares }}
+
+  lint:
+    name: clippy
+    needs: what
+    if: ${{ needs.what.outputs.clippy != '0' }}
     runs-on: windows-latest
-    timeout-minutes: 90
-    env:
-      RAS_GUI_TEST_PICTURES: ${{ github.workspace }}\pictures
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: lint
           save-if: false
-      - run: mkdir pictures
-      - run: cargo build --locked -p ras-gui-core --example fake_engine
-      - run: cargo test --locked --no-fail-fast -p ras-commander-desktop
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with:
-          name: pictures
-          path: pictures
-          retention-days: 7
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
