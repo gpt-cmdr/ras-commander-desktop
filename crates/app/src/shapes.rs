@@ -519,7 +519,7 @@ fn a_shapefile_is_drawn_with_the_coordinate_system_of_its_prj_file() {
     };
     let refused = file(&path, "Line", None, &place).err().unwrap();
     assert!(refused.contains("don't fit the project's"), "{refused}");
-    std::fs::remove_dir_all(&dir).unwrap();
+    crate::tests::remove(&dir);
 }
 
 /// Whether a layer lies on the Earth. A few wrong points in it say nothing about the coordinate

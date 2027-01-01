@@ -63,7 +63,7 @@ fn validate_starts_with_only_the_results_that_exist() {
     h.run_steps(3);
     assert!(h.state().validation.work.is_none());
     drop(h);
-    fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    crate::tests::remove(prj.parent().unwrap());
 }
 
 #[allow(dead_code)]
@@ -267,5 +267,5 @@ fn validate_without_either_program() {
     picture(&mut h, "validate-error");
     assert!(h.state().running.is_empty());
     drop(h);
-    fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    crate::tests::remove(prj.parent().unwrap());
 }

@@ -31,8 +31,8 @@ pub(super) fn one_window() -> MutexGuard<'static, ()> {
 }
 
 /// Removes what a test made. Windows refuses for a moment after a program in it has ended.
-pub(super) fn remove(dir: &Path) {
-    let start = Instant::now();
+pub(super) fn remove(dir: impl AsRef<Path>) {
+    let (dir, start) = (dir.as_ref(), Instant::now());
     while let Err(e) = std::fs::remove_dir_all(dir) {
         assert!(start.elapsed() < Duration::from_secs(20), "{dir:?}: {e}");
         std::thread::sleep(Duration::from_millis(50));
@@ -798,7 +798,10 @@ fn agent_access_is_off_until_it_is_switched_on() {
     press(&mut h, "Agent access: off");
     press(&mut h, "Allow an agent to use this window");
     assert!(h.state().agent.server.is_some());
-    h.get_by_label("Copy Claude Code command");
+    #[cfg(windows)]
+    h.get_by_label("Copy MCP entry");
+    assert!(h.query_by_label("Copy token").is_none());
+    h.get_by_label("HTTP address and token");
     let (text, error) = said(&call(&mut h, "project_state", "{}"));
     assert!(error && text.contains("no project"), "{text}");
     picture(&mut h, "agent");
@@ -1155,7 +1158,7 @@ fn the_terrain_of_the_geometry_is_shown_first() {
     // Without one of its own, the first that RAS Mapper shows, and a note that says so.
     assert_eq!(first("gone.hdf", true), ("B".into(), 1));
     assert_eq!(first("gone.hdf", false), ("C".into(), 1));
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1209,7 +1212,7 @@ fn closing_while_plans_run_asks_and_then_stops_them() {
     assert!(!h.state().busy(), "a plan still runs or waits");
     assert!(closes(&mut h), "the window stayed open");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1227,7 +1230,7 @@ fn the_question_before_closing_goes_when_the_work_has_ended() {
     assert!(h.query_by_label("Keep running").is_none());
     assert!(!h.state().closing);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1332,7 +1335,7 @@ fn stopping_to_close_draws_stopping_and_then_closes_without_a_child() {
         "work is still shown as going after the window closed"
     );
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[derive(Debug)]
@@ -1409,7 +1412,7 @@ fn a_dropped_folder_or_project_file_is_opened_after_asking() {
     wait(&mut h, "opening", |a| a.opening.is_none());
     assert_eq!(h.state().project.as_ref().unwrap().path, other);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1431,7 +1434,7 @@ fn a_dropped_project_waits_for_the_plans_that_run() {
     press(&mut h, "Stop");
     wait(&mut h, "stop", |a| !a.busy());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1503,7 +1506,7 @@ fn solvers_that_cannot_apply_are_off_and_missing_inputs_are_listed() {
     wait(&mut h, "assessment as 7.0.2", checked);
     h.get_by_label("Model was authored in HEC-RAS 6.4.1");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1558,7 +1561,7 @@ fn a_plan_the_6_6_rules_do_not_cover_is_solved_as_7_0_2() {
     assert_eq!(only(&mut h, &[Version::V66]), [Some(Version::V66), None]);
     assert_eq!(only(&mut h, &[]), [None, None]);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// Writes a plan's prepared HDF, with what the stand-in engine does with it.
@@ -1664,7 +1667,7 @@ fn ticked_plans_run_together_and_each_shows_how_it_ended() {
     wait(&mut h, "reload", |a| a.opening.is_none());
     assert_eq!((h.state().runs.len(), h.state().ticked.len()), (3, 3));
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1692,7 +1695,7 @@ fn stop_ends_what_runs_and_what_waits() {
     assert_eq!(runs.len(), 1, "a waiting plan was started");
     assert_eq!(runs[0].status, Status::Cancelled);
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1869,7 +1872,7 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     );
     assert!(!h.state().make.working());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -1940,7 +1943,7 @@ fn hec_ras_that_fails_says_why_and_can_be_stopped() {
     });
     assert!(h.state().make.failed.contains_key("p05"));
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 pub(super) fn list_that_shows(value: &str) -> By<'_> {
@@ -2071,7 +2074,7 @@ fn hec_ras_is_one_of_the_solvers_and_takes_plans_that_are_not_prepared() {
     }
     assert!(!egui::Popup::is_any_open(&h.ctx), "the list stays open");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -2095,7 +2098,7 @@ fn a_run_of_hec_ras_that_was_stopped_is_in_the_list_at_once() {
     let run = &h.state().project.as_ref().unwrap().hec_ras_runs[0];
     assert_eq!((run.plan.as_str(), run.why()), ("p06", Some("stopped")));
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -2149,7 +2152,7 @@ fn no_plan_is_started_only_to_be_refused() {
     let plans = &h.state().project.as_ref().unwrap().plans;
     assert!(plans[2].native_results.is_some());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -2184,7 +2187,7 @@ fn a_plan_with_new_files_is_looked_at_again_before_it_runs() {
     h.state_mut().open_project(&prj, &egui::Context::default());
     assert!(h.state().before.is_none());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -2226,7 +2229,7 @@ fn a_run_an_agent_waits_for_is_looked_at_again_when_the_plan_has_new_files() {
     press(&mut h, "Allow this run");
     assert!(!h.state().busy() && h.state().agent.ask.is_some());
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -2266,5 +2269,5 @@ fn a_hec_ras_failure_shows_until_the_engine_runs_the_plan() {
     h.run_steps(2);
     h.get_by_label_contains("Results, not prepared");
     drop(h);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }

@@ -480,7 +480,7 @@ fn edited_and_computed_outside_then_run_here() {
     assert!(h.query_by_label(warning).is_none());
     assert!(!h.state().validation.copy().contains(warning));
     drop(h);
-    fs::remove_dir_all(prj.parent().unwrap()).unwrap();
+    crate::tests::remove(prj.parent().unwrap());
 }
 
 #[test]

@@ -101,7 +101,7 @@ fn each_is_off_until_a_click_and_stays_as_it_was_left() {
     click(&mut b);
     // Each window stays as it is, and the last click counts at the next start.
     assert_eq!((now(&a), now(&b), next(&dir)), (BOTH, NONE, NONE));
-    std::fs::remove_dir_all(&choices).unwrap();
+    remove(&choices);
     copy_folder(&copy, &choices);
     let own = choices.join("ras-commander-desktop");
     std::fs::create_dir_all(own.join("on")).unwrap();
@@ -116,7 +116,7 @@ fn each_is_off_until_a_click_and_stays_as_it_was_left() {
     std::fs::write(own.join("settings.json"), "{").unwrap();
     assert_eq!(now(&start()), NONE);
     assert!(said(&a).is_empty() && said(&b).is_empty());
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 fn copy_folder(from: &Path, to: &Path) {
@@ -166,7 +166,7 @@ fn a_click_is_saved_once_it_is_done_and_one_that_fails_undoes_no_other() {
         said(&b),
         ["The street map could not be turned off here: no map."]
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 /// Turns the street map on in a window that is closed then, with the list of its layers.
@@ -198,7 +198,7 @@ fn with_the_layers_closed_the_window_says_that_the_street_map_is_on_and_turns_it
         });
         assert_eq!((tiles, h.state().map.tile_sources()), (0, 0));
     }
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn without_a_project_the_window_says_that_the_street_map_is_on_and_turns_it_off(
     turn_off(&mut h, false);
     assert_eq!((tiles, now(&h), next(&dir)), (0, NONE, NONE));
     assert!(h.state().notices.is_empty());
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 fn turn_off(h: &mut Harness<'static, App>, keys: bool) {
@@ -297,7 +297,7 @@ fn an_on_that_cannot_be_saved_says_so_with_one_notice_of_each() {
     std::fs::remove_file(&folder).unwrap();
     slowly(&mut h, true, || (), Ok(()));
     assert!(said(&h).is_empty() && next(&dir).0);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 const AGAIN: &str = "Turn off again";
@@ -345,7 +345,7 @@ fn an_off_that_cannot_be_saved_can_be_clicked_again_and_an_on_over_an_on_promise
     assert!(h.query_by_label(AGAIN).is_none());
     drop(held);
     assert!(now(&h).0 && next(&dir).0);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[test]
@@ -364,7 +364,7 @@ fn agent_access_that_fails_at_the_start_is_tried_again_unless_it_is_turned_off()
     picture(&mut h, "agent access, not started");
     press(&mut h, AGAIN);
     assert!(said(&h).is_empty() && next(&dir) == NONE);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
 }
 
 #[cfg(windows)]
@@ -386,5 +386,114 @@ fn a_file_that_cannot_be_read_at_the_start_is_off_and_says_so_once() {
     // A click on either is the next word.
     slowly(&mut h, true, || (), Ok(()));
     assert!(said(&h).is_empty() && next(&dir) == BOTH);
-    std::fs::remove_dir_all(&dir).unwrap();
+    remove(&dir);
+}
+
+#[cfg(windows)]
+mod pipe {
+    use super::*;
+    use ras_gui_core::mcp::{Message, channel};
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    const OFF: &str = "The person hasn't allowed agents yet";
+
+    // Each window owns a pipe named for its process. Run the helper on another thread
+    // in that same process so both ends use this test program's file.
+    #[test]
+    fn window() {
+        let Some(dir) = std::env::var_os("PIPE_TEST_FOLDER") else {
+            return;
+        };
+        let (pipe, helper) = channel::test_pair().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new(settings_in(Path::new(&dir)));
+        if std::env::var_os("PIPE_TEST_FAIL").is_some() {
+            app.start(|_, on| {
+                assert!(on);
+                Err("no port".into())
+            });
+            assert!(app.notices.iter().any(|(_, s)| s
+                == "Agent access could not be turned on: no port. The next start tries again."));
+        } else {
+            app.as_left(&ctx);
+        }
+        app.agent_channel(Ok(pipe), &ctx);
+        let helper = std::thread::spawn(helper);
+        while !helper.is_finished() {
+            if let Some(server) = &app.agent.server
+                && let Some(Message::Call { reply, .. }) = server.messages().pop()
+            {
+                app.switch(Consent::AgentAccess, false, &ctx);
+                reply
+                    .send(Ok(serde_json::json!({"project":"private"}).into()))
+                    .unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        helper.join().unwrap();
+    }
+
+    fn replies(fail: bool, expected: &[&str]) {
+        let _window = one_window();
+        let dir = folder("pipe consent");
+        settings_in(&dir)
+            .consents
+            .unwrap()
+            .set(Consent::AgentAccess, true)
+            .unwrap();
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "consent_tests::pipe::window", "--nocapture"])
+            .env("PIPE_TEST_FOLDER", &dir);
+        if fail {
+            cmd.env("PIPE_TEST_FAIL", "1");
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut replies = Vec::new();
+        for _ in expected {
+            writeln!(
+                input,
+                r#"{{"id":1,"method":"tools/call","params":{{"name":"project_state"}}}}"#
+            )
+            .unwrap();
+            let line = lines
+                .find_map(|l| {
+                    let s = l.unwrap();
+                    Some(s[s.find('{')?..].to_owned())
+                })
+                .unwrap();
+            let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+            replies.push(v["result"].clone());
+        }
+        drop(input);
+        assert!(child.wait().unwrap().success());
+        let saved = next(&dir).1;
+        remove(&dir);
+        for (reply, text) in replies.iter().zip(expected) {
+            assert_eq!(
+                *reply,
+                serde_json::json!({"isError":true,"content":[{"type":"text","text":text}]})
+            );
+        }
+        assert_eq!(saved, fail);
+    }
+
+    #[test]
+    fn saved_access_then_switched_off_during_a_call() {
+        replies(
+            false,
+            &["Agent access was switched off during this call.", OFF],
+        );
+    }
+
+    #[test]
+    fn failed_start_keeps_the_pipe_closed_and_the_choice_for_next_time() {
+        replies(true, &[OFF]);
+    }
 }
