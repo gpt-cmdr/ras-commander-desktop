@@ -3,8 +3,9 @@
 use super::job::{Found, Got, Job, Not, from_each, lack};
 use super::repeats::{Extra, Ranges};
 use super::table::{Held, Holds, Side, Table};
-use super::tally::{Seen, Tally, inside, levels};
+use super::tally::{Seen, Tally, levels};
 use super::{AREA, Flooded, HIGHEST, Kind, MESH, Numbers, Place, Quantity, TIME, WET, WSE, Why};
+use super::{Frame, Sample, State};
 use crate::results::{AREAS, MAX_WSE};
 
 /// What the rows of a 2D area need of its mesh, which is the same in both files.
@@ -26,9 +27,9 @@ pub(super) struct Mesh<'a> {
 }
 
 /// What decides where velocities count.
-struct Faces<'m> {
+struct Faces {
     /// Where the faces of each cell begin in `of`.
-    first: &'m [u32],
+    first: Vec<u32>,
     of: Vec<u32>,
     lowest: Held,
 }
@@ -418,7 +419,7 @@ impl<'a> Job<'a> {
     }
 
     /// The faces of each cell, and how low each face reaches.
-    fn faces<'m>(&self, area: &str, mesh: &'m Mesh) -> Got<Faces<'m>> {
+    fn faces(&self, area: &str, mesh: &Mesh) -> Got<Faces> {
         let name = "Faces Minimum Elevation";
         let tables = from_each(|file| {
             let table = self.table(file, &format!("{AREAS}/{area}/{name}"), Holds::Decimals)?;
@@ -445,8 +446,9 @@ impl<'a> Job<'a> {
             });
             Ok(())
         })?;
+        next.copy_from_slice(&mesh.first);
         Ok(Faces {
-            first: &mesh.first,
+            first: next,
             of,
             lowest,
         })
@@ -554,10 +556,7 @@ impl<'a> Job<'a> {
                 tile.each(|_, cell, pair| {
                     let low = ground.at(cell);
                     let seen = levels(pair, single, low, mesh.ground_single);
-                    let within = match seen {
-                        Seen::Values(both, single) => inside(both, single, tolerance),
-                        _ => false,
-                    };
+                    let within = seen.state(tolerance) == State::Inside;
                     if !more.is_empty() {
                         let i = tile.offset(0, cell);
                         let ends = levels_span.levels(
@@ -593,12 +592,7 @@ impl<'a> Job<'a> {
                         }
                     }
                     if let Ok(surface) = &mesh.surface {
-                        flooded.see(
-                            pair,
-                            pair.map(|l| l - low > depth),
-                            within,
-                            surface.at(cell),
-                        );
+                        flooded.see(State::flood(pair, low, depth, within), surface.at(cell));
                     }
                     tally.see(0, cell, seen, tolerance);
                     if let Ok(faces) = faces {
@@ -865,16 +859,18 @@ impl<'a> Job<'a> {
 
 impl Flooded {
     /// Counts a cell with these highest water surfaces, wet or not in each file.
-    fn see(&mut self, levels: [f64; 2], wet: [bool; 2], within: bool, area: f64) {
-        let cells = match (levels.map(f64::is_finite), wet) {
-            ([false, false], _) => return self.missing_in_both += 1,
-            ([true, true], [false, false]) => return self.in_neither += 1,
-            ([true, true], [true, true]) => &mut self.in_both,
-            ([true, true], [first, _]) => {
+    fn see(&mut self, state: State, area: f64) {
+        let cells = match state {
+            State::MissingBoth => return self.missing_in_both += 1,
+            State::MissingFirst => return self.missing[0] += 1,
+            State::MissingSecond => return self.missing[1] += 1,
+            State::DryInBoth => return self.in_neither += 1,
+            State::WetInBoth => &mut self.in_both,
+            State::OnlyFirst { within } | State::OnlySecond { within } => {
                 self.within += u64::from(within);
-                &mut self.in_one[usize::from(!first)]
+                &mut self.in_one[usize::from(matches!(state, State::OnlySecond { .. }))]
             }
-            ([first, _], _) => return self.missing[usize::from(first)] += 1,
+            _ => unreachable!("only wetness and missing numbers count here"),
         };
         cells.number += 1;
         cells.area += area;
@@ -955,4 +951,106 @@ fn tied_repeat_distances_use_earliest_time_then_first_place_in_any_order() {
     let widest = span.widest.unwrap();
     assert_eq!(widest.place, Some(Place::Number(3)));
     assert_eq!(widest.times, [Some(super::Moment(2)); 2]);
+}
+
+/// Only the geometry needed while stepping through one area.
+pub(super) struct MapArea {
+    area: String,
+    cells: usize,
+    all: [usize; 2],
+    ground: Held,
+    single: [bool; 2],
+    faces: usize,
+    by: Option<Faces>,
+}
+
+impl Job<'_> {
+    pub(super) fn area_frame(
+        &mut self,
+        cache: &mut Option<MapArea>,
+        area: &str,
+        q: Quantity,
+        over: bool,
+        rows: [usize; 2],
+        out: &mut Frame,
+    ) -> Got<()> {
+        let speed = matches!(q, Quantity::Velocity | Quantity::HighestVelocity);
+        if cache
+            .as_ref()
+            .is_none_or(|m| m.area != area || speed && m.by.is_none())
+        {
+            *cache = None;
+            let mesh = self.mesh(area)?;
+            let by = if speed {
+                Some(self.faces(area, &mesh)?)
+            } else {
+                None
+            };
+            *cache = Some(MapArea {
+                area: area.into(),
+                cells: mesh.cells,
+                all: mesh.all,
+                ground: mesh.ground?,
+                single: mesh.ground_single,
+                faces: mesh.faces,
+                by,
+            });
+        }
+        let m = cache.as_ref().unwrap();
+        let group = format!("{AREA}/{area}");
+        let name = if over { WSE } else { MAX_WSE };
+        let cols = m.all.map(|n| [n, m.cells]);
+        let levels_in = self.frame_tables(&group, name, over, [&cols[0], &cols[1]])?;
+        let single = levels_in.each_ref().map(|t| t.single);
+        let rows = Side::Of(&[rows]);
+        let faces = if speed { m.faces } else { 0 };
+        self.total = m.cells + faces;
+        out.samples.reserve(if speed { faces } else { m.cells });
+        let mut wet = Wet::new(faces, 1);
+        let depth = self.set.wet_depth;
+        self.through(levels_in.each_ref(), rows, Side::First(m.cells), |tile| {
+            tile.each(|_, cell, pair| {
+                let low = m.ground.at(cell);
+                if speed {
+                    wet.mark(0, cell, pair, low, m.by.as_ref().unwrap(), depth);
+                    return;
+                }
+                let seen = levels(pair, single, low, m.single);
+                let mut state = seen.state(out.tolerance);
+                if q == Quantity::FloodedCells {
+                    state = State::flood(pair, low, depth, state == State::Inside);
+                }
+                let values = match seen {
+                    Seen::Values(v, _) => v,
+                    _ => pair,
+                };
+                out.samples
+                    .push(Sample::new(Place::Number(cell), values, seen, state));
+            });
+            self.told(tile.numbers());
+            Ok(())
+        })?;
+        if speed {
+            let name = if over {
+                "Face Velocity"
+            } else {
+                "Maximum Face Velocity"
+            };
+            let tables = self.frame_tables(&group, name, over, [&[faces]; 2])?;
+            let single = tables.each_ref().map(|t| t.single);
+            self.through(tables.each_ref(), rows, Side::First(faces), |tile| {
+                tile.each(|_, face, pair| {
+                    let place = Place::Number(face);
+                    let sample = match wet.against(0, face) {
+                        Some(why) => Sample::new(place, pair, why, why.state(out.tolerance)),
+                        None => Sample::number(place, pair, single, q, out.tolerance),
+                    };
+                    out.samples.push(sample);
+                });
+                self.told(tile.numbers());
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
 }
