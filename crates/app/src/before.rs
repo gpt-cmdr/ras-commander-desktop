@@ -136,6 +136,7 @@ impl Row {
 
 /// Runs that were asked for and have not started.
 pub(super) struct Before {
+    pub(super) compare: Option<Box<super::validation::Batch>>,
     rows: Vec<Row>,
     threads: usize,
     follow_ras: bool,
@@ -234,6 +235,7 @@ impl Before {
     fn of(&self, rows: Vec<Row>) -> Self {
         Self {
             rows,
+            compare: None,
             pressed: None,
             approved: Vec::new(),
             ..*self
@@ -253,6 +255,16 @@ impl Before {
 impl App {
     /// Runs plans with each of these solvers, once the engine has said that it can.
     pub(super) fn ask_runs(&mut self, plans: &[usize], solvers: &[Solver], ctx: &egui::Context) {
+        self.ask_before(plans, solvers, None, ctx);
+    }
+
+    pub(super) fn ask_before(
+        &mut self,
+        plans: &[usize],
+        solvers: &[Solver],
+        compare: Option<Box<super::validation::Batch>>,
+        ctx: &egui::Context,
+    ) {
         let mut rows = Vec::new();
         for &i in plans {
             let Some(p) = self.project.as_ref().and_then(|p| p.plans.get(i)) else {
@@ -287,13 +299,14 @@ impl App {
                 });
             }
         }
-        if !rows.is_empty() {
+        if !rows.is_empty() || compare.is_some() {
             self.before = Some(Before {
+                open: compare.is_some(),
+                compare,
                 rows,
                 threads: self.threads,
                 follow_ras: self.follow_ras,
                 several: solvers.len() > 1,
-                open: false,
                 ask: false,
                 agreed: false,
                 pressed: None,
@@ -366,7 +379,7 @@ impl App {
     /// Looks at the plans again when one of them has other files by now. Nothing starts by itself then
     /// if the question was open. An answer to it still holds if the same is found again.
     pub(super) fn look_again_before(&mut self, ctx: &egui::Context) {
-        let Some(mut before) = self.before.take() else {
+        let Some(mut before) = self.before.take_if(|b| b.compare.is_none()) else {
             return;
         };
         if before.pressed.is_some() {
@@ -425,6 +438,14 @@ impl App {
             job.poll_or(|| false);
             match job.ready().copied() {
                 None => self.before = Some(before),
+                Some(true) if before.compare.is_some() => {
+                    self.batch = before.compare;
+                    self.batch.as_mut().unwrap().verify(ctx, false);
+                }
+                Some(false) if before.compare.is_some() => {
+                    self.report(Notice::General, ras_gui_core::native::CHANGED.into());
+                    self.make.more = true;
+                }
                 Some(true) => {
                     (before.pressed, before.open) = (None, true);
                     self.start_asked(before, ctx);
@@ -717,6 +738,14 @@ impl App {
         let screen = ctx.content_rect();
         look::question(ctx, "before").show(ctx, |ui| {
             ui.set_width((screen.width() - 60.0).min(560.0));
+            if let Some(b) = &before.compare {
+                b.explain(ui);
+                ui.horizontal(|ui| {
+                    run = primary(ui, reading.is_none(), "Start runs").clicked();
+                    cancel = ui.button("Cancel").on_hover_text("Esc").clicked();
+                });
+                return;
+            }
             let several = before.several;
             let name = |r: &Row| match several {
                 true => r.solver.label().to_owned(),
@@ -918,7 +947,10 @@ impl App {
             before.below = ui.min_rect().bottom() - scrolled.inner_rect.bottom();
         });
         if run {
-            let texts = before.texts();
+            let texts = before
+                .compare
+                .as_ref()
+                .map_or_else(|| before.texts(), |b| b.model().clone());
             before.open = false;
             before.pressed = Some(Job::start(ctx, move || !texts.changed()));
         }

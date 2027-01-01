@@ -31,6 +31,8 @@ pub struct About {
     pub version: String,
     /// What is no longer as it was, or couldn't be checked. Empty if nothing has changed.
     pub status: Vec<String>,
+    /// What else the page says of the inputs and the versions.
+    pub notes: Vec<String>,
     /// `None` if it couldn't be checked.
     pub out_of_date: Option<bool>,
     /// What the page calls a result in place of its path.
@@ -224,6 +226,7 @@ fn private(
         saved,
         version,
         status,
+        notes,
         out_of_date,
         names: _,
         folders,
@@ -239,6 +242,7 @@ fn private(
         saved: saved.clone(),
         version: version.clone(),
         status: status.iter().map(|s| clean(s)).collect(),
+        notes: notes.iter().map(|s| clean(s)).collect(),
         out_of_date: *out_of_date,
         names: Vec::new(),
         folders: *folders,
@@ -328,6 +332,7 @@ fn structure(c: &Comparison, about: &About, picture: Result<&Picture, &str>) -> 
         "plan": {"number": about.plan, "title": about.title},
         "out_of_date": about.out_of_date,
         "status": about.status,
+        "notes": about.notes,
         "difference": "second minus first",
         "length_unit": c.unit,
         "results": results.collect::<Vec<_>>(),

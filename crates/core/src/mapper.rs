@@ -446,6 +446,27 @@ fn first(s: &ReadOnlyHdfSession, group: &str, name: &str) -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
+/// Only the rasters named by this geometry, irrespective of the layers visible in RAS Mapper.
+pub(crate) fn used_layers(g: &Path) -> Vec<(PathBuf, bool)> {
+    let Ok(file) = open(&g.with_added_extension("hdf")) else {
+        return vec![];
+    };
+    [
+        "Terrain Filename",
+        "Land Cover Filename",
+        "LandCover Filename",
+        "Infiltration Filename",
+        "Percent Impervious Filename",
+        "Sediment Bed Material Filename",
+    ]
+    .into_iter()
+    .filter_map(|key| {
+        let name = first(&file, "Geometry", key).or_else(|| first(&file, "", key))?;
+        Some((resolve(g.parent()?, &name), key.starts_with("Terrain")))
+    })
+    .collect()
+}
+
 fn existing(path: PathBuf) -> Result<PathBuf, String> {
     if path.is_file() {
         Ok(path)

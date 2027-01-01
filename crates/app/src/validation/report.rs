@@ -202,11 +202,11 @@ impl Page {
     }
 
     fn asked(&self, project: &Project, streets: Option<Streets>) -> Option<Order> {
+        let comparison = self.table.clone()?;
         let file = &project.path;
         let now = std::time::SystemTime::now();
         let time = chrono::DateTime::<chrono::Local>::from(now).format("%Y-%m-%d %H%M");
         Some(Order {
-            comparison: self.table.clone()?,
             inputs: self.compared_inputs.clone(),
             about: About {
                 project: self.project.clone(),
@@ -216,9 +216,11 @@ impl Page {
                 saved: ras_gui_core::solvers::local_date(now),
                 version: env!("CARGO_PKG_VERSION").into(),
                 names: self.names(),
+                notes: self.notes(&comparison),
                 folders: self.saving.folders,
                 ..About::default()
             },
+            comparison,
             edited: self.edited_since_read,
             runs_old: self.runs_old,
             old: self.old,

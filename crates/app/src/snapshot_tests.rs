@@ -209,6 +209,7 @@ fn run_and_fetch(app: &mut App, ctx: &egui::Context, engine: Engine) {
         progress: true,
         reports: None,
         looked_at: None,
+        approved: None,
     };
     super::tests::does(&dir, "02", "snapshot");
     let before = (app.selected, app.map.camera(), app.map.layer_names());

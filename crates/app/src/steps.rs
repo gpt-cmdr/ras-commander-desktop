@@ -65,7 +65,7 @@ fn detailed(word: String, tone: Tone, detail: String) -> State {
     }
 }
 
-fn dated(who: &str, ms: Option<u64>, brief: bool) -> String {
+pub(super) fn dated(who: &str, ms: Option<u64>, brief: bool) -> String {
     let Some(ms) = ms else { return who.to_owned() };
     let Some(time) = std::time::UNIX_EPOCH.checked_add(Duration::from_millis(ms)) else {
         return who.to_owned();
@@ -191,7 +191,7 @@ fn under_title(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 }
 
 impl App {
-    fn native_step(&self, p: &PlanRow, task: Task) -> Option<(&str, bool)> {
+    pub(super) fn native_step(&self, p: &PlanRow, task: Task) -> Option<(&str, bool)> {
         self.make
             .stage_of(Some(task), |n| self.same_step(p, task, n))
     }
@@ -369,7 +369,10 @@ impl App {
     }
 
     pub(super) fn with_step(&self, p: &PlanRow, task: Task) -> String {
-        match (self.runner(p, task, None).0, self.rust_first(p, task, None)) {
+        self.with_version(p, task, None)
+    }
+    pub(super) fn with_version(&self, p: &PlanRow, task: Task, v: Option<Version>) -> String {
+        match (self.runner(p, task, v).0, self.rust_first(p, task, v)) {
             (Ok(h), false) => format!("HEC-RAS {}", h.release.name),
             (Ok(h), true) => format!("Rust or HEC-RAS {}", h.release.name),
             (Err(_), true) => "Rust".into(),
@@ -377,13 +380,16 @@ impl App {
         }
     }
 
+    pub(super) fn missing_files(p: &PlanRow) -> Option<String> {
+        let missing = p.missing_files();
+        (!missing.is_empty()).then(|| format!("Missing: {}", missing.join(", ")))
+    }
     pub(super) fn step_warning(&self, p: &PlanRow, task: Task) -> Option<String> {
         if task == Task::Geometry {
             return None;
         }
-        let missing = p.missing_files();
-        if !missing.is_empty() {
-            return Some(format!("Missing: {}", missing.join(", ")));
+        if let Some(why) = Self::missing_files(p) {
+            return Some(why);
         }
         if task == Task::Compute && self.hec_ras {
             return None;
@@ -459,8 +465,21 @@ impl App {
         });
     }
 
+    pub(super) fn stop_solver(&mut self, n: &str) {
+        if self.batch.as_ref().is_some_and(|b| b.plan == n) {
+            self.stop_batch()
+        }
+        for r in self.queue.iter().filter(|r| r.plan == n) {
+            self.agent.snapshots.stopped(super::snapshots::key(r));
+        }
+        self.queue.retain(|r| r.plan != n);
+        if let Some(a) = self.active(n) {
+            a.run.cancel();
+        }
+    }
+
     pub(super) fn step_block(&self, p: &PlanRow, task: Task) -> Option<String> {
-        if p.error.is_some() || p.flow_kind != "unsteady" {
+        if !self.can_tick(p) {
             return Some("Unsteady plans only".into());
         }
         if task == Task::Geometry && self.native_step(p, task).is_some() {
@@ -604,13 +623,7 @@ impl App {
                     self.show_state(ui, p, step, state, warning.as_deref());
                     if run.clicked() {
                         if stopping && engine {
-                            for r in self.queue.iter().filter(|r| r.plan == p.number) {
-                                self.agent.snapshots.stopped(super::snapshots::key(r));
-                            }
-                            self.queue.retain(|r| r.plan != p.number);
-                            if let Some(a) = self.active(&p.number) {
-                                a.run.cancel();
-                            }
+                            self.stop_solver(&p.number);
                         } else if stopping {
                             self.stop_hec_ras();
                         } else if task == Task::Compute {

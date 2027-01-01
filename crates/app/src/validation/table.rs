@@ -296,6 +296,16 @@ fn lines(ui: &mut Ui, run: &v::Run) {
     }
 }
 
+/// The solver can follow another version of HEC-RAS than the one that made the first result.
+fn other_version(c: &v::Comparison) -> Option<String> {
+    let [first, second] = [0, 1].map(|i| &c.files[i].origin);
+    let rules = (second.record.as_ref()).map_or(second.file.rules, |r| r.rules);
+    match (&first.file.version, rules) {
+        (Known(h), Known(s)) if hec(&c.files[0]) => versions(h, s),
+        _ => None,
+    }
+}
+
 fn origins(ui: &mut Ui, c: &v::Comparison) {
     for (i, f) in c.files.iter().enumerate() {
         let run = &f.origin.file;
@@ -405,6 +415,35 @@ impl Editor {
 }
 impl Page {
     /// What the page calls the files that are compared.
+    /// What has changed since the compared results were made.
+    fn changes(&self, c: &v::Comparison) -> Vec<String> {
+        let compared = |e: &&Entry| c.files.iter().any(|f| f.path == e.path);
+        let all = self.entries.iter().filter(compared);
+        let of = |e: &Entry| (e.note.as_ref()).map(|note| format!("{} · {note}", e.name));
+        all.filter_map(of).collect()
+    }
+
+    fn prepared_by_date(&self, c: &v::Comparison) -> Option<&'static str> {
+        let prepared = self.missing.prepared.as_ref();
+        let found = |f: &v::ResultFile| !hec(f) && prepared != Some(&f.path);
+        c.files.iter().any(found).then_some(
+            "Whether the solver's prepared files belong to these inputs is known by date only.",
+        )
+    }
+
+    /// What the page says in different places beside the comparison. A report has it together.
+    pub(super) fn notes(&self, c: &v::Comparison) -> Vec<String> {
+        let by_date = |e: &Entry| e.by_date && c.files.iter().any(|f| f.path == e.path);
+        let by_date = self.entries.iter().any(by_date).then_some(missing::BY_DATE);
+        let lines = [by_date, self.prepared_by_date(c)];
+        let lines = lines.into_iter().flatten().map(String::from);
+        let changes = self.changes(c);
+        (other_version(c).into_iter())
+            .chain(changes)
+            .chain(lines)
+            .collect()
+    }
+
     pub(super) fn names(&self) -> Vec<(PathBuf, String)> {
         let mut names = Vec::new();
         for (i, r) in self
@@ -479,6 +518,7 @@ impl Page {
                     .add_enabled(free, egui::Button::new("Tolerances"))
                     .clicked()
                 {
+                    self.missing.disarm();
                     self.edit = Editor::default();
                     self.limits = if self.limits.is_some() {
                         None
@@ -521,6 +561,13 @@ impl Page {
             self.refusal(ui, e);
         }
         let Some(c) = table else {
+            if self.notice.is_none() && self.error.is_none() && self.work.is_none() {
+                if let Some(hint) = self.missing.hint {
+                    ui.label(hint);
+                } else if self.entries.len() < 2 {
+                    ui.label("Choose a plan and run what is missing to compare two results.");
+                }
+            }
             for (i, &index) in self.pair.iter().enumerate() {
                 if let Some(e) = self.entries.get(index) {
                     short(ui, format!("{}   {} · {}", CHOICES[i].0, e.name, e.when));
@@ -528,6 +575,13 @@ impl Page {
             }
             return;
         };
+        if let Some(hint @ (missing::STOPPED | missing::OMITTED)) = self.missing.hint {
+            ui.label(hint);
+        }
+        if let Some(line) = other_version(&c) {
+            ui.add_space(4.);
+            ui.small(line);
+        }
         if let Some(next) = self.next
             && self.work.is_none()
         {
@@ -548,6 +602,7 @@ impl Page {
                 ui.horizontal(|ui| {
                     ui.strong("Tolerances changed");
                     if ui.button("Usual tolerances").clicked() {
+                        self.missing.disarm();
                         self.start(ui.ctx(), Some(Limits::of(c.unit)), false);
                     }
                 });
@@ -571,7 +626,10 @@ impl Page {
                 .max_height(((ui.available_height() + whole - height) * 0.42).max(90.))
                 .show(ui, |ui| {
                     origins(ui, &c);
-                    ui.weak("Second minus first · The inputs are compared by date only.");
+                    ui.weak("Second minus first");
+                    for note in self.changes(&c) {
+                        ui.small(note);
+                    }
                     for e in &c.excluded {
                         self.refusal(ui, e);
                     }
@@ -625,6 +683,9 @@ impl Page {
                     self.row = Some(i);
                     self.diff.select(&c, i, small);
                     ui.ctx().request_discard("changed comparison row");
+                }
+                if let Some(line) = self.prepared_by_date(&c) {
+                    ui.small(line);
                 }
                 if !c.not_in_model.is_empty() {
                     ui.label(format!("Not in this model: {}", c.not_in_model.join(", ")));

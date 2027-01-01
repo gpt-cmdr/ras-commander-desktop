@@ -1,16 +1,19 @@
-//! Existing results only. The list comes from the open project, never from opening a result here.
+//! Choose existing results or ask for the missing runs before comparing.
 use super::*;
 use ras_gui_core::validate::{self as v, Fact::Known, Numbers, Row, Settings as Limits};
 use std::sync::atomic::AtomicBool;
 
 mod copy;
 mod difference;
+mod missing;
 mod report;
 mod table;
+pub(super) use missing::Batch;
 use table::*;
 
 const CHOICES: [(&str, f32); 3] = [("First", 30.), ("Second", 42.), ("Repeat", 40.)];
 
+#[cfg_attr(test, derive(Clone))]
 struct Entry {
     path: PathBuf,
     name: String,
@@ -20,6 +23,9 @@ struct Entry {
     hec: bool,
     old: bool,
     repeat: bool,
+    note: Option<String>,
+    /// Whether no record says which inputs it was made from.
+    by_date: bool,
 }
 
 type Inputs = Vec<(PathBuf, Option<u64>)>;
@@ -36,7 +42,8 @@ pub(super) enum Answer {
 
 #[derive(Default)]
 pub(super) struct Page {
-    plan: Option<usize>,
+    missing: missing::Panel,
+    pub(super) plan: Option<usize>,
     number: String,
     project: String,
     title: String,
@@ -45,6 +52,7 @@ pub(super) struct Page {
     edit: table::Editor,
     entries: Vec<Entry>,
     pair: [usize; 2],
+    show_first: bool,
     inputs: Inputs,
     compared_inputs: Inputs,
     runs_old: bool,
@@ -81,6 +89,9 @@ fn hec(file: &v::ResultFile) -> bool {
             .is_ok_and(|r| r.program == Known("Fast Unsteady Engine"))
 }
 
+fn result_stride(ui: &Ui) -> f32 {
+    (2. * ui.text_style_height(&egui::TextStyle::Body) + 1.).max(34.) + ui.spacing().item_spacing.y
+}
 fn date_text(date: u64, old: bool) -> String {
     let mut when = i64::try_from(date)
         .ok()
@@ -346,6 +357,7 @@ impl Page {
                         .iter()
                         .position(|new| new.kind == r.kind && new.quantity == r.quantity)
                 });
+                self.missing.hint = None;
                 self.table = Some(c);
                 self.limits = None;
             }
@@ -377,6 +389,7 @@ impl Page {
         }
         .clone();
         let previous = self.table.clone();
+        let expected = self.missing.expected.take();
         let mut pair = self.pair.map(|i| self.entries[i].path.clone());
         let repeats: Vec<_> = self
             .entries
@@ -435,6 +448,9 @@ impl Page {
                     answer = compare(&pair, None)?;
                 }
             }
+            if let (Some(expected), Some(c)) = (expected, &answer) {
+                expected.check(c)?;
+            }
             let stale = changed(&inputs)?;
             Ok(answer.map(|c| Answer::Compared(Arc::new(c), inputs, stale)))
         }));
@@ -449,6 +465,7 @@ impl Page {
             self.clear();
             return;
         };
+        let missing = std::mem::take(&mut self.missing);
         let mut fresh = Self::default();
         fresh.choose(project, runs, i);
         let mut unchanged = self.inputs == fresh.inputs;
@@ -505,6 +522,8 @@ impl Page {
                     Some("Comparison cleared because a selected result is no longer available.");
             }
         }
+        self.missing = missing;
+        self.missing.refresh();
         if stopped {
             self.error = Some(v::Refused {
                 reason: "Comparison stopped because the results or inputs changed.".into(),
@@ -533,6 +552,8 @@ impl Page {
                 hec,
                 old,
                 repeat: false,
+                note: None,
+                by_date: true,
             });
         };
         if let Some((path, date)) = &p.project_result {
@@ -573,7 +594,7 @@ impl Page {
                     run_label(r),
                     date,
                     false,
-                    old(r.input_written_ms.unwrap_or(date)),
+                    r.input_written_ms.is_some_and(old),
                 );
             }
         }
@@ -604,8 +625,8 @@ impl Page {
                 .any(|(i, e)| e.hec && !e.old && !pair.contains(&i));
         // For long lists reserve exactly two lines per result and draw the visible slice.
         let long = count > 12;
-        let height = (2. * ui.text_style_height(&egui::TextStyle::Body) + 1.).max(34.);
-        let stride = height + ui.spacing().item_spacing.y;
+        let stride = result_stride(ui);
+        let height = stride - ui.spacing().item_spacing.y;
         let (first, last) = if long {
             (
                 (viewport.top() / stride).floor() as usize,
@@ -666,8 +687,12 @@ impl Page {
                         let name = egui::Label::new(&e.name);
                         ui.add(if long { name.truncate() } else { name.wrap() })
                             .on_hover_text(&e.name);
-                        ui.add(egui::Label::new(egui::RichText::new(&e.when).weak()).truncate())
-                            .on_hover_text(&e.when);
+                        let when = e
+                            .note
+                            .as_ref()
+                            .map_or_else(|| e.when.clone(), |note| format!("{} · {note}", e.when));
+                        ui.add(egui::Label::new(egui::RichText::new(&when).weak()).truncate())
+                            .on_hover_text(when);
                     });
                 })
             });
@@ -689,6 +714,7 @@ impl Page {
             changed = true;
         }
         if changed {
+            self.missing.disarm();
             self.automatic = None;
             self.old = false;
             if self.table.take().is_some() {
@@ -713,7 +739,7 @@ impl App {
     }
 
     pub(super) fn validate_page(&mut self, ui: &mut Ui) {
-        let project = self.project.as_ref().unwrap();
+        let project = self.project.clone().unwrap();
         if project.plans.is_empty() {
             ui.label("No plans");
             return;
@@ -722,9 +748,8 @@ impl App {
             .description()
             .map(|d| d.version.clone())
             .unwrap_or_default();
-        let page = &mut self.validation;
-        if page.plan.is_none() {
-            page.choose(project, &self.runs, self.selected);
+        if self.validation.plan.is_none() {
+            self.validation.choose(&project, &self.runs, self.selected);
         }
         let width = ui.available_width();
         egui::Panel::left("validation")
@@ -732,11 +757,43 @@ impl App {
             .default_size(380.)
             .max_size((width * 0.32).max(344.))
             .frame(look::panel(ui))
+            .show(ui, |ui| self.validation_column(ui, project, version));
+        self.notice_panel(ui);
+        frame::steady(ui, "comparison", |ui| self.comparison_area(ui, width));
+    }
+    fn validation_column(&mut self, ui: &mut Ui, project: Arc<Project>, version: String) {
+        let mut area = ui.available_rect_before_wrap();
+        area.min.y = area.max.y - ui.spacing().interact_size.y - 4.;
+        ui.painter().hline(
+            area.x_range(),
+            area.top() - 3.,
+            ui.visuals().widgets.noninteractive.bg_stroke,
+        );
+        let mut footer = ui.new_child(egui::UiBuilder::new().id_salt("run").max_rect(area));
+        egui::ScrollArea::vertical()
+            .id_salt("column")
+            .animated(false)
+            .max_height(ui.available_height() - area.height() - 5.)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
+                let page = &mut self.validation;
+                let asking = self.batch.as_ref().is_some_and(|b| b.asks(&page.number));
                 ui.heading("Choose a plan");
+                look::dense(ui);
                 egui::ScrollArea::vertical()
                     .id_salt("plans")
-                    .max_height(ui.available_height() * 0.4)
+                    .min_scrolled_height(0.)
+                    .max_height(
+                        (if asking {
+                            if ui.ctx().content_rect().height() < 600. {
+                                2.
+                            } else {
+                                4.
+                            }
+                        } else {
+                            (ui.available_height() / 120.).floor().clamp(4., 6.)
+                        }) * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y),
+                    )
                     .show(ui, |ui| {
                         for (i, p) in project.plans.iter().enumerate() {
                             let name = format!("{}  {}", p.number, p.title);
@@ -750,7 +807,7 @@ impl App {
                                 && page.plan != Some(i)
                             {
                                 let had_table = page.table.is_some();
-                                page.choose(project, &self.runs, i);
+                                page.choose(&project, &self.runs, i);
                                 if had_table {
                                     page.notice =
                                         Some("Comparison cleared because the plan changed.");
@@ -760,7 +817,6 @@ impl App {
                     });
                 ui.separator();
                 ui.heading("Results");
-                look::dense(ui);
                 ui.spacing_mut().item_spacing.x = 2.;
                 if !page.entries.is_empty() {
                     ui.horizontal(|ui| {
@@ -771,21 +827,30 @@ impl App {
                             );
                         }
                     });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.add_sized([130., 16.], egui::Label::new("No results for this plan"))
+                    });
                 }
+                // Leave room for the result so it cannot move the permission buttons under a click.
                 egui::ScrollArea::vertical()
                     .id_salt("files")
                     .animated(false)
-                    .max_height((ui.available_height() - 34.).max(40.))
-                    .min_scrolled_height(40.)
+                    .auto_shrink([false, !asking])
+                    .min_scrolled_height(0.)
+                    .max_height(if asking {
+                        1.5 * result_stride(ui)
+                    } else {
+                        6. * result_stride(ui)
+                    })
                     .show_viewport(ui, |ui, viewport| {
+                        if std::mem::take(&mut page.show_first) {
+                            ui.scroll_to_cursor(Some(egui::Align::TOP));
+                        }
                         ui.add_enabled_ui(page.work.is_none(), |ui| page.pick(ui, viewport));
                         let plan = &project.plans[page.plan.unwrap()];
-                        if page.entries.len() < 2 {
-                            ui.label(if page.entries.is_empty() {
-                                "No results for this plan"
-                            } else {
-                                "One more result needed"
-                            });
+                        if page.entries.len() == 1 {
+                            ui.label("One more result needed");
                         }
                         for reason in &plan.results_not_read {
                             ui.label(reason);
@@ -842,13 +907,11 @@ impl App {
                             ui.label(format!("HEC-RAS · {} · Running", plan.number));
                         }
                     });
-                let can_compare = page.entries.len() >= 2
-                    && page.work.is_none()
-                    && (page.limits.is_none() || page.edit.valid());
-                if primary(ui, can_compare, "Compare").clicked() {
-                    page.start(ui.ctx(), None, false)
-                }
+                self.missing(ui, &mut footer);
             });
+    }
+    fn comparison_area(&mut self, ui: &mut Ui, width: f32) {
+        let page = &mut self.validation;
         if let Some(c) = page.table.clone()
             && let Some(i) = page.row
             && !(page.diff.expanded && page.compact && page.can_map())

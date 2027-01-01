@@ -277,7 +277,7 @@ impl Outside<'_> {
             if stopped() {
                 return Err(STOPPED.into());
             }
-            let named = self.named(&bytes[range.clone()], xml);
+            let named = Self::named(&self.root, &bytes[range.clone()], xml);
             let path = &named.path;
             if kind == Use::InPlace {
                 let tried = match fs::metadata(path) {
@@ -317,7 +317,7 @@ impl Outside<'_> {
 
     /// The file a text means. HEC-RAS writes Windows-1252, other programs don't always, and some
     /// names are good text in both. Then the file that is there counts.
-    fn named(&self, value: &[u8], xml: bool) -> Named {
+    fn named(root: &Path, value: &[u8], xml: bool) -> Named {
         let named = |name: String, utf8| {
             let mut name = name.replace('\\', std::path::MAIN_SEPARATOR_STR);
             if xml {
@@ -333,13 +333,13 @@ impl Outside<'_> {
                 // `C:name` is meant from the folder HEC-RAS works in. On another drive that is its root.
                 Some(letter) if !path.has_root() => {
                     let rest: PathBuf = path.components().skip(1).collect();
-                    if drive(&self.root) == Some(letter) {
-                        self.root.join(rest)
+                    if drive(root) == Some(letter) {
+                        root.join(rest)
                     } else {
                         PathBuf::from(format!("{}:\\", char::from(letter))).join(rest)
                     }
                 }
-                _ => self.root.join(path),
+                _ => root.join(path),
             };
             Named { path, utf8, within }
         };
@@ -608,4 +608,22 @@ fn in_line(line: &[u8], writes: bool) -> Option<(Range<usize>, Use)> {
     };
     let start = value.as_ptr() as usize - line.as_ptr() as usize;
     Some((start..start + value.len(), kind))
+}
+
+/// Use the same names and switched-off boundaries as the copy for HEC-RAS.
+pub(super) fn inputs(file: &Path) -> Result<Vec<PathBuf>, String> {
+    let root = file.parent().unwrap_or(Path::new("."));
+    let bytes = fs::read(file).map_err(|e| unreadable(file, &e))?;
+    let xml = is_xml(&bytes);
+    let mut files = Vec::new();
+    for (range, kind) in names(&bytes, xml, &plan_number(file)) {
+        if matches!(kind, Use::Reads | Use::InPlace) {
+            let mut path = Outside::named(root, &bytes[range], xml).path;
+            if path.extension().is_none() && !path.exists() {
+                path.set_extension("dss");
+            }
+            files.push(path);
+        }
+    }
+    Ok(files)
 }

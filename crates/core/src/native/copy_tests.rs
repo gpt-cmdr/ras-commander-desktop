@@ -1065,7 +1065,7 @@ fn stop_when_hashing_preserves_the_native_time_and_records_why() {
     computed(&model.dir.0.join("copy"));
     crate::validate::stop_on_hash(|cancel| {
         let number = attempt::new_key().unwrap();
-        let mut job = Job::begin(&order, &number).unwrap();
+        let mut job = Job::begin(&order, &number, &Default::default(), &|_| {}).unwrap();
         job.extras = extras;
         let end = serde_json::json!({"ended": "02", "at": runs::now_ms()});
         let end = format!("RAS-GUI {end}");

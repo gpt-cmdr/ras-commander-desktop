@@ -44,11 +44,14 @@ fn solver_record(r: &Record) -> Run {
             report.get("threads").or_else(|| engine.get("threads")),
             |_| r.threads(),
         ),
-        rules: Fact::read(report.get("ruleset"), |v| match v.as_str()? {
-            "hecras_7_0" => Some("7.0"),
-            "hecras_6_6" => Some("6.6"),
-            _ => None,
-        }),
+        rules: match report.get("ruleset") {
+            None => Fact::optional(r.solved_as().map(|v| v.flag())),
+            rules => Fact::read(rules, |v| match v.as_str()? {
+                "hecras_7_0" => Some("7.0"),
+                "hecras_6_6" => Some("6.6"),
+                _ => None,
+            }),
+        },
         follow_ras: match follow {
             Some(v) => Fact::read(Some(v), Value::as_bool),
             None => Fact::optional((!args.is_empty()).then(|| r.follows_ras())),

@@ -204,6 +204,13 @@ impl NativeRun {
             && !self.extra.contains_key("ended")
     }
 
+    pub fn recorded_inputs(&self) -> bool {
+        self.extra.contains_key("model_files")
+    }
+    pub fn same_model(&self, model: &crate::native::Texts) -> Option<Result<(), String>> {
+        model.matches(&self.extra)
+    }
+
     pub fn same_attempt(&self, other: &Self) -> bool {
         self.folder == other.folder && self.attempt() == other.attempt()
     }

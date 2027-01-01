@@ -282,15 +282,18 @@ pub fn summary(c: &Comparison, i: usize) -> String {
     told(c, i).concat().join(" · ")
 }
 
+fn release(s: &str) -> &str {
+    if s == "7.0" { "7.0.2" } else { s }
+}
+
+pub fn versions(h: &str, s: &str) -> Option<String> {
+    (!h.is_empty() && !s.is_empty() && h != release(s))
+        .then(|| format!("Different versions: HEC-RAS {h}, solver as {}", release(s)))
+}
+
 /// What made a result, and what has to be known of its run before any number is read.
 pub fn brief(c: &Comparison, i: usize) -> String {
     let [mut parts, run] = told(c, i);
-    let origin = &c.files[i].origin;
-    let mut said = std::iter::once(&origin.file).chain(&origin.record);
-    parts.extend(said.find_map(|r| match r.rules {
-        Known(rules) => Some(format!("as {rules}")),
-        _ => None,
-    }));
     let bad = |s: &String| s.starts_with("Unstable at") || s == "Ended early";
     parts.extend(run.into_iter().filter(bad));
     parts.join(" · ")
@@ -324,6 +327,9 @@ fn told(c: &Comparison, i: usize) -> [Vec<String>; 2] {
             Fact::Missing => "Solver not recorded".into(),
             s => fact(s),
         });
+    }
+    if let Known(v) = field!(rules) {
+        parts.push(format!("as {}", release(v)))
     }
     let made = std::mem::take(&mut parts);
     let early = c

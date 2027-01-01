@@ -157,6 +157,9 @@ pub(super) fn page(
 
     h += "<h2>The two results in full</h2>\n";
     h += &results(c, about, &[0, 1]);
+    for note in &about.notes {
+        h += &format!("<p>{}</p>\n", name(note));
+    }
     if c.files.len() > 2 || !c.excluded.is_empty() {
         h += "<h2>HEC-RAS's own repeats</h2>\n";
         let repeats: Vec<_> = (2..c.files.len()).collect();

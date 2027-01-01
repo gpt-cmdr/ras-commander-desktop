@@ -14,7 +14,7 @@ mod identity;
 mod origin;
 #[cfg(test)]
 pub(crate) use identity::stop_on_hash;
-pub use identity::{Check, HashIssue, ResultFile, inspect};
+pub use identity::{Check, HashIssue, ResultFile, inspect, writer};
 pub(crate) use identity::{hash, result_hash};
 pub use origin::{Distance, Fact, Origin, RecordIssue, Run};
 pub(crate) use read::{number, texts};

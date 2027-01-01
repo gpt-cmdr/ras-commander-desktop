@@ -9,6 +9,73 @@ use std::io::Write as _;
 #[path = "../tests/data/prepared.rs"]
 mod prepared;
 
+#[allow(dead_code)]
+#[path = "../tests/data/hdf.rs"]
+mod hdf;
+
+fn comparison(solver: bool, release: &str) -> Vec<u8> {
+    use hdf::{File, Values::*, texts};
+    let mut f = File::default();
+    let mut say = |p, k, v: &str| f.say(p, k, &[], Text(texts(&[v])));
+    say("", "Units System", "US Customary");
+    let plan = "Plan Data/Plan Information";
+    let times = ["01Jan2024 22:00:00", "01Jan2024 23:00:00"];
+    say(plan, "Simulation Start Time", "01Jan2024 00:00:00");
+    say(plan, "Simulation End Time", "02Jan2024 12:00:00");
+    say("", "File Version", "HEC-RAS 6.6 September 2024");
+    say("Geometry", "Complete Geometry", "True");
+    say("Geometry/GeomPreprocess", "Made", "up");
+    say("Event Conditions", "Completed Successfully", "True");
+    let r = "Results/Unsteady";
+    say(r, "Program Version", &format!("HEC-RAS {release}"));
+    if !solver {
+        say(r, "Program Name", "HEC-RAS");
+        // Two computations can agree without being copies of the same file.
+        say(r, "Test run", &std::process::id().to_string());
+    }
+    say(
+        "Results/Unsteady/Summary",
+        "Solution",
+        "Unsteady Finished Successfully",
+    );
+    if solver {
+        say(
+            r,
+            "Fast Unsteady Producer",
+            "ras-commander-fast-unsteady 9.9.9",
+        );
+        say(r, "Fast Unsteady Solver", "faer");
+    }
+    f.put(
+        "Geometry/Cross Sections/Attributes",
+        &[1],
+        Columns(vec![
+            ("River", texts(&["River"])),
+            ("Reach", texts(&["Top"])),
+            ("RS", texts(&["100"])),
+        ]),
+    );
+    let base = "Results/Unsteady/Output/Output Blocks/Base Output";
+    let series = format!("{base}/Unsteady Time Series");
+    f.put(
+        &format!("{series}/Time Date Stamp"),
+        &[2],
+        Text(texts(&times)),
+    );
+    let level = if solver { 10.005 } else { 10. };
+    f.put(
+        &format!("{series}/Cross Sections/Water Surface"),
+        &[2, 1],
+        F64(vec![9., level]),
+    );
+    f.put(
+        &format!("{base}/Summary Output/Cross Sections/Maximum Water Surface"),
+        &[2, 1],
+        F64(vec![level, 1. / 24.]),
+    );
+    f.bytes()
+}
+
 const DESCRIBE: &str = r#"{"schema":"fast-unsteady-describe/v1","version":"9.9.9",
 "progress_schema":"fast-unsteady-progress/v1","gpu_plugin":{"loads":false,"detail":"no plugin"},
 "rulesets":[{"name":"7.0"},{"name":"6.6"}],
@@ -44,10 +111,31 @@ fn made(folder: &std::path::Path, n: &str, prepared: bool, release: &str) {
     let pre_solve = if prepared { ".tmp" } else { "" };
     write(
         format!("M.p{n}{pre_solve}.hdf"),
-        &prepared::hdf(n, then.unwrap_or("ok")),
+        &if !prepared && matches!(then, Some("compare" | "breach, compare")) {
+            let mut bytes = comparison(false, release);
+            if text.contains("Fake=whole") {
+                bytes.extend(b"\ncompare");
+            } else {
+                let at = bytes
+                    .windows(17)
+                    .position(|w| w == b"Complete Geometry")
+                    .unwrap();
+                bytes[at] = b'X';
+            }
+            bytes
+        } else {
+            prepared::hdf(n, then.unwrap_or("ok"))
+        },
     );
     write(format!("M.b{n}"), prepared::boundary(n).as_bytes());
-    write("M.x02".into(), prepared::execution(n).as_bytes());
+    let geometry = if (then == Some("compare") || text.contains("Fake=whole"))
+        && text.contains("Geom File=g01")
+    {
+        "01"
+    } else {
+        "02"
+    };
+    write(format!("M.x{geometry}"), prepared::execution(n).as_bytes());
 }
 
 /// Adds a line to the DSS file the plan names, and writes a restart file, as a plan can.
@@ -110,6 +198,23 @@ fn script(args: &[String]) {
         let text = std::fs::read_to_string(folder.join(format!("M.p{n}"))).unwrap_or_default();
         if let Some(expected) = text.lines().find_map(|l| l.strip_prefix("Expect=")) {
             assert_eq!(task, expected);
+        }
+        if let Some(log) = text.lines().find_map(|l| l.strip_prefix("Fake log=")) {
+            let repeat = text.contains("Fake=fail repeat") && std::path::Path::new(log).exists();
+            let mut log = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log)
+                .unwrap();
+            writeln!(log, "{task} {n}").unwrap();
+            if repeat {
+                ended(n, r#""no files""#);
+                continue;
+            }
+        }
+        if text.contains("Fake=fails") && task == "compute" {
+            ended(n, r#""no files""#);
+            continue;
         }
         let on = text.contains("Fake=computes on");
         if n != "10" {
@@ -177,11 +282,15 @@ fn script(args: &[String]) {
 /// project. Windows ends the real one with the script. This one watches its input for that.
 fn hec_ras(project: &str, exe: &str, task: &str, n: &str) {
     let folder = std::path::Path::new(project).parent().unwrap();
-    if n == "07" || n == "12" {
+    let text = std::fs::read_to_string(folder.join(format!("M.p{n}"))).unwrap_or_default();
+    let slow = task == "compute" && text.contains("Fake=slow");
+    if n == "07" || n == "12" || slow {
         std::thread::spawn(|| {
             let _ = std::io::stdin().read_line(&mut String::new());
             std::process::exit(1);
         });
+    }
+    if n == "07" || n == "12" {
         let beside = folder.parent().unwrap();
         let mut half = std::fs::File::create(folder.join("half.hdf")).unwrap();
         writeln!(half, "half").unwrap();
@@ -211,7 +320,27 @@ fn hec_ras(project: &str, exe: &str, task: &str, n: &str) {
         }
         return;
     }
+    if slow {
+        // A Stop test can see exactly when the child has gone, even if its parent is gone first.
+        let _child = text
+            .lines()
+            .find_map(|s| s.strip_prefix("Fake log="))
+            .map(|log| {
+                let file = std::fs::File::create(std::path::Path::new(log).with_extension("child"))
+                    .unwrap();
+                file.lock().unwrap();
+                file
+            });
+        std::thread::sleep(std::time::Duration::from_secs(6));
+    }
     made(folder, n, task == "prepare", exe);
+    if task == "compute" && text.contains("Fake=big") {
+        let f = std::fs::File::options()
+            .write(true)
+            .open(folder.join(format!("M.p{n}.hdf")))
+            .unwrap();
+        f.set_len(512 << 20).unwrap();
+    }
     if task == "compute" {
         write_more(folder, n);
     }
@@ -339,6 +468,8 @@ fn main() {
     let and_more = ", and so on".repeat(if mode == "breach at length" { 80 } else { 0 });
     // Needs a permission, and says then what a test has it say.
     let (told, mode) = match mode {
+        "breach, compare" if has("plan.breach") => ("compare", "compare"),
+        "breach, compare" => ("compare", "breach"),
         "breach, told" if has("plan.breach") => ("told", "told"),
         "breach, told" => ("told", "breach"),
         _ => (mode, mode),
@@ -410,6 +541,9 @@ fn main() {
     }
     if args[0] == "capabilities" {
         note(&args[3]);
+        if mode == "slow check" {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+        }
         if mode == "error" {
             eprintln!("out of memory");
             std::process::exit(1);
@@ -489,6 +623,10 @@ fn main() {
         std::process::exit(3);
     }
     match mode {
+        "compare" => {
+            std::fs::write(out, comparison(true, "7.0.2")).unwrap();
+            println!(r#"{{"verdict":"written","engine_report":{{"solver":"faer"}}}}"#);
+        }
         "delegated" => {
             std::fs::write(out, "done").unwrap();
             println!(
@@ -501,8 +639,8 @@ fn main() {
                 "engine_report":{"solver":"amg"}})
             );
         }
-        "ok" | "no record" | "hold" | "snapshot" | "one thread" => {
-            if matches!(mode, "hold" | "snapshot") {
+        "ok" | "no record" | "hold" | "snapshot" | "hold pair" | "one thread" => {
+            if matches!(mode, "hold" | "snapshot" | "hold pair") {
                 std::fs::write(out, "half").unwrap();
                 for _ in 0..600 {
                     if let Ok(action) =
@@ -517,7 +655,9 @@ fn main() {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
             }
-            if mode == "snapshot" {
+            if mode == "hold pair" {
+                std::fs::write(out, comparison(true, "7.0.2")).unwrap();
+            } else if mode == "snapshot" {
                 std::fs::write(out, include_bytes!("../tests/data/turned.hdf")).unwrap();
             } else {
                 std::fs::write(out, "results").unwrap();

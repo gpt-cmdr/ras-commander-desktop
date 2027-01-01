@@ -425,6 +425,7 @@ fn a_text_of_a_program_names_no_folder_user_or_computer_in_any_form() {
         }];
         let about = About {
             status: vec![form.clone()],
+            notes: vec![form.clone()],
             ..about()
         };
         let drawn = Picture {
@@ -774,6 +775,32 @@ fn what_only_one_result_says_has_a_line_for_the_other() {
     file(&mut c, 0, Fact::Missing);
     let (row, missing) = line(&c);
     assert!(row.is_none() && missing.contains("Cores"), "{missing}");
+}
+
+#[test]
+fn what_the_page_says_beside_the_comparison_is_in_both() {
+    let c = both(&mixed(), &mixed());
+    let note = "Inputs compared by date only.";
+    let about = About {
+        notes: vec![note.into()],
+        ..about()
+    };
+    let (page, json) = of(&c, &about);
+    assert_eq!(json["notes"], serde_json::json!([note]));
+    let part = between(&page, "<h2>The two results in full</h2>", "<h2>");
+    assert!(plain(part).contains(note));
+}
+
+/// The rules that a solver followed stand in the same words in the window and in both places of the report.
+#[test]
+fn a_solver_is_told_with_the_version_that_it_follows() {
+    let mut c = both(&mixed(), &mixed());
+    c.files[1].origin.file.rules = Fact::Known("7.0");
+    let (page, json) = of(&c, &about());
+    let summary = json["results"][1]["summary"].as_str().unwrap();
+    assert!(summary.contains(" · as 7.0.2 · "), "{summary}");
+    let second = between(&page, "<dt>Second</dt>", "</dd>");
+    assert!(plain(second).ends_with(" · as 7.0.2"), "{second}");
 }
 
 #[test]
