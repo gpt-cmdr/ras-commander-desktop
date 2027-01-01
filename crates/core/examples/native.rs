@@ -1,4 +1,4 @@
-//! Prepares or computes plans as the window does: `native <project.prj> prepare|compute <release> <p01>...`.
+//! Prepares or computes plans as the window does: `native <project.prj> geometry|prepare|compute <release> <p01>...`.
 //! First it looks after a job that was left behind, and without plans it does only that.
 
 use ras_gui_core::native::{Order, Said, Task, Texts, Tools, Work, look, recover};
@@ -8,7 +8,7 @@ use std::path::Path;
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [path, more @ ..] = args.as_slice() else {
-        return Err("give a project, prepare or compute, a release and plans".into());
+        return Err("give a project, geometry, prepare or compute, a release and plans".into());
     };
     let notes = std::env::temp_dir().join("ras-commander-desktop-example");
     let left = recover(Path::new(path), &notes, true);
@@ -26,10 +26,10 @@ fn main() -> Result<(), String> {
                 runs_dir: project.runs_dir(),
                 notes: notes.clone(),
                 plans: chosen.map(|p| p.path.clone()).collect(),
-                task: if task == "prepare" {
-                    Task::Prepare
-                } else {
-                    Task::Compute
+                task: match task.as_str() {
+                    "geometry" => Task::Geometry,
+                    "prepare" => Task::Prepare,
+                    _ => Task::Compute,
                 },
                 hec_ras: tools.hec_ras(release),
                 precompute: tools.precompute,
