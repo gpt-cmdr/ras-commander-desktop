@@ -6,13 +6,19 @@ use super::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ras_gui_core::commands::{Command, StartRun};
-use ras_gui_core::native::{HecRas, Order, Release, Task, Texts, Work};
+use ras_gui_core::native::{Doing, HecRas, Order, Release, Task, Texts, Work};
 use serde_json::json;
 use std::process::Child;
 use std::time::{Duration, Instant};
 
 const SETTLE: &str = "It isn't running any more";
 const LEAVE: &str = "Leave them there";
+/// What an agent hears of plan p07.
+const STAGE: &str = "HEC-RAS 6.6, p07: Computing 13 %";
+/// For how long nothing has changed after [`an_hour_ago`].
+const OLD: &str = "Last change in its window 12 min ago";
+/// What the line at the bottom says of plan p07.
+const BOTTOM: &str = "p07: Computing 10 %, HEC-RAS 6.6";
 
 /// The folder with the project's folder.
 fn beside(prj: &Path) -> &Path {
@@ -25,15 +31,24 @@ fn start_in_another_process() {
     let Some(prj) = std::env::var_os("DESKTOP_HEC_RAS_TEST") else {
         return;
     };
-    let prj = PathBuf::from(prj);
+    let mut work = Work::start(order(Path::new(&prj), &["p07"]), || ());
+    let start = Instant::now();
+    while work.finished().is_none() {
+        assert!(start.elapsed().as_secs() < 60);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Has these plans computed by the stand-in for HEC-RAS.
+fn order(prj: &Path, plans: &[&str]) -> Order {
     let exe = std::env::current_exe().unwrap();
     let target = exe.parent().unwrap().parent().unwrap();
     let stand_in = target.join("examples/fake_engine.exe");
-    let order = Order {
+    Order {
         runs_dir: prj.with_file_name("fast-unsteady-runs"),
-        notes: beside(&prj).join("settings/attempts"),
-        plans: vec![prj.with_extension("p07")],
-        project: prj,
+        notes: beside(prj).join("settings/attempts"),
+        plans: plans.iter().map(|p| prj.with_extension(p)).collect(),
+        project: prj.to_owned(),
         task: Task::Compute,
         hec_ras: Ok(HecRas {
             release: Release {
@@ -45,18 +60,11 @@ fn start_in_another_process() {
         precompute: None,
         named: None,
         texts: Texts::default(),
-    };
-    let mut work = Work::start(order, || ());
-    let start = Instant::now();
-    while work.finished().is_none() {
-        assert!(start.elapsed().as_secs() < 60);
-        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
-/// A window that computes plan p07 in HEC-RAS, which goes on until a file `go` is beside the project,
-/// and a project that isn't open in this window yet.
-fn elsewhere(name: &str) -> (Child, App, PathBuf) {
+/// A project that also has plan p07. In HEC-RAS that goes on until a file `go` is beside the project.
+fn with_p07(name: &str) -> (App, PathBuf) {
     let beside = std::env::temp_dir().join(format!("ras-gui-{name}"));
     let _ = std::fs::remove_dir_all(&beside);
     let (mut app, dir) = with_hec_ras(&format!("{name}/model"));
@@ -65,18 +73,29 @@ fn elsewhere(name: &str) -> (Child, App, PathBuf) {
     std::fs::write(&prj, listed + "Plan File=p07\n").unwrap();
     let text = std::fs::read_to_string(dir.join("M.p04")).unwrap();
     std::fs::write(dir.join("M.p07"), text.replace("04", "07")).unwrap();
+    app.settings.file = Some(beside.join("settings/settings.json"));
+    app.project = None;
+    (app, prj)
+}
+
+/// Until HEC-RAS computes plan p07.
+fn begun(prj: &Path) {
+    let start = Instant::now();
+    while !beside(prj).join("hec-ras.pid").exists() {
+        assert!(start.elapsed().as_secs() < 30);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A window that computes plan p07 in HEC-RAS, and its project, which isn't open in this window yet.
+fn elsewhere(name: &str) -> (Child, App, PathBuf) {
+    let (app, prj) = with_p07(name);
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "forced_end_tests::start_in_another_process"])
         .env("DESKTOP_HEC_RAS_TEST", &prj)
         .spawn()
         .unwrap();
-    let start = Instant::now();
-    while !beside.join("hec-ras.pid").exists() {
-        assert!(start.elapsed().as_secs() < 30);
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    app.settings.file = Some(beside.join("settings/settings.json"));
-    app.project = None;
+    begun(&prj);
     (child, app, prj)
 }
 
@@ -132,8 +151,69 @@ fn taken_over(h: &mut Harness<'static, App>) {
     let start = Instant::now();
     wait(h, "automatic takeover", |a| {
         assert!(start.elapsed().as_secs() < 60, "no automatic takeover");
+        // Nothing that is over is shown in between.
+        let now = a.make.now();
+        assert!(now.is_none_or(|now| now.starts_with(STAGE)));
         a.make.work.is_some()
     });
+}
+
+/// HEC-RAS began with the plan then, and said something new for the last time 12 minutes ago. Returns
+/// when it began, as a snapshot says it.
+fn an_hour_ago(prj: &Path) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.unwrap().as_millis() as u64;
+    let made = prj.with_file_name("fast-unsteady-runs").join("hec-ras");
+    let folder = std::fs::read_dir(made).unwrap().next().unwrap().unwrap();
+    let file = folder.path().join("run.json");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    // That is an hour before the script says that HEC-RAS began.
+    record["started_ms"] = json!(now - 2 * 3_600_000);
+    std::fs::write(file, record.to_string()).unwrap();
+    let notes = std::fs::read_dir(beside(prj).join("settings/attempts")).unwrap();
+    let mut said = notes.flatten().map(|e| e.path().join("said"));
+    let said = said.find(|p| p.is_file()).unwrap();
+    let text = std::fs::read_to_string(&said).unwrap();
+    let lines = text.lines().map(|line| {
+        let Some((before, _)) = line.rsplit_once(r#""at": "#) else {
+            return line.to_owned();
+        };
+        let ago = match before.contains("started") {
+            true => 3_600_000,
+            false => 12 * 60_000 + 5_000,
+        };
+        format!(r#"{before}"at": {}}}"#, now - ago)
+    });
+    let old = lines.collect::<Vec<_>>().join("\n");
+    // The script still has it open and goes on behind this.
+    let mut file = std::fs::File::options().write(true).open(said).unwrap();
+    std::io::Write::write_all(&mut file, old.as_bytes()).unwrap();
+    ras_gui_core::snapshots::started((now - 3_600_000) / 1000)
+}
+
+/// Before the job has said anything in this window.
+#[test]
+fn a_leftover_job_has_its_stage_at_the_first_look() {
+    let _window = one_window();
+    let (mut child, mut app, prj) = elsewhere("hec-ras-first-look");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let read = super::make::read(&prj, &app.settings.attempts(), false, true);
+    let (mut project, left) = read.unwrap_or_else(|e| panic!("{e}"));
+    assert!(left.is_some());
+    app.look_after(&mut project, left, &egui::Context::default());
+    let now = app.make.now();
+    assert_eq!(now, Some(format!("{STAGE}, 01JAN2000 00:00")));
+    app.make.stop();
+    let work = app.make.work.take().unwrap();
+    let start = Instant::now();
+    while !work.is_done() {
+        assert!(start.elapsed().as_secs() < 30, "it did not stop");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_nothing_beside(&prj);
+    remove(beside(&prj));
 }
 
 #[test]
@@ -142,27 +222,88 @@ fn hec_ras_goes_on_in_a_new_window_and_its_results_are_kept() {
     let (mut child, app, prj) = elsewhere("hec-ras-reopened");
     child.kill().unwrap();
     child.wait().unwrap();
+    let began = an_hour_ago(&prj);
     let mut h = look_at(app, &prj);
     taken_over(&mut h);
     h.get_by_label("HEC-RAS is working");
     h.get_by_label("Stop HEC-RAS");
-    // In the line at the bottom, and under Runs.
-    h.get_by_label("HEC-RAS is computing");
+    // Since HEC-RAS began, and not since this window looks after it.
+    h.get_by_label("60 min");
+    // Above the list, on the plan's page and under Runs.
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("Computing 10 %").count(), 3);
+    let in_full = |h: &Harness<'static, App>, brief| {
+        let drawn = |words| super::progress_tests::drawn(h, words);
+        let times = (drawn(OLD), drawn("Last change 12 min ago"));
+        assert_eq!(times, (3 - brief, brief));
+        assert!(drawn("01JAN2000 00:00") > 0);
+    };
+    in_full(&h, 0);
+    h.get_by_label(BOTTOM);
     h.get_by_label("Running");
     h.get_by_label("p07 in HEC-RAS");
+    let whole = format!("{STAGE}, 01JAN2000 00:00, {OLD}");
+    assert_eq!(h.state().make.now().unwrap(), whole);
+    // A snapshot has it although nothing new was said in this window.
+    let snapshot = h.state().agent.snapshots.of_plan("p07");
+    assert!(snapshot.contains(&whole), "{snapshot}");
+    assert!(
+        snapshot.contains(&format!("Started {began} · ")),
+        "{snapshot}"
+    );
     assert!(h.query_by_label(SETTLE).is_none());
     assert_eq!(h.state().make.stage("p07"), Some(true));
     let now = state(&mut h)["hec_ras_now"].clone();
-    assert!(now.as_str().unwrap().contains("computing p07"), "{now}");
+    assert!(now.as_str().unwrap().starts_with(STAGE), "{now}");
     assert_busy(&mut h, "p07");
     // It is there once, and not also as a run of some other window.
     assert!(h.query_by_label_contains("another window").is_none());
     pictures(&mut h, "leftover job, it runs");
+    // The plan's page stays as narrow as a small window made it, and has no room for all of that.
+    for size in [[900.0, 560.0], SIZE] {
+        h.set_size(size.into());
+        h.run_steps(5);
+    }
+    in_full(&h, 1);
     std::fs::write(beside(&prj).join("go"), "").unwrap();
     wait(&mut h, "its end", |a| !a.make.working());
-    assert_eq!(h.state().error(), None);
     assert_finished(&h, &prj);
+    // Its end gets a snapshot too, as that of a job that this window began. That fails here, because the
+    // stand-in's results hold nothing to draw.
+    wait(&mut h, "the snapshot", |a| a.error().is_some());
+    let error = h.state().error().unwrap();
+    assert!(error.starts_with("Snapshot: The results"), "{error}");
     picture(&mut h, "HEC-RAS finished in a reopened window");
+    drop(h);
+    remove(beside(&prj));
+}
+
+/// The last result is kept, and another program still reads a file in the copy.
+#[test]
+fn the_line_at_the_bottom_says_that_it_clears_up() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let _window = one_window();
+    let (mut child, app, prj) = elsewhere("hec-ras-clears-up");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let mut h = look_at(app, &prj);
+    taken_over(&mut h);
+    let copies = std::fs::read_dir(beside(&prj)).unwrap().flatten();
+    let mut copies = copies.filter(|e| e.file_name().to_string_lossy().starts_with('.'));
+    let copy = copies.next().unwrap().path().join("M.prj");
+    // It lets others read and write the file, but not remove it.
+    let mut held = std::fs::File::options();
+    let held = held.read(true).share_mode(3).open(copy).unwrap();
+    std::fs::write(beside(&prj).join("go"), "").unwrap();
+    wait(&mut h, "the end of the plan", |a| {
+        let now = a.make.now();
+        now.expect("it still clears up") == "Clearing up"
+    });
+    // Above the list, under Runs and at the bottom.
+    assert_eq!(h.query_all_by_label("Clearing up").count(), 3);
+    drop(held);
+    wait(&mut h, "its end", |a| !a.make.working());
+    assert_finished(&h, &prj);
     drop(h);
     remove(beside(&prj));
 }
@@ -174,14 +315,21 @@ fn results_wait(name: &str) -> (Harness<'static, App>, PathBuf, PathBuf) {
     child.wait().unwrap();
     let mut h = look_at(app, &prj);
     taken_over(&mut h);
-    let made = prj.with_file_name("fast-unsteady-runs").join("hec-ras");
-    let folder = std::fs::read_dir(made).unwrap().next().unwrap().unwrap();
-    let in_the_way = folder.path().join("M.p07.hdf");
-    std::fs::create_dir(&in_the_way).unwrap();
-    std::fs::write(beside(&prj).join("go"), "").unwrap();
+    let in_the_way = put_in_the_way(&prj);
     wait(&mut h, "its end", |a| !a.make.working());
     h.run_steps(3);
     (h, prj, in_the_way)
+}
+
+/// Puts a folder where the results of p07 belong, and has HEC-RAS end with that plan.
+fn put_in_the_way(prj: &Path) -> PathBuf {
+    let made = prj.with_file_name("fast-unsteady-runs").join("hec-ras");
+    let mut runs = std::fs::read_dir(made).unwrap().flatten();
+    let run = runs.find(|r| r.file_name().to_string_lossy().starts_with("M.p07-"));
+    let in_the_way = run.unwrap().path().join("M.p07.hdf");
+    std::fs::create_dir(&in_the_way).unwrap();
+    std::fs::write(beside(prj).join("go"), "").unwrap();
+    in_the_way
 }
 
 /// In a small window, in a larger one, and in the small one on a screen that shows everything at twice
@@ -295,6 +443,75 @@ fn results_that_cannot_be_kept_yet_wait_for_a_reload() {
         runs.iter().any(|r| r.status() == Status::Written)
     });
     assert_finished(&h, &prj);
+    drop(h);
+    remove(beside(&prj));
+}
+
+/// Its job is not over yet, and the plan after it is told that it was not begun.
+#[test]
+fn a_run_that_begins_to_wait_is_not_shown_as_computing() {
+    let _window = one_window();
+    let (app, prj) = with_p07("hec-ras-begins-to-wait");
+    let mut h = look_at(app, &prj);
+    let (go_on, stay) = std::sync::mpsc::channel::<()>();
+    let ends = move |_: &str, _: &Result<(), String>| {
+        let _ = stay.recv();
+    };
+    let work = Work::observed(order(&prj, &["p07", "p04"]), || (), |_, _| {}, ends);
+    h.state_mut().make.work = Some(work);
+    begun(&prj);
+    put_in_the_way(&prj);
+    wait(&mut h, "the end of the other", |a| {
+        a.make.work.as_ref().is_some_and(|w| w.left == ["p07"])
+    });
+    h.run_steps(3);
+    let now = h.state().make.now();
+    assert_eq!(now.unwrap(), "HEC-RAS 6.6, p07: Keeping the results");
+    h.get_by_label("Never computed Keeping the results");
+    for words in ["Computing", "100 %", "In HEC-RAS", "Starting"] {
+        assert!(h.query_by_label_contains(words).is_none(), "{words}");
+    }
+    go_on.send(()).unwrap();
+    wait(&mut h, "its end", |a| !a.make.working());
+    h.run_steps(3);
+    h.get_by_label("Never computed Not kept yet");
+    drop(h);
+    remove(beside(&prj));
+}
+
+/// What goes on says its stage, and the button for the other run stays in sight with what it is about.
+#[test]
+fn a_run_that_waits_is_in_sight_beside_one_that_goes_on() {
+    let _window = one_window();
+    let (mut h, prj, _) = results_wait("hec-ras-waits-and-goes-on");
+    let why = hec_ras_run(h.state()).why().unwrap().to_owned();
+    let plan = prj.with_extension("p04");
+    let text = std::fs::read_to_string(&plan).unwrap();
+    std::fs::write(&plan, text + "Fake=computes on\n").unwrap();
+    let ctx = egui::Context::default();
+    h.state_mut().run_in_hec_ras(&[3], &ctx);
+    wait(&mut h, "computing", |a| {
+        let now = a.make.standing("p04");
+        now.is_some_and(|now| now.left.is_some())
+    });
+    for (size, pixels) in SIZES {
+        in_size(&mut h, size, pixels);
+        // In the list of plans. The run that waits has no stage and no share of it.
+        h.get_by_label("Never computed Not kept yet");
+        h.get_by_label("Never computed Computing 10 %");
+        h.get_by_label("Not kept yet: p07");
+        h.get_by_label("p04: Computing 10 %, HEC-RAS 6.4.1");
+        let button = h.get_by_label(LEAVE).rect();
+        let below = |r: &egui::Rect| (0.0..40.0).contains(&(r.top() - button.bottom()));
+        let about = h.get_all_by_label(&why).map(|l| l.rect()).find(below);
+        let mut about = about.unwrap();
+        about.set_height(14.0);
+        let seen = [button, about].map(|r| in_sight(&h, r));
+        assert_eq!(seen, [true; 2], "{size:?} {pixels} {button:?} {about:?}");
+    }
+    pictures(&mut h, "one run waits and one goes on");
+    h.state_mut().stop_hec_ras();
+    wait(&mut h, "stop", |a| !a.make.working());
     drop(h);
     remove(beside(&prj));
 }
@@ -495,10 +712,11 @@ fn the_card_of_the_work_says_how_much_is_left_and_who_does_it() {
     assert_eq!(h.query_all_by_label("2 plans left").count(), 2);
     picture(&mut h, "work of HEC-RAS, plans left");
     // While it clears up, there is no plan any more.
-    h.state_mut().make.work.as_mut().unwrap().left.clear();
+    h.state_mut().make.doing = Doing::plain("Clearing up");
     h.run_steps(2);
-    assert!(h.query_by_label(" in HEC-RAS").is_none());
     assert!(h.query_by_label("p06 in HEC-RAS").is_none());
+    // Above the list and under Runs.
+    assert_eq!(h.query_all_by_label("HEC-RAS is working").count(), 2);
     h.state_mut().make.stop();
     wait(&mut h, "stop", |a| !a.make.working());
 
@@ -510,9 +728,9 @@ fn the_card_of_the_work_says_how_much_is_left_and_who_does_it() {
     tools.precompute = rust;
     let plan = app.project.as_ref().unwrap().plans[5].clone();
     app.order(&[&plan], Task::Prepare, None, &Texts::default(), &ctx);
-    says(&mut h, "Rust pre-compute program");
+    says(&mut h, "Rust program");
     assert!(h.query_by_label("p06 in HEC-RAS").is_none());
-    h.get_by_label("Preprocessing p06");
+    h.get_by_label("p06 in the Rust program");
     picture(&mut h, "work of the pre-compute program");
     h.state_mut().make.stop();
     wait(&mut h, "stop", |a| !a.make.working());
@@ -565,8 +783,7 @@ fn a_leftover_job_of_a_version_that_is_gone_is_followed_stopped_and_kept() {
         h.run_steps(5);
         let why = h.state().native_problem().unwrap();
         assert!(why.contains("6.6 is not found any more"), "{why}");
-        h.get_by_label("HEC-RAS is computing");
-        assert!(h.query_all_by_label("HEC-RAS 6.6 is computing p07").count() > 0);
+        h.get_by_label(BOTTOM);
         picture(&mut h, "leftover job, its version is gone");
         match stop {
             true => press(&mut h, "Stop HEC-RAS"),

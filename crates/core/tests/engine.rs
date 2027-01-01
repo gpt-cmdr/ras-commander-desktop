@@ -6,10 +6,12 @@ use ras_gui_core::engine::{
 };
 use ras_gui_core::native::made;
 use ras_gui_core::native::{CHANGED, HecRas, NativeRun, Order, Release, Said, Task, Texts, Work};
+use ras_gui_core::progress::Standing;
 use ras_gui_core::project::{Companions, Project};
 use ras_gui_core::refusals;
 use ras_gui_core::stage::contents;
 use sha2::{Digest, Sha256};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::channel;
@@ -42,6 +44,7 @@ fn request(test: &str, mode: &str) -> Request {
         },
         threads: 1,
         progress: false,
+        reports: None,
         looked_at: None,
     }
 }
@@ -81,11 +84,8 @@ fn a_finished_run_has_a_named_output_and_a_record() {
     assert_eq!(std::fs::read_to_string(&req.input).unwrap(), "ok");
 }
 
-/// HEC-RAS keeps one `.x##` per geometry, for the plan it computed last. The engine refuses it for
-/// another plan, so that run reads a copy which names its own plan.
-#[test]
-fn a_plan_that_shares_its_geometry_gets_its_own_execution_file() {
-    let mut req = request("shared", "ok");
+/// Another plan was computed after this one. Returns what its file says.
+fn shares_its_geometry(req: &mut Request) -> &'static str {
     let dir = req.input.parent().unwrap().to_owned();
     let boundary =
         "HEC-RAS 6.6\r\nProject Title, Plan Title and Plan ShortID\r\nA\r\nB\r\nMine  \r\n";
@@ -96,6 +96,15 @@ fn a_plan_that_shares_its_geometry_gets_its_own_execution_file() {
     };
     std::fs::write(&req.companions.boundary, boundary).unwrap();
     std::fs::write(&req.companions.execution, execution).unwrap();
+    execution
+}
+
+/// HEC-RAS keeps one `.x##` per geometry, for the plan it computed last. The engine refuses it for
+/// another plan, so that run reads a copy which names its own plan.
+#[test]
+fn a_plan_that_shares_its_geometry_gets_its_own_execution_file() {
+    let mut req = request("shared", "ok");
+    let execution = shares_its_geometry(&mut req);
     let r = run(&req, &AtomicBool::new(false), |_| {});
     assert_eq!(r.status, Status::Written);
     assert_eq!(r.input, req.input);
@@ -311,10 +320,208 @@ fn a_run_that_omits_an_output_keeps_its_results() {
     assert!(r.folder.join("M.p03.hdf.omitted_outputs.json").is_file());
     assert_eq!(history(&req.runs_dir)[0].omitted, ["no DSS file"]);
     let events: Vec<Event> = rx.try_iter().collect();
-    assert_eq!(events[0], Event::Line("engine says hello".into()));
-    assert!(matches!(&events[1..], [Event::Progress(p)] if p.fraction() == 0.75));
+    assert!(matches!(&events[0], Event::Reads(file, Some(_)) if *file == req.input));
+    assert_eq!(events[1], Event::Line("engine says hello".into()));
+    assert!(matches!(&events[2..], [Event::Progress(_)]));
     let log = std::fs::read_to_string(r.folder.join("engine.log")).unwrap();
     assert_eq!(log, "engine says hello\n");
+}
+
+/// A run whose engine says what [`Told::says`] gives it.
+struct Told {
+    run: Running,
+    runs: PathBuf,
+}
+
+/// A plan that begins at `starts`, which is as long as what is there.
+fn write_start(input: &Path, starts: &str) {
+    let mut hdf = std::fs::read("tests/data/prepared.hdf").unwrap();
+    let there = b"01Jan2024 00:00:00";
+    let mut places = hdf.windows(there.len());
+    let at = places.position(|w| w == there).unwrap();
+    hdf[at..][..there.len()].copy_from_slice(starts.as_bytes());
+    std::fs::write(input, [&hdf[..], b"\ntold"].concat()).unwrap();
+}
+
+impl Told {
+    fn new(test: &str, reports: Option<bool>, starts: &str) -> Self {
+        let req = request(test, "told");
+        write_start(&req.input, starts);
+        Self::start(req, reports)
+    }
+
+    fn start(mut req: Request, reports: Option<bool>) -> Self {
+        (req.progress, req.reports) = (true, reports);
+        let runs = req.runs_dir.clone();
+        let run = Running::start(req, || {});
+        Self { run, runs }
+    }
+
+    fn says(&self, line: &str) {
+        let start = Instant::now();
+        let folder = loop {
+            let mut runs = std::fs::read_dir(&self.runs)
+                .into_iter()
+                .flatten()
+                .flatten();
+            if let Some(run) = runs.find(|r| r.path().join("results.partial").exists()) {
+                break run.path();
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(40),
+                "it did not start"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let file = std::fs::File::options()
+            .append(true)
+            .create(true)
+            .open(folder.join("say"));
+        file.unwrap()
+            .write_all(format!("{line}\n").as_bytes())
+            .unwrap();
+    }
+
+    /// Waits until this is said of it.
+    fn is(&self, words: &str) {
+        self.wait(words, |now| now.read() == words);
+    }
+
+    /// Waits until this is the moment. It is read beside the run.
+    fn at(&self, moment: &str) {
+        self.wait(moment, |now| now.moment() == moment);
+    }
+
+    fn wait(&self, what: &str, done: impl Fn(&Standing) -> bool) {
+        let start = Instant::now();
+        loop {
+            let now = self.run.standing();
+            if done(&now) {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "{what}: {now:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn ends(&mut self) -> Record {
+        self.says("end");
+        let start = Instant::now();
+        loop {
+            if let Some(record) = self.run.finished() {
+                return record;
+            }
+            assert!(start.elapsed() < Duration::from_secs(40), "it did not end");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// An engine that names its phase, one that doesn't, and one that does so now and then.
+#[test]
+fn a_run_says_which_stage_it_is_in_and_what_each_took() {
+    let ways = [
+        ("named", [true; 4]),
+        ("unnamed", [false; 4]),
+        ("mixed", [true, false, true, false]),
+    ];
+    for (way, named) in ways {
+        let mut told = Told::new(&format!("told-{way}"), Some(true), "01Jan2024 00:00:00");
+        let line = |i: usize, phase: &str, hours: f64| {
+            let more = match named[i] {
+                true => format!(r#""phase":"{phase}""#),
+                false => format!(r#""done":{}"#, phase == "write"),
+            };
+            told.says(&format!(
+                r#"{{"schema":"fast-unsteady-progress/v1","sim_hours":{hours},"total_hours":36,{more}}}"#
+            ));
+        };
+        // Without its phase, a line only comes once it computes.
+        if named[0] {
+            line(0, "read", 0.0);
+        }
+        told.says("an ordinary line");
+        let start = Instant::now();
+        let mut log = Vec::new();
+        while log.len() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(40), "{way}: {log:?}");
+            log.extend(told.run.news().lines);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(log, ["engine says hello", "an ordinary line"]);
+        told.is("Reading the model");
+        line(1, "solve", 0.0);
+        told.is("Computing 0 %");
+        told.at("01JAN2024 00:00");
+        line(2, "solve", 25.5);
+        told.is("Computing 70 %");
+        told.at("02JAN2024 01:30");
+        line(3, "write", 36.0);
+        told.is("Writing the results");
+        let record = told.ends();
+        assert_eq!(record.status, Status::Written);
+        let took = "reading 0.1 s, setup 0.0 s, computing 0.3 s, writing 0.1 s";
+        assert_eq!(record.took().as_deref(), Some(took));
+    }
+    // Engines before that do not say.
+    assert_eq!(go("told-nothing", "ok").took(), None);
+}
+
+/// The moment is only a label. A start that nobody can read leaves it out and ends no run.
+#[test]
+fn a_start_that_is_no_date_leaves_only_the_moment_out() {
+    for (i, starts) in [
+        "99Jan2024 00:00:00",
+        "01Jan\u{e9}024 00:00:0",
+        "01Jan0000 99:99:99",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut told = Told::new(&format!("told-no-date-{i}"), Some(true), starts);
+        told.says(
+            r#"{"schema":"fast-unsteady-progress/v1","phase":"solve","sim_hours":25.5,"total_hours":36}"#,
+        );
+        told.is("Computing 70 %");
+        // Time enough to read the file.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(told.run.standing().moment(), "", "{starts}");
+        assert_eq!(told.ends().status, Status::Written, "{starts}");
+    }
+}
+
+/// It has read its input when it first says how far it is. What has that name then can be another file.
+#[test]
+fn a_moment_is_that_of_the_file_the_engine_was_given() {
+    for (way, moment) in [
+        ("changed", ""),
+        ("gone", ""),
+        // The engine reads a second name of the file then.
+        ("replaced", "01JAN2024 12:00"),
+    ] {
+        let mut req = request(&format!("told-{way}"), "told");
+        let input = req.input.clone();
+        write_start(&input, "01Jan2024 00:00:00");
+        if way == "replaced" {
+            shares_its_geometry(&mut req);
+        }
+        let mut told = Told::start(req, Some(true));
+        told.says("an ordinary line");
+        if way != "changed" {
+            std::fs::remove_file(&input).unwrap();
+        }
+        if way != "gone" {
+            write_start(&input, "01Jan2026 00:00:00");
+        }
+        told.says(
+            r#"{"schema":"fast-unsteady-progress/v1","phase":"solve","sim_hours":12,"total_hours":36}"#,
+        );
+        told.is("Computing 30 %");
+        // Time enough to read the file.
+        std::thread::sleep(Duration::from_millis(300));
+        told.at(moment);
+        assert_eq!(told.ends().status, Status::Written, "{way}");
+    }
 }
 
 /// Every plan asks for a DSS file. Only what else a plan asks for is about that plan.
@@ -593,9 +800,9 @@ fn worked(order: Order, hear: impl Fn(&str)) -> (Result<(), String>, String) {
         let seen = seen.expect("it did not end");
         for said in work.news() {
             match said {
-                Said::Doing(step) => hear(&step),
                 Said::Ended(_, Some(e)) => why = e,
-                _ => {}
+                Said::Ended(_, None) => {}
+                Said::Doing(now) => hear(&now.text()),
             }
         }
         let end = work.finished();
@@ -1131,7 +1338,7 @@ fn computed(name: &str, plans: &[&str], stop: bool) -> Computed {
             break end;
         }
         news.extend(work.news());
-        let at_it = |n: &Said| matches!(n, Said::Doing(what) if what.contains("computing"));
+        let at_it = |n: &Said| matches!(n, Said::Doing(d) if d.text().contains("is working on"));
         if stop && news.iter().any(at_it) {
             work.cancel();
         }
@@ -1188,10 +1395,36 @@ fn a_run_of_hec_ras_that_was_stopped_or_broke_down_stays_in_the_list() {
 }
 
 #[test]
+fn hec_ras_says_which_stage_a_plan_is_in() {
+    let (end, news, _) = computed("stages", &["p11"], false);
+    assert_eq!(end, Ok(()));
+    let at = news.iter().filter_map(|n| match n {
+        Said::Doing(d) if d.plan.is_some() => Some(d.text()),
+        _ => None,
+    });
+    let asks = "HEC-RAS 6.6 is working on p11, but it shows a message that this program can't answer: \
+                RAS: Which one? Answer it in its window, or stop it. Your project stays as it is.";
+    assert_eq!(
+        at.collect::<Vec<_>>(),
+        [
+            "HEC-RAS 6.6 is working on p11",
+            "HEC-RAS 6.6, p11: Pre-compute",
+            "HEC-RAS 6.6, p11: Geometry preprocessor",
+            "HEC-RAS 6.6, p11: Computing 13 %, 01JAN2000 00:00",
+            asks,
+            // It computes on beneath the question, which stays until it is answered.
+            asks,
+            "HEC-RAS 6.6, p11: Computing 14 %, 01JAN2000 00:14",
+            "HEC-RAS 6.6, p11: Keeping the results",
+        ]
+    );
+}
+
+#[test]
 fn what_hec_ras_asks_is_said_at_once_and_with_the_failure() {
     let (end, news, _) = computed("asks", &["p08"], false);
     assert_eq!(end, Ok(()));
-    let asks = |n: &Said| matches!(n, Said::Stuck(w, _) if w.ends_with("answer: RAS: Which one?"));
+    let asks = |n: &Said| matches!(n, Said::Doing(d) if d.asks() && d.what().ends_with("answer: RAS: Which one?"));
     assert!(news.iter().any(asks), "{news:?}");
     let Some(Said::Ended(_, Some(why))) = news.last() else {
         panic!("{news:?}")

@@ -7,6 +7,7 @@ import ctypes
 import functools
 import inspect
 import json
+import re
 import sys
 import threading
 import time
@@ -20,6 +21,33 @@ QUIET = 20 * 60
 # So many looks, five a second, for a window that takes the results of a plan: an hour.
 ALONE = 5 * 60 * 60
 NO_TEXT = "a message without a text"
+
+# The window in which HEC-RAS 6.6 and 7.0.2 show what they compute. They leave no file with it while they
+# run.
+COMPUTING = "HEC-RAS Computations"
+# The box around the numbers of the run.
+SIMULATION = "Unsteady Flow Simulation"
+# What these are, in their order, with an example: 2, Unsteady Flow Computations, 0, 03:20:50,
+# 02JAN1900, 3.3472, .1309028. The sixth are the hours so far, and the last is the share of all.
+NUMBER = r"\d*\.?\d+(E[+-]\d+)?"
+BOXES = [NUMBER, ".*[A-Za-z].*", NUMBER, r"\d\d:\d\d:\d\d", r"\d\d[A-Z]{3}\d{4}", NUMBER, NUMBER]
+# Of the messages in it, so many characters are read, and the last ones are looked at.
+MESSAGES = 1 << 20
+LAST = 32_000
+# For reading all of it there are so many seconds. With what is done with it, a look takes one.
+BUDGET = 0.9
+# While only other numbers in it change, that is said this often, in seconds.
+AGAIN = 60
+# How the lines in it begin that come with a new part of the work.
+STAGES = [
+    ("Writing Plan GIS Data", "pre-compute"),
+    ("Writing Geometry", "pre-compute"),
+    ("Writing Event Conditions", "pre-compute"),
+    ("Geometric Preprocessor", "geometry"),
+    ("Performing Unsteady Flow Simulation", "computing"),
+    ("Writing Results to DSS", "writing"),
+    ("Finished Unsteady Flow Simulation", "writing"),
+]
 
 
 def say(**what):
@@ -157,11 +185,16 @@ def owner(window):
     return pid.value
 
 
+def whole_text(window, size, ms=500):
+    """None when the program doesn't give it in that time: it may hang."""
+    words = ctypes.create_unicode_buffer(size)
+    # WM_GETTEXT
+    got = user32().SendMessageTimeoutW(window, 0x000D, size, words, 2, ms, None)
+    return words.value if got else None
+
+
 def text(window):
-    words = ctypes.create_unicode_buffer(4096)
-    # WM_GETTEXT, for half a second at most: the program may hang.
-    user32().SendMessageTimeoutW(window, 0x000D, 4096, words, 2, 500, None)
-    return " ".join(words.value.split())
+    return " ".join((whole_text(window, 4096) or "").split())
 
 
 def windows(pids):
@@ -194,6 +227,56 @@ def read(box):
 
     user.EnumChildWindows(box, inside, None)
     return ": ".join(w for w in words if w), buttons
+
+
+def fields(window, done):
+    """The texts inside the window of the computations, each with its kind. None when HEC-RAS doesn't give
+    them all in time, or when nobody waits for them any more."""
+    user, found, end = user32(), [], time.monotonic() + BUDGET
+
+    @user.each
+    def inside(child, _):
+        sort, left = kind(child), int(1000 * (end - time.monotonic()))
+        size = MESSAGES if sort == "RichTextWndClass" else 64
+        words = whole_text(child, size, left) if left > 0 and not done.is_set() else None
+        found.append((sort, words))
+        # Nothing more is asked of a program that hangs.
+        return words is not None
+
+    user.EnumChildWindows(window, inside, None)
+    return None if any(words is None for _, words in found) else found
+
+
+def stage(fields, before):
+    """Which part of the work HEC-RAS says it is at. That is the one from `before` while its last messages
+    name none, or are not among those that were read."""
+    now = ""
+    for sort, words in fields:
+        if sort == "RichTextWndClass":
+            more = len(words) > LAST
+            # Of the first of them there can be only a part.
+            for line in map(str.strip, words[-LAST:].splitlines()[more:]):
+                now = next((name for begin, name in STAGES if line.startswith(begin)), now)
+            if len(words) >= MESSAGES - 1 or more and not now:
+                return before
+    return now
+
+
+def simulation(fields):
+    """The moment that HEC-RAS computes, and how much of all it has computed, from 0 to 1. Nothing when
+    they don't look as versions 6.6 and 7.0.2 show them."""
+    inside, boxes = False, []
+    for sort, words in fields:
+        # Each is followed by what is in it.
+        if sort.endswith("Frame"):
+            inside = words.strip() == SIMULATION
+        elif inside and sort.endswith("TextBox"):
+            boxes.append(words.strip())
+    # Some beside them can be empty.
+    boxes = [box for box in boxes if box]
+    if len(boxes) != len(BOXES) or not all(map(re.fullmatch, BOXES, boxes)) or float(boxes[6]) > 1:
+        return "", None
+    return f"{boxes[4]} {boxes[3]}", float(boxes[6])
 
 
 def belongs(window, process):
@@ -246,6 +329,12 @@ class Watch:
         # What was done when something last moved, when that was, and how many looks ago.
         self.mark, self.since, self.calm = None, "", 0
         self.told = {"moving": True}
+        # The window of the computations, what it showed, what was found there, and when that was said.
+        self.window, self.shown, self.found, self.said = None, None, ("", "", None), 0
+        # When what it shows last changed, and whether that is still to be said.
+        self.changed, self.unsaid = 0, False
+        # The largest share so far.
+        self.furthest = 0
         self.done = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
 
@@ -313,6 +402,7 @@ class Watch:
         main window and nothing else."""
         ours = {p.pid: (p, name) for p, name in running}
         still_open, left, main, more = {}, None, False, False
+        self.window = None
         for window, sort, pid in windows(ours):
             process, name = ours[pid]
             if not belongs(window, process):
@@ -325,6 +415,8 @@ class Watch:
                     # Each version shows these once. Only a person can accept them.
                     title = text(window)
                     left = title if title.startswith("Terms and Conditions") else left
+                    if title == COMPUTING:
+                        self.window = window
                 continue
             more = True
             box = still_open[window] = self.open.get(window) or Box()
@@ -344,7 +436,38 @@ class Watch:
         self.open = still_open
         return left, main and not more
 
+    def observe(self):
+        """Says what HEC-RAS shows of its work, when that has changed."""
+        shown = fields(self.window, self.done)
+        if shown is None or self.done.is_set():
+            return
+        name = stage(shown, self.found[0])
+        if not name:
+            # As in a window that goes away while it is read.
+            return
+        moment, share = simulation(shown) if name == "computing" else ("", None)
+        if self.done.is_set():
+            return
+        # It never goes back.
+        if share is not None and share < self.furthest:
+            share = None
+        self.furthest = share or self.furthest
+        if shown != self.shown:
+            self.shown, self.changed, self.unsaid = shown, now(), True
+        news, self.found = self.found != (name, moment, share), (name, moment, share)
+        if news:
+            self.pass_on()
+
+    def pass_on(self):
+        """Says what was found in the window, and when that last changed."""
+        self.said, self.unsaid = time.monotonic(), False
+        name, moment, share = self.found
+        say(stage=name, moment=moment, share=share, at=self.changed)
+
     def look(self):
+        # Before anything else, because nobody knows whether the window can be read again.
+        if self.unsaid and time.monotonic() - self.said >= AGAIN:
+            self.pass_on()
         running = started()
         asks, idle = self.answer_boxes(running)
         if self.done.is_set():
@@ -374,6 +497,9 @@ class Watch:
         if tell != self.told:
             self.told = tell
             say(**tell)
+        # After everything else: it is only to be shown.
+        if self.window:
+            self.observe()
 
 
 def now():

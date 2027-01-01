@@ -175,9 +175,11 @@ impl App {
 
     pub(super) fn run_list(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let hec_ras = self.project.iter().flat_map(|p| &p.hec_ras_runs);
-        let mut hec_ras = hec_ras.peekable();
+        let (waiting, hec_ras): (Vec<_>, Vec<_>) = hec_ras.partition(|r| r.waits);
+        let mut hec_ras = hec_ras.into_iter().peekable();
         if self.runs.is_empty()
             && self.running.is_empty()
+            && waiting.is_empty()
             && hec_ras.peek().is_none()
             && self.make.work.is_none()
         {
@@ -189,12 +191,20 @@ impl App {
         let mut show = None;
         let (mut settle, mut settle_hec_ras, mut stop) = (None, None, false);
         egui::ScrollArea::vertical().show(ui, |ui| {
+            // Their button is only here. What goes on is also above the list of plans.
+            for h in waiting {
+                self.hec_ras_run(ui, h, &mut view, &mut show, &mut settle_hec_ras);
+            }
             for a in &self.running {
                 ui.horizontal(|ui| {
                     ui.strong(format!("{} with {}", a.run.plan, a.run.solver.in_words()));
                     if pressed(ui.button("Stop")) {
                         a.run.cancel();
                     }
+                });
+                ui.scope(|ui| {
+                    // The time would stand far from the stage in a wide window.
+                    ui.set_max_width(ui.available_width().min(420.0));
                     a.bar(ui);
                 });
                 if !a.log.is_empty() {
@@ -216,17 +226,15 @@ impl App {
                 }
             }
             if let Some(work) = &self.make.work {
+                let doing = &self.make.doing;
                 look::card(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         look::state(ui, Tone::Going, "Running");
-                        // While it clears up there is no plan any more.
-                        ui.strong(match (work.task, work.left.first()) {
-                            (Task::Compute, Some(plan)) => format!("{plan} in HEC-RAS"),
-                            (Task::Compute, None) => "HEC-RAS".into(),
-                            (Task::Prepare, Some(plan)) => format!("Preprocessing {plan}"),
-                            (Task::Prepare, None) => "Preprocessing".into(),
-                            (Task::Geometry, Some(plan)) => format!("Geometry tables of {plan}"),
-                            (Task::Geometry, None) => "Geometry tables".into(),
+                        let rust = doing.who.starts_with("Rust");
+                        let who = if rust { "the Rust program" } else { "HEC-RAS" };
+                        ui.strong(match &doing.plan {
+                            Some(plan) => format!("{plan} in {who}"),
+                            None => make::work_name(work.task).into(),
                         });
                         stop = pressed(ui.button("Stop"));
                     });
@@ -253,8 +261,8 @@ impl App {
                         if let Some(seconds) = r.wall_seconds {
                             ui.label(format!("{seconds:.1} s in total"));
                         }
-                        if let Some(s) = r.compute_seconds() {
-                            ui.label(format!("{s:.2} s computing"));
+                        if let Some(took) = r.took() {
+                            ui.label(took);
                         }
                         if let Some(s) = r.solver_text() {
                             ui.label(format!("solver: {s}"));
@@ -607,8 +615,8 @@ fn pressed(button: egui::Response) -> bool {
 pub(super) fn hec_ras_run_name(r: &NativeRun) -> String {
     let hec_ras = format!("HEC-RAS {}", r.hec_ras);
     let what = match r.task {
-        // By the Rust pre-compute program, on a computer without HEC-RAS.
         Task::Geometry => format!("geometry tables, {hec_ras}"),
+        // By the Rust pre-compute program, on a computer without HEC-RAS.
         Task::Prepare if r.hec_ras.is_empty() => "preparing".into(),
         Task::Prepare => format!("preparing, {hec_ras}"),
         Task::Compute => hec_ras,

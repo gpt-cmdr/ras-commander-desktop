@@ -39,6 +39,7 @@ fn main() -> Result<(), String> {
         },
         threads: 4,
         progress: false,
+        reports: None,
         looked_at: None,
     };
     let opts = Options {

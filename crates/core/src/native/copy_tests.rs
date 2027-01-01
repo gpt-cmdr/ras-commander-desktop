@@ -1063,7 +1063,7 @@ fn stop_when_hashing_preserves_the_native_time_and_records_why() {
         job.extras = extras;
         let end = serde_json::json!({"ended": "02", "at": runs::now_ms()});
         let end = format!("RAS-GUI {end}");
-        job.hear(&end, &mut String::new(), Some(cancel), &|_| ());
+        job.hear(&end, &mut Default::default(), Some(cancel), &|_| ());
         assert!(!order.notes.join(number).join("02.taken").exists());
         let listed = runs(&order.runs_dir, &order.project);
         let r = &listed[0];

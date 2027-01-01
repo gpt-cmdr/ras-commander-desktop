@@ -4,7 +4,6 @@
 use super::*;
 use egui::AtomExt as _;
 use egui::containers::menu::MenuButton;
-use ras_gui_core::native::Task;
 
 const MARK: &[u8] = include_bytes!("../assets/mark-small.png");
 const CLB: &[u8] = include_bytes!("../assets/clb-small.png");
@@ -55,8 +54,9 @@ impl Tab {
     }
 }
 
-/// Something that goes on, the name of the button that stops it, and what that does.
-type Going = (String, &'static str, Act);
+/// Something that goes on: what is shown of it, what a screen reader says of it, and the name of the
+/// button that stops it with what that does.
+type Going = (String, String, &'static str, Act);
 
 /// What the line at the bottom says in this frame.
 #[derive(Clone, Default)]
@@ -478,10 +478,10 @@ impl App {
         if !waits.is_empty() {
             within(ui, note, |ui| self.wait_label(ui, &waits));
         }
-        for (text, name, stop) in going {
+        for (text, read, name, stop) in going {
             within(ui, each - 50.0, |ui| {
                 let label = ui.add(egui::Label::new(Tone::Going.text(ui, &text)).truncate());
-                look::read_as(&label, &text);
+                look::read_as(&label, &read);
             });
             let button = steady(ui, name, |ui| ui.button("Stop"));
             if button.accessible_name(name).clicked() {
@@ -534,26 +534,33 @@ impl App {
     fn going(&self) -> Vec<Going> {
         let mut going: Vec<Going> = Vec::new();
         if let Some(text) = self.validation.progress() {
-            going.push((text, "Stop comparison", |a| a.validation.stop()));
+            going.push((text.clone(), text, "Stop comparison", |a| {
+                a.validation.stop()
+            }));
         }
         if self.busy() {
-            let mut text = format!("{} running", self.running.len());
-            if !self.queue.is_empty() {
-                text += &format!(", {} waiting", self.queue.len());
-            }
-            going.push((text, "Stop the runs", Self::stop_all));
-        }
-        if let Some(work) = &self.make.work {
-            let text = match work.task {
-                Task::Geometry => "Geometry tables are being made",
-                Task::Prepare => "Plans are being prepared",
-                Task::Compute => "HEC-RAS is computing",
+            let all = self.overall();
+            let (text, read) = match &self.running[..] {
+                [one] if all.total == 1 => {
+                    let (plan, now) = (&one.run.plan, one.run.standing());
+                    (
+                        format!("{plan}: {}", now.word()),
+                        format!("{plan}: {}", now.read()),
+                    )
+                }
+                _ => (all.text(), all.read()),
             };
-            going.push((text.into(), "Stop the work of HEC-RAS", Self::stop_hec_ras));
+            going.push((text, read, "Stop the runs", Self::stop_all));
+        }
+        if let Some(now) = self.make.now() {
+            let line = self.make.doing.line();
+            let [text, read] = line.unwrap_or_else(|| [now.clone(), now]);
+            going.push((text, read, "Stop the work of HEC-RAS", Self::stop_hec_ras));
         }
         if self.copying() && self.copy.as_ref().is_some_and(|d| d.hidden) {
             let stop: Act = |app| app.stop_copy();
-            going.push(("A copy is being made".into(), "Stop the copy", stop));
+            let text = String::from("A copy is being made");
+            going.push((text.clone(), text, "Stop the copy", stop));
         }
         going
     }

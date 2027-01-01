@@ -163,6 +163,7 @@ fn run_json(r: &Record) -> Value {
         "steps_taken_again": r.steps_redone(),
         "steps_kept_unconverged": r.steps_not_converged(),
         "compute_seconds": r.compute_seconds(),
+        "parts_took": r.took(),
         "wall_seconds": r.wall_seconds,
         "accuracy_tier": r.accuracy_tier(),
         "unqualified": r.unqualified(),
@@ -538,40 +539,49 @@ impl App {
     }
 
     fn status_json(&self) -> Value {
+        let comparing = self.all_comparing();
         if !self.running.is_empty() {
             let runs = self.running.iter().map(|a| {
                 let tail = a.log.len().saturating_sub(LOG_TAIL);
+                let now = a.run.standing();
                 json!({
                     "plan": a.run.plan,
                     "solver": a.run.solver.flag(),
                     "solver_name": a.run.solver.label(),
                     "status": "running", "has_results": false,
                     "seconds": a.run.started.elapsed().as_secs(),
-                    "progress": a.progress.map(|p| p.fraction()),
+                    "stage": now.stage.words(),
+                    "progress": now.share,
+                    "written": now.written,
+                    "doing": now.text(),
                     "log": a.log.range(tail..).collect::<Vec<_>>(),
                 })
             });
             // The person can start others while an agent waits for a yes.
             let asked = self.agent.ask.is_some();
+            let all = self.overall();
             return json!({
                 "state": if asked { "awaiting_approval" } else { "running" },
                 "declined": self.agent.declined,
                 "runs": runs.collect::<Vec<_>>(),
-                "finished": self.finished,
+                "finished": all.done,
+                "comparing": comparing,
                 "waiting": self.queue.len(),
+                "overall": all.text(),
             });
         }
         if self.agent.ask.is_some() {
-            return json!({"state": "awaiting_approval"});
+            return json!({"state": "awaiting_approval", "comparing": comparing});
         }
         if self.agent.declined {
-            return json!({"state": "declined"});
+            return json!({"state": "declined", "comparing": comparing});
         }
         match self.runs.first() {
             Some(r) => {
-                json!({"state": if r.status==Status::Unknown{"unknown"}else{"finished"}, "latest": run_json(r)})
+                json!({"state": if r.status==Status::Unknown{"unknown"}else{"finished"},
+                       "comparing": comparing, "latest": run_json(r)})
             }
-            None => json!({"state": "idle"}),
+            None => json!({"state": "idle", "comparing": comparing}),
         }
     }
 
@@ -792,7 +802,7 @@ impl App {
         let plan = plan.map(|p| format!("{}  {}", p.number, p.title));
         let plan = plan.unwrap_or_default();
         let ready = matches!(answer, Some(Ok(a)) if a.supported);
-        let seen = answer.and_then(|a| a.as_ref().ok()?.looked_at);
+        let seen = answer.and_then(|a| a.as_ref().ok()).cloned();
         let (mut allow, mut decline) = (false, false);
         look::question(ctx, "approve run").show(ctx, |ui| {
             ui.set_max_width(520.0);
@@ -850,7 +860,8 @@ impl App {
         } else if allow && let Some(ask) = self.agent.ask.take() {
             let request = self.plan_index(Some(&ask.plan)).ok();
             let request = request.and_then(|i| {
-                self.request(i, ask.solver, ask.threads, ask.follow_ras, &ask.key, seen)
+                let (key, seen) = (&ask.key, seen.as_ref());
+                self.request(i, ask.solver, ask.threads, ask.follow_ras, key, seen)
             });
             let started = match request {
                 Some(request) => {

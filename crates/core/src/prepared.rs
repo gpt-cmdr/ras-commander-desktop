@@ -221,6 +221,15 @@ fn ends(path: &Path) -> Result<Vec<u8>, String> {
     Ok(head)
 }
 
+/// When the plan of these files begins, as [`crate::progress::moment`] says it.
+pub(crate) fn starts(hdf: &Path) -> Option<i64> {
+    let session = open(hdf).ok()?;
+    let plan = session.typed_group_attributes("Plan Data/Plan Information");
+    let plan = plan.ok()?;
+    let start = plan.iter().find(|a| a.name == "Simulation Start Time")?;
+    crate::progress::moment(&text(&start.value))
+}
+
 /// Minutes since a fixed day of `31Dec2023 2400` or `01Jan2024 00:00:00`, which are the same.
 fn minutes(time: &str) -> Option<i64> {
     const MONTHS: &str = "janfebmaraprmayjunjulaugsepoctnovdec";

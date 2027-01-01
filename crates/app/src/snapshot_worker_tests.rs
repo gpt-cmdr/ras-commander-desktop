@@ -18,6 +18,34 @@ impl Service {
         });
         rx.recv_timeout(Duration::from_secs(20)).unwrap()
     }
+
+    /// What a snapshot says of a plan now.
+    pub(crate) fn of_plan(&self, plan: &str) -> String {
+        let (tx, rx) = channel();
+        let r = Request::parse(json!({"kind": "run", "plan": plan})).unwrap();
+        self.send(move |w| {
+            let said = w.request(&r).map(|a| a.value["text"].to_string());
+            tx.send(said).unwrap()
+        });
+        rx.recv_timeout(Duration::from_secs(20)).unwrap().unwrap()
+    }
+}
+
+/// A run can be silent for long, and then nobody else tells how it stands by now.
+#[test]
+fn a_snapshot_says_what_is_so_when_it_is_made() {
+    let _window = one_window();
+    let app = project("snapshot-now");
+    let service = &app.agent.snapshots;
+    let silent = Arc::new(Mutex::new("Computing 34 %"));
+    let now = silent.clone();
+    service.send(move |w| {
+        w.start("p01-mkl", "p01", "Requested Intel MKL", "", 0);
+        w.progress("p01-mkl", move || (*now.lock().unwrap()).into(), false);
+    });
+    assert!(service.of_plan("p01").contains("Computing 34 %"));
+    *silent.lock().unwrap() = "Computing 34 %, No news for 5 min";
+    assert!(service.of_plan("p01").contains("No news for 5 min"));
 }
 
 /// Has HEC-RAS compute plans of a project from [`with_hec_ras`].
