@@ -104,8 +104,9 @@ HEC-RAS computes again keeps its earlier results, so check the time of the resul
 
 In **Validate** the person can compare two existing results without either program installed. Each
 difference is second minus first, with HEC-RAS first when present. **Check files** checks the full results.
-**Copy** includes the run details, hashes, tolerances, units and anything left out. There is no overall rating
-or agent command.
+**Copy** includes the run details, hashes, tolerances, units and anything left out. **Save report…** writes an
+HTML page and a JSON file of the same name with the same numbers; read the JSON file if the person names one.
+There is no overall rating or agent command.
 
 The window names the solvers in its own words. Pass `solver`, and say `solver_name` to the person:
 

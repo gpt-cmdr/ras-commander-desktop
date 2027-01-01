@@ -15,7 +15,7 @@ fn say(f: &mut File, path: &str, name: &str, value: &str) {
     f.say(path, name, &[], Values::Text(texts(&[value])));
 }
 
-fn solver() -> File {
+pub(super) fn solver() -> File {
     let mut f = mixed();
     say(&mut f, "", "File Version", "HEC-RAS 7.0.2 October 2026");
     say(

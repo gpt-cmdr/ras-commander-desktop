@@ -24,8 +24,10 @@ pub use map::{Frame, MapReader, Sample, State};
 mod places;
 mod read;
 mod repeats;
+pub mod report;
 mod table;
 mod tally;
+pub mod words;
 
 /// The version of the table of rows in the rules.
 pub const TABLE: u32 = 1;

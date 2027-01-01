@@ -549,6 +549,17 @@ fn families(
 /// The answer of a reading that nobody waited for any more.
 pub const GIVEN_UP: &str = "nobody waits for this";
 
+/// The coordinate system that a file itself states.
+pub fn system(path: &Path) -> Result<Option<String>, String> {
+    stated(&open(path)?)
+}
+
+fn stated(s: &ReadOnlyHdfSession) -> Result<Option<String>, String> {
+    let found = s.raw_crs_evidence().map_err(|e| e.to_string())?;
+    let mut texts = found.evidence.iter().map(|e| e.exact_wkt.trim());
+    Ok(texts.find(|t| !t.is_empty()).map(str::to_owned))
+}
+
 /// Reads the layers a file holds. A layer that cannot be read becomes a note.
 pub fn read(path: &Path) -> Result<Layers, String> {
     read_while(path, &|| true)
@@ -561,14 +572,8 @@ pub fn read_while(path: &Path, wanted: &dyn Fn() -> bool) -> Result<Layers, Stri
     go_on()?;
     let s = open(path)?;
     let mut out = Layers::default();
-    match s.raw_crs_evidence() {
-        Ok(r) => {
-            out.crs = r
-                .evidence
-                .iter()
-                .map(|e| e.exact_wkt.trim().to_owned())
-                .find(|t| !t.is_empty());
-        }
+    match stated(&s) {
+        Ok(crs) => out.crs = crs,
         Err(e) => out.notes.push(format!("coordinate system: {e}")),
     }
     let mut cells = Cells::default();

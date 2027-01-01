@@ -1,0 +1,838 @@
+{
+  "format": "RAS Commander Desktop comparison",
+  "format_version": 1,
+  "table_version": 1,
+  "program": {
+    "name": "RAS Commander Desktop",
+    "version": "0.9.0"
+  },
+  "saved": "2027-01-01 07:15:00 (UTC-05:00)",
+  "project": {
+    "title": "Small river",
+    "file": "Small.prj",
+    "folder": null
+  },
+  "plan": {
+    "number": "p07",
+    "title": "Large storm"
+  },
+  "out_of_date": false,
+  "status": [],
+  "difference": "second minus first",
+  "length_unit": "ft",
+  "results": [
+    {
+      "which": "First",
+      "summary": "HEC-RAS 7.0.2 · Solver not recorded · Finish not recorded · As found",
+      "file": "result-0.hdf",
+      "folder": null,
+      "bytes": 12736,
+      "modified": "",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "model_time": {
+        "start": "2024-01-01 22:00:00",
+        "end": "2024-01-02 01:00:00",
+        "ended_early": false
+      },
+      "from_the_file": [
+        {
+          "name": "Program",
+          "value": "HEC-RAS"
+        },
+        {
+          "name": "Version",
+          "value": "7.0.2"
+        },
+        {
+          "name": "Solver",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Cores",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Device",
+          "value": "processor"
+        },
+        {
+          "name": "Started (local)",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Started (UTC)",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Computation (s)",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Total (s)",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Unstable",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "First instability",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Not converged",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Slim",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Finished",
+          "value": null,
+          "reason": "not recorded"
+        }
+      ],
+      "from_the_run_record": []
+    },
+    {
+      "which": "Second",
+      "summary": "HEC-RAS 7.0.2 · Solver not recorded · Finish not recorded · As found",
+      "file": "result-1.hdf",
+      "folder": null,
+      "bytes": 12736,
+      "modified": "",
+      "sha256": "0101010101010101010101010101010101010101010101010101010101010101",
+      "model_time": {
+        "start": "2024-01-01 22:00:00",
+        "end": "2024-01-02 01:00:00",
+        "ended_early": false
+      },
+      "from_the_file": [
+        {
+          "name": "Program",
+          "value": "HEC-RAS"
+        },
+        {
+          "name": "Version",
+          "value": "7.0.2"
+        },
+        {
+          "name": "Solver",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Cores",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Device",
+          "value": "processor"
+        },
+        {
+          "name": "Started (local)",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Started (UTC)",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Computation (s)",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Total (s)",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Unstable",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "First instability",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Not converged",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Slim",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Finished",
+          "value": null,
+          "reason": "not recorded"
+        }
+      ],
+      "from_the_run_record": []
+    },
+    {
+      "which": "Repeat 1",
+      "summary": "HEC-RAS 7.0.2 · Solver not recorded · Finish not recorded · As found",
+      "file": "result-2.hdf",
+      "folder": null,
+      "bytes": 12792,
+      "modified": "",
+      "sha256": "0202020202020202020202020202020202020202020202020202020202020202",
+      "model_time": null,
+      "from_the_file": [
+        {
+          "name": "Program",
+          "value": "HEC-RAS"
+        },
+        {
+          "name": "Version",
+          "value": "7.0.2"
+        },
+        {
+          "name": "Solver",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Cores",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Device",
+          "value": "processor"
+        },
+        {
+          "name": "Started (local)",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Started (UTC)",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Computation (s)",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Total (s)",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Unstable",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "First instability",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Not converged",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Slim",
+          "value": null,
+          "reason": "not recorded"
+        },
+        {
+          "name": "Finished",
+          "value": null,
+          "reason": "not recorded"
+        }
+      ],
+      "from_the_run_record": []
+    }
+  ],
+  "repeats_left_out": [],
+  "tolerances": [
+    {
+      "name": "Water surface",
+      "used": {
+        "value": 0.01,
+        "unit": "ft"
+      },
+      "usual": {
+        "value": 0.01,
+        "unit": "ft"
+      },
+      "changed": false
+    },
+    {
+      "name": "Velocity",
+      "used": {
+        "value": 0.1,
+        "unit": "ft/s"
+      },
+      "usual": {
+        "value": 0.1,
+        "unit": "ft/s"
+      },
+      "changed": false
+    },
+    {
+      "name": "Flow",
+      "used": {
+        "value": 0.01,
+        "unit": "share of the largest flow at the place"
+      },
+      "usual": {
+        "value": 0.01,
+        "unit": "share of the largest flow at the place"
+      },
+      "changed": false
+    },
+    {
+      "name": "Minimum flow tolerance",
+      "used": {
+        "value": 0.1,
+        "unit": "ft³/s"
+      },
+      "usual": {
+        "value": 0.1,
+        "unit": "ft³/s"
+      },
+      "changed": false
+    },
+    {
+      "name": "Peak time",
+      "used": {
+        "value": null,
+        "unit": "s",
+        "reason": "One mapping output interval."
+      },
+      "usual": {
+        "value": null,
+        "unit": "s",
+        "reason": "One mapping output interval."
+      },
+      "changed": false
+    },
+    {
+      "name": "Wet depth",
+      "used": {
+        "value": 0.1,
+        "unit": "ft"
+      },
+      "usual": {
+        "value": 0.1,
+        "unit": "ft"
+      },
+      "changed": false
+    }
+  ],
+  "rows": [
+    {
+      "quantity": "Highest water surface",
+      "place_kind": "cells of 2D area North",
+      "area": "North",
+      "word": "Same as HEC-RAS repeats itself",
+      "reason": null,
+      "detail": null,
+      "tolerance": {
+        "value": 0.01,
+        "unit": "ft"
+      },
+      "wet_depth": null,
+      "differences": {
+        "values": 3,
+        "places": 3,
+        "equal": 2,
+        "inside": 2,
+        "outside": 1,
+        "largest": {
+          "place": "cell 0",
+          "times": [
+            "2024-01-02 01:00:00",
+            "2024-01-02 01:00:00"
+          ],
+          "first": {
+            "value": 11.75,
+            "unit": "ft"
+          },
+          "second": {
+            "value": 10.046875,
+            "unit": "ft"
+          },
+          "difference": {
+            "value": -1.703125,
+            "unit": "ft"
+          },
+          "tolerance_here": {
+            "value": 0.01,
+            "unit": "ft"
+          }
+        },
+        "mean": {
+          "value": -0.5677083333333334,
+          "unit": "ft"
+        },
+        "size_99_percent": {
+          "value": 1.703125,
+          "unit": "ft"
+        },
+        "missing_in_first": 0,
+        "missing_in_second": 0,
+        "missing_in_both": 0,
+        "dry_in_both": 0,
+        "too_shallow": 0,
+        "wet_in_one": 0,
+        "reversed": 0
+      },
+      "hec_ras_runs_apart": {
+        "distance": {
+          "value": 1.703125,
+          "unit": "ft"
+        },
+        "place": "cell 0",
+        "low_run": "Repeat 1",
+        "low_run_time": "2024-01-02 01:00:00",
+        "high_run": "Repeat 2",
+        "high_run_time": "2024-01-02 01:00:00"
+      },
+      "times_left_out": [
+        0,
+        0
+      ],
+      "places_only_in": [
+        [],
+        []
+      ],
+      "lacks": []
+    },
+    {
+      "quantity": "Highest velocity",
+      "place_kind": "faces of 2D area North",
+      "area": "North",
+      "word": "Not compared",
+      "reason": "The second result has no Maximum Face Velocity.",
+      "detail": null,
+      "tolerance": {
+        "value": 0.1,
+        "unit": "ft/s"
+      },
+      "wet_depth": {
+        "value": 0.1,
+        "unit": "ft"
+      },
+      "hec_ras_runs_apart": {
+        "distance": {
+          "value": 0.375,
+          "unit": "ft/s"
+        },
+        "place": "face 2",
+        "low_run": "First",
+        "low_run_time": "2024-01-02 01:00:00",
+        "high_run": "Repeat 1",
+        "high_run_time": "2024-01-02 01:00:00"
+      },
+      "times_left_out": [
+        0,
+        0
+      ],
+      "places_only_in": [
+        [],
+        []
+      ],
+      "lacks": []
+    },
+    {
+      "quantity": "Flooded cells",
+      "place_kind": "cells of 2D area North",
+      "area": "North",
+      "word": "Same as HEC-RAS repeats itself",
+      "reason": null,
+      "detail": null,
+      "tolerance": {
+        "value": 0.01,
+        "unit": "ft"
+      },
+      "wet_depth": {
+        "value": 0.1,
+        "unit": "ft"
+      },
+      "flooded": {
+        "in_both": {
+          "cells": 2,
+          "area": {
+            "value": 500.0,
+            "unit": "ft²"
+          }
+        },
+        "first_only": {
+          "cells": 1,
+          "area": {
+            "value": 100.0,
+            "unit": "ft²"
+          }
+        },
+        "second_only": {
+          "cells": 0,
+          "area": {
+            "value": 0.0,
+            "unit": "ft²"
+          }
+        },
+        "in_neither": 0,
+        "inside": 0,
+        "outside": 1,
+        "missing_in_first": 0,
+        "missing_in_second": 0,
+        "missing_in_both": 0
+      },
+      "hec_ras_runs_apart": {
+        "distance": {
+          "value": 1.703125,
+          "unit": "ft"
+        },
+        "place": "cell 0",
+        "low_run": "Repeat 1",
+        "low_run_time": "2024-01-02 01:00:00",
+        "high_run": "Repeat 2",
+        "high_run_time": "2024-01-02 01:00:00"
+      },
+      "times_left_out": [
+        0,
+        0
+      ],
+      "places_only_in": [
+        [],
+        []
+      ],
+      "lacks": []
+    },
+    {
+      "quantity": "Highest flow",
+      "place_kind": "cross sections",
+      "area": null,
+      "word": "Identical",
+      "reason": null,
+      "detail": null,
+      "tolerance": {
+        "share_of_largest_flow": 0.01,
+        "least": {
+          "value": 0.1,
+          "unit": "ft³/s"
+        }
+      },
+      "wet_depth": null,
+      "differences": {
+        "values": 2,
+        "places": 2,
+        "equal": 2,
+        "inside": 2,
+        "outside": 0,
+        "largest": {
+          "place": "White, Upper, 1000",
+          "times": [
+            "2024-01-02 00:00:00",
+            "2024-01-02 00:00:00"
+          ],
+          "first": {
+            "value": 1010.0,
+            "unit": "ft³/s"
+          },
+          "second": {
+            "value": 1010.0,
+            "unit": "ft³/s"
+          },
+          "difference": {
+            "value": 0.0,
+            "unit": "ft³/s"
+          },
+          "tolerance_here": {
+            "value": 10.1,
+            "unit": "ft³/s"
+          }
+        },
+        "mean": {
+          "value": 0.0,
+          "unit": "ft³/s"
+        },
+        "size_99_percent": {
+          "value": 0.0,
+          "unit": "ft³/s"
+        },
+        "missing_in_first": 0,
+        "missing_in_second": 0,
+        "missing_in_both": 0,
+        "dry_in_both": 0,
+        "too_shallow": 0,
+        "wet_in_one": 0,
+        "reversed": 0
+      },
+      "hec_ras_runs_apart": {
+        "distance": {
+          "value": 0.0,
+          "unit": "ft³/s"
+        },
+        "place": "White, Upper, 1000",
+        "low_run": "First",
+        "low_run_time": "2024-01-02 00:00:00",
+        "high_run": "Repeat 2",
+        "high_run_time": "2024-01-02 00:00:00"
+      },
+      "times_left_out": [
+        0,
+        0
+      ],
+      "places_only_in": [
+        [],
+        []
+      ],
+      "lacks": []
+    },
+    {
+      "quantity": "Highest flow",
+      "place_kind": "reference lines",
+      "area": null,
+      "word": "Same as HEC-RAS repeats itself",
+      "reason": null,
+      "detail": null,
+      "tolerance": {
+        "share_of_largest_flow": 0.01,
+        "least": {
+          "value": 0.1,
+          "unit": "ft³/s"
+        }
+      },
+      "wet_depth": null,
+      "differences": {
+        "values": 2,
+        "places": 2,
+        "equal": 1,
+        "inside": 1,
+        "outside": 1,
+        "largest": {
+          "place": "North Bridge",
+          "times": [
+            "2024-01-01 23:00:00",
+            "2024-01-01 23:00:00"
+          ],
+          "first": {
+            "value": 300.0,
+            "unit": "ft³/s"
+          },
+          "second": {
+            "value": 400.0,
+            "unit": "ft³/s"
+          },
+          "difference": {
+            "value": 100.0,
+            "unit": "ft³/s"
+          },
+          "tolerance_here": {
+            "value": 4.0,
+            "unit": "ft³/s"
+          }
+        },
+        "mean": {
+          "value": 50.0,
+          "unit": "ft³/s"
+        },
+        "size_99_percent": {
+          "value": 100.0,
+          "unit": "ft³/s"
+        },
+        "missing_in_first": 0,
+        "missing_in_second": 0,
+        "missing_in_both": 0,
+        "dry_in_both": 0,
+        "too_shallow": 0,
+        "wet_in_one": 0,
+        "reversed": 0
+      },
+      "hec_ras_runs_apart": {
+        "distance": {
+          "value": 100.0,
+          "unit": "ft³/s"
+        },
+        "place": "North Bridge",
+        "low_run": "First",
+        "low_run_time": "2024-01-01 23:00:00",
+        "high_run": "Repeat 1",
+        "high_run_time": "2024-01-01 23:00:00"
+      },
+      "times_left_out": [
+        0,
+        0
+      ],
+      "places_only_in": [
+        [],
+        []
+      ],
+      "lacks": []
+    },
+    {
+      "quantity": "Highest flow",
+      "place_kind": "boundary lines",
+      "area": null,
+      "word": "Identical",
+      "reason": null,
+      "detail": null,
+      "tolerance": {
+        "share_of_largest_flow": 0.01,
+        "least": {
+          "value": 0.1,
+          "unit": "ft³/s"
+        }
+      },
+      "wet_depth": null,
+      "differences": {
+        "values": 2,
+        "places": 2,
+        "equal": 2,
+        "inside": 2,
+        "outside": 0,
+        "largest": {
+          "place": "North Inflow",
+          "times": [
+            "2024-01-01 23:00:00",
+            "2024-01-01 23:00:00"
+          ],
+          "first": {
+            "value": 1200.0,
+            "unit": "ft³/s"
+          },
+          "second": {
+            "value": 1200.0,
+            "unit": "ft³/s"
+          },
+          "difference": {
+            "value": 0.0,
+            "unit": "ft³/s"
+          },
+          "tolerance_here": {
+            "value": 12.0,
+            "unit": "ft³/s"
+          }
+        },
+        "mean": {
+          "value": 0.0,
+          "unit": "ft³/s"
+        },
+        "size_99_percent": {
+          "value": 0.0,
+          "unit": "ft³/s"
+        },
+        "missing_in_first": 0,
+        "missing_in_second": 0,
+        "missing_in_both": 0,
+        "dry_in_both": 0,
+        "too_shallow": 0,
+        "wet_in_one": 0,
+        "reversed": 0
+      },
+      "hec_ras_runs_apart": {
+        "distance": {
+          "value": 0.0,
+          "unit": "ft³/s"
+        },
+        "place": "North Inflow",
+        "low_run": "First",
+        "low_run_time": "2024-01-01 23:00:00",
+        "high_run": "Repeat 2",
+        "high_run_time": "2024-01-01 23:00:00"
+      },
+      "times_left_out": [
+        0,
+        0
+      ],
+      "places_only_in": [
+        [],
+        []
+      ],
+      "lacks": []
+    },
+    {
+      "quantity": "Volume error",
+      "place_kind": "whole model",
+      "area": null,
+      "word": null,
+      "reason": null,
+      "detail": null,
+      "tolerance": null,
+      "wet_depth": null,
+      "volume_error": [
+        {
+          "error": {
+            "value": -2.5,
+            "unit": "Acre Feet"
+          },
+          "percent": {
+            "value": 0.125,
+            "unit": "%"
+          }
+        },
+        {
+          "error": {
+            "value": -2.5,
+            "unit": "Acre Feet"
+          },
+          "percent": {
+            "value": 0.125,
+            "unit": "%"
+          }
+        }
+      ],
+      "hec_ras_runs_apart": {
+        "distance": {
+          "value": 0.0,
+          "unit": "Acre Feet"
+        },
+        "place": null,
+        "low_run": "First",
+        "low_run_time": null,
+        "high_run": "Repeat 2",
+        "high_run_time": null
+      },
+      "times_left_out": [
+        0,
+        0
+      ],
+      "places_only_in": [
+        [],
+        []
+      ],
+      "lacks": []
+    }
+  ],
+  "times_only_in": [
+    [],
+    []
+  ],
+  "not_in_this_model": [],
+  "not_compared_not_built_yet": [],
+  "picture": {
+    "row": 0,
+    "time": null,
+    "largest_difference_marked": true,
+    "text": "Highest water surface, cells of 2D area North. Second minus first. The ring marks the largest difference, -1.703 ft at cell 0 (2024-01-02 01:00:00): first 11.75 ft, second 10.046875 ft."
+  }
+}

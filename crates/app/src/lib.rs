@@ -170,6 +170,7 @@ enum Pick {
     MklDir,
     GpuPlugin,
     Python,
+    Report,
 }
 
 /// Work on its own thread, whose answer is taken by the frame after it is ready.
@@ -291,6 +292,7 @@ impl Drop for App {
         self.validation.stop();
         let end = Instant::now() + SAVED_WITHIN;
         self.agent.snapshots.flush(end);
+        self.validation.saving.end(end);
         let waits = [
             self.saving.take().map(Writes::close),
             self.agent.writing.take().map(Writes::close),
@@ -1349,6 +1351,7 @@ impl App {
             .last_project
             .as_ref()
             .and_then(|p| p.parent().map(Path::to_owned));
+        let report = self.validation.saving.name();
         let job = Job::start(ctx, move || {
             let mut dialog = rfd::FileDialog::new();
             match what {
@@ -1362,9 +1365,15 @@ impl App {
                     // Endings only: `python*.exe` would show no file at all.
                     dialog = dialog.add_filter("Programs", &["exe"]);
                 }
+                Pick::Report => {
+                    let (folder, name) = report?;
+                    dialog = dialog.add_filter("Report", &["html"]);
+                    dialog = dialog.set_directory(folder).set_file_name(name);
+                }
                 _ => {}
             }
             match what {
+                Pick::Report => dialog.save_file(),
                 Pick::MklDir => dialog.pick_folder(),
                 _ => dialog.pick_file(),
             }
@@ -1389,6 +1398,11 @@ impl App {
         else {
             return;
         };
+        if what == Pick::Report {
+            // It changes nothing that other work uses.
+            self.validation.save(path, ctx);
+            return;
+        }
         let Some(path) = path else { return };
         // A question on screen, or work that has started, keeps its say.
         let working = self.busy() || self.opening.is_some() || self.make.working();
@@ -1421,6 +1435,7 @@ impl App {
                 }
                 self.open_project(&path, ctx);
             }
+            Pick::Report => {}
             Pick::Engine | Pick::MklDir | Pick::GpuPlugin | Pick::Python => {
                 // The window it was asked from is gone: its choice goes with it.
                 if !self.engine_files {

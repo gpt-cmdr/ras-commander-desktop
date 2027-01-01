@@ -213,6 +213,12 @@ pub fn clean(project: &Path, message: &str) -> String {
 
 /// Keep separate log lines so that a failure can lead with the last error.
 pub fn clean_lines(project: &Path, folders: &[&Path], message: &str) -> Vec<String> {
+    let lines = private_lines(project, folders, message);
+    lines.iter().map(|s| visible(s)).collect()
+}
+
+/// The lines of a text without folders, the computer's name and the user's, as long as they are.
+pub(crate) fn private_lines(project: &Path, folders: &[&Path], message: &str) -> Vec<String> {
     let mut roots = vec![(project.to_path_buf(), "the project's folder")];
     roots.extend(folders.iter().map(|p| (p.to_path_buf(), OMIT)));
     roots.push((std::env::temp_dir(), OMIT));
@@ -259,9 +265,16 @@ pub fn clean_lines(project: &Path, folders: &[&Path], message: &str) -> Vec<Stri
                     result = without_name(&result, &name);
                 }
             }
-            visible(result.trim())
+            result.trim().to_owned()
         })
         .collect()
+}
+
+/// Whether a name holds a folder. `</b>` in it is none.
+pub(crate) fn holds_path(name: &str) -> bool {
+    name.replace("</", "<")
+        .split_whitespace()
+        .any(contains_path)
 }
 
 const OMIT: &str = "[path omitted]";

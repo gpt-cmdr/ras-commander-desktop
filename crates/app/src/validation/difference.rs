@@ -1,6 +1,7 @@
 //! The only picture that can arrive belongs to the current row and time.
 //! Dropping the receiver also stops a read when a plan or pair goes away.
 use super::*;
+use crate::map::{Place as Ground, STREETS_CREDIT, Streets, difference_png};
 use rustgis_engine::{
     data::value::Value,
     geom::Coord,
@@ -78,11 +79,120 @@ struct Picture {
 
 type Read = Result<Option<Picture>, v::Refused>;
 
+/// A map without a place on the Earth, as the page shows it.
+fn plain(unit: &str) -> Ground {
+    Ground {
+        unit: unit.into(),
+        ..Default::default()
+    }
+}
+
+/// The colours that stand before an entry of the key.
+fn shades(k: usize, q: v::Quantity) -> [usize; 3] {
+    match (k, q) {
+        (_, FloodedCells) => [k; 3],
+        (3, _) => [3, 2, 1],
+        (6, _) => [4, 5, 6],
+        _ => [k; 3],
+    }
+}
+
+/// The picture of a report: the chosen row if it has a map, otherwise the highest water surface.
+pub(super) fn drawn(
+    c: &Arc<v::Comparison>,
+    chosen: Option<usize>,
+    streets: Option<&Streets>,
+    stop: &AtomicBool,
+    say: &dyn Fn(f64),
+) -> Result<Option<v::report::Picture>, String> {
+    let first = |cells: bool| {
+        c.rows.iter().position(|r| {
+            r.quantity == HighestWaterSurface
+                && mapped(r)
+                && matches!(r.kind, Kind::Cells(_)) == cells
+        })
+    };
+    let row = chosen
+        .filter(|&i| mapped(&c.rows[i]))
+        .or_else(|| first(true))
+        .or_else(|| first(false))
+        .ok_or("No row with a map was compared.")?;
+    let mut streets = streets.cloned();
+    let mut unplaced = None;
+    if let Some(s) = &mut streets {
+        // A result that states its own coordinate system is drawn with that, as on the map.
+        if let Ok(Some(own)) = ras_gui_core::layers::system(&c.files[0].path)
+            && let Ok(crs) = crate::map::on_the_ground(&own)
+        {
+            s.place.crs = crs;
+        }
+        if let Err(e) = s.place.system() {
+            unplaced = Some(format!("The street map is left out: {e}."));
+            streets = None;
+        }
+    }
+    let ground = streets
+        .as_ref()
+        .map_or_else(|| plain(c.unit), |s| s.place.clone());
+    let read = read(c.clone(), row, None, None, &ground, stop, say);
+    let Some(p) = read.map_err(|e| e.reason)? else {
+        return Ok(None);
+    };
+    let q = c.rows[row].quantity;
+    let ring = match p.jump.filter(|_| p.at.is_some()) {
+        Some(at) => shapes::on_map(&[vec![at; 2]], None, &ground)?
+            .first()
+            .and_then(|line| line.first().copied()),
+        None => None,
+    };
+    let (png, with) = difference_png(p.geometry.layer, ring, streets.as_ref())?;
+    let mut notes: Vec<_> = omitted(p.geometry.omitted, p.largest_missing)
+        .into_iter()
+        .collect();
+    notes.extend(unplaced);
+    if streets.is_some() && !with {
+        notes.push("The street map could not be loaded.".into());
+    }
+    let color = |k: usize| {
+        let [r, g, b, _] = COLORS[k].to_array();
+        [r, g, b]
+    };
+    let mut key = Vec::new();
+    for (k, what) in p.key {
+        let mut colors = shades(k, q).map(color).to_vec();
+        colors.dedup();
+        key.push((colors, what));
+    }
+    Ok(Some(v::report::Picture {
+        png,
+        row,
+        time: p.time,
+        marked: ring.is_some(),
+        key,
+        notes,
+        credit: with.then(|| STREETS_CREDIT.into()),
+    }))
+}
+
+/// What the map says of cells that it can't draw.
+fn omitted(number: usize, largest: bool) -> Option<String> {
+    Some(match number {
+        0 => return None,
+        1 if largest => "The cell with the largest difference has no valid outline.".into(),
+        1 => "1 cell has no valid outline in the file and isn't drawn.".into(),
+        n if largest => format!(
+            "{n} cells have no valid outline, including the one with the largest difference."
+        ),
+        n => format!("{n} cells have no valid outline in the file and aren't drawn."),
+    })
+}
+
 fn read(
     c: Arc<v::Comparison>,
     index: usize,
     time: Option<v::Moment>,
     previous: Option<Geometry>,
+    ground: &Ground,
     stop: &AtomicBool,
     say: &dyn Fn(f64),
 ) -> Read {
@@ -119,10 +229,12 @@ fn read(
             .iter()
             .map(|mut parts| usize::from(parts.next().is_none()))
             .sum();
-        (
-            shapes::differences(shapes, cells, c.unit == "ft", &COLORS),
-            omitted,
-        )
+        let layer = shapes::differences(shapes, cells, ground, &COLORS);
+        let layer = layer.map_err(|reason| v::Refused {
+            reason,
+            detail: None,
+        })?;
+        (layer, omitted)
     };
     say(0.9);
     let edge = most.map_or(0., |l| l.difference.abs());
@@ -350,7 +462,7 @@ impl Difference {
         let (cancel, percent, c) = (self.stop.clone(), self.percent.clone(), c.clone());
         let cache = self.picture.as_ref().map(|p| p.geometry.clone());
         self.job = Some(Job::start(ctx, move || {
-            let result = read(c.clone(), i, time, cache, &cancel, &|p| {
+            let result = read(c.clone(), i, time, cache, &plain(c.unit), &cancel, &|p| {
                 percent.store((100. * p) as usize, Ordering::Relaxed)
             });
             if result
@@ -498,12 +610,7 @@ impl Difference {
                     "Second minus first"
                 });
                 for (k, label) in &p.key {
-                    let shades = match (*k, r.quantity) {
-                        (_, FloodedCells) => [*k; 3],
-                        (3, _) => [3, 2, 1],
-                        (6, _) => [4, 5, 6],
-                        _ => [*k; 3],
-                    };
+                    let shades = shades(*k, r.quantity);
                     let (rect, _) =
                         ui.allocate_exact_size(egui::vec2(21., 12.), egui::Sense::hover());
                     for (i, shade) in shades.iter().enumerate() {
@@ -518,22 +625,8 @@ impl Difference {
                     ui.label(format!("Wet above {} {}", decimal(d), c.unit));
                 }
             });
-            match p.geometry.omitted {
-                0 => (),
-                1 if p.largest_missing => {
-                    ui.label("The cell with the largest difference has no valid outline.");
-                }
-                1 => {
-                    ui.label("1 cell has no valid outline in the file and isn't drawn.");
-                }
-                n if p.largest_missing => {
-                    ui.label(format!("{n} cells have no valid outline, including the one with the largest difference."));
-                }
-                n => {
-                    ui.label(format!(
-                        "{n} cells have no valid outline in the file and aren't drawn."
-                    ));
-                }
+            if let Some(text) = omitted(p.geometry.omitted, p.largest_missing) {
+                ui.label(text);
             }
             ui.horizontal_wrapped(|ui| {
                 if let Some(shown) = p.time {

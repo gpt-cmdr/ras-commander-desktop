@@ -56,6 +56,16 @@ impl<T> Fact<T> {
     fn optional(value: Option<T>) -> Self {
         value.map_or(Missing, Known)
     }
+    pub fn map<V>(self, to: impl FnOnce(T) -> V) -> Fact<V> {
+        match self {
+            Known(v) => Known(to(v)),
+            Missing => Missing,
+            Unknown => Unknown,
+            Unreadable => Unreadable,
+            NotApplicable => NotApplicable,
+            NotListed => NotListed,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
