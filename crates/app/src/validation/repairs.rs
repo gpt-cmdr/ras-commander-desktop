@@ -154,11 +154,13 @@ fn locked_file_is_not_a_change() {
     use std::os::windows::fs::OpenOptionsExt as _;
     with_page("locked check", |h, m| {
         compare_now(h);
-        let _lock = fs::File::options()
-            .read(true)
-            .share_mode(0)
-            .open(&m.solver)
-            .unwrap();
+        let _lock = soon(|| {
+            fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(&m.solver)
+                .inspect_err(|e| assert_eq!(e.raw_os_error(), Some(32), "{e}"))
+        });
         press(h, "Check files");
         wait(h, "check", |a| a.validation.work.is_none());
         h.get_by_label("Could not check the results.");
@@ -560,8 +562,53 @@ fn page(made: &Made) -> Window {
     h
 }
 
+fn click_during(h: &mut Window, name: &str, change: impl FnOnce(&mut App)) {
+    h.get_by_label(name).hover();
+    h.step();
+    let pos = h.get_by_label(name).rect().center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    h.event(button(true));
+    h.step();
+    change(h.state_mut());
+    h.event(button(false));
+    h.step();
+}
+
+#[test]
+fn a_notice_keeps_the_click_and_keyboard_on_the_page() {
+    with_page("notice while checking", |h, _| {
+        compare_now(h);
+        h.get_by_label("Tolerances").focus();
+        h.step();
+        let focused = |h: &Window| h.get_by_label("Tolerances").accesskit_node().is_focused();
+        assert!(focused(h));
+        let notice = |a: &mut App| a.report(Notice::General, "A notice".into());
+        notice(h.state_mut());
+        h.step();
+        assert!(focused(h));
+        h.state_mut().notices.clear();
+        h.step();
+        assert!(focused(h));
+        click_during(h, "Tolerances", notice);
+        assert!(h.state().validation.limits.is_some());
+        h.step();
+        click_during(h, "Check files", |a| a.notices.clear());
+        assert!(h.state().validation.work.is_some());
+        wait(h, "check", |a| a.validation.work.is_none());
+    });
+}
+
 fn compare_now(h: &mut Window) {
     press(h, "Compare");
+    compared(h);
+}
+
+fn compared(h: &mut Window) {
     let started = h.state().validation.work.is_some();
     wait(h, "comparison", |a| a.validation.work.is_none());
     h.run_steps(4);

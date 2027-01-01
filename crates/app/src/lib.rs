@@ -1006,14 +1006,17 @@ impl App {
             self.typing = typing(&ctx);
             return;
         }
-        if self.mode == Mode::Validate {
-            self.validate_page(ui);
-        } else {
-            if self.plans_pending {
-                self.plans_ready(&ctx);
+        // A notice coming or going must not take a click or the keyboard away from the page.
+        frame::steady(ui, "project page", |ui| {
+            if self.mode == Mode::Validate {
+                self.validate_page(ui);
+            } else {
+                if self.plans_pending {
+                    self.plans_ready(&ctx);
+                }
+                self.plans_page(ui, &ctx);
             }
-            self.plans_page(ui, &ctx);
-        }
+        });
         if self.closing {
             self.stopping_notice(&ctx);
         } else if self.confirm_close {

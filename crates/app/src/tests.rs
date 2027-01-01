@@ -33,10 +33,13 @@ pub(super) fn one_window() -> MutexGuard<'static, ()> {
 /// Tries this again while Windows refuses. It does for a moment after a program in a folder has ended, or
 /// while the window still reads there.
 #[track_caller]
-pub(super) fn soon(what: impl Fn() -> std::io::Result<()>) {
+pub(super) fn soon<T>(what: impl Fn() -> std::io::Result<T>) -> T {
     let start = Instant::now();
-    while let Err(e) = what() {
-        assert!(start.elapsed() < Duration::from_secs(20), "{e}");
+    loop {
+        match what() {
+            Ok(done) => return done,
+            Err(e) => assert!(start.elapsed() < Duration::from_secs(20), "{e}"),
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -73,6 +76,14 @@ pub(super) fn checked(app: &App) -> bool {
     app.key().is_some_and(|k| app.answers(&k).is_some())
 }
 
+/// The stand-in writes no real results. The snapshot worker reads them after the run and
+/// its notice can change the layout in the middle of the next click.
+pub(super) fn snapshot_notice(h: &mut Harness<'static, App>) {
+    wait(h, "word of its snapshot", |a| {
+        a.notices.iter().any(|(_, t)| t.starts_with("Snapshot: "))
+    });
+}
+
 /// Reads the project again, as is done when HEC-RAS has made files.
 pub(super) fn read_again(h: &mut Harness<'static, App>) {
     let ctx = h.ctx.clone();
@@ -107,7 +118,7 @@ pub(super) fn wait(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App
     let start = Instant::now();
     while !done(h.state()) {
         assert!(
-            start.elapsed() < Duration::from_secs(300),
+            start.elapsed() < Duration::from_secs(120),
             "timed out: {what}"
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -1782,6 +1793,13 @@ fn every_plan_of_a_project_runs_and_is_compared() {
 
 /// An app whose HEC-RAS is the stand-in, with two more plans that were never computed.
 pub(super) fn with_hec_ras(name: &str) -> (App, PathBuf) {
+    let mut app = App::new(Settings::default());
+    let dir = before_opening(&mut app, name);
+    open(&mut app, &dir.join("M.prj"));
+    (app, dir)
+}
+
+fn before_opening(app: &mut App, name: &str) -> PathBuf {
     let (prj, engine) = small_project(name);
     let dir = prj.parent().unwrap().to_owned();
     let listed = std::fs::read_to_string(&prj).unwrap();
@@ -1790,19 +1808,22 @@ pub(super) fn with_hec_ras(name: &str) -> (App, PathBuf) {
         let text = std::fs::read_to_string(dir.join("M.p04")).unwrap();
         std::fs::write(dir.join(format!("M.p{n}")), text.replace("04", n)).unwrap();
     }
+    app.make.tools = Some(Job::Ready(stand_in_tools(&engine)));
+    app.engine = Some(engine);
+    dir
+}
+
+/// A complete set so that opening the project does not start a search for missing tools.
+pub(super) fn stand_in_tools(engine: &Engine) -> Tools {
     let releases = ["6.4.1", "6.6", "7.0.2"].map(|name| Release {
         name: name.into(),
         exe: PathBuf::new(),
     });
-    let mut app = App::new(Settings::default());
-    app.make.tools = Some(Job::Ready(Tools {
+    Tools {
         releases: releases.into(),
         python: Some(engine.exe.clone()),
         ..Tools::default()
-    }));
-    app.engine = Some(engine);
-    open(&mut app, &prj);
-    (app, dir)
+    }
 }
 
 /// The names in a folder.
@@ -1825,9 +1846,17 @@ fn copies() -> bool {
 #[test]
 fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     let _window = one_window();
-    let (app, dir) = with_hec_ras("make");
-    let before = names(&dir);
+    let mut app = App::new(Settings::default());
+    let dir = before_opening(&mut app, "make");
+    let project_files = || {
+        let mut files = names(&dir);
+        files.retain(|n| !n.starts_with(ras_gui_core::stage::LOOK));
+        files
+    };
+    let before = project_files();
+    open(&mut app, &dir.join("M.prj"));
     let mut h = harness(app);
+    wait(&mut h, "first assessment", checked);
     let ctx = egui::Context::default();
     h.state_mut().select(3, &ctx);
     h.run_steps(3);
@@ -1837,13 +1866,22 @@ fn a_plan_without_files_gets_them_from_hec_ras_and_can_be_run() {
     wait(&mut h, "files", |a| {
         !a.make.working() && matches!(a.plan().unwrap().input, Input::Ready { .. })
     });
-    wait(&mut h, "assessment", checked);
-    // Looks at the other ticked plans have a folder of their own here until they end.
-    wait(&mut h, "the project's own files as they were", |_| {
-        let mut after = names(&dir);
-        after.retain(|n| n != "fast-unsteady-runs");
-        after == before
+    wait(&mut h, "selected and ticked plans", |a| {
+        checked(a) && a.looks.values().all(|look| look.job.ready().is_some())
     });
+    // A cancelled look can still be clearing up, even after it left the list.
+    soon(|| {
+        match names(&dir)
+            .iter()
+            .find(|n| n.starts_with(ras_gui_core::stage::LOOK))
+        {
+            Some(dir) => Err(std::io::Error::other(format!("look left {dir}"))),
+            None => Ok(()),
+        }
+    });
+    let mut after = project_files();
+    after.retain(|n| n != "fast-unsteady-runs");
+    assert_eq!(after, before);
     let app = h.state();
     assert_eq!(app.plan().unwrap().number, "p04");
     assert!(!app.ticked.contains("p04"));
