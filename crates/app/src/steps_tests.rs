@@ -1490,6 +1490,7 @@ fn keep_mesh_prior_with_old_python() {
         a.agent.step.as_ref().unwrap().2.ready().is_some()
     });
     h.get_by_label("Keep the 2D mesh: off");
+    h.get_by_label("Keeping the mesh needs RAS Commander 0.130.0.");
     press(&mut h, "Allow this run");
     done(&mut h);
     assert_eq!(
@@ -1587,10 +1588,8 @@ fn keep_mesh_question_checks_texts() {
     remove(dir);
 }
 
-#[test]
-fn keep_mesh_edits_and_run_card() {
-    let _window = one_window();
-    let (mut app, dir) = mesh_project("mesh edit", false);
+fn edited_mesh(name: &str) -> (App, PathBuf) {
+    let (mut app, dir) = mesh_project(name, false);
     fs::write(dir.join("M.g02.hdf"), TABLES).unwrap();
     fs::File::options()
         .write(true)
@@ -1599,6 +1598,13 @@ fn keep_mesh_edits_and_run_card() {
         .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
         .unwrap();
     open(&mut app, &dir.join("M.prj"));
+    (app, dir)
+}
+
+#[test]
+fn keep_mesh_edits_and_run_card() {
+    let _window = one_window();
+    let (app, dir) = edited_mesh("mesh edit");
     let mut h = harness(app);
     select(&mut h, 3);
     press(&mut h, "Run, Compute");
@@ -1660,4 +1666,81 @@ fn keep_mesh_refusal_on_plan_and_no_old_messages() {
         drop(h);
         remove(dir);
     }
+}
+
+#[test]
+fn keep_mesh_before_another_job_ends() {
+    let _window = one_window();
+    let (mut app, dir) = mesh_project("other job", false);
+    let plan = dir.join("M.p04");
+    fs::write(&plan, fs::read_to_string(&plan).unwrap() + "Fake=slow\n").unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = harness(app);
+    select(&mut h, 3);
+    press(&mut h, "Run, Compute");
+    start_mesh_job(&mut h);
+    wait(&mut h, "HEC-RAS", |a| a.make.stage("p04") == Some(true));
+    select(&mut h, 4);
+    press(&mut h, PRE);
+    h.run_steps(4);
+    press(&mut h, KEEP);
+    assert!(keeping(&h) && h.state().make.working());
+    wait(&mut h, "p04 finished", |a| {
+        !a.make.working() && a.make.refresh.is_none()
+    });
+    assert!(keeping(&h));
+    assert_eq!(records(&dir), ["p04 compute 6.6 written"]);
+    start_mesh_job(&mut h);
+    done(&mut h);
+    // The stand-in fails p05 after it receives the choice.
+    let project = h.state().project.as_ref().unwrap();
+    let runs = native::runs(&project.runs_dir(), &project.path);
+    let run = runs.iter().find(|r| r.plan == "p05").unwrap();
+    assert_eq!(run.task, native::Task::Prepare);
+    assert_eq!(run.mesh_kept, Some(true));
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn keep_mesh_before_start_explains_the_wait() {
+    let _window = one_window();
+    let (app, dir) = mesh_project("mesh wait", false);
+    let mut h = harness(app);
+    select(&mut h, 3);
+    press(&mut h, PRE);
+    let (_sender, answer) = std::sync::mpsc::channel();
+    h.state_mut().make.refresh = Some(Job::Working(answer));
+    h.run_steps(6);
+    assert!(h.get_by_label("Start job").accesskit_node().is_disabled());
+    h.get_by_label("Reading the project again");
+    picture(&mut h, "mesh waiting");
+    drop(h);
+    remove(dir);
+}
+
+#[test]
+fn keep_mesh_agent_warns_about_edits_only_when_on() {
+    let _window = one_window();
+    let (app, dir) = edited_mesh("agent mesh edit");
+    let mut h = harness(app);
+    for keep in [false, true] {
+        call(
+            &mut h,
+            "start_run",
+            json!({"step":"pre-compute","plan":"p04","keep_mesh":keep}),
+        )
+        .unwrap();
+        wait(&mut h, "approval", |a| {
+            a.agent.step.as_ref().unwrap().2.ready().is_some()
+        });
+        let text = "Edits since then that reshape the mesh are not used.";
+        assert_eq!(h.query_by_label(text).is_some(), keep);
+        if keep {
+            picture(&mut h, "mesh agent edits");
+        }
+        press(&mut h, "Decline");
+    }
+    drop(h);
+    remove(dir);
 }

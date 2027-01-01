@@ -1499,3 +1499,71 @@ fn engine_072_limits_are_specific_to_the_plan() {
         assert_eq!(a.thread_limit(8).is_some(), limit.is_some());
     }
 }
+
+#[test]
+fn native_rust_checks_the_plan_being_prepared_and_its_shared_files() {
+    for changed in ["prj", "g02", "u01", "p07", "p04"] {
+        let mut order = to_prepare(&format!("edit-{changed}"), "");
+        let project = &order.project;
+        let second = project.with_extension("p07");
+        std::fs::write(project, "Proj Title=M\nPlan File=p04\nPlan File=p07\n").unwrap();
+        std::fs::copy(&order.plans[0], &second).unwrap();
+        order.plans.push(second);
+        let texts = order
+            .plans
+            .iter()
+            .map(|p| Texts::of(project, p))
+            .collect::<Vec<_>>();
+        order.texts = Texts::all(&texts);
+        let go = project.parent().unwrap().with_file_name("go");
+        let edited = std::cell::Cell::new(false);
+        let end = worked(order.clone(), |step| {
+            if step.contains("p07") && !edited.replace(true) {
+                let path = project.with_extension(changed);
+                let old = std::fs::read_to_string(&path).unwrap();
+                std::fs::write(path, old.replace("Title=", "Title=Edited ")).unwrap();
+                std::fs::write(&go, "").unwrap();
+            }
+        });
+        assert!(edited.get());
+        let ok = changed == "p04";
+        assert_eq!(
+            end.0,
+            if ok { Ok(()) } else { Err(CHANGED.into()) },
+            "{changed}"
+        );
+        assert_eq!(made(&order.runs_dir, &order.plans[0]).len(), 1);
+        assert_eq!(
+            made(&order.runs_dir, &order.plans[1]).len(),
+            usize::from(ok)
+        );
+    }
+}
+
+#[test]
+fn native_refused_lock_names_the_plan_that_failed() {
+    let mut order = to_prepare("refused-second", "");
+    let second = order.project.with_extension("p03");
+    let text = std::fs::read_to_string(&order.plans[0]).unwrap();
+    std::fs::write(&second, text + "Fake=refusal\n").unwrap();
+    std::fs::write(
+        &order.project,
+        "Proj Title=M\nPlan File=p03\nPlan File=p04\n",
+    )
+    .unwrap();
+    order.plans.push(second);
+    (order.task, order.hec_ras, order.precompute) = (Task::Compute, Ok(hec_ras("6.6")), None);
+    order.texts = Texts::default();
+    let errors = std::cell::RefCell::new(Vec::new());
+    let end = worked(order, |s| {
+        if s.contains("ended with an error") {
+            errors.borrow_mut().push(s.to_owned());
+        }
+    });
+    assert!(end.1.contains("can't be kept"), "{end:?}");
+    let errors = errors.into_inner();
+    assert!(
+        !errors.is_empty() && errors.iter().all(|s| s.contains("p03")),
+        "{errors:?}"
+    );
+}

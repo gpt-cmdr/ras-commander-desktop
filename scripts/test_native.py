@@ -132,6 +132,7 @@ class KeepMesh(unittest.TestCase):
             ("0.130.0rc1", "2.0.0", "RAS Commander 0.130.0"),
             ("0.130.0", "2.0.0", ""),
             (None, "2.0.0", "version could not be read"),
+            ("no metadata", "2.0.0", "version could not be read"),
             ("0.130.0", "broken", "version could not be read"),
             ("0.129.1", "2.1.0", "RAS Commander 0.130.0"),
             ("0.130.0", "1.8.4", "Shapely 2"),
@@ -139,6 +140,8 @@ class KeepMesh(unittest.TestCase):
         ]:
             def installed(name):
                 if name == "ras-commander":
+                    if version == "no metadata":
+                        raise metadata.PackageNotFoundError(name)
                     return version
                 if shapely == "broken":
                     raise OSError("bad metadata")
