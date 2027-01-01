@@ -107,7 +107,7 @@ pub(super) struct Panel {
     solver: Option<Solver>,
     ticks: [Option<bool>; 2],
     failed: [Option<String>; 2],
-    intent: Arc<()>,
+    pub(super) intent: Arc<()>,
     pub(super) expected: Option<Expected>,
     pub(super) prepared: Option<PathBuf>,
 }
@@ -544,6 +544,7 @@ impl App {
             None => issues[j].is_none() && panel.ticks[j].unwrap_or(rows[j].result.is_empty()),
         });
         let waiting = batch.is_some_and(|b| b.permission.is_some());
+        let after_hec = batch.is_some_and(|b| b.todo[E] && b.running == Some(H));
         let reveal = waiting && panel.hint != Some(WAITING);
         let failures = batch.map_or(&panel.failed, |b| &b.why).clone();
         let progress = batch
@@ -576,6 +577,9 @@ impl App {
         }
         ui.separator();
         ui.heading("Run what is missing");
+        if let Some(why) = problem {
+            ui.small(why);
+        }
         let mut changed = false;
         let mut stop = None;
         let mut allow = None;
@@ -687,6 +691,8 @@ impl App {
                     look::read_as(&label, &s.read())
                 } else if busy {
                     ui.small(self.make.doing.text());
+                } else if j == E && after_hec {
+                    ui.small("Starts after HEC-RAS");
                 } else if pending {
                     ui.small("Checking files…");
                 } else if plan.is_none() {
@@ -697,7 +703,11 @@ impl App {
                         .as_ref()
                         .or(issues[j].as_ref())
                         .unwrap_or(&states[j]);
-                    let short = before::first_reason(why);
+                    let short = if j == H && failures[H].is_some() {
+                        why.lines().next().unwrap_or(why)
+                    } else {
+                        before::first_reason(why)
+                    };
                     ui.small(short);
                     if short != why {
                         ui.collapsing(format!("Why? · {title}"), |ui| ui.label(why));
@@ -705,7 +715,7 @@ impl App {
                 }
             });
         }
-        for s in problem.iter().chain(&difference) {
+        if let Some(s) = &difference {
             ui.add_space(4.);
             ui.small(s);
         }
@@ -822,9 +832,36 @@ impl App {
         }
     }
 
+    pub(crate) fn batch_check(&self) -> Option<(String, &'static str)> {
+        let b = self.batch.as_ref()?;
+        if let Some(check) = &b.checking {
+            if self.mode == Mode::Validate && self.validation.number == b.plan {
+                return None;
+            }
+            let pct = check.percent.load(Relaxed);
+            return Some(if pct > 100 {
+                ("Checking results…".into(), "Stop checking results")
+            } else {
+                (
+                    format!("Checking terrain, {pct} %"),
+                    "Stop checking terrain",
+                )
+            });
+        }
+        (b.running == Some(E) && b.prepared_here && !self.make.working() && !self.busy()).then(
+            || {
+                (
+                    format!("Checking files for {}", b.plan),
+                    "Stop checking files",
+                )
+            },
+        )
+    }
+
     pub(crate) fn stop_batch(&mut self) {
         let page = &mut self.validation;
         if let Some(b) = self.batch.take().filter(|b| b.plan == page.number) {
+            page.missing.failed = b.why;
             page.missing.hint = Some(if b.permission.is_some() {
                 OMITTED
             } else {
@@ -833,14 +870,39 @@ impl App {
         }
     }
     pub(crate) fn poll_batch(&mut self, ctx: &egui::Context) {
-        self.batch = self.batch.take().and_then(|b| self.advance_batch(b, ctx))
+        self.batch = self.batch.take().and_then(|b| self.advance_batch(b, ctx));
+        let page = &mut self.validation;
+        if let Some(b) = &page.ready {
+            if self.batch.is_some() || !Arc::ptr_eq(&page.missing.intent, &b.intent) {
+                page.ready = None;
+            } else if self.mode == Mode::Validate && page.number == b.plan && page.work.is_none() {
+                let ready = page.ready.take().unwrap();
+                self.finish_batch(*ready, ctx);
+            }
+        }
+        if self.validation.ready.is_none() {
+            self.notices.retain(|(kind, _)| *kind != Notice::Comparison);
+        }
+    }
+
+    pub(crate) fn show_comparison(&mut self) {
+        let page = &mut self.validation;
+        if let Some(b) = &page.ready
+            && let Some(project) = &self.project
+            && let Some(i) = project.plans.iter().position(|p| p.number == b.plan)
+        {
+            if page.plan != Some(i) {
+                page.choose(project, &self.runs, i);
+            }
+            self.mode = Mode::Validate;
+        }
     }
     fn advance_batch(&mut self, mut b: Box<Batch>, ctx: &egui::Context) -> Option<Box<Batch>> {
         let project = self.project.clone().filter(|p| p.path == b.project)?;
         let i = project.plans.iter().position(|p| p.number == b.plan)?;
         let p = &project.plans[i];
-        let here = self.mode == Mode::Validate && self.validation.number == b.plan;
-        if !here || self.validation.limits.is_some() {
+        let here = self.validation.number == b.plan;
+        if self.validation.limits.is_some() {
             self.validation.missing.disarm()
         }
         ctx.request_repaint_after(Duration::from_millis(100));
@@ -872,7 +934,16 @@ impl App {
             };
             b.expected = files.clone();
             if check.final_check {
-                self.finish_batch(*b, ctx);
+                if Arc::ptr_eq(&self.validation.missing.intent, &b.intent) {
+                    b.checking = None;
+                    if self.mode != Mode::Validate {
+                        self.report(
+                            Notice::Comparison,
+                            format!("The comparison for {} is ready.", b.plan),
+                        );
+                    }
+                    self.validation.ready = Some(b);
+                }
                 return None;
             }
             b.checking = None;
@@ -968,12 +1039,13 @@ impl App {
             b.job = self.make.jobs.get(&b.plan).cloned();
             b.running = Some(H);
         } else if b.permission.is_none() {
-            if self.validation.number != b.plan {
-                return None;
+            if here {
+                self.validation.missing.failed = b.why.clone();
             }
-            self.validation.missing.failed = b.why.clone();
             if !b.automatic(&self.validation.missing.intent, [false; 2]) {
-                self.validation.notice = Some(MANUAL);
+                if here {
+                    self.validation.notice = Some(MANUAL);
+                }
                 return None;
             }
             b.verify(ctx, true)
@@ -982,9 +1054,6 @@ impl App {
     }
     fn finish_batch(&mut self, b: Batch, ctx: &egui::Context) {
         let page = &mut self.validation;
-        if !Arc::ptr_eq(&page.missing.intent, &b.intent) || page.work.is_some() {
-            return;
-        }
         let results = &b.expected.results;
         let entries = &mut page.entries;
         let at = |j: usize| entries.iter().position(|e| e.path == results[j][0].path);

@@ -43,6 +43,7 @@ pub(super) enum Answer {
 #[derive(Default)]
 pub(super) struct Page {
     missing: missing::Panel,
+    ready: Option<Box<Batch>>,
     pub(super) plan: Option<usize>,
     number: String,
     project: String,
@@ -533,7 +534,12 @@ impl Page {
     }
 
     fn choose(&mut self, project: &Project, runs: &[Record], i: usize) {
+        // Looking at a different plan leaves an approved comparison pending.
+        let intent = self.missing.intent.clone();
+        let ready = self.ready.take();
         self.clear();
+        self.missing.intent = intent;
+        self.ready = ready;
         self.plan = Some(i);
         let p = &project.plans[i];
         self.number.clone_from(&p.number);
@@ -856,6 +862,7 @@ impl App {
                             ui.label(reason);
                         }
                         let mut failure = self.make.failed.get(&plan.number).map(String::as_str);
+                        let mut cancelled = Vec::new();
                         for run in project
                             .hec_ras_runs
                             .iter()
@@ -864,6 +871,14 @@ impl App {
                             if let Some(why) = run.why() {
                                 if failure == Some(why) {
                                     failure = None;
+                                }
+                                if run.status() == Status::Cancelled {
+                                    cancelled.push((
+                                        results_panel::hec_ras_run_name(run),
+                                        run.started_ms,
+                                        None,
+                                    ));
+                                    continue;
                                 }
                                 ui.label(format!(
                                     "{} · {} · {why}",
@@ -880,6 +895,14 @@ impl App {
                             .iter()
                             .filter(|r| r.plan == plan.number && r.status != Status::Written)
                         {
+                            if r.status == Status::Cancelled {
+                                cancelled.push((
+                                    run_label(r),
+                                    r.started_unix.saturating_mul(1000),
+                                    r.message.as_deref(),
+                                ));
+                                continue;
+                            }
                             let status = match r.status {
                                 Status::Running | Status::Starting => "Running",
                                 s => results_panel::status(s).1,
@@ -889,6 +912,16 @@ impl App {
                             if let Some(m) = &r.message {
                                 ui.label(m);
                             }
+                        }
+                        if !cancelled.is_empty() {
+                            ui.collapsing(format!("Cancelled runs ({})", cancelled.len()), |ui| {
+                                for (name, date, reason) in cancelled {
+                                    ui.label(format!("{name} · {}", date_text(date, false)));
+                                    if let Some(why) = reason.filter(|s| *s != "Cancelled") {
+                                        ui.label(why);
+                                    }
+                                }
+                            });
                         }
                         for a in self.running.iter().filter(|a| a.run.plan == plan.number) {
                             let name = a.run.resumed().map(run_label).unwrap_or_else(|| {

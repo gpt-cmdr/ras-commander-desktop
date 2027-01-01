@@ -1030,9 +1030,11 @@ fn what_a_person_was_asked_about() {
             wait("the program", || !runs_on(&program));
         }
         let (job, runs) = model.open();
-        assert!(
-            job.is_none() && runs.iter().all(|r| r.why() == Some(CHANGED)),
-            "{runs:?}"
+        assert!(job.is_none());
+        let [run] = &runs[..] else { panic!("{runs:?}") };
+        assert_eq!(
+            (&*run.plan, run.status(), run.why()),
+            ("p07", Status::Failed, Some(CHANGED))
         );
         assert!(
             made(&order.runs_dir, &order.plans[0]).is_empty(),
@@ -3421,4 +3423,26 @@ fn old_commander_before_copy() {
         "{news:?}"
     );
     assert!(end.unwrap_err().contains("0.96.2"));
+}
+
+#[test]
+fn an_edit_of_a_prepared_plan_does_not_stop_the_fallback() {
+    let model = Model::new("already prepared");
+    let order = model.order("asked 04 07 05");
+    let first = order.plans[0].clone();
+    let mut work = Work::start(order, || ());
+    wait("second plan", || {
+        work.news()
+            .iter()
+            .any(|s| matches!(s,Said::Doing(d) if d.plan.as_deref()==Some("p07")))
+    });
+    fs::write(first, "Plan Title=Changed\n").unwrap();
+    model.go();
+    let (end, news) = ended(work);
+    assert_eq!(end, Ok(()), "{news:?}");
+    assert!(
+        news.iter()
+            .any(|s| matches!(s,Said::Ended(p,Some(why)) if p=="p05" && why.contains("no files"))),
+        "{news:?}"
+    );
 }

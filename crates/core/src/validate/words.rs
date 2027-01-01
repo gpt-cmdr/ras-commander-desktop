@@ -427,6 +427,19 @@ impl Said {
     }
 }
 
+/// The mesh choice belongs to the run, even if the plan has changed since.
+pub fn mesh_line(on: bool) -> &'static str {
+    if on {
+        "Keep the 2D mesh: on"
+    } else {
+        "Keep the 2D mesh: off"
+    }
+}
+
+pub fn mesh_of(file: &super::ResultFile) -> Option<&'static str> {
+    file.origin.record.as_ref().ok()?.mesh_kept.map(mesh_line)
+}
+
 /// Where a result comes from and how its run went. What can't apply to it is left out.
 pub fn origin(run: &Run) -> Vec<Said> {
     let mut all = Vec::new();

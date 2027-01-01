@@ -192,13 +192,7 @@ fn under_title(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-pub(super) fn mesh_line(on: bool) -> &'static str {
-    if on {
-        "Keep the 2D mesh: on"
-    } else {
-        "Keep the 2D mesh: off"
-    }
-}
+pub(super) use ras_gui_core::validate::words::mesh_line;
 
 impl App {
     pub(super) fn native_step(&self, p: &PlanRow, task: Task) -> Option<(&str, bool)> {

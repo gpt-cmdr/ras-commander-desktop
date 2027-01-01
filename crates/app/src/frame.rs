@@ -288,12 +288,15 @@ impl App {
         }
     }
 
-    /// What could not be done, newest first.
+    /// Notices, newest first.
     pub(super) fn notices(&mut self, ui: &mut Ui) {
         let (mut dismissed, mut off) = (None, None);
+        let mut compare = false;
         let mut show = |ui: &mut Ui, i: usize| {
             let (kind, text) = &self.notices[i];
-            let tone = if *kind == Notice::Settings {
+            let tone = if *kind == Notice::Comparison {
+                Tone::Good
+            } else if *kind == Notice::Settings {
                 Tone::Warn
             } else {
                 Tone::Bad
@@ -302,6 +305,9 @@ impl App {
                 ui.horizontal(|ui| {
                     if ui.button("Dismiss").clicked() {
                         dismissed = Some(i);
+                    }
+                    if *kind == Notice::Comparison && ui.button("Show comparison").clicked() {
+                        compare = true;
                     }
                     if let Notice::Consent(of, details, again) = kind {
                         if *again && ui.button("Turn off again").clicked() {
@@ -338,6 +344,9 @@ impl App {
                         }
                     });
             });
+        }
+        if compare {
+            self.show_comparison();
         }
         if let Some(i) = dismissed {
             self.notices.remove(i);
@@ -548,6 +557,9 @@ impl App {
     /// What goes on that can be stopped.
     fn going(&self) -> Vec<Going> {
         let mut going: Vec<Going> = Vec::new();
+        if let Some((text, stop)) = self.batch_check() {
+            going.push((text.clone(), text, stop, Self::stop_batch));
+        }
         if let Some(text) = self.validation.progress() {
             going.push((text.clone(), text, "Stop comparison", |a| {
                 a.validation.stop()

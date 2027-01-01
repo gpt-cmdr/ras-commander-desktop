@@ -337,7 +337,12 @@ fn missing_never_restarts_an_unsettled_attempt() {
     assert!(app.runs[0].unresolved());
     let mut h = page(app);
     until(&mut h, "unknown", |a| a.validation.missing.checked());
-    h.get_by_label_contains("It isn't known whether");
+    picture(&mut h, "leftovers unknown small");
+    let why = h.get_by_label_contains("It isn't known whether").rect();
+    assert!(
+        why.bottom() < h.get_by_label("Run and compare").rect().top(),
+        "{why:?}"
+    );
     assert!(
         h.get_by_label("Run and compare")
             .accesskit_node()
@@ -1206,10 +1211,7 @@ fn missing_guard_10_left_and_returned() {
     release_solver(&mut h);
     settled(&mut h);
     assert_eq!(counts(h.state()), (1, 1));
-    assert!(
-        h.state().validation.table.is_none(),
-        "started after leaving Validate"
-    );
+    assert!(h.state().validation.table.is_some(), "{}", words(&h));
     close_test(h);
 }
 #[test]
@@ -1826,6 +1828,16 @@ fn missing_medium_window() {
 #[test]
 fn missing_round2_stop_the_check_and_lock_both_lists() {
     let _window = one_window();
+    stop_check(false);
+}
+
+#[test]
+fn stop_check_on_plans() {
+    let _window = one_window();
+    stop_check(true);
+}
+
+fn stop_check(plans: bool) {
     let (app, _) = project("checking-lists", "compare");
     let mut h = page(app);
     question(&mut h);
@@ -1850,6 +1862,16 @@ fn missing_round2_stop_the_check_and_lock_both_lists() {
             h.get_by_label(label).accesskit_node().is_disabled(),
             "{label}"
         );
+    }
+    if plans {
+        press(&mut h, "Plans");
+        h.run_steps(4);
+        press(&mut h, "Stop checking terrain");
+        release.send(checked).unwrap();
+        settled(&mut h);
+        assert_eq!(counts(h.state()), (0, 0));
+        close_test(h);
+        return;
     }
     progress.store(101, Relaxed);
     h.run_steps(3);
@@ -1920,6 +1942,8 @@ fn missing_round2_single_release_does_not_open_a_list() {
 }
 
 fn late(name: &str, action: &str, during: bool) {
+    let fails = action == "omit failed";
+    let action = if fails { "Leave it out" } else { action };
     let (mut app, dir) = project(name, "compare");
     let plan = dir.join("M.p02");
     let text = fs::read_to_string(&plan)
@@ -1927,7 +1951,9 @@ fn late(name: &str, action: &str, during: bool) {
         .replace("Then=compare", "Then=breach, compare\nFake=whole\n");
     fs::write(
         plan,
-        text + if during || action == "Leave it out" {
+        text + if fails {
+            "Fake=fails\n"
+        } else if during || action == "Leave it out" {
             "Fake=slow\n"
         } else {
             ""
@@ -1945,7 +1971,7 @@ fn late(name: &str, action: &str, during: bool) {
     };
     let said = run(&mut h);
     until(&mut h, "HEC-RAS", |a| {
-        if during || action == "Leave it out" {
+        if during || action == "Leave it out" && !fails {
             a.make.stage("p02") == Some(true) && a.make.computes()
         } else {
             counts(a).0 == 1 && !a.make.working()
@@ -1991,6 +2017,11 @@ fn late(name: &str, action: &str, during: bool) {
         fs::write(dir.join("M.g01"), "Geom Title=Edited\n").unwrap();
     }
     press(&mut h, if action == "edit" { allow } else { action });
+    if during && action == allow {
+        assert!(h.state().make.working());
+        h.get_by_label("Starts after HEC-RAS");
+        picture(&mut h, "leftovers waiting small");
+    }
     settled(&mut h);
     assert_eq!(
         h.state().validation.table.is_some(),
@@ -2006,6 +2037,11 @@ fn late(name: &str, action: &str, during: bool) {
     } else {
         assert_eq!(counts(h.state()).1, 0);
         h.get_by_label("The solver was not run.");
+    }
+    if fails {
+        h.get_by_label("no files");
+        h.get_by_label("Why? · HEC-RAS");
+        picture(&mut h, "leftovers omitted wide");
     }
     close_test(h);
 }
@@ -2023,6 +2059,11 @@ fn missing_round3_after() {
 fn missing_round3_leave() {
     let _window = one_window();
     roomy(|| late("late-leave", "Leave it out", false))
+}
+#[test]
+fn leave_it_out_keeps_the_hec_ras_failure() {
+    let _window = one_window();
+    roomy(|| late("left out after failure", "omit failed", false))
 }
 #[test]
 fn missing_round3_stop() {
@@ -2133,6 +2174,10 @@ fn missing_round3_other_plan() {
     release_solver(&mut h);
     settled(&mut h);
     assert!(seen.contains("p02 is running"), "{seen}");
+    assert_eq!(h.state().validation.number, "p03");
+    press(&mut h, "p02  Large storm");
+    settled(&mut h);
+    assert!(h.state().validation.table.is_some(), "{}", words(&h));
     close_test(h);
 }
 #[test]
@@ -2279,5 +2324,172 @@ fn a_report_after_run_and_compare_says_nothing_of_dates_if_records_do() {
     let mut h = page(app);
     run(&mut h);
     report_says_as_much(&mut h, &dir, false);
+    close_test(h);
+}
+
+#[test]
+fn ready_on_plans_has_one_way_back_to_the_batch() {
+    let _window = one_window();
+    let (mut h, _) = held_pair("ready elsewhere");
+    press(&mut h, "Plans");
+    release_solver(&mut h);
+    settled(&mut h);
+    assert!(h.state().mode == Mode::Plans);
+    h.get_by_label("The comparison for p02 is ready.");
+    picture(&mut h, "leftovers ready small");
+    press(&mut h, "Show comparison");
+    settled(&mut h);
+    assert!(h.state().mode == Mode::Validate);
+    assert!(h.state().validation.table.is_some(), "{}", words(&h));
+    assert!(h.query_by_label("Show comparison").is_none());
+    close_test(h);
+}
+
+#[test]
+fn reload_during_the_solver_keeps_the_batch() {
+    let _window = one_window();
+    let (mut h, dir) = held_pair("reload solver");
+    let before = h.state().project.clone().unwrap();
+    h.key_press(egui::Key::F5);
+    until(&mut h, "F5", |a| {
+        !Arc::ptr_eq(&before, a.project.as_ref().unwrap())
+    });
+    let ctx = h.ctx.clone();
+    h.state_mut().open_project(&dir.join("M.prj"), &ctx);
+    until(&mut h, "reload", |a| a.being_read().is_none());
+    release_solver(&mut h);
+    settled(&mut h);
+    assert!(
+        !words(&h).contains("open in another window"),
+        "{}",
+        words(&h)
+    );
+    assert_eq!(counts(h.state()), (1, 1));
+    assert!(h.state().validation.table.is_some(), "{}", words(&h));
+    close_test(h);
+}
+
+#[test]
+fn cancelled_runs_expand_together() {
+    let _window = one_window();
+    let (mut app, dir) = project("cancelled", "compare");
+    let prj = dir.join("M.prj");
+    for name in ["first", "second"] {
+        crate::runs_tests::earlier(&prj, "p02", name, "cancelled", 1);
+    }
+    open(&mut app, &prj);
+    let mut h = page(app);
+    assert_eq!(counts(h.state()), (0, 2));
+    assert!(!words(&h).contains("It was refused."));
+    press(&mut h, "Cancelled runs (2)");
+    h.run_steps(8);
+    assert_eq!(h.query_all_by_label("It was refused.").count(), 2);
+    close_test(h);
+}
+
+#[test]
+fn stop_while_the_engine_checks_the_prepared_files() {
+    let _window = one_window();
+    let (mut app, dir) = project("stop prepared", "compare");
+    let plan = dir.join("M.p02");
+    fs::write(
+        &plan,
+        fs::read_to_string(&plan)
+            .unwrap()
+            .replace("Then=compare", "Then=slow check\nFake=whole"),
+    )
+    .unwrap();
+    fs::remove_file(dir.join("M.p02.tmp.hdf")).unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    run(&mut h);
+    until(&mut h, "checking the new files", |a| {
+        a.batch.as_ref().is_some_and(|b| b.running == Some(E))
+            && !a.make.working()
+            && a.being_read().is_none()
+            && !a.busy()
+    });
+    press(&mut h, "Stop checking files");
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (0, 0));
+    h.get_by_label(STOPPED);
+    close_test(h);
+}
+
+#[test]
+fn a_failed_repeat_without_a_record_cannot_use_the_older_run() {
+    let _window = one_window();
+    let (app, _) = project("no new record", "compare");
+    let mut h = page(app);
+    run(&mut h);
+    settled(&mut h);
+    until(&mut h, "checked", |a| a.validation.missing.checked());
+    tick(&mut h, "HEC-RAS");
+    question(&mut h);
+    // The job ended before it could write even its first record.
+    let app = h.state_mut();
+    let mut b = app.before.take().unwrap().compare.unwrap();
+    b.todo[H] = false;
+    b.running = Some(H);
+    b.job = Some("missing".into());
+    app.make
+        .failed
+        .insert("p02".into(), "Could not make a copy.".into());
+    app.validation.table = None;
+    app.batch = Some(b);
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (1, 1));
+    assert!(h.state().validation.table.is_none());
+    assert_eq!(
+        h.state().validation.missing.failed[H].as_deref(),
+        Some("Could not make a copy.")
+    );
+    close_test(h);
+}
+
+#[test]
+fn an_edit_while_the_solver_is_queued_is_seen_before_it_starts() {
+    let _window = one_window();
+    let (app, dir) = project("queued edit", "compare");
+    let mut h = page(app);
+    question(&mut h);
+    let mut b = h.state_mut().before.take().unwrap().compare.unwrap();
+    let mut request = b.request.take().unwrap();
+    request.approved = Some(b.expected.model.clone());
+    h.state_mut().queue.push_back(request);
+    assert!(h.state().waiting("p02"));
+    fs::write(dir.join("M.g01"), "Geom Title=Changed\n").unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().start_waiting(&ctx);
+    settled(&mut h);
+    let run = &h.state().runs[0];
+    assert_eq!(run.status, Status::Failed);
+    assert!(run.message.as_deref().unwrap().contains(native::CHANGED));
+    close_test(h);
+}
+
+#[test]
+fn a_manual_comparison_after_returning_takes_precedence() {
+    let _window = one_window();
+    let (mut h, _) = held_pair("manual after look");
+    release_solver(&mut h);
+    settled(&mut h);
+    until(&mut h, "checked", |a| a.validation.missing.checked());
+    tick(&mut h, ENGINE);
+    run(&mut h);
+    solver_folder(&mut h);
+    press(&mut h, "p03  Large storm after");
+    press(&mut h, "p02  Large storm");
+    h.run_steps(5);
+    tick(&mut h, "Compare");
+    until(&mut h, "manual", |a| a.validation.work.is_none());
+    let manual = h.state().validation.table.clone().unwrap();
+    release_solver(&mut h);
+    settled(&mut h);
+    assert_eq!(counts(h.state()), (1, 2));
+    assert!(Arc::ptr_eq(
+        &manual,
+        h.state().validation.table.as_ref().unwrap()
+    ));
     close_test(h);
 }
