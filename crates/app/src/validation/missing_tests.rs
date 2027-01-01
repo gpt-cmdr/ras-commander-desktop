@@ -513,6 +513,7 @@ fn missing_prepares_once_before_the_first_solver_run() {
     let mut h = page(app);
     question(&mut h);
     h.get_by_label_contains("Pre-compute with");
+    h.get_by_label("The engine can ask for a permission after Pre-compute.");
     assert!(!h.state().make.working());
     press(&mut h, "Start runs");
     settled(&mut h);
@@ -1738,8 +1739,9 @@ fn missing_round2_tools_are_looked_for_meanwhile() {
         .parent()
         .unwrap()
         .to_owned();
-    does(&dir, "02", "hold pair");
     let mut h = page(app);
+    ready(&mut h);
+    does(&dir, "02", "hold pair");
     run(&mut h);
     let folder = solver_folder(&mut h);
     let ctx = h.ctx.clone();
@@ -1907,5 +1909,283 @@ fn missing_round2_single_release_does_not_open_a_list() {
             .is_disabled()
     );
     assert!(!h.get_by_label("HEC-RAS").accesskit_node().is_disabled());
+    close_test(h);
+}
+
+fn late(name: &str, action: &str, during: bool) {
+    let (mut app, dir) = project(name, "compare");
+    let plan = dir.join("M.p02");
+    let text = fs::read_to_string(&plan)
+        .unwrap()
+        .replace("Then=compare", "Then=breach, compare\nFake=whole\n");
+    fs::write(plan, text + if during { "Fake=slow\n" } else { "" }).unwrap();
+    fs::remove_file(dir.join("M.p02.tmp.hdf")).unwrap();
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = if during {
+        page(app)
+    } else {
+        let mut h = sized(app, [1280., 720.], 1.);
+        press(&mut h, "Validate");
+        h
+    };
+    let said = run(&mut h);
+    until(&mut h, "HEC-RAS", |a| {
+        if during {
+            a.make.stage("p02") == Some(true) && a.make.computes()
+        } else {
+            counts(a).0 == 1 && !a.make.working()
+        }
+    });
+    assert!(h.state().batch.is_some(), "{}", words(&h));
+    assert_eq!(counts(h.state()).1, 0);
+    h.get_by_label_contains("breaches. Results may differ");
+    h.get_by_label_contains("0.10 ft");
+    h.get_by_label("Why?");
+    assert!(said.contains("permission after Pre-compute."));
+    let allow = "Allow and run";
+    for button in [allow, "Leave it out"] {
+        assert!(
+            h.ctx
+                .content_rect()
+                .contains_rect(h.get_by_label(button).rect())
+        );
+    }
+    if action == allow {
+        picture(&mut h, name);
+    }
+    if action == "edit" {
+        fs::write(dir.join("M.g01"), "Geom Title=Edited\n").unwrap();
+    }
+    press(&mut h, if action == "edit" { allow } else { action });
+    settled(&mut h);
+    assert_eq!(
+        h.state().validation.table.is_some(),
+        action == allow,
+        "{}",
+        words(&h)
+    );
+    if action == allow {
+        assert_eq!(counts(h.state()), (1, 1));
+        assert!(!words(&h).contains("prepared files belong"));
+    } else if action == "edit" {
+        assert!(words(&h).contains("changed"), "{}", words(&h));
+    } else {
+        assert_eq!(counts(h.state()).1, 0);
+        h.get_by_label("The solver was not run.");
+    }
+    close_test(h);
+}
+#[test]
+fn missing_round3_during() {
+    let _window = one_window();
+    roomy(|| late("missing-permission-small", "Allow and run", true))
+}
+#[test]
+fn missing_round3_after() {
+    let _window = one_window();
+    roomy(|| late("missing-permission", "Allow and run", false))
+}
+#[test]
+fn missing_round3_leave() {
+    let _window = one_window();
+    roomy(|| late("late-leave", "Leave it out", false))
+}
+#[test]
+fn missing_round3_stop() {
+    let _window = one_window();
+    roomy(|| late("late-stop", "Stop HEC-RAS", true))
+}
+#[test]
+fn missing_round3_edit() {
+    let _window = one_window();
+    roomy(|| late("late-edit", "edit", false))
+}
+
+#[test]
+fn missing_round3_edited_after_preparation() {
+    let _window = one_window();
+    let (app, dir) = project("rev3-edited", "compare");
+    let mut h = page(app);
+    run(&mut h);
+    settled(&mut h);
+    let g = dir.join("M.g01");
+    let file = fs::File::options().write(true).open(g).unwrap();
+    file.set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
+        .unwrap();
+    drop(file);
+    read_again(&mut h);
+    until(&mut h, "same model", |a| a.validation.missing.checked());
+    assert!(
+        h.state().project.as_ref().unwrap().plans[1]
+            .edits()
+            .is_some()
+    );
+    tick(&mut h, ENGINE);
+    question(&mut h);
+    h.get_by_label_contains("Pre-compute with");
+    close_test(h);
+}
+
+#[test]
+fn missing_round3_lists() {
+    let _window = one_window();
+    let (mut app, _) = project("rev3-lists", "only amg");
+    app.make.release = Some("9.0".into());
+    let mut h = page(app);
+    until(&mut h, "choices", |a| a.validation.missing.checked());
+    for label in ["Solver", "HEC-RAS version"] {
+        assert!(
+            !h.get_by_label(label).accesskit_node().is_disabled(),
+            "{label}"
+        );
+    }
+    close_test(h);
+}
+
+#[test]
+fn missing_round3_new_first() {
+    let _window = one_window();
+    roomy(|| {
+        let (mut h, _, _) = main_case("rev3-first", "6.6", "6.60", &["7.0.2"], 0);
+        ready(&mut h);
+        tick(&mut h, "HEC-RAS");
+        let said = run(&mut h);
+        settled(&mut h);
+        let c = h.state().validation.table.as_ref().expect("new pair");
+        assert_eq!(c.files.len(), 2);
+        assert!(
+            said.contains("HEC-RAS 7.0.2 makes a new first result.")
+                && !said.contains("One more run"),
+            "{said}"
+        );
+        close_test(h);
+    })
+}
+#[test]
+fn missing_round3_dates() {
+    let _window = one_window();
+    roomy(|| {
+        let (mut h, _, _) = main_case("rev3-date", "6.6", "6.60", &["6.6"], 0);
+        let said = run(&mut h);
+        settled(&mut h);
+        until(&mut h, "ready", |a| a.validation.missing.checked());
+        let all = words(&h);
+        assert_eq!(
+            all.matches("Inputs compared by date only.").count(),
+            1,
+            "{all}"
+        );
+        assert!(all.contains(
+            "Whether the solver's prepared files belong to these inputs is known by date only."
+        ));
+        assert!(!all.contains("isn’t known") && !all.contains(".. One more"));
+        let q = said.rsplit("Run and compare p02?").next().unwrap();
+        assert!(
+            q.contains("Use the HEC-RAS 6.6 result of ") && !q.contains("There is one"),
+            "{q}"
+        );
+        close_test(h);
+    })
+}
+
+#[test]
+fn missing_round3_other_plan() {
+    let _window = one_window();
+    let (mut h, _) = held_pair("rev3-other");
+    press(&mut h, "p03  Large storm after");
+    until(&mut h, "checked", |a| a.validation.missing.checked());
+    let seen = words(&h);
+    release_solver(&mut h);
+    settled(&mut h);
+    assert!(seen.contains("p02 is running"), "{seen}");
+    close_test(h);
+}
+#[test]
+fn missing_round3_reading() {
+    let _window = one_window();
+    let (app, _) = project("rev3-reading", "compare");
+    let mut h = page(app);
+    ready(&mut h);
+    let (_keep, wait) = std::sync::mpsc::channel();
+    h.state_mut().make.refresh = Some(Job::start(&h.ctx, move || {
+        wait.recv_timeout(Duration::from_secs(10)).unwrap()
+    }));
+    h.step();
+    h.get_by_label("Reading the project…");
+    close_test(h);
+}
+#[test]
+fn missing_round3_compare() {
+    let _window = one_window();
+    let (app, _) = project("rev3-compare", "compare");
+    let mut h = page(app);
+    run(&mut h);
+    settled(&mut h);
+    let page = &mut h.state_mut().validation;
+    page.missing.hint = Some(STOPPED);
+    let first = page.entries[0].clone();
+    for _ in 0..4 {
+        page.entries.push(first.clone());
+    }
+    h.run_steps(5);
+    h.get_by_label("Compare").focus();
+    h.run_steps(4);
+    assert!(
+        h.get_by_label("Compare").rect().bottom() < h.get_by_label("Run and compare").rect().top()
+    );
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(!words(&h).contains(STOPPED));
+    settled(&mut h);
+    close_test(h);
+}
+#[test]
+fn missing_round3_only_hash_at_end() {
+    let _window = one_window();
+    roomy(|| {
+        let (mut h, _, _) = main_case("rev3-hash", "6.6", "6.60", &["6.6"], 0);
+        question(&mut h);
+        let mut b = h.state_mut().before.take().unwrap().compare.unwrap();
+        for last in [false, true] {
+            b.verify(&h.ctx, last);
+            let job = &mut b.checking.as_mut().unwrap().job;
+            for _ in 0..200 {
+                job.poll_or(|| None);
+                if job.ready().is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(
+                job.ready().unwrap().as_ref().unwrap().results[H][0]
+                    .hash
+                    .is_some(),
+                last
+            );
+        }
+        close_test(h);
+    })
+}
+#[test]
+fn missing_round3_stop_just_one() {
+    let _window = one_window();
+    let (mut app, _) = project("rev3-stop", "hold pair");
+    app.at_once = 1;
+    let mut h = page(app);
+    question(&mut h);
+    let mut b = h.state_mut().before.take().unwrap().compare.unwrap();
+    let request = b.request.take().unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .enqueue([request.clone(), request], &[], b.model(), &ctx);
+    solver_folder(&mut h);
+    h.state_mut().below = Some(crate::Tab::Runs);
+    h.run_steps(6);
+    h.get_all_by_label("Stop").last().unwrap().click();
+    until(&mut h, "first ended", |a| !a.runs.is_empty());
+    assert!(h.state().busy());
+    release_solver(&mut h);
+    settled(&mut h);
+    assert_eq!(counts(h.state()).1, 2);
     close_test(h);
 }

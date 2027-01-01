@@ -308,6 +308,9 @@ fn missing_inputs_distinguish_an_edit_from_a_touch() {
     let before = read();
     let mut cache = Data::new();
     let mut first = Texts::comparison(&project, &p).unwrap();
+    let mut record = Map::new();
+    first.note(&mut record);
+    assert_eq!(first.matches(&record), Some(Ok(())));
     let mut second = first.clone();
     let stop = AtomicBool::new(false);
     assert!(first.check_once(&stop, &|_| {}, &mut cache));

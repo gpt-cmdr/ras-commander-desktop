@@ -12,6 +12,7 @@ use table::*;
 
 const CHOICES: [(&str, f32); 3] = [("First", 30.), ("Second", 42.), ("Repeat", 40.)];
 
+#[cfg_attr(test, derive(Clone))]
 struct Entry {
     path: PathBuf,
     name: String,
