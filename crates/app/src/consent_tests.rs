@@ -43,6 +43,8 @@ fn click(h: &mut Harness<'static, App>) {
     press(h, "Allow an agent to use this window");
     h.state_mut().agent.shown = false;
     h.run_steps(2);
+    // Nothing of this window asks for tiles any more when those of the next one are counted.
+    settle(h);
 }
 
 /// What is said of the two, the newest first.
