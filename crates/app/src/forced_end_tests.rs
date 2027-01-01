@@ -550,7 +550,7 @@ fn results_that_wait_can_be_left_where_they_are() {
     let notes = std::fs::read_dir(beside(&prj).join("settings/attempts"));
     assert_eq!(notes.unwrap().count(), 0);
     drop(h);
-    std::fs::remove_dir_all(beside(&prj)).unwrap();
+    remove(beside(&prj));
 }
 
 /// The folder of the run is gone by then and can't be made again, or the whole project is.
@@ -563,10 +563,10 @@ fn a_run_that_cannot_be_left_says_so() {
         let project = prj.parent().unwrap();
         let away = beside(&prj).join("away");
         if what == "folder" {
-            std::fs::remove_dir_all(folder).unwrap();
-            std::fs::write(folder, "").unwrap();
+            remove(folder);
+            soon(|| std::fs::write(folder, ""));
         } else {
-            std::fs::rename(project, &away).unwrap();
+            soon(|| std::fs::rename(project, &away));
         }
         press(&mut h, LEAVE);
         wait(&mut h, "the answer", |a| {
@@ -580,11 +580,11 @@ fn a_run_that_cannot_be_left_says_so() {
         pictures(&mut h, &format!("leftover job, its {what} is gone"));
         // So the results can still be kept.
         if what == "folder" {
-            std::fs::remove_file(folder).unwrap();
+            soon(|| std::fs::remove_file(folder));
         } else {
             assert!(!project.exists());
-            std::fs::rename(&away, project).unwrap();
-            std::fs::remove_dir(&in_the_way).unwrap();
+            soon(|| std::fs::rename(&away, project));
+            soon(|| std::fs::remove_dir(&in_the_way));
         }
         press_reload(&mut h);
         wait(&mut h, "the results", |a| {
@@ -593,7 +593,7 @@ fn a_run_that_cannot_be_left_says_so() {
         });
         assert_finished(&h, &prj);
         drop(h);
-        std::fs::remove_dir_all(beside(&prj)).unwrap();
+        remove(beside(&prj));
     }
 }
 
@@ -640,7 +640,7 @@ fn buttons_are_off_while_the_project_is_read_again() {
         assert_eq!(on(&h), [true; 3], "{reload}");
     }
     drop(h);
-    std::fs::remove_dir_all(beside(&prj)).unwrap();
+    remove(beside(&prj));
 }
 
 /// The other window is gone, and the project can't be read, or that takes long. It is not read again and
@@ -687,7 +687,7 @@ fn a_reading_that_fails_or_takes_long_is_not_repeated() {
         wait(&mut h, "its end", |a| !a.make.working());
         assert_finished(&h, &prj);
         drop(h);
-        std::fs::remove_dir_all(beside(&prj)).unwrap();
+        remove(beside(&prj));
     }
 }
 
