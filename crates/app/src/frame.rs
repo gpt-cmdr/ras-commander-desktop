@@ -174,13 +174,13 @@ impl App {
         let title = look::header(ui, &project.title).atom_shrink(true);
         let button = egui::Button::new((title, "⏷")).truncate();
         let (button, _) = MenuButton::from_button(button).ui(ui, |ui| {
-            let item = |ui: &mut Ui, name: &str, key: &str| {
+            let item = |ui: &mut Ui, name: &str, key: &str, enabled| {
                 let button = egui::Button::new(name).shortcut_text(key);
-                let item = self.open_button(ui, button);
+                let item = self.why_not_open(ui.add_enabled(enabled, button));
                 item.accessible_name(name).clicked()
             };
-            let open = item(ui, OPEN, "Ctrl+O");
-            let reload = item(ui, "Reload", "F5");
+            let open = item(ui, OPEN, "Ctrl+O", self.can_open());
+            let reload = item(ui, "Reload", "F5", self.can_reload());
             if open || reload {
                 // A click does that by itself, a key does not.
                 ui.close();
@@ -288,12 +288,15 @@ impl App {
         }
     }
 
-    /// What could not be done, newest first.
+    /// Notices, newest first.
     pub(super) fn notices(&mut self, ui: &mut Ui) {
         let (mut dismissed, mut off) = (None, None);
+        let mut compare = None;
         let mut show = |ui: &mut Ui, i: usize| {
             let (kind, text) = &self.notices[i];
-            let tone = if *kind == Notice::Settings {
+            let tone = if matches!(kind, Notice::Comparison(_)) {
+                Tone::Good
+            } else if *kind == Notice::Settings {
                 Tone::Warn
             } else {
                 Tone::Bad
@@ -302,6 +305,11 @@ impl App {
                 ui.horizontal(|ui| {
                     if ui.button("Dismiss").clicked() {
                         dismissed = Some(i);
+                    }
+                    if let Notice::Comparison(n) = kind
+                        && ui.button("Show comparison").clicked()
+                    {
+                        compare = Some(n.clone());
                     }
                     if let Notice::Consent(of, details, again) = kind {
                         if *again && ui.button("Turn off again").clicked() {
@@ -338,6 +346,9 @@ impl App {
                         }
                     });
             });
+        }
+        if let Some(n) = compare {
+            self.show_comparison(&n);
         }
         if let Some(i) = dismissed {
             self.notices.remove(i);
@@ -548,6 +559,9 @@ impl App {
     /// What goes on that can be stopped.
     fn going(&self) -> Vec<Going> {
         let mut going: Vec<Going> = Vec::new();
+        if let Some((text, stop)) = self.batch_check() {
+            going.push((text.clone(), text, stop, Self::stop_batch));
+        }
         if let Some(text) = self.validation.progress() {
             going.push((text.clone(), text, "Stop comparison", |a| {
                 a.validation.stop()

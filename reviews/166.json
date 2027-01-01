@@ -1,0 +1,159 @@
+{
+  "schema": 1,
+  "pull_request": 166,
+  "reviewed_commit": "a44ca51cf5a944a9ef8a92ce3c2941fb66b43007",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "anthropic",
+      "model": "claude-opus-5-6",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "window tests of its own on GitHub: 22 in the first round and 42 in the second, some of them on main too",
+        "new core tests and six of its own for the plans that HEC-RAS still has to prepare",
+        "the full trial of the builder read: 1,475 tests and Clippy"
+      ],
+      "tried_to_break": [
+        "two plans ready at once, and one ready while another one runs",
+        "results replaced with the same date, deleted or edited between ready and the return: no table, always a word",
+        "stop, no, a failure, another project, a renumbered plan: nothing opens later",
+        "39 guards taken out one at a time in the window code and five in the core"
+      ]
+    }
+  ],
+  "rounds": 2,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A choice on the page of another plan cancelled the table of a finished batch without a word.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The sentence about changed files stood on the page of the wrong plan.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A notice stayed after its plan was taken out, and its button did nothing.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "No notice when another plan was open in Validate.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The rows moved during the short read after a run.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Reload was off in the menu while F5 worked.",
+      "at": "crates/app/src/frame.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The notice said that the comparison was ready before anything was compared.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The text of the pull request said more than F5 does during a batch.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "No test noticed when the plans for HEC-RAS were not checked for edits.",
+      "at": "crates/core/src/native/crash_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Conditions without a purpose in the code that waits for the batch.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The rows still move by one line at F5 and while the batch of another plan ends.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "later",
+      "why": "Small, and the repair is known.",
+      "issue": 167
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The notice about changed files of a plan stays after another project is opened.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "later",
+      "why": "Rare, one word.",
+      "issue": 167
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Looking at another plan while the table is being made loses it.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "later",
+      "why": "It was so before, and Compare brings it back.",
+      "issue": 167
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "No test has two plans ready at once.",
+      "at": "crates/app/src/validation/missing_tests.rs",
+      "outcome": "later",
+      "why": "The reviewer tried it and it works.",
+      "issue": 167
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/166.md",
+    "crates/app/src/before.rs",
+    "crates/app/src/frame.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/src/results_panel.rs",
+    "crates/app/src/steps.rs",
+    "crates/app/src/steps_tests.rs",
+    "crates/app/src/validation.rs",
+    "crates/app/src/validation/missing.rs",
+    "crates/app/src/validation/missing_tests.rs",
+    "crates/app/src/validation/table.rs",
+    "crates/core/src/native/crash_tests.rs",
+    "crates/core/src/native/job.rs",
+    "crates/core/src/validate/report.rs",
+    "crates/core/src/validate/report/html.rs",
+    "crates/core/src/validate/words.rs",
+    "crates/core/tests/data/origins.rs",
+    "crates/core/tests/engine.rs"
+  ],
+  "not_checked": "Real HEC-RAS, RAS Mapper, GPU solvers and large models."
+}

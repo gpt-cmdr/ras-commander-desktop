@@ -1556,14 +1556,18 @@ fn native_refused_lock_names_the_plan_that_failed() {
     order.texts = Texts::default();
     let errors = std::cell::RefCell::new(Vec::new());
     let end = worked(order, |s| {
-        if s.contains("ended with an error") {
+        assert!(!s.contains("ended with an error"), "{s}");
+        if s.contains("can't be kept") {
             errors.borrow_mut().push(s.to_owned());
         }
     });
     assert!(end.1.contains("can't be kept"), "{end:?}");
     let errors = errors.into_inner();
     assert!(
-        !errors.is_empty() && errors.iter().all(|s| s.contains("p03")),
+        !errors.is_empty()
+            && errors
+                .iter()
+                .all(|s| s.contains("p03") && s.contains("HEC-RAS was not started")),
         "{errors:?}"
     );
 }
